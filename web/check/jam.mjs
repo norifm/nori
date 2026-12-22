@@ -14,7 +14,8 @@
 // is moved back.
 // A jam: the host starts one and plays; the guest joins with the invite link and sees the host's song;
 // the guest's pick arrives as a request, the host accepts it, and it lands in the host's queue; the
-// guest listens along and hears music; the host ends the jam and the guest is back on its own profile.
+// guest listens along and hears music; the host ends the jam and the guest is back on its own profile. In a
+// second one the guest waits to be let in, and the host loads its tab again and hosts on.
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
 import { album } from "./fixtures.mjs";
@@ -319,6 +320,37 @@ if (embedded || !only || only.includes("jam")) {
     expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
   }
   report.ended = { guestProfile: (await json(guest, "profiles")).list.find((p) => p.on) ?? null };
+
+  // Under Ask me first the guest waits outside, with nothing made up about who is in there, and its Home fills
+  // by itself once the host lets it in.
+  if (!embedded) {
+    const asking = await ask(host, "jam_open", true, true, false);
+    await join(asking);
+    await until(guest, () => document.querySelector("#jam-note") && document.querySelector(".library-wait"), null, 60000);
+    const outside = await guest.evaluate(() => ({ page: document.querySelector(".library-wait").innerText.trim(), jam: document.querySelector("#jam").innerText, shelves: document.querySelectorAll("section[data-row]").length }));
+    report.outside = outside;
+    expect(outside.page === "Waiting for the host to let you in" && !outside.shelves, "a guest outside sees that it waits, and no empty shelves");
+    expect(!/No one yet|joined/.test(outside.jam), "a guest outside does not know who is in the jam");
+    await until(host, async () => JSON.parse(await window.ask("jam")).knocking.length === 1);
+    await ask(host, "jam_admit", (await json(host, "jam")).knocking[0].id, true);
+    await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
+    expect(await guest.evaluate(() => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards")), "the guest's Home fills once the host lets it in");
+
+    // The host loads its tab again: the same jam goes on, with the same guest and without asking for it anew.
+    const roomed = async () => (await json(host, "jam")).members.map((m) => m.name);
+    const before = await roomed();
+    await host.reload({ waitUntil: "load" });
+    await host.waitForFunction(() => window.nori?.playerReadyAt !== undefined, { timeout: 60000 });
+    await until(host, async () => JSON.parse(await window.ask("jam"))?.hosting && JSON.parse(await window.ask("jam")).members.length === 2).catch(() => {});
+    const back = await json(host, "jam");
+    report.back = { hosting: back?.hosting, sameLink: back?.link === asking, members: back?.members.length, knocking: back?.knocking.length };
+    expect(back?.hosting && back.link === asking && !back.knocking.length, "a host that loads its tab again is back in its jam");
+    expect(back && (await roomed()).join() === before.join(), "the guest it had let in is still in");
+    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
+    expect((await json(guest, "jam")).note?.kind !== "HostGone", "the guest has its host again");
+    await ask(host, "jam_close");
+    await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
+  }
 }
 
 // Nothing left playing.

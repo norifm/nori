@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nori_model::{is_provider_id, Song};
+use serde::{Deserialize, Serialize};
 
 use crate::wire::{DeviceState, Entry, GuestStreams, JamMember, JamState, Member, Op, Pending, Refusal, Role};
 
@@ -20,6 +21,7 @@ pub enum By<'a> {
     Member(&'a str),
 }
 
+#[derive(Serialize, Deserialize)]
 struct Waiting {
     request: u64,
     from: String,
@@ -27,6 +29,8 @@ struct Waiting {
     song: Song,
 }
 
+/// Serialized, it is the jam its host comes back to: all but who is in its room, which is heard anew.
+#[derive(Serialize, Deserialize)]
 pub struct Jam {
     /// Where its members meet: the sync server's room, or the host's door.
     pub room: String,
@@ -34,6 +38,7 @@ pub struct Jam {
     pub invite: String,
     host: JamMember,
     /// The members present now, the host not among them.
+    #[serde(skip)]
     members: Vec<JamMember>,
     /// Roles given, kept while a member is away.
     roles: HashMap<String, Role>,
@@ -44,6 +49,7 @@ pub struct Jam {
     /// Those turned away or sent out: they stay out.
     refused: HashSet<String>,
     /// Those present who wait to be let in.
+    #[serde(skip)]
     knocking: Vec<JamMember>,
     waiting: Vec<Waiting>,
     next_request: u64,
@@ -57,6 +63,11 @@ pub struct Jam {
 impl Jam {
     pub fn new(room: String, invite: String, host_id: String, host_name: String) -> Jam {
         Jam { room, invite, host: JamMember { id: host_id, name: host_name, role: Role::Host }, members: Vec::new(), roles: HashMap::new(), ask_first: false, admitted: HashSet::new(), refused: HashSet::new(), knocking: Vec::new(), waiting: Vec::new(), next_request: 1, remote_songs: false, auto_accept: false, added: HashMap::new() }
+    }
+
+    /// The host's device goes by `id` and `name` now, its app having started again.
+    pub fn hosted_by(&mut self, id: String, name: String) {
+        (self.host.id, self.host.name) = (id, name);
     }
 
     /// Allows members to request songs from external providers in this room.

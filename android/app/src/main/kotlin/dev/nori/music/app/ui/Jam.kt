@@ -70,6 +70,7 @@ internal fun jamListening(n: Int): String = if (n == 0) words(R.string.jam_no_on
 /** "Jam · 2 joined" while this phone hosts a jam, or "Jam · Filip · 2 joined" in one it is a guest in. */
 @Composable
 internal fun jamLabel(jam: PlayerViewModel.JamStripState): String {
+    if (!jam.known) return if (jam.waiting) words(R.string.jam_strip, words(R.string.jam_waiting_for_host)) else words(R.string.jam_title)
     val listening = if (jam.watching) words(R.string.jam_not_playing_here) else jamListening(jam.listening)
     return if (jam.host == null) words(R.string.jam_strip, listening) else words(R.string.jam_strip_guest, jam.host, listening)
 }
@@ -247,8 +248,12 @@ internal fun GuestJamHeader(j: JamView, cover: (String?) -> String?) {
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            JoinedGuests(guests, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
-            PillButton(words(R.string.jam_people_count, j.members.size), Iconoir.Community, { people = true }, prominent = false)
+            if (dev.nori.music.ffi.jamListsPeople(j)) {
+                JoinedGuests(guests, quiet, Modifier.weight(1f)) { look.color(CoverLook.BACKGROUND) }
+                PillButton(words(R.string.jam_people_count, j.members.size), Iconoir.Community, { people = true }, prominent = false)
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             LeaveButton(ink, vm::leave)
         }
         when (j.listening) {

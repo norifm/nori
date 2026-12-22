@@ -105,7 +105,7 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
     let code = |f: fn(&Controls) -> Reach| c.as_ref().map_or(0, |c| reach_code(f(c)));
     let knocking: Vec<Value> = if v.admits() { v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect() } else { Vec::new() };
     json!({
-        "host": v.host(), "listeners": listeners, "asked": asked, "asks": asks, "listening": listening_code(v.listening),
+        "host": v.host(), "listeners": listeners, "listsPeople": v.lists_people(), "asked": asked, "asks": asks, "listening": listening_code(v.listening),
         "play": code(|c| c.play_pause), "skip": code(|c| c.skip), "seek": code(|c| c.seek),
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
         "note": v.note().map_or(0, |n| note_code(&n)), "plugin": v.needs_plugin, "unplayable": v.unplayable, "knocking": knocking,
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(
             jam_json(&v, Some(controls)),
             json!({
-                "host": "Desk", "listeners": ["iPod", "Dee"], "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
+                "host": "Desk", "listeners": ["iPod", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true,
                 "note": 0, "plugin": null, "unplayable": [], "knocking": [],
             })

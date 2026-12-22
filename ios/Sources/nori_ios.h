@@ -300,8 +300,9 @@ void nori_ios_lan_found(const char *service, const char *hosts, uint16_t port, c
 void nori_ios_lan_lost(const char *service);
 /// The devices list is in sight (1) or not (0).
 void nori_ios_remote_watch(int32_t on);
-/// Whether the selected local library is waiting for its owner.
-int32_t nori_ios_waiting_for_files(void);
+/// What the library waits for before it can be read: 0 nothing, 1 the device with its files, 2 the jam's
+/// host to let this guest in.
+int32_t nori_ios_library_waits(void);
 /// Where the music can play, as JSON to free; NULL while remote control is off:
 /// {here, devices: [{id, name, active, playing, title, artist, refused}]}. `refused`: 0 none, 1 the
 /// queue changed there, 2 not allowed, 3 gone, 4 too many, 5 another source.

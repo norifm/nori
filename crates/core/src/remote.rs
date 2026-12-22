@@ -37,9 +37,10 @@ use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
 
 mod files;
 mod jam_note;
+mod kept_jam;
 mod providers;
 mod room;
-pub use jam_note::{jam_admits, jam_note, JamNote};
+pub use jam_note::{jam_admits, jam_lists_people, jam_note, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
 use parking_lot::Mutex;
@@ -785,6 +786,8 @@ struct Hosted {
     addressed: HashMap<u64, wire::Shared>,
     /// The guests that joined `door`, by id: they listen through this device.
     at_door: HashSet<String>,
+    /// As last kept for this device's app starting again.
+    written: kept_jam::Written,
     /// Where `addressed` is resolved, once one is.
     #[cfg(not(target_arch = "wasm32"))]
     resolving: Option<Arc<nori_tasks::Native>>,
@@ -792,7 +795,7 @@ struct Hosted {
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), #[cfg(not(target_arch = "wasm32"))] resolving: None }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), #[cfg(not(target_arch = "wasm32"))] resolving: None }
     }
 
     /// Every guest let in listens through this device's door, on its network: none of them meets what
@@ -1310,6 +1313,8 @@ struct Inner {
     rooms: Vec<Room>,
     /// The jam on the sync server this device hosts or is a guest in.
     room_jam: Option<RoomJam>,
+    /// The jam this device hosted when its app last went, until its room says whether it still runs.
+    returning: Option<kept_jam::Returning>,
     /// The songs of the host's queue this guest could not get, by id.
     unplayable: std::collections::HashSet<String>,
     /// My devices that serve, as the group's room told them.
@@ -1752,6 +1757,21 @@ impl Inner {
     fn joined(&self) -> Option<(&Room, Option<&Member>)> {
         let room = self.rooms.iter().find(|r| r.jam && Some(r.room.as_str()) != self.jam_room())?;
         Some((room, room.members.iter().find(|m| m.state.as_ref().is_some_and(|s| s.jam.is_some()))))
+    }
+
+    /// The jam this guest is in, as its host last told it.
+    fn joined_jam(&self) -> Option<&wire::JamState> {
+        self.joined()?.1?.state.as_ref()?.jam.as_ref()
+    }
+
+    /// This jam guest waits for the host or an admin to let it in.
+    fn outside(&self) -> bool {
+        self.joined_jam().is_some_and(|j| j.knocking.iter().any(|m| m.id == self.you))
+    }
+
+    /// This jam guest heard its host, and is in.
+    fn let_in(&self) -> bool {
+        self.joined_jam().is_some() && !self.outside()
     }
 
     /// Whose clock is learned now: the sync server's while in a jam's room there, hosting one whose
@@ -2652,6 +2672,7 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(h) = i.hosted_mut() else { return };
             h.nearby = on;
+            self.keep_jam(&mut i);
         }
         self.show_nearby();
         self.shown.changed();
@@ -2674,6 +2695,7 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(h) = i.hosted_mut() else { return };
             h.jam.auto_accept = on;
+            self.keep_jam(&mut i);
         }
         self.shown.changed();
     }
@@ -2712,6 +2734,7 @@ impl Remote {
             let HostJam::Hosting(h) = std::mem::take(&mut i.host) else { return };
             (h.jam.room, h.share)
         };
+        kept_jam::forget(&self.client.core.session.settings);
         // Spawned unlocked: spawning reads the remote's state.
         if let Some(share) = share {
             self.spawn(async move {
@@ -2776,7 +2799,6 @@ impl Remote {
         let host = i.joined().and_then(|(_, h)| h);
         let state = host.and_then(|h| h.state.clone());
         let jam = state.as_ref().and_then(|s| s.jam.clone()).unwrap_or_default();
-        let waiting = jam.knocking.iter().any(|m| m.id == i.you);
         let now = self.now();
         Some(JamView {
             along: jam.along.is_some(),
@@ -2792,8 +2814,8 @@ impl Remote {
             ask_first: jam.ask_first,
             nearby: false,
             guests: JamGuests::Listen,
-            waiting,
-            host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone()),
+            waiting: i.outside(),
+            host_gone: i.room_jam.as_ref().is_some_and(|r| r.host_gone(now)),
             unplayable: i.unplayable.iter().cloned().collect(),
             needs_plugin: jam.music.as_ref().and_then(|m| m.plugin.as_ref()).filter(|p| p.streams != wire::GuestStreams::SameNetwork && !self.plugin_runs(&p.id)).map(|p| if p.name.is_empty() { p.id.clone() } else { p.name.clone() }),
             knocking: jam.knocking,
@@ -3514,6 +3536,7 @@ impl Remote {
             });
         }
         remote.enter_guest_room();
+        remote.return_to_jam();
         // A jam's guest is no device of the group's.
         if let Some(group) = remote.group.as_ref().filter(|_| remote.me.kind != DeviceKind::Guest) {
             let room: Arc<dyn RemoteRoom> = Arc::new(GroupRoom(Arc::downgrade(&remote)));
@@ -3723,6 +3746,11 @@ impl Remote {
             Either::Left(_) => None,
             Either::Right((got, _)) => Some(got),
         }
+    }
+
+    /// This jam guest waits for the host or an admin to let it in: until then the host answers no read.
+    pub(crate) fn outside(&self) -> bool {
+        self.inner.lock().outside()
     }
 
     /// Until the remote stopped, or a request is no longer `current`, checked at each [`Remote::cancel`].
@@ -5138,6 +5166,7 @@ impl Remote {
             if i.room_jam.as_ref().is_some_and(|r| r.inside && r.hosts()) {
                 self.room_state(&mut i, state);
             }
+            self.keep_jam(&mut i);
         }
         self.shown.changed();
     }

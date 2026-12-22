@@ -35,7 +35,7 @@
       <Icon name="community" />
       <div class="text">
         <span class="name clip">{j.host ? W.jamOf(j.host) : W.jam}</span>
-        <span class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</span>
+        {#if j.listsPeople}<span class="sub">{W.jamListening(j.members.filter((m) => m.role !== "Host").length)}</span>{/if}
       </div>
       <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
     </div>

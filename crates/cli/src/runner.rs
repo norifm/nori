@@ -1071,7 +1071,7 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let remote = s.remote();
         let guest = s.guest;
-        app.files_changed(s.core.waiting_for_files());
+        app.library_waits_changed(s.core.library_waits());
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
         app.update_devices(|d| {
             // A guest's music is the jam's: it moves to no other device.

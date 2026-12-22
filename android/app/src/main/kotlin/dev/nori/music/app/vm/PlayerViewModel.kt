@@ -99,8 +99,11 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
             }
         } ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL)
 
-    /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
-    data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
+    /**
+     * A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen, which a
+     * guest [waiting] to be let in does not know yet ([known]).
+     */
+    data class JamStripState(val host: String?, val listening: Int, val watching: Boolean, val waiting: Boolean, val known: Boolean)
 
     /**
      * The jam this phone hosts or is a guest in, for the "Jam · 2 joined" strips.
@@ -110,7 +113,7 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         .map { j ->
             j?.let { v ->
                 val host = v.members.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }
-                JamStripState(if (v.hosting) null else host?.name.orEmpty(), v.members.count { it.role != dev.nori.music.ffi.remote.Role.HOST }, !v.hosting && v.listening == dev.nori.music.ffi.Listening.WATCHING)
+                JamStripState(if (v.hosting) null else host?.name.orEmpty(), v.members.count { it.role != dev.nori.music.ffi.remote.Role.HOST }, !v.hosting && v.listening == dev.nori.music.ffi.Listening.WATCHING, v.waiting, dev.nori.music.ffi.jamListsPeople(v))
             }
         }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

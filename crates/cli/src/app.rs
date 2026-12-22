@@ -12,7 +12,7 @@ use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
-use nori_core::providers::{AfterAdding, FirstStep};
+use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
 use nori_core::model::HistoryEntry;
@@ -1860,7 +1860,8 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
-    pub waiting_for_files: bool,
+    /// Why the open profile's library can't be read yet.
+    pub library_waits: Option<LibraryWait>,
     /// Offline mode is available outside a guest session.
     pub show_offline: bool,
     /// Remote control or jams are switched on.
@@ -2099,7 +2100,11 @@ impl Devices {
         if self.controls.is_some_and(|c| c.paused_here) {
             return Some(crate::text::jam_paused_here().to_string());
         }
-        Some(if j.hosting { crate::text::jam_strip(n) } else { crate::text::jam_guest_strip(self.host(), n) })
+        Some(match () {
+            _ if j.hosting => crate::text::jam_strip(n),
+            _ if j.lists_people() => crate::text::jam_guest_strip(self.host(), n),
+            _ => crate::text::jam_outside(j.waiting),
+        })
     }
 
     /// The requests the queue lists ([`JamView::asks`]).
@@ -3066,17 +3071,17 @@ impl App {
     }
 
     /// The waiting notice replaces the list, including its menu and keyboard shortcuts.
-    pub fn waiting_for_files(&self) -> bool {
-        self.pages.is_empty() && self.devices.waiting_for_files && self.view.needs_library(self.home.offline)
+    pub fn library_waits(&self) -> Option<LibraryWait> {
+        self.devices.library_waits.filter(|_| self.pages.is_empty() && self.view.needs_library(self.home.offline))
     }
 
-    /// A paired library's first read can wait for its owner. No timer is needed.
-    pub fn files_changed(&mut self, waiting: bool) {
-        if self.devices.waiting_for_files == waiting {
+    /// A library's first read can wait for its owner, or for a jam's host. No timer is needed.
+    pub fn library_waits_changed(&mut self, waits: Option<LibraryWait>) {
+        if self.devices.library_waits == waits {
             return;
         }
-        self.devices.waiting_for_files = waiting;
-        if !waiting {
+        self.devices.library_waits = waits;
+        if waits.is_none() {
             self.library_changed();
         }
         self.dirty = true;
@@ -3084,7 +3089,7 @@ impl App {
 
     /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
     fn read_view(&mut self, view: View) {
-        if view.needs_library(self.home.offline) && self.devices.waiting_for_files {
+        if view.needs_library(self.home.offline) && self.devices.library_waits.is_some() {
             return;
         }
         let l = &mut self.library;
@@ -4294,7 +4299,7 @@ impl App {
             // A plugin's row changes its value as a setting does.
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
-            Focus::Main if self.waiting_for_files() => &[Scope::Global],
+            Focus::Main if self.library_waits().is_some() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
             Focus::Main => match self.view {
                 View::Downloads | View::Home => &[Scope::Edit, Scope::List, Scope::Global],
@@ -4451,7 +4456,7 @@ impl App {
     /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), a
     /// genre's or a decade's, or the library's.
     pub fn filter_mut(&mut self) -> Option<&mut Filter> {
-        if self.full || self.focus != Focus::Main || self.overlay.is_some() || self.waiting_for_files() {
+        if self.full || self.focus != Focus::Main || self.overlay.is_some() || self.library_waits().is_some() {
             return None;
         }
         if !self.pages.is_empty() {
@@ -6024,7 +6029,7 @@ impl App {
         if self.lyrics_focused() {
             return self.cmds.push(Cmd::LyricsRefresh);
         }
-        if self.waiting_for_files() {
+        if self.library_waits().is_some() {
             return;
         }
         if self.view == View::Support && self.pages.is_empty() {
@@ -6211,7 +6216,7 @@ impl App {
             };
             return q.songs.get(i).cloned().map(|s| Item::Song(vec![s], 0));
         }
-        if self.waiting_for_files() {
+        if self.library_waits().is_some() {
             return None;
         }
         if let Some(p) = self.page() {
@@ -7212,7 +7217,7 @@ impl App {
         let mut rows = Vec::new();
         if let Some(j) = &self.devices.jam {
             rows.push(QueueRow::Jam);
-            if !self.devices.listeners().is_empty() {
+            if j.lists_people() && !self.devices.listeners().is_empty() {
                 rows.push(QueueRow::Listeners);
             }
             rows.extend((0..self.jam_note().len()).map(QueueRow::JamNote));

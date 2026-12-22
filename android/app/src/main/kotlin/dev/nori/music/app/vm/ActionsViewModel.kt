@@ -1,5 +1,6 @@
 package dev.nori.music.app.vm
 
+import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.Picked
 import android.app.Application
 import dev.nori.music.data.StarKind
@@ -54,19 +55,22 @@ class RowEdits(val remove: () -> Unit)
 
 /** Everything that can be done to a song, album or playlist from any screen. One instance per activity. */
 class ActionsViewModel(app: Application) : NoriViewModel(app) {
-    /** A paired library appears as soon as its owner opens it, without polling. */
+    /**
+     * What the library waits for: the device with its files, or a jam's host to let this guest in. It appears
+     * as soon as that is there, without polling.
+     */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val waitingForFiles = nori.opens.flatMapLatest { (_, core) ->
-        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local) return@flatMapLatest flowOf(false)
-        var away = false
+    val libraryWaits: StateFlow<LibraryWait?> = nori.opens.flatMapLatest { (_, core) ->
+        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local && !nori.remotes.isGuest()) return@flatMapLatest flowOf(null)
+        var waited = false
         nori.remotes.changes.map {
-            val waiting = core.waitingForFiles()
+            val waits = core.libraryWaits()
             // The page can still be subscribed during a short disconnect.
-            if (away && !waiting) nori.library.filesReturned()
-            away = waiting
-            waiting
+            if (waited && waits == null) nori.library.readable()
+            waited = waits != null
+            waits
         }
-    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _messages = Channel<String>(Channel.CONFLATED)
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */

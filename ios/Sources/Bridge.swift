@@ -215,6 +215,8 @@ struct Rules {
 struct Jam {
     let host: String
     let listeners: [String]
+    /// Who joined is known: a guest hears it once it is in.
+    let listsPeople: Bool
     /// The songs it asked for that wait for the host, by id.
     let asked: Set<String>
     let asks: [Item]
@@ -242,6 +244,7 @@ struct Jam {
     init(_ d: [String: Any]) {
         host = d["host"] as? String ?? ""
         listeners = d["listeners"] as? [String] ?? []
+        listsPeople = d["listsPeople"] as? Bool ?? false
         asked = Set(d["asked"] as? [String] ?? [])
         asks = (d["asks"] as? [[String: Any]] ?? []).map { Item($0.merging(["k": "song"]) { a, _ in a }) }
         listening = d["listening"] as? Int ?? 0
@@ -256,7 +259,11 @@ struct Jam {
         knocking = (d["knocking"] as? [[String: Any]] ?? []).map { (id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
     }
 
-    var strip: String { pausedHere ? Say.jamPausedHere : listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count) }
+    var strip: String {
+        if pausedHere { return Say.jamPausedHere }
+        if !listsPeople { return Say.jamOutside(waits: note == 1) }
+        return listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count)
+    }
 }
 
 private func json(_ text: UnsafePointer<CChar>) -> [String: Any] {

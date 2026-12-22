@@ -24,7 +24,7 @@ class Remote {
   // The core worker knows which libraries belong to another device. Only the player can
   // tell whether their owner is serving, and Data Saver may leave it unloaded.
   needsPlayer = $derived(!player.up && sources.pairedFiles);
-  waitingForFiles = $derived(this.devices.waitingForFiles ?? sources.pairedFiles);
+  libraryWaits = $derived(this.devices.libraryWaits === undefined ? (sources.pairedFiles ? "Owner" : null) : this.devices.libraryWaits);
   /** A handoff is offered only for the invitation the visitor just opened. */
   nativeInvite = $state("");
   private keys = ["", ""];
@@ -39,21 +39,16 @@ class Remote {
     const [j, d] = await Promise.all([ask<string>("jam"), ask<string>("devices", JSON.stringify(W.kinds))]);
     if (j !== this.keys[0]) {
       this.keys[0] = j;
-      const jam = JSON.parse(j) as Jam | null;
-      // Guest pages can open before the host answers the first library request.
-      // The first host state supplies controls even for a guest who only watches.
-      const hostReady = jam?.guest && jam.controls && !this.jam?.controls;
-      this.jam = jam;
-      if (hostReady) library.changed();
+      const jam = (this.jam = JSON.parse(j) as Jam | null);
       facts.jam = jam && { start: jam.start, hosting: jam.hosting, guest: jam.guest, members: jam.members.length, pending: jam.pending.length, listening: jam.listening, link: jam.link };
     }
     if (d !== this.keys[1]) {
       this.keys[1] = d;
       // The first read may have run in the core worker, before the player could see the owner.
-      const wasWaiting = this.waitingForFiles;
+      const waited = this.libraryWaits;
       this.devices = JSON.parse(d);
       facts.devices = this.devices;
-      if (wasWaiting && !this.devices.waitingForFiles) library.changed();
+      if (waited && !this.libraryWaits) library.changed();
     }
   }
 

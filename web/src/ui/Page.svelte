@@ -22,8 +22,8 @@
 
   let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
-  const waiting = $derived((libraryPage || !!section) && remote.waitingForFiles);
-  const starting = $derived(waiting && remote.needsPlayer && !player.onDemand);
+  const waiting = $derived(libraryPage || section ? remote.libraryWaits : null);
+  const starting = $derived(!!waiting && remote.needsPlayer && !player.onDemand);
   $effect(() => {
     // Albums starts its read inside the grid. While the owner is unavailable the grid
     // stays unmounted, but drawing this page must still let the player start.
@@ -130,11 +130,13 @@
 {/if}
 
 {#snippet body()}
-  <Reads ready={!starting && (waiting || ready || !!error)} reading={sketch} />
+  <Reads ready={!starting && (!!waiting || ready || !!error)} reading={sketch} />
   {#if waiting && !starting}
-    <div class="empty files-wait" role="status">
-      <Icon name="computer" />
-      {#if remote.needsPlayer}
+    <div class="empty library-wait" role="status">
+      <Icon name={waiting === "Host" ? "community" : "computer"} />
+      {#if waiting === "Host"}
+        {W.jamNote({ kind: "Waiting" })}
+      {:else if remote.needsPlayer}
         {W.loadPairedLibrary}
         <button class="pill" onclick={connect} disabled={connecting}>{connecting ? W.connecting : W.welcomeConnect}</button>
       {:else}
@@ -147,8 +149,8 @@
 {/snippet}
 
 <style>
-  .files-wait { max-width: 46ch; margin-inline: auto; }
-  .files-wait :is(a, button) { margin-top: 16px; }
+  .library-wait { max-width: 46ch; margin-inline: auto; }
+  .library-wait :is(a, button) { margin-top: 16px; }
 
   /* The page scrolls under the chrome; this keeps its content clear of it at rest. */
   .page {

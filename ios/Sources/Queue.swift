@@ -418,7 +418,7 @@ final class QueuePanel: UIViewController, PlayerPanel, UITableViewDataSource, UI
         case .people:
             cell.textLabel?.text = Say.jamOf(jam.host)
             cell.textLabel?.font = Fonts.font(17, .semibold)
-            let people = ([Say.listening(jam.listeners.count)] + jam.listeners).joined(separator: " · ")
+            let people = jam.listsPeople ? ([Say.listening(jam.listeners.count)] + jam.listeners).joined(separator: " · ") : nil
             cell.detailTextLabel?.text = [people, Say.jamNote(jam.note, host: jam.host, plugin: jam.plugin)].compactMap { $0 }.joined(separator: "\n")
         case .listen:
             cell.textLabel?.text = jam.listening == 1 ? Say.playingHere : Say.listenHere

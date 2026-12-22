@@ -27,6 +27,11 @@ impl JamView {
         self.hosting || self.members.iter().any(|m| m.id == self.you && m.role == Role::Admin)
     }
 
+    /// Who joined is known here: a guest hears it once it is let in.
+    pub fn lists_people(&self) -> bool {
+        self.hosting || !self.waiting && !self.members.is_empty()
+    }
+
     /// The line under the jam's header, if any.
     pub fn note(&self) -> Option<JamNote> {
         if self.waiting {
@@ -54,6 +59,12 @@ impl JamView {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn jam_admits(view: &JamView) -> bool {
     view.admits()
+}
+
+/// [`JamView::lists_people`], for Kotlin.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn jam_lists_people(view: &JamView) -> bool {
+    view.lists_people()
 }
 
 /// [`JamView::note`], for Kotlin.

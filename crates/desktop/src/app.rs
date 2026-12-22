@@ -119,6 +119,11 @@ enum Where {
     Shelf(i32),
 }
 
+fn library_waits_shown(ui: &AppWindow, waits: Option<nori_core::providers::LibraryWait>) {
+    ui.set_library_waits(waits.is_some());
+    ui.set_waits_for_host(waits == Some(nori_core::providers::LibraryWait::Host));
+}
+
 fn needs_library(view: View, offline: bool) -> bool {
     (view == View::Home && !offline)
         || matches!(view, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Favorites | View::Genres)
@@ -3420,7 +3425,7 @@ impl App {
                 self.import_serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (self.review, self.import_link) = (None, None);
                 ui.set_import_progress(-1.0);
-                ui.set_waiting_for_files(s.core.waiting_for_files());
+                library_waits_shown(&ui, s.core.library_waits());
                 self.session = Some(s);
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
@@ -3794,22 +3799,22 @@ impl App {
         self.read_view(view, true);
     }
 
-    fn files_changed(&mut self) {
+    /// The library starts to wait (for its owner, or a jam's host), or can be read again: then the page in view is.
+    fn library_waits_changed(&mut self) {
         let ui = self.ui();
-        let waiting = self.session.as_ref().is_some_and(|s| s.core.waiting_for_files());
-        if ui.get_waiting_for_files() != waiting {
-            ui.set_waiting_for_files(waiting);
-            let view = ui.get_view();
-            if !waiting && needs_library(view, ui.get_offline_mode()) {
-                self.read_view(view, false);
-            }
+        let waits = self.session.as_ref().and_then(|s| s.core.library_waits());
+        let waited = ui.get_library_waits();
+        library_waits_shown(&ui, waits);
+        let view = ui.get_view();
+        if waited && waits.is_none() && needs_library(view, ui.get_offline_mode()) {
+            self.read_view(view, false);
         }
     }
 
     /// Reads what `view` shows, where it is scrolled to and narrowed by left as they are.
     fn read_view(&mut self, view: View, reuse: bool) {
         let ui = self.ui();
-        if ui.get_waiting_for_files() && needs_library(view, ui.get_offline_mode()) {
+        if ui.get_library_waits() && needs_library(view, ui.get_offline_mode()) {
             ui.set_loading(false);
             ui.set_failed("".into());
             return;
@@ -7287,7 +7292,7 @@ impl App {
     fn place_runs(&self) -> bool {
         match (&self.playback, &self.session) {
             (Playback::Here, Some(s)) => s.engine.status_with(|st| st.runs_now()),
-            _ => self.ui().get_playing(),
+            _ => self.playback.plays(false),
         }
     }
 
@@ -7753,7 +7758,7 @@ impl App {
     /// music playing and Motion not off. Otherwise its thread goes and the last picture stays.
     fn motion_follow(&mut self) {
         let ui = self.ui();
-        let shows = !self.hidden && ui.get_full_player() && ui.get_playing() && !ui.global::<Motion>().get_reduced();
+        let shows = !self.hidden && ui.get_full_player() && self.playback.plays(ui.get_playing()) && !ui.global::<Motion>().get_reduced();
         let Some(moving) = &mut self.moving else { return };
         if !shows {
             moving.playing = None;
@@ -8762,7 +8767,7 @@ impl App {
                 self.output_shown();
             }
             Msg::Remote => {
-                self.files_changed();
+                self.library_waits_changed();
                 self.playback_read();
                 self.devices_shown();
                 self.jam_shown();
@@ -9763,7 +9768,7 @@ impl App {
             }
         }
         self.queue_settings_shown();
-        self.files_changed();
+        self.library_waits_changed();
         self.devices_shown();
         self.profiles_shown();
         let today = crate::look::Today::now();
@@ -11010,7 +11015,7 @@ impl App {
     /// Whether the playing bars move now: the music plays, not waiting for bytes, and Motion is not E-ink.
     fn advancing(&self) {
         let ui = self.ui();
-        ui.global::<crate::Playing>().set_advancing(ui.get_playing() && !ui.get_buffering() && !self.hidden && !self.still);
+        ui.global::<crate::Playing>().set_advancing(self.playback.plays(ui.get_playing()) && !ui.get_buffering() && !self.hidden && !self.still);
     }
 
     /// Syncs the window with what the player shows: this computer's playback and queue, the device's
@@ -11086,9 +11091,9 @@ impl App {
             }
             self.queue = Some(q);
         }
-        // The seek bar steps only while playing.
+        // The seek bar steps only while the song plays, heard here or not.
         self.pace = now.pace;
-        let ticks = playing && !self.hidden;
+        let ticks = self.playback.plays(playing) && !self.hidden;
         if ticks && !self.tick.running() {
             self.seek_step();
         } else if !ticks {
@@ -17916,11 +17921,11 @@ pub(crate) mod tests {
         let (ui, _) = home_section(760.0, ShelfShape::Cards, Some(1));
         ui.set_greeting(crate::words::listen_now().into());
         ui.set_picks_loaded(false); // The profile opens before its owner comes online.
-        let shown = || ElementHandle::find_by_element_type_name(&ui, "FilesWaitNote").any(|e| e.size().height > 0.0);
+        let shown = || ElementHandle::find_by_element_type_name(&ui, "LibraryWaitNote").any(|e| e.size().height > 0.0);
         for (page, name) in [(View::Home, "home"), (View::Favorites, "favorites")] {
             ui.set_view(page);
             for (wait, state) in [(false, "before"), (true, "after")] {
-                ui.set_waiting_for_files(wait);
+                ui.set_library_waits(wait);
                 settle_home();
                 assert_eq!(shown(), wait, "{name}");
                 if page == View::Home {
@@ -17933,6 +17938,13 @@ pub(crate) mod tests {
                 }
             }
         }
+        // A jam's host has yet to let this guest in: only that, and no devices to look through.
+        let words = || ElementHandle::find_by_element_type_name(&ui, "LibraryWaitNote").flat_map(|note| note.query_descendants().match_predicate(|e| e.accessible_label().is_some()).find_all()).filter_map(|e| e.accessible_label()).collect::<Vec<_>>();
+        assert!(words().iter().any(|w| w == "Your devices"), "{:?}", words());
+        ui.set_waits_for_host(true);
+        settle_home();
+        assert!(words().iter().any(|w| w == "Waiting for the host to let you in") && !words().iter().any(|w| w == "Your devices" || w == "On another device"), "{:?}", words());
+        ui.set_waits_for_host(false);
         ui.set_view(View::Downloads);
         settle_home();
         assert!(!shown(), "downloads are on this device");
@@ -17944,7 +17956,7 @@ pub(crate) mod tests {
         ui.set_offline_mode(false);
         settle_home();
         assert!(shown(), "Home needs its owner again");
-        ui.set_waiting_for_files(false);
+        ui.set_library_waits(false);
         ui.set_view(View::Home);
         settle_home();
         assert!(!shown());

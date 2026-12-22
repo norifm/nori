@@ -4,6 +4,7 @@
 use nori_core::ItemKey;
 use std::time::{Duration, Instant};
 
+use nori_core::providers::LibraryWait;
 use nori_core::settings::StoredPrefs;
 use nori_core::{Album, Artist, Song};
 use nori_engine::State;
@@ -955,7 +956,7 @@ fn offline_mode_from_devices_and_back_from_home() {
     let shown = draw(&mut a, 114, 28);
     dump("offline-home", &shown);
     assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
-    a.files_changed(true);
+    a.library_waits_changed(Some(LibraryWait::Owner));
     let shown = draw(&mut a, 114, 28);
     assert!(shown.contains("Downloaded album") && shown.contains("Turn off"), "{shown}");
     key(&mut a, KeyCode::Enter);
@@ -2526,7 +2527,7 @@ fn a_hidden_library_cannot_take_keys_for_the_song_it_used_to_show() {
     a.go(View::Favorites);
     a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(vec![song("one", "First", 100)]))));
     assert!(a.selected().is_some());
-    a.files_changed(true);
+    a.library_waits_changed(Some(LibraryWait::Owner));
     a.cmds.clear();
     let shown = draw(&mut a, 96, 25);
     for code in [KeyCode::Char('m'), KeyCode::Char('f'), KeyCode::Char('x'), KeyCode::Char('R'), KeyCode::Enter] {
@@ -2874,6 +2875,7 @@ fn a_guest_sees_it_waits_its_host_gone_needs_the_plugin_and_songs_skipped_here()
     key(&mut a, KeyCode::Char('Q'));
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Waiting for the host to let you in"), "{s}");
+    assert!(s.contains("Jam · Waiting for the host") && !s.contains("joined") && !s.contains("No one yet"), "who is in there is not known yet:\n{s}");
     let j = a.devices.jam.as_mut().unwrap();
     j.waiting = false;
     j.host_gone = true;
@@ -6735,12 +6737,12 @@ fn the_library_returns_under_the_devices_panel() {
     for (view, request) in [(View::Home, Req::Home), (View::Favorites, Req::Favorites)] {
         let mut a = app();
         a.devices.on = true;
-        a.files_changed(true);
+        a.library_waits_changed(Some(LibraryWait::Owner));
         a.go(view);
         key(&mut a, KeyCode::Char('C'));
         a.cmds.clear();
         let loads = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::Load(request.clone())).count();
-        a.files_changed(false);
+        a.library_waits_changed(None);
         assert_eq!(loads(&a), 0, "no read under the panel");
         key(&mut a, KeyCode::Esc);
         assert_eq!(loads(&a), 1, "read {view:?} after pairing from Devices");
@@ -6749,8 +6751,8 @@ fn the_library_returns_under_the_devices_panel() {
         assert_eq!(loads(&a), 1, "opening and closing the panel does not repeat the read");
 
         a.open_album("record".into(), None);
-        a.files_changed(true);
-        a.files_changed(false);
+        a.library_waits_changed(Some(LibraryWait::Owner));
+        a.library_waits_changed(None);
         assert_eq!(loads(&a), 1, "no read under an album");
         key(&mut a, KeyCode::Esc);
         assert_eq!(loads(&a), 2, "read the list when leaving the album");
@@ -6760,20 +6762,34 @@ fn the_library_returns_under_the_devices_panel() {
 #[test]
 fn the_library_opens_when_the_holder_returns() {
     let mut a = app();
-    a.files_changed(true);
+    a.library_waits_changed(Some(LibraryWait::Owner));
     a.go(View::All);
     let s = draw(&mut a, 96, 25);
     dump("library-wait", &s);
     assert!(s.contains("These files are on another device. Open this profile there"), "{s}");
     let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Library { .. }))).count();
     assert_eq!(loads(&a), 0);
-    a.files_changed(false);
-    a.files_changed(false);
+    a.library_waits_changed(None);
+    a.library_waits_changed(None);
     assert_eq!(loads(&a), 1);
     a.library.all = crate::app::Load::Ready(Vec::new());
-    a.files_changed(true);
-    a.files_changed(false);
+    a.library_waits_changed(Some(LibraryWait::Owner));
+    a.library_waits_changed(None);
     assert_eq!(loads(&a), 2, "the owner could edit a page already shown while away");
+}
+
+#[test]
+fn a_guests_library_opens_when_the_host_lets_them_in() {
+    let mut a = guest();
+    a.library_waits_changed(Some(LibraryWait::Host));
+    a.go(View::Albums);
+    let s = draw(&mut a, 96, 25);
+    dump("library-wait-host", &s);
+    assert!(s.contains("Waiting for the host to let you in") && !s.contains("another device"), "{s}");
+    let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Albums { .. }))).count();
+    assert_eq!(loads(&a), 0);
+    a.library_waits_changed(None);
+    assert_eq!(loads(&a), 1);
 }
 
 #[test]

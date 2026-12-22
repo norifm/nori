@@ -883,6 +883,8 @@ impl Nori {
                 }),
                 "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
                 "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
+                "waiting": view.as_ref().is_some_and(|v| v.waiting),
+                "listsPeople": view.as_ref().is_some_and(|v| v.lists_people()),
                 "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
                 "unplayable": view.as_ref().map_or(Vec::new(), |v| v.unplayable.clone()),
                 "homeOnly": home_only,
@@ -1024,7 +1026,7 @@ fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
 /// Moving the music between the account's devices ("Play on"), through the relay.
 #[wasm_bindgen]
 impl Nori {
-    /// The account's other devices: `{ on, me, here, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
+    /// The account's other devices, and what the library waits for (the core's `LibraryWait`): `{ on, me, here, libraryWaits, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
     /// while the music can move (remote control on, not a jam guest), `me` this browser's id as the
     /// others know it, `here` whether the music plays in this browser (`nori_core::destination`), `active` the id of the device playing while it is another one, `refused` why a device
     /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest, tv }`) words the
@@ -1032,9 +1034,9 @@ impl Nori {
     pub fn devices(&self, kinds: String) -> String {
         let words = crate::sync::kind_words(&kinds);
         self.with(|h| {
-            let waiting = h.core.waiting_for_files();
+            let waits = h.core.library_waits().map(|w| format!("{w:?}"));
             let remote = h.remote().filter(|_| !h.guest);
-            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [], "waitingForFiles": waiting }).to_string() };
+            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [], "libraryWaits": waits }).to_string() };
             let devices = r.devices();
             let names = nori_core::remote::device_names(devices.clone(), r.me(), words);
             let list: Vec<Value> = devices
@@ -1043,7 +1045,7 @@ impl Nori {
                 .map(|(d, name)| json!({ "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused }))
                 .collect();
             let here = matches!(h.destination(), nori_core::destination::Destination::Here { .. });
-            json!({ "on": true, "me": r.id(), "here": here, "waitingForFiles": waiting, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
+            json!({ "on": true, "me": r.id(), "here": here, "libraryWaits": waits, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
         })
         .unwrap_or_else(|| json!({ "on": false, "here": true, "active": null, "list": [] }).to_string())
     }

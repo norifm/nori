@@ -31,7 +31,7 @@
   // The route holds the query: typed here, in the top bar, or reached by a link or Back.
   const page = reading("search", () => route.arg, async (text) => {
     // When the owner returns, allow the same query to run again.
-    if (remote.waitingForFiles) forgetSearch();
+    if (remote.libraryWaits) forgetSearch();
     else await typed(text);
   });
   const query = $derived(route.arg.trim());
@@ -49,7 +49,7 @@
     // Another profile's tiles go as it opens; the new one's come.
     const at = library.opened;
     browse = undefined;
-    if (remote.waitingForFiles) return;
+    if (remote.libraryWaits) return;
     void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
       (b) => at === library.opened && (browse = b),
       () => at === library.opened && (browse = null),

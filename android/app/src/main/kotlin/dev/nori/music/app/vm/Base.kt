@@ -99,7 +99,7 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     /** The library may stay subscribed during a brief outage, even as the owner edits its files. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     protected fun <T> Flow<T>.asLibraryLoad(): StateFlow<Load<T>> =
-        nori.library.filesVersion.flatMapLatest { this@asLibraryLoad }.asLoad()
+        nori.library.readableVersion.flatMapLatest { this@asLibraryLoad }.asLoad()
 
     /** Start paged lists over when the profile reopens or its owner returns. A hidden
      * tab waits until it is shown, so a reconnect cannot fetch every list at once. */
@@ -108,7 +108,7 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
             nori.opens.map { it.second }.distinctUntilChanged().drop(1).collect { reset() }
         }
         viewModelScope.launch {
-            nori.library.filesVersion.drop(1).collectLatest {
+            nori.library.readableVersion.drop(1).collectLatest {
                 items.subscriptionCount.first { it > 0 }
                 reset()
             }

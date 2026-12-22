@@ -2618,6 +2618,11 @@ pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     }
 }
 
+/// The jam of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
+pub fn jam_outside(waits: bool) -> String {
+    if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
+}
+
 /// The jam a guest is in, as the player bar and the queue say it: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
     message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n)).to_string())])

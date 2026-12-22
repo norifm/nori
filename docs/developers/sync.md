@@ -845,6 +845,15 @@ Nothing runs on a device that is not in a jam. The host's room keeps its connect
 wakes, as a paired device does. Paused with the app out of sight, the host sends its own keep-alive
 about once a minute for at most 15 minutes, then lets the connection go. A guest that hears nothing of
 its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
+`JamView::host_gone` stays false for the first 3 seconds, and a page a guest asks for meanwhile waits for
+the host, so a short reconnect shows nowhere.
+
+Quitting nori or opening another profile ends a hosted jam at once. A host whose app went without a word
+(a crash, a phone ending it, a browser tab loaded again) comes back to its jam when nori starts with the
+same profile (`remote/kept_jam.rs`): the same invite, admitted guests, roles, requests and settings. The
+keys and that state are in the app database's `app_kv` table under `hostedJam`, a secret of this device
+as the pairing record is. The host's words and state keys are numbered on from its process instance,
+because guests drop a number they heard. A jam nobody is in any more comes back only within 15 minutes.
 
 The host starts measuring the room clock when the first guest is admitted. Guests waiting for
 approval do not start these measurements. Each listening guest starts when they turn on listening.
@@ -917,7 +926,11 @@ skipped for that guest alone (`JamView::unplayable`). The core gives enums; ever
 Each client draws a jam from `JamView` the same way. `JamView::note` is the one line under the jam's header,
 the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, the host's
 plugin needed away from its network, or for the host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
-me first (`knocking`): the host and its admins. Kotlin reaches both through `jam_note` and `jam_admits`.
+me first (`knocking`): the host and its admins. `JamView::lists_people` says whether to show who joined: a
+guest waiting outside does not know. Kotlin reaches them through `jam_note`, `jam_admits` and
+`jam_lists_people`. `Core::library_waits` says why a page of the library can't be read yet: its files are
+on another device, or the host has yet to let this guest in. Show that instead of the page, and read the
+page once it is over.
 The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the
 jam starts; the client sets them on the jam it just opened, before anyone has the invite. Remote songs
 come from octo-fiesta's providers. `Remote::jam_remote_songs_offered` checks the server's root once

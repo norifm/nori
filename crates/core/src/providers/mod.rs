@@ -1197,6 +1197,16 @@ impl Core {
     }
 }
 
+/// What a profile's library waits for ([`Core::library_waits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibraryWait {
+    /// The device whose files it reads, which offers them no more.
+    Owner,
+    /// The jam's host, or an admin, to let this guest in.
+    Host,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Points the core at saved `profile` through its kind's provider; a jam's guest profile, of
@@ -1220,14 +1230,14 @@ impl Core {
         self.load_favorites_here()
     }
 
-    /// The open profile reads another device's local files and no device is offering them.
-    /// Use the same announcements as a read, without a network probe.
-    pub fn waiting_for_files(&self) -> bool {
-        if !self.paired_files() {
-            return false;
-        }
+    /// What the open profile's library waits for, if anything. Its pages say so and read nothing until then.
+    pub fn library_waits(&self) -> Option<LibraryWait> {
         let remote = self.remote.lock().upgrade();
-        !remote.is_some_and(|r| r.library_available(&None))
+        if self.paired_files() {
+            // The same announcements as a read goes by, without a network probe.
+            return (!remote.is_some_and(|r| r.library_available(&None))).then_some(LibraryWait::Owner);
+        }
+        remote.is_some_and(|r| r.outside()).then_some(LibraryWait::Host)
     }
 
     /// What the profile plays from.

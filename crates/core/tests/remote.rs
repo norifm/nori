@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use nori_core::client::{Client, NetProfile, Starrable};
 use nori_core::library::StarsShown;
-use nori_core::remote::{jam_join, Controls, Press, JamGuests, JamJoin, JamStart, Discovery, Follower, JamAudio, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
+use nori_core::providers::LibraryWait;
+use nori_core::remote::{jam_join, Controls, Press, JamGuests, JamJoin, JamStart, JamView, Discovery, Follower, JamAudio, JamControls, Lead, Listening, Playing, Reach, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
 use nori_core::race::{LyricsPick, LyricsShown};
@@ -567,6 +568,9 @@ impl Relay {
     }
 }
 
+/// Where a host keeps its jam for its app starting again.
+const HOSTED: &str = "hostedJam";
+
 impl Device {
     fn new(relay: &Arc<Relay>, config: ServerConfig, kind: DeviceKind, name: &str) -> Device {
         Device::found(relay, config, kind, name, None)
@@ -647,6 +651,20 @@ impl Device {
         prefs.remote_control = true;
         settings.put(prefs);
         Device::with(relay, ann(), kind, name, None, queue(settings))
+    }
+
+    /// Its app goes without a word (a crash): nothing it does at its end gets out or is kept.
+    fn died(self) {
+        let settings = &self.core.session.settings;
+        let jam = settings.app_value(HOSTED);
+        let (_, net) = self.group.as_ref().expect("its sockets");
+        net.blackhole(true);
+        net.drop_all();
+        self.remote.clone().stop();
+        if let Some(jam) = jam {
+            settings.keep_app_value(HOSTED, jam);
+        }
+        settings.writer.flush();
     }
 
     /// What it sends reaches the sync server late, in order, as over a slow mobile network: every third
@@ -1035,7 +1053,7 @@ fn unpairing_retires_a_library_already_found_on_the_lan() {
     phone.remote.clone().watch(true);
     phone.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
     phone.until("library on the LAN", |r| r.devices().into_iter().find(|d| d.nearby && d.state.as_ref().is_some_and(|s| !s.library.is_empty())));
-    assert!(!phone.core.waiting_for_files());
+    assert!(phone.core.library_waits().is_none());
     // No mDNS goodbye or further poll is needed to stop using this route.
     phone.remote.clone().watch(false);
     let desk_group = &desk.group.as_ref().unwrap().0;
@@ -1043,7 +1061,7 @@ fn unpairing_retires_a_library_already_found_on_the_lan() {
     let target = desk_group.devices().into_iter().find(|d| d.name == "Phone").unwrap();
     assert!(desk_group.remove_device(target.device));
     phone.until("unpaired", |_| phone_group.unpaired_by());
-    phone.until("the device sharing the library is no longer available", |_| phone.core.waiting_for_files().then_some(()));
+    phone.until("the device sharing the library is no longer available", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
     assert!(phone.remote.devices().is_empty(), "the old computer is no longer a playback target");
     let press = phone.sim.run("late favorite", phone.client.star(Starrable::Song, "local-1".into(), true, Arc::new(NoMarks)));
     assert!(matches!(press, Err(nori_core::transport::NetError::LibraryUnconfirmed)));
@@ -1061,12 +1079,12 @@ fn paired_files_keep_profile_and_device_settings_and_follow_the_owner() {
     assert!(!parts.contains(&SettingsPart::Library), "only the owner can rescan");
     assert_eq!(desk.remote.jam_start(), nori_core::remote::JamStart::Unsupported);
     assert_eq!(phone.remote.jam_start(), desk.remote.jam_start(), "a paired library cannot provide guest streams either");
-    assert!(!phone.core.waiting_for_files());
+    assert!(phone.core.library_waits().is_none());
     desk.remote.clone().serve(false);
-    phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
-    assert!(!desk.core.waiting_for_files(), "the original needs no other device");
+    phone.until("library unavailable", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
+    assert!(desk.core.library_waits().is_none(), "the original needs no other device");
     desk.remote.clone().serve(true);
-    phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+    phone.until("library available again", |_| phone.core.library_waits().is_none().then_some(()));
     relay.close();
 }
 
@@ -1097,13 +1115,13 @@ fn a_paired_library_checks_the_shown_pages_again_when_its_owner_returns() {
     assert_eq!(both(), [0, 0]);
     assert!(seen.lock().is_empty(), "a second look uses the kept pages");
     desk.remote.clone().serve(false);
-    phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
+    phone.until("library unavailable", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
     let Page::Found { v } = desk.sim.run("song", desk.client.read_now(PageRead::Search { query: "test".into(), songs: 1, albums: 0, artists: 0 })).unwrap() else { panic!("no song") };
     let id = v.songs[0].id.clone();
     desk.sim.run("like at home", desk.client.star(Starrable::Song, id.clone(), true, Arc::new(NoMarks))).unwrap();
     desk.sim.run("playlist at home", desk.client.write(Change::CreatePlaylist { name: "Away".into(), song_ids: vec![id.clone()] })).unwrap();
     desk.remote.clone().serve(true);
-    phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+    phone.until("library available again", |_| phone.core.library_waits().is_none().then_some(()));
     assert_eq!(both(), [1, 1], "the owner edited both while away");
     seen.lock().clear();
     assert_eq!(both(), [1, 1]);
@@ -1114,10 +1132,10 @@ fn a_paired_library_checks_the_shown_pages_again_when_its_owner_returns() {
     phone.sim.run("remove here", phone.client.star(Starrable::Song, id.clone(), false, Arc::new(NoMarks))).unwrap();
     assert_eq!(count(PageRead::StarredItems), 0);
     desk.remote.clone().serve(false);
-    phone.until("library unavailable again", |_| phone.core.waiting_for_files().then_some(()));
+    phone.until("library unavailable again", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
     desk.sim.run("restore at home", desk.client.star(Starrable::Song, id, true, Arc::new(NoMarks))).unwrap();
     desk.remote.clone().serve(true);
-    phone.until("owner back", |_| (!phone.core.waiting_for_files()).then_some(()));
+    phone.until("owner back", |_| phone.core.library_waits().is_none().then_some(()));
     assert_eq!(count(PageRead::StarredItems), 1, "the current screen gets the restored favorite");
     relay.close();
 }
@@ -1732,9 +1750,9 @@ fn a_paired_library_pages_all_three_kinds_of_favorites_and_just_the_shelf_reques
     // the same connection must not force another ten pages across the relay.
     desk.remote.clone().serve(false);
     nori_core::db::kv_put(&db.lock(), "test-playback", "saved").unwrap();
-    phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
+    phone.until("library unavailable", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
     desk.remote.clone().serve(true);
-    phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+    phone.until("library available again", |_| phone.core.library_waits().is_none().then_some(()));
     sent.lock().clear();
     assert_eq!(shown().songs, got.songs);
     let unchanged = std::mem::take(&mut *sent.lock());
@@ -1745,11 +1763,11 @@ fn a_paired_library_pages_all_three_kinds_of_favorites_and_just_the_shelf_reques
     // One edit while the computer is away should not cost another ten pages.
     for on in [false, true] {
         desk.remote.clone().serve(false);
-        phone.until("library unavailable", |_| phone.core.waiting_for_files().then_some(()));
+        phone.until("library unavailable", |_| (phone.core.library_waits() == Some(LibraryWait::Owner)).then_some(()));
         let id = got.songs[512].id.clone();
         desk.sim.run("edit the owner's list", desk.client.star(Starrable::Song, id.clone(), on, Arc::new(NoMarks))).unwrap();
         desk.remote.clone().serve(true);
-        phone.until("library available again", |_| (!phone.core.waiting_for_files()).then_some(()));
+        phone.until("library available again", |_| phone.core.library_waits().is_none().then_some(()));
         sent.lock().clear();
         let now = shown();
         assert!(now.songs.iter().eq(got.songs.iter().filter(|s| on || s.id != id)));
@@ -5030,6 +5048,115 @@ fn a_jam_with_nobody_listening_keeps_playback_off_the_relay() {
         listener.until("both hear the next song", |r| r.jam_view()?.queue.filter(|q| q.entries.iter().any(|e| e.id == "s5")));
     }
     assert_eq!(host.billed() - before, 1, "one broadcast once everyone can listen");
+    relay.close();
+}
+
+/// The host's app crashes, or its browser tab is loaded again: its jam goes on, with who is in it, their roles
+/// and its settings. One it ended is over, and so is one nobody is in any more that it left long ago.
+#[test]
+fn a_host_whose_app_died_comes_back_to_its_jam() {
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-jam-return");
+    let start = || Device::kept(&relay, &dir, DeviceKind::Desktop, "Host");
+    let host = start();
+    // Paired, so that starting again it is in its group without pairing.
+    let _phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    host.playing(&["s1", "s2"], 0);
+    let invite = opened(&host);
+    let guest = Device::guest(&relay, invite.clone(), "Guest");
+    let you = guest.until("the guest in", |r| r.jam_view().filter(|v| v.queue.is_some())).you;
+    host.until("its guest", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.id == you)));
+    host.remote.clone().jam_act(Op::Promote { member: you.clone(), admin: true });
+    host.remote.clone().jam_ask_first(true);
+    let admin = |v: &JamView| v.members.iter().any(|m| m.id == you && m.role == Role::Admin);
+    guest.until("an admin", |r| r.jam_view().filter(|v| admin(v) && v.ask_first));
+    host.died();
+    guest.until("the host gone", |r| r.jam_view().filter(|v| v.host_gone));
+
+    let host = start();
+    let v = host.until("its jam again", |r| r.jam_view().filter(|v| v.hosting && v.members.len() == 2));
+    assert_eq!(v.link.as_deref(), Some(invite.as_str()), "the same invite");
+    assert!(v.ask_first && admin(&v), "as it was: {:?}", v.members);
+    host.playing(&["s3"], 0);
+    let v = guest.until("the host's next song", |r| r.jam_view().filter(|v| v.queue.as_ref().is_some_and(|q| q.entries.iter().any(|e| e.id == "s3"))));
+    assert!(!v.host_gone && !v.waiting && admin(&v));
+
+    host.remote.clone().jam_close();
+    guest.until("the end", |_| (!guest.ended.lock().is_empty()).then_some(()));
+    host.died();
+    let host = start();
+    relay.sim.pass(Duration::from_secs(10));
+    assert!(host.remote.jam_view().is_none(), "a jam that ended stays over");
+
+    // Alone in it: back within minutes, over after an hour.
+    let invite = opened(&host);
+    host.died();
+    let host = start();
+    assert_eq!(host.until("its empty jam", |r| r.jam_view()).link, Some(invite));
+    host.died();
+    relay.sim.pass(Duration::from_secs(3600));
+    let host = start();
+    relay.sim.pass(Duration::from_secs(10));
+    assert!(host.remote.jam_view().is_none(), "nobody waits for it");
+    assert!(host.core.session.settings.app_value(HOSTED).is_none());
+    relay.close();
+}
+
+/// A guest's first pages open before its host is heard, and later ones while the host reconnects: they wait.
+/// Outside under Ask me first the library says so, and opens once the guest is let in.
+#[test]
+fn a_guests_pages_wait_for_its_host() {
+    use nori_core::cache_policy::{Page, Read as PageRead};
+    use nori_core::settings::ServerKind;
+    let relay = Relay::new();
+    let dir = nori_testdir::TempDir::new("remote-guest-pages");
+    std::fs::write(dir.join("one.flac"), nori_local::testing::flac(440., &["TITLE=One", "ALBUM=Home", "ARTIST=Test"], None)).unwrap();
+    let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.core.session.settings.change(|p| {
+        let local = SavedServer { id: "local".into(), name: "Files".into(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() };
+        StoredPrefs { servers: p.servers.iter().cloned().chain([local]).collect(), ..p.clone() }
+    });
+    desk.reopen(&relay, DeviceKind::Desktop, "Desk", ServerKind::Local);
+    assert_eq!(desk.sim.run("scan", desk.client.sync_library()).unwrap().songs, 1);
+    let invite = opened(&desk);
+    let read = || PageRead::Search { query: "One".into(), songs: 5, artists: 0, albums: 0 };
+    let found = |page: Result<Page, nori_core::transport::NetError>| {
+        let Ok(Page::Found { v }) = page else { panic!("no page: {:?}", page.err()) };
+        v.songs.iter().map(|s| s.title.clone()).collect::<Vec<_>>()
+    };
+
+    let guest = Device::guest(&relay, invite.clone(), "Guest");
+    assert!(guest.remote.jam_view().is_none_or(|v| !v.lists_people()), "nobody is known before the host is heard");
+    assert_eq!(guest.core.library_waits(), None);
+    assert_eq!(found(guest.sim.run("a page read at joining", guest.client.read_now(read()))), ["One"]);
+    assert!(guest.remote.jam_view().is_some_and(|v| v.lists_people()));
+
+    // The host's connection drops for 2 seconds: no word of it, and a page asked for then still comes.
+    let (_, net) = desk.group.as_ref().unwrap();
+    net.blackhole(true);
+    net.drop_all();
+    relay.sim.pass(Duration::from_secs(1));
+    let back = async {
+        relay.sim.sleep(Duration::from_secs(1)).await;
+        assert!(guest.remote.jam_view().is_some_and(|v| !v.host_gone), "a short drop is not told");
+        net.blackhole(false);
+    };
+    let (page, _) = guest.sim.run("a page across the host's reconnect", futures_util::future::join(guest.client.read_now(read()), back));
+    assert_eq!(found(page), ["One"]);
+
+    desk.remote.clone().jam_ask_first(true);
+    let late = Device::guest(&relay, invite, "Late");
+    let v = late.until("waiting", |r| r.jam_view().filter(|v| v.waiting));
+    assert!(!v.lists_people());
+    assert_eq!(late.core.library_waits(), Some(LibraryWait::Host));
+    let let_in = async {
+        relay.sim.sleep(Duration::from_secs(5)).await;
+        desk.remote.clone().jam_act(Op::Admit { member: v.you.clone(), accept: true });
+    };
+    let (page, _) = late.sim.run("a page asked for outside", futures_util::future::join(late.client.read_now(read()), let_in));
+    assert_eq!(found(page), ["One"]);
+    assert_eq!(late.core.library_waits(), None);
+    assert!(late.remote.jam_view().is_some_and(|v| v.lists_people()));
     relay.close();
 }
 

@@ -102,6 +102,20 @@ impl JamSeal {
         Some(JamSeal { key: bytes32(key)?, host, signer: None, session: JamSession([0; 16]), lock: Lock::new(), signed: AtomicU64::new(0) })
     }
 
+    /// What [`JamSeal::resuming`] makes the seal of a jam hosted here from again: the jam's key and the
+    /// host's private key, a secret of this device. None on a guest's.
+    pub fn kept_text(&self) -> Option<String> {
+        Some(format!("{} {}", b64(&self.key), b64(self.signer.as_ref()?.as_bytes())))
+    }
+
+    /// The seal of a jam this device hosted before its app started again, as [`JamSeal::kept_text`] wrote
+    /// it. Its words are numbered from `after`, past every one it said before: guests drop a number heard.
+    pub fn resuming(kept: &str, after: u64) -> Option<JamSeal> {
+        let (key, signer) = kept.split_once(' ')?;
+        let signer = SigningKey::from_bytes(&bytes32(signer)?);
+        Some(JamSeal { key: bytes32(key)?, host: signer.verifying_key(), signer: Some(signer), session: JamSession(random()), lock: Lock::new(), signed: AtomicU64::new(after) })
+    }
+
     pub fn key_text(&self) -> String {
         b64(&self.key)
     }

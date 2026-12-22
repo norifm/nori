@@ -5683,12 +5683,15 @@ component EmptyNote inherits VerticalLayout {
     }
 }
 
-component FilesWaitNote inherits EmptyNote {
+// Instead of a library that can't be read yet: its files are on another device, or a Jam's host has yet to
+// let this guest in.
+component LibraryWaitNote inherits EmptyNote {
+    in property <bool> host;
     callback devices;
-    icon: Icons.computer;
-    title: L10n.t("On another device");
-    line: L10n.t("These files are on another device. Open this profile there, and keep sync and remote control on for both devices.");
-    HorizontalLayout {
+    icon: root.host ? Icons.community : Icons.computer;
+    title: root.host ? L10n.t("Waiting for the host to let you in") : L10n.t("On another device");
+    line: root.host ? "" : L10n.t("These files are on another device. Open this profile there, and keep sync and remote control on for both devices.");
+    if !root.host: HorizontalLayout {
         alignment: center;
         TextButton {
             text: L10n.t("Your devices");
@@ -6709,7 +6712,7 @@ component JamHeader inherits VerticalLayout {
         }
         Text {
             horizontal-stretch: 1;
-            text: Jam.guest ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Your Jam");
+            text: !Jam.guest ? L10n.t("Your Jam") : Jam.host != "" ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
             color: Theme.text;
             font-size: 15px;
             font-weight: 700;
@@ -6803,7 +6806,7 @@ component JamHeader inherits VerticalLayout {
         }
     }
     // Who listens: their avatars overlapping and how many; the people popover on a click.
-    HorizontalLayout {
+    if Jam.listening != "": HorizontalLayout {
         height: 34px;
         spacing: Jam.people.length == 0 ? 0px : 8px;
         padding-left: 4px;
@@ -11803,9 +11806,11 @@ export component AppWindow inherits Window {
     pure callback pick-art([string], int) -> image;
 
     in property <[Shelf]> shelves;
-    in property <bool> waiting-for-files;
-    out property <bool> waiting-home: root.waiting-for-files && !root.offline-mode;
-    property <bool> waiting-list: root.waiting-for-files && root.list-empty
+    // The library can't be read yet; `waits-for-host` while a Jam's host has to let this guest in.
+    in property <bool> library-waits;
+    in property <bool> waits-for-host;
+    out property <bool> waiting-home: root.library-waits && !root.offline-mode;
+    property <bool> waiting-list: root.library-waits && root.list-empty
         && (root.view == View.all || root.view == View.albums || root.view == View.artists
             || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
     in property <string> show-all-text;
@@ -13550,7 +13555,8 @@ export component AppWindow inherits Window {
                             if root.waiting-home: HorizontalLayout {
                                 padding-top: 40px;
                                 alignment: center;
-                                FilesWaitNote {
+                                LibraryWaitNote {
+                                    host: root.waits-for-host;
                                     width: min(460px, parent.width - 2 * home.gutter);
                                     devices => { root.setting-action("your-devices"); }
                                 }
@@ -16720,7 +16726,8 @@ export component AppWindow inherits Window {
                 }
 
                 // A list that came back empty, or that the filter left nothing of.
-                if root.waiting-list: FilesWaitNote {
+                if root.waiting-list: LibraryWaitNote {
+                    host: root.waits-for-host;
                     x: (parent.width - self.width) / 2;
                     width: min(460px, parent.width * 0.8);
                     devices => { root.setting-action("your-devices"); }

@@ -135,17 +135,17 @@ try {
       await until(() => window.nori.page === "home");
     };
     await openProfile("Rehearsals");
-    check(await until(() => document.querySelector(".files-wait a")) && !(await ask("local_waits")), "the closed library points to Your devices without asking for a folder");
+    check(await until(() => document.querySelector(".library-wait a")) && !(await ask("local_waits")), "the closed library points to Your devices without asking for a folder");
     await shot("files-away");
     await page.evaluate(() => (location.hash = "#/favorites"));
-    check(await until(() => window.nori.page === "favorites" && document.querySelector(".files-wait")), "favorites wait for the owner too");
+    check(await until(() => window.nori.page === "favorites" && document.querySelector(".library-wait")), "favorites wait for the owner too");
     await desk.ask("sync off");
     await desk.ask("open");
     check(await desk.until("like Morning Light", /^like Morning Light$/), "the owner likes a song");
     check(await desk.until("favorites", /Morning Light/), "the owner keeps the change while sync is off");
-    check(await page.$(".files-wait"), "the library stays private while the owner has sync off");
+    check(await page.$(".library-wait"), "the library stays private while the owner has sync off");
     await desk.ask("sync on");
-    check(await until(() => !document.querySelector(".files-wait") && document.body.innerText.includes("Morning Light")), "the owner's favorites open automatically");
+    check(await until(() => !document.querySelector(".library-wait") && document.body.innerText.includes("Morning Light")), "the owner's favorites open automatically");
     await page.reload({ waitUntil: "load" });
     check(await until(() => document.body.innerText.includes("Morning Light"), undefined, 60000), "the paired library also opens on a reload");
     check(JSON.parse(await ask("profiles")).picks, "the owner's library keeps profile management available");
@@ -155,7 +155,7 @@ try {
     await page.evaluate(() => (location.hash = "#/albums"));
     const observe = await page.evaluateOnNewDocument(() => {
       const frame = () => {
-        if (document.querySelector(".files-wait button")) window.sawConnect = true;
+        if (document.querySelector(".library-wait button")) window.sawConnect = true;
         else if (!window.nori?.playerReadyAt) requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
@@ -171,10 +171,10 @@ try {
     const save = await page.evaluateOnNewDocument(() => Object.defineProperty(navigator.connection, "saveData", { value: true }));
     await page.reload({ waitUntil: "load" });
     await page.removeScriptToEvaluateOnNewDocument(save.identifier);
-    check(await until(() => window.nori.playerEarly === false && document.querySelector(".files-wait button")), "Data Saver offers to connect without loading the player");
+    check(await until(() => window.nori.playerEarly === false && document.querySelector(".library-wait button")), "Data Saver offers to connect without loading the player");
     check(!(await page.$(".page-head .find")), "favorites hide unavailable actions before connecting");
     check(await page.evaluate(() => window.nori.playerReadyAt === undefined) && !(await ask("local_waits")), "the paired folder stays on its owner");
-    await page.click(".files-wait button");
+    await page.click(".library-wait button");
     check(await until(() => window.nori.playerReadyAt !== undefined && document.body.innerText.includes("Morning Light"), undefined, 60000), "Connect opens the same favorites without starting playback");
 
     // Leave the browser on an older order, then retry from the version the owner kept.

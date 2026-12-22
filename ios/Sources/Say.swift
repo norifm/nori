@@ -1042,6 +1042,8 @@ enum Say {
 
     // Jams, from the desktop's words.rs (jam_*).
     static var jamGuest: String { L("Jam") }
+    /// Under the profile of a jam joined here.
+    static var guest: String { L("Guest") }
     static var joinJam: String { L("Join a Jam") }
     static var offlineMode: String { L("Offline mode") }
     static var homeOffline: String { L("Offline mode: downloads only") }
@@ -1126,17 +1128,19 @@ enum Say {
     static var playingHere: String { L("Playing Here") }
     static var youAskedFor: String { L("You Asked For") }
     static var asked: String { L("Asked") }
-    static func jamOf(_ host: String) -> String { LF("%@’s Jam", host) }
+    static func jamOf(_ host: String) -> String { host.isEmpty ? "Jam" : LF("%@’s Jam", host) }
     static func listening(_ n: Int) -> String { n == 0 ? L("No one yet") : LF("%lld joined", n) }
     /// The jam on the player: "Jam · Desk · 2 joined".
     static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host, listening(n)) }
+    /// The jam of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
+    static func jamOutside(waits: Bool) -> String { waits ? "Jam · " + L("Waiting for the host") : "Jam" }
     /// A jam guest paused its own listening; play joins the jam again.
     static var jamPausedHere: String { L("Paused here · Jam still playing") }
     static func waitingFor(_ host: String) -> String { LF("Waiting for %@", host) }
     /// The line under a guest's jam, by `nori_ios_jam` note code.
     static func jamNote(_ code: Int, host: String, plugin: String) -> String? {
         switch code {
-        case 1: return L("Waiting for the host to let you in")
+        case 1: return jamWaitingToJoin
         case 2: return L("The host is gone. The Jam ends in 5 minutes unless they come back.")
         case 3: return LF("Paused by %@", host)
         // Plugins can't run on the iPod: none to install.
@@ -1144,6 +1148,7 @@ enum Say {
         default: return nil
         }
     }
+    static var jamWaitingToJoin: String { L("Waiting for the host to let you in") }
     static func jamKnocking(_ name: String) -> String { LF("%@ wants to join", name) }
     static var jamLetIn: String { L("Let in") }
     static var jamRefuse: String { L("Decline") }

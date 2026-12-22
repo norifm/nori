@@ -240,6 +240,7 @@
 "Go to artist" = "前往艺人";
 "Graphic" = "图形";
 "Group" = "群组";
+"Guest" = "访客";
 "HTTP headers" = "HTTP 标头";
 "Headphone presets" = "耳机预设";
 "Headphone sound" = "耳机音效";
@@ -694,6 +695,7 @@
 "Waiting for %@" = "正在等待 %@";
 "Waiting for %@ to confirm…" = "正在等待 %@ 确认…";
 "Waiting for a network" = "正在等待网络";
+"Waiting for the host" = "正在等待主持人";
 "Waiting for the host to let you in" = "正在等待主持人允许加入";
 "Waiting for the server…" = "正在等待服务器…";
 "Waiting nearby" = "在附近等待配对";

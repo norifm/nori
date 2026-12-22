@@ -34,13 +34,13 @@
 
   function edited(text: string) {
     query = text;
-    open = !remote.waitingForFiles && !!query.trim();
+    open = !remote.libraryWaits && !!query.trim();
     walk(-1);
     if (route.top === "search") searchFor(query);
-    if (!remote.waitingForFiles) void typed(query);
+    if (!remote.libraryWaits) void typed(query);
   }
 
-  const shown = $derived(open && !remote.waitingForFiles && !!query.trim() && route.top !== "search");
+  const shown = $derived(open && !remote.libraryWaits && !!query.trim() && route.top !== "search");
   const lines = $derived(found?.preview ?? []);
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
@@ -159,7 +159,7 @@
       oninput={(e) => edited(e.currentTarget.value)}
       onfocus={() => {
         focused = true;
-        open = !remote.waitingForFiles && route.top !== "search" && !!query.trim();
+        open = !remote.libraryWaits && route.top !== "search" && !!query.trim();
         if (open) void typed(query);
       }}
       onblur={() => (focused = false)}

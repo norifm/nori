@@ -165,6 +165,10 @@ export type Jam = {
   askFirst: boolean;
   /** Who knocks under Ask me first, for the host and its admins. */
   knocking: { id: string; name: string }[];
+  /** This guest waits to be let in. */
+  waiting: boolean;
+  /** Who joined is known: a guest hears it once it is in. */
+  listsPeople: boolean;
   /** The line under the jam's header (the core's `JamNote`). */
   note: { kind: "Waiting" | "HostGone" | "Paused" | "NeedsPlugin" | "RequestsOnly" | "Unreachable"; host?: string; plugin?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" | "SameNetworkOnly" | "NoPlugin" } | null;
   /** The host's songs this guest can't get, by id: skipped here. */
@@ -173,7 +177,7 @@ export type Jam = {
   homeOnly: string | null;
 };
 
-export type Devices = { on: boolean; waitingForFiles?: boolean; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
+export type Devices = { on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
 
 export type SettingRow = {
   item:
@@ -227,7 +231,7 @@ export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking
  * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
  * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
  * `syncOff` when Sync this profile is off for it, `elsewhere` for files held by another device. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

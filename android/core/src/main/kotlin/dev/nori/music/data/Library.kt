@@ -569,10 +569,10 @@ class Library(
     /** Another profile is active: the seals shown are its core's to answer. */
     fun onProfileChanged() = marksMoved()
 
-    private val _filesVersion = MutableStateFlow(0)
-    /** A returning owner's catalog can have different songs, even when the profile never closed. */
-    val filesVersion: StateFlow<Int> = _filesVersion.asStateFlow()
-    fun filesReturned() = _filesVersion.update { it + 1 }
+    private val _readableVersion = MutableStateFlow(0)
+    /** The library can be read again: its owner is back, with songs that may be others, or a jam's host let this guest in. */
+    val readableVersion: StateFlow<Int> = _readableVersion.asStateFlow()
+    fun readable() = _readableVersion.update { it + 1 }
 
     /** The account acts as another (the core dropped what it kept of the one before): hearts and lists are read again. */
     fun onAccountChanged() {

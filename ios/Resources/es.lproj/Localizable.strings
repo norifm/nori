@@ -240,6 +240,7 @@
 "Go to artist" = "Ir al artista";
 "Graphic" = "Gráfico";
 "Group" = "Grupo";
+"Guest" = "Invitado";
 "HTTP headers" = "Cabeceras HTTP";
 "Headphone presets" = "Presets de auriculares";
 "Headphone sound" = "Sonido en auriculares";
@@ -694,6 +695,7 @@
 "Waiting for %@" = "Esperando a %@";
 "Waiting for %@ to confirm…" = "Esperando a que %@ confirme…";
 "Waiting for a network" = "Esperando una red";
+"Waiting for the host" = "Esperando al anfitrión";
 "Waiting for the host to let you in" = "Esperando a que el anfitrión te deje entrar";
 "Waiting for the server…" = "Esperando al servidor…";
 "Waiting nearby" = "Esperando cerca";

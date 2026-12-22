@@ -1689,6 +1689,11 @@ pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n))
 }
 
+/// The strip of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
+pub fn jam_outside(waits: bool) -> String {
+    if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
+}
+
 /// A guest's strip: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
     message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_listening(n))])

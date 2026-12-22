@@ -59,14 +59,15 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
     val title: @Composable () -> Unit = {
         LargeTitle(say.listenNow, trailing = { ProfileButton(settings) { nav.settingsGroup("servers") } })
     }
-    val waiting by actions.waitingForFiles.collectAsStateWithLifecycle()
+    val waits by actions.libraryWaits.collectAsStateWithLifecycle()
     val prefs by settings.prefs.collectAsStateWithLifecycle()
-    if (waiting && !prefs.offlineMode) {
+    val wait = waits
+    if (wait != null && !prefs.offlineMode) {
         val frame = LocalFirstFrame.current
         androidx.compose.runtime.SideEffect { frame.claim(true) }
         LazyColumn(Modifier.pageToEdges().underStatusBar(), contentPadding = pagePadding(LocalChromeInset.current + Space.gutter, top = LocalStatusRoom.current)) {
             item(key = "title") { title() }
-            item { WaitingForFiles() }
+            item { LibraryWaiting(wait) }
         }
         return
     }

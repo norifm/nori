@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use nori_core::client::Starrable;
 use crate::app::Seals;
+use nori_core::providers::LibraryWait;
 use nori_core::search::SearchShown;
 use nori_core::sketch::{Art as Pictured, Reading, Sketch};
 use nori_core::{Keyed, Song};
@@ -490,7 +491,7 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Playing => h::PLAYING,
         };
     }
-    if app.waiting_for_files() {
+    if app.library_waits().is_some() {
         return h::FILES_AWAY;
     }
     let filtering = app.page().is_none() && app.library.find.typing || app.page().and_then(Page::find).is_some_and(|f| f.typing);
@@ -544,8 +545,12 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if !app.pages.is_empty() {
         return page(f, inner, app, t, focused);
     }
-    if app.waiting_for_files() {
+    if let Some(wait) = app.library_waits() {
         let title = if app.view == View::Home { crate::text::listen_now() } else { app.view.name() };
+        if wait == LibraryWait::Host {
+            let body = heading(f, inner, title, "", t);
+            return empty(f, body, t, tr("Waiting for the host to let you in"));
+        }
         let body = heading(f, inner, title, tr("On another device"), t);
         return empty(f, body, t, tr("These files are on another device. Open this profile there, and keep sync and remote control on for both devices."));
     }

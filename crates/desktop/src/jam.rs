@@ -46,6 +46,7 @@ pub struct Shown {
     /// The host's: every request waiting; a guest's: its own.
     pub asks: Vec<JamAsk>,
     pub strip: String,
+    /// How many joined; empty while a guest does not know (it waits to be let in).
     pub listening: String,
     /// The host's name.
     pub host: String,
@@ -80,8 +81,13 @@ pub fn shown(v: &JamView) -> Shown {
         })
         .collect();
     let asked = if v.hosting { HashSet::new() } else { v.asks().map(|p| p.song.id.clone()).collect() };
-    let strip = if v.hosting { words::jam_strip(people.len()) } else { words::jam_guest_strip(&host, people.len()) };
-    Shown { strip, listening: words::jam_listening(people.len()), people, asks, host, asked, knocking, note }
+    let listening = if v.lists_people() { words::jam_listening(people.len()) } else { String::new() };
+    let strip = match () {
+        _ if v.hosting => words::jam_strip(people.len()),
+        _ if v.lists_people() => words::jam_guest_strip(&host, people.len()),
+        _ => words::jam_outside(v.waiting),
+    };
+    Shown { strip, listening, people, asks, host, asked, knocking, note }
 }
 
 /// The invite link as a QR code, a pixel a module (app.slint scales it up unsmoothed).
