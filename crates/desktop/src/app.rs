@@ -3106,7 +3106,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_autoeq_download, h, |a| a.autoeq_download());
     on!(ui.on_eq_profile_apply, h, |a, i| a.profile_apply(i.max(0) as usize));
     on!(ui.on_eq_profile_delete, h, |a, name| a.profile_delete(&name));
-    on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name));
+    on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name, false));
+    on!(ui.on_eq_profile_replace, h, |a, name| a.profile_save(&name, true));
+    on!(ui.on_eq_paste, h, |a, text| a.eq_paste(text.into()));
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
         ui.set_eq_curve_w(w);
@@ -8876,6 +8878,7 @@ impl App {
                             if let Some(change) = change {
                                 self.on_session(|s| s.applied(change.effect));
                             }
+                            ui.set_eq_chosen(-1);
                             words::autoeq_applied(&name)
                         }
                         Err(e) => words::sound_error(&e).into(),
@@ -10460,11 +10463,30 @@ impl App {
             "auto-preamp" => Some(SoundTool::AutoPreamp { automatic: true }),
             "manual-preamp" => Some(SoundTool::AutoPreamp { automatic: false }),
             "remove-band" => Some(SoundTool::RemoveBand { index: i as u32 }),
+            "add-band" => Some(SoundTool::AddBand { freq: 1000.0, gain_db: 0.0 }),
             "reset" => Some(SoundTool::ResetBands),
             _ => None,
         };
         if let Some(tool) = tool {
             self.sound_tool(tool);
+        }
+    }
+
+    /// Makes the preset in `text` the equalizer and closes its dialog, which stays with why when it can't.
+    fn eq_paste(&mut self, text: String) {
+        use nori_core::settings::SoundError;
+        let ui = self.ui();
+        match self.root.app.settings.sound_tool(nori_core::settings_store::SoundTool::Import { text }) {
+            Ok(change) => {
+                if let Some(change) = change {
+                    self.on_session(|s| s.applied(change.effect));
+                }
+                ui.set_eq_paste_open(false);
+                ui.set_eq_chosen(-1);
+                self.settings_shown();
+            }
+            Err(SoundError::NoFilters) => ui.set_eq_paste_note(crate::i18n_gen::tr("No filters found in that text").into()),
+            Err(e) => ui.set_eq_paste_note(words::sound_error(&e).into()),
         }
     }
 
@@ -10549,7 +10571,7 @@ impl App {
         ui.set_eq_autoeq_count(count as i32);
         ui.set_eq_autoeq_search_words(words::autoeq_search(count).into());
         self.profiles = s.core.profiles().unwrap_or_default();
-        let lines = self.profiles.iter().map(|p| crate::EqLine { title: p.name.as_str().into(), detail: words::profile_use(&p.outputs).into() }).collect::<Vec<_>>();
+        let lines = self.profiles.iter().map(|p| crate::EqLine { title: p.name.as_str().into(), detail: words::profile_use(&p.outputs).into(), loss: words::profile_loss(&p.outputs).into() }).collect::<Vec<_>>();
         ui.set_eq_profiles(ModelRc::new(VecModel::from(lines)));
         // Nothing searched: the curves that may be the headphones playing now, best first.
         if self.autoeq_query.trim().is_empty() {
@@ -10561,7 +10583,7 @@ impl App {
     }
 
     fn show_autoeq_hits(&self) {
-        let lines = self.autoeq_hits.iter().map(|e| crate::EqLine { title: e.name.as_str().into(), detail: words::autoeq_caption(e).into() }).collect::<Vec<_>>();
+        let lines = self.autoeq_hits.iter().map(|e| crate::EqLine { title: e.name.as_str().into(), detail: words::autoeq_caption(e).into(), ..Default::default() }).collect::<Vec<_>>();
         self.ui().set_eq_autoeq_hits(ModelRc::new(VecModel::from(lines)));
     }
 
@@ -10626,10 +10648,19 @@ impl App {
         self.settings_shown();
     }
 
-    fn profile_save(&mut self, name: &str) {
+    /// Saves this sound as profile `name`. A name already saved is asked about first, unless `replace` is the
+    /// yes to that.
+    fn profile_save(&mut self, name: &str, replace: bool) {
         let name = name.trim();
         let (Some(s), Some(prefs)) = (&self.session, self.root.app.settings.current()) else { return };
         if name.is_empty() {
+            return;
+        }
+        if let Some(taken) = self.profiles.iter().find(|p| p.name == name).filter(|_| !replace) {
+            let ui = self.ui();
+            ui.set_eq_profile_note("".into());
+            ui.set_eq_profile_replace_line(words::profile_replace(&taken.outputs).into());
+            ui.set_eq_profile_replacing(name.into());
             return;
         }
         if let Err(e) = s.core.profile_save_sound(name.to_string(), prefs.sound()) {
@@ -12519,6 +12550,99 @@ pub(crate) mod tests {
         shown(&["Travel", "Studio"]);
         click("Delete");
         assert_eq!(*deleted.borrow(), ["Studio"]);
+        chord(ui, &[], slint::platform::Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open());
+    }
+
+    #[test]
+    fn choosing_a_graphic_band_leaves_output_where_it_is() {
+        use i_slint_backend_testing::ElementHandle;
+        // Wide, and narrow enough for a LevelRow to stack its label over its slider.
+        for width in [1280.0, 420.0] {
+            let rig = super::search_tests::rig(width, 1000.0, true);
+            let ui = &rig.ui;
+            crate::words::bind(ui.global::<crate::L10n>());
+            crate::eq::fill(ui, &nori_core::settings::StoredPrefs { eq_enabled: true, ..Default::default() });
+            ui.set_view(View::Equalizer);
+            rig.settle();
+            let output = || ElementHandle::find_by_accessible_label(ui, "Output").next().expect("Output shows").absolute_position().y;
+            let before = output();
+            ui.set_eq_chosen(2);
+            rig.settle();
+            assert!(ElementHandle::find_by_accessible_label(ui, "Gain +").next().is_some(), "the band's controls show");
+            assert_eq!(output(), before, "{width} wide");
+        }
+    }
+
+    #[test]
+    fn a_taken_profile_name_is_asked_about_and_escape_goes_back_to_it() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::Key;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        ui.on_trimmed(|s| s.trim().into());
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (saves, replaces, weak) = (heard.clone(), heard.clone(), ui.as_weak());
+        ui.on_eq_profile_save(move |name| {
+            saves.borrow_mut().push(format!("save {name}"));
+            weak.unwrap().set_eq_profile_replacing(name);
+        });
+        ui.on_eq_profile_replace(move |name| replaces.borrow_mut().push(format!("replace {name}")));
+        ui.set_eq_panel(crate::EqPanel::Profiles);
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        click("Save the sound as…");
+        for key in "Studio".chars() {
+            chord(ui, &[], key.to_string());
+        }
+        chord(ui, &[], Key::Return);
+        rig.settle();
+        chord(ui, &[], Key::Escape);
+        rig.settle();
+        assert!(ui.get_dialog_open() && ui.get_eq_profile_replacing().is_empty(), "Escape answers no and keeps the dialog");
+        chord(ui, &[], Key::Return);
+        rig.settle();
+        click("Replace");
+        assert_eq!(*heard.borrow(), ["save Studio", "save Studio", "replace Studio"], "the name stayed to send again");
+        chord(ui, &[], Key::Escape);
+        rig.settle();
+        assert!(!ui.get_dialog_open(), "Escape closes it with the name's field gone");
+    }
+
+    #[test]
+    fn a_pasted_preset_is_typed_at_once_and_sent_as_it_is() {
+        use i_slint_backend_testing::ElementHandle;
+        let rig = super::search_tests::rig(502.0, 620.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        crate::eq::fill(ui, &Default::default());
+        ui.on_trimmed(|s| s.trim().into());
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = sent.clone();
+        ui.on_eq_paste(move |text| heard.borrow_mut().push(text.to_string()));
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        let click = |label| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("{label} shows"));
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        click("Paste a preset");
+        click("Import");
+        for key in ["a", "\n", "b"] {
+            chord(ui, &[], key);
+        }
+        rig.settle();
+        click("Import");
+        assert_eq!(*sent.borrow(), ["a\nb"], "nothing sent while empty; Enter is a new line");
         chord(ui, &[], slint::platform::Key::Escape);
         rig.settle();
         assert!(!ui.get_dialog_open());
