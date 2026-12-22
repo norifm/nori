@@ -6693,6 +6693,47 @@ component Avatar inherits Rectangle {
 }
 
 
+// Someone who knocks at the jam under Ask me first: let in or turned away.
+component KnockRow inherits Rectangle {
+    in property <JamPerson> who;
+    in property <int> place;
+    height: 44px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 2px;
+        spacing: 8px;
+        Avatar {
+            y: (parent.height - self.height) / 2;
+            side: 28px;
+            initial: root.who.initial;
+            place: root.place;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.who.role;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            // A device's long name takes a second line, so what it wants is read too.
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.xmark;
+            accessible-label: L10n.t("Decline");
+            clicked => { Jam.admit(root.who.id, false); }
+        }
+        RoundButton {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.check;
+            lit: true;
+            accessible-label: L10n.t("Let in");
+            clicked => { Jam.admit(root.who.id, true); }
+        }
+    }
+}
+
 // The jam over the queue, as Music's SharePlay and Spotify's Jam put it: who joined (their avatars and how
 // many), the invite (a QR code and the link, in a popover), ending it, and the songs asked for, each to
 // accept or refuse.
@@ -6772,42 +6813,9 @@ component JamHeader inherits VerticalLayout {
             wrap: word-wrap;
         }
     }
-    for k[i] in Jam.knocking: Rectangle {
-        height: 44px;
-        HorizontalLayout {
-            padding-left: 4px;
-            padding-right: 2px;
-            spacing: 8px;
-            Avatar {
-                y: (parent.height - self.height) / 2;
-                side: 28px;
-                initial: k.initial;
-                place: i;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: k.role;
-                color: Theme.text;
-                font-size: 13px;
-                vertical-alignment: center;
-                // A device's long name takes a second line, so what it wants is read too.
-                wrap: word-wrap;
-                overflow: elide;
-            }
-            RoundButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.xmark;
-                accessible-label: L10n.t("Decline");
-                clicked => { Jam.admit(k.id, false); }
-            }
-            RoundButton {
-                y: (parent.height - self.height) / 2;
-                glyph: Icons.check;
-                lit: true;
-                accessible-label: L10n.t("Let in");
-                clicked => { Jam.admit(k.id, true); }
-            }
-        }
+    for k[i] in Jam.knocking: KnockRow {
+        who: k;
+        place: i;
     }
     // Who listens: their avatars overlapping and how many; the people popover on a click.
     if Jam.listening != "": HorizontalLayout {
@@ -6939,9 +6947,12 @@ component JamHeader inherits VerticalLayout {
         x: 0;
         y: 34px;
         width: root.width;
+        // Its own height again once whoever knocked is answered: the code stays where it was.
+        height: code.preferred-height;
         close-policy: close-on-click-outside;
-        Popover {
+        code := Popover {
             VerticalLayout {
+                alignment: start;
                 padding: 18px;
                 spacing: 12px;
                 Text {
@@ -7004,6 +7015,16 @@ component JamHeader inherits VerticalLayout {
                             Jam.copy-link();
                             invite.close();
                         }
+                    }
+                }
+                // Whoever scans it knocks: answered here, under the code still shown. The first three, as the
+                // popover has to fit a short window; the rest move up as these are answered.
+                if Jam.knocking.length > 0: VerticalLayout {
+                    for k[i] in Jam.knocking: KnockRow {
+                        who: k;
+                        place: i;
+                        visible: i < 3;
+                        height: i < 3 ? 44px : 0px;
                     }
                 }
             }

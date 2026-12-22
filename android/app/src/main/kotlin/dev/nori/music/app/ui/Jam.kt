@@ -377,6 +377,20 @@ internal fun LinkCode(link: String, hint: String, homeOnly: String? = null) {
     }
 }
 
+/** Who knocks, in a sheet: with the people in the jam, and over the invite's code its host shows them. */
+@Composable
+internal fun Knocks(j: JamView) {
+    val vm: RemoteViewModel = viewModel()
+    if (remember(j) { dev.nori.music.ffi.jamAdmits(j) }) j.knocking.forEach { m ->
+        key(m.id) {
+            Person(m, null, words(dev.nori.music.core.R.string.jam_knocking, m.name)) {
+                IconButton({ vm.admit(m.id, false) }) { Icon(Iconoir.Xmark, words(R.string.jam_decline), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                IconButton({ vm.admit(m.id, true) }) { Icon(Iconoir.Check, words(R.string.jam_let_in), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun roleName(role: Role): String = words(
     when (role) {
@@ -403,14 +417,7 @@ internal fun JamControls(j: JamView, onInvite: () -> Unit = {}, onSettings: () -
             }
         }
         SectionTitle(words(R.string.jam_people))
-        if (remember(j) { dev.nori.music.ffi.jamAdmits(j) }) j.knocking.forEach { m ->
-            key(m.id) {
-                Person(m, null, words(dev.nori.music.core.R.string.jam_knocking, m.name)) {
-                    IconButton({ vm.admit(m.id, false) }) { Icon(Iconoir.Xmark, words(R.string.jam_decline), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    IconButton({ vm.admit(m.id, true) }) { Icon(Iconoir.Check, words(R.string.jam_let_in), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
-                }
-            }
-        }
+        Knocks(j)
         j.members.firstOrNull { it.role == Role.HOST }?.let { h -> Person(h, if (j.hosting) words(R.string.jam_you_host) else roleName(Role.HOST)) {} }
         guests.forEach { m ->
             key(m.id) {

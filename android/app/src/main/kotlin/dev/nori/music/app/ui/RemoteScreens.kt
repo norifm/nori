@@ -2,6 +2,7 @@ package dev.nori.music.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -165,7 +166,11 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 ControlledDevicePage(plugins, shownDevice)
             } else if (hosted != null && (p == RoomPage.Invite || p == RoomPage.Settings)) {
                 SheetTitle(words(if (p == RoomPage.Invite) R.string.jam_invite_title else R.string.settings))
-                if (p == RoomPage.Invite) hosted.link?.let { InviteBody(it) } else JamSettings(hosted)
+                if (p == RoomPage.Invite) {
+                    // Over the code, which stays where a camera is on it as the sheet grows.
+                    Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(hosted) }
+                    hosted.link?.let { InviteBody(it) }
+                } else JamSettings(hosted)
             } else if (p == RoomPage.Join) {
                 SheetTitle(words(R.string.jam_join_title))
                 JoinPage(vm, onDismiss)

@@ -92,6 +92,7 @@
       <input class="field link" bind:this={invite} readonly value={j.link ?? ""} aria-label={W.jamLink} />
       <button class="pill small quiet" disabled={!j.link} onclick={copyInvite}>{copied ? W.copied : W.copyLink}</button>
     </div>
+    <Knocks />
   {:else if j.hosting}
     <div class="line">
       <Icon name="community" />
