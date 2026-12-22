@@ -849,7 +849,7 @@ its host for 5 minutes (the host left the room and did not come back) ends the j
 the host, so a short reconnect shows nowhere.
 
 Quitting nori or opening another profile ends a hosted jam at once. A host whose app went without a word
-(a crash, a phone ending it, a browser tab loaded again) comes back to its jam when nori starts with the
+(a crash, a phone ending it, a browser tab loaded again or gone to another page) comes back to its jam when nori starts with the
 same profile (`remote/kept_jam.rs`): the same invite, admitted guests, roles, requests and settings. The
 keys and that state are in the app database's `app_kv` table under `hostedJam`, a secret of this device
 as the pairing record is. The host's words and state keys are numbered on from its process instance,

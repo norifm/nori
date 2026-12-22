@@ -351,6 +351,17 @@ if (embedded || !only || only.includes("jam")) {
     expect(back && (await roomed()).join() === before.join(), "the guest it had let in is still in");
     await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
     expect((await json(guest, "jam")).note?.kind !== "HostGone", "the guest has its host again");
+
+    // Its tab goes to another page: the browser keeps nori frozen for Back, where it answers nobody.
+    const note = async () => (await json(guest, "jam")).note?.kind;
+    await host.evaluate(() => (window.left = true));
+    await host.goto("about:blank");
+    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind === "HostGone", null, 15000).catch(() => {});
+    expect((await note()) === "HostGone", "the guest hears that its host went to another page");
+    await host.goBack();
+    await host.waitForFunction(() => !window.left && window.nori?.playerReadyAt !== undefined, { timeout: 60000 });
+    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
+    expect((await json(host, "jam"))?.link === asking && (await note()) !== "HostGone", "and has it again after Back");
     await ask(host, "jam_close");
     await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
   }

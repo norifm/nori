@@ -9,7 +9,7 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
-  import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
+  import { ask, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
@@ -343,6 +343,7 @@
     player.listen();
     remote.follow();
     sync.follow((open) => void synced(open).catch(() => {}));
+    endWhenLeft(() => !!(remote.jam?.hosting || remote.jam?.guest || (sync.view?.paired && sync.view.on)));
     onMovedAway(() => {
       facts.movedAway = true;
       phase = "elsewhere";
