@@ -1689,9 +1689,13 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     });
 }
 
-/// The equalizer: its switches and choices, band faders, then the rest of the chain. ← → walk them in
-/// that order; ↑ ↓ change the selected one.
+/// The equalizer, an editor first, as Android's: the master switch on the title line and the notice that
+/// applies under it, then the editor (the two equalizers and Reset over the curve, the chosen band in words
+/// under it, then the pre-amp), the sound actions, and Output. ← → walk the controls in that order; ↑ ↓
+/// change the selected one. The curve takes the room left over; on a terminal too short for the lot the
+/// page scrolls, so the selected control stays in sight.
 fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
+    use settings_view::EqGroup;
     let p = app.prefs.clone();
     let bypass = nori_core::settings::eq_bypass(p.bit_perfect, p.sound_bypass);
     let head: &str = match bypass {
@@ -1699,25 +1703,224 @@ fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         None if p.eq_enabled => tr("On · heard at once while this is open"),
         None => tr("Off · switch it on to hear the bands"),
     };
-    let area = heading(f, area, View::Equalizer.name(), head, t);
-    if area.height < 6 || area.width < 20 {
-        return;
-    }
+    let body = heading(f, area, View::Equalizer.name(), head, t);
     let rows = crate::settings_view::eq_rows(&p);
     app.eq_sel.at = app.eq_sel.at.min(rows.len().saturating_sub(1));
     let chosen = app.eq_sel.at;
-    let top: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].above_bands()).collect();
-    let bands: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].band(&p).is_some()).collect();
-    let under: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].above_bands() && rows[i].band(&p).is_none()).collect();
-    let chip = |i: usize| rows[i].chip(&p);
-    let top_h = chips(f, area, &top, &chip, chosen, focused, &mut app.hits, t, &|i| lit(&rows[i], &p));
-    let under_h = chips_height(area.width, &under, &chip);
-    let bottom = area.y + area.height;
-    let under_area = Rect { y: bottom.saturating_sub(under_h), height: under_h, ..area };
-    chips(f, under_area, &under, &chip, chosen, focused, &mut app.hits, t, &|i| lit(&rows[i], &p));
-    let mid = Rect { y: area.y + top_h + 1, height: under_area.y.saturating_sub(area.y + top_h + 2), ..area };
+    app.eq_plot = Rect::default();
+    // One column, its trailing edge where Settings has its own.
+    let body = Rect { width: body.width.min(110), ..body };
+    if area.height < 3 || body.width < 30 {
+        return;
+    }
     let on_ = p.eq_enabled && bypass.is_none();
-    curve(f, mid, &rows, &bands, &p, chosen, on_, app, t);
+    let App { hits, .. } = app;
+    let control = |i: usize| (i == chosen).then(|| t.select(focused));
+    // The master switch, at the end of the title line.
+    if let Some(i) = rows.iter().position(|r| *r == EqRow::Enabled) {
+        let word = format!(" {} ", crate::text::on_off(p.eq_enabled));
+        let w = word.width() as u16;
+        let r = Rect { x: body.x + body.width.saturating_sub(w), y: area.y, width: w.min(body.width), height: 1 };
+        let style = Style::default().fg(if p.eq_enabled { t.on } else { t.ink }).patch(control(i).unwrap_or_default());
+        put(f, Paragraph::new(Span::styled(word, style)), r);
+        hits.push((r, Hit::Row(ListRef::Eq, i)));
+    }
+
+    // The page from the editor down, each part with its height. A USB DAC's region (where equalization runs
+    // and what the DAC has saved) would be a part of its own before the bar, under the notice.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Bar,
+        Curve,
+        /// The chosen band in words and its keys, or the curve's keys: two lines that stay put whatever is
+        /// chosen, so the curve never moves.
+        Band,
+        /// A control on a line of its own: the pre-amp's and Output's.
+        Row(usize),
+        Actions,
+        OutputTitle,
+        Gap,
+    }
+    const CURVE_MIN: u16 = 5;
+    const CURVE_MAX: u16 = 22;
+    let listed = &rows;
+    let in_group = move |g: EqGroup| (0..listed.len()).filter(move |&i| listed[i].group() == g);
+    let mut parts: Vec<(Part, u16)> = vec![(Part::Bar, 1), (Part::Curve, 0), (Part::Band, 2)];
+    parts.extend(in_group(EqGroup::Preamp).map(|i| (Part::Row(i), 1)));
+    parts.extend([(Part::Gap, 1), (Part::Actions, 1), (Part::Gap, 1), (Part::OutputTitle, 1)]);
+    parts.extend(in_group(EqGroup::Output).map(|i| (Part::Row(i), 1)));
+    let fixed: u16 = parts.iter().map(|(_, h)| h).sum();
+    parts[1].1 = body.height.saturating_sub(fixed).clamp(CURVE_MIN, CURVE_MAX);
+    let total: u16 = parts.iter().map(|(_, h)| h).sum();
+    let tops: Vec<u16> = parts.iter().scan(0u16, |y, (_, h)| {
+        let top = *y;
+        *y += h;
+        Some(top)
+    }).collect();
+    let span_of = |part: Part| parts.iter().position(|(q, _)| *q == part).map(|k| (tops[k], tops[k] + parts[k].1));
+    // The lines the selected control needs in sight: a band's point on the curve and its words under it
+    // (the words alone where both don't fit).
+    let view = body.height;
+    let need = match rows.get(chosen).map(|r| r.group()) {
+        // The switch is on the title line, always in sight; with it chosen the page goes back to its top.
+        Some(EqGroup::Title | EqGroup::Bar) => span_of(Part::Bar),
+        Some(EqGroup::Bands) => span_of(Part::Curve).zip(span_of(Part::Band)).map(|((a, _), (_, b))| (a.max(b.saturating_sub(view)), b)),
+        Some(EqGroup::Actions) => span_of(Part::Actions),
+        Some(EqGroup::Preamp | EqGroup::Output) => span_of(Part::Row(chosen)),
+        None => None,
+    };
+    let sel = &mut app.eq_sel;
+    let mut top = sel.top as u16;
+    if let Some((a, b)) = need {
+        if a < top {
+            top = a;
+        } else if b > top + view {
+            top = b - view;
+        }
+    }
+    top = top.min(total.saturating_sub(view));
+    sel.top = top as usize;
+    let scrolls = total > view;
+    let w = if scrolls { body.width - 1 } else { body.width };
+    let graphic = p.eq_mode == nori_core::settings::EqMode::Graphic;
+    let mut curve_at = None;
+    for (k, &(part, h)) in parts.iter().enumerate() {
+        // Only what fits whole: half a curve or a cut-off row says nothing.
+        if tops[k] < top || tops[k] + h > top + view {
+            continue;
+        }
+        let y = body.y + tops[k] - top;
+        let r = Rect { x: body.x, y, width: w, height: h };
+        match part {
+            Part::Bar => {
+                let mut x = body.x + 1;
+                for i in in_group(EqGroup::Bar) {
+                    let spans = match rows[i] {
+                        // Both equalizers on view, the one playing underlined, as Settings draws a few choices.
+                        EqRow::Mode => vec![
+                            Span::raw(" "),
+                            Span::styled(tr("Graphic"), section_style(t, graphic)),
+                            Span::raw("  "),
+                            Span::styled(tr("Parametric"), section_style(t, !graphic)),
+                            Span::raw(" "),
+                        ],
+                        EqRow::Layout => vec![Span::styled(format!(" ‹ {} › ", rows[i].words(&p).1), Style::default().fg(t.ink))],
+                        EqRow::AddBand => vec![Span::styled(format!(" + {} ", tr("Add band")), Style::default().fg(t.ink))],
+                        EqRow::Reset => {
+                            let style = if EqRow::resets(&p) { Style::default().fg(t.ink) } else { t.dim() };
+                            let word = format!(" {} ", tr("Reset"));
+                            // At the trailing edge, apart from the choices.
+                            x = x.max((body.x + w).saturating_sub(word.width() as u16));
+                            vec![Span::styled(word, style)]
+                        }
+                        _ => continue,
+                    };
+                    x += eq_control(f, x, y, spans, control(i), Hit::Row(ListRef::Eq, i), hits) + 2;
+                }
+            }
+            Part::Curve => curve_at = Some(r),
+            Part::Band => {
+                let keys = crate::text::eq_curve_keys(graphic);
+                let band = rows.get(chosen).and_then(|r| r.band(&p)).map(|(i, _)| i);
+                let x = body.x + 6;
+                let mut line = |n: u16, span: Span<'static>| put(f, Paragraph::new(Line::from(span)), Rect { x, y: y + n, width: w.saturating_sub(6), height: 1 });
+                match band {
+                    Some(i) => {
+                        let words = format!(" {} ", crate::text::band_line(&p, i));
+                        let style = Style::default().fg(if on_ { t.accent } else { t.ink }).patch(t.select(focused));
+                        line(0, Span::styled(fit(&words, w.saturating_sub(6) as usize).into_owned(), style));
+                        line(1, Span::styled(fit(&format!(" {keys}"), w.saturating_sub(6) as usize).into_owned(), t.dim()));
+                    }
+                    None => line(0, Span::styled(fit(&format!(" {keys}"), w.saturating_sub(6) as usize).into_owned(), t.dim())),
+                }
+            }
+            Part::Row(i) => {
+                let line = eq_row_line(&rows[i], &p, w as usize, t);
+                let line = match control(i) {
+                    Some(st) => {
+                        let mut line = line;
+                        line.spans.iter_mut().for_each(|s| s.style = s.style.patch(st));
+                        line.style(st)
+                    }
+                    None => line,
+                };
+                put(f, Paragraph::new(line), r);
+                hits.push((r, Hit::Row(ListRef::Eq, i)));
+            }
+            Part::Actions => {
+                let mut x = body.x + 2;
+                for i in in_group(EqGroup::Actions) {
+                    let spans = vec![Span::styled(format!("[ {} ]", rows[i].words(&p).0), Style::default().fg(t.ink))];
+                    x += eq_control(f, x, y, spans, control(i), Hit::Row(ListRef::Eq, i), hits) + 2;
+                }
+            }
+            Part::OutputTitle => text(f, r, &format!("  {}", tr("Output").to_uppercase()), t.dim()),
+            Part::Gap => {}
+        }
+    }
+    if scrolls && view > 0 {
+        let x = body.x + body.width - 1;
+        let thumb = (view * view / total).clamp(1, view);
+        // Scrolled to the end, the thumb is at the end, whatever the rounding.
+        let y0 = if top + view >= total { view - thumb } else { top * view / total };
+        for y in 0..view {
+            let lit = y >= y0 && y < y0 + thumb;
+            put(f, Paragraph::new(Span::styled(if lit { "┃" } else { "│" }, Style::default().fg(if lit { t.quiet } else { t.hair }))), Rect { x, y: body.y + y, width: 1, height: 1 });
+        }
+    }
+    if let Some(r) = curve_at {
+        let bands: Vec<usize> = in_group(EqGroup::Bands).collect();
+        curve(f, r, &rows, &bands, &p, chosen, on_, app, t);
+    }
+}
+
+/// An equalizer control drawn at `x`, `y`, raised by `selected`; returns its width.
+fn eq_control(f: &mut Frame, x: u16, y: u16, spans: Vec<Span<'static>>, selected: Option<Style>, hit: Hit, hits: &mut Vec<(Rect, Hit)>) -> u16 {
+    let mut line = Line::from(spans);
+    if let Some(st) = selected {
+        line.spans.iter_mut().for_each(|s| s.style = s.style.patch(st));
+    }
+    let width = line.width() as u16;
+    let r = Rect { x, y, width, height: 1 };
+    put(f, Paragraph::new(line), r);
+    hits.push((r, hit));
+    width
+}
+
+/// A control on its own line, as a settings row: its name in from the edge (a dependent one step further),
+/// its value or switch at the trailing edge, a level with its bar.
+fn eq_row_line(row: &EqRow, p: &nori_core::settings::StoredPrefs, w: usize, t: &Theme) -> Line<'static> {
+    let (title, value) = row.words(p);
+    let indent = match row {
+        EqRow::AutoPreamp => 2,
+        EqRow::Preamp | EqRow::Balance | EqRow::Mono | EqRow::Limiter => 4,
+        _ => 6,
+    };
+    let mut left = vec![Span::styled(format!("{}{title}", " ".repeat(indent)), Style::default().fg(t.ink))];
+    if *row == EqRow::Limiter {
+        left.push(Span::styled(format!("  {}", tr("Prevents clipping. Adds 5 ms of delay.")), t.dim()));
+    }
+    let switched = |on: bool| Span::styled(crate::text::on_off(on).to_string(), Style::default().fg(if on { t.on } else { t.ink }));
+    let r = nori_core::settings::EQ_RANGES;
+    let level = |v: f32, min: f32, max: f32, centred: bool| {
+        let share = ((v - min) / (max - min).max(1e-6)).clamp(0.0, 1.0);
+        vec![Span::styled(slider_bar(share, centred, (w / 4).clamp(8, 24)), Style::default().fg(t.ink)), Span::styled(format!("  {value:>10}"), Style::default().fg(t.ink))]
+    };
+    let right = match row {
+        // The level it plays at always, then whether that is automatic.
+        EqRow::AutoPreamp => vec![Span::styled(format!("{value}   "), t.dim()), switched(p.eq_preamp_db.is_none())],
+        EqRow::Preamp => level(p.eq_preamp_db.unwrap_or(0.0), r.preamp.min, r.preamp.max, false),
+        EqRow::Balance => level(p.balance, r.balance.min, r.balance.max, true),
+        EqRow::Ceiling => level(p.limiter_threshold_db, r.limiter.min, r.limiter.max, false),
+        EqRow::Mono => vec![switched(p.mono)],
+        EqRow::Limiter => vec![switched(p.limiter)],
+        _ => vec![Span::styled(value, Style::default().fg(t.ink))],
+    };
+    let rw: usize = right.iter().map(|s| s.content.width()).sum::<usize>() + 1;
+    // The name cut to leave the value its room, one column short of the edge as Settings' values are.
+    let mut line = spread(left, Span::raw(""), w.saturating_sub(rw));
+    line.spans.extend(right);
+    line
 }
 
 /// The Support page: the stamp book, a seal per payment in the accent of its season, then what to give,
@@ -1804,72 +2007,16 @@ fn support(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     put(f, Paragraph::new(spaced), book);
 }
 
-/// Whether a switch is on.
-fn lit(row: &EqRow, p: &nori_core::settings::StoredPrefs) -> bool {
-    match row {
-        EqRow::Enabled => p.eq_enabled,
-        EqRow::AutoPreamp => p.eq_preamp_db.is_none(),
-        EqRow::Mono => p.mono,
-        EqRow::Limiter => p.limiter,
-        _ => false,
-    }
-}
-
-/// Rows the wrapped controls take in `w` columns.
-fn chips_height(w: u16, which: &[usize], label: &dyn Fn(usize) -> String) -> u16 {
-    if which.is_empty() {
-        return 0;
-    }
-    let (mut x, mut lines) = (0u16, 1u16);
-    for &i in which {
-        let cw = label(i).width() as u16 + 2;
-        if x > 0 && x + cw > w {
-            lines += 1;
-            x = 0;
-        }
-        x += cw + 1;
-    }
-    lines
-}
-
-/// Controls as words, wrapped; the selected one raised, switches that are on in the `on` color. Returns the
-/// rows used.
-#[allow(clippy::too_many_arguments)]
-fn chips(f: &mut Frame, area: Rect, which: &[usize], label: &dyn Fn(usize) -> String, chosen: usize, focused: bool, hits: &mut Vec<(Rect, Hit)>, t: &Theme, on_: &dyn Fn(usize) -> bool) -> u16 {
-    let (mut x, mut y) = (area.x, area.y);
-    for &i in which {
-        let text = label(i);
-        let cw = text.width() as u16 + 2;
-        if x > area.x && x + cw > area.x + area.width {
-            x = area.x;
-            y += 1;
-        }
-        if y >= area.y + area.height.max(1) {
-            break;
-        }
-        let r = Rect { x, y, width: cw.min(area.width), height: 1 };
-        let mut style = Style::default().fg(if on_(i) { t.on } else { t.ink });
-        if i == chosen {
-            style = style.patch(t.select(focused));
-        }
-        put(f, Paragraph::new(Span::styled(format!(" {text} "), style)), r);
-        hits.push((r, Hit::Row(ListRef::Eq, i)));
-        x += cw + 1;
-    }
-    (y + 1).saturating_sub(area.y)
-}
-
 /// The curve the equalizer plays, in braille dots (2 across and 4 down a cell), with a point on it for
-/// each band: the one chosen in the accent, and a parametric band's own shape shaded. Under it the scale,
-/// then the chosen band in words.
+/// each band: the one chosen in the accent, and a parametric band's own shape shaded. Under it the scale.
 #[allow(clippy::too_many_arguments)]
 fn curve(f: &mut Frame, area: Rect, rows: &[EqRow], bands: &[usize], p: &nori_core::settings::StoredPrefs, chosen: usize, on_: bool, app: &mut App, t: &Theme) {
     const SCALE_W: u16 = 5;
-    if area.height < 6 || area.width < SCALE_W + 20 {
+    if area.height < 4 || area.width < SCALE_W + 20 {
         return;
     }
     let reach = nori_core::dsp::CURVE_DB;
-    let h = (area.height - 2).min(21);
+    let h = (area.height - 1).min(21);
     let plot = Rect { x: area.x + SCALE_W + 1, y: area.y, width: area.width - SCALE_W - 2, height: h };
     app.eq_plot = plot;
     app.hits.push((plot, Hit::Curve));
@@ -1961,11 +2108,6 @@ fn curve(f: &mut Frame, area: Rect, rows: &[EqRow], bands: &[usize], p: &nori_co
         let x = plot.x + (dot_x(nori_core::dsp::band_position(freq)) / 2) as u16;
         put(f, Paragraph::new(Span::styled(name, t.dim())), Rect { x, y: scale_y, width: name.len() as u16, height: 1 });
     }
-    let line = match chosen_band {
-        Some(i) => Line::from(vec![Span::styled(crate::text::band_line(p, i), Style::default().fg(if on_ { t.accent } else { t.ink })), Span::styled(format!("    {}", crate::text::eq_curve_keys(p.eq_mode == nori_core::settings::EqMode::Graphic)), t.dim())]),
-        None => Line::from(Span::styled(crate::text::eq_curve_keys(p.eq_mode == nori_core::settings::EqMode::Graphic), t.dim())),
-    };
-    put(f, Paragraph::new(line), Rect { x: plot.x, y: scale_y + 1, width: plot.width, height: 1 });
 }
 
 fn settings(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
@@ -2003,6 +2145,22 @@ fn settings(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) 
     };
     let (at, across) = (v.row.at, v.row.across());
     list(f, body, &mut v.row, len, ListRef::Settings, hits, t, focused, &|i, w| setting_line(&lines[i], (i == at).then_some(across), w, t));
+}
+
+/// A level as a bar `bar_w` wide, its knob `share` along; `centred`, a mark at the middle.
+fn slider_bar(share: f32, centred: bool, bar_w: usize) -> String {
+    let at = (share * (bar_w - 1) as f32).round() as usize;
+    (0..bar_w)
+        .map(|i| if i == at {
+            '●'
+        } else if centred && i == bar_w / 2 {
+            '┼'
+        } else if i < at {
+            '━'
+        } else {
+            '─'
+        })
+        .collect()
 }
 
 /// One settings page line; `across`, the option its cursor is on while selected.
@@ -2043,20 +2201,7 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
         return Line::from(spans);
     }
     if let Some((share, centred)) = settings_view::slider_share(row) {
-        let bar_w = (w / 3).clamp(8, 30);
-        let at = (share * (bar_w - 1) as f32).round() as usize;
-        let mut bar = String::with_capacity(bar_w * 3);
-        for i in 0..bar_w {
-            bar.push(if i == at {
-                '●'
-            } else if centred && i == bar_w / 2 {
-                '┼'
-            } else if i < at {
-                '━'
-            } else {
-                '─'
-            });
-        }
+        let mut bar = slider_bar(share, centred, (w / 3).clamp(8, 30));
         bar.push(' ');
         return spread(vec![Span::styled(format!("    {title}"), text_style)], Span::styled(bar, Style::default().fg(t.ink)), w);
     }
@@ -3351,9 +3496,12 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         }
         Overlay::Picker { title, options, sel, target } => {
             let visible = crate::app::picker_visible_options(options, target);
-            let note = matches!(target, Target::MoveDownloads(_)).then(|| {
-                tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")
-            });
+            let note = match target {
+                Target::MoveDownloads(_) => Some(tr("This includes completed downloads from all profiles. Downloads in progress will finish where they started.")),
+                // The keys a saved profile answers to, where there are any.
+                Target::SoundProfile if options.iter().any(|(_, v)| v.starts_with(crate::app::SOUND_PROFILE)) => Some(tr("enter load  d delete")),
+                _ => None,
+            };
             let search_bar = match &*target {
                 Target::Playlist { query, searching, .. } => Some((query.as_str(), *searching)),
                 crate::app::Target::FilterValue { query, searching, .. } | crate::app::Target::Plugin { query, searching, .. } if nori_core::browse::filter_search_offered(options.len() as u32) => {
@@ -3367,7 +3515,13 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             }).collect();
             let widest = options.iter().map(|o| o.0.width()).max().unwrap_or(10).max(title.width()).max(crate::text::filter_values().width() + 4);
             let w = widest.max(opts.last().map_or(0, |o| o.width())).min(area.width as usize) as u16 + 8;
-            let w = if note.is_some() { w.max(64) } else { w }.min(area.width);
+            // A long note gets a wide sheet; a short one fits on a line of its own.
+            let w = match (&*target, note) {
+                (Target::MoveDownloads(_), _) => w.max(64),
+                (_, Some(note)) => w.max(note.width() as u16 + 4),
+                _ => w,
+            }
+            .min(area.width);
             let rows = visible.len().max(1) as u16;
             let max_h = area.height.saturating_sub(4);
             let note_rows = note.map(|note| wrap(note, w.saturating_sub(4) as usize)).unwrap_or_default();
