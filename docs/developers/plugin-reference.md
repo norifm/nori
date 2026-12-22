@@ -46,6 +46,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
 | `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
 | `usb` | `&[UsbFilter]` | Empty | USB audio devices the plugin speaks HID to, and the reports it may send them |
+| `equalizers` | `&[Equalizer]` | Empty | Devices whose own equalizer the plugin speaks for (`onboard-eq`) |
 
 Set `Category::Service` for music sources, `Device` for hardware integrations or
 `Playback` for playback and sound controls. Copy the category into the repository index
@@ -81,11 +82,26 @@ In `usb`, name each device by vendor and product ID with the number of its HID i
 how every report that only asks starts, in hex from the report ID on:
 
 ```rust
-usb: &[UsbFilter { vendor: 0x1209, product: 0x0001, interface: 3, reads: &["07 bb 0b"] }],
+usb: &[UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"])],
 ```
 
 `??` stands for any byte. Each start names the report ID and one more byte at least. Installation fails
 for a filter without `reads`, or for two filters of the same device.
+
+For a device nori may save to, add `.saved(writes, stores)`: how each report that changes what it plays
+starts, and the one that has it store that. No report may start as two of the three lists.
+
+```rust
+UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"]).saved(&["07 aa 0a 00 ?? 15"], &["07 aa 0a 00 ?? 19"])
+```
+
+In `equalizers`, name each device by the output the system lists for it, with a key of your own:
+
+```rust
+equalizers: &[Equalizer { id: "example", name: "Example DAC", port: EqualizerPort::Usb, outputs: &["Example DAC", "EXAMPLE*"] }],
+```
+
+Find the output's name in nori's **Playing on** list. `*` matches any run of characters and case is ignored.
 
 ### Menu actions, places and device filters
 
@@ -232,6 +248,7 @@ original input.
 | `lyrics` | `Lyrics` | `lookup` |
 | `scrobbler` | `Scrobbler` | `now-playing`, `scrobble` |
 | `notification` | `Notification` | `buttons` |
+| `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 
 `slots` also declares `shelf`, `page` and `search`. nori does not call them.
 
@@ -288,6 +305,26 @@ gets priority. If validation fails, nori falls back to its own plan or analysis.
 - Apply echo only where the original plan included it.
 - A refined analysis may omit tempo or report 40–250 BPM. Keep cues in order and within
   the track.
+
+### A device's own equalizer
+
+Extend `onboard-eq` for a device that stores an equalizer. nori shows it first in the Equalizer while the
+device plays, and lets the listener run the equalizer on it. Each call names a device by its key in `equalizers`.
+
+| Method | What to do |
+| --- | --- |
+| `read` | Return the curve the device plays now. Fail when a reply is missing or doesn't add up. Never return a flat curve instead. |
+| `rounded` | Return the curve exactly as `read` would after saving it, with as many bands as the device holds. nori compares the two value by value. |
+| `write` | Have the device play the curve, checking each acknowledgment. |
+| `store` | Have the device store what it plays. Succeed only when it said so. |
+
+- In `State`, name the `slot` as the device's maker does. Leave `saving` empty for a model or a slot you
+  haven't proven on hardware. nori then shows it as read-only.
+- In `Limits`, give the ranges the device plays. nori refuses a curve outside of them and says why.
+- Over USB, `write` and `store` can send only what the device's filter lists for them. See
+  [the steps of a save and what they check](plugin-host.md#a-devices-own-equalizer).
+- To run the whole flow without the device, see
+  [Try a plugin without the device](plugin-host.md#try-a-plugin-without-the-device).
 
 ### Notification buttons
 
@@ -483,6 +520,9 @@ seek or track change.
 nori runs plugins built for API 10, the WIT package `nori:plugin@10.0.0` in `wit/`. API 10 changed
 the playlist record (a song count that may be unknown, and whether it is saved), so a plugin built
 for an older API can't start. Older hosts skip updates built for a newer API.
+
+Host interfaces and extension points can be added under the same API. An older nori refuses a plugin that
+imports an interface it lacks, and never calls an extension point it doesn't know.
 
 Changing an existing record, function or export requires a new API. An older host can ignore new
 manifest fields such as `cover_sizes`.

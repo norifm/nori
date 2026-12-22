@@ -61,6 +61,13 @@ terminal apps. Disable it for iPod and web.
   Bluetooth and USB on supported platforms.
 - `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
 
+### A device's own equalizer
+
+Make the controller once with `Plugins::onboard_eq` and call `OnboardEq::route` each time the output changes.
+Draw the `OnboardView` it hands your listener at the top of the equalizer. Hide nori's own editor while
+`on_device` is set. Call `refresh` as the equalizer opens. Ask the listener to confirm before `save`.
+nori's own equalizer needs nothing from the client: it leaves the engine's settings with the plugins' layer.
+
 ### Data folders and single instances
 
 Use `nori_host::desktop::folder` to resolve the data directory. An explicit `--data` path
