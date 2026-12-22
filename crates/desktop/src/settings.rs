@@ -478,7 +478,7 @@ fn tab_page(f: &Facts, tab: i32) -> SettingsPage {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
+        Accounts => tr("Profiles"),
         MusicFolders => tr("This profile"),
         ThisServer => tr("This profile"),
         Between => tr("Between songs"),
@@ -493,16 +493,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => tr("Hold a row to move it"),
         HomeHidden => tr("Not shown"),
         Screen => tr("Window"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => if cfg!(unix) { tr("Apps and devices") } else { tr("Other devices") },
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -521,15 +523,15 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
         "autoFill" => (tr("When the queue ends"), ""),
-        "autoFillBasis" => (tr("Chosen by"), ""),
+        "autoFillBasis" => (tr("Choose by"), ""),
         "autoFillRemote" => (tr("Include remote songs"), ""),
         "autoFillLive" => (tr("Include live songs"), ""),
-        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")),
+        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Shares artist and song names")),
         "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
-        "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
+        "playOnBluetooth" => (tr("Resume when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
         "autoEqDownload" => (tr("AutoEQ list updates"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
@@ -555,7 +557,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
         "localApi" => (tr("Local API"), tr("Let local apps read your library and history and control playback")),
         "remoteControl" => (tr("Remote control and Jams"), ""),
-        "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
+        "castDevices" => (tr("Cast to speakers and TVs"), ""),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
         "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
         "wifi" => (tr("Streaming quality"), ""),
@@ -1116,20 +1118,23 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             _ => groups.push((title.into(), rows)),
         }
     }
-    // The device played through ends Sound's Output group, its note under it.
+    // The device played through opens Sound's Output group, its note under it; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
         let device = [
-            Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() },
             Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
-            note(tr("A new device is used from the next start of nori.")),
+            note(tr("Takes effect the next time nori starts")),
         ];
+        let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
-        match groups.iter_mut().find(|(t, _)| t == output) {
-            Some((_, rows)) => rows.extend(device),
-            None => groups.push((output.into(), device.into())),
-        }
+        let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
+            groups.push((output.into(), Vec::new()));
+            groups.len() - 1
+        });
+        let rows = &mut groups[at].1;
+        rows.splice(0..0, device);
+        rows.push(eq_output);
     }
     if page == SettingsPage::About {
         return about(groups);
@@ -1237,6 +1242,15 @@ fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
     }).collect()
 }
 
+/// A setting in full where its row in Settings keeps to a shorter line or none: a search finds it by these words too.
+fn search_hint(name: &str) -> &'static str {
+    match name {
+        "castDevices" => tr("DLNA and Chromecast devices on your network"),
+        "similarListenBrainz" => tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name"),
+        _ => "",
+    }
+}
+
 /// Search complete sections so a dependent control always keeps its switch and context.
 pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
     let query = query.trim();
@@ -1252,7 +1266,7 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
             // Your devices holds pairing and the sync server behind its one row.
-            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail, search_hint(&r.name)]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
                 let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
                     equalizer_shortcuts(&find)
@@ -1326,7 +1340,12 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
 
 /// The first run's online lookups: each one's own switch, as Settings draws it.
 pub fn setup_online_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
+    let mut groups = groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today);
+    // The first question it is asked keeps the whole of what ListenBrainz is for and what it is sent.
+    for row in groups.iter_mut().flat_map(|(_, rows)| rows).filter(|r| r.name == "similarListenBrainz") {
+        row.detail = search_hint(&row.name).into();
+    }
+    self::model(groups, p, f, today)
 }
 
 /// `groups` as the page draws them: each heading, then its rows with first and last marked.
@@ -2555,6 +2574,9 @@ mod tests {
         let bluetooth = search(" Bluetooth ");
         assert!(bluetooth.iter().any(|r| r.name == "playOnBluetooth"));
         assert!(!bluetooth.iter().any(|r| r.name == "castOriginal"));
+        for (query, name) in [("Chromecast", "castDevices"), ("instant mixes", "similarListenBrainz")] {
+            assert!(search(query).iter().any(|r| r.name == name), "{query}: found by words its row leaves out");
+        }
         assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);
     }
@@ -2713,7 +2735,7 @@ mod tests {
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
     }
 
-    /// The device played through is Sound's, last in its Output group, and nowhere on Appearance.
+    /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
@@ -2721,7 +2743,8 @@ mod tests {
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names[names.len() - 2..], [DEVICE, ""], "the device, then its note, end the group");
+        assert_eq!(names[..2], [DEVICE, ""], "the device, then its note, open the group");
+        assert_eq!(names.last().copied(), Some("eq-output"), "the equalizer's output link closes it");
         assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
     }
 
