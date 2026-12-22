@@ -930,14 +930,11 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             _ => groups.push((title.into(), rows)),
         }
     }
-    // The device played through opens Sound's Output group, its note under it; the equalizer's output link closes it.
+    // The device played through opens Sound's Output group; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-        let device = [
-            Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
-            note(tr("Takes effect the next time nori starts")),
-        ];
+        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), detail: tr("Takes effect the next time nori starts").into(), options: devices, enabled: true, ..Default::default() };
         let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
         let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
@@ -945,7 +942,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             groups.len() - 1
         });
         let rows = &mut groups[at].1;
-        rows.splice(0..0, device);
+        rows.insert(0, device);
         rows.push(eq_output);
     }
     if page == SettingsPage::About {
@@ -2548,7 +2545,8 @@ mod tests {
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names[..2], [DEVICE, ""], "the device, then its note, open the group");
+        assert_eq!(names[0], DEVICE, "the device opens the group");
+        assert!(!output[0].detail.is_empty() && output.iter().all(|r| r.kind != NOTE), "its note is the row's second line, so the group stays one card");
         assert_eq!(names.last().copied(), Some("eq-output"), "the equalizer's output link closes it");
         assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
     }
