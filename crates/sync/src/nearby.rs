@@ -10,6 +10,8 @@
 
 use std::net::SocketAddr;
 
+use nori_remote::wire::DeviceKind;
+
 use crate::keys::{b64, digest};
 
 /// The mDNS service type of a device waiting to be paired, as the platforms write it.
@@ -75,6 +77,8 @@ pub struct NearbyDevice {
     /// The mDNS service it was found as.
     pub service: String,
     pub name: String,
+    /// What it is, for its icon.
+    pub kind: DeviceKind,
     pub link: String,
 }
 

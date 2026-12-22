@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 
+use nori_remote::wire::DeviceKind;
 use nori_tasks::Native;
 use nori_testdir::TempDir;
 
@@ -23,6 +24,8 @@ struct Told {
     changed: AtomicUsize,
     /// Rung on every `changed`, for tests whose answers come from other threads.
     bell: (Mutex<()>, std::sync::Condvar),
+    /// What the device is, when it is not a phone.
+    kind: Mutex<DeviceKind>,
 }
 
 impl Told {
@@ -51,7 +54,7 @@ impl SyncClient for Told {
     fn here(&self) -> Here {
         let on_here = self.on_here.lock().unwrap().take();
         if let Some(f) = on_here { f(); }
-        phone()
+        Here { kind: *self.kind.lock().unwrap(), ..phone() }
     }
     fn profiles(&self, synced: ProfilesSynced) {
         self.synced.lock().unwrap().push(synced);
@@ -201,6 +204,33 @@ fn a_typed_short_code_pairs_as_a_scanned_one_with_the_same_words() {
 }
 
 #[test]
+fn each_device_is_listed_as_what_it_is_also_while_away() {
+    let hub = Hub::new(NOW);
+    let of = |kind, servers| {
+        let d = Device::new(&hub, Reach::Computer, servers);
+        *d.told.kind.lock().unwrap() = kind;
+        d
+    };
+    let pixel = of(DeviceKind::Phone, vec![navidrome("a", "https://music.example")]);
+    let mac = of(DeviceKind::Desktop, vec![]);
+    let tv = of(DeviceKind::Tv, vec![]);
+    let kinds = |d: &Device| {
+        let mut kinds: Vec<_> = d.syncing.devices().iter().map(|d| (format!("{:?}", d.kind), d.online)).collect();
+        kinds.sort();
+        kinds
+    };
+    let on = |k: &str| (k.to_string(), true);
+    pair(&pixel, &mac);
+    assert_eq!((kinds(&pixel), kinds(&mac)), (vec![on("Desktop")], vec![on("Phone")]), "both sides of the pairing");
+    mac.syncing.shutdown();
+    settle(&[&pixel, &mac]);
+    assert_eq!(kinds(&pixel), [("Desktop".to_string(), false)], "away, it is still a computer");
+    pixel.told.events.lock().unwrap().clear();
+    pair(&pixel, &tv);
+    assert_eq!(kinds(&tv), [("Desktop".to_string(), false), on("Phone")], "a new device learns of one that is away");
+}
+
+#[test]
 fn a_wrong_short_code_is_refused_and_the_other_screen_shows_a_new_one() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
@@ -259,6 +289,130 @@ fn the_short_code_goes_once_a_device_took_the_code() {
     late.syncing.pair_take(short, Came::Link, "Laptop".into());
     settle(&[&late, &tv]);
     assert!(matches!(late.syncing.pairing(), PairingView::Refused { reason: PairingRefused::NoDevice { .. } }), "{:?}", late.syncing.pairing());
+}
+
+/// The connection drops right after the welcome, with the answer to the first question still on its way.
+#[test]
+fn a_code_taken_as_the_connection_drops_still_comes_to_the_question() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("a code") };
+    pixel.syncing.pair_take(link, Came::Camera, "Pixel".into());
+    assert!(pixel.net.deliver(&pixel.syncing), "the welcome");
+    pixel.net.drop_all();
+    settle(&[&pixel, &mac]);
+    assert_eq!(pixel.syncing.pairing(), PairingView::Starting);
+    pixel.tasks.pass(5 * S);
+    settle(&[&pixel, &mac]);
+    confirm_both(&pixel, &mac, true);
+}
+
+/// The server still lists a device whose screen shows the code after its own connection died.
+#[test]
+fn a_code_whose_device_never_answers_ends_soon() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("a code") };
+    mac.net.blackhole(true);
+    pixel.syncing.pair_take(link, Came::Camera, "Pixel".into());
+    settle(&[&pixel, &mac]);
+    assert_eq!(pixel.syncing.pairing(), PairingView::Starting);
+    pixel.tasks.pass(20 * S);
+    settle(&[&pixel]);
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Gone });
+    assert_eq!(pixel.net.open_sockets(), 0, "nothing left open");
+}
+
+/// A typed code found its device, which then never answers: the server was fine.
+#[test]
+fn a_typed_code_whose_device_never_answers_does_not_blame_the_server() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let tv = Device::new(&hub, Reach::Computer, vec![]);
+    tv.syncing.pair_show("TV".into());
+    settle(&[&pixel, &tv]);
+    let short = short_code(&tv);
+    tv.net.blackhole(true);
+    pixel.syncing.pair_take(short, Came::Link, "Pixel".into());
+    settle(&[&pixel, &tv]);
+    pixel.tasks.pass(15 * S);
+    settle(&[&pixel]);
+    assert!(matches!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::NoDevice { .. } }), "{:?}", pixel.syncing.pairing());
+}
+
+#[test]
+fn a_code_taken_with_no_server_in_reach_says_so_soon() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("a code") };
+    pixel.syncing.pair_take(link, Came::Camera, "Pixel".into());
+    for _ in 0..20 {
+        pixel.net.drop_all();
+        settle(&[&pixel]);
+        pixel.tasks.pass(S);
+        pixel.tasks.settle();
+    }
+    assert_eq!(pixel.syncing.pairing(), PairingView::Refused { reason: PairingRefused::Server { reason: Refusal::Unavailable } });
+}
+
+/// Both users may take their time once they are asked.
+#[test]
+fn the_question_waits_for_its_users() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    mac.syncing.pair_show("MacBook".into());
+    settle(&[&pixel, &mac]);
+    let PairingView::Code { link, .. } = mac.syncing.pairing() else { panic!("a code") };
+    pixel.syncing.pair_take(link, Came::Camera, "Pixel".into());
+    settle(&[&pixel, &mac]);
+    for d in [&pixel, &mac] {
+        d.tasks.pass(45 * S);
+    }
+    settle(&[&pixel, &mac]);
+    confirm_both(&pixel, &mac, true);
+}
+
+/// An edit made alone while the server refuses for a moment still reaches the copy, for a device that
+/// comes on once this one is off.
+#[test]
+fn a_kept_copy_the_server_refused_is_saved_once_it_takes_it_again() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pixel, &mac);
+    mac.set_sync(false);
+    settle(&[&pixel, &mac]);
+    // The connection holds all along: joining again would read the copy anyway.
+    let opened = pixel.net.opened.load(Ordering::Relaxed);
+    let pass = |secs: u32| for _ in 0..secs / 10 {
+        pixel.tasks.pass(10 * S);
+        settle(&[&pixel]);
+    };
+    hub.busy(true);
+    pixel.rename("Studio");
+    settle(&[&pixel]);
+    pass(60);
+    let refused = SyncEvent::Refused { reason: Refusal::Limit };
+    assert_eq!(pixel.told.events.lock().unwrap().iter().filter(|e| **e == refused).count(), 1, "told once, not on every try");
+    assert_eq!(pixel.syncing.state(), SyncState::Connected);
+    hub.busy(false);
+    pass(120);
+    assert_eq!(pixel.net.opened.load(Ordering::Relaxed), opened);
+    pixel.set_sync(false);
+    settle(&[&pixel]);
+    mac.set_sync(true);
+    settle(&[&mac]);
+    assert_eq!(mac.names(), ["Studio"]);
 }
 
 #[test]
@@ -586,7 +740,7 @@ fn starting_a_busy_group_staggers_opens_but_a_press_connects_now() {
         let mut kept = crate::group::Kept::load(&laptop.settings).unwrap();
         kept.group.seen.truncate(1);
         for n in 1..others {
-            kept.group.saw(&format!("peer{n}"), "Player", nori_time::unix_ms() - age_ms);
+            kept.group.saw(&format!("peer{n}"), "Player", Default::default(), nori_time::unix_ms() - age_ms);
         }
         kept.save(&laptop.settings);
         laptop.syncing.settings_changed();

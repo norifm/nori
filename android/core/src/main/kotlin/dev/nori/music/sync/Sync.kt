@@ -15,6 +15,7 @@ import dev.nori.music.ffi.sync.SyncState
 import dev.nori.music.ffi.sync.Sockets
 import dev.nori.music.ffi.sync.Syncing
 import dev.nori.music.playback.EnginePlayer
+import dev.nori.music.remote.Remotes
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -94,6 +95,7 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
  * never wakes the phone by itself. Built off the main thread ([Nori.warmUp]).
  */
 class Sync(private val nori: Nori, context: Context) : SyncClient {
+    private val kind = Remotes.deviceKind(context)
     private val sockets = OkSockets { nori.http.sockets }
     private val nearbyMdns = NsdNearby(context) { syncing }
 
@@ -160,6 +162,9 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
     /** The app came on screen or left it. */
     fun shown(on: Boolean) = worker.execute { syncing.foreground(on) }
 
+    /** The network came up or changed: a lost connection is tried at once, one that looks open is checked. */
+    fun networkBack() = worker.execute { syncing.networkBack() }
+
     /** Music started or stopped. */
     fun playing(on: Boolean) = worker.execute { syncing.playing(on) }
 
@@ -185,7 +190,7 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
         e.syncWakes(if (runs) syncing else null)
     }
 
-    override fun here(): Here = nori.plugins.kinds.syncHere()
+    override fun here(): Here = nori.plugins.kinds.syncHere(kind)
 
     override fun profiles(synced: ProfilesSynced) = main.post { nori.profilesSynced(synced) }.let {}
 

@@ -1,3 +1,4 @@
+import SystemConfiguration
 import UIKit
 
 /// The app's data directory: `Library/Application Support/nori`, excluded from backups (the stream cache
@@ -10,6 +11,27 @@ func dataDirectory() -> URL {
     values.isExcludedFromBackup = true
     try? dir.setResourceValues(values)
     return dir
+}
+
+/// Tells the core when a network comes up, for the app's life. SystemConfiguration's own watch: Network's
+/// path monitor needs a Swift overlay that iOS 12 may lack.
+enum NetworkWatch {
+    private static var route: SCNetworkReachability?
+
+    static func start() {
+        // Address 0.0.0.0 stands for any network.
+        var any = sockaddr_in()
+        any.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        any.sin_family = sa_family_t(AF_INET)
+        route = withUnsafePointer(to: &any) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { SCNetworkReachabilityCreateWithAddress(nil, $0) }
+        }
+        guard let route else { return }
+        SCNetworkReachabilitySetCallback(route, { _, flags, _ in
+            if flags.contains(.reachable), !flags.contains(.connectionRequired) { nori_ios_network_back() }
+        }, nil)
+        SCNetworkReachabilitySetDispatchQueue(route, DispatchQueue.global(qos: .utility))
+    }
 }
 
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -28,6 +50,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         Core.shared.start(in: window)
         NowPlaying.shared.start()
         Bonjour.start()
+        NetworkWatch.start()
         let dir = dataDirectory().path
         nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
         DispatchQueue.global(qos: .userInitiated).async {

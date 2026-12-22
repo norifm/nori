@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::hub::{Hub, HubLink};
-use crate::profile::tests::{navidrome, phone, youtube};
+use crate::profile::tests::{browser, navidrome, phone, youtube};
 use crate::room::Relay;
 use crate::session::SyncEvent;
 use crate::testing::{pair, settle, shown, Device, Meeting, SERVER};
@@ -10,7 +10,7 @@ use crate::testing::{pair, settle, shown, Device, Meeting, SERVER};
 const NOW: i64 = 1_700_000_000_000;
 
 fn start(link: &HubLink, name: &str) -> Joining {
-    Joining::start(Some(link), SERVER.into(), name.into(), Plays::Servers, None, Duration::ZERO, NOW)
+    Joining::start(Some(link), SERVER.into(), name.into(), &browser(), None, Duration::ZERO, NOW)
 }
 
 /// A meeting of MacBook, the new device, and Pixel, which took its code.
@@ -236,7 +236,7 @@ fn a_device_already_in_the_group_is_told_so() {
     let mut mac = Device::new(&hub, "MacBook", phone(), vec![]);
     pair(&mut pixel, &mut mac, NOW);
     settle(&mut [&mut pixel, &mut mac], NOW);
-    let mut joining = Joining::start(Some(&mac.link), SERVER.into(), "MacBook".into(), Plays::Servers, mac.session.as_ref(), Duration::ZERO, NOW);
+    let mut joining = Joining::start(Some(&mac.link), SERVER.into(), "MacBook".into(), &browser(), mac.session.as_ref(), Duration::ZERO, NOW);
     let link = shown(&mac.link, &mut joining);
     assert_eq!(Admitting::read(&link, "Pixel".into(), pixel.session.as_ref()).err(), Some(PairingRefused::AlreadyPaired));
     let (mut other, mut third) = (Device::new(&hub, "Other", phone(), vec![]), Device::new(&hub, "Third", phone(), vec![]));
@@ -309,7 +309,8 @@ fn a_used_code_says_so_before_asking_anything() {
     let link = m.admitting.code.link();
     let mut again = Admitting::read(&link, "iPad".into(), None).unwrap();
     again.check(&ipad);
-    let steps: Vec<_> = ipad.heard().into_iter().filter_map(|h| again.heard(&ipad, h, None, &[navidrome("b", "https://n")])).collect();
+    // The welcome, then the server's time.
+    let steps: Vec<_> = (0..2).flat_map(|_| ipad.heard()).filter_map(|h| again.heard(&ipad, h, None, &[navidrome("b", "https://n")])).collect();
     assert_eq!(steps, [AdmitStep::Refused(PairingRefused::Gone)], "no confirmation first");
 }
 

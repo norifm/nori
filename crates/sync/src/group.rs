@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use nori_remote::wire::{lenient, DeviceKind};
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,9 @@ pub struct Seen {
     /// Its id in the group.
     pub device: String,
     pub name: String,
+    /// What it is, for its icon.
+    #[serde(default, deserialize_with = "lenient")]
+    pub kind: DeviceKind,
     /// Unix ms.
     pub last_ms: i64,
     /// In the group's room now.
@@ -107,14 +111,14 @@ impl Group {
         true
     }
 
-    /// `device` was seen now as `name`.
-    pub(crate) fn saw(&mut self, device: &str, name: &str, now_ms: i64) {
+    /// `device` was seen now as `name`, a `kind` of device.
+    pub(crate) fn saw(&mut self, device: &str, name: &str, kind: DeviceKind, now_ms: i64) {
         match self.seen.iter_mut().find(|s| s.device == device) {
-            Some(s) => (s.name, s.last_ms) = (name.to_string(), now_ms),
+            Some(s) => (s.name, s.kind, s.last_ms) = (name.to_string(), kind, now_ms),
             None => {
                 // Paired again: being unpaired is old news.
                 self.unpaired_by = None;
-                self.seen.push(Seen { device: device.to_string(), name: name.to_string(), last_ms: now_ms, online: false });
+                self.seen.push(Seen { device: device.to_string(), name: name.to_string(), kind, last_ms: now_ms, online: false });
             }
         }
     }
@@ -186,7 +190,7 @@ mod tests {
 
     #[test]
     fn devices_in_the_room_come_first_then_the_most_recently_seen() {
-        let seen = |device: &str, last_ms: i64, online: bool| Seen { device: device.into(), name: device.into(), last_ms, online };
+        let seen = |device: &str, last_ms: i64, online: bool| Seen { device: device.into(), name: device.into(), kind: DeviceKind::Desktop, last_ms, online };
         let mut devices = vec![seen("iPad", 1_000, false), seen("MacBook", 5_000, false), seen("PC", 2_000, true)];
         in_order(&mut devices);
         assert_eq!(devices.iter().map(|d| d.device.as_str()).collect::<Vec<_>>(), ["PC", "MacBook", "iPad"]);

@@ -54,7 +54,7 @@ pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
 /// from outside the app may be.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_pairing_code(text: String) -> bool {
-    pairing::code_name(&text).is_some()
+    pairing::code_of(&text).is_some()
 }
 
 /// Whether `text` reads as a short pairing code typed from another device's screen, spaces, dashes and

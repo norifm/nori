@@ -524,7 +524,7 @@ struct Synced;
 
 impl SyncClient for Synced {
     fn here(&self) -> Here {
-        Here { plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![] }
+        Here { kind: Default::default(), plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![] }
     }
     fn profiles(&self, _: ProfilesSynced) {}
     fn event(&self, _: SyncEvent) {}

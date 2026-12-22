@@ -35,7 +35,7 @@ struct Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
-        nori_core::providers::Kinds::builtin().sync_here()
+        nori_core::providers::Kinds::builtin().sync_here(nori_core::remote::wire::DeviceKind::Phone)
     }
 
     fn profiles(&self, synced: ProfilesSynced) {
@@ -97,6 +97,13 @@ pub(crate) fn shown(on: bool) {
     }
 }
 
+/// A network came up.
+pub(crate) fn network_back() {
+    if let Some(s) = SYNC.get() {
+        s.network_back();
+    }
+}
+
 /// Music started or stopped.
 pub(crate) fn playing(on: bool) {
     if let Some(s) = SYNC.get() {
@@ -116,8 +123,8 @@ fn state(sync: &Syncing) -> String {
         SyncState::Stopped { refused } => ("Stopped".into(), Some(format!("{refused:?}")), None),
         other => (format!("{other:?}"), None, None),
     };
-    let devices: Vec<_> = sync.devices().iter().map(|d| json!({ "device":d.device,"name": d.name, "online": d.online, "lastMs": d.last_ms })).collect();
-    let nearby: Vec<_> = sync.nearby().iter().map(|d| json!({ "name": d.name, "link": d.link })).collect();
+    let devices: Vec<_> = sync.devices().iter().map(|d| json!({ "device": d.device, "name": d.name, "kind": d.kind as u8, "online": d.online, "lastMs": d.last_ms })).collect();
+    let nearby: Vec<_> = sync.nearby().iter().map(|d| json!({ "name": d.name, "kind": d.kind as u8, "link": d.link })).collect();
     let jams: Vec<_> = sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect();
     let prefs = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default();
     let paired = paired();
@@ -125,7 +132,7 @@ fn state(sync: &Syncing) -> String {
     let offers: Vec<_> = sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect();
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
-        "state": state, "refused": refused, "retryMs": retry_ms, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
+        "state": state, "refused": refused, "retryMs": retry_ms, "name": crate::session::DEVICE_NAME, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
         "server": prefs.sync_server.unwrap_or_default(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
@@ -157,7 +164,7 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
     })
 }
 
-/// Where sync stands, as JSON: `{ state, refused, retryMs, devices: [{ device, name, online, lastMs }], nearby,
+/// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
 /// pairing, paired, on, server, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
 /// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.

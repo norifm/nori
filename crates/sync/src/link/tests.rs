@@ -181,7 +181,7 @@ fn a_dropped_connection_comes_back_after_a_random_short_wait_that_grows_while_co
     let mut now = 0;
     for failures in 0..10 {
         let Some(RoomState::Waiting { until, refused: None }) = link.room(&room) else { panic!("waiting") };
-        let (low, high) = ((RETRY_US.0 << failures.min(8)).min(RETRY_MAX_US), (RETRY_US.1 << failures.min(8)).min(RETRY_MAX_US));
+        let (low, high) = ((RETRY_US.0 << failures.min(8)).min(RETRY_IN_VIEW_US / 2), (RETRY_US.1 << failures.min(8)).min(RETRY_IN_VIEW_US));
         assert!((low..=high).contains(&(until - now)), "after {failures} failures: {} s", (until - now) / S);
         assert_eq!(link.due_at(), Some(until));
         link.at(until - 1);
@@ -263,9 +263,9 @@ fn starting_a_busy_group_uses_the_recent_device_order_even_without_member_number
         let (link, sockets) = link();
         let room = room();
         let mut others: Vec<_> = ids.iter().rev().filter(|id| *id != me).map(|id| crate::Seen {
-            device: id.clone(), name: "Player".into(), last_ms: UNIX / 1000, online: false,
+            device: id.clone(), name: "Player".into(), kind: Default::default(), last_ms: UNIX / 1000, online: false,
         }).collect();
-        others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), last_ms: 0, online: false });
+        others.push(crate::Seen { device: "a-retired".into(), name: "Player".into(), kind: Default::default(), last_ms: 0, online: false });
         link.restore_group(&room, me, &others, false);
         assert!(sockets.take().is_empty());
         let width = (RETRY_US.1 - QUICK_RETRY_US.0) / ids.len() as i64;

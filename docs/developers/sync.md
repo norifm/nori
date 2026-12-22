@@ -68,7 +68,8 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
   up to 128 requests or 4 MiB. A reconnect drops stale commands and exchanges current state again.
   Time requests are stamped on send so the client can measure the round trip.
 - A connection that drops comes back after a random wait of 1 to 5 s. The wait doubles while connecting
-  fails, up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
+  fails, up to a minute on a computer and on a phone in use. On a phone in the background, and after a
+  refusal, it grows up to 5 minutes. A welcome starts the waits again. Its members are told as having left.
   A connection that held for 30 seconds gets one earlier try first, after 100 to 600 ms: it was lost
   to its route or to a server restart. A server that welcomes and drops every time never gets it.
   A group with 16 or more connected devices uses the usual 1 to 5 seconds even after a healthy
@@ -88,7 +89,7 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
 - A keep-alive goes out after 50 seconds of silence, or after 100 seconds with only outgoing
   traffic. If the socket has not answered within 12 seconds, the next keep-alive wake closes it
-  and starts normal recovery. A network change (Android's callback, a browser's `online` event, a computer's address list
+  and starts normal recovery. A network change (Android's callback, the iPod's reachability, a browser's `online` event, a computer's address list
   through `nori-host`'s `netwatch`, which also covers waking from sleep onto the network) ends
   a transport backoff early and probes apparently open sockets on active devices. So does opening
   the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
@@ -166,7 +167,9 @@ monotonic clock, even if the relay stops responding.
 2. The device with the profiles reads the code with `Admitting::read`: scanned, pasted, or from a
    nearby device (`Came`). It joins the meeting room and asks the server's time there. It refuses a
    code past its expiry. It also refuses a code whose new device left the room (`Gone`): the code was
-   used, or its pairing stopped. Both come before any question.
+   used, or its pairing stopped. Both come before any question. When a connection drops, it asks the
+   time again on the next one. The question must come within 20 seconds of the code: a device that says
+   nothing by then answers `Gone`, a server out of reach `Server { Unavailable }`.
 3. The two exchange one-time keys in the meeting room. The device with the profiles makes a lock of its
    own and commits to its key and name (`Commit`). The new device answers with a random nonce
    (`Nonce`). The device with the profiles then reveals its key and name, sealed to the new device's
@@ -195,10 +198,11 @@ monotonic clock, even if the relay stops responding.
 The code is one link, also the QR code's text:
 
 ```text
-nori://pair#v=1&s=<server>&r=<meeting room>&l=<lock>&n=<name>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>]
+nori://pair#v=1&s=<server>&r=<meeting room>&l=<lock>&n=<name>&k=<p|d|t|v>&p=<s|a>&e=<expiry>[&g=<devices>&t=<tag>]
 ```
 
-`s` and `n` are base64url text. `p` says whether the device plays plugins' profiles. `e` is the server's
+`s` and `n` are base64url text. `k` says what the device is, for its icon: a phone, a computer, a
+terminal or a TV. `p` says whether the device plays plugins' profiles. `e` is the server's
 time in Unix ms when the code dies, five minutes after it was made. `g` and `t` come from a device in a
 group: its other devices, and a tag made from that group's key and the lock. A device of the same group
 reads the tag and answers `AlreadyPaired`. The tag tells nothing about the key.
@@ -480,6 +484,9 @@ without each uploading another copy. They read the copy before writing next, or 
 leaves first. The reader fills in missing edits if a writer disconnected mid-save. Edits made while
 that read is in flight share its reply. Direct exchanges, replies during catch-up and older senders
 make no such promise.
+
+A save the server turns away because it is busy or past its daily limit is tried again after a minute,
+then after twice as long each time, up to an hour. The user is told once.
 
 If the copy fails authentication, cannot be decoded or requires a newer reader, local edits leave
 it intact. The device retries the read on reconnect. Explicitly switching off the kept copy still

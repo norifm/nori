@@ -139,6 +139,8 @@ void nori_ios_move(int32_t from, int32_t to);
 void nori_ios_background(void);
 /// The app entered the foreground: restores discovery and the remote player clock.
 void nori_ios_foreground(void);
+/// A network came up: a dropped connection to the sync server or a nearby device is tried at once.
+void nori_ios_network_back(void);
 
 /// Drops decoded covers.
 void nori_ios_memory_warning(void);

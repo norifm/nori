@@ -102,10 +102,15 @@ class Nori private constructor(private val context: Context) {
     private val lazyHttp = lazy {
         Http(context) { group -> dev.nori.music.ffi.settings.groupMembers(settings.value.servers, group) }.also {
             it.configure(settings.value.server)
-            // Share the existing watch. A listen may still be waiting after playback stops.
+            // Share the existing watch. A listen may still be waiting after playback stops, and sync's
+            // connection waits out a drop whether or not anything plays.
             it.watch.hear(object : NetworkWatch.Follower<Network, NetworkCapabilities> {
-                override fun available(network: Network) = retryPending()
-                override fun unblocked(network: Network) = retryPending()
+                override fun available(network: Network) = back()
+                override fun unblocked(network: Network) = back()
+                private fun back() {
+                    retryPending()
+                    sync.networkBack()
+                }
             })
         }
     }

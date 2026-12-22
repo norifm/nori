@@ -269,7 +269,7 @@ impl Drop for Door {
 }
 
 /// How long a closing door waits to reach its own port.
-const WAKE_WAIT: Duration = Duration::from_secs(1);
+pub(super) const WAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the door waits, on its tasks' clock, after an accept that failed without taking a connection
 /// (the process is out of descriptors): accepting again at once would fail the same way.

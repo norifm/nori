@@ -8,7 +8,7 @@
 mod budget;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::keys::{random, RoomName};
@@ -74,7 +74,9 @@ const PROBE_MAX_US: i64 = 6_000_000;
 const OPEN_TIMEOUT_US: i64 = 15_000_000;
 /// The first wait before connecting again is random between these.
 const RETRY_US: (i64, i64) = (1_000_000, 5_000_000);
-/// The longest wait while connecting keeps failing.
+/// The longest wait while connecting keeps failing: on a computer or a phone in use, where someone may
+/// wait for it, and with the screen off or after a refusal.
+const RETRY_IN_VIEW_US: i64 = 60 * 1_000_000;
 const RETRY_MAX_US: i64 = 5 * 60 * 1_000_000;
 /// A connection that held this long was a good one: lost to its route or to the server restarting, it is
 /// tried again quickly, once, before the waits above. One that ends sooner may end every time.
@@ -160,8 +162,11 @@ impl Room {
         }
     }
 
-    fn retry_delay(&self) -> i64 {
-        (between(RETRY_US.0, RETRY_US.1) << self.failures.min(8)).min(RETRY_MAX_US)
+    /// The wait before the next try, `most` at the longest. Devices that lost the server together stay
+    /// spread out at the longest wait too.
+    fn retry_delay(&self, most: i64) -> i64 {
+        let wait = between(RETRY_US.0, RETRY_US.1) << self.failures.min(8);
+        if wait < most { wait } else { between(most / 2, most) }
     }
 
     fn wait(&mut self, until: i64, refused: Option<Refusal>) {
@@ -224,6 +229,8 @@ pub(crate) struct Link {
     unix_offset_us: i64,
     /// The link's clock now, as its owner last said.
     now: Mutex<i64>,
+    /// Someone may be waiting for a lost connection, as the owner last said.
+    in_view: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -232,7 +239,7 @@ impl Link {
     /// `unix_us` the Unix time at that moment.
     pub fn new(server: String, sockets: Arc<dyn Sockets>, ids: Arc<AtomicU64>, now_us: i64, unix_us: i64) -> Link {
         let state = State { rooms: BTreeMap::new(), ids, heard: Vec::new() };
-        Link { server, sockets, unix_offset_us: unix_us - now_us, now: Mutex::new(now_us), state: Mutex::new(state) }
+        Link { server, sockets, unix_offset_us: unix_us - now_us, now: Mutex::new(now_us), in_view: AtomicBool::new(true), state: Mutex::new(state) }
     }
 
     /// The clock moved on to `now_us`: what the link does next is timed from there.
@@ -240,8 +247,18 @@ impl Link {
         *self.now.lock().expect("not poisoned") = now_us;
     }
 
+    /// Whether someone may be waiting for a lost connection: it is then tried more often.
+    pub fn in_view(&self, on: bool) {
+        self.in_view.store(on, Ordering::Relaxed);
+    }
+
     fn now(&self) -> i64 {
         *self.now.lock().expect("not poisoned")
+    }
+
+    /// The longest wait before trying a lost connection again now.
+    fn longest_wait(&self) -> i64 {
+        if self.in_view.load(Ordering::Relaxed) { RETRY_IN_VIEW_US } else { RETRY_MAX_US }
     }
 
     fn run(&self, f: impl FnOnce(&mut State, i64, &mut Vec<Do>)) {
@@ -319,11 +336,12 @@ impl Link {
     /// Connects again the rooms whose wait is over.
     pub fn tick(&self) {
         let server = self.server.clone();
+        let longest = self.longest_wait();
         self.run(|s, now, todo| {
             for room in s.rooms.values_mut() {
                 if room.state == RoomState::Opening && now >= room.active_us + OPEN_TIMEOUT_US {
                     todo.push(Do::Close(room.socket));
-                    room.wait(now + room.retry_delay(), None);
+                    room.wait(now + room.retry_delay(longest), None);
                 }
             }
             let due: Vec<RoomName> = s.rooms.iter().filter(|(_, r)| matches!(r.state, RoomState::Scheduled { until } | RoomState::Waiting { until, .. } if until <= now)).map(|(n, _)| n.clone()).collect();
@@ -522,6 +540,7 @@ impl Link {
     /// Socket `id` ended.
     pub fn ended(&self, id: SocketId, how: Ended) {
         let unix_offset = self.unix_offset_us;
+        let longest = self.longest_wait();
         self.run(|s, now, _| {
             let Some((name, r)) = s.rooms.iter_mut().find(|(_, r)| r.socket == id) else { return };
             let name = name.clone();
@@ -568,7 +587,7 @@ impl Link {
                     r.state = RoomState::Waiting { until: now + delay, refused: None };
                     return s.lost(&name, members, None);
                 }
-                _ => r.retry_delay(),
+                _ => r.retry_delay(if refused.is_some() { RETRY_MAX_US } else { longest }),
             };
             r.wait(now + wait, refused);
             s.lost(&name, members, refused.map(|reason| (room::Asked::Join, reason)));

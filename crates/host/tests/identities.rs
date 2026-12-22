@@ -119,7 +119,7 @@ fn a_provider_names_its_account_and_how_it_travels() {
         core.configure_profile(profile).unwrap();
         let client = Client::new(core, nori_http::Http::new(), Default::default());
         let info = kinds.providers().into_iter().find(|p| p.kind == ServerKind::Plugin { id: fixture.into() }).unwrap();
-        let copied = kinds.sync_here().copied.contains(&fixture.to_string());
+        let copied = kinds.sync_here(Default::default()).copied.contains(&fixture.to_string());
         assert_eq!((info.sign_in_copy, copied, kinds.guest_streams(fixture)), (copy, copy == SignInCopy::Copied, streams), "{from:?}");
         assert_eq!(block_on(client.account_id()), None, "signed out");
         playlists_shown(&client);

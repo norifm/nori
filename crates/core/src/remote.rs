@@ -3138,18 +3138,30 @@ const SHORT_ID: usize = 4;
 /// those is of its kind too ("Mac (3fa2)").
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn device_names(devices: Vec<RemoteDevice>, me: RemoteMe, words: KindWords) -> Vec<String> {
-    let all: Vec<(&str, DeviceKind)> = std::iter::once((me.name.as_str(), me.kind)).chain(devices.iter().map(|d| (d.name.as_str(), d.kind))).collect();
+    told_apart(&devices.iter().map(|d| (d.name.as_str(), d.kind, d.id.as_str())).collect::<Vec<_>>(), &me, &words)
+}
+
+/// The group's other devices for Your devices, their names told apart as [`device_names`] does.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn group_devices(devices: Vec<nori_sync::Seen>, me: RemoteMe, words: KindWords) -> Vec<nori_sync::Seen> {
+    let names = told_apart(&devices.iter().map(|d| (d.name.as_str(), d.kind, d.device.as_str())).collect::<Vec<_>>(), &me, &words);
+    devices.into_iter().zip(names).map(|(d, name)| nori_sync::Seen { name, ..d }).collect()
+}
+
+/// [`device_names`] of `devices`, each a name, a kind and an id.
+fn told_apart(devices: &[(&str, DeviceKind, &str)], me: &RemoteMe, words: &KindWords) -> Vec<String> {
+    let all: Vec<(&str, DeviceKind)> = std::iter::once((me.name.as_str(), me.kind)).chain(devices.iter().map(|d| (d.0, d.1))).collect();
     devices
         .iter()
         .enumerate()
-        .map(|(k, d)| {
-            let others: Vec<DeviceKind> = all.iter().enumerate().filter(|&(j, &(name, _))| j != k + 1 && name == d.name).map(|(_, &(_, kind))| kind).collect();
+        .map(|(k, &(name, kind, id))| {
+            let others: Vec<DeviceKind> = all.iter().enumerate().filter(|&(j, &(other, _))| j != k + 1 && other == name).map(|(_, &(_, kind))| kind).collect();
             if others.is_empty() {
-                d.name.clone()
-            } else if !others.contains(&d.kind) {
-                format!("{} ({})", d.name, words.of(d.kind))
+                name.to_string()
+            } else if !others.contains(&kind) {
+                format!("{name} ({})", words.of(kind))
             } else {
-                format!("{} ({})", d.name, d.id.chars().take(SHORT_ID).collect::<String>())
+                format!("{name} ({})", id.chars().take(SHORT_ID).collect::<String>())
             }
         })
         .collect()
@@ -6620,8 +6632,10 @@ mod tests {
             (&[("Living room", Tv, "dd44"), ("Living room", Phone, "ee55")], &["Living room (TV)", "Living room (phone)"]),
         ];
         for (devices, want) in cases {
-            let devices = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: false }).collect();
-            assert_eq!(device_names(devices, me.clone(), words.clone()), *want);
+            let listed = devices.iter().map(|&(name, kind, id)| RemoteDevice { id: id.into(), name: name.into(), kind, state: None, now: None, age_ms: 0, nearby: false, refused: None, elsewhere: false }).collect();
+            assert_eq!(device_names(listed, me.clone(), words.clone()), *want);
+            let group = devices.iter().map(|&(name, kind, id)| nori_sync::Seen { device: id.into(), name: name.into(), kind, last_ms: 0, online: false }).collect();
+            assert_eq!(group_devices(group, me.clone(), words.clone()).into_iter().map(|d| d.name).collect::<Vec<_>>(), *want);
         }
     }
 

@@ -202,9 +202,9 @@ impl Nori {
         self.stored
     }
 
-    /// Where sync stands (`sync::state`).
-    pub fn sync_state(&self) -> String {
-        sync::state(&self.sync, &self.app.settings)
+    /// Where sync stands (`sync::state`); `kinds` as for `devices`.
+    pub fn sync_state(&self, kinds: String) -> String {
+        sync::state(&self.sync, &self.app.settings, play::kind_words(&kinds))
     }
 
     /// `text` as a QR code (a jam's invite, a pairing code): `{ size, dark }`, `dark` a string of `1` and `0`

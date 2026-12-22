@@ -92,6 +92,8 @@ struct State {
     copies: BTreeMap<RoomName, ([u8; 32], Stored)>,
     inboxes: Vec<VecDeque<Heard>>,
     wall: bool,
+    /// Every request for a kept copy is refused.
+    busy: bool,
     /// Which messages the server loses, by their payload.
     losing: Option<Box<Lost>>,
     misrouting: Option<Box<Misroute>>,
@@ -208,6 +210,11 @@ impl Hub {
         self.0.lock().unwrap().wall = up;
     }
 
+    /// A limit reached for kept copies: while on, each request for one is refused and rooms go on.
+    pub fn busy(&self, on: bool) {
+        self.0.lock().unwrap().busy = on;
+    }
+
     /// The kept copy of `room`, as stored.
     pub fn copy(&self, room: &RoomName) -> Option<Vec<u8>> {
         self.0.lock().unwrap().copies.get(room).and_then(|(_, stored)| stored.blob())
@@ -239,6 +246,10 @@ impl HubLink {
         let mut s = self.hub.lock().unwrap();
         if s.wall {
             s.refuse(self.link, room, asked, Refusal::DailyWall);
+            return None;
+        }
+        if s.busy && matches!(asked, Asked::GetCopy | Asked::PutCopy | Asked::CopyOff) {
+            s.refuse(self.link, room, asked, Refusal::Limit);
             return None;
         }
         // An offline device cannot read or write the server's copy.
@@ -670,7 +681,7 @@ struct Untold;
 
 impl crate::SyncClient for Untold {
     fn here(&self) -> crate::Here {
-        crate::Here { plays: crate::Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: Vec::new() }
+        crate::Here { kind: Default::default(), plays: crate::Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: Vec::new() }
     }
     fn profiles(&self, _: crate::ProfilesSynced) {}
     fn event(&self, _: crate::SyncEvent) {}

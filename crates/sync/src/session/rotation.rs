@@ -108,7 +108,7 @@ impl Session {
             });
             for (id, name) in rotation.names {
                 if id != me && !group.seen.iter().any(|known| known.device == id) {
-                    group.saw(&id, &name, now_ms);
+                    group.saw(&id, &name, DeviceKind::default(), now_ms);
                 }
             }
         } else {

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
+use nori_core::remote::wire::DeviceKind;
 use nori_core::settings_store::Settings;
 use nori_core::sync::{Ended, Here, PairingView, ProfilesSynced, Reach, SocketId, Sockets, SyncClient, SyncEvent, SyncState, Syncing};
 use nori_tasks::{Local, OneThread, Tasks};
@@ -119,7 +120,7 @@ impl Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
-        nori_core::providers::Kinds::builtin().sync_here()
+        nori_core::providers::Kinds::builtin().sync_here(DeviceKind::Desktop)
     }
 
     /// The page opens the profile in use again when it changed; the rows of removed ones go here.
@@ -179,21 +180,26 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
 }
 
 /// Where sync stands, as the page reads it: `{ paired, on, server, state, refused?, retryMs?, pairing,
-/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, devices: [{ device, name, online, lastMs }], keepsCopy, offers:
+/// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
 /// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
 /// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
-pub(crate) fn state(sync: &Syncing, settings: &Settings) -> String {
+pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remote::KindWords) -> String {
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
+    let me = nori_core::remote::RemoteMe { name: crate::DEVICE_NAME.into(), kind: DeviceKind::Desktop };
     let mut v = json!({
         "paired": paired,
         "on": prefs.sync,
         "server": prefs.sync_server.clone().unwrap_or_default(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
         "gives": !prefs.servers.is_empty(),
-        "devices": sync.devices().iter().map(|d| json!({ "device":d.device,"name": d.name, "online": d.online, "lastMs": d.last_ms })).collect::<Vec<_>>(),
+        "name": crate::DEVICE_NAME,
+        "devices": nori_core::remote::group_devices(sync.devices(), me, kinds)
+            .iter()
+            .map(|d| json!({ "device": d.device, "name": d.name, "kind": format!("{:?}", d.kind), "online": d.online, "lastMs": d.last_ms }))
+            .collect::<Vec<_>>(),
         "keepsCopy": sync.keeps_copy(),
         "offers": sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect::<Vec<_>>(),
         "synced": prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect::<Vec<_>>(),

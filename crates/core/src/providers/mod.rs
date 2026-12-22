@@ -859,16 +859,16 @@ impl Kinds {
         Vec::new()
     }
 
-    /// What this device brings to profile sync: the profiles it plays, the kinds whose sign-in its
-    /// provider lets go to another device, and the plugins installed here.
-    pub fn sync_here(&self) -> nori_sync::Here {
+    /// What this device, a `kind`, brings to profile sync: the profiles it plays, the kinds whose sign-in
+    /// its provider lets go to another device, and the plugins installed here.
+    pub fn sync_here(&self, kind: nori_remote::wire::DeviceKind) -> nori_sync::Here {
         let copied = self.kinds().iter().filter_map(|k| self.provider(k)).map(|p| p.info()).filter(|i| i.sign_in_copy == SignInCopy::Copied).map(|i| i.kind.id().to_string()).collect();
         #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             let plugins = p.installed().into_iter().map(|i| nori_sync::NeededPlugin { id: i.manifest.id.clone(), repo: i.repo, key: i.key }).collect();
-            return nori_sync::Here { plays: nori_sync::Plays::ServersAndPlugins, copied, plugins };
+            return nori_sync::Here { kind, plays: nori_sync::Plays::ServersAndPlugins, copied, plugins };
         }
-        nori_sync::Here { plays: nori_sync::Plays::Servers, copied, plugins: Vec::new() }
+        nori_sync::Here { kind, plays: nori_sync::Plays::Servers, copied, plugins: Vec::new() }
     }
 
     /// What saved `profile` waits for before it opens here; None for one that opens. A LAN jam's guest
@@ -1556,7 +1556,7 @@ mod tests {
 
     #[test]
     fn a_device_without_plugins_plays_servers_and_copies_their_sign_ins() {
-        let here = Kinds::builtin().sync_here();
+        let here = Kinds::builtin().sync_here(Default::default());
         assert_eq!((here.plays, here.copied, here.plugins), (nori_sync::Plays::Servers, vec!["subsonic".to_string()], vec![]));
     }
 

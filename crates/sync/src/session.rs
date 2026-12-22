@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use nori_remote::wire::{lenient, DeviceKind};
 use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
 use crate::keys::{b64, random, sha256, GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
-use crate::room::{Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
+use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
@@ -24,6 +25,10 @@ pub(crate) const VERSION: u32 = 2;
 const READ_BY: u32 = 2;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
+/// The wait before a kept copy the server refused is tried again, which doubles up to the longest: the
+/// server's limits count by the minute.
+pub(crate) const COPY_AGAIN_MS: i64 = 60 * 1000;
+const COPY_AGAIN_MAX_MS: i64 = 60 * 60 * 1000;
 /// A part's head: the message's id, the part's index and how many parts there are.
 const PART_HEAD: usize = 8 + 2 + 2;
 /// The most of a message one part carries: a payload less the seal's nonce and tag, and the head.
@@ -49,6 +54,8 @@ struct Card {
     public: Option<String>,
     device: String,
     name: String,
+    #[serde(default, deserialize_with = "lenient")]
+    kind: DeviceKind,
     plays: Plays,
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +167,9 @@ impl Peer {
 struct Copy {
     #[serde(default)]
     contacts: Contacts,
+    /// What the contacts are, for a device that has not met them yet.
+    #[serde(default, deserialize_with = "lenient")]
+    kinds: BTreeMap<String, DeviceKind>,
     v: u32,
     read_by: u32,
     changes: Changes,
@@ -326,6 +336,9 @@ pub struct Session {
     removing: Option<String>,
     /// The kept copy was last too large to save.
     too_large: bool,
+    /// When a kept copy the server refused is read and saved again (Unix ms), and how often it was
+    /// refused on this connection.
+    copy_again: (Option<i64>, u32),
     /// The message each member is sending in parts, so far.
     parts: BTreeMap<Member, Parts>,
 }
@@ -393,6 +406,7 @@ impl Session {
             last_profile: None,
             on_server: OnServer::Unknown,
             too_large: false,
+            copy_again: (None, 0),
             parts: BTreeMap::new(),
         }
     }
@@ -428,11 +442,11 @@ impl Session {
     }
 
     /// A device this one just let into the group: it is no news when it says hello.
-    pub(crate) fn admitted(&mut self, device: &str, name: &str, public: Option<&str>, now_ms: i64) {
+    pub(crate) fn admitted(&mut self, device: &str, name: &str, kind: DeviceKind, public: Option<&str>, now_ms: i64) {
         if let Some(public) = public {
             self.kept.group.pin(device, public);
         }
-        self.kept.group.saw(device, name, now_ms);
+        self.kept.group.saw(device, name, kind, now_ms);
         self.copy_after_new_contact();
         self.save();
     }
@@ -571,6 +585,7 @@ impl Session {
             public: Some(self.group().seed.device_lock().key().text()),
             device: self.group().device.clone(),
             name: self.group().name.clone(),
+            kind: here.kind,
             plays: here.plays,
             version: VERSION,
             open: self.open.clone(),
@@ -738,7 +753,35 @@ impl Session {
         (out, direct.answer())
     }
 
+    /// When the kept copy is due again after the server refused it, Unix ms.
+    pub(crate) fn copy_again_ms(&self) -> Option<i64> {
+        self.copy_again.0
+    }
+
+    /// Reads the kept copy again once that time came. Its answer saves what the copy lacks, which another
+    /// device may need while this one is off.
+    pub(crate) fn copy_again(&mut self, relay: &dyn Relay, now_ms: i64) {
+        if self.copy_again.0.is_some_and(|at| now_ms >= at) {
+            self.read_copy(relay);
+        }
+    }
+
+    /// The server refused to read, save or delete the kept copy, for `reason`: what it holds is no longer
+    /// known. True when it was refused before on this connection.
+    fn copy_refused(&mut self, reason: Refusal, now_ms: i64) -> bool {
+        if self.on_server != OnServer::Unreadable {
+            self.on_server = OnServer::Unknown;
+        }
+        let before = self.copy_again.1;
+        if matches!(reason, Refusal::Limit | Refusal::Unavailable | Refusal::DailyWall) {
+            let wait = (COPY_AGAIN_MS << before.min(6)).min(COPY_AGAIN_MAX_MS);
+            self.copy_again = (Some(now_ms + wait), before + 1);
+        }
+        before > 0
+    }
+
     fn read_copy(&mut self, relay: &dyn Relay) {
+        self.copy_again.0 = None;
         self.on_server = OnServer::Reading;
         relay.get_copy(&self.room());
     }
@@ -754,7 +797,8 @@ impl Session {
             }
             OnServer::Known(replaces) => replaces,
         };
-        let copy = Copy { contacts: self.contacts(), v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
+        let kinds = self.group().seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
+        let copy = Copy { contacts: self.contacts(), kinds, v: VERSION, read_by: 1, changes: self.kept.book.state(), keep: self.group().keep.clone() };
         let (key, room) = (&self.group().key, self.room());
         let (secret, blob) = (key.copy_secret(), key.seal(Sealed::Copy, &serde_json::to_vec(&copy).expect("a copy serializes")));
         let was = std::mem::replace(&mut self.too_large, blob.len() > COPY_BYTES);
@@ -857,6 +901,7 @@ impl Session {
                 self.peers.clear();
                 self.members.clear();
                 self.parts.clear();
+                self.copy_again = (None, 0);
                 for member in members {
                     self.challenge(relay, member);
                 }
@@ -881,7 +926,7 @@ impl Session {
                     }
                 }
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
-                self.kept.group.saw(&card.device, &card.name, now_ms);
+                self.kept.group.saw(&card.device, &card.name, card.kind, now_ms);
                 self.save();
                 Outcome { remote: vec![RemoteHeard::Left { device: card.device, for_good: false }], ..Outcome::default() }
             }
@@ -936,11 +981,10 @@ impl Session {
                 Outcome::default()
             }
             Heard::Refused { room: r, asked, reason } if r == room => {
-                if asked == crate::room::Asked::GetCopy && self.on_server == OnServer::Reading {
-                    self.on_server = OnServer::Unknown;
-                }
                 self.removing = None;
-                Outcome { events: vec![SyncEvent::Refused { reason }], ..Outcome::default() }
+                // Trying a refused copy again is quiet: it was told the first time.
+                let told = matches!(asked, Asked::GetCopy | Asked::PutCopy | Asked::CopyOff) && self.copy_refused(reason, now_ms);
+                Outcome { events: (!told).then_some(SyncEvent::Refused { reason }).into_iter().collect(), ..Outcome::default() }
             }
             _ => Outcome::default(),
         }
@@ -1032,7 +1076,7 @@ impl Session {
                     return out;
                 }
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
-                self.kept.group.saw(&card.device, &card.name, now_ms);
+                self.kept.group.saw(&card.device, &card.name, card.kind, now_ms);
                 if news {
                     self.copy_after_new_contact();
                     out.events.push(SyncEvent::NewDevice { name: card.name.clone() });
@@ -1136,6 +1180,9 @@ impl Session {
         self.on_server = OnServer::Known(Replaces::Copy(hash));
         let behind_contacts = self.contacts().keys().any(|id| !copy.contacts.contains_key(id)) || self.group().departed.iter().any(|id| matches!(copy.contacts.get(id), Some(Some(_))));
         let events = self.learn(copy.contacts, now_ms);
+        for seen in &mut self.kept.group.seen {
+            seen.kind = copy.kinds.get(&seen.device).copied().unwrap_or(seen.kind);
+        }
         let behind = behind_contacts || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if out.profiles_changed() {
@@ -1310,7 +1357,7 @@ impl Session {
             }
             if let Some((name, key)) = entry {
                 if group.pin(&id, &key) && !group.seen.iter().any(|s| s.device == id) {
-                    group.saw(&id, &name, now);
+                    group.saw(&id, &name, DeviceKind::default(), now);
                     events.push(SyncEvent::NewDevice { name });
                 }
             } else if !self.members.values().any(|c| c.device == id) {

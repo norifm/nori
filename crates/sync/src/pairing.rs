@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nori_remote::wire::DeviceKind;
 use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,9 @@ pub struct Confirmation {
     pub asks_keep_copy: bool,
 }
 
+/// How a code says what the device showing it is.
+const KINDS: [(DeviceKind, &str); 4] = [(DeviceKind::Phone, "p"), (DeviceKind::Desktop, "d"), (DeviceKind::Terminal, "t"), (DeviceKind::Tv, "v")];
+
 /// A pairing code, as the new device shows it.
 #[derive(Debug, Clone, PartialEq)]
 struct Code {
@@ -100,6 +104,7 @@ struct Code {
     meeting: RoomName,
     lock: LockKey,
     name: String,
+    kind: DeviceKind,
     plays: Plays,
     /// The server's time, Unix ms, when it dies.
     expires_ms: i64,
@@ -115,7 +120,8 @@ impl Code {
             Plays::Servers => "s",
             Plays::ServersAndPlugins => "a",
         };
-        let mut link = format!("{LINK}v={VERSION}&s={}&r={}&l={}&n={}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
+        let kind = KINDS.iter().find(|(k, _)| *k == self.kind).map_or("", |(_, text)| text);
+        let mut link = format!("{LINK}v={VERSION}&s={}&r={}&l={}&n={}&k={kind}&p={plays}&e={}", b64(self.server.as_bytes()), self.meeting.as_str(), self.lock.text(), b64(self.name.as_bytes()), self.expires_ms);
         if let Some((others, tag)) = &self.group {
             link.push_str(&format!("&g={others}&t={tag}"));
         }
@@ -147,6 +153,7 @@ impl Code {
             meeting: field("r").and_then(RoomName::parse).ok_or(NotACode)?,
             lock: field("l").and_then(LockKey::from_text).ok_or(NotACode)?,
             name: text_of("n").filter(|n| !n.trim().is_empty()).ok_or(NotACode)?,
+            kind: KINDS.iter().find(|(_, text)| field("k") == Some(text)).map(|(k, _)| *k).unwrap_or_default(),
             plays,
             expires_ms: field("e").and_then(|e| e.parse().ok()).ok_or(NotACode)?,
             group,
@@ -154,9 +161,9 @@ impl Code {
     }
 }
 
-/// The name of the device whose code `text` is; None when it is no code.
-pub(crate) fn code_name(text: &str) -> Option<String> {
-    Code::parse(text).ok().map(|c| c.name)
+/// The name and kind of the device whose code `text` is; None when it is no code.
+pub(crate) fn code_of(text: &str) -> Option<(String, DeviceKind)> {
+    Code::parse(text).ok().map(|c| (c.name, c.kind))
 }
 
 /// What a welcome may take of the server's 64 KiB frame, with room for the frame's head.
@@ -278,6 +285,7 @@ pub struct Joining {
     meeting: RoomName,
     server: String,
     name: String,
+    kind: DeviceKind,
     plays: Plays,
     group: Option<(u32, String)>,
     /// This device's monotonic clock when it started.
@@ -296,11 +304,11 @@ pub struct Joining {
 }
 
 impl Joining {
-    /// Starts pairing this device, `name`, into a group on `server` (the sync server setting's), waiting in
+    /// Starts pairing this device, `name` and what `here` says of it, into a group on `server` (the sync server setting's), waiting in
     /// a meeting room on `relay` when there is one, otherwise only for devices nearby. It leaves
     /// `previous`, the group it is in, once paired. `now` is this device's monotonic clock and `unix_ms`
     /// the Unix time at that moment.
-    pub fn start(relay: Option<&dyn Relay>, server: String, name: String, plays: Plays, previous: Option<&Session>, now: Duration, unix_ms: i64) -> Joining {
+    pub fn start(relay: Option<&dyn Relay>, server: String, name: String, here: &Here, previous: Option<&Session>, now: Duration, unix_ms: i64) -> Joining {
         let lock = Lock::new();
         let group = previous.map(|s| (s.devices().len() as u32, s.key().tag(lock.key())));
         let unix_offset_ms = unix_ms - now.as_millis() as i64;
@@ -310,7 +318,8 @@ impl Joining {
             meeting: RoomName::random(),
             server,
             name,
-            plays,
+            kind: here.kind,
+            plays: here.plays,
             group,
             started: now,
             unix_offset_ms,
@@ -372,7 +381,7 @@ impl Joining {
     /// The code, once, from `time_ms`, the Unix time it is made at.
     fn code(&mut self, time_ms: Option<i64>) -> Option<JoinStep> {
         let time_ms = time_ms.filter(|_| self.link.is_none())?;
-        let code = Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), plays: self.plays, expires_ms: time_ms + CODE_MS, group: self.group.clone() };
+        let code = Code { server: self.server.clone(), meeting: self.meeting.clone(), lock: self.lock.key().clone(), name: self.name.clone(), kind: self.kind, plays: self.plays, expires_ms: time_ms + CODE_MS, group: self.group.clone() };
         let link = code.link();
         self.link = Some(link.clone());
         self.short_shown = self.short.as_ref().and_then(Showing::text);
@@ -591,11 +600,15 @@ impl Admitting {
         self.accepted
     }
 
-    /// Joins the meeting room and asks the server's time there; [`Admitting::heard`] answers with what
-    /// to confirm.
+    /// The user is asked, or was: until then nothing but this device waits for the other one.
+    pub(crate) fn asking(&self) -> bool {
+        self.state == AdmitState::Asking
+    }
+
+    /// Joins the meeting room; [`Admitting::heard`] asks the server's time there and comes to what to
+    /// confirm.
     pub fn check(&self, relay: &dyn Relay) {
         relay.join(&self.code.meeting, RoomKind::Meeting);
-        relay.ask_time(&self.code.meeting);
     }
 
     /// Meets the new device through its LAN door, whose answers come back as from
@@ -649,8 +662,12 @@ impl Admitting {
             return None;
         }
         match heard {
+            // Asked again on every connection: one that dropped took the last question's answer with it.
             Heard::Joined { room, members, .. } if room == *meeting => {
                 self.present = !members.is_empty();
+                if self.state == AdmitState::Checking {
+                    relay.ask_time(&self.code.meeting);
+                }
                 None
             }
             Heard::Arrived { room, .. } if room == *meeting => {
@@ -711,12 +728,13 @@ impl Admitting {
         Ok(())
     }
 
-    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there; the id
+    /// Seals `group`'s key to the new device's lock and sends it, if the device is still there, from this
+    /// `kind` of device; the id
     /// the new device has in the group.
-    fn send(&mut self, relay: &dyn Relay, group: &Group, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
+    fn send(&mut self, relay: &dyn Relay, group: &Group, kind: DeviceKind, own_profiles: Changes, now_ms: i64) -> Result<String, PairingRefused> {
         self.require_present(relay)?;
         let shake = self.shake.as_ref().expect("asked after the reveal");
-        let me = Seen { device: group.device.clone(), name: group.name.clone(), last_ms: now_ms, online: false };
+        let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
         let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
@@ -750,9 +768,9 @@ impl Admitting {
             return None;
         }
         let profiles = own.profiles(servers, here, now_ms);
-        Some(match self.send(relay, own.group(), profiles, now_ms) {
+        Some(match self.send(relay, own.group(), here.kind, profiles, now_ms) {
             Ok(device) => {
-                own.admitted(&device, &self.code.name, self.public.as_deref(), now_ms);
+                own.admitted(&device, &self.code.name, self.code.kind, self.public.as_deref(), now_ms);
                 AdmitStep::Sent
             }
             Err(refused) => AdmitStep::Refused(refused),
@@ -786,11 +804,11 @@ impl Admitting {
         }).ok_or(PairingRefused::SyncOff)?;
         let mut group =
             Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep, unpaired_by: None };
-        let new = self.send(relay, &group, book.state(), now_ms)?;
+        let new = self.send(relay, &group, here.kind, book.state(), now_ms)?;
         if let Some(public) = &self.public {
             group.pin(&new, public);
         }
-        group.saw(&new, &self.code.name, now_ms);
+        group.saw(&new, &self.code.name, self.code.kind, now_ms);
         let session = Session::with(Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new() }, store, false);
         session.save_pairing();
         Ok((session, out))

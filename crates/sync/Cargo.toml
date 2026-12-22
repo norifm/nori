@@ -14,7 +14,7 @@ name = "nori_sync"
 
 [features]
 # The uniffi records the Android app's Kotlin bindings are generated from.
-ffi = ["dep:uniffi", "nori-settings/ffi"]
+ffi = ["dep:uniffi", "nori-settings/ffi", "nori-remote/ffi"]
 # The in-memory sync server (hub.rs), for other crates' tests.
 testing = []
 

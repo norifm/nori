@@ -332,7 +332,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { compact: false, deflate: false, plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), plays: Plays::Servers, version: 0, open: None, held: None };
+    let older = Card { compact: false, deflate: false, plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -776,7 +776,7 @@ fn removal_rejects_unknown_targets_and_preserves_unupgraded_survivors() {
     pixel.act(|s, l| {
         assert!(!s.remove_device(l, "unknown"));
         assert!(!s.remove_device(l, &s.group().device.clone()));
-        s.kept.group.saw("legacy", "Old phone", NOW);
+        s.kept.group.saw("legacy", "Old phone", Default::default(), NOW);
         assert!(!s.remove_device(l, &target));
         assert!(s.remove_device(l, "legacy"));
     });

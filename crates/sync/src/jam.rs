@@ -318,7 +318,7 @@ mod tests {
 
     impl SyncClient for Untold {
         fn here(&self) -> crate::Here {
-            crate::Here { plays: crate::Plays::ServersAndPlugins, copied: Vec::new(), plugins: Vec::new() }
+            crate::Here { kind: Default::default(), plays: crate::Plays::ServersAndPlugins, copied: Vec::new(), plugins: Vec::new() }
         }
         fn profiles(&self, _: crate::ProfilesSynced) {}
         fn event(&self, _: crate::SyncEvent) {}

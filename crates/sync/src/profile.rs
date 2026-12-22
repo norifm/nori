@@ -1,6 +1,7 @@
 //! A profile as it travels between a group's devices: what goes, what stays on each device, and whose
 //! sign-in goes where.
 
+use nori_remote::wire::DeviceKind;
 use nori_settings::settings::{server_from, server_json, SavedServer, ServerKind, SERVER_KEYS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -48,6 +49,8 @@ pub struct NeededPlugin {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Here {
+    /// What this device is, for its icon on the others.
+    pub kind: DeviceKind,
     pub plays: Plays,
     /// The kinds (`ServerKind::id`) whose sign-in is [`SignInCopy::Copied`] by their provider's word.
     pub copied: Vec<String>,
@@ -233,11 +236,11 @@ pub(crate) mod tests {
     pub(crate) const PLUGIN: &str = "fm.nori.youtube-music";
 
     pub(crate) fn phone() -> Here {
-        Here { plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![NeededPlugin { id: PLUGIN.into(), repo: Some("https://repo.example".into()), key: Some("k".into()) }] }
+        Here { kind: DeviceKind::Phone, plays: Plays::ServersAndPlugins, copied: vec!["subsonic".into()], plugins: vec![NeededPlugin { id: PLUGIN.into(), repo: Some("https://repo.example".into()), key: Some("k".into()) }] }
     }
 
     pub(crate) fn browser() -> Here {
-        Here { plays: Plays::Servers, copied: vec!["subsonic".into()], plugins: vec![] }
+        Here { kind: DeviceKind::Desktop, plays: Plays::Servers, copied: vec!["subsonic".into()], plugins: vec![] }
     }
 
     pub(crate) fn navidrome(id: &str, url: &str) -> SavedServer {

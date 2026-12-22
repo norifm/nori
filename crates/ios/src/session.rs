@@ -985,6 +985,18 @@ pub extern "C" fn nori_ios_foreground() {
     })
 }
 
+/// A network came up: a connection to the sync server or a nearby device that waits out a drop is tried
+/// at once, one that looks open is checked.
+#[no_mangle]
+pub extern "C" fn nori_ios_network_back() {
+    nori_core::door::door(|| {
+        crate::sync::network_back();
+        if let Some(remote) = with_session(|s| s.remote()).flatten() {
+            remote.network_back();
+        }
+    })
+}
+
 /// Drops decoded covers.
 #[no_mangle]
 pub extern "C" fn nori_ios_memory_warning() {
@@ -1586,7 +1598,7 @@ mod tests {
 
     impl nori_core::sync::SyncClient for Synced {
         fn here(&self) -> nori_core::sync::Here {
-            nori_core::providers::Kinds::builtin().sync_here()
+            nori_core::providers::Kinds::builtin().sync_here(DeviceKind::Phone)
         }
         fn profiles(&self, _: nori_core::sync::ProfilesSynced) {}
         fn event(&self, _: nori_core::sync::SyncEvent) {}

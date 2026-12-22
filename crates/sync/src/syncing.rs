@@ -251,8 +251,8 @@ enum Pair {
     /// The device with the profiles; `approved` once its user said yes, with whether to keep a copy.
     /// `nearby` names the service and doors of a new device picked from the nearby list: met on the
     /// server while sync is on, and through its pairing door when sync is off or the server is out of
-    /// reach.
-    Admitting { expires: i64, admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
+    /// reach. On the server the two must have met by `meet_by`.
+    Admitting { expires: i64, meet_by: i64, admitting: Admitting, via: Via, approved: Option<bool>, nearby: Option<(String, Vec<String>)> },
     /// The device with the profiles, looking for the device that shows a typed code on the server; once
     /// found, it takes the link that device hands over, as `name`.
     Seeking { expires: i64, seeking: Seeking, link: Link, name: String },
@@ -260,6 +260,10 @@ enum Pair {
 
 /// How long a typed code waits for its device to answer.
 const SEEK_US: i64 = 15_000_000;
+
+/// How long a scanned or pasted code may take to come to a question for the user: the server, or a device
+/// that still seems to wait but whose connection died, may never answer.
+const MEET_US: i64 = 20_000_000;
 
 /// How the device with the profiles reaches the new device.
 enum Via {
@@ -276,6 +280,7 @@ const NEARBY_POLL_US: i64 = 1_000_000;
 impl Pair {
     fn expires(&self) -> i64 {
         match self {
+            Self::Admitting { expires, meet_by, admitting, via: Via::Server(_), .. } if !admitting.asking() => *expires.min(meet_by),
             Self::Joining { expires, .. } | Self::Admitting { expires, .. } | Self::Seeking { expires, .. } => *expires,
         }
     }
@@ -286,6 +291,10 @@ impl Pair {
             // Nobody answered in the room, or the room was never reached.
             Self::Seeking { seeking, link, .. } => match link.room(seeking.room()) {
                 Some(RoomState::Open) => seeking.unanswered(),
+                _ => PairingRefused::Server { reason: Refusal::Unavailable },
+            },
+            Self::Admitting { admitting, via: Via::Server(link), .. } if !admitting.asking() => match link.room(admitting.meeting()) {
+                Some(RoomState::Open) => PairingRefused::Gone,
                 _ => PairingRefused::Server { reason: Refusal::Unavailable },
             },
             _ => PairingRefused::Expired,
@@ -562,17 +571,20 @@ impl Syncing {
         let mut inner = self.inner();
         let now = Syncing::now(&inner);
         let shown = self.shown(&inner, now);
+        let in_view = inner.presence.pings() == Pings::Timer;
         for link in inner.running.iter().flat_map(Running::links) {
             link.at(now);
+            link.in_view(in_view);
         }
         let due = self.next_due(&inner);
         // Check before every action, including a late tap or socket callback after sleep.
         if let Some(running) = inner.running.as_mut() {
             if let Some(pair) = running.pair.take_if(|pair| now >= pair.expires()) {
+                // Why it ended is read off the connection, so before that is closed.
+                inner.pairing = PairingView::Refused { reason: pair.expired() };
                 if let Some(link) = pair.link() {
                     link.leave_all();
                 }
-                inner.pairing = PairingView::Refused { reason: pair.expired() };
             }
         }
         let r = f(self, &mut inner, now);
@@ -685,7 +697,10 @@ impl Syncing {
         let p = &inner.presence;
         let pings = p.pings() == Pings::Timer;
         let link_due = |l: &Link| [l.due_at(), l.urgent_at(), pings.then(|| l.ping_at()).flatten()].into_iter().flatten().min();
-        let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| [link_due(&paired.link), paired.session.playing_at(), p.let_go_at()].into_iter().flatten().min());
+        let session = r.paired.as_ref().filter(|p| !p.resting).and_then(|paired| {
+            let copy = paired.session.copy_again_ms().map(|ms| ms * 1000 - r.unix_offset);
+            [link_due(&paired.link), paired.session.playing_at(), copy, p.let_go_at()].into_iter().flatten().min()
+        });
         let pair = r.pair.as_ref().map(|pair| {
             let next = match pair {
                 Pair::Admitting { via: Via::Nearby { poll_at, .. }, .. } => *poll_at,
@@ -745,6 +760,9 @@ impl Syncing {
                 if !paired.resting && !p.wants(now) {
                     paired.link.leave_all();
                     paired.resting = true;
+                }
+                if !paired.resting {
+                    paired.session.copy_again(&paired.link, (now + running.unix_offset) / 1000);
                 }
             }
             if let Some(events) = s.flush_profiles(running, now) {
@@ -1503,10 +1521,10 @@ impl Syncing {
         self.pair_begin(true, |s, running, now| {
             let server = s.pairing_server();
             let link = s.sync_on().then(|| Link::new(server.clone(), s.sockets.clone(), s.sockets_made.clone(), now, now + running.unix_offset));
-            let plays = s.client.here().plays;
+            let here = s.client.here();
             let previous = running.paired.as_ref().map(|p| &p.session);
             let at = Duration::from_micros(now.max(0) as u64);
-            let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, plays, previous, at, (now + running.unix_offset) / 1000);
+            let joining = Joining::start(link.as_ref().map(|l| l as &dyn Relay), server, name, &here, previous, at, (now + running.unix_offset) / 1000);
             Some(Pair::Joining { expires: now + crate::CODE_MS * 1000, joining, link, outbox: Vec::new() })
         });
         // Without the server the code shows at once.
@@ -1567,7 +1585,7 @@ impl Syncing {
             match service.clone().filter(|_| direct) {
                 Some(found) => {
                     let via = s.meet_directly(&mut admitting, found, &mut tells);
-                    Some(Pair::Admitting { expires: now + crate::CODE_MS * 1000, admitting, via, approved: None, nearby: service })
+                    Some(Pair::Admitting { expires: now + crate::CODE_MS * 1000, meet_by: now + MEET_US, admitting, via, approved: None, nearby: service })
                 }
                 None => {
                     let mut pair = s.admit_on_server(admitting, running.unix_offset, now);
@@ -1665,8 +1683,8 @@ impl Syncing {
                     let Some(link) = nearby::code(&txt) else { return };
                     n.found.retain(|(d, _)| d.service != name);
                     if n.announced.as_ref() == Some(&link) || n.withdrawn.as_ref().is_some_and(|id| *id == nearby::pair_name(&link)) { return }
-                    let Some(device) = crate::pairing::code_name(&link) else { return };
-                    n.found.push((NearbyDevice { service: name, name: device, link }, nearby::doors(&hosts, port)));
+                    let Some((device, kind)) = crate::pairing::code_of(&link) else { return };
+                    n.found.push((NearbyDevice { service: name, name: device, kind, link }, nearby::doors(&hosts, port)));
                 }
                 NearbyService::Jam => {
                     let Some(jam) = nearby::jam(name.clone(), &txt).filter(|_| n.jams_looking) else { return };
@@ -1719,7 +1737,7 @@ impl Syncing {
     fn admit_on_server(&self, admitting: Admitting, unix_offset: i64, now: i64) -> Pair {
         let link = Link::new(admitting.server().to_string(), self.sockets.clone(), self.sockets_made.clone(), now, now + unix_offset);
         admitting.check(&link);
-        Pair::Admitting { expires: now + crate::CODE_MS * 1000, admitting, via: Via::Server(link), approved: None, nearby: None }
+        Pair::Admitting { expires: now + crate::CODE_MS * 1000, meet_by: now + MEET_US, admitting, via: Via::Server(link), approved: None, nearby: None }
     }
 }
 
