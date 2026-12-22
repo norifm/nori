@@ -1259,14 +1259,16 @@ impl Remote {
     /// (a guest's first pages open before that) or reconnecting, and asks again when the host went before it
     /// answered.
     pub(crate) async fn jam_read(&self, read: HostRead) -> NetResult<HostPage> {
-        let away = |i: &super::Inner| i.room_jam.as_ref().is_some_and(|r| r.host.is_none()) || i.room_jam.is_some() && !i.let_in();
-        for _ in 0..2 {
-            select(self.tasks.sleep(READ_WAIT), std::pin::pin!(self.given_up(away))).await;
+        let away = |i: &super::Inner| i.room_jam.as_ref().is_some_and(|r| r.host.is_none() || !i.let_in());
+        for _ in 0..3 {
+            if let futures_util::future::Either::Left(_) = select(self.tasks.sleep(READ_WAIT), std::pin::pin!(self.given_up(away))).await {
+                break;
+            }
             if let Some(page) = self.host_page(read.clone()).await {
                 return page;
             }
         }
-        Err(crate::providers::nowhere("jam page"))
+        Err(crate::providers::nowhere("jam host"))
     }
 
     /// The host's answer to `read`; None when it went before it answered.
@@ -1275,9 +1277,8 @@ impl Remote {
         let (reply, answered) = futures_channel::oneshot::channel();
         {
             let mut i = self.inner.lock();
-            let Some((r, host)) = i.room_jam.as_mut().and_then(|r| r.host.map(|host| (r, host))) else {
-                return Some(Err(crate::providers::nowhere("jam host")));
-            };
+            let Some(r) = i.room_jam.as_mut() else { return Some(Err(crate::providers::nowhere("jam host"))) };
+            let host = r.host?;
             r.pages.retain(|_, p| !p.reply.is_canceled());
             if r.pages.len() >= PENDING_LIMIT {
                 return Some(Err(crate::providers::nowhere("free jam read slot")));

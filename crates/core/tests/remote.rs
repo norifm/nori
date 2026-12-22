@@ -5139,6 +5139,8 @@ fn a_guests_pages_wait_for_its_host() {
     let back = async {
         relay.sim.sleep(Duration::from_secs(1)).await;
         assert!(guest.remote.jam_view().is_some_and(|v| !v.host_gone), "a short drop is not told");
+        // A connection opened meanwhile goes with the network it was opened on.
+        net.drop_all();
         net.blackhole(false);
     };
     let (page, _) = guest.sim.run("a page across the host's reconnect", futures_util::future::join(guest.client.read_now(read()), back));
