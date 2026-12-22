@@ -264,30 +264,6 @@ pub struct Core {
     lyrics_here: race::ShownHere,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct StoredQueue {
-    songs: Vec<Song>,
-    index: u32,
-    position: u64,
-    /// Parsed separately so an unknown origin kind loses only the origin.
-    origin: serde_json::Value,
-    order: Option<Vec<u32>>,
-    repeat: u8,
-    queued: Vec<u32>,
-    auto: Vec<u32>,
-    /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
-    /// apps over one database never pair one's place with the other's songs.
-    stamp: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct StoredPlace {
-    index: u32,
-    position: u64,
-    stamp: Option<String>,
-}
-
 impl Core {
     /// An answer said what the server is; one naming no server says nothing of it.
     pub(crate) fn heard_from_server(&self, said: ServerInfo) {
@@ -300,35 +276,6 @@ impl Core {
     /// `timeOffset` asks.
     pub fn starts_transcodes(&self) -> bool {
         self.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
-    }
-
-    /// The queue as saved; nothing saved, or a save that no longer parses, is an empty one.
-    fn stored_queue(c: &Connection) -> Result<StoredQueue> {
-        Ok(db::kv_get(c, "queue")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
-    }
-
-    /// The queue's songs, origin and place, in one transaction; returns their new stamp.
-    fn write_queue(&self, mut queue: queue::StoredQueueRef) -> Result<String> {
-        queue.stamp = nori_remote::new_id();
-        let json = serde_json::to_string(&queue).map_err(|e| CoreError::Parse { reason: e.to_string() })?;
-        let c = self.db.lock();
-        let tx = c.unchecked_transaction()?;
-        db::kv_put(&tx, "queue", &json)?;
-        db::kv_put(&tx, "queue_place", &Self::place_json(queue.index, queue.position, &queue.stamp))?;
-        tx.commit()?;
-        Ok(queue.stamp)
-    }
-
-    /// The current song's index and position in the stored queue, when its songs are still the ones
-    /// written with `stamp`; false when another app has written its own since.
-    pub(crate) fn save_place(&self, index: u32, position_ms: u64, stamp: &str) -> Result<bool> {
-        let c = self.db.lock();
-        let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
-        Ok(st.execute(params![Self::place_json(index, position_ms, stamp), stamp])? > 0)
-    }
-
-    fn place_json(index: u32, position_ms: u64, stamp: &str) -> String {
-        serde_json::json!({ "index": index, "position": position_ms, "stamp": stamp }).to_string()
     }
 
     /// The downloads table in memory and the progress of their work.
@@ -503,19 +450,18 @@ impl Core {
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {
         let mut saved = self.saved_queue.lock();
         *saved = None;
-        let q = &queue;
-        let stored = queue::StoredQueueRef {
-            songs: q.songs.iter().collect(),
-            index: q.index,
-            position: q.position_ms,
-            origin: q.origin.as_ref(),
-            order: q.order.clone(),
-            repeat: q.repeat,
-            queued: q.queued.clone(),
-            auto: q.auto.clone(),
-            stamp: String::new(),
+        let songs: Vec<Arc<Song>> = queue.songs.into_iter().map(Arc::new).collect();
+        let list = queue::QueueList {
+            index: queue.index,
+            position: queue.position_ms,
+            origin: queue.origin.as_ref(),
+            order: queue.order,
+            repeat: queue.repeat,
+            queued: queue.queued,
+            auto: queue.auto,
+            ..Default::default()
         };
-        self.write_queue(stored).map(drop)
+        self.write_queue(list, &songs, None).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
@@ -525,25 +471,24 @@ impl Core {
         #[serde(default)]
         struct Songs {
             songs: Vec<serde::de::IgnoredAny>,
+            rows: Vec<serde::de::IgnoredAny>,
         }
         let stored = db::kv_get(&self.db.lock(), "queue")?;
-        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty()))
+        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty() || !q.rows.is_empty()))
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
-        let (mut q, place) = {
-            let c = self.db.lock();
-            (Self::stored_queue(&c)?, db::kv_get(&c, "queue_place")?.and_then(|j| serde_json::from_str::<StoredPlace>(&j).ok()))
-        };
-        if let Some(p) = place.filter(|p| p.stamp == q.stamp) {
-            (q.index, q.position) = (p.index, p.position);
-        }
+        let q = self.read_queue()?;
+        let (stored, len) = (q.stored(), q.songs.len());
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
         let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
-        // A group's member removed since: its songs can no longer play.
-        let q = queue_without(saved, |s| s.source.as_deref().is_some_and(|id| !self.still_has(id)));
+        // A song whose row did not read has no id. A group's member removed since: its songs can no longer play.
+        let q = queue_without(saved, |s| s.id.is_empty() || s.source.as_deref().is_some_and(|id| !self.still_has(id)));
         self.session.register(q.songs.clone());
+        if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
+            self.queue_loaded(stamp, rows, &q.songs);
+        }
         Ok(q)
     }
 

@@ -1483,6 +1483,8 @@ mod tests {
             let c = db::open(&path, "a1").unwrap();
             db::kv_put(&c, "queue", r#"{"songs":[{"id":"s1","title":"Own","coverArt":"c1"},{"id":"y1","source":"b2","coverArt":"c9\u001fb2"}],"index":1,"stamp":"x"}"#).unwrap();
             db::kv_put(&c, "queue_place", r#"{"index":1,"position":5,"stamp":"x"}"#).unwrap();
+            // As a nori since then stores the queue's songs, before settings of 1.2.1 were put back.
+            c.execute(r#"INSERT INTO queue_songs(server, id, song) VALUES('a1', 3, '{"id":"s1","coverArt":"c1"}')"#, []).unwrap();
             db::kv_put(&c, "lyrics_timing:s1:00000000000000aa", "250").unwrap();
             db::kv_put(&c, "lyrics_timing:y1\u{1f}b2:00000000000000bb", "-80").unwrap();
             c.execute("INSERT INTO mixed_playlists(server, id, name, changed_ms) VALUES('a1', 'm1', 'Both', 1)", []).unwrap();
@@ -1509,6 +1511,8 @@ mod tests {
         let songs: Vec<(&str, &str, &str)> = queue["songs"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap(), s["source"].as_str().unwrap(), s["coverArt"].as_str().unwrap())).collect();
         assert_eq!(songs, [("s1", "a1", "c1\u{1f}a1"), ("y1", "b2", "c9\u{1f}b2")], "the profile's own songs name it, and so do their covers");
         assert_eq!(queue["index"], 1);
+        let queued: String = group.query_row("SELECT song FROM queue_songs WHERE server='a1-group' AND id=3", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&queued).unwrap()["source"], "a1");
         assert!(db::kv_get(&group, "queue_place").unwrap().is_some_and(|p| p.contains("\"position\":5")));
         assert_eq!(db::kv_get(&group, "server").unwrap().as_deref(), Some("group:a1-group"), "opening the group keeps them");
         let song: String = group.query_row("SELECT song FROM mixed_playlist_songs WHERE server='a1-group' AND playlist='m1'", [], |r| r.get(0)).unwrap();
