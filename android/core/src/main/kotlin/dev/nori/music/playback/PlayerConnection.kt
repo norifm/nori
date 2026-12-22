@@ -532,6 +532,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
+            // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
+            jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
         )
         _mixOut.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixOut(s.index, s.durationMs) }

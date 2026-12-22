@@ -2704,6 +2704,9 @@ jam_checks() {
   tapnode content-desc Leave
   check "leaving returns to the home server" wait_for server "$APP_URL" 20
   check "and its music stops at once" silent 5
+  "$app" open queue >/dev/null
+  own_player() { local tree; tree=$(ui); [[ "$tree" == *'content-desc="Next"'* && "$tree" != *'content-desc="Leave"'* && "$tree" != *'Jam on this device"'* ]]; }
+  check "the player is the phone's own again" wait_until 10 own_player
   check "the host saw it leave" wait_until 15 jam_peer_says "$jam_host" "jam view" 'members=Mac Host:Host pending='
   jam_peer "$jam_host" "jam end" >/dev/null
   jam_peers_stop

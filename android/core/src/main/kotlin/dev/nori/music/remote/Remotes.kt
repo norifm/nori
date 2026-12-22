@@ -283,7 +283,9 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote = null
         client = null
         if (hadRemote) _changes.update { it + 1 }
-        main.post { _mirror.value = null; _jam.value = null; _jamAdded.value = emptyMap(); _jamPlaying.value = null; _jamStart.value = dev.nori.music.ffi.JamStart.UNAVAILABLE; _jamRemoteSongs.value = false }
+        // Nothing of the old one's stays shown: a guest's controls would hold back this phone's own player.
+        mirrorNow()
+        jamNow()
     }
 
     /** Whether the playback service is up: the device is controllable then, while remote control is on. */
