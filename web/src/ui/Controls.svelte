@@ -3,12 +3,15 @@
   // shuffle and repeat are the host's. The transport's glyphs are solid, the ends lit in the accent while
   // on; a press shows a ripple.
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
   let { big = false, ends = true }: { big?: boolean; ends?: boolean } = $props();
   const n = $derived(player.now);
   const playing = $derived(player.playing);
+  const audio = $derived(remote.guestAudio);
+  const label = $derived(audio === "Muted" ? W.jamUnmute : audio === "Listening" ? W.jamPause : audio === "Paused" ? W.jamRejoin : W.jamHostPaused);
   /** A wait longer than 300 ms shows a spinner; before it the button shows what it will be. */
   let waiting = $state(false);
   $effect(() => {
@@ -21,16 +24,26 @@
   });
 </script>
 
-<div class="controls" class:big>
-  {#if ends && !n?.jam}
+<div class="controls" class:big class:watching={!audio && !remote.can("playPause")}>
+  {#if ends && !n?.jam && !remote.jam?.guest}
     <button class="glyph quiet side" class:on={n?.shuffle} title={W.shuffle} aria-label={W.shuffle} aria-pressed={!!n?.shuffle} onclick={() => void player.control("shuffle", !n?.shuffle)}><Icon name="shuffle" /></button>
   {/if}
-  <button class="glyph skip" title={W.previous} aria-label={W.previous} onclick={() => void player.control("previous")}><Icon name="rewind-solid" /></button>
-  <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
-    {#if waiting}<span class="spin"></span>{:else}{#key playing}<span class="turn"><Icon name={playing ? "pause-solid" : "play-solid"} /></span>{/key}{/if}
-  </button>
-  <button class="glyph skip" title={W.next} aria-label={W.next} onclick={() => void player.control("next")}><Icon name="forward-solid" /></button>
-  {#if ends && !n?.jam}
+  {#if remote.can("skip")}
+    <button class="glyph skip" title={W.previous} aria-label={W.previous} onclick={() => void player.control("previous")}><Icon name="rewind-solid" /></button>
+  {/if}
+  {#if audio}
+    <button class="glyph main jam-audio" data-audio={audio} title={label} aria-label={label} disabled={audio === "HostPaused"} onclick={() => void remote.toggleGuestAudio()}>
+      <Icon name={audio === "Muted" ? "sound-off" : audio === "Listening" ? "pause-solid" : "play-solid"} />
+    </button>
+  {:else if remote.can("playPause")}
+    <button class="glyph main" title={playing ? W.pause : W.play} aria-label={playing ? W.pause : W.play} onclick={() => void player.control("toggle")}>
+      {#if waiting}<span class="spin"></span>{:else}{#key playing}<span class="turn"><Icon name={playing ? "pause-solid" : "play-solid"} /></span>{/key}{/if}
+    </button>
+  {/if}
+  {#if remote.can("skip")}
+    <button class="glyph skip" title={W.next} aria-label={W.next} onclick={() => void player.control("next")}><Icon name="forward-solid" /></button>
+  {/if}
+  {#if ends && !n?.jam && !remote.jam?.guest}
     <button class="glyph quiet side" class:on={!!n?.repeat} title={n?.repeat === 1 ? W.repeatOne : W.repeat} aria-label={W.repeat} aria-pressed={!!n?.repeat} onclick={() => void player.control("cycle_repeat")}><Icon name={n?.repeat === 1 ? "repeat-once" : "repeat"} /></button>
   {/if}
 </div>
@@ -42,6 +55,9 @@
     justify-content: center;
     gap: 6px;
     height: 40px;
+  }
+  .controls.watching {
+    display: none;
   }
   /* The player bar's, as the desktop's: the ends 34, skips 38 with 24 px glyphs, play 44 with 26. */
   .side {

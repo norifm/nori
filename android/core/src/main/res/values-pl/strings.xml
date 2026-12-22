@@ -15,6 +15,10 @@
     <string name="import_ready">„%1$s” gotowa do przejrzenia</string>
     <string name="import_ready_found">Znaleziono %1$d z %2$d</string>
     <string name="import_liked_songs">Polubione utwory</string>
+    <string name="jam_channel">Sesje Jam</string>
+    <string name="jam_notice">Twój Jam</string>
+    <string name="jam_knocking">%1$s chce dołączyć</string>
+    <string name="jam_asks_song">%1$s prosi o „%2$s”</string>
     <plurals name="summary_failed">
         <item quantity="one">Nie udało się pobrać %d utworu</item>
         <item quantity="few">Nie udało się pobrać %d utworów</item>
@@ -101,6 +105,8 @@
     <string name="error_database">baza danych: %1$s</string>
     <string name="error_smart_playlist">Nie da się odczytać reguł tej inteligentnej playlisty.</string>
     <string name="error_playlist_read_only">Ta playlista jest dla twojego konta tylko do odczytu.</string>
+    <string name="error_playlist_changed">Playlista się zmieniła. Otwórz ją ponownie i spróbuj jeszcze raz.</string>
+    <string name="error_library_unconfirmed">Urządzenie z plikami nie potwierdziło zmiany.</string>
     <string name="error_no_filters">ten preset nie miał filtrów</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">Ostatnio grane</string>

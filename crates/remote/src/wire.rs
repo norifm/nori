@@ -1,12 +1,13 @@
-//! The JSON both the relay (octo-fiesta's `noriRemote.*`) and a device's LAN door speak. A poll answers
-//! with the rooms the caller is in (their members, each with the state it last published) and the
-//! events addressed to it; a send publishes the sender's state or posts an event.
+//! Remote control and jam messages travel through a group room ([`GroupSaid`]), a jam room
+//! ([`JamSaid`]) or a device's LAN door. Polling a door returns the members of the caller's
+//! rooms, their last published states and events addressed to the caller. A send publishes
+//! the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use nori_model::Song;
 use serde::{Deserialize, Serialize};
 
-/// How long the relay and the door hold a poll with nothing new. Under the 60 s read timeout of common
+/// How long the door holds a poll with nothing new. Under the 60 s read timeout of common
 /// reverse proxies.
 pub const HOLD_MS: u32 = 50_000;
 
@@ -40,7 +41,7 @@ pub struct Member {
 
 /// A value another version of nori wrote differently reads as its default rather than failing the
 /// whole answer.
-fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+pub fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(T::deserialize(v).unwrap_or_default())
 }
@@ -71,6 +72,9 @@ pub struct Event {
 pub struct Answer {
     /// The newest sequence; the next poll asks for what comes after it.
     pub seq: u64,
+    /// When the door received and answered this poll, on its own clock. A held poll can take seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing_us: Option<(i64, i64)>,
     /// The caller's member id, as events from it are stamped.
     pub you: String,
     pub rooms: Vec<Room>,
@@ -99,6 +103,95 @@ pub struct Outgoing {
     pub to: Option<String>,
     pub state: Option<DeviceState>,
     pub body: Option<Body>,
+}
+
+/// What a device's remote says in its group's room on the sync server (crates/sync seals and carries
+/// it), to the group's devices with the same profile open. Nothing goes on a timer: a state when it
+/// changes, a command, its answer. `instance` is the remote's [`DeviceState::instance`]: a remote made
+/// again for the device may be heard before the last word of the one before, which is then old.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum GroupSaid {
+    /// Who the device is, with its state while it serves (none: it only controls); `ask`: the others
+    /// that serve say theirs back.
+    Here {
+        member: Box<Member>,
+        ask: bool,
+        instance: Option<u64>,
+        /// Local catalogs served here. None is the standalone local profile.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        catalogs: Vec<Option<String>>,
+    },
+    /// A directed read on a paired profile. Audio has no representation here.
+    CatalogRead {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        read: HostRead,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<CatalogSelection>,
+    },
+    /// A directed change on a paired profile. A stale row gets [`HostPage::PlaylistChanged`],
+    /// a successful edit gets [`HostPage::Written`] and other refusals get None.
+    CatalogWrite {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        write: HostWrite,
+    },
+    CatalogPage { id: u64, page: Option<Box<HostPage>> },
+    /// Its remote stopped.
+    Gone { id: String, instance: Option<u64> },
+    /// An event from device `from` for device `to`. `at`: when a command was said, Unix ms by its
+    /// sayer's clock.
+    Event {
+        from: String,
+        to: String,
+        body: Body,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
+    },
+}
+
+impl GroupSaid {
+    /// Prepare the value that sync packs and seals. Omit only fields equal to
+    /// the defaults the library models supply on read. For example, an explicit
+    /// zero album count must survive because its default is unknown.
+    pub fn message(&self) -> Result<serde_json::Value, serde_json::Error> {
+        use serde_json::Value;
+        fn records<T: Serialize + Default>(value: &mut Value) -> Result<(), serde_json::Error> {
+            if value.as_array().is_some_and(Vec::is_empty) { return Ok(()) }
+            let defaults = serde_json::to_value(T::default())?;
+            let rows = match value {
+                Value::Array(rows) => rows.as_mut_slice(),
+                other => core::slice::from_mut(other),
+            };
+            for row in rows {
+                if let Value::Object(fields) = row {
+                    fields.retain(|name, field| defaults.get(name) != Some(field));
+                }
+            }
+            Ok(())
+        }
+
+        let mut message = serde_json::to_value(self)?;
+        if let Self::CatalogPage { page: Some(_), .. } = self {
+            let page = message.get_mut("page").and_then(Value::as_object_mut).and_then(|v| v.values_mut().next());
+            if let Some(Value::Object(fields)) = page {
+                for (name, value) in fields {
+                    match name.as_str() {
+                        "songs" | "top_songs" | "song" => records::<Song>(value)?,
+                        "albums" | "album" => records::<nori_model::Album>(value)?,
+                        "artists" | "artist" => records::<nori_model::Artist>(value)?,
+                        "playlists" | "playlist" => records::<nori_model::Playlist>(value)?,
+                        "genres" => records::<nori_model::Genre>(value)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(message)
+    }
 }
 
 /// An event's content.
@@ -191,6 +284,9 @@ pub enum Op {
     /// Hands the queue and position to device `to`, which plays on; this one pauses.
     Transfer {
         to: String,
+        /// The pulling device can be a controller that publishes no state.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<String>,
         /// The pulling device can continue the same listen.
         #[serde(default)]
         listen_handoff: bool,
@@ -218,6 +314,16 @@ pub enum Op {
     LyricsTiming { song: String, dir: i32 },
     /// The host sends `member` out of the jam.
     Kick { member: String },
+    /// The host or an admin lets `member`, who waits under "Ask me first", into the jam, or turns it away.
+    Admit { member: String, accept: bool },
+}
+
+impl Op {
+    /// Whether it changes what plays, and so is worth nothing late. A favourite, a song asked for or an
+    /// answer to a guest still counts.
+    pub fn plays(&self) -> bool {
+        !matches!(self, Op::LibraryMarks { .. } | Op::Star { .. } | Op::LyricsTiming { .. } | Op::Page { .. } | Op::Clock { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. })
+    }
 }
 
 /// Why a device did not do a command.
@@ -240,28 +346,46 @@ pub enum Refusal {
     DeviceFiles,
 }
 
+/// A field left at its default, which a state leaves out: its reader (`serde(default)`) fills it back
+/// in, and a state goes out on every song change to each device that shows it.
+fn unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A song as a controller lists it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
 pub struct Entry {
     /// The list index commands name it by.
+    #[serde(skip_serializing_if = "unset")]
     pub index: u32,
     /// Its place in the play order.
+    #[serde(skip_serializing_if = "unset")]
     pub turn: u32,
     pub id: String,
+    #[serde(skip_serializing_if = "unset")]
     pub title: String,
+    #[serde(skip_serializing_if = "unset")]
     pub artist: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album: String,
+    #[serde(skip_serializing_if = "unset")]
     pub album_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub artist_id: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub cover_art: Option<String>,
     /// Seconds.
+    #[serde(skip_serializing_if = "unset")]
     pub duration: u32,
+    #[serde(skip_serializing_if = "unset")]
     pub starred: bool,
     /// A provider's song, not in the library yet.
+    #[serde(skip_serializing_if = "unset")]
     pub external: bool,
     /// The jam member who asked for it.
+    #[serde(skip_serializing_if = "unset")]
     pub by: Option<String>,
     /// The source of a profile of several it comes from; None for the profile's own, and from an older
     /// device.
@@ -318,6 +442,14 @@ pub struct MixRange {
     pub length_ms: i64,
 }
 
+/// A group member as named in this device's published queue and on its paired devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfileSource {
+    pub source: Option<String>,
+    pub shared: String,
+}
+
 /// What a device publishes whenever its playback or queue changes (not as time passes: a reader
 /// carries the position on from `at_us`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -330,49 +462,84 @@ pub struct DeviceState {
     /// Bumped by every publish.
     pub seq: u64,
     /// This device accepts accumulated listening time with a handed queue.
+    #[serde(skip_serializing_if = "unset")]
     pub listen_handoff: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub playing: bool,
     /// Waiting for the song's bytes while it should play.
+    #[serde(skip_serializing_if = "unset")]
     pub buffering: bool,
 
     /// A transition is audible at the host.
+    #[serde(skip_serializing_if = "unset")]
     pub mixing: bool,
     /// Shown on the seek bar before the mix is audible. Absent on older devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mix_out: Option<MixRange>,
     /// Where the song was at `at_us`, or as this was published.
+    #[serde(skip_serializing_if = "unset")]
     pub position_ms: i64,
     /// When the listener heard `position_ms`, on the device's clock ([`crate::clock::now_us`]); None from
     /// an older device, whose reader takes the position as of when the state arrived.
+    #[serde(skip_serializing_if = "unset")]
     pub at_us: Option<i64>,
     /// The relay's clock less the device's, µs, as the device learned it: a jam's guest who knows the
     /// relay's clock too reads `at_us` on its own without learning the host's.
+    #[serde(skip_serializing_if = "unset")]
     pub server_us: Option<i64>,
+    /// The sync server's clock less the device's, µs, as the device learned it: another device of its
+    /// group that knows the sync server's clock too reads `at_us` on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_us: Option<i64>,
     /// Song ms per real ms at `at_us`: the speed times a mix's tempo; None from an older device (1).
+    #[serde(skip_serializing_if = "unset")]
     pub rate: Option<f32>,
     /// The current list index.
+    #[serde(skip_serializing_if = "unset")]
     pub index: Option<u32>,
     /// The queue's revision; index-based commands name it.
+    #[serde(skip_serializing_if = "unset")]
     pub rev: u64,
     /// Songs in the queue.
+    #[serde(skip_serializing_if = "unset")]
     pub len: u32,
     /// The songs around the current one, in play order; the rest by [`Op::Page`].
+    #[serde(skip_serializing_if = "unset")]
     pub entries: Vec<Entry>,
     /// The device's media volume, 0 to 100, when it can be set.
+    #[serde(skip_serializing_if = "unset")]
     pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "unset")]
     pub shuffle: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub repeat: u8,
     /// The jam this device hosts.
+    #[serde(skip_serializing_if = "unset")]
     pub jam: Option<JamState>,
     /// The device this one last handed its playback to, until it plays again or a queue is sent to it: its
     /// controllers follow it there.
+    #[serde(skip_serializing_if = "unset")]
     pub handed_to: Option<String>,
     /// The last command this device carried out from each controller: a controller's foresight of it
     /// holds until a state says it was carried out.
+    #[serde(skip_serializing_if = "unset")]
     pub obeyed: Vec<Obeyed>,
     /// Where its songs come from: its profile's kind (`ServerKind::id`); None from an older device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Only paired devices receive the mapping. Pages and commands use the shared names directly.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProfileSource>,
+    /// Native local library readers, reachable directly by paired devices on this network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library: Vec<String>,
+    /// Maximum POST body at a door accepting packed requests, checking row edits and
+    /// recognizing repeated writes. Earlier doors accept 16 KiB in the original format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packed_library_max: Option<u32>,
+    /// Group sources served at this LAN door. The group room carries these separately in Here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub library_sources: Vec<String>,
     /// The speakers and such a plugin here can cast to; picked elsewhere, the music goes through here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<CastOutput>,
@@ -468,15 +635,207 @@ pub struct Pending {
 #[serde(default, rename_all = "camelCase")]
 pub struct JamState {
     /// Members may request songs from external providers.
+    #[serde(skip_serializing_if = "unset")]
     pub remote_songs: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub members: Vec<JamMember>,
+    #[serde(skip_serializing_if = "unset")]
     pub pending: Vec<Pending>,
     /// What guests play along by, while the host lets them.
-    #[serde(deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "unset")]
     pub along: Option<Along>,
     /// The lyrics service the host chose for the song playing, which its members ask too.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<JamLyrics>,
+    /// Who joins waits until the host or an admin lets them in.
+    #[serde(skip_serializing_if = "unset")]
+    pub ask_first: bool,
+    /// Who waits to be let in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub knocking: Vec<JamMember>,
+    /// Where guests get the songs, while the host lets them listen along.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub music: Option<JamMusic>,
+}
+
+/// Where a jam's guests get its songs, each from the first way that works for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamMusic {
+    /// The host's server, where a guest with an account of its own on it plays the songs itself; None
+    /// for a profile without one.
+    #[serde(skip_serializing_if = "unset")]
+    pub server: Option<String>,
+    /// A second configured base for the same server and its public share paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<String>,
+    /// The songs of the queue's window shared publicly (a Navidrome share), by list index.
+    #[serde(skip_serializing_if = "unset")]
+    pub shared: Vec<SharedSong>,
+    /// A shared song is fetched whole from its start: its server answers a part as the whole file.
+    #[serde(skip_serializing_if = "unset")]
+    pub whole_from_start: bool,
+    /// Why guests can't reach the host's server, as the first of them that could not told the host.
+    #[serde(skip_serializing_if = "unset")]
+    pub unreachable: Option<Unreachable>,
+    /// The host's door on its network: a guest there streams every song through the host's device first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<JamDoor>,
+    /// The plugin whose songs the host plays, and how its guests get them; None for a server's profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<JamPlugin>,
+}
+
+/// The host's door on its network, as a jam's guest there joins it to stream through the host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamDoor {
+    /// Its addresses (`http://ip:port`), one per network of the host's. Each guest joins it with the key
+    /// the host tells it alone ([`JamSaid::Door`]).
+    pub addresses: Vec<String>,
+}
+
+/// The plugin a jam's host plays from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct JamPlugin {
+    pub id: String,
+    pub streams: GuestStreams,
+    /// Its name, in English, for a guest that doesn't have it.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// How a jam's guest gets a plugin provider's songs, as the plugin's manifest declares. A plugin that
+/// says nothing, or one this device doesn't have, is [`GuestStreams::SameNetwork`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum GuestStreams {
+    /// Only through the host's device, on its network.
+    SameNetwork,
+    /// The address the host resolves works on any device for hours, though the service could stop
+    /// that without warning (YouTube Music's names the device that asked).
+    HostAddress,
+    /// The address works only for the device that asked, or only for minutes (SoundCloud's); the
+    /// song's id works anywhere, signed out.
+    GuestLookup,
+}
+
+/// A queue entry of the jam's share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSong {
+    pub index: u32,
+    pub state: Shared,
+}
+
+/// Where a song of the jam's share stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Shared {
+    /// The server fetches it from a provider.
+    Preparing,
+    /// Its public address, and its cover's where the server gives one; how it is asked for in parts
+    /// (a plugin's song whose address the host resolved).
+    Ready {
+        url: String,
+        cover: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<SourceParts>,
+    },
+    /// Guests skip it.
+    Skipped,
+}
+
+/// Why a jam's guests cannot get its songs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum Unreachable {
+    /// The host's server address works only on its home network.
+    HomeOnly,
+    /// The server does not share songs publicly (Navidrome's sharing off), or is not Navidrome.
+    SharingOff,
+    /// The server did not answer the guest.
+    NoAnswer,
+    /// The host's plugin streams only on the host's network.
+    SameNetworkOnly,
+    /// The guest's device doesn't run the host's plugin, which looks the songs up there.
+    NoPlugin,
+}
+
+/// What a jam's members say in its room on the sync server (crates/sync seals it with the jam's key; the
+/// host's words are signed with its key, which the invite pins). A guest says who it is, asks and
+/// reads; the host answers and says the jam's state when it changes: sealed with the key it told the
+/// guests let in, and to each one waiting only that it waits. Nothing goes on a timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum JamSaid {
+    /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
+    /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
+    /// `GuestLock`). `packed`: it reads a packed state ([`JamSaid::Members`]); an older guest says
+    /// nothing, and while one is in the room the state goes as JSON.
+    Hello {
+        member: Box<Member>,
+        lock: String,
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        packed: bool,
+    },
+    /// A guest's command, said at `at` (Unix ms by its clock), or a guest's request of the host's
+    /// provider; `id` is the guest's own sequence.
+    Command {
+        id: u64,
+        op: Box<Op>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
+    },
+    Read { id: u64, read: HostRead },
+    /// A guest could not get the songs from the host's server.
+    Unreachable { why: Unreachable },
+    /// A guest leaves the jam.
+    Bye,
+    /// A guest heard nothing when it should have: the host acknowledges `id` if it is there.
+    There { id: u64 },
+    /// A guest let in heard the state sealed with a key it was not told: the host tells it again.
+    NoKey,
+    /// The host is here, in the session its signature names: to everyone when it enters the room, to
+    /// each one that enters after it.
+    Here,
+    /// The host's playback and the jam, to everyone: the state follows this word as bytes, sealed with
+    /// the key of `epoch` (nori-sync's `JamEpoch`): JSON, or `packed` (nori-sync's `pack_state`).
+    Members {
+        epoch: u64,
+        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+        packed: bool,
+    },
+    /// What a guest waiting to be let in sees of the jam, to it alone.
+    State { state: Box<DeviceState> },
+    /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.
+    Key { to: String, epoch: u64, key: String },
+    /// The host's answers, to guest `to`.
+    Ack { to: String, id: u64, refusal: Option<Refusal> },
+    Page { to: String, id: u64, page: Option<Box<HostPage>> },
+    /// A large page's JSON follows as sealed bytes. Offsets are bytes from the start of this reply.
+    PagePart { to: String, id: u64, offset: u32, last: bool },
+    /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
+    Door { to: String, key: String },
+    /// The host sent `member` out.
+    Out { member: String },
+    /// The host ended the jam.
+    End,
+}
+
+impl JamSaid {
+    /// Whether only the jam's host says this.
+    pub fn hosts(&self) -> bool {
+        matches!(self, JamSaid::Here | JamSaid::Members { .. } | JamSaid::State { .. } | JamSaid::Key { .. } | JamSaid::Ack { .. } | JamSaid::Page { .. } | JamSaid::PagePart { .. } | JamSaid::Door { .. } | JamSaid::Out { .. } | JamSaid::End)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -517,26 +876,221 @@ pub struct Mix {
     pub rate: Option<f32>,
 }
 
-/// What a LAN jam's guest reads through its host's provider (a door's `noriRemote.read`, as its body).
+/// What a jam's guest reads through its host's provider (a door's `noriRemote.read`, as its body, or
+/// [`JamSaid::Read`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostRead {
+    Cover { id: String },
+    Albums { order: String, size: u32, offset: u32, genre: Option<String> },
+    ByYear { from: i32, to: i32, size: u32, offset: u32 },
+    Artists,
+    Genres,
+    Songs { offset: u32, count: u32 },
+    Random { size: u32, genre: Option<String> },
+    ByGenre { genre: String, offset: u32, count: u32 },
+    Similar { id: String, count: u32, artist: bool },
+    About { id: String, similar: bool },
+    Top { name: String, id: Option<String> },
+    Lyrics { id: String },
     Search { query: String, songs: u32, albums: u32, artists: u32 },
     Album { id: String },
     Artist { id: String },
     Playlist { id: String },
     Song { id: String },
+    /// A paired library's favorites. Without a selection the first page includes all albums and artists.
+    Favorites { offset: u32, count: u32 },
+    /// A paired library's playlists, never a jam guest's.
+    Playlists,
+}
+
+/// An optional restriction on a paired catalog read. Older owners answer the original read, so
+/// the same request works over a direct connection and the relay without a capability exchange.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CatalogSelection {
+    /// Up to one page of favorites across all three kinds. The song offset is in the read.
+    Favorites {
+        albums: u32,
+        artists: u32,
+        /// On the first page, the version of a complete list still held by the reader.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known: Option<u64>,
+    },
+    /// Favorites visible on the All page.
+    Overview(OverviewOrder),
+    /// Favorite albums for the grid, or just enough to fill a shelf.
+    Albums {
+        offset: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+    },
+    /// A playlist in order, repeated entries included.
+    Playlist { after: Option<CatalogCursor> },
+    /// One part of a library index, album or artist. In a playlist picker
+    /// `rows` are row numbers in the owner's index, in selection order.
+    Entries {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<CatalogCursor>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<i64>,
+        /// Only the first shelf in this order, for the All page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<OverviewOrder>,
+    },
+}
+
+/// An order the owner can apply without the reader's listening history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverviewOrder {
+    pub sort: String,
+    pub reversed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+/// Continue in the same order. A different revision requires a fresh first page.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CatalogCursor {
+    pub offset: u32,
+    pub revision: u64,
+}
+
+/// Move one row to `to`, or remove it when absent. Check the visible order inside the
+/// write transaction so a stale position cannot select another song.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistRow {
+    pub from: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<u32>,
+    pub order: u64,
+}
+
+impl PlaylistRow {
+    /// A stable version of the ordered IDs across architectures and Rust releases.
+    pub fn order<'a>(ids: impl Iterator<Item = &'a str>) -> u64 {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for id in ids {
+            h.update((id.len() as u64).to_le_bytes());
+            h.update(id.as_bytes());
+        }
+        u64::from_le_bytes(h.finalize()[..8].try_into().expect("eight bytes"))
+    }
+}
+
+/// A change a paired device makes in a library another of the group's devices holds (its local files):
+/// that device keeps it, as it keeps the files. Ids are those its pages gave.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostWrite {
+    Star { kind: nori_model::Starrable, id: String, on: bool },
+    Create { name: String, songs: Vec<String> },
+    Add { id: String, songs: Vec<String> },
+    Remove { id: String, index: i32 },
+    Row { id: String, row: PlaylistRow },
+    Rename { id: String, name: String },
+    Replace { id: String, songs: Vec<String> },
+    Delete { id: String },
+}
+
+impl HostWrite {
+    /// Whether taking it twice changes nothing more: only those are asked again after no answer.
+    pub fn repeatable(&self) -> bool {
+        !matches!(self, HostWrite::Create { .. } | HostWrite::Add { .. } | HostWrite::Remove { .. } | HostWrite::Row { .. })
+    }
+}
+
+/// A small replacement in each list, in song, album, artist order. A checked reader
+/// accepts this only for the complete version it named and the original row counts.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FavoritesEdit {
+    pub before: [u32; 3],
+    pub at: [u32; 3],
+    pub remove: [u32; 3],
+}
+
+impl FavoritesEdit {
+    /// The range to replace in one list. Never interpret an overflowing or stale range
+    /// as permission to remove a different record.
+    pub fn replace<T>(&self, kind: usize, list: &mut Vec<T>, with: Vec<T>) -> bool {
+        if self.before.get(kind).copied().map(|n| n as usize) != Some(list.len()) { return false }
+        let from = self.at[kind] as usize;
+        let Some(end) = from.checked_add(self.remove[kind] as usize) else { return false };
+        if end > list.len() { return false }
+        list.splice(from..end, with);
+        true
+    }
 }
 
 /// The host's answer to a [`HostRead`], as its provider gave it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostPage {
+    Cover { data: String },
+    Albums { albums: Vec<nori_model::Album> },
+    Artists {
+        artists: Vec<nori_model::Artist>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Genres {
+        genres: Vec<nori_model::Genre>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Songs { songs: Vec<Song> },
+    About { info: nori_model::ArtistInfo },
+    Lyrics { lyrics: nori_model::Lyrics },
     Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
-    Album { album: Box<nori_model::Album>, songs: Vec<Song> },
-    Artist { artist: nori_model::Artist, albums: Vec<nori_model::Album>, top_songs: Vec<Song> },
-    Playlist { playlist: nori_model::Playlist, songs: Vec<Song> },
+    Album {
+        album: Box<nori_model::Album>,
+        songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Artist {
+        artist: nori_model::Artist,
+        albums: Vec<nori_model::Album>,
+        top_songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    Playlist {
+        playlist: nori_model::Playlist,
+        songs: Vec<Song>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
     Song { song: Option<Box<Song>> },
+    Favorites {
+        songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<FavoritesEdit>,
+    },
+    /// A selected page would exceed the connection's allowance. Ask for the same
+    /// page after this delay. Never returned for a write or a legacy request.
+    Wait { ms: u32 },
+    /// A conditional read matched the complete list the reader already has.
+    Unchanged,
+    Playlists {
+        playlists: Vec<nori_model::Playlist>,
+        /// When asked, one bit per selection per playlist, in selection order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<CatalogCursor>,
+    },
+    /// The page behind an index cursor was replaced. Restart this read once.
+    CatalogChanged,
+    /// The answer to a [`HostWrite`] the library's device took.
+    Written,
+    /// The requested row no longer refers to the order the user saw.
+    PlaylistChanged,
 }
 
 /// Where a song of a LAN jam streams from, as its host's provider resolved it (a door's
@@ -552,6 +1106,7 @@ pub struct HostSource {
 
 /// A stream asked for in parts: its length in bytes, and the most one request asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SourceParts {
     pub len: u64,
     pub most: u64,
@@ -560,6 +1115,56 @@ pub struct SourceParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_messages_omit_only_fields_the_reader_reconstructs() {
+        let song = Song {
+            id: "local-5".into(), title: "Five".into(), starred: true, starred_at: Some(0),
+            cover_art: Some("picture-2-local-5".into()), ..Default::default()
+        };
+        let empty = nori_model::Artist { name: "None".into(), album_count: Some(0), ..Default::default() };
+        let page = HostPage::Favorites {
+            songs: vec![song], albums: vec![], artists: vec![empty, nori_model::Artist::default()],
+            more: Some(false), version: Some(0), edit: None,
+        };
+        let old = GroupSaid::CatalogPage { id: 8, page: Some(Box::new(page)) };
+        let sent = old.message().unwrap();
+        let body = &sent["page"]["favorites"];
+        assert_eq!(body["songs"][0].as_object().unwrap().len(), 5);
+        assert_eq!(body["artists"][0]["albumCount"], 0);
+        assert!(body["artists"][1].get("albumCount").is_none());
+        assert_eq!(body["version"], 0);
+        assert_eq!(body["more"], false);
+        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), old);
+
+        let list = nori_model::Playlist {
+            id: "local-pl-4".into(), name: "Tour".into(), song_count: Some(0), read_only: Some(false),
+            starred: Some(false), ..Default::default()
+        };
+        let empty = HostPage::Playlist { playlist: list, songs: vec![], next: None };
+        let page = GroupSaid::CatalogPage { id: 9, page: Some(Box::new(empty)) };
+        let sent = page.message().unwrap();
+        let fields = &sent["page"]["playlist"]["playlist"];
+        assert_eq!(fields["readonly"], false);
+        assert!(fields.get("owner").is_none());
+        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), page);
+    }
+
+    #[test]
+    fn selections_are_optional_for_older_paired_devices() {
+        let read = r#"{"t":"catalogRead","id":9,"read":"playlists"}"#;
+        let mut frame: GroupSaid = serde_json::from_str(read).unwrap();
+        assert_eq!(serde_json::to_string(&frame).unwrap(), read);
+        let GroupSaid::CatalogRead { select, .. } = &mut frame else { panic!() };
+        *select = Some(CatalogSelection::Entries { after: None, rows: vec![2], order: None });
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "camelCase")]
+        enum Legacy { CatalogRead { id: u64, read: HostRead } }
+        let Legacy::CatalogRead { id, read } = serde_json::from_value(serde_json::to_value(frame).unwrap()).unwrap();
+        assert_eq!((id, read), (9, HostRead::Playlists));
+        let page: HostPage = serde_json::from_str(r#"{"playlists":{"playlists":[]}}"#).unwrap();
+        assert_eq!(page, HostPage::Playlists { playlists: Vec::new(), held: None, next: None });
+    }
 
     #[test]
     fn frames_read_back() {
@@ -606,6 +1211,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<DeviceState>(&json).unwrap(), sung);
         let odd: DeviceState = serde_json::from_str(r#"{"seq":2,"lyrics":{"song":"s2","timing":"soon"}}"#).unwrap();
         assert_eq!((odd.seq, odd.lyrics), (2, None));
+
+        let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }), at: None };
+        assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
+        assert!(!said.hosts() && JamSaid::End.hosts());
+        let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
+        assert_eq!(serde_json::from_str::<JamState>(&serde_json::to_string(&shared).unwrap()).unwrap(), shared);
+        let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
+        assert_eq!(old.music, None, "music a newer host wrote differently reads as none");
+
+        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, op: Box::new(Op::Pause) }, at: None };
+        let json = serde_json::to_string(&said).unwrap();
+        assert!(json.contains(r#""t":"event""#), "{json}");
+        assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);
 
         let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)] };
         let json = serde_json::to_string(&page).unwrap();
