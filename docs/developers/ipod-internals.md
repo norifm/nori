@@ -52,13 +52,14 @@ Use this map to find the relevant module in [`crates/ios/src/`](../../crates/ios
 | Manage profiles | `account.rs` handles `WelcomeFlow`, sign-in, scrobbling, profile pictures (`nori_ios_profile_picture`) and group membership (`nori_ios_place_profile`, `nori_ios_profile_slot`). |
 | Resume a queue, control a device or join a jam | `offer.rs` handles `offer::Offered` on Home, `remote.rs` coordinates discovery with Swift, and `jam.rs` manages guest sessions. |
 | Show payment history | `support.rs` connects to the [support service](support.md). |
+| Manage pairing, profile sync and nearby devices | `app.rs`, `sync.rs` and `Sync.swift` |
 
 ### The Swift app
 
 These are the files of `ios/Sources/`:
 
 - `AppDelegate.swift` opens the session off the main thread. It passes on background, foreground,
-  memory warnings and `nori://jam` links.
+  memory warnings and `nori://jam` and `nori://share` links.
 - `Bridge.swift` holds `Core`. It turns the library's reports into notifications on the main thread and
   sends page and cover requests.
 - `Shell.swift` holds the tabs, the bottom chrome and the mini player. The pages each have their own
@@ -206,13 +207,22 @@ neighbors in the queue into the disk cache.
 
 ## Remote control and jams
 
-With `remoteControl` enabled, the session handles LAN connections and the relay.
-`Devices.swift` advertises the local listener through Bonjour and looks for other devices on
-the account when the core requests discovery (`nori_ios_on_bonjour`). If playback is paused
-and iOS suspends the app in the background, the listener stops responding.
+Remote control runs only while the `remoteControl` setting is on. The session's remote reaches the
+devices paired with the iPod through their group's room on the sync server (see `sync.md`). It also
+serves the LAN door, as on the desktop. Swift does the Bonjour part: `Devices.swift` announces the door, and it
+looks for the group's other devices while the core asks (`nori_ios_on_bonjour`). When the app is paused
+in the background, iOS suspends it, and its door stops with it.
+
+Pairing and profile sync have their own pages in `Sync.swift`: Your devices and Pair a device. They read
+`nori_ios_sync_state` again on each `NORI_REPORT_SYNC`.
 
 The iPod joins a jam only as a guest, from a pasted invite link or a `nori://jam` link. A guest profile
 opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRules` (`nori_ios_rules`).
+
+A link to a song, album or playlist reaches the app only as `nori://share`. The app claims no web
+addresses, so an `https://.../share` link opens its page in Safari, and **Open in nori** there
+hands it over. Safari reports an unknown address when no app takes a `nori://` link, so the page never
+tries by itself on iOS.
 
 ## Memory, storage and network
 

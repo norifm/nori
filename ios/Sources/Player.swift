@@ -472,7 +472,7 @@ final class PlayerCard: UIViewController {
             queueTapped()
         } else if Core.shared.now.remote || Core.shared.now.offline {
             stopTicking()
-            present(DevicesSheet(), animated: false)
+            present(DevicesSheet { [weak self] page in self?.go(page) }, animated: false)
         } else {
             outputs.show()
         }

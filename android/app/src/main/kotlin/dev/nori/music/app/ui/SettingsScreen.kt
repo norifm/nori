@@ -72,6 +72,7 @@ import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
+import dev.nori.music.app.vm.YOUR_DEVICES
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import dev.nori.music.ffi.settings.KeyAction
@@ -89,7 +90,7 @@ val LocalSpotlight = androidx.compose.runtime.compositionLocalOf { SettingSpotli
 
 /** The wash that says "this is the one you searched for", fading out once you have seen it. */
 @Composable
-private fun Modifier.spotlight(key: String?): Modifier {
+internal fun Modifier.spotlight(key: String?): Modifier {
     val spot = LocalSpotlight.current
     val on = key != null && spot.key == key
     if (!on) return this
@@ -425,6 +426,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
                             SettingsLink.HOME_ROWS -> nav.homeRows()
                             SettingsLink.LYRICS_SOURCES -> nav.settingsGroup("lyrics-sources")
                             SettingsLink.DOWNLOADS -> nav.downloads()
+                            SettingsLink.YOUR_DEVICES -> nav.settingsGroup(YOUR_DEVICES)
                             // Let the user open Android's effects panel from the matching row.
                             SettingsLink.SYSTEM_EFFECTS, null -> if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
                         }
@@ -493,6 +495,9 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
                     page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
                 }
                 "licences" -> LicencesContent { title, content -> Section(title, content) }
+                YOUR_DEVICES -> YourDevices(vm)
+                // Profiles that may be one account, over the profiles themselves.
+                "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) } }
                 else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
             }
             Spacer(Modifier.height(Space.section + LocalChromeInset.current))
@@ -582,6 +587,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 )
             }
             "downloads" -> nav.downloads()
+            "pair-device" -> nav.go("pair-device")
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
             "restore" -> openBackup.launchPicker(arrayOf("*/*"))
@@ -816,6 +822,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     // A jam guest switches between the profiles; changing them is not its to do.
                     val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
                     var removing by remember(row.id) { mutableStateOf(false) }
+                    val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
+                    val synced = row.id in sync.view.collectAsStateWithLifecycle().value.synced
                     var picking by remember(row.id) { mutableStateOf(false) }
                     var renaming by remember(row.id) { mutableStateOf(false) }
                     var moving by remember(row.id) { mutableStateOf(false) }
@@ -826,7 +834,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     NoriDialog(removing, { removing = false }) {
                         AlertCard(
                             title = { Text(say.removeProfileTitle(row.label)) },
-                            text = { Text(say.removeProfileText) },
+                            // A profile that syncs goes from every paired device.
+                            text = { Text(if (synced) say.syncRemoveEverywhere else say.removeProfileText) },
                             confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(row.id) }, destructive = true) },
                             dismissButton = { TextAction(say.cancel, { removing = false }) },
                         )

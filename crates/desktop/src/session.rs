@@ -150,16 +150,17 @@ pub enum Msg {
     Cast,
     /// The jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
+    /// The notice Your devices owes after the update, if any (`Client::moved_notice`).
+    Moved(Option<nori_core::moved::MovedNotice>),
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
     WelcomeInstalled { plugin: String, on: bool },
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// The jam this guest is in ended (its host's name, if seen).
     JamEnded(Option<String>),
+    JamCalled(nori_core::remote::JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// A heart changed, here or on another device.
@@ -179,8 +180,10 @@ pub enum Msg {
     Identities(Vec<nori_core::providers::Identity>),
     /// The account acts as another of them now, or why not.
     IdentityChosen(Result<(), String>),
-    /// A link to a song from the server, to copy; None when it made none.
+    /// The share sheet's link, to copy; None when none was made.
     Shared(Option<String>),
+    /// Where a nori link nori was opened with leads (`Client::shared_at`).
+    SharedAt(nori_core::share::SharedAt),
     Choices(u64, Result<Picker, nori_core::transport::NetError>),
     /// A queue another device or app left on the server, worth offering here, or none.
     Offer(Option<nori_core::library::QueueOffer>),
@@ -223,6 +226,20 @@ pub enum Msg {
     Restored(Result<Box<nori_core::backup::Restored>, nori_host::desktop::BackupFailure>),
     /// A later launch named this server on its command line.
     ServerGiven(nori_host::GivenServer),
+    /// nori was opened with this pairing code, jam invitation or link to a song, album or playlist: a
+    /// link clicked outside it.
+    LinkGiven(String),
+    /// Sync changed the saved profiles, which the settings now keep.
+    ProfilesSynced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands or the pairing changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// Install on Your devices is done.
+    NeededInstalled,
+    /// A sign-in here was to another account than the profile syncs with, named when known, and was
+    /// signed out.
+    OtherAccount(Option<String>),
     /// A message from the session with this id; dropped once another session is open.
     From(u64, Box<Msg>),
 }
@@ -343,7 +360,7 @@ impl Session {
     /// unreachable server still opens. `mpris`: the process's media controls, driven by this session
     /// while it is open. `output`: where it plays; None for the device the settings keep. Run off the
     /// window's thread: a damaged database is repaired as it opens.
-    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64) -> Result<Session, String> {
+    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64, sync: Arc<nori_core::sync::Syncing>) -> Result<Session, String> {
         let to = tx.clone();
         let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(worded(s)))));
         let settings = &root.app.settings;
@@ -355,7 +372,8 @@ impl Session {
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
             mpris,
-            kind: DeviceKind::Desktop,
+            device: nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: DeviceKind::Desktop },
+            sync: Some(sync),
             out,
         };
         let host = nori_host::desktop::open(o)?;
@@ -482,10 +500,30 @@ impl Session {
         self.host.remote()
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
+    /// Asks whether Your devices owes the notice after the update; [`Msg::Moved`] says, and it counts as
+    /// shown.
+    pub fn moved_notice(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-moved", move || {
+            let notice = client.moved_notice();
+            if notice.is_some() {
+                client.moved_notice_seen();
+            }
+            send(Msg::Moved(notice))
+        });
+    }
+
+    /// Starts hosting a jam with the start sheet's `choice`; [`Msg::Jam`] says whether it opened.
+    pub fn jam_open(&self, choice: crate::jam::Choice) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
+        nori_host::spawn("nori-jam", move || {
+            let opened = block_on(r.clone().jam_open());
+            // Nobody has the invite before it shows: the settings are in place before anyone can join.
+            if matches!(opened, Ok(Some(_))) {
+                choice.apply(&r);
+            }
+            send(Msg::Jam(opened.map(drop)))
+        });
     }
 
     pub fn playlist_choices(&self, serial: u64, input: PlaylistInput) {
@@ -542,10 +580,11 @@ impl Session {
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
-                sync: None,
+                library_progress: None,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
                 folded: Vec::new(),
+                sync: Default::default(),
             })));
         });
     }
@@ -572,6 +611,7 @@ fn worded(s: Said) -> Msg {
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| net_error(&e))),
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::JamEnded(host),
+        Said::JamCalled(call) => Msg::JamCalled(call),
         Said::Volume(v) => Msg::Volume(v),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,
