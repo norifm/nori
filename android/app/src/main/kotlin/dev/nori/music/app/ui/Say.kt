@@ -442,6 +442,16 @@ class Say(private val r: Resources) {
     val profiles: String = r.getString(R.string.profiles)
     val saveTheseSettings: String = r.getString(R.string.save_these_settings)
     val saveAsProfile: String = r.getString(R.string.save_as_profile)
+    val noSavedProfiles: String = r.getString(R.string.no_saved_profiles)
+    val replace: String = r.getString(R.string.replace)
+    fun replaceQuestion(name: String): String = r.getString(R.string.replace_question, name)
+    /** Deleting a profile some devices are chosen for: which, and what they get instead. */
+    fun profileDeleteDevices(devices: List<String>): String = r.getString(R.string.profile_delete_devices, devices.joinToString(", "))
+    val soundProfileNotSaved: String = r.getString(R.string.sound_profile_not_saved)
+    val eqResetGraphic: String = r.getString(R.string.eq_reset_graphic)
+    val eqResetGraphicDetail: String = r.getString(R.string.eq_reset_graphic_detail)
+    val eqResetParametric: String = r.getString(R.string.eq_reset_parametric)
+    val eqResetParametricDetail: String = r.getString(R.string.eq_reset_parametric_detail)
     val importPreset: String = r.getString(R.string.import_preset)
     val importPresetHint: String = r.getString(R.string.import_preset_hint)
     val importPresetExample: String = r.getString(R.string.import_preset_example)
@@ -1322,6 +1332,13 @@ class Say(private val r: Resources) {
         GenreSort.SONGS -> songs
         GenreSort.BY_NAME -> name
     }
+
+    /** The decades list's one order (`browse::decade_sorts`), and which way it runs. */
+    fun decadeSort(s: dev.nori.music.ffi.library.DecadeSort): String = when (s) {
+        dev.nori.music.ffi.library.DecadeSort.DECADE -> r.getString(R.string.decade_order)
+    }
+    val newestFirst: String get() = r.getString(R.string.newest_first)
+    val oldestFirst: String get() = r.getString(R.string.oldest_first)
 
     /** A pill of the library. */
     fun librarySection(s: LibrarySection): String = when (s) {
