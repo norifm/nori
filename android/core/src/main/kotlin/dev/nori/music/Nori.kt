@@ -253,6 +253,8 @@ class Nori private constructor(private val context: Context) {
     fun motionPlayer(onFailed: (Int) -> Unit) = dev.nori.music.playback.MotionPlayer(context, http, sources, onFailed)
     /** Each output device's own sound; built when the playback service first sees a device. */
     val deviceSound by lazy { dev.nori.music.playback.DeviceSound(settings, { core }, { client }, { http.metered }) }
+    /** The playing device's own equalizer, once the playback service or the equalizer needs it. */
+    val onboard by lazy { dev.nori.music.playback.OnboardEqualizer(mainScope, plugins, settings, outputs.current) }
     /** Remote control and jams; nothing runs unless they are switched on (or this is a jam guest). */
     val remotes = dev.nori.music.remote.Remotes(context, this)
 

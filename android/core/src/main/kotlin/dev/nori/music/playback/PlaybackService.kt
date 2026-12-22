@@ -273,6 +273,8 @@ class PlaybackService : MediaLibraryService() {
         nori.dac.onChanged = { main.post { applyAudio(nori.settings.effective.value); player.gainChanged() } }
         nori.dac.start()
         nori.outputs.start()
+        // Follows the output from here on: a device with the equalizer has nori's left out as it starts playing.
+        nori.onboard
         // Plugging in headphones or a DAC swaps the whole sound chain, if a profile is bound to it.
         scope.launch {
             // A device arriving or leaving changes what the audio chain may do (see applyAudio), whether or
