@@ -211,12 +211,16 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     // This side said yes: another way to pair would drop the one the other device is asked about.
     val agreed = step is PairStep.Waiting
+    // The code taken stays behind the question about who took it.
+    val taken = remember { arrayOfNulls<PairStep.Code>(1) }
+    (step as? PairStep.Code)?.let { taken[0] = it }
+    val shows = if (step is PairStep.Join) taken[0] else step.takeIf { role == PairRole.SHOWS && !agreed }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
-        if (role == PairRole.SHOWS) {
+        if (shows != null) {
             GroupLabel(say.syncSectionCode)
-            CodeCard(step) { vm.showCode() }
-        } else if (!agreed) {
+            CodeCard(shows) { vm.showCode() }
+        } else if (role != PairRole.SHOWS && !agreed) {
             GroupCard(Modifier.padding(top = 8.dp)) {
                 GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = kindIcon(vm.kind), divider = false)
             }
@@ -238,10 +242,8 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
                 }
             }
         }
-        if (role == PairRole.TAKES) {
-            if (step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            (step as? PairStep.Waiting)?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
+        if (role == PairRole.TAKES && step == PairStep.Starting) Text(say.syncStarting, Modifier.padding(horizontal = Space.gutter, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        (step as? PairStep.Waiting)?.let { w -> Text(say.syncWaitingFor(w.name), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-waiting"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         refused?.let { r ->
             Text(say.pairingRefused(r), Modifier.padding(horizontal = Space.gutter, vertical = 12.dp).testTag("pair-refused"), color = MaterialTheme.colorScheme.error)
         }
@@ -271,8 +273,6 @@ private fun CodeCard(step: PairStep, onNew: () -> Unit) {
                 Text(say.pairingRefused(step.reason), Modifier.padding(vertical = 12.dp).testTag("pair-refused"), color = scheme.error, textAlign = TextAlign.Center)
                 PillButton(say.syncNewCode, Iconoir.Refresh, onNew, Modifier.fillMaxWidth().testTag("new-code"), prominent = true)
             }
-            is PairStep.Waiting -> Text(say.syncWaitingFor(step.name), Modifier.padding(vertical = 24.dp).testTag("pair-waiting"), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            is PairStep.Join -> Spacer(Modifier.height(24.dp))
             else -> Text(say.syncStarting, Modifier.padding(vertical = 24.dp), color = scheme.onSurfaceVariant)
         }
     }
