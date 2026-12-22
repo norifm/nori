@@ -289,7 +289,7 @@ impl fmt::Display for RRType {
 pub const CLASS_IN: u16 = 1;
 pub const CLASS_MASK: u16 = 0x7FFF;
 
-/// Cache-flush bit: the most significant bit of the rrclass field of the resource record.  
+/// Cache-flush bit: the most significant bit of the rrclass field of the resource record.
 pub const CLASS_CACHE_FLUSH: u16 = 0x8000;
 
 /// RFC 6762 §6.7: The resource record TTL given in a legacy unicast response SHOULD NOT

@@ -1885,7 +1885,7 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, lpc: &mut [f32; 2]) -> bool {
     let mut r02 = 0.0f32;
     let mut r11: f32;
     let mut r12: f32;
-    
+
     for i in 0..len - 2 * delay {
         r00 += x[i] * x[i];
         r01 += x[i] * x[i + delay];
