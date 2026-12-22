@@ -75,7 +75,14 @@ pub enum Ask {
     Genre { name: String },
     /// What an empty search offers to browse: the biggest genres and the decades, from the offline index.
     Browse,
-    Decades,
+    /// Every decade with songs, in `sort` (`browse::decade_sorts`, by name; by decade if none), the newest first
+    /// or the oldest while `reversed`. An empty search's decades (`Browse`) keep the index's order.
+    Decades {
+        #[serde(default)]
+        sort: Option<String>,
+        #[serde(default)]
+        reversed: bool,
+    },
     /// A decade's songs, by its first year, and what its page holds ([`scope_page`]).
     Decade { start: u32 },
     /// The top-level music folders.
@@ -147,7 +154,7 @@ impl Ask {
             Ask::Genres { .. } => Read::GenreList,
             Ask::Folders => Read::FolderIndex,
             Ask::Folder { id, .. } => Read::FolderById { id },
-            Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
+            Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades { .. } | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -436,7 +443,12 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let tiles = core.genre_tiles(nori_core::browse::search_genres_shown()).map_err(|e| net_error(e.into()))?;
             return Ok(json!({ "genres": genre_tiles(core, &tiles), "decades": decades(core)? }));
         }
-        Ask::Decades => return Ok(json!({ "decades": decades(core)? })),
+        Ask::Decades { sort, reversed } => {
+            use nori_core::browse::{sort_decades, DecadeSort};
+            let sort = sort.as_deref().and_then(DecadeSort::of_name).unwrap_or(DecadeSort::Decade);
+            let all = core.browse_decades().map_err(|e| net_error(e.into()))?;
+            return Ok(json!({ "decades": decade_values(&sort_decades(all, sort, reversed)) }));
+        }
         Ask::Folders => {
             let mut last = None;
             client.read_each(Read::FolderIndex, |p| last = Some(p)).await.map_err(net_error)?;
@@ -706,7 +718,7 @@ async fn library_page(client: &std::sync::Arc<Client>, sort: Option<String>, rev
     let core = client.core();
     let sort = sort.as_deref().and_then(LibrarySort::of_name).unwrap_or(LibrarySort::Favorite);
     let (mut pages, mut failed) = (Vec::new(), None);
-    for read in core.library_overview_reads(sort) {
+    for read in core.library_overview_reads(sort, reversed, seed) {
         let mut last = None;
         if let Err(e) = client.read_each(read, |p| last = Some(p)).await {
             failed = Some(e);

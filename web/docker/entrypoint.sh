@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Configures and runs Caddy for the nori web client container.
 set -eu
 
@@ -87,6 +87,21 @@ if [ "$AUTO_LOGIN" = "true" ]; then
   echo "nori-web: WARNING: NORI_DANGEROUS_AUTO_LOGIN is enabled for user '$AUTO_USER'. Anyone who can reach this URL will be signed in automatically. Use only on a private network, VPN, or behind SSO." >&2
 fi
 
+SYNC="$(parse_bool NORI_SYNC "${NORI_SYNC:-false}")"
+SYNC_URL=""
+if [ -n "${NORI_SYNC_PUBLIC_URL:-}" ]; then
+  [ "$SYNC" = true ] || fail "NORI_SYNC_PUBLIC_URL requires NORI_SYNC=true"
+  SYNC_URL="$(validate_origin NORI_SYNC_PUBLIC_URL "$NORI_SYNC_PUBLIC_URL")"
+  [[ "$SYNC_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "NORI_SYNC_PUBLIC_URL must be an HTTPS origin"
+  port="${BASH_REMATCH[1]:1}"
+  [[ -z "$port" ]] || (( 10#$port >= 1 && 10#$port <= 65535 )) || fail "invalid public sync port"
+fi
+if [ "$SYNC" = true ]; then
+  [ "$AUTO_LOGIN" != true ] || fail "Jam guests could read automatic sign-in credentials. Disable NORI_DANGEROUS_AUTO_LOGIN to use NORI_SYNC."
+  relay_port=17851
+  if [ "$PORT" -eq "$relay_port" ]; then relay_port=17852; fi
+fi
+
 SKIP_SETUP="$(parse_bool NORI_SKIP_SETUP "${NORI_SKIP_SETUP:-false}")"
 SKIP_WELCOME="$(parse_bool NORI_SKIP_WELCOME "${NORI_SKIP_WELCOME:-false}")"
 SETTINGS="${NORI_SETTINGS:-}"
@@ -126,9 +141,26 @@ fi
 if [ -n "$SETTINGS" ]; then
   config_parts="${config_parts:+$config_parts,}\"settings\":$(json_quote "$SETTINGS")"
 fi
+if [ "$SYNC" = true ]; then
+  # The browser knows the origin after TLS termination. Never derive it from request headers.
+  origin=true
+  if [ -n "$SYNC_URL" ]; then origin="$(json_quote "$SYNC_URL")"; fi
+  config_parts="${config_parts:+$config_parts,}\"syncServer\":$origin"
+fi
 umask 077
 printf '{%s}\n' "$config_parts" > "$CFG_DIR/nori-config.json"
 
+link_routes=""
+share_routes=""
+if [ "$SYNC" = true ]; then
+  # A jam invitation and a nori link to a song, album or playlist open in the player. Navidrome's own
+  # shares live under /share/, never at /share itself.
+  link_routes="rewrite /jam /index.html
+		rewrite /share /index.html"
+  # A browser host reads the Jam playlist and guests fetch its signed tracks and covers.
+  # Keep the rest of Navidrome's web UI behind NORI_NAVIDROME_PROXY_ALL.
+  share_routes=" /share/*/m3u /share/s/* /share/img/*"
+fi
 proxy_opts=""
 case "$NAVIDROME_URL" in
   https://*) proxy_opts="header_up Host {upstream_hostport}" ;;
@@ -159,10 +191,23 @@ CADDYFILE="/tmp/Caddyfile"
 	}
 EOF
 
+  if [ "$SYNC" = true ]; then
+    cat <<EOF
+
+	@relay path /room/* /.well-known/assetlinks.json
+	handle @relay {
+		reverse_proxy 127.0.0.1:${relay_port} {
+			header_up -Cookie
+			header_up -Authorization
+		}
+	}
+EOF
+  fi
+
   if [ -n "$NAVIDROME_URL" ]; then
     cat <<EOF
 
-	@subsonic path /rest/* /nori/* /auth/login /api/playlist/*/image
+	@subsonic path /rest/* /nori/* /auth/login /api/playlist/*/image${share_routes}
 	handle @subsonic {
 		reverse_proxy ${NAVIDROME_URL} {
 			flush_interval -1
@@ -194,6 +239,7 @@ EOF
 
 	handle {
 		root * /srv/nori-web
+		${link_routes}
 		header X-Content-Type-Options "nosniff"
 		header Referrer-Policy "no-referrer"
 		header X-Frame-Options "SAMEORIGIN"
@@ -219,4 +265,25 @@ else
   echo "nori-web: listening on :$PORT (standalone web player)" >&2
 fi
 
-exec caddy run --config "$CADDYFILE" --adapter caddyfile
+if [ "$SYNC" != true ]; then
+  exec caddy run --config "$CADDYFILE" --adapter caddyfile
+fi
+
+# Both children are essential. Forward Docker's stop signal and let the relay finish its writes.
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+stop() {
+  trap - TERM INT
+  kill -TERM "$caddy" "$relay" 2>/dev/null || true
+  wait "$caddy" "$relay" 2>/dev/null || true
+}
+export NORI_SYNC_BIND=127.0.0.1 NORI_SYNC_PORT="$relay_port" NORI_SYNC_TRUST_PROXY=1
+export NORI_SYNC_DATA=/var/lib/nori-sync
+[ -w "$NORI_SYNC_DATA" ] || fail "$NORI_SYNC_DATA must be writable by uid 1000"
+nori-sync-server &
+relay=$!
+caddy run --config "$CADDYFILE" --adapter caddyfile &
+caddy=$!
+trap 'stop' EXIT
+trap 'exit 0' TERM INT
+wait -n || true
+fail "web server or sync relay exited"

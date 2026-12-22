@@ -110,6 +110,7 @@ struct SettingsGroup {
         case "sound": return [Say.equalizer, Say.devices]
         case "look": return [Say.language, Say.season, Say.homeRows]
         case "library": return [Say.refreshIndex]
+        case "devices": return [Say.yourDevices, Say.syncPair, Say.syncServer, Say.joinJam]
         case "about": return [Say.version, Say.freeSoftware, Say.licences]
         default: return []
         }
@@ -188,6 +189,8 @@ final class SettingsGroupPage: CardsPage {
                     if Core.shared.rules.settings.contains(1) { nori_ios_sync() }
                 })
             case "Devices":
+                let sync = SyncView.read()
+                rows.insert(GroupRow(Say.yourDevices, value: Say.yourDevicesCount(sync.paired, sync.devices.count), chevron: true) { push(YourDevicesPage()) }, at: 0)
                 rows.append(GroupRow(Say.joinJam, chevron: true) { [weak self] in
                     guard let self else { return }
                     JamJoin.ask(from: self)

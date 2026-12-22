@@ -222,9 +222,9 @@ F-Droid's policy forbids downloading executable code without the user's consent,
 type sets the `store_build` resource (`src/fdroid/res`), and plugin updates wait for the user there
 (docs/developers/plugins.md).
 
-The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
-set, or the binary under `/nix/store`). There they check for no updates of their own, and plugin updates
-wait for the user too.
+The desktop and terminal clients find a Flatpak or Nix install on their own (`nori_host::store_build`:
+`FLATPAK_ID` set, or the binary under `/nix/store`). Other packages set `NORI_STORE_BUILD=1` when they
+build. There the clients check for no updates of their own, and plugin updates wait for the user too.
 
 ## The perf build
 
@@ -434,6 +434,53 @@ can omit it.
 Use an HTTP or HTTPS origin without a path for each URL. Without `NORI_SERVER_URL`, the client checks
 `/rest/ping?f=json` on its own origin. A JSON response with a `subsonic-response` key selects that
 origin, even if the request lacks credentials. If neither source supplies an address, the form asks for one.
+
+### Host sync and Jams on the web address
+
+Set `NORI_SYNC=true` to run the bundled relay on the web port. Give it a volume for encrypted
+copies and opt-out records. For a build from this checkout, run `web/build.sh`, then run
+
+```sh
+docker build -t nori-web web
+docker run --rm -p 127.0.0.1:8080:8080 -e NORI_SYNC=true \
+  -v nori-sync:/var/lib/nori-sync nori-web
+```
+
+Open `http://localhost:8080`. Under Your devices the sync server should match the page address.
+A fresh browser can pair here without a Navidrome proxy. Paired browsers and manually selected
+servers keep their settings. A device joining its first group inherits that group's server if it
+hasn't selected one.
+
+For friends outside your network, serve the site at the root of a reachable HTTPS domain and
+forward WebSocket upgrades for `/room/*`. Set `NORI_SYNC_PUBLIC_URL=https://music.example.com`
+if you also open it by a private address. Share the Jam link from the player. It opens
+`/jam` directly in a guest's browser without setup. Anyone with the full link can ask to join.
+A localhost link only works on the host computer.
+
+The relay carries encrypted messages. Listening along still needs a reachable audio source.
+When proxying Navidrome, open the player at the public address so the shared songs are reachable
+there too. With sync on, the proxy also passes the shared playlist, song and image routes without
+requiring the full Navidrome UI. Keep automatic sign-in off. The container rejects
+`NORI_DANGEROUS_AUTO_LOGIN` with sync because visitors could read those credentials.
+For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
+
+### Publish the public web player
+
+Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
+that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
+run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+`web-production` GitHub environment and restrict deployments to the `master` branch.
+To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
+Download the `web-player` artifact within a day. That run skips both publication steps.
+
+The Cloudflare build hook stages the static client and the Android app associations.
+Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
+keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
+contains no key before the fragment and that an invite for another relay is rejected.
+
+The [relay](https://github.com/norifm/nori-sync) deploys separately from its `main` branch.
+Before removing a protocol version there, verify that the deployed web player can join a jam
+using the new version.
 
 ### Web setup on the first visit
 
@@ -839,6 +886,34 @@ python3 tools/nix.py --check                     # verify sources.json matches C
 python3 tools/nix.py --update                    # refresh hashes after bumping uniffi-rs or skia-safe
 ```
 
+### Linux distribution packages
+
+A distribution that builds nori from source needs these beyond the
+[Flatpak recipe](../../packaging/flatpak/com.norifm.nori.yml), which shows the build and the files to install:
+
+- Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
+  `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
+- Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
+  without sccache.
+- Set `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` to the Flatpak recipe's values. Both are public, and a build
+  without them has no Support page.
+- Depend on the libraries nori loads while it runs, which a scan of the binary misses: EGL and OpenGL,
+  `libwayland-client`, `libwayland-cursor`, `libwayland-egl`, `libxkbcommon`, `libxkbcommon-x11` (without it
+  the desktop client can't start on X11), `libX11`, `libXcursor`, `libXi` and `libXrandr`. `libpulse` finds
+  the output device, and `xdg-open` opens links.
+
+There is no prebuilt Skia for musl, so on Alpine `skia-bindings` compiles it, and the `gn` it downloads
+needs glibc. Install clang, `gn`, `ninja` (samurai) and Python, and the `-dev` packages of expat, fontconfig,
+freetype, harfbuzz, ICU, libjpeg-turbo, libpng and zlib, then set:
+
+```sh
+export FORCE_SKIA_BUILD=1 SKIA_USE_SYSTEM_LIBRARIES=1 SKIA_GN_COMMAND=gn SKIA_NINJA_COMMAND=ninja
+export CLANGCC=clang CLANGCXX=clang++
+# Skia builds for x86_64-linux-musl, and Alpine names its C++ headers x86_64-alpine-linux-musl.
+v=$(gcc -dumpversion)
+export CPLUS_INCLUDE_PATH="/usr/include/c++/$v/$(uname -m)-alpine-linux-musl:/usr/include/c++/$v"
+```
+
 ## CI workflows
 
 The workflows are in `.github/workflows/`:
@@ -853,7 +928,7 @@ The workflows are in `.github/workflows/`:
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
-| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
+| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |

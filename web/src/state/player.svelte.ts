@@ -31,13 +31,29 @@ class Player {
   backingSung = $state(0);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
+  /** Offer a manual start only when Data Saver deferred the download or automatic startup failed. */
+  onDemand = $state(false);
+
+  startSoon() {
+    this.onDemand = !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+    facts.playerEarly = !this.onDemand;
+    if (this.onDemand) return;
+    const go = () => void rpc.playerUp().catch((e) => {
+      this.onDemand = true;
+      console.error("Could not load the player", e);
+    });
+    if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
+    else setTimeout(go, 200);
+  }
+
   /** The session plays here and the browser holds the sound card until the page is clicked. */
   held = $state(false);
 
   song = $derived(this.now?.song ?? null);
   playing = $derived(this.now?.playing ?? false);
-  /** The music moves now (playing, not waiting for bytes): the playing bars move only then. */
-  advancing = $derived(this.playing && !this.now?.buffering);
+  /** The music moves now (playing, not waiting for bytes), heard here or only followed: the playing bars move
+   * only then. */
+  advancing = $derived(this.now?.state === "Playing" && !this.now?.buffering);
   /** Another device plays: the controls reach it, nothing plays here. */
   elsewhere = $derived(!!this.now?.device);
 
@@ -241,7 +257,9 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: s.cover ? [{ src: s.cover, sizes: "300x300" }] : [] });
+      // Internal Jam cover addresses are resolved by the app. MediaMetadata only accepts web URLs.
+      const artwork = s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? [{ src: s.cover, sizes: "300x300" }] : [];
+      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork });
     }
   }
 

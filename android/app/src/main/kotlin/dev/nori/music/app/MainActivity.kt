@@ -15,12 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.nori.music.Nori
 import dev.nori.music.downloads.ACTION_OPEN_DOWNLOADS
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.repeatOnLifecycle
-import dev.nori.music.app.ui.say
 import dev.nori.music.app.ui.App
 import dev.nori.music.settings.loggedIn
 
@@ -36,6 +35,8 @@ sealed interface LaunchRoute {
     data object ShuffleAlbums : LaunchRoute
     /** A page, by its route. */
     data class Page(val route: String) : LaunchRoute
+    /** What a nori link names, where the library has it: playlist [id] of [source], else album [id]. */
+    data class Shared(val playlist: Boolean, val id: String, val source: String?) : LaunchRoute
 
     companion object {
         /** A widget's [MainActivity.EXTRA_ROUTE]: "player", "lyrics" or a page's route. */
@@ -61,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private val actions: dev.nori.music.app.vm.ActionsViewModel by viewModels()
     private val remote: dev.nori.music.app.vm.RemoteViewModel by viewModels()
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    /** Refused, paired devices talk through the sync server (sync/LocalNetwork.kt). */
+    private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     /** What was asked for from outside; App does it and clears this. */
     private val launchRoute = androidx.compose.runtime.mutableStateOf<LaunchRoute?>(null)
 
@@ -73,12 +76,17 @@ class MainActivity : ComponentActivity() {
         window.attributes = window.attributes.apply { rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE }
         // Asked once there is music to tell of; the first run asks as it ends (SetupPages).
         if (Build.VERSION.SDK_INT >= 33 && savedInstanceState == null && Nori.get(this).settings.value.loggedIn) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // The local network, once this phone is paired; a pairing screen asks when it opens.
+        if (savedInstanceState == null) lifecycleScope.launch {
+            Nori.get(this@MainActivity).sync.paired.first { it }
+            if (dev.nori.music.sync.LocalNetwork.wanted(this@MainActivity)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION)
+        }
         // The composition runs under the app's own animation speed, not Android's: see AppMotion.
         @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
         val recomposer = window.decorView.createLifecycleAwareWindowRecomposer(dev.nori.music.app.ui.AppMotion, lifecycle)
         // Only a fresh launch: a recreated activity (rotation) already went where its intent asked.
         if (savedInstanceState == null) launchRoute.value = routeOf(intent)
-        if (savedInstanceState == null) joinJam(intent)
+        if (savedInstanceState == null) linkOpened(intent)
         val islands = dev.nori.music.app.ui.Islands(this)
         // Whether this is a TV, once for the activity's life: the screens adapt to it (LocalTv).
         val tv = dev.nori.music.isTv(this)
@@ -124,30 +132,40 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         routeOf(intent)?.let { launchRoute.value = it }
-        joinJam(intent)
+        linkOpened(intent)
     }
 
-    /** A jam invite opened: this phone joins as a guest, and the app shows the host's playback (App, LocalRules). */
-    private fun joinJam(intent: Intent?) {
+    /**
+     * A link opened from outside. A jam invite: this phone joins as a guest, and the app shows the host's
+     * playback (App, LocalRules). A nori link to a song, album or playlist: its page where the open profile's
+     * library has it, else the public link it carries, in the browser.
+     */
+    private fun linkOpened(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
-        if (dev.nori.music.ffi.pairingValid(link)) {
-            remote.offerPairing(link)
+        if (dev.nori.music.ffi.isShareLink(link)) {
+            lifecycleScope.launch {
+                val nori = Nori.get(this@MainActivity)
+                when (val at = nori.library.sharedAt(link, nori.settings.value.loggedIn)) {
+                    is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
+                    is dev.nori.music.ffi.SharedAt.Elsewhere -> {
+                        val shown = at.`public`?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).addCategory(Intent.CATEGORY_BROWSABLE)) }.isSuccess } == true
+                        actions.tell(if (shown) dev.nori.music.app.ui.say.sharedInBrowser(at.name) else dev.nori.music.app.ui.say.sharedElsewhere(at.name))
+                    }
+                    null -> {}
+                }
+            }
+            return
+        }
+        // A pairing code opened (the system camera's scan, a link): Pair a device takes it.
+        if (dev.nori.music.ffi.sync.isPairingCode(link)) {
+            Nori.get(this).sync.offered.value = link
+            launchRoute.value = LaunchRoute.Page("pair-device")
             return
         }
         val uri = intent.data
         val nativeInvite = uri?.scheme == "nori" && uri.host == "jam"
         if (!nativeInvite && !dev.nori.music.ffi.remote.isInvite(link)) return
-        lifecycleScope.launch {
-            val message = try {
-                say.jamJoin(Nori.get(this@MainActivity).joinJam(link))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                dev.nori.music.NoriLog.w("could not join the jam", e)
-                say.jamFailure(e, joining = true)
-            }
-            message?.let(actions::tell)
-        }
+        remote.join(link) { it?.let(actions::tell) }
     }
 
     /** What an intent from outside asks for: the download or import notification's screen, a launcher shortcut's (res/xml/shortcuts.xml) or a widget's. */
@@ -176,6 +194,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Nori.get(this).remotes.appShown(true)
         Nori.get(this).http.watch.follow(inFront)
+        Nori.get(this).sync.shown(true)
         // A profile that did not open is tried again: what kept it from opening may have cleared meanwhile.
         Nori.get(this).retryOpen()
         Nori.get(this).syncWhenDue()
@@ -230,6 +249,7 @@ class MainActivity : ComponentActivity() {
         started = false
         Nori.get(this).remotes.appShown(false)
         Nori.get(this).http.watch.leave(inFront)
+        Nori.get(this).sync.shown(false)
         lifecycleScope.launch { dev.nori.music.logged("plugins: app hidden") { Nori.get(this@MainActivity).plugins.appShown(false) } }
         // The service keeps playing on its own; a controller held while hidden would keep it bound, up
         // with no card once the music stops.
