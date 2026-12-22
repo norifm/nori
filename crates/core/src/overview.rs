@@ -82,6 +82,11 @@ fn songs_listed(sort: LibrarySort) -> Option<(&'static str, bool)> {
     }
 }
 
+/// An artist shelf the owner and reader can both rank without any listening history.
+pub(crate) fn artist_shelf(artists: Vec<crate::Artist>, sort: LibrarySort, reversed: bool, seed: u64) -> Page {
+    Page::Artists { v: overview_artists(artists, Vec::new(), sort, reversed, seed, |_| (0, 0)) }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// The sections the All page has a shelf for, of those the profile offers, in its order.
@@ -93,18 +98,26 @@ impl Core {
     /// [`Core::library_overview`] as they come: the favorites, the playlists, the head of the albums and
     /// the artists; the albums, artists and genres only where no index keeps them. (A group's artists list
     /// merges its members' whole lists: seconds of work, even stored.)
-    pub fn library_overview_reads(&self, sort: LibrarySort) -> Vec<Read> {
+    pub fn library_overview_reads(&self, sort: LibrarySort, reversed: bool, seed: u64) -> Vec<Read> {
         let rules = self.rules();
         let shelves = overview_sections(&rules.sections);
         let mut reads = Vec::new();
         if rules.sections.contains(&LibrarySection::Favourites) {
-            reads.push(Read::StarredItems);
+            // A paired library has no local index. Ask the owner for the records
+            // that can reach these shelves, in the same order the reader will use.
+            reads.push(if self.paired_files() { Read::OverviewFavorites { sort, reversed, seed } } else { Read::StarredItems });
         }
         for s in shelves {
             match s {
                 LibrarySection::Playlists => reads.push(Read::PlaylistList),
                 LibrarySection::Albums if !rules.indexed => reads.push(Read::AlbumList { kind: albums_listed(sort), size: OVERVIEW_SHELF as i32, offset: 0, genre: None }),
-                LibrarySection::Artists if !rules.indexed => reads.push(Read::ArtistIndex),
+                LibrarySection::Artists if !rules.indexed => {
+                    // When a play on this device can put any artist first, rank the
+                    // complete list here. Never send the listener's history to sort it.
+                    let by_name = matches!(sort, LibrarySort::ByName | LibrarySort::Random);
+                    let short = self.paired_files() && (by_name || self.recent(true).is_ok_and(|h| h.artists.is_empty()));
+                    reads.push(if short { Read::OverviewArtists { sort, reversed, seed } } else { Read::ArtistIndex });
+                }
                 LibrarySection::Genres if !rules.indexed => reads.push(Read::GenreList),
                 _ => {}
             }
@@ -445,7 +458,7 @@ mod tests {
         ];
         let artists = vec![Artist { id: "ar1".into(), name: "Indexed".into(), ..Default::default() }];
         db::index(&mut core.db.lock(), &artists, &albums, &songs).unwrap();
-        assert!(!core.library_overview_reads(LibrarySort::Favorite).iter().any(|r| matches!(r, Read::ArtistIndex | Read::AlbumList { .. } | Read::GenreList)), "an index keeps them: a group's artists list alone takes seconds");
+        assert!(!core.library_overview_reads(LibrarySort::Favorite, false, 0).iter().any(|r| matches!(r, Read::ArtistIndex | Read::AlbumList { .. } | Read::GenreList)), "an index keeps them: a group's artists list alone takes seconds");
         let starred = Starred::new(Vec::new(), vec![Album { starred: true, starred_at: Some(5), ..album("al2", "Starred") }], vec![Song { starred: true, starred_at: Some(5), ..songs[2].clone() }]);
         let pages = vec![Page::StarredPage { v: starred }, Page::Playlists { v: vec![Playlist { id: "p1".into(), name: "Gym".into(), ..Default::default() }] }];
         let shelves = core.library_overview(pages.clone(), LibrarySort::Favorite, false, 1).unwrap();
@@ -569,7 +582,7 @@ mod tests {
         use LibrarySection::*;
         let core = indexed(vec![Albums, Favourites, Artists, Songs, Playlists, Genres, Decades]);
         core.set_rules(ProfileRules { indexed: false, ..core.rules() });
-        let reads = |sort| core.library_overview_reads(sort).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
+        let reads = |sort| core.library_overview_reads(sort, false, 0).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
         let list = |kind| format!("{:?}", Read::AlbumList { kind, size: OVERVIEW_SHELF as i32, offset: 0, genre: None });
         assert_eq!(reads(LibrarySort::Favorite), ["StarredItems".to_string(), "PlaylistList".into(), list(AlbumSort::Recent), "ArtistIndex".into(), "GenreList".into()]);
         assert_eq!(reads(LibrarySort::ByName)[2], list(AlbumSort::ByName));

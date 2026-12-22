@@ -4,8 +4,8 @@
  * of the gaps, which is the same gap as the list scrolls. */
 export type Piece = { at: number; gap: number; nth: number };
 
-/** The pieces of a list of `count` rows: the rows from `from` to before `to` and those `kept`, with gaps for
- * the others. */
+/** The pieces of a list of `count` rows: the rows from `from` to before `to`, those `kept` and two at either
+ * end, for the keys that go there (g, G), with gaps for the others. */
 export function pieces(count: number, from: number, to: number, kept: readonly number[]): Piece[] {
   const out: Piece[] = [];
   let [next, gaps] = [0, 0];
@@ -16,7 +16,7 @@ export function pieces(count: number, from: number, to: number, kept: readonly n
     out.push({ at, gap: 0, nth: 0 });
     next = at + 1;
   };
-  const apart = kept.filter((at) => at >= 0 && at < count).sort((a, b) => a - b);
+  const apart = [0, 1, count - 2, count - 1, ...kept].filter((at) => at >= 0 && at < count).sort((a, b) => a - b);
   const [first, last] = [Math.max(0, Math.min(from, count)), Math.min(to, count)];
   for (const at of apart) if (at < first) draw(at);
   for (let at = first; at < last; at++) draw(at);

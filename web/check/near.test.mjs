@@ -11,7 +11,7 @@ test("a long list's gaps stand for every row not drawn, wherever it is scrolled"
   for (const [from, to, kept] of [[0, 10, []], [40, 60, []], [90, 120, []], [200, 220, []], [40, 60, [3, 4, 50, 80, 99]], [40, 60, [99, 0, 0, -1, 100]]]) {
     const list = pieces(100, from, to, kept);
     assert.deepEqual(covered(list), upTo(100), `${from}-${to} with ${kept}`);
-    const want = new Set([...upTo(100).filter((i) => i >= from && i < to), ...kept.filter((i) => i >= 0 && i < 100)]);
+    const want = new Set([...upTo(100).filter((i) => i >= from && i < to), ...kept.filter((i) => i >= 0 && i < 100), 0, 1, 98, 99]);
     assert.deepEqual(drawn(list), [...want].sort((a, b) => a - b));
     assert.deepEqual(list.filter((p) => p.gap).map((p) => p.nth), upTo(list.filter((p) => p.gap).length), "each gap its own");
   }

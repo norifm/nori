@@ -154,6 +154,19 @@ try {
   await measure("songs: find", `const i = document.querySelector(".page input[type=search]"); i.value = ${far}; i.dispatchEvent(new Event("input", { bubbles: true }))`, `(t => t.length === 1 && t[0].textContent === ${far})(document.querySelectorAll(".songs li .title"))`, "main");
   await measure("artists", go("#/artists"), `document.querySelectorAll(".names li").length > 0`, "main");
   await measure("playlist", go("#/playlist/all"), `document.querySelectorAll(".songs li").length > 0`, "main");
+  if (!only || only.includes("playlist")) {
+    // The keys that go to the list's ends, from its middle, where neither end is near sight.
+    const ends = [];
+    for (const key of ["G", "g"]) {
+      await page.evaluate(() => { const m = document.querySelector("main"); m.scrollTop = m.scrollHeight / 2; });
+      await new Promise((r) => setTimeout(r, 300));
+      await page.keyboard.press(key);
+      await new Promise((r) => setTimeout(r, 300));
+      ends.push(await page.evaluate(() => document.activeElement.closest(".songs li")?.dataset.at));
+    }
+    if (ends[0] !== String(N - 1)) throw new Error(`G went to ${ends[0]} of ${N} songs`);
+    console.log(`  G and g went to: ${ends}`);
+  }
   // The playlist played, its queue opened beside.
   await page.evaluate(() => [...document.querySelectorAll("main button")].find((b) => b.getAttribute("aria-label") === "Play" || b.textContent.trim() === "Play").click());
   await page.waitForFunction(async () => JSON.parse(await window.ask("now"))?.playing, { timeout: 60000, polling: 100 }).catch(() => console.log("nothing plays"));

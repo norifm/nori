@@ -35,9 +35,13 @@
       <button class="art" aria-label={s.title} onclick={() => (ui.full = true)}><Cover src={s.cover} radius="14px" /></button>
       <div class="text">
         <span class="title clip">{s.title}</span>
+        {#if remote.jam?.call}<button class="held clip" onclick={() => showing !== "queue" && ui.show("queue")}>{W.jamCall(remote.jam.call)}</button>{:else}
         <span class="sub clip">
+          {#if remote.guestAudio === "HostPaused"}{W.jamHostPaused}{:else if remote.jam?.musicWaits}{W.waitingForServer}{:else}
           {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{s.album}</a>{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
+          {/if}
         </span>
+        {/if}
         {#if player.held}<button class="held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     {:else}
@@ -49,13 +53,13 @@
     <Controls />
     {#if s}<Seek inline covered={ui.full} />{/if}
   </div>
-  <div class="right">
+  <div class="right" class:guest={!!remote.jam?.audio}>
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
     {#if !n?.asks && remote.devices.on}<span class="output-slot" class:on={showing === "devices"}><OutputButton /></span>{/if}
     {#each panes as [pane, icon, label] (pane)}
       <button class="glyph quiet" class:on={showing === pane} title={label} aria-label={label} aria-pressed={showing === pane} data-pane={pane} onclick={() => ui.show(pane)}><Icon name={icon} /></button>
     {/each}
-    <Volume mute />
+    {#if remote.can("volume") || remote.adminSpeaker}<Volume mute />{/if}
   </div>
 </footer>
 
@@ -118,6 +122,7 @@
   .held {
     font-size: 12px;
     font-weight: 600;
+    line-height: 16px;
     text-align: left;
     color: var(--accent);
   }
@@ -190,9 +195,9 @@
   .right :global(.vol .range::-moz-range-thumb) {
     background: transparent;
   }
-  /* No volume slider in a bar under 900 px. */
+  /* A listener has room for local volume even with the queue open. */
   @container bar (max-width: 899px) {
-    .right :global(.vol) {
+    .right:not(.guest) :global(.vol) {
       display: none;
     }
   }

@@ -72,6 +72,7 @@ pub struct Playlist {
     /// The play order while shuffling (list indexes, each once); `None`: list order.
     order: Option<Vec<usize>>,
     /// Shuffle shown as on: shuffling, or a list pre-shuffled before queueing (weighted shuffle).
+    /// [`Self::show_shuffle`] changes it before `order` follows, so until then the two can differ.
     lit: bool,
     cur: Option<usize>,
     /// While bridging: the song to resume when the server is back.
@@ -187,7 +188,7 @@ impl Playlist {
         self.order.is_some()
     }
     pub fn lit(&self) -> bool {
-        self.lit || self.shuffling()
+        self.lit
     }
     pub fn repeat(&self) -> u8 {
         self.repeat
@@ -1218,6 +1219,7 @@ mod tests {
         p.add(ids(&["c"]), Hand::Next);
         assert!(p.lit(), "editing the queue keeps it lit");
         p.show_shuffle(false);
+        assert!(!p.lit() && p.shuffling(), "turned off before the queue changed");
         p.set_shuffle(false, 0);
         assert!(!p.lit(), "turned off");
         p.set(ids(&["a"]), Some(0), false, 0);

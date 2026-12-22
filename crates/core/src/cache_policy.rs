@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 
 use rusqlite::OptionalExtension;
 
-use crate::browse::AlbumSort;
+use crate::browse::{AlbumSort, LibrarySort};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::providers::Answer;
 
@@ -65,6 +65,12 @@ pub enum Read {
     PlaylistList,
     PlaylistById { id: String },
     StarredItems,
+    /// The paired library's complete list of favorite albums, for the album grid.
+    StarredAlbums,
+    /// The favorites visible on a paired library's All page, never the full list of marks.
+    OverviewFavorites { sort: LibrarySort, reversed: bool, seed: u64 },
+    /// A paired library's artist shelf when plays on the reader cannot change the order.
+    OverviewArtists { sort: LibrarySort, reversed: bool, seed: u64 },
     GenreList,
     RadioList,
     /// With word cues and translations where the source has them.
@@ -195,6 +201,13 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::PlaylistList => ("page:playlists".into(), BROWSE),
         Read::PlaylistById { id } => (format!("page:playlist/{id}"), BROWSE),
         Read::StarredItems => ("page:starred".into(), BROWSE),
+        // A complete grid can apply a confirmed mark in place. Only short album
+        // shelves (page:albums/starred/) need to ask for a replacement row.
+        Read::StarredAlbums => ("page:starred/albums".into(), BROWSE),
+        // A shuffle seed changes on every opening. Never accumulate one page per seed.
+        Read::OverviewFavorites { sort: LibrarySort::Random, .. } | Read::OverviewArtists { sort: LibrarySort::Random, .. } => return None,
+        Read::OverviewArtists { sort, reversed, .. } => (format!("page:starred/artists/{}/{reversed}", sort.name()), BROWSE),
+        Read::OverviewFavorites { sort, reversed, .. } => (format!("page:starred/overview/{}/{reversed}", sort.name()), BROWSE),
         Read::GenreList => ("page:genres".into(), HOUR),
         Read::RadioList => ("page:radio".into(), HOUR),
         Read::LyricsBySong { song_id } => (format!("page:lyrics/{song_id}"), HOUR),
@@ -272,7 +285,24 @@ impl Client {
 
     /// A heart of `kind` moved, here or on another device: the pages it touches are stale, and the
     /// library list whose membership it changes settles ([`crate::Core::settle_list`]).
-    pub(crate) fn star_moved(&self, kind: Starrable) -> crate::Result<()> {
+    pub(crate) fn star_moved(&self, kind: Starrable, paired_mark: Option<(String, bool)>) -> crate::Result<()> {
+        // A paired library confirmed this exact change. Our marks already update the
+        // cached pages on display. A short shelf may need its next item.
+        if let Some((id, on)) = paired_mark {
+            let shown = self.core.stars.lock().get(kind, &id) == Some(on);
+            let known = match (kind, on) {
+                (Starrable::Playlist, _) => false,
+                (_, false) => true,
+                (Starrable::Song, true) => self.core.indexed_song(&id).is_some() || self.stored_song_of(&id).is_some(),
+                (Starrable::Album, true) => self.known_album(&id).is_some(),
+                (Starrable::Artist, true) => self.known_artist(&id).is_some(),
+            };
+            if shown && known {
+                self.core.stale_kept(if kind == Starrable::Artist { "page:starred/artists/" } else { "page:starred/overview/" });
+                if kind == Starrable::Album { self.core.stale_kept("page:albums/starred/"); }
+                return Ok(());
+            }
+        }
         for prefix in self.star_pages(kind) {
             self.core.cache_stale(prefix)?;
         }
@@ -336,8 +366,8 @@ impl Client {
 /// The page `read` makes of a source that has nothing for it.
 pub(crate) fn empty(read: &Read) -> NetResult<Page> {
     Ok(match read {
-        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } => Page::Albums { v: Vec::new() },
-        Read::ArtistIndex | Read::FolderIndex => Page::Artists { v: Vec::new() },
+        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } | Read::StarredAlbums => Page::Albums { v: Vec::new() },
+        Read::ArtistIndex | Read::OverviewArtists { .. } | Read::FolderIndex => Page::Artists { v: Vec::new() },
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
         Read::ArtistAbout { .. } | Read::SimilarArtists { .. } => Page::About { v: ArtistInfo::default() },
@@ -347,7 +377,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::SongById { .. } => Page::OneSong { v: None },
         Read::PlaylistList => Page::Playlists { v: Vec::new() },
         Read::PlaylistById { .. } => Page::PlaylistPage { v: PlaylistDetail::new(Playlist::default(), Vec::new()) },
-        Read::StarredItems => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
+        Read::StarredItems | Read::OverviewFavorites { .. } => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
         Read::GenreList => Page::Genres { v: Vec::<Genre>::new() },
         Read::RadioList => Page::Stations { v: Vec::<RadioStation>::new() },
         Read::LyricsBySong { .. } => Page::LyricsPage { v: crate::lyrics::build(Vec::new()) },
@@ -368,7 +398,7 @@ fn digest(bytes: &[u8]) -> u64 {
 }
 
 /// What tells two kept pages apart.
-fn page_digest(page: &Page) -> u64 {
+pub(crate) fn page_digest(page: &Page) -> u64 {
     digest(format!("{page:?}").as_bytes())
 }
 
@@ -426,6 +456,7 @@ pub(crate) struct Kept {
     pub(crate) page: Page,
     pub(crate) at: i64,
     digest: u64,
+    version: Option<u64>,
 }
 
 /// The songs, albums and artists `page` shows.
@@ -512,10 +543,50 @@ impl Client {
             Page::Found { v } => (v.artists.as_slice(), v.albums.as_slice(), v.songs.as_slice()),
             _ => none,
         };
-        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) {
+        // A local page was read from this very index. Writing it back can undo a
+        // change from a paired device between the SELECT and this point.
+        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) && !self.core.owns_local_files() {
             crate::db::index(&mut self.core.db.lock(), artists, albums, songs)?;
         }
         Ok(())
+    }
+
+    /// A complete paired list can also answer the grid and the All page.
+    /// Only the records shown on screen need to cross the bindings.
+    fn held_selection(&self, read: &Read) -> Option<Page> {
+        use crate::overview::{ranked, Rank, OVERVIEW_SHELF};
+        // A press may have shifted a shelf past the records present in this
+        // answer. The grid can overlay presses because it has every album.
+        if matches!(read, Read::OverviewFavorites { .. }) && *self.core.stars.lock() != Default::default() { return None }
+        let key = self.kept_key(read);
+        let held = self.core.kept.lock();
+        let full = held.get(if matches!(read, Read::OverviewArtists { .. }) { "page:artists" } else { "page:starred" })?;
+        if crate::db::now_ms() - full.at >= BROWSE || key.is_some_and(|(k, _)| held.get(&k).is_some_and(|p| p.at >= full.at)) {
+            return None;
+        }
+        if let Read::OverviewArtists { sort, reversed, seed } = read {
+            let page = full.page.clone();
+            drop(held);
+            let Page::Artists { v } = self.overlaid(&Read::ArtistIndex, page) else { return None };
+            return Some(crate::overview::artist_shelf(v, *sort, *reversed, *seed));
+        }
+        let Page::StarredPage { v } = &full.page else { return None };
+        match read {
+            Read::StarredAlbums => Some(Page::Albums { v: v.albums.clone() }),
+            Read::OverviewFavorites { sort: LibrarySort::Favorite, .. } => {
+                let songs = v.songs.iter().take(OVERVIEW_SHELF).cloned().collect();
+                let albums = v.albums.iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), albums, songs) })
+            }
+            Read::OverviewFavorites { sort, reversed, seed } => {
+                let order = ranked(v.songs.iter().collect(), *sort, *reversed, *seed, |s| Rank {
+                    name: std::borrow::Cow::Borrowed(&s.title), starred: true, ..Default::default()
+                });
+                let songs = order.into_iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), songs) })
+            }
+            _ => None,
+        }
     }
 
     /// `page` as `read` shows it this session: the favourites with this session's marks laid over them.
@@ -523,10 +594,16 @@ impl Client {
     /// record has (a Home row YouTube lists without one).
     pub(crate) fn overlaid(&self, read: &Read, page: Page) -> Page {
         let mut page = match (read, page) {
+            // A shelf can lose a mark, but it says nothing about favorites outside it.
+            (Read::OverviewFavorites { .. }, Page::StarredPage { v }) => Page::StarredPage { v: self.core.stars.lock().overlay(v) },
             (_, Page::StarredPage { v }) => {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
                 *self.core.artists_starred.lock() = v.artists.iter().filter_map(|a| Some((a.id.clone(), a.starred_at?))).collect();
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
+            }
+            (Read::StarredAlbums, Page::Albums { v }) => {
+                self.core.listed.lock().replace_albums(&v);
+                Page::Albums { v: self.marked_albums(v) }
             }
             (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },
             // A plugin answers its whole library list at offset 0 (later offsets are empty), so what this
@@ -690,6 +767,19 @@ impl Client {
         })
     }
 
+    /// Version and page must stay together. The old page can be evicted during a network read.
+    pub(crate) fn kept_version(&self, read: &Read) -> Option<u64> {
+        let (key, _) = self.kept_key(read)?;
+        self.core.kept.lock().get(&key)?.version
+    }
+
+    pub(crate) fn checked_page(&self, read: &Read, version: u64) -> Option<Page> {
+        let (key, _) = self.kept_key(read)?;
+        let pages = self.core.kept.lock();
+        let kept = pages.get(&key)?;
+        (kept.version == Some(version)).then(|| kept.page.clone())
+    }
+
     /// The key `read`'s page is kept under, the source's scope included, and how long it is fresh.
     fn kept_key(&self, read: &Read) -> Option<(String, i64)> {
         kept_as(read).map(|(key, window)| (key + &self.core.provider().scope(self, read), window))
@@ -788,7 +878,7 @@ impl Client {
             None => provider.read(self, read.clone()).await?,
         };
         let page = match answer {
-            Some(Answer::Page(page)) => *page,
+            Some(Answer::Page(page) | Answer::Versioned(page, _)) => *page,
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,
         };
@@ -802,6 +892,12 @@ impl Client {
     pub(crate) fn read_stored(&self, read: Read) -> NetResult<Stored> {
         if matches!(read, Read::HomeFeed) {
             return self.home_stored();
+        }
+        if matches!(read, Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums) {
+            if let Some(page) = self.held_selection(&read) {
+                let digest = page_digest(&page);
+                return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
+            }
         }
         self.stored(read, None)
     }
@@ -918,11 +1014,29 @@ impl Client {
         let saved = serde_json::to_vec(&v);
         let page = Page::Feed { v };
         let kept = page_digest(&page);
-        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept });
+        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept, version: None });
         if let Ok(body) = saved {
             self.core.cache_put(h.saved_key(), body)?;
         }
         Ok((changed || Some(kept) != digest).then_some(page))
+    }
+
+    /// Borrow an owned library's complete page only while selecting the requested
+    /// part. A continuation must not clone every other row or read the index again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn catalog_part<T>(&self, read: &Read, select: impl FnOnce(&Page, u64) -> T) -> NetResult<T> {
+        let (key, window) = self.kept_key(read).ok_or_else(|| crate::providers::nowhere("local index"))?;
+        let _turn = self.turn(read).await;
+        let fresh = |p: &&Kept| crate::db::now_ms() - p.at < window;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        let page = self.read_fetch(read.clone(), None, None).await?.ok_or_else(|| crate::providers::nowhere("local index"))?;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        // A concurrent write may have prevented this answer from being cached.
+        Ok(select(&page, page_digest(&page)))
     }
 
     /// The kept page while fresh, else the source's, kept; the stale one when it can't be reached.
@@ -945,6 +1059,9 @@ impl Client {
         }
         let Some((k, _)) = self.kept_key(&read) else { return self.read_now_own(read).await.map(Some) };
         let revision = self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed);
+        // The owner can undo a press and return exactly the last saved page.
+        // Compare this session's marks too, since the screen shows them over that page.
+        let marks = (stored_digest.is_some() && self.core.paired_files()).then(|| self.core.stars.lock().clone());
         let provider = self.core.provider();
         let folders = matches!(read, Read::FolderIndex);
         let answer = match parts {
@@ -972,17 +1089,24 @@ impl Client {
                 page
             }
             answer => {
-                let page = match answer {
-                    Some(Answer::Page(page)) => *page,
-                    _ => empty(&read)?,
+                let (page, version) = match answer {
+                    Some(Answer::Versioned(page, version)) => (*page, Some(version)),
+                    Some(Answer::Page(page)) => (*page, None),
+                    _ => (empty(&read)?, None),
                 };
-                self.index(&page, folders)?;
-                let digest = page_digest(&page);
-                if let Some(saved) = SavedPage::of(&read, &page) {
-                    self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
-                }
-                self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest }, revision);
-                (Some(digest) != stored_digest).then_some(page)
+                let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
+                    known
+                } else {
+                    self.index(&page, folders)?;
+                    let digest = page_digest(&page);
+                    if let Some(saved) = SavedPage::of(&read, &page) {
+                        self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
+                    }
+                    self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest, version }, revision);
+                    digest
+                };
+                let changed = Some(digest) != stored_digest || marks.is_some_and(|before| before != *self.core.stars.lock());
+                changed.then_some(page)
             }
         };
         Ok(page.map(|p| self.overlaid(&read, p)))
@@ -1004,12 +1128,51 @@ impl crate::Core {
         Ok(())
     }
 
+    /// A confirmed move or removal already tells the open page its new order. Only
+    /// apply it to the exact rows the user saw, preserving the original freshness window.
+    pub(crate) fn edit_kept_playlist(&self, key: &str, mut kept: Kept, row: nori_remote::wire::PlaylistRow, revision: u64) -> crate::Result<()> {
+        let Page::PlaylistPage { v } = &mut kept.page else { return Ok(()) };
+        let len = v.songs.len();
+        if v.filling || row.from as usize >= len || row.to.is_some_and(|n| n as usize >= len)
+            || nori_remote::wire::PlaylistRow::order(v.songs.iter().map(|s| s.id.as_str())) != row.order {
+            return Ok(());
+        }
+        let song = v.songs.remove(row.from as usize);
+        if let Some(to) = row.to { v.songs.insert(to as usize, song); }
+        *v = crate::providers::hosted::playlist_detail(v.playlist.clone(), std::mem::take(&mut v.songs));
+        let page = SavedPage::Playlist { playlist: v.playlist.clone(), songs: v.songs.clone() };
+        kept.digest = page_digest(&kept.page);
+        self.save_checked(key, Saved { digest: kept.digest, page }, revision)?;
+        self.keep_checked(key.into(), kept, revision);
+        Ok(())
+    }
+
+    /// Paired pages are kept in memory. An older copy on disk already counts as stale.
+    pub(crate) fn recheck_files(&self) {
+        if !self.paired_files() { return }
+        let mut pages = self.kept.lock();
+        if pages.is_empty() { return }
+        pages.values_mut().for_each(|p| p.at = 0);
+        self.cache_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Drops the provider pages saved on disk and Home's, which were the account's.
     pub(crate) fn saved_drop(&self) -> crate::Result<()> {
         self.cache_evict(SAVED.into())?;
         let mut home = self.home.lock();
         *home = None;
         self.cache_evict(HOME.into())
+    }
+
+    /// A matching version confirms the existing records. No need to index them all again.
+    fn confirm_kept(&self, key: &str, version: u64, revision: u64) -> Option<u64> {
+        let settling = self.settling(key);
+        let mut pages = self.kept.lock();
+        let kept = pages.get_mut(key).filter(|p| p.version == Some(version))?;
+        if !settling && revision == self.cache_revision.load(std::sync::atomic::Ordering::Relaxed) {
+            kept.at = crate::db::now_ms();
+        }
+        Some(kept.digest)
     }
 
     /// [`Client::random_draws_renewed`] for this source. A draw on its way is a new one, so unlike
@@ -1051,6 +1214,28 @@ mod tests {
 
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":3}]}}}"#;
     const GENRES2: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":1}]}}}"#;
+
+    #[test]
+    fn finishing_a_local_read_cannot_undo_a_like_from_another_device() {
+        use crate::client::{Starrable, Write};
+        use crate::settings::{SavedServer, ServerKind};
+        let (c, _) = setup();
+        let dir = nori_testdir::TempDir::new("like-during-list");
+        std::fs::write(dir.join("one.flac"), nori_local::testing::flac(440., &["TITLE=One"], None)).unwrap();
+        let kinds = crate::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        c.core.use_kinds(kinds);
+        c.core.configure_profile(SavedServer { id: c.core.id.clone(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() }).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 1);
+        let before = block(c.read_now(Read::Search { query: "One".into(), songs: 1, albums: 0, artists: 0 })).unwrap();
+        let Page::Found { v } = &before else { panic!("no catalog") };
+        let id = v.songs[0].id.clone();
+        block(c.write(Write::Star { kind: Starrable::Song, id: id.clone(), on: true })).unwrap();
+        // Another read had left the provider but had not yet reached Client::index.
+        c.index(&before, false).unwrap();
+        let Page::StarredPage { v } = block(c.read_now(Read::StarredItems)).unwrap() else { panic!("no favorites") };
+        assert_eq!(v.songs.iter().map(|s| &s.id).collect::<Vec<_>>(), [&id]);
+    }
 
     #[test]
     fn plugin_favorites_refresh_the_affected_library_list() {

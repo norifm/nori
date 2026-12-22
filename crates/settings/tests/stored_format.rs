@@ -55,6 +55,7 @@ fn sample() -> StoredPrefs {
             folders: Vec::new(),
             members: Vec::new(),
             hides_sources: false,
+            sync_off: true,
         }, SavedServer {
             id: "b2".into(),
             kind: ServerKind::Local,
@@ -119,6 +120,9 @@ fn sample() -> StoredPrefs {
         update_check: false,
         update_beta: true,
         remote_control: false,
+        sync: false,
+        sync_server: Some("https://sync.example.com".into()),
+        share_in_nori: false,
         local_api: true,
         cast_devices: false,
         cast_volume_step: 2,

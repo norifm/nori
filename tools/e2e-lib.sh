@@ -242,11 +242,17 @@ media_key() {
   else adb shell cmd media_session dispatch "$1" >/dev/null; fi
 }
 
+# What a fresh install (or cleared data) would ask for first, granted: the prompt covers the app.
+grant_prompts() {
+  adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  # Android 17 holds back the local server (10.0.2.2) without it.
+  adb shell pm grant "$pkg" android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null || true
+}
+
 # The app in the foreground, answering, logged in to this run's server.
 fixture_logged_in=0
 app_up() {
-  # A fresh install would ask first, and the prompt covers the app.
-  adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  grant_prompts
   "$app" wake >/dev/null
   local need_login=0
   if [ "$NORI_E2E_SERVER" = local ] && [ "$fixture_logged_in" = 0 ]; then
@@ -354,6 +360,11 @@ host_peer() { # host_peer <tmux session> <data dir> <client args...>
   rm -rf "$data/logs" "$data/nori.log"
   # --debug: the terminal writes its log file (what peer_silent reads) only then.
   tmux new-session -d -s "$session" -x 160 -y 45 "$(printf '%q ' "$cli" --silent-output --debug --data "$data" "$@")"
+}
+# nori-cli built for its --sync mode, a headless pairing peer that opens no sound card; prints its path.
+sync_cli() {
+  python3 "$here/with-resource.py" build cargo build -j4 -p nori-cli >/dev/null || return 1
+  printf '%s\n' "$here/../target/debug/nori-cli"
 }
 # The peer in <data dir> opened its session on the silent output, as its log says.
 peer_silent() { grep -qs 'output: silent, no sound card' "$1/nori.log"; }

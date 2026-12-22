@@ -225,6 +225,12 @@ struct Period {
     serial: u64,
 }
 
+impl Period {
+    fn after(periods: &[Period], serial: u64) -> Option<&Period> {
+        periods.iter().filter(|p| p.serial > serial).min_by_key(|p| p.serial)
+    }
+}
+
 /// A place in renderer time, and the start of the period it was taken in.
 #[derive(Debug, Clone, Copy)]
 struct Mark {
@@ -1383,7 +1389,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let find = |s: StreamAt| match s {
             StreamAt::Serial(s) => periods.iter().find(|p| p.serial == s).map(placed),
             // A stream not handed out yet is the song after the one being read.
-            StreamAt::After(s) => periods.iter().filter(|p| p.serial > s).min_by_key(|p| p.serial).map(placed).or(after.map(|n| (n, i64::MAX))),
+            StreamAt::After(s) => Period::after(periods, s).map(placed).or(after.map(|n| (n, i64::MAX))),
         };
         self.tracker.at(self.engine.heard(), now, &find)
     }
@@ -1403,6 +1409,13 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             .iter()
             .find(|p| p.serial == serial)
             .map(|p| p.index)
+    }
+
+    /// The two queue entries in the audible transition, in playback order.
+    pub fn mix_entries(&self) -> Option<[usize; 2]> {
+        let from = self.mix_from()?;
+        let to = Period::after(&self.periods, self.heard().from?).map(|p| p.index).or_else(|| self.next_of(from))?;
+        Some([from, to])
     }
 
     /// Position of the outgoing side of the audible transition.

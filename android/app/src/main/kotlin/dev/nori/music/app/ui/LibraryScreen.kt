@@ -59,6 +59,7 @@ import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
 import dev.nori.music.app.vm.DecadesViewModel
 import dev.nori.music.app.vm.FolderViewModel
+import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.library.FolderSort
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.app.vm.FoldersViewModel
@@ -436,6 +437,16 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     )
 }
 
+@Composable
+internal fun LibraryWaiting(wait: LibraryWait) {
+    if (wait == LibraryWait.HOST) return EmptyNote(say.jamWaitingToJoin, icon = Iconoir.Community)
+    val nav = LocalNav.current
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        EmptyNote(say.waitingForFiles, icon = Iconoir.Computer)
+        TextAction(say.pairedDevices, { nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) })
+    }
+}
+
 /** Library shortcuts sit beside the title. Only the selected tab loads its content. */
 @Composable
 fun LibraryScreen(actions: ActionsViewModel) {
@@ -444,11 +455,16 @@ fun LibraryScreen(actions: ActionsViewModel) {
     val tabs = remember(sections) { sections.filter { it.onLibraryPage() } }
     val nav = LocalNav.current
     val shown = nav.libraryTab?.takeIf { it in tabs } ?: tabs.firstOrNull()
+    val waits by actions.libraryWaits.collectAsStateWithLifecycle()
     Column {
         LargeTitle(say.library) {
             for (place in listOf(LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY)) {
                 if (place in rules.sections) GlyphButton(sectionIcon(place), say.librarySection(place), iconSize = 21.dp) { nav.librarySection(place) }
             }
+        }
+        waits?.let {
+            LibraryWaiting(it)
+            return@Column
         }
         SectionStrip(tabs.map(say::librarySection), tabs.indexOf(shown), Modifier.bleedsToEdges().padding(top = 4.dp)) {
             nav.libraryTab = tabs[it]
@@ -632,6 +648,11 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
     val nav = LocalNav.current
     Column {
         LargeTitle(say.librarySection(section))
+        val waits by actions.libraryWaits.collectAsStateWithLifecycle()
+        waits?.let {
+            LibraryWaiting(it)
+            return@Column
+        }
         when (section) {
             LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }

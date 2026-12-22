@@ -16,6 +16,12 @@ class PageController: TablePage {
     private var rows: [(section: Section, layout: Layout)] = []
     /// More pages may follow the list (the core's paging, `nori_ios_read_more`).
     private var more = false
+    /// What the library waits for (`nori_ios_library_waits`), as the page shows it.
+    private var waitsShown: Int32 = 0
+    private static let libraryPages: Set<Int32> = [NORI_PAGE_HOME, NORI_PAGE_LIBRARY, NORI_PAGE_STARRED, NORI_PAGE_ALBUMS, NORI_PAGE_ARTISTS, NORI_PAGE_PLAYLISTS, NORI_PAGE_SONGS, NORI_PAGE_GENRES]
+    private var libraryWaits: Int32 {
+        PageController.libraryPages.contains(kind) && !(kind == NORI_PAGE_HOME && SettingsPage.offline) ? nori_ios_library_waits() : 0
+    }
     private let empty = EmptyState(title: "", detail: "")
     /// The colors the page wears: the theme's, or under a hero the season's paper dyed with its cover.
     private(set) var look = Theme.page
@@ -91,6 +97,9 @@ class PageController: TablePage {
         NotificationCenter.default.addObserver(self, selector: #selector(paintVisibleRows), name: .noriJam, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .noriDownloads, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(playlistsSynced), name: .noriPlaylists, object: nil)
+        if PageController.libraryPages.contains(kind) {
+            NotificationCenter.default.addObserver(self, selector: #selector(filesChanged), name: .noriDevices, object: nil)
+        }
         tableView.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held(_:))))
         reload()
     }
@@ -187,14 +196,40 @@ class PageController: TablePage {
         if kind == NORI_PAGE_PLAYLISTS || kind == NORI_PAGE_PLAYLIST || kind == NORI_PAGE_LIBRARY { reload() }
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if waitsShown != libraryWaits { reload() }
+    }
+
+    @objc private func filesChanged() {
+        if viewIfLoaded?.window != nil && waitsShown != libraryWaits { reload() }
+    }
+
     @objc func reload() {
         if let given {
             return took(PageAnswer(sections: given), appending: false)
         }
         if token != 0 { Core.shared.forget(token) }
+        waitsShown = libraryWaits
         guard Core.shared.isOpen else {
             finishRefresh()
             showClosed()
+            sketch?.finish([empty])
+            return
+        }
+        if waitsShown != 0 {
+            token = 0
+            answer = nil
+            list = 0
+            more = false
+            finishRefresh()
+            if waitsShown == 2 {
+                showEmpty(Say.jamWaitingToJoin, "")
+            } else {
+                showEmpty(Say.libraryElsewhere, Say.waitingForFiles, step: (Say.yourDevices, { [weak self] in
+                    self?.navigationController?.pushViewController(YourDevicesPage(), animated: true)
+                }))
+            }
             sketch?.finish([empty])
             return
         }
@@ -465,8 +500,9 @@ class PageController: TablePage {
                 b = GlyphButton(Glyph.draw(Iconoir.shareIos, 24), Say.share, quiet: true)
                 b.addAction { [weak self] in
                     guard let self else { return }
-                    SongMenu.share(self.heroTitle(head), line: head["s"] as? String ?? "", cover: head["c"] as? String, from: self) { lasts, downloads in
-                        arg.withCString { nori_ios_page_share(kind, $0, lasts, downloads) }
+                    let name = self.heroTitle(head)
+                    SongMenu.share(name, line: head["s"] as? String ?? "", cover: head["c"] as? String, from: self) { lasts, downloads, inNori in
+                        arg.withCString { id in name.withCString { nori_ios_page_share(kind, id, $0, lasts, downloads, inNori) } }
                     }
                 }
             default:

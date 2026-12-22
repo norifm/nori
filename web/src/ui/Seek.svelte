@@ -15,6 +15,7 @@
   import { untrack } from "svelte";
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
 
   /** `inline`: the times at the ends of the bar, in a row; `covered`: the full player is over it, so it
@@ -46,6 +47,7 @@
     const a = player.anchor;
     if (!run) return;
     const bar = run;
+    if (dragging && !remote.can("seek")) dragging = false;
     if (dragging) {
       bar.style.transform = shift(dragMs);
       return;
@@ -79,29 +81,31 @@
 
 <div class="seek" class:inline>
   {#if inline}<span class="time">{W.time(shownMs)}</span>{/if}
-  <div class="bar" use:wheel={(steps) => !dragging && length > 0 && void player.control("wheel_seek", steps)}>
+  <div class="bar" use:wheel={(steps) => remote.can("seek") && !dragging && length > 0 && void player.control("wheel_seek", steps)}>
     <div class="track" bind:clientWidth={width}>
       <div class="mix" style:left="{(mix?.[0] ?? 1) * 100}%" style:right="{(1 - (mix?.[1] ?? 1)) * 100}%" style:opacity={mix ? 1 : 0}></div>
       <div class="run" bind:this={run}></div>
     </div>
-    <input
-      type="range"
-      min="0"
-      max={Math.max(1, length)}
-      step="1000"
-      value={shownMs}
-      aria-label={W.seek}
-      oninput={(e) => {
-        dragging = true;
-        dragMs = Number(e.currentTarget.value);
-      }}
-      onchange={(e) => {
-        const ms = Number(e.currentTarget.value);
-        at = ms;
-        dragging = false;
-        void player.seek(ms);
-      }}
-    />
+    {#if remote.can("seek")}
+      <input
+        type="range"
+        min="0"
+        max={Math.max(1, length)}
+        step="1000"
+        value={shownMs}
+        aria-label={W.seek}
+        oninput={(e) => {
+          dragging = true;
+          dragMs = Number(e.currentTarget.value);
+        }}
+        onchange={(e) => {
+          const ms = Number(e.currentTarget.value);
+          at = ms;
+          dragging = false;
+          void player.seek(ms);
+        }}
+      />
+    {/if}
   </div>
   {#if inline}<span class="time">-{W.time(length - shownMs)}</span>{/if}
   {#if !inline}

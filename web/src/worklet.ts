@@ -192,7 +192,11 @@ class Out extends AudioWorkletProcessor {
     } else if (m.do === "pause") this.paused = true;
     else if (m.do === "resume") this.paused = false;
     else if (m.do === "flush") this.flushes++;
-    else if (m.do === "volume") this.volumeTo = m.level;
+    else if (m.do === "volume") {
+      // Start at the saved level, including silence. Ramp only after playback has begun.
+      if (this.played === 0) this.volume = m.level;
+      this.volumeTo = m.level;
+    }
     else {
       if (m.from !== null) this.level = m.from;
       this.levelTo = m.to;

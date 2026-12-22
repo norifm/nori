@@ -428,24 +428,31 @@ fn artists_in_scope(c: &rusqlite::Connection, album_rows: &str) -> Result<Vec<cr
 }
 
 impl Client {
+    async fn each_favorite_album(&self, sort: AlbumSort, reversed: bool, mut each: impl FnMut(Page)) -> NetResult<()> {
+        let read = if self.core.paired_files() { Read::StarredAlbums } else { Read::StarredItems };
+        let mut failed = None;
+        self.read_each(read, |p| {
+            let albums = match p {
+                Page::Albums { v } => v,
+                Page::StarredPage { v } => v.albums,
+                _ => return,
+            };
+            match self.core.favorite_albums_in_order(albums, sort, reversed) {
+                Ok(v) => each(Page::Albums { v }),
+                Err(e) => failed = Some(e),
+            }
+        }).await?;
+        if let Some(e) = failed { return Err(e.into()) }
+        Ok(())
+    }
+
     /// The album grid, with indexed orders applied before paging and favorites sorted as a whole.
     pub async fn read_album_grid(&self, order: AlbumOrder, favorites: bool, filter: LibraryFilter, offset: u32, size: u32, mut each: impl FnMut(Page)) -> NetResult<()> {
         let AlbumOrder { sort, reversed } = order;
         if !filter.is_empty() {
             each(Page::Albums { v: self.core.albums_filtered(sort, reversed, favorites, filter, offset, size)? });
         } else if favorites {
-            let mut failed = None;
-            self.read_each(Read::StarredItems, |p| {
-                if let Page::StarredPage { v } = p {
-                    match self.core.favorite_albums_in_order(v.albums, sort, reversed) {
-                        Ok(v) => each(Page::Albums { v }),
-                        Err(e) => failed = Some(e),
-                    }
-                }
-            }).await?;
-            if let Some(e) = failed {
-                return Err(e.into());
-            }
+            self.each_favorite_album(sort, reversed, each).await?;
         } else if reversed {
             each(Page::Albums { v: self.core.albums_indexed(sort, reversed, offset, size)? });
         } else {
@@ -460,6 +467,11 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
+    /// The favorite albums grid, sorted as a whole before sending it to the screen.
+    pub async fn read_favorite_albums(&self, sort: AlbumSort, reversed: bool, shown: Arc<dyn crate::library::PageShown>) -> NetResult<()> {
+        self.each_favorite_album(sort, reversed, |p| shown.show(p)).await
+    }
+
     /// Albums offered by the provider's Home feed, or a fresh random library page.
     pub async fn featured_albums(&self, limit: u32) -> NetResult<Vec<crate::Album>> {
         if self.library_home() {
@@ -1083,6 +1095,10 @@ pub(crate) struct ArtistsPlayed {
 }
 
 impl ArtistsPlayed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.by_name.is_empty()
+    }
+
     /// `artist`'s latest play (epoch ms) and play count: by its id, or by its name where songs name it alone.
     pub(crate) fn of(&self, artist: &crate::Artist) -> (i64, u64) {
         self.by_id

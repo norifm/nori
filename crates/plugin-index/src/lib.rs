@@ -431,6 +431,7 @@ mod tests {
             cover_sizes: vec![],
             pipes: vec![],
             song_link: None,
+            travel: None,
         };
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);

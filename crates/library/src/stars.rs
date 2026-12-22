@@ -48,6 +48,28 @@ impl Marks {
         self.of(kind).get(id).copied()
     }
 
+    /// Update just the marks already made here from a paired library's complete favorites.
+    pub fn follow(&mut self, fresh: &Starred) {
+        for on in self.songs.values_mut().chain(self.artists.values_mut()) {
+            *on = false;
+        }
+        for song in &fresh.songs {
+            if let Some(on) = self.songs.get_mut(&song.id) { *on = true; }
+        }
+        self.follow_albums(&fresh.albums);
+        for artist in &fresh.artists {
+            if let Some(on) = self.artists.get_mut(&artist.id) { *on = true; }
+        }
+    }
+
+    /// Follow a complete album list without changing any song or artist.
+    pub fn follow_albums(&mut self, albums: &[Album]) {
+        for on in self.albums.values_mut() { *on = false; }
+        for album in albums {
+            if let Some(on) = self.albums.get_mut(&album.id) { *on = true; }
+        }
+    }
+
     /// The server refused the press that marked `pressed`: the mark from before comes back, unless a
     /// later press changed it.
     pub fn restore(&mut self, kind: Starrable, id: String, pressed: bool, previous: Option<bool>) {
@@ -141,6 +163,11 @@ impl Ids {
             artists: starred.artists.iter().map(|a| a.id.clone()).collect(),
             playlists: starred.playlists.iter().map(|p| p.id.clone()).collect(),
         }
+    }
+
+    /// The album filter is complete for albums alone.
+    pub fn replace_albums(&mut self, albums: &[Album]) {
+        self.albums = albums.iter().map(|a| a.id.clone()).collect();
     }
 
     fn of_kind(&mut self, kind: Starrable) -> &mut HashSet<String> {

@@ -2144,10 +2144,14 @@ if (!only || only.includes("reopen")) {
   await playAlbum(album("Second Wind", "Alpha Waves"), 1);
   await ask("seek", 20000);
   await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > 23000, { timeout: 30000, polling: 100 });
+  const previousVolume = (await now()).volume;
+  await ask("volume", 0.27);
   const was = await now();
   await page.reload({ waitUntil: "load" });
   await page.waitForFunction(async () => window.nori?.playerReadyAt !== undefined && JSON.parse(await window.ask("now"))?.song, { timeout: 60000, polling: 250 });
   const back = await now();
+  expect(Math.abs(back.volume - 0.27) < 0.001, "the browser restores its volume before playback resumes");
+  await ask("volume", previousVolume);
   report.reopen = { song: [was.song?.title, back.song?.title], ms: [was.positionMs, back.positionMs], state: back.state, queue: [was.queue.length, back.queue.length] };
   expect(back.song?.id === was.song?.id && back.state === "Idle" && Math.abs(back.positionMs - was.positionMs) < 1500 && back.queue.length === was.queue.length, "a page closed while it plays comes back paused at the song and place it left, with its queue");
 }

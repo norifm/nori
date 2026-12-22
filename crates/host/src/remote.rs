@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(feature = "desktop")]
 use std::sync::Weak;
 
-use nori_core::remote::{JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
+use nori_core::remote::{JamCall, JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
 #[cfg(feature = "desktop")]
 use nori_core::remote::{Announcement, Discovery};
 use nori_core::playlist::PlaylistView;
@@ -137,7 +137,7 @@ impl RemotePlayer for HostPlayer {
             // The devices see it once the core has marked it.
             Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
             // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } => {}
+            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } => {}
         }
         h.remotes.played(&h.engine);
     }
@@ -166,6 +166,10 @@ impl RemoteShown for Shown {
 
     fn jam_ended(&self, host: Option<String>) {
         (self.out)(Said::JamEnded { host });
+    }
+
+    fn jam_called(&self, call: JamCall) {
+        (self.out)(Said::JamCalled(call));
     }
 }
 
@@ -825,6 +829,7 @@ pub(crate) mod tests {
 
         fn changed(&self) {}
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: JamCall) {}
     }
 
     /// The desk mirrored playing the second of three songs (200 s each) 10 s in, at volume 40.
@@ -832,7 +837,7 @@ pub(crate) mod tests {
         let core = nori_core::Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let client = nori_core::client::Client::new(core, Arc::new(crate::session::Offline), Default::default());
         let me = nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop };
-        let remote = Remote::new(client, me, Arc::new(Nothing), Arc::new(Nothing), None);
+        let remote = Remote::new(client, me, Arc::new(Nothing), Arc::new(Nothing), None, None);
         let row = |index: u32, id: &str| MirrorRow { index, song: Song { id: id.into(), duration: 200, ..Default::default() } };
         let mirror = Mirror {
             id: "desk".into(),

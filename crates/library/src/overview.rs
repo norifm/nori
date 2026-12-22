@@ -119,7 +119,7 @@ fn first_ranked<T>(items: Vec<T>, n: usize, sort: LibrarySort, reversed: bool, s
     let order: Vec<usize> = {
         let ranks: Vec<Rank<'_>> = items.iter().map(&rank).collect();
         // Keyed by name rather than place, so an item keeps its place as others come and go.
-        let keys: Vec<u64> = if sort == LibrarySort::Random { ranks.iter().map(|r| Rng::new(seed ^ fnv(&r.name)).next_u64()).collect() } else { Vec::new() };
+        let keys: Vec<u64> = if sort == LibrarySort::Random { ranks.iter().map(|r| shuffle_key(seed, &r.name)).collect() } else { Vec::new() };
         // Equal ones stay in the order given.
         let by = |&a: &usize, &b: &usize| {
             let order = if sort == LibrarySort::Random { keys[a].cmp(&keys[b]) } else { compare(&ranks[a], &ranks[b], sort, reversed) };
@@ -156,6 +156,11 @@ fn compare(a: &Rank<'_>, b: &Rank<'_>, sort: LibrarySort, reversed: bool) -> Ord
         LibrarySort::ByName if reversed => nori_db::natural_cmp(&b.name, &a.name),
         LibrarySort::ByName | LibrarySort::Random => by_name(),
     }
+}
+
+/// The place of a name in a shuffle, also used to choose a shelf from a larger catalog.
+pub fn shuffle_key(seed: u64, name: &str) -> u64 {
+    Rng::new(seed ^ fnv(name)).next_u64()
 }
 
 /// FNV-1a: a name's stable number, to seed its place in a shuffle.
