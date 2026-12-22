@@ -5,19 +5,19 @@
     <string name="settings_nothing_matches">Brak wyników dla „%1$s”</string>
     <string name="settings_hit_detail">%1$s · %2$s</string>
     <string name="settings_group_servers">Profile</string>
-    <string name="settings_group_servers_summary">Konta i folder z muzyką</string>
+    <string name="settings_group_servers_summary">Konta i foldery z muzyką</string>
     <string name="settings_group_playing">Odtwarzanie</string>
-    <string name="settings_group_playing_summary">Przenikanie, Automix, kolejka</string>
+    <string name="settings_group_playing_summary">Przejścia, kolejka i autoodtwarzanie</string>
     <string name="settings_group_sound">Dźwięk</string>
-    <string name="settings_group_sound_summary">EQ, głośność, wyjście</string>
+    <string name="settings_group_sound_summary">EQ, efekty i wyjście</string>
     <string name="settings_group_look">Wygląd</string>
-    <string name="settings_group_look_summary">Motyw, kolory, rozmiar</string>
+    <string name="settings_group_look_summary">Motyw, układ i ekran</string>
     <string name="settings_group_lyrics">Teksty</string>
     <string name="settings_group_lyrics_summary">Wyświetlanie i źródła</string>
     <string name="settings_group_library">Biblioteka</string>
     <string name="settings_group_library_summary">Listy, wyszukiwanie, historia</string>
     <string name="settings_group_data">Pobrane i pamięć</string>
-    <string name="settings_group_data_summary">Jakość i zajęte miejsce</string>
+    <string name="settings_group_data_summary">Jakość, pobrane i miejsce</string>
     <string name="settings_group_about">Informacje</string>
     <string name="settings_group_about_summary">Wersja, aktualizacje, licencje</string>
     <string name="settings_page_licences">Licencje</string>
@@ -46,7 +46,7 @@
     <string name="settings_auto_fill_stop">Zatrzymaj</string>
     <string name="settings_auto_fill_songs">Dodaj utwory</string>
     <string name="settings_auto_fill_albums">Dodaj albumy</string>
-    <string name="settings_auto_fill_basis">Dobór muzyki</string>
+    <string name="settings_auto_fill_basis">Dobieraj według</string>
     <string name="settings_auto_fill_basis_similar">Podobna muzyka</string>
     <string name="settings_auto_fill_basis_artist">Ten sam wykonawca</string>
     <string name="settings_auto_fill_basis_genre">Ten sam gatunek</string>
@@ -54,6 +54,7 @@
     <string name="settings_auto_fill_remote">Dodawaj utwory zdalne</string>
     <string name="settings_auto_fill_live">Dodawaj utwory na żywo</string>
     <string name="settings_similar_listenbrainz">Podobna muzyka z ListenBrainz</string>
+    <string name="settings_similar_listenbrainz_detail">Udostępnia wykonawców i tytuły utworów</string>
     <string name="settings_offline_mode">Tryb offline</string>
     <string name="settings_bridge_offline">Odtwarzaj pobrane utwory offline</string>
     <string name="settings_play_on_bluetooth">Wznawiaj po połączeniu Bluetooth</string>
@@ -106,6 +107,7 @@
     <string name="settings_offload_paused">Wstrzymano, bo działa EQ lub inny efekt.</string>
     <string name="settings_section_theme">Motyw</string>
     <string name="settings_section_screen">Ekran</string>
+    <string name="settings_section_screen_protection">Ochrona ekranu</string>
     <string name="settings_section_home">Układ</string>
     <string name="settings_home_rows">Rzędy na głównej</string>
     <string name="settings_hide_status_bar">Ukryj pasek stanu</string>
@@ -142,7 +144,7 @@
     <string name="settings_season_autumn">Jesień</string>
     <string name="settings_season_winter">Zima</string>
     <string name="settings_section_display">Wyświetlanie</string>
-    <string name="settings_section_sources">Źródła</string>
+    <string name="settings_section_sources">Teksty online</string>
     <string name="settings_lyrics_sweep">Podświetlaj słowa w rytm śpiewu</string>
     <string name="settings_lyrics_size">Rozmiar tekstu</string>
     <string name="settings_lyrics_size_small">Mały</string>
@@ -183,10 +185,10 @@
     <string name="lyrics_service_lrclib_about">Otwarte, prowadzone przez wolontariuszy. Synchronizacja linia po linii, czasem słowo po słowie.</string>
     <string name="lyrics_service_paxsenix_spotify_about">Teksty ze Spotify, synchronizowane linia po linii. Wymaga klucza PaxSenix.</string>
     <string name="lyrics_service_youtube_music_about">Tekst, który YouTube Music pokazuje dla utworu. Bez synchronizacji. Nieoficjalne.</string>
-    <string name="settings_section_lists">Utwory na listach</string>
+    <string name="settings_section_lists">Akcje utworów</string>
     <string name="settings_section_search">Wyszukiwanie</string>
     <string name="settings_section_history">Historia słuchania</string>
-    <string name="settings_section_online">Online</string>
+    <string name="settings_section_online">Usługi online</string>
     <string name="settings_tap_action">Wybór utworu</string>
     <string name="settings_tap_play_list">Odtwarza listę od tego miejsca</string>
     <string name="settings_tap_play_one">Odtwarza tylko ten utwór</string>
@@ -240,6 +242,7 @@
     <string name="settings_hint_update_imports">Raz dziennie, gdy nori jest otwarte</string>
     <string name="settings_lookups">Wyszukuj informacje online</string>
     <string name="settings_section_streaming">Streaming</string>
+    <string name="settings_section_buffering">Buforowanie</string>
     <string name="settings_section_downloads">Pobrane</string>
     <string name="settings_section_storage">Pamięć</string>
     <string name="settings_quality_wifi">Jakość przez Wi-Fi</string>
@@ -331,7 +334,6 @@
     <string name="settings_backup_file_read">Nie udało się odczytać pliku kopii.</string>
     <string name="settings_backup_file_write">Nie udało się zapisać pliku kopii.</string>
     <string name="settings_clear_lyrics_text">Teksty znalezione online (%1$s) będą wyszukane ponownie w razie potrzeby. Teksty z serwera zostają.</string>
-    <string name="settings_section_accounts">Konta</string>
     <string name="settings_section_this_server">Ten profil</string>
     <string name="settings_server_api_key">Klucz API</string>
     <string name="settings_server_best_effort">Gdy się da</string>

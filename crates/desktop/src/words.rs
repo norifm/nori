@@ -2125,6 +2125,17 @@ pub fn profile_use(outputs: &[String]) -> String {
     if outputs.is_empty() { String::new() } else { tr("Used on {outputs}").replace("{outputs}", &outputs.join(", ")) }
 }
 
+/// What deleting a sound profile takes from the outputs using it; empty with none.
+pub fn profile_loss(outputs: &[String]) -> String {
+    if outputs.is_empty() { String::new() } else { android_form(tr("%1$s will stop using it."), &outputs.join(", ")) }
+}
+
+/// What saving over a sound profile does, and the outputs that keep it.
+pub fn profile_replace(outputs: &[String]) -> String {
+    let line = tr("The current sound takes its place.");
+    if outputs.is_empty() { line.into() } else { format!("{line} {}", android_form(tr("It stays assigned to %1$s."), &outputs.join(", "))) }
+}
+
 /// The dialog offering downloaded songs an analysis: its title, why, and how long it takes.
 pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, &'static str, String) {
     use nori_core::automix::AnalysisReason;

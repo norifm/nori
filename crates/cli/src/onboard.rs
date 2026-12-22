@@ -170,7 +170,7 @@ pub fn picked(value: &str, view: Option<&OnboardView>) -> (Option<crate::app::Cm
         "save" => {
             let Some((view, name)) = shown(view) else { return (None, None) };
             let OnboardRead::Ready { slot, .. } = &view.read else { return (None, None) };
-            let ask = Overlay::Confirm { title: named(tr("Save to %1$s"), name), lines: vec![replace(name, slot.as_deref())], yes: tr("Save").into(), cmd: Box::new(Cmd::OnboardEq(OnboardCmd::Save)), link: None, scroll: 0 };
+            let ask = Overlay::Confirm { other: None, title: named(tr("Save to %1$s"), name), lines: vec![replace(name, slot.as_deref())], yes: tr("Save").into(), cmd: Box::new(Cmd::OnboardEq(OnboardCmd::Save)), link: None, scroll: 0 };
             (None, Some(ask))
         }
         _ => (None, None),

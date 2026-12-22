@@ -1,6 +1,10 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +54,7 @@ import androidx.compose.runtime.collectAsState
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.EqMode
 import dev.nori.music.ffi.settings.SoundBand
+import dev.nori.music.ffi.settings.StoredPrefs
 import dev.nori.music.ffi.settings.BandField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import dev.nori.music.ffi.settings.BandChannel
 import dev.nori.music.ffi.model.EqKind
+import dev.nori.music.ffi.model.SoundProfile
 import dev.nori.music.settings.EqBands
 import dev.nori.music.settings.EQ
 import dev.nori.music.settings.effectivePreampDb
@@ -123,7 +129,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                     Chip(say.eqGraphic, graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(0, it) }) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
                     Chip(say.eqParametric, !graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(1, it) }) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
                 }
-                TextAction(say.reset, { vm.resetBands() })
+                ResetAction(vm, p)
             }
             if (graphic) {
                 val layouts = remember { dev.nori.music.ffi.settings.graphicLayouts().map { it.toInt() } }
@@ -186,8 +192,7 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (graphic) GraphicBands(vm, p.eqGraphic, p.eqGraphicTarget, p.eqEnabled)
-            else ParametricBands(vm, p.eqBands, p.eqEnabled)
+            if (graphic) GraphicBands(vm, p) else ParametricBands(vm, p)
 
             GroupLabel(say.output)
             GroupCard {
@@ -198,17 +203,20 @@ fun EqualizerScreen(vm: SettingsViewModel) {
                 )
                 p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
             }
-
         }
         Spacer(Modifier.height(10.dp))
         GroupCard {
             GroupRow(say.balance, value = remember(p.balance, say) { say.balance(p.balance) }, divider = false)
             CardSlider(p.balance, ranges.balance.min..ranges.balance.max, { v -> vm.setLevel(EqLevel.BALANCE, v) }, centred = true)
             Toggle(say.mono, say.monoDetail, p.mono) { on -> vm.update { it.copy(mono = on) } }
-            Toggle(say.limiter, say.limiterDetail, p.limiter, divider = p.limiter) { on -> vm.update { it.copy(limiter = on) } }
-            if (p.limiter) {
-                GroupRow(remember(p.limiterThresholdDb, say) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
-                CardSlider(p.limiterThresholdDb, ranges.limiter.min..ranges.limiter.max, { v -> vm.setLevel(EqLevel.LIMITER, v) }, divider = false)
+            Toggle(say.limiter, say.limiterDetail, p.limiter, divider = false) { on -> vm.update { it.copy(limiter = on) } }
+            AnimatedVisibility(p.limiter, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+                // The ceiling belongs to the limiter: one step in from it, its controls on the same end.
+                Column(Modifier.padding(start = Space.tight)) {
+                    Hairline(startIndent = GROUP_INSET)
+                    GroupRow(remember(p.limiterThresholdDb, say) { say.ceiling(p.limiterThresholdDb) }, divider = false, trailing = { LimiterReduction() })
+                    CardSlider(p.limiterThresholdDb, ranges.limiter.min..ranges.limiter.max, { v -> vm.setLevel(EqLevel.LIMITER, v) }, divider = false)
+                }
             }
         }
 
@@ -217,31 +225,119 @@ fun EqualizerScreen(vm: SettingsViewModel) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 SheetTitle(say.profiles)
                 val profiles by vm.profiles.collectAsStateWithLifecycle()
-                var deleting by remember { mutableStateOf<String?>(null) }
-                DeleteQuestion(deleting, { it }, { vm.deleteProfile(it) }, { deleting = null })
-                var naming by remember { mutableStateOf(false) }
-                var newName by remember { mutableStateOf("") }
-                NoriDialog(naming, { naming = false }) {
+                val rows by vm.deviceRows.collectAsStateWithLifecycle()
+                var deleting by remember { mutableStateOf<SoundProfile?>(null) }
+                NoriDialog(deleting, { deleting = null }) { profile ->
+                    val used = remember(profile, rows) { usedBy(profile, rows) }
                     AlertCard(
-                        title = { Text(say.saveTheseSettings) },
-                        text = { FormField(newName, { newName = it }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = { if (newName.isNotBlank()) { vm.saveProfile(newName); naming = false } }) },
-                        confirmButton = { TextAction(say.save, { vm.saveProfile(newName); naming = false }, enabled = newName.isNotBlank()) },
-                        dismissButton = { TextAction(say.cancel, { naming = false }) },
+                        title = { Text(remember(profile.name, say) { say.deleteQuestion(profile.name) }) },
+                        text = { Text(if (used.isEmpty()) say.cannotBeUndone else remember(used, say) { say.profileDeleteDevices(used) }) },
+                        confirmButton = { TextAction(say.delete, { vm.deleteProfile(profile.name); deleting = null }, destructive = true) },
+                        dismissButton = { TextAction(say.cancel, { deleting = null }) },
                     )
                 }
-                val rows by vm.deviceRows.collectAsStateWithLifecycle()
+                var naming by remember { mutableStateOf(false) }
+                SaveProfileDialog(vm, naming, profiles, rows) { naming = false }
                 GroupCard {
+                    if (profiles.isEmpty()) GroupRow(say.noSavedProfiles)
                     AnimatedRows(profiles, { it.name }) { profile ->
-                        val used = remember(rows, profile, say) { say.profileUse(rows.filter { it.output in profile.outputs }.map { it.name }) }
+                        val used = remember(rows, profile, say) { say.profileUse(usedBy(profile, rows)) }
                         GroupRow(
                             profile.name, { vm.applyProfile(profile); showProfiles = false }, subtitle = used,
-                            trailing = { IconButton({ deleting = profile.name }) { Icon(Iconoir.Trash, remember(profile.name, say) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                            trailing = { IconButton({ deleting = profile }) { Icon(Iconoir.Trash, remember(profile.name, say) { say.deleteNamed(profile.name) }, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
                         )
                     }
-                    GroupRow(say.saveAsProfile, { newName = ""; naming = true }, icon = Iconoir.Plus, divider = false)
+                    GroupRow(say.saveAsProfile, { naming = true }, icon = Iconoir.Plus, divider = false)
                 }
             }
         }
+    }
+}
+
+/**
+ * Reset, for the equalizer shown: its bands and its pre-amp (the core's `eq_reset_bands`), nothing else
+ * on Output. Asked first when it would throw away bands or a pre-amp set by hand.
+ */
+@Composable
+private fun ResetAction(vm: SettingsViewModel, p: StoredPrefs) {
+    val graphic = p.eqMode == EqMode.GRAPHIC
+    val shaped = p.eqPreampDb != null ||
+        if (graphic) p.eqGraphic.any { it != 0f } || p.eqGraphicTarget.isNotEmpty() else p.eqBands.isNotEmpty()
+    var asking by remember { mutableStateOf(false) }
+    TextAction(say.reset, { if (shaped) asking = true else vm.resetBands() })
+    NoriDialog(asking, { asking = false }) {
+        AlertCard(
+            title = { Text(if (graphic) say.eqResetGraphic else say.eqResetParametric) },
+            text = { Text(if (graphic) say.eqResetGraphicDetail else say.eqResetParametricDetail) },
+            confirmButton = { TextAction(say.reset, { asking = false; vm.resetBands() }, destructive = true) },
+            dismissButton = { TextAction(say.cancel, { asking = false }) },
+        )
+    }
+}
+
+/** The devices a profile is chosen for, by name, from the devices list. */
+private fun usedBy(profile: SoundProfile, rows: List<dev.nori.music.app.vm.DeviceRow>): List<String> =
+    rows.filter { it.output in profile.outputs }.map { it.name }
+
+/**
+ * Saving this sound as a profile: a name, then, for a name already saved, whether to replace that
+ * profile (it keeps the devices it is chosen for: the core's `profile_save_sound`). It closes once the
+ * profile is kept; when that fails it stays, with the name typed and why.
+ */
+@Composable
+private fun SaveProfileDialog(vm: SettingsViewModel, open: Boolean, profiles: List<SoundProfile>, rows: List<dev.nori.music.app.vm.DeviceRow>, onDone: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    // The saved profile being asked about; it stays as it was while the dialog leaves.
+    var replacing by remember { mutableStateOf<SoundProfile?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    // Each save starts with an empty field, from its first frame; while closing it keeps what it showed.
+    var started by remember { mutableStateOf(false) }
+    if (open && !started) { name = ""; replacing = null; busy = false; failed = null }
+    if (open != started) started = open
+    val trimmed = name.trim()
+    val save: () -> Unit = save@{
+        if (trimmed.isEmpty() || busy) return@save
+        if (replacing == null) profiles.firstOrNull { it.name == trimmed }?.let { replacing = it; return@save }
+        busy = true
+        vm.saveProfile(trimmed) { why ->
+            busy = false
+            if (why == null) onDone() else { failed = why; replacing = null }
+        }
+    }
+    // Back from the question returns to the name; nothing closes under a save, so its answer is always seen.
+    val back = { if (!busy) { if (replacing != null) replacing = null else onDone() } }
+    NoriDialog(open, back) {
+        val existing = replacing
+        if (existing != null) {
+            val used = remember(existing, rows, say) { say.profileUse(usedBy(existing, rows)) }
+            AlertCard(
+                title = { Text(remember(existing, say) { say.replaceQuestion(existing.name) }) },
+                text = used?.let { { Text(it) } },
+                confirmButton = { TextAction(say.replace, save, enabled = !busy) },
+                dismissButton = { TextAction(say.cancel, back, enabled = !busy) },
+            )
+        } else AlertCard(
+            title = { Text(say.saveTheseSettings) },
+            text = {
+                Column {
+                    FormField(name, { name = it; failed = null }, label = { Text(say.name) }, singleLine = true, autofocus = true, onDone = save)
+                    failed?.let { Text(it, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = { TextAction(say.save, save, enabled = trimmed.isNotEmpty() && !busy) },
+            dismissButton = { TextAction(say.cancel, back, enabled = !busy) },
+        )
+    }
+}
+
+/** The editor on one plate: the [curve], and the chosen band's controls or a hint under it ([band]). */
+@Composable
+private fun EditorPlate(curve: @Composable () -> Unit, band: @Composable ColumnScope.() -> Unit) {
+    GroupCard {
+        curve()
+        Hairline(startIndent = GROUP_INSET)
+        band()
     }
 }
 
@@ -257,7 +353,10 @@ private fun CardSlider(
 
 /** The graphic equalizer: the curve it plays with a point per band to drag, and its layouts. */
 @Composable
-private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: List<Float>, enabled: Boolean) {
+private fun GraphicBands(vm: SettingsViewModel, p: StoredPrefs) {
+    val sliders = p.eqGraphic
+    val target = p.eqGraphicTarget
+    val enabled = p.eqEnabled
     val count = sliders.size
     // The bands' labels and exact centres are the core's, asked once per layout.
     val bands = remember(count) { dev.nori.music.ffi.settings.graphicBands(count.toUInt()) }
@@ -274,25 +373,32 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
     var chosen by androidx.compose.runtime.saveable.rememberSaveable(count) { mutableStateOf(if (tv) 0 else -1) }
     val label = { i: Int -> bands.getOrNull(i)?.let { say.hzTitle(it.labelHz) }.orEmpty() }
     val set = { i: Int, db: Float -> vm.setGraphic(i, ((db * 2f).roundToInt() / 2f).coerceIn(gain.min, gain.max)) }
-    CurveCard(
-        response, aim, points, enabled, label,
-        nearestAcross = true, chosen = chosen,
-        onTap = { chosen = if (chosen == it) -1 else it },
-        onDrag = { i, _, db -> chosen = i; set(i, db) },
-    )
     val v = sliders.getOrNull(chosen)
-    if (v == null) Hint(say.eqTapGraphic) else {
-        Spacer(Modifier.height(10.dp))
-        GroupCard {
-            BandHeader(remember(chosen, count, say) { label(chosen) }, chosen, count, { chosen = it }) {}
-            Row(Modifier.padding(start = 4.dp, end = GROUP_INSET, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ set(chosen, v - 0.5f) }, enabled = enabled && v > gain.min) { Icon(Iconoir.MinusCircle, say.eqLower, Modifier.size(22.dp)) }
-                NoriSlider(v, gain.min..gain.max, { x -> set(chosen, x) }, Modifier.weight(1f), enabled = enabled, centred = true, step = 0.5f)
-                IconButton({ set(chosen, v + 0.5f) }, enabled = enabled && v < gain.max) { Icon(Iconoir.PlusCircle, say.eqRaise, Modifier.size(22.dp)) }
-                val index = chosen
-                androidx.compose.runtime.key(index) {
-                    ValueField(say.gain, remember(v) { dev.nori.music.text.Fmt.signedDb(v) }, "dB", enabled) { typed ->
-                        dev.nori.music.ffi.settings.bandTyped(BandField.GAIN, typed)?.let { set(index, it) }
+    EditorPlate(curve = {
+        Curve(
+            response, aim, points, enabled, label,
+            nearestAcross = true, chosen = chosen,
+            onTap = { chosen = if (chosen == it) -1 else it },
+            onDrag = { i, _, db -> chosen = i; set(i, db) },
+        )
+    }) {
+        // The hint takes the room the chosen band's controls do, so choosing one moves nothing under it.
+        // Its number box, a line of text in 16 dp, outgrows the buttons beside it at large text sizes. A line
+        // grows with its font, which Android scales less the larger it is, so it is measured from the font.
+        val number = MaterialTheme.typography.bodyMedium
+        val line = with(LocalDensity.current) { number.fontSize.toDp() } * (number.lineHeight.value / number.fontSize.value)
+        Column(Modifier.fillMaxWidth().heightIn(min = GRAPHIC_BAND_HEIGHT + (line - 32.dp).coerceAtLeast(0.dp)), verticalArrangement = Arrangement.Center) {
+            if (v == null) Hint(say.eqTapGraphic) else {
+                BandHeader(remember(chosen, count, say) { label(chosen) }, chosen, count, { chosen = it }) {}
+                Row(Modifier.padding(start = 4.dp, end = GROUP_INSET, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ set(chosen, v - 0.5f) }, enabled = enabled && v > gain.min) { Icon(Iconoir.MinusCircle, say.eqLower, Modifier.size(22.dp)) }
+                    NoriSlider(v, gain.min..gain.max, { x -> set(chosen, x) }, Modifier.weight(1f), enabled = enabled, centred = true, step = 0.5f)
+                    IconButton({ set(chosen, v + 0.5f) }, enabled = enabled && v < gain.max) { Icon(Iconoir.PlusCircle, say.eqRaise, Modifier.size(22.dp)) }
+                    val index = chosen
+                    androidx.compose.runtime.key(index) {
+                        ValueField(say.gain, remember(v) { dev.nori.music.text.Fmt.signedDb(v) }, "dB", enabled) { typed ->
+                            dev.nori.music.ffi.settings.bandTyped(BandField.GAIN, typed)?.let { set(index, it) }
+                        }
                     }
                 }
             }
@@ -304,7 +410,7 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
         follow?.let {
             Text(
                 remember(it.maxDb, count, say) { say.eqFollows(it.maxDb, count) },
-                Modifier.padding(horizontal = Space.gutter, vertical = 2.dp),
+                Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -316,35 +422,44 @@ private fun GraphicBands(vm: SettingsViewModel, sliders: List<Float>, target: Li
  * moves one in frequency and gain, and the chosen one is edited in full under the curve.
  */
 @Composable
-private fun ParametricBands(vm: SettingsViewModel, bands: List<SoundBand>, enabled: Boolean) {
+private fun ParametricBands(vm: SettingsViewModel, p: StoredPrefs) {
+    val bands = p.eqBands
+    val enabled = p.eqEnabled
     val tv = LocalTv.current
     var chosen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (tv) 0 else -1) }
     val response = remember(bands) { dev.nori.music.ffi.settings.bandsResponse(bands, CURVE_FREQS) }
     val points = remember(bands) { bands.map { CurvePoint(EqBands.position(it.freq), if (it.kind.usesGain) it.gainDb else 0f) } }
     val gain = ranges.gain
-    CurveCard(
-        response.left, response.right.orEmpty(), points, enabled,
-        label = { i -> bands.getOrNull(i)?.let(::bandLabel).orEmpty() },
-        nearestAcross = false,
-        shapes = response.each, chosen = chosen,
-        onTap = { chosen = it },
-        onEmpty = { x, db ->
-            chosen = bands.size
-            vm.addBand(EqBands.freqAt(x), (db * 2f).roundToInt() / 2f)
-        },
-        onDrag = { i, x, db ->
-            chosen = i
-            val b = bands.getOrNull(i) ?: return@CurveCard
-            val freq = EqBands.moved(b.freq, x)
-            vm.setBand(i, if (b.kind.usesGain) b.copy(freq = freq, gainDb = ((db * 2f).roundToInt() / 2f).coerceIn(gain.min, gain.max)) else b.copy(freq = freq))
-        },
-    )
-    val band = bands.getOrNull(chosen)
-    if (band == null) Hint(if (bands.isEmpty()) say.eqTapToAdd else say.eqTapABand) else {
-        Spacer(Modifier.height(10.dp))
-        val index = chosen
-        androidx.compose.runtime.key(index) {
-            BandEditor(band, index, bands.size, { chosen = it }, enabled, { b -> vm.setBand(index, b) }) { vm.removeBand(index); chosen = -1 }
+    // A flat band at 1 kHz, chosen at once: for a remote, a keyboard or a screen reader, which can't tap the curve.
+    val add = { chosen = bands.size; vm.addBand(1000f, 0f) }
+    EditorPlate(curve = {
+        Curve(
+            response.left, response.right.orEmpty(), points, enabled,
+            label = { i -> bands.getOrNull(i)?.let(::bandLabel).orEmpty() },
+            nearestAcross = false,
+            shapes = response.each, chosen = chosen,
+            onTap = { chosen = it },
+            onEmpty = { x, db ->
+                chosen = bands.size
+                vm.addBand(EqBands.freqAt(x), (db * 2f).roundToInt() / 2f)
+            },
+            onDrag = { i, x, db ->
+                chosen = i
+                val b = bands.getOrNull(i) ?: return@Curve
+                val freq = EqBands.moved(b.freq, x)
+                vm.setBand(i, if (b.kind.usesGain) b.copy(freq = freq, gainDb = ((db * 2f).roundToInt() / 2f).coerceIn(gain.min, gain.max)) else b.copy(freq = freq))
+            },
+        )
+    }) {
+        val band = bands.getOrNull(chosen)
+        if (band == null) Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Hint(if (bands.isEmpty()) say.eqTapToAdd else say.eqTapABand) }
+            TextAction(say.addBand, add, enabled = enabled)
+        } else {
+            val index = chosen
+            androidx.compose.runtime.key(index) {
+                BandEditor(band, index, bands.size, { chosen = it }, enabled, { b -> vm.setBand(index, b) }, add) { vm.removeBand(index); chosen = -1 }
+            }
         }
     }
 }
@@ -352,7 +467,7 @@ private fun ParametricBands(vm: SettingsViewModel, bands: List<SoundBand>, enabl
 /** A quiet line under the curve saying what a touch does there. */
 @Composable
 private fun Hint(text: String) {
-    Text(text, Modifier.padding(horizontal = Space.gutter + 4.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, Modifier.padding(horizontal = GROUP_INSET, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /**
@@ -372,33 +487,32 @@ private fun BandHeader(name: String, at: Int, count: Int, onGo: (Int) -> Unit, t
 
 /**
  * The chosen band in full: its kind (a list) and side, then its frequency, gain and width as numbers to
- * type, each with a slider under them for a coarse move, and a way to remove it.
+ * type, each with a slider under them for a coarse move, and ways to remove it and to add another.
  */
 @Composable
-private fun BandEditor(band: SoundBand, at: Int, count: Int, onGo: (Int) -> Unit, enabled: Boolean, onChange: (SoundBand) -> Unit, onRemove: () -> Unit) {
+private fun BandEditor(band: SoundBand, at: Int, count: Int, onGo: (Int) -> Unit, enabled: Boolean, onChange: (SoundBand) -> Unit, onAdd: () -> Unit, onRemove: () -> Unit) {
     val gain = ranges.gain
     val typed = { field: BandField, text: String ->
         dev.nori.music.ffi.settings.bandTyped(field, text)?.let { v ->
             onChange(when (field) { BandField.FREQUENCY -> band.copy(freq = v); BandField.GAIN -> band.copy(gainDb = v); BandField.Q -> band.copy(q = v) })
         }
     }
-    GroupCard {
-        BandHeader(remember(band.freq, band.channel, band.kind, say) { bandLabel(band) }, at, count, onGo) {
-            IconButton(onRemove) { Icon(Iconoir.Trash, say.removeBand, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        BandChoice(say.eqFilterType, EqKind.entries, band.kind, say::bandKind) { onChange(band.copy(kind = it)) }
-        BandChoice(say.eqChannel, BandChannel.entries, band.channel, say::bandChannel) {
-            onChange(band.copy(channel = it))
-        }
-        Spacer(Modifier.height(6.dp))
-        ValueRow(say.frequency, remember(band.freq) { band.freq.roundToInt().toString() }, EqBands.position(band.freq), 0f..1f, enabled, unit = "Hz",
-            onSlide = { x -> onChange(band.copy(freq = EqBands.freqAt(x))) }) { typed(BandField.FREQUENCY, it) }
-        if (band.kind.usesGain) ValueRow(say.gain, remember(band.gainDb) { dev.nori.music.text.Fmt.signedDb(band.gainDb) }, band.gainDb, gain.min..gain.max, enabled, unit = "dB", centred = true,
-            onSlide = { v -> onChange(band.copy(gainDb = (v * 2f).roundToInt() / 2f)) }) { typed(BandField.GAIN, it) }
-        ValueRow(say.widthName(band.kind.slope), remember(band.q) { dev.nori.music.text.Fmt.fixed(band.q.toDouble(), 2) }, band.q, ranges.q.min..ranges.q.max, enabled,
-            onSlide = { q -> onChange(band.copy(q = (q * 100f).roundToInt() / 100f)) }) { typed(BandField.Q, it) }
-        Spacer(Modifier.height(8.dp))
+    BandHeader(remember(band.freq, band.channel, band.kind, say) { bandLabel(band) }, at, count, onGo) {
+        IconButton(onAdd, enabled = enabled) { Icon(Iconoir.Plus, say.addBand, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+        IconButton(onRemove) { Icon(Iconoir.Trash, say.removeBand, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
+    BandChoice(say.eqFilterType, EqKind.entries, band.kind, say::bandKind) { onChange(band.copy(kind = it)) }
+    BandChoice(say.eqChannel, BandChannel.entries, band.channel, say::bandChannel) {
+        onChange(band.copy(channel = it))
+    }
+    Spacer(Modifier.height(6.dp))
+    ValueRow(say.frequency, remember(band.freq) { band.freq.roundToInt().toString() }, EqBands.position(band.freq), 0f..1f, enabled, unit = "Hz",
+        onSlide = { x -> onChange(band.copy(freq = EqBands.freqAt(x))) }) { typed(BandField.FREQUENCY, it) }
+    if (band.kind.usesGain) ValueRow(say.gain, remember(band.gainDb) { dev.nori.music.text.Fmt.signedDb(band.gainDb) }, band.gainDb, gain.min..gain.max, enabled, unit = "dB", centred = true,
+        onSlide = { v -> onChange(band.copy(gainDb = (v * 2f).roundToInt() / 2f)) }) { typed(BandField.GAIN, it) }
+    ValueRow(say.widthName(band.kind.slope), remember(band.q) { dev.nori.music.text.Fmt.fixed(band.q.toDouble(), 2) }, band.q, ranges.q.min..ranges.q.max, enabled,
+        onSlide = { q -> onChange(band.copy(q = (q * 100f).roundToInt() / 100f)) }) { typed(BandField.Q, it) }
+    Spacer(Modifier.height(8.dp))
 }
 
 /** Each choice gets a full row so translated channel names never squeeze the filter name. */
@@ -493,23 +607,26 @@ private fun ValueRow(
     }
 }
 
+/** The height of a chosen graphic band's controls at the usual text sizes, kept for the hint too. */
+private val GRAPHIC_BAND_HEIGHT = 102.dp
+
 /** Where the curve is read, 20 Hz to 20 kHz on a log scale. */
 private val CURVE_FREQS: List<Float> = List(97) { 20f * Math.pow(1000.0, it / 96.0).toFloat() }
 
-/** How far the curve's card reaches up and down, dB. */
+/** How far the curve reaches up and down, dB. */
 private const val CURVE_DB = 15f
 
 /** A point to drag on the curve: across, 0 to 1 over 20 Hz-20 kHz on a log scale, and its level in dB. */
 private class CurvePoint(val x: Float, val db: Float)
 
 /**
- * The curve an equalizer plays, on a card with its grid, and [points] to drag. A press takes the point
+ * The curve an equalizer plays, with its grid, and [points] to drag. A press takes the point
  * nearest it ([nearestAcross]: by frequency alone, for bands too close to tell apart by touch), and a drag
  * moves it through [onDrag] (across, dB); a press that does not move is [onTap]. [faint] is a second curve
  * drawn quietly: a headphone correction, or the right channel.
  */
 @Composable
-private fun CurveCard(
+private fun Curve(
     curve: List<Float>, faint: List<Float>, points: List<CurvePoint>, enabled: Boolean,
     label: (Int) -> String, nearestAcross: Boolean,
     onDrag: (Int, Float, Float) -> Unit, onTap: ((Int) -> Unit)? = null,
@@ -528,130 +645,128 @@ private fun CurveCard(
     val tap = androidx.compose.runtime.rememberUpdatedState(onTap)
     val empty = androidx.compose.runtime.rememberUpdatedState(onEmpty)
     val axis = remember { listOf(100f, 1000f, 10000f).map { EqBands.position(it) to dev.nori.music.text.Fmt.isoBand(it) } }
-    GroupCard {
-        androidx.compose.foundation.Canvas(
-            Modifier.fillMaxWidth().height(216.dp).padding(horizontal = 14.dp, vertical = 12.dp)
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    val freqRoom = 16.dp.toPx()
-                    fun plotHeight() = size.height - freqRoom
-                    fun xOf(px: Float) = px / size.width
-                    fun dbOf(py: Float) = (1f - 2f * py / plotHeight()) * CURVE_DB
-                    fun nearest(at: androidx.compose.ui.geometry.Offset): Int {
-                        val ps = latest.value
-                        val reach = 40.dp.toPx()
-                        val dy = { i: Int -> (1f - ps[i].db / CURVE_DB) * plotHeight() / 2f - at.y }
-                        return ps.indices.minByOrNull { i ->
-                            val dx = ps[i].x * size.width - at.x
-                            if (nearestAcross) kotlin.math.abs(dx) else kotlin.math.hypot(dx, dy(i))
-                        }?.takeIf { i ->
-                            // Graphic bands stand closer than a finger: the nearest across is taken, but only
-                            // near its height, so a swipe elsewhere on the curve still scrolls the page.
-                            if (nearestAcross) kotlin.math.abs(dy(i)) < reach else kotlin.math.hypot(ps[i].x * size.width - at.x, dy(i)) < reach
-                        } ?: -1
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val i = nearest(down.position)
-                        if (i < 0) {
-                            // Away from every point: a tap there is a new band, a drag is the page's scroll.
-                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-                            if ((up.position - down.position).getDistance() < viewConfiguration.touchSlop && up.position.y < plotHeight()) {
-                                empty.value?.invoke(xOf(up.position.x).coerceIn(0f, 1f), dbOf(up.position.y))
-                            }
-                            return@awaitEachGesture
-                        }
-                        held = i
-                        val start = latest.value[i]
-                        val grabbed = androidx.compose.ui.geometry.Offset(start.x * size.width, (1f - start.db / CURVE_DB) * plotHeight() / 2f) - down.position
-                        var moved = false
-                        val slop = viewConfiguration.touchSlop
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if (!moved && (change.position - down.position).getDistance() > slop) moved = true
-                            if (moved) {
-                                change.consume()
-                                val at = change.position + grabbed
-                                // A finger moving up or down wavers sideways: under the slop the band stays
-                                // where it was across, keeping its frequency.
-                                val across = if (kotlin.math.abs(change.position.x - down.position.x) < slop) start.x else xOf(at.x)
-                                drag.value(i, across, dbOf(at.y))
-                            }
-                        }
-                        if (!moved) tap.value?.invoke(i)
-                        held = -1
-                    }
-                },
-        ) {
-            val freqRoom = 16.dp.toPx()
-            val h = size.height - freqRoom
-            val mid = h / 2f
-            fun y(db: Float) = mid - db.coerceIn(-CURVE_DB, CURVE_DB) / CURVE_DB * mid
-            val grid = ink.copy(alpha = 0.08f)
-            for (db in listOf(-12f, -6f, 6f, 12f)) drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y(db)), androidx.compose.ui.geometry.Offset(size.width, y(db)), 1f)
-            drawLine(ink.copy(alpha = 0.2f), androidx.compose.ui.geometry.Offset(0f, mid), androidx.compose.ui.geometry.Offset(size.width, mid), 1f)
-            for ((x, text) in axis) {
-                drawLine(grid, androidx.compose.ui.geometry.Offset(x * size.width, 0f), androidx.compose.ui.geometry.Offset(x * size.width, h), 1f)
-                val t = measurer.measure(text, small)
-                drawText(t, topLeft = androidx.compose.ui.geometry.Offset(x * size.width - t.size.width / 2f, size.height - t.size.height))
-            }
-            for (db in listOf(12f, -12f)) {
-                val t = measurer.measure(dev.nori.music.text.Fmt.signedDb(db).substringBefore('.'), small)
-                drawText(t, topLeft = androidx.compose.ui.geometry.Offset(2f, y(db) - t.size.height - 1f))
-            }
-            fun trace(values: List<Float>): androidx.compose.ui.graphics.Path {
-                val path = androidx.compose.ui.graphics.Path()
-                values.forEachIndexed { i, db ->
-                    val x = size.width * i / (values.size - 1).coerceAtLeast(1)
-                    if (i == 0) path.moveTo(x, y(db)) else path.lineTo(x, y(db))
+    androidx.compose.foundation.Canvas(
+        Modifier.fillMaxWidth().height(216.dp).padding(horizontal = 14.dp, vertical = 12.dp)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                val freqRoom = 16.dp.toPx()
+                fun plotHeight() = size.height - freqRoom
+                fun xOf(px: Float) = px / size.width
+                fun dbOf(py: Float) = (1f - 2f * py / plotHeight()) * CURVE_DB
+                fun nearest(at: androidx.compose.ui.geometry.Offset): Int {
+                    val ps = latest.value
+                    val reach = 40.dp.toPx()
+                    val dy = { i: Int -> (1f - ps[i].db / CURVE_DB) * plotHeight() / 2f - at.y }
+                    return ps.indices.minByOrNull { i ->
+                        val dx = ps[i].x * size.width - at.x
+                        if (nearestAcross) kotlin.math.abs(dx) else kotlin.math.hypot(dx, dy(i))
+                    }?.takeIf { i ->
+                        // Graphic bands stand closer than a finger: the nearest across is taken, but only
+                        // near its height, so a swipe elsewhere on the curve still scrolls the page.
+                        if (nearestAcross) kotlin.math.abs(dy(i)) < reach else kotlin.math.hypot(ps[i].x * size.width - at.x, dy(i)) < reach
+                    } ?: -1
                 }
-                return path
-            }
-            val stroke = { w: Float -> androidx.compose.ui.graphics.drawscope.Stroke(width = w, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round) }
-            if (faint.isNotEmpty()) drawPath(trace(faint), ink.copy(alpha = 0.35f), style = stroke(1.5.dp.toPx()))
-            // Each band's own shape, quietly; the chosen one in the accent.
-            shapes.forEachIndexed { i, shape ->
-                if (i == chosen || i == held) return@forEachIndexed
-                drawPath(trace(shape), ink.copy(alpha = 0.22f), style = stroke(1.dp.toPx()))
-            }
-            shapes.getOrNull(if (held >= 0) held else chosen)?.let { shape ->
-                val line = trace(shape)
-                val area = androidx.compose.ui.graphics.Path().apply { addPath(line); lineTo(size.width, mid); lineTo(0f, mid); close() }
-                drawPath(area, accent.copy(alpha = 0.2f))
-            }
-            if (curve.isNotEmpty()) {
-                val line = trace(curve)
-                val area = androidx.compose.ui.graphics.Path().apply {
-                    addPath(line); lineTo(size.width, mid); lineTo(0f, mid); close()
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val i = nearest(down.position)
+                    if (i < 0) {
+                        // Away from every point: a tap there is a new band, a drag is the page's scroll.
+                        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                        if ((up.position - down.position).getDistance() < viewConfiguration.touchSlop && up.position.y < plotHeight()) {
+                            empty.value?.invoke(xOf(up.position.x).coerceIn(0f, 1f), dbOf(up.position.y))
+                        }
+                        return@awaitEachGesture
+                    }
+                    held = i
+                    val start = latest.value[i]
+                    val grabbed = androidx.compose.ui.geometry.Offset(start.x * size.width, (1f - start.db / CURVE_DB) * plotHeight() / 2f) - down.position
+                    var moved = false
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (!moved && (change.position - down.position).getDistance() > slop) moved = true
+                        if (moved) {
+                            change.consume()
+                            val at = change.position + grabbed
+                            // A finger moving up or down wavers sideways: under the slop the band stays
+                            // where it was across, keeping its frequency.
+                            val across = if (kotlin.math.abs(change.position.x - down.position.x) < slop) start.x else xOf(at.x)
+                            drag.value(i, across, dbOf(at.y))
+                        }
+                    }
+                    if (!moved) tap.value?.invoke(i)
+                    held = -1
                 }
-                drawPath(area, ink.copy(alpha = 0.07f))
-                drawPath(line, ink, style = stroke(2.dp.toPx()))
+            },
+    ) {
+        val freqRoom = 16.dp.toPx()
+        val h = size.height - freqRoom
+        val mid = h / 2f
+        fun y(db: Float) = mid - db.coerceIn(-CURVE_DB, CURVE_DB) / CURVE_DB * mid
+        val grid = ink.copy(alpha = 0.08f)
+        for (db in listOf(-12f, -6f, 6f, 12f)) drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y(db)), androidx.compose.ui.geometry.Offset(size.width, y(db)), 1f)
+        drawLine(ink.copy(alpha = 0.2f), androidx.compose.ui.geometry.Offset(0f, mid), androidx.compose.ui.geometry.Offset(size.width, mid), 1f)
+        for ((x, text) in axis) {
+            drawLine(grid, androidx.compose.ui.geometry.Offset(x * size.width, 0f), androidx.compose.ui.geometry.Offset(x * size.width, h), 1f)
+            val t = measurer.measure(text, small)
+            drawText(t, topLeft = androidx.compose.ui.geometry.Offset(x * size.width - t.size.width / 2f, size.height - t.size.height))
+        }
+        for (db in listOf(12f, -12f)) {
+            val t = measurer.measure(dev.nori.music.text.Fmt.signedDb(db).substringBefore('.'), small)
+            drawText(t, topLeft = androidx.compose.ui.geometry.Offset(2f, y(db) - t.size.height - 1f))
+        }
+        fun trace(values: List<Float>): androidx.compose.ui.graphics.Path {
+            val path = androidx.compose.ui.graphics.Path()
+            values.forEachIndexed { i, db ->
+                val x = size.width * i / (values.size - 1).coerceAtLeast(1)
+                if (i == 0) path.moveTo(x, y(db)) else path.lineTo(x, y(db))
             }
-            val r = if (points.size > 16) 3.5.dp.toPx() else 5.dp.toPx()
-            points.forEachIndexed { i, pt ->
-                if (i == held) return@forEachIndexed
-                val c = androidx.compose.ui.geometry.Offset(pt.x * size.width, y(pt.db))
-                drawCircle(surface, r + 1.5.dp.toPx(), c)
-                drawCircle(if (i == chosen) accent else ink, r, c)
+            return path
+        }
+        val stroke = { w: Float -> androidx.compose.ui.graphics.drawscope.Stroke(width = w, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round) }
+        if (faint.isNotEmpty()) drawPath(trace(faint), ink.copy(alpha = 0.35f), style = stroke(1.5.dp.toPx()))
+        // Each band's own shape, quietly; the chosen one in the accent.
+        shapes.forEachIndexed { i, shape ->
+            if (i == chosen || i == held) return@forEachIndexed
+            drawPath(trace(shape), ink.copy(alpha = 0.22f), style = stroke(1.dp.toPx()))
+        }
+        shapes.getOrNull(if (held >= 0) held else chosen)?.let { shape ->
+            val line = trace(shape)
+            val area = androidx.compose.ui.graphics.Path().apply { addPath(line); lineTo(size.width, mid); lineTo(0f, mid); close() }
+            drawPath(area, accent.copy(alpha = 0.2f))
+        }
+        if (curve.isNotEmpty()) {
+            val line = trace(curve)
+            val area = androidx.compose.ui.graphics.Path().apply {
+                addPath(line); lineTo(size.width, mid); lineTo(0f, mid); close()
             }
-            points.getOrNull(held)?.let { pt ->
-                val c = androidx.compose.ui.geometry.Offset(pt.x * size.width, y(pt.db))
-                drawLine(accent.copy(alpha = 0.5f), androidx.compose.ui.geometry.Offset(c.x, 0f), androidx.compose.ui.geometry.Offset(c.x, h), 1.dp.toPx())
-                drawCircle(surface, 9.dp.toPx(), c)
-                drawCircle(accent, 7.5.dp.toPx(), c)
-                // What the held point is and where it sits, along the top of the curve above it: anywhere
-                // nearer, the finger holding the point covers it.
-                val t = measurer.measure("${label(held)}  ${dev.nori.music.text.Fmt.signedDb(pt.db)} dB", bubbleStyle)
-                val pad = 8.dp.toPx()
-                val w = t.size.width + pad * 2
-                val bh = t.size.height + pad
-                val left = (c.x - w / 2f).coerceIn(0f, size.width - w)
-                val top = 0f
-                drawRoundRect(accent, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(w, bh), androidx.compose.ui.geometry.CornerRadius(bh / 2f))
-                drawText(t, topLeft = androidx.compose.ui.geometry.Offset(left + pad, top + pad / 2f))
-            }
+            drawPath(area, ink.copy(alpha = 0.07f))
+            drawPath(line, ink, style = stroke(2.dp.toPx()))
+        }
+        val r = if (points.size > 16) 3.5.dp.toPx() else 5.dp.toPx()
+        points.forEachIndexed { i, pt ->
+            if (i == held) return@forEachIndexed
+            val c = androidx.compose.ui.geometry.Offset(pt.x * size.width, y(pt.db))
+            drawCircle(surface, r + 1.5.dp.toPx(), c)
+            drawCircle(if (i == chosen) accent else ink, r, c)
+        }
+        points.getOrNull(held)?.let { pt ->
+            val c = androidx.compose.ui.geometry.Offset(pt.x * size.width, y(pt.db))
+            drawLine(accent.copy(alpha = 0.5f), androidx.compose.ui.geometry.Offset(c.x, 0f), androidx.compose.ui.geometry.Offset(c.x, h), 1.dp.toPx())
+            drawCircle(surface, 9.dp.toPx(), c)
+            drawCircle(accent, 7.5.dp.toPx(), c)
+            // What the held point is and where it sits, along the top of the curve above it: anywhere
+            // nearer, the finger holding the point covers it.
+            val t = measurer.measure("${label(held)}  ${dev.nori.music.text.Fmt.signedDb(pt.db)} dB", bubbleStyle)
+            val pad = 8.dp.toPx()
+            val w = t.size.width + pad * 2
+            val bh = t.size.height + pad
+            val left = (c.x - w / 2f).coerceIn(0f, size.width - w)
+            val top = 0f
+            drawRoundRect(accent, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(w, bh), androidx.compose.ui.geometry.CornerRadius(bh / 2f))
+            drawText(t, topLeft = androidx.compose.ui.geometry.Offset(left + pad, top + pad / 2f))
         }
     }
 }
