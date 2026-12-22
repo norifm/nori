@@ -209,6 +209,7 @@ const CLIENT: &[Entry] = &[
     entry(&[D, T], &["cpal"], "cpal", "Playing through the sound card", "Copyright the CPAL contributors", "Apache-2.0", APACHE),
     entry(&[D, T], &["zbus"], "zbus", "The media controls on Linux", "Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors", "MIT", MIT),
     entry(&[D, T], &["mdns-sd"], "mdns-sd", "Finding nori on the local network", "Copyright (c) 2021-2022 Han Xu", "MIT or Apache-2.0", MIT),
+    entry(&[D, T], &["hidapi"], "hidapi", "A plugin's USB devices", "Copyright (c) 2010, Alan Ott, Signal 11 Software; hidapi-rs Copyright 2017 The hidapi-rs Developers", "BSD-3-Clause, hidapi-rs MIT", Some("BSD-3-Clause")),
     entry(
         &[D, T],
         &["wry", "tao"],

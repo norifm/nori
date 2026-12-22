@@ -24,6 +24,8 @@ pub mod session;
 pub mod support;
 mod sleep;
 mod tuning;
+#[cfg(feature = "desktop")]
+mod usb;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
