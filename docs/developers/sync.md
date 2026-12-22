@@ -129,9 +129,11 @@ wakes, which the audio already causes. It sends a ping only when one is due. A p
 app, the 15-minute timer can run late. A frozen app sends no keep-alives and can close the socket
 only when the OS lets it run again.
 
-A device that sleeps or loses its network closes nothing. Cloudflare drops a connection that stays
-silent. The self-hosted relay pings one after 100 seconds in a jam and after five minutes in a group,
-and drops it without an answer. A paused phone is woken by that at most twice before it lets go.
+A device that sleeps or loses its network closes nothing. The self-hosted relay pings a silent one after
+100 seconds in a jam and after five minutes in a group, and drops it without an answer. A paused phone
+is woken by that at most twice before it lets go. Cloudflare can keep such a connection open, so a
+paired device may still be listed after it went to sleep, and a jam's guests check for themselves
+([Presence](#presence)).
 
 ## The keys
 
@@ -851,6 +853,12 @@ about once a minute for at most 15 minutes, then lets the connection go. A guest
 its host for 5 minutes (the host left the room and did not come back) ends the jam; so does the host.
 `JamView::host_gone` stays false for the first 3 seconds, and a page a guest asks for meanwhile waits for
 the host, so a short reconnect shows nowhere.
+
+A host that sleeps or whose tab is frozen stays in the room, silent. A guest knows when it should hear
+from its host: when the song playing ends, and after its own request. If nothing comes, it asks once
+(`JamSaid::There`) and takes a host that does not answer for gone. The question waits in the host's
+socket, so the answer brings the jam back when the host wakes. A paused host is not asked, and a host
+that speaks on time costs no message (`Remote::watch_host`).
 
 Quitting nori or opening another profile ends a hosted jam at once. A host whose app went without a word
 (a crash, a phone ending it, a browser tab loaded again or gone to another page) comes back to its jam when nori starts with the

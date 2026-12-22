@@ -4303,6 +4303,96 @@ fn a_guest_follows_its_host_resuming_after_a_pause() {
     relay.close();
 }
 
+/// A computer that sleeps, or a page the browser froze, leaves its socket open, and the sync server may
+/// not notice: the guest does, when the host's song ended and nothing came, or a request got no answer.
+#[test]
+fn a_guest_notices_that_its_host_fell_asleep() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Desktop, "Host");
+    host.playing(&["s1", "s2", "s3"], 0);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    let net = &host.group.as_ref().unwrap().1;
+    let gone = |r: &Remote| r.jam_view().filter(|v| v.host_gone).map(|_| ());
+    let here = |r: &Remote| r.jam_view().filter(|v| !v.host_gone && v.lists_people()).map(|_| ());
+    guest.until("the host's queue", |r| r.jam_view().filter(|v| v.queue.is_some() && v.lists_people()));
+
+    // In the middle of a song nothing is expected of it.
+    let start = relay.sim.now_us();
+    net.sleep(true);
+    relay.sim.pass(Duration::from_secs(190));
+    assert_eq!(gone(&guest.remote), None, "the song still plays");
+    guest.until("the host's sleep noticed", gone);
+    let after = (relay.sim.now_us() - start) / 1_000_000;
+    assert!((215..235).contains(&after), "told {after} s after the host went, with 195 s left of its song");
+
+    // It wakes on the same connection, somewhere else than the guest thinks, and answers what waited.
+    net.sleep(false);
+    guest.until("the host back", here);
+    host.remote.clone().played(Playing { playing: true, position_ms: 42_000, index: Some(1), ..Default::default() });
+    guest.until("the host's place", |r| r.jam_view().and_then(|v| v.queue).filter(|q| q.index == Some(1)));
+
+    // Paused it has nothing to say, however long, and is not asked.
+    host.remote.clone().played(Playing { playing: false, position_ms: 42_000, index: Some(1), ..Default::default() });
+    guest.until("the pause", |r| r.jam_view().and_then(|v| v.queue).filter(|q| !q.playing));
+    net.sleep(true);
+    relay.sim.pass(Duration::from_secs(20 * 60));
+    assert_eq!(gone(&guest.remote), None, "a paused host may be silent");
+    let start = relay.sim.now_us();
+    guest.remote.clone().jam_act(Op::Request { song: Song { id: "s9".into(), ..Default::default() } });
+    guest.until("the host's sleep noticed by a request", gone);
+    let after = (relay.sim.now_us() - start) / 1_000_000;
+    assert!((12..20).contains(&after), "told {after} s after the request");
+
+    // The request waited for it. Awake for less than 5 minutes later, the jam goes on.
+    relay.sim.pass(Duration::from_secs(4 * 60));
+    net.sleep(false);
+    guest.until("the host back again", here);
+    host.until("the request", |r| r.jam_view().filter(|v| v.pending.iter().any(|p| p.song.id == "s9")));
+    assert!(guest.shown.ended.lock().is_empty());
+
+    // Asleep for longer, it is over for the guest.
+    net.sleep(true);
+    guest.remote.clone().jam_act(Op::Next);
+    guest.until("the end", |_| (!guest.shown.ended.lock().is_empty()).then_some(()));
+    relay.close();
+}
+
+/// A host that says what it plays when it plays it is never asked whether it is there, and one whose
+/// song runs past its stated length only now and then.
+#[test]
+fn a_host_that_speaks_on_time_is_not_asked() {
+    let relay = Relay::new();
+    let host = Device::account(&relay, DeviceKind::Phone, "Host");
+    host.playing(&["s1", "s2", "s3", "s4"], 0);
+    let guest = Device::guest(&relay, opened(&host), "Gus");
+    guest.until("the host's queue", |r| r.jam_view().filter(|v| v.queue.is_some() && v.lists_people()));
+    let play = |index, position_ms| host.remote.clone().played(Playing { playing: true, position_ms, index: Some(index), ..Default::default() });
+    // What the guest says in `run`, which takes 10 minutes: the clock is asked on a timer.
+    let said = |run: &dyn Fn()| {
+        let before = guest.billed();
+        run();
+        guest.billed() - before
+    };
+    host.remote.clone().played(Playing { playing: false, position_ms: 5_000, index: Some(0), ..Default::default() });
+    relay.sim.pass(Duration::from_secs(60));
+    let quiet = said(&|| relay.sim.pass(Duration::from_secs(600)));
+
+    // Three songs, each said 10 seconds after the last ended, as from a deep buffer.
+    let on_time = said(&|| for index in 1..4 {
+        play(index, 10_000);
+        relay.sim.pass(Duration::from_secs(200));
+    });
+    assert_eq!(on_time, quiet, "nothing was asked");
+
+    // The last one's end never comes: asked about once a minute, it answers, and stays.
+    let long = said(&|| for _ in 0..10 {
+        relay.sim.pass(Duration::from_secs(60));
+        assert!(guest.remote.jam_view().is_some_and(|v| !v.host_gone));
+    });
+    assert!((quiet + 5..=quiet + 10).contains(&long), "{long} messages, {quiet} of them the clock's");
+    relay.close();
+}
+
 #[test]
 fn a_guest_hears_its_jam_end_and_stops_playing_along() {
     // Ended by the host, this guest sent out by it, or the host gone for 5 minutes (the sync server out of

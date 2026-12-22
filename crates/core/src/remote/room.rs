@@ -41,6 +41,16 @@ const GONE_TOLD: Duration = Duration::from_secs(3);
 /// How often a guest asks the host again for the key of state it cannot open.
 const KEY_ASK_EVERY: Duration = Duration::from_secs(30);
 
+/// How long a guest waits for the host's word on what it asked, before it asks whether the host is
+/// there; and then for the answer to that.
+const HOST_ANSWERS: Duration = Duration::from_secs(6);
+/// How long after its song should have ended a guest still waits to hear what the host plays next. A
+/// phone that plays from a deep buffer says it late.
+const NEXT_LATE: Duration = Duration::from_secs(15);
+/// The least between the host's word and a guest asking whether it is there: a song can run past the
+/// length its server states.
+const HOST_HEARD: Duration = Duration::from_secs(60);
+
 /// How long a guest waits for the host to answer a read.
 const READ_WAIT: Duration = Duration::from_secs(15);
 
@@ -128,6 +138,18 @@ pub(super) struct RoomJam {
     signed_by: HashMap<u32, u64>,
     /// Since when the host is gone, on this device's clock, and the timer that ends the jam then.
     gone: Option<(i64, u64)>,
+    /// When the host's song ends, on this device's clock, by the newest state (a guest's): it says
+    /// something then.
+    song_ends: Option<i64>,
+    /// When the host is asked whether it is there, unless heard before (a guest's); None while nothing is
+    /// expected of it, as when it is paused.
+    expected: Option<i64>,
+    /// It was asked, and `expected` is when it is taken for gone.
+    asked: bool,
+    /// The task that waits for `expected` runs.
+    watched: bool,
+    /// The number of a host gone silent: the server did not say it left, and its next word brings it back.
+    silent: Option<u32>,
     /// Only outstanding reads can receive data. Dropping the room cancels them.
     pages: HashMap<u64, PendingPage>,
     /// Reads still at the host's provider, by guest id and request. Reconnecting cannot reset the limit.
@@ -190,7 +212,7 @@ impl RoomJam {
 
     fn new(seal: JamSeal, room: Arc<dyn JamRoom>) -> RoomJam {
         let epoch = seal.hosts().then(|| (1, JamEpoch::default()));
-        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), present: 0, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
+        RoomJam { seal, room, inside: false, has_guests: false, me: None, host: None, heard_seq: 0, session: None, epoch, key_asked: None, unopened: None, keyed: HashSet::new(), present: 0, guests: HashMap::new(), waiting: Vec::new(), signed_by: HashMap::new(), gone: None, song_ends: None, expected: None, asked: false, watched: false, silent: None, pages: HashMap::new(), reading: HashSet::new(), told_unreachable: false, door_key: None, door_nonce: None, door: None, given: HashMap::new(), refused: HashMap::new() }
     }
 
     /// `said`, then `tail`'s bytes, as this device says it in the room to member `to` or everyone: the
@@ -233,6 +255,23 @@ impl RoomJam {
 
     pub(super) fn host_gone(&self, now: i64) -> bool {
         self.gone.is_some_and(|(at, _)| now - at >= GONE_TOLD.as_micros() as i64)
+    }
+
+    /// The host was heard at `now`: its next word is due once its song ended.
+    fn host_heard(&mut self, now: i64) {
+        self.asked = false;
+        self.expected = self.song_ends.map(|at| (at + NEXT_LATE.as_micros() as i64).max(now + HOST_HEARD.as_micros() as i64));
+    }
+
+    /// Whether this is `room` still, its host expected by `at`.
+    fn expects(&self, room: &Arc<dyn JamRoom>, at: i64) -> bool {
+        Arc::ptr_eq(&self.room, room) && self.expected == Some(at)
+    }
+
+    /// The host was asked something at `now`, which it answers at once.
+    fn host_asked(&mut self, now: i64) {
+        let answered = now + HOST_ANSWERS.as_micros() as i64;
+        self.expected = Some(self.expected.map_or(answered, |at| at.min(answered)));
     }
 }
 
@@ -667,6 +706,7 @@ impl Remote {
             Some(Some(n)) => {
                 let id = self.next_id();
                 self.jam_tell(Some(n), &JamSaid::Command { id, op: Box::new(op) });
+                self.expect_answer();
             }
             // The host is not heard yet: nothing reaches it.
             Some(None) => {}
@@ -879,13 +919,14 @@ impl Remote {
                     if left {
                         self.guests_changed();
                     }
-                } else if self.inner.lock().room_jam.as_ref().is_some_and(|r| r.host == Some(member)) {
+                } else if self.inner.lock().room_jam.as_mut().is_some_and(|r| r.silent.take_if(|n| *n == member).is_some() || r.host == Some(member)) {
                     self.host_gone();
                 }
             }
             JamHeard::Out { .. } => {
                 if let Some(r) = self.inner.lock().room_jam.as_mut() {
                     r.inside = false;
+                    r.silent = None;
                 }
                 self.host_gone();
             }
@@ -954,11 +995,80 @@ impl Remote {
         });
     }
 
+    /// The host is asked something: it is gone if nothing is heard of it.
+    fn expect_answer(self: &Arc<Self>) {
+        let now = self.now();
+        if let Some(r) = self.inner.lock().room_jam.as_mut().filter(|r| !r.hosts()) {
+            r.host_asked(now);
+        }
+        self.watch_host();
+    }
+
+    /// Waits for the host's word until [`RoomJam::expected`], then asks whether it is there, and takes it
+    /// for gone without an answer. A computer that sleeps or a page that is frozen closes nothing, and the
+    /// sync server may not notice. Nothing is asked of a host that speaks when it should.
+    fn watch_host(self: &Arc<Self>) {
+        let start = {
+            let mut i = self.inner.lock();
+            let Some(r) = i.room_jam.as_mut().filter(|r| !r.hosts() && r.expected.is_some()) else { return };
+            (!std::mem::replace(&mut r.watched, true)).then(|| r.room.clone())
+        };
+        // The task that runs already takes the new time.
+        self.cancel.notify();
+        let Some(room) = start else { return };
+        let me = self.clone();
+        self.spawn(async move {
+            while let Some(at) = me.host_expected(&room) {
+                let left = at - me.now();
+                if left > 0 {
+                    let same = |i: &super::Inner| i.room_jam.as_ref().is_some_and(|r| r.expects(&room, at));
+                    select(me.tasks.sleep(Duration::from_micros(left as u64)), std::pin::pin!(me.given_up(same))).await;
+                    continue;
+                }
+                let silent = {
+                    let mut guard = me.inner.lock();
+                    let i = &mut *guard;
+                    let id = i.next_id();
+                    // It may have been heard, or have left, just now.
+                    let Some((r, host)) = i.room_jam.as_mut().filter(|r| r.expects(&room, at)).and_then(|r| r.host.map(|n| (r, n))) else { continue };
+                    if r.asked {
+                        r.silent = Some(host);
+                    } else {
+                        r.asked = true;
+                        r.expected = Some(me.now() + HOST_ANSWERS.as_micros() as i64);
+                        me.say_in(r, Some(host), &JamSaid::There { id }, &[]);
+                    }
+                    r.silent.is_some()
+                };
+                if silent {
+                    crate::alog::info("remote: the jam's host does not answer");
+                    me.host_gone();
+                }
+            }
+        });
+    }
+
+    /// When the host of `room` should be heard by; None when nothing is expected of it any more, and the
+    /// task that asks ends.
+    fn host_expected(&self, room: &Arc<dyn JamRoom>) -> Option<i64> {
+        let mut i = self.inner.lock();
+        let stopped = i.stopped;
+        let r = i.room_jam.as_mut().filter(|r| Arc::ptr_eq(&r.room, room))?;
+        if stopped || r.host.is_none() {
+            r.expected = None;
+        }
+        r.watched = r.expected.is_some();
+        r.expected
+    }
+
     /// The host is heard: it is not gone.
     fn host_here(&self, from: u32) {
+        let now = self.now();
         let mut i = self.inner.lock();
         let Some(r) = i.room_jam.as_mut() else { return };
         r.host = Some(from);
+        r.silent = None;
+        r.host_heard(now);
         if r.gone.take().is_some() {
             // Its timer ends.
             self.cancel.notify();
@@ -994,7 +1104,7 @@ impl Remote {
             Signed::Host(s) if s.by == from && s.seq > r.heard_seq => {
                 // A broadcast can already be in flight when we enter. Wait for the host's
                 // greeting before asking for a key. Admission sends the current state.
-                if r.host != Some(from) && matches!(said, JamSaid::Members { .. }) { return false }
+                if ![r.host, r.silent].contains(&Some(from)) && matches!(said, JamSaid::Members { .. }) { return false }
                 r.heard_seq = s.seq;
                 r.session = Some(s.session);
                 true
@@ -1072,6 +1182,11 @@ impl Remote {
                         me.send_page(&room, from, member, id, page);
                     }
                 });
+            }
+            JamSaid::There { id } => {
+                self.jam_tell(Some(from), &JamSaid::Ack { to: member, id, refusal: None });
+                // A device that slept is not where the guests think it is.
+                self.publish();
             }
             JamSaid::Unreachable { why } => {
                 let first = self.inner.lock().hosted_mut().is_some_and(|h| {
@@ -1246,7 +1361,19 @@ impl Remote {
         let Some(host) = state.jam.as_ref().and_then(|j| j.members.iter().find(|m| m.role == wire::Role::Host)).cloned() else { return };
         let member = Member { id: host.id, name: host.name, kind: crate::remote::DeviceKind::default(), state: Some(state.clone()) };
         let received = self.now();
-        let before = self.inner.lock().let_in();
+        // What it plays, how long is left of it.
+        let left_ms = state.entries.iter().find(|e| Some(e.index) == state.index && e.duration > 0)
+            .filter(|_| nori_remote::pace(state) > 0.0)
+            .map(|e| (e.duration as i64 * 1000 - state.position_ms).max(0) as f64 / nori_remote::pace(state));
+        let before = {
+            let mut i = self.inner.lock();
+            if let Some(r) = i.room_jam.as_mut() {
+                r.song_ends = left_ms.map(|ms| received + (ms * 1000.0) as i64);
+                r.host_heard(received);
+            }
+            i.let_in()
+        };
+        self.watch_host();
         self.took_rooms(vec![Room { room: "jam".into(), jam: true, members: vec![member] }], Vec::<(String, Body)>::new(), received);
         if !before && self.inner.lock().let_in() {
             // The reads that waited for it go out.
@@ -1258,7 +1385,7 @@ impl Remote {
     /// The page the jam's host gives for `read`, asked through the room. It waits for a host not heard yet
     /// (a guest's first pages open before that) or reconnecting, and asks again when the host went before it
     /// answered.
-    pub(crate) async fn jam_read(&self, read: HostRead) -> NetResult<HostPage> {
+    pub(crate) async fn jam_read(self: &Arc<Self>, read: HostRead) -> NetResult<HostPage> {
         let away = |i: &super::Inner| i.room_jam.as_ref().is_some_and(|r| r.host.is_none() || !i.let_in());
         for _ in 0..3 {
             if let futures_util::future::Either::Left(_) = select(self.tasks.sleep(READ_WAIT), std::pin::pin!(self.given_up(away))).await {
@@ -1272,7 +1399,7 @@ impl Remote {
     }
 
     /// The host's answer to `read`; None when it went before it answered.
-    async fn host_page(&self, read: HostRead) -> Option<NetResult<HostPage>> {
+    async fn host_page(self: &Arc<Self>, read: HostRead) -> Option<NetResult<HostPage>> {
         let id = self.next_id();
         let (reply, answered) = futures_channel::oneshot::channel();
         {
@@ -1286,6 +1413,7 @@ impl Remote {
             r.pages.insert(id, PendingPage { reply, bytes: Vec::new() });
             self.say_in(r, Some(host), &JamSaid::Read { id, read }, &[]);
         }
+        self.expect_answer();
         Some(match select(answered, self.tasks.sleep(READ_WAIT)).await {
             futures_util::future::Either::Left((Ok(PageReply::Single(page)), _)) => Ok(*page),
             futures_util::future::Either::Left((Ok(PageReply::Parts(bytes)), _)) => serde_json::from_slice(&bytes).map_err(|e| NetError::Parse { reason: e.to_string() }),

@@ -779,6 +779,8 @@ pub enum JamSaid {
     Unreachable { why: Unreachable },
     /// A guest leaves the jam.
     Bye,
+    /// A guest heard nothing when it should have: the host acknowledges `id` if it is there.
+    There { id: u64 },
     /// A guest let in heard the state sealed with a key it was not told: the host tells it again.
     NoKey,
     /// The host is here, in the session its signature names: to everyone when it enters the room, to
