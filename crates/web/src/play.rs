@@ -255,18 +255,30 @@ impl Nori {
             kinds: self.kinds(),
             output: Box::new(Output(live.card.clone())),
             volume: {
+                const VOLUME: &str = "web.volume";
+                let settings = self.app.settings.clone();
+                let initial = settings.app_value(VOLUME).and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(1.0);
+                // Level sets the card once at open. Only an actual change needs a database write.
+                let saved = Mutex::new(initial);
                 let (card, wake) = (live.card.clone(), live.wake.clone());
-                nori_host::Level::new(1.0, Some(Box::new(move |level| {
-                    card.lock().orders.push(Order::Volume { level });
-                    wake.call();
-                })))
+                nori_host::Level::new(
+                    initial,
+                    Some(Box::new(move |level| {
+                        card.lock().orders.push(Order::Volume { level });
+                        wake.call();
+                        if std::mem::replace(&mut *saved.lock(), level) != level {
+                            settings.keep_app_value(VOLUME, level.to_string());
+                        }
+                    })),
+                )
             },
             memory_mb: 128,
             covers: None,
             offline: false,
             mpris: None,
-            device: nori_core::remote::RemoteMe { name: "Browser".into(), kind: nori_core::remote::wire::DeviceKind::Desktop },
+            device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: nori_core::remote::wire::DeviceKind::Desktop },
             discovery: None,
+            sync: Some(self.sync.clone()),
             tasks: Arc::new(Local),
             keeps_music: false,
             decoders: nori_engine::Platform { aac: None, later: Some(crate::later::decoder) },
@@ -475,7 +487,9 @@ impl Nori {
     }
 
     pub fn wheel_volume(&self, steps: i32) {
-        self.with(|h| h.set_volume(nori_core::stage::wheel_volume(h.volume(), steps)));
+        if let Some(level) = self.with(|h| h.volume()) {
+            self.volume(nori_core::stage::wheel_volume(level, steps));
+        }
     }
 
     pub fn seek(&self, ms: f64) {
@@ -597,6 +611,14 @@ impl Nori {
 
     /// Sets the volume of the device playing, 0 to 1.
     pub fn volume(&self, level: f32) {
+        // A guest's mute stops the local stream and keeps the last audible level for unmute.
+        // The speaker, slider, wheel and keyboard all come through here.
+        if level == 0.0 && self.guest() {
+            self.jam_listen(false);
+            self.live.said.lock().push(Said::Remote);
+            self.live.wake.call();
+            return;
+        }
         self.with(|h| h.set_volume(level));
     }
 
@@ -819,13 +841,19 @@ impl Nori {
 #[wasm_bindgen]
 impl Nori {
     /// The jam as the page shows it: `{ start, hosting, guest, link, host, you, members: [{ id, name,
-    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks }`.
+    /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks, controls }`.
     pub fn jam(&self) -> String {
         self.with(|h| {
             let r = h.remote();
             let start = r.as_ref().map_or(nori_core::remote::JamStart::Unavailable, |r| r.jam_start());
             let view = r.as_ref().and_then(|r| r.jam_view());
             let controls = r.as_ref().and_then(|r| r.jam_controls());
+            // Only the start sheet needs this warning. A guest profile's URL is the invite.
+            let home_only = if start == nori_core::remote::JamStart::Offered {
+                self.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())).filter(|u| nori_core::remote::is_home_only(u))
+            } else {
+                None
+            };
             json!({
                 "start": format!("{start:?}"),
                 "guest": h.guest,
@@ -836,21 +864,70 @@ impl Nori {
                 "members": view.as_ref().map_or(Vec::new(), |v| v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": format!("{:?}", m.role) })).collect()),
                 "pending": view.as_ref().map_or(Vec::new(), |v| v.pending.iter().map(|p| json!({ "request": p.request, "from": p.from_name, "fromId": p.from, "provider": p.provider, "song": crate::pages::song(h.core.as_ref(), &p.song.song()) })).collect()),
                 "along": view.as_ref().is_some_and(|v| v.along),
-                "remoteSongsOffered": view.as_ref().is_some_and(|v| v.remote_songs_offered),
                 "remoteSongs": view.as_ref().is_some_and(|v| v.remote_songs),
+                "remoteSongsOffered": start != nori_core::remote::JamStart::Unavailable && r.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered()),
                 "autoAccept": view.as_ref().is_some_and(|v| v.auto_accept),
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
+                "audio": controls.and_then(|c| c.audio).map(|a| format!("{a:?}")),
+                "musicWaits": controls.is_some_and(|c| c.waiting),
+                "controls": controls.map(|c| {
+                    use nori_core::remote::Reach;
+                    let c = c.controls;
+                    json!({
+                        "playPause": c.play_pause != Reach::Nowhere,
+                        "skip": c.skip != Reach::Nowhere,
+                        "seek": c.seek != Reach::Nowhere,
+                        "reorder": c.reorder != Reach::Nowhere,
+                        "volume": c.volume != Reach::Nowhere,
+                    })
+                }),
+                "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
+                "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
+                "call": view.as_ref().and_then(|v| v.call()).map(|c| jam_call(&c)),
+                "waiting": view.as_ref().is_some_and(|v| v.waiting),
+                "listsPeople": view.as_ref().is_some_and(|v| v.lists_people()),
+                "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
+                "unplayable": view.as_ref().map_or(Vec::new(), |v| v.unplayable.clone()),
+                "homeOnly": home_only,
             })
             .to_string()
         })
         .unwrap_or_else(|| "null".into())
     }
 
-    /// Starts hosting a jam; its invite link (null when one is being started already).
-    pub async fn jam_open(&self) -> Result<Option<String>, JsValue> {
+    /// Starts hosting a jam with the start sheet's settings; its invite link (null when one is being
+    /// started already).
+    pub async fn jam_open(&self, ask_first: bool, along: bool, remote_songs: bool) -> Result<Option<String>, JsValue> {
         let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
-        remote.jam_open().await.map_err(jam_error)
+        let link = remote.clone().jam_open().await.map_err(jam_error)?;
+        // Nobody has the invite before it shows: the settings are in place before anyone can join.
+        if link.is_some() {
+            if ask_first {
+                remote.clone().jam_ask_first(true);
+            }
+            if !along {
+                remote.clone().jam_along(false);
+            }
+            if remote_songs {
+                remote.jam_remote_songs(true);
+            }
+        }
+        Ok(link)
+    }
+
+    /// Makes who joins the jam this device hosts wait to be let in ("Ask me first"), or not.
+    pub fn jam_ask_first(&self, on: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_ask_first(on);
+        }
+    }
+
+    /// Lets `member`, who knocks under Ask me first, into the jam, or turns them away (host or admin).
+    pub fn jam_admit(&self, member: String, accept: bool) {
+        if let Some(r) = self.with(|h| h.remote()).flatten() {
+            r.jam_act(nori_core::remote::wire::Op::Admit { member, accept });
+        }
     }
 
     /// Ends the jam this device hosts.
@@ -895,11 +972,6 @@ impl Nori {
         }
     }
 
-    /// `text` as a QR code: `{ size, dark }`, `dark` a string of `1` and `0` row by row; null when too long.
-    pub fn qr(&self, text: String) -> String {
-        nori_core::remote::qr_code(text).map_or_else(|| "null".into(), |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() }).to_string())
-    }
-
     /// Accepts or declines request `request` (host or admin).
     pub fn jam_decide(&self, request: f64, accept: bool) {
         if let Some(r) = self.with(|h| h.remote()).flatten() {
@@ -942,21 +1014,41 @@ impl Nori {
     }
 }
 
+/// Who waits for this browser to decide, as the page words it: the core's `JamCall`.
+fn jam_call(call: &nori_core::remote::JamCall) -> serde_json::Value {
+    use nori_core::remote::JamCall;
+    match call {
+        JamCall::Knock { member, name } => json!({ "kind": "Knock", "member": member, "name": name }),
+        JamCall::Song { name, title, request } => json!({ "kind": "Song", "name": name, "title": title, "request": request }),
+    }
+}
+
+/// A jam's note as the page words it: `{ kind, host?, why?, plugin? }`, the core's `JamNote`.
+fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
+    use nori_core::remote::JamNote;
+    match note {
+        JamNote::Paused { host } => json!({ "kind": "Paused", "host": host }),
+        JamNote::NeedsPlugin { plugin } => json!({ "kind": "NeedsPlugin", "plugin": plugin }),
+        JamNote::Unreachable { why } => json!({ "kind": "Unreachable", "why": format!("{why:?}") }),
+        n => json!({ "kind": format!("{n:?}") }),
+    }
+}
+
 /// Moving the music between the account's devices ("Play on"), through the relay.
 #[wasm_bindgen]
 impl Nori {
-    /// The account's other devices: `{ on, me, here, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
+    /// The account's other devices, and what the library waits for (the core's `LibraryWait`): `{ on, me, here, libraryWaits, active, list: [{ id, name, kind, playing, nearby, refused }] }`; `on`
     /// while the music can move (remote control on, not a jam guest), `me` this browser's id as the
     /// others know it, `here` whether the music plays in this browser (`nori_core::destination`), `active` the id of the device playing while it is another one, `refused` why a device
     /// did not do the last thing asked of it (a `Refusal`, camelCase) or null. `kinds` (JSON `{ phone, desktop, terminal, guest, tv }`) words the
     /// kinds that tell devices of one name apart.
     pub fn devices(&self, kinds: String) -> String {
-        let words: Kinds = serde_json::from_str(&kinds).unwrap_or_default();
+        let words = crate::sync::kind_words(&kinds);
         self.with(|h| {
+            let waits = h.core.library_waits().map(|w| format!("{w:?}"));
             let remote = h.remote().filter(|_| !h.guest);
-            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [] }).to_string() };
+            let Some(r) = remote else { return json!({ "on": false, "here": true, "active": null, "list": [], "libraryWaits": waits }).to_string() };
             let devices = r.devices();
-            let words = nori_core::remote::KindWords { phone: words.phone, desktop: words.desktop, terminal: words.terminal, guest: words.guest, tv: words.tv };
             let names = nori_core::remote::device_names(devices.clone(), r.me(), words);
             let list: Vec<Value> = devices
                 .iter()
@@ -964,7 +1056,7 @@ impl Nori {
                 .map(|(d, name)| json!({ "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused }))
                 .collect();
             let here = matches!(h.destination(), nori_core::destination::Destination::Here { .. });
-            json!({ "on": true, "me": r.id(), "here": here, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
+            json!({ "on": true, "me": r.id(), "here": here, "libraryWaits": waits, "active": h.elsewhere().map(|e| e.mirror.id), "list": list }).to_string()
         })
         .unwrap_or_else(|| json!({ "on": false, "here": true, "active": null, "list": [] }).to_string())
     }
@@ -975,17 +1067,6 @@ impl Nori {
             r.pick((!id.is_empty()).then_some(id));
         }
     }
-}
-
-/// The page's words for the kinds of device.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct Kinds {
-    phone: String,
-    desktop: String,
-    terminal: String,
-    guest: String,
-    tv: String,
 }
 
 /// Whether line `active` of `pick` has word times to light up as they are sung.
@@ -1028,6 +1109,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Reachable(r) => json!({ "kind": "reachable", "ok": r.is_ok() }),
         Said::Remote => json!({ "kind": "remote" }),
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
+        Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve(_) => return None,
         Said::Starred => json!({ "kind": "starred" }),
@@ -1052,10 +1134,9 @@ fn note(n: &Note) -> Value {
 
 fn jam_error(e: JamError) -> JsValue {
     let kind = match &e {
-        JamError::UnsupportedRelay => "unsupportedRelay",
+        JamError::NoSyncServer => "noSyncServer",
         JamError::InvalidInvite => "invalidInvite",
         JamError::BrowserLan => "browserLan",
-        JamError::InvalidReply => "invalidRelayReply",
         JamError::Local { .. } => "localJam",
         JamError::Request { error } => return error_value(net_failure(error)),
     };

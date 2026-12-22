@@ -32,7 +32,7 @@ pub enum SettingsPart {
     Playback,
     Sound,
     Lyrics,
-    /// The account's lists, playlists, search, history, scrobbling and remote control.
+    /// The account's lists, playlists, search, history and scrobbling.
     Library,
     /// Streaming quality.
     Streaming,
@@ -40,6 +40,8 @@ pub enum SettingsPart {
     /// The caches on this device.
     Storage,
     About,
+    /// Pairing and remote control, including for a library held on a paired device.
+    Devices,
 }
 
 /// A page of the settings, in the order the root lists them.
@@ -119,6 +121,8 @@ pub enum SettingsLink {
     HomeRows,
     LyricsSources,
     Downloads,
+    /// Your devices: this device's group, pairing and the sync server.
+    YourDevices,
 }
 
 /// What a row's button does.
@@ -242,7 +246,8 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Sound => &[Sound],
         SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
-        SettingsPage::Library | SettingsPage::Devices => &[Library],
+        SettingsPage::Library => &[Library],
+        SettingsPage::Devices => &[Devices],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
         SettingsPage::About => &[About],
     }
@@ -376,7 +381,7 @@ impl Page<'_> {
             queue.push(self.setting("bridgeOffline"));
         }
         let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
-        if !self.web() && !self.f.parts.contains(&SettingsPart::Library) {
+        if !self.web() && !self.f.parts.contains(&SettingsPart::Devices) {
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
         sections
@@ -516,7 +521,7 @@ impl Page<'_> {
     }
 
     fn devices(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let mut devices = vec![self.setting("remoteControl")];
+        let mut devices = vec![row(RowItem::Link { to: SettingsLink::YourDevices }), self.setting("remoteControl")];
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
         }
@@ -635,9 +640,9 @@ mod tests {
     use crate::settings::SavedServer;
     use crate::settings_model::{state, Output, SettingKind};
 
-    const ALL_PARTS: [SettingsPart; 11] = {
+    const ALL_PARTS: [SettingsPart; 12] = {
         use SettingsPart::*;
-        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Streaming, Downloads, Storage, About]
+        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Streaming, Downloads, Storage, About]
     };
 
     fn facts() -> PageFacts {
@@ -809,6 +814,17 @@ mod tests {
     }
 
     #[test]
+    fn every_client_reaches_your_devices_from_the_devices_page() {
+        let d = StoredPrefs::default();
+        let s = state(&d, Output::default());
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+            let devices = page(SettingsPage::Devices, client, &d, &s, &facts());
+            let devices = devices.iter().find(|s| s.id == SectionId::Devices).expect("Other devices");
+            assert_eq!(devices.rows[0].item, RowItem::Link { to: SettingsLink::YourDevices }, "{client:?}");
+        }
+    }
+
+    #[test]
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
         let s = state(&d, Output::default());
@@ -845,7 +861,7 @@ mod tests {
             RowItem::Link { to } => Some(to),
             _ => None,
         }).collect();
-        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows], "the equalizer and the Home rows are the web's pages within Settings");
+        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows, SettingsLink::YourDevices], "the equalizer, the Home rows and Your devices are the web's pages within Settings");
         let actions: Vec<_> = rows.iter().filter_map(|r| match r.item {
             RowItem::Action { action } => Some(action),
             _ => None,
@@ -858,8 +874,22 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_library_can_reach_its_devices_without_server_controls() {
+        let local = PageFacts { parts: vec![SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Devices], ..facts() };
+        let d = StoredPrefs::default();
+        for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
+            let pages = pages(client, &local.parts);
+            assert!(pages.contains(&SettingsPage::Devices) && !pages.contains(&SettingsPage::Library));
+            let sections = page(SettingsPage::Devices, client, &d, &state(&d, Output::default()), &local);
+            let rows = &sections[0].rows;
+            assert_eq!(rows[0].item, RowItem::Link { to: SettingsLink::YourDevices });
+            assert!(rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "remoteControl")));
+        }
+    }
+
+    #[test]
     fn a_guest_sees_only_this_devices_settings() {
-        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Downloads)).collect(), ..facts() };
+        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
         let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));

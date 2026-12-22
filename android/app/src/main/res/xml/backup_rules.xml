@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The database in filesDir includes this device’s pairing and guest keys. -->
+<full-backup-content>
+    <exclude domain="file" path="nori.db" />
+    <exclude domain="file" path="nori.db-wal" />
+    <exclude domain="file" path="nori.db-shm" />
+    <exclude domain="file" path="nori.db-journal" />
+</full-backup-content>

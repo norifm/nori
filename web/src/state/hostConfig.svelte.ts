@@ -6,6 +6,10 @@ import { route } from "./route.svelte";
 import type { Profiles } from "./types";
 import { W } from "../words";
 
+// Only Nori's hosted player skips server discovery. The same files can be self-hosted.
+export const publicApp = location.origin === "https://app.norifm.com";
+export const publicRelay = "https://sync.norifm.com";
+
 export type AutoLogin = {
   url?: string;
   user: string;
@@ -17,6 +21,7 @@ type RawHostConfig = {
   autoLogin?: Partial<AutoLogin>;
   skipSetup?: boolean;
   skipWelcome?: boolean;
+  syncServer?: true | string;
   server?: string;
   settings?: string;
 };
@@ -35,6 +40,8 @@ class HostConfig {
   skipSetup = false;
   /** Whether NORI_SKIP_WELCOME has the first run sign in to a server without asking where the music is. */
   skipWelcome = false;
+  /** The built-in relay shares the browser origin unless the operator set its public address. */
+  syncServer: string | null = null;
   /** The server NORI_SERVER_URL has the sign-in use, its address not asked for. */
   server: string | null = null;
   /** The settings NORI_SETTINGS (`name=value,…`) sets in a browser's first run, by name as Settings has them. */
@@ -42,6 +49,7 @@ class HostConfig {
   private loaded: Promise<void> | null = null;
 
   load(): Promise<void> {
+    if (publicApp) return Promise.resolve();
     if (this.loaded) return this.loaded;
     this.loaded = (async () => {
       try {
@@ -53,6 +61,11 @@ class HostConfig {
         this.navidromeUi = raw.navidromeUi === true;
         this.skipSetup = raw.skipSetup === true;
         this.skipWelcome = raw.skipWelcome === true;
+        if (raw.syncServer === true) this.syncServer = location.origin;
+        else if (typeof raw.syncServer === "string") {
+          const address = new URL(raw.syncServer);
+          if (address.protocol === "https:" && !address.username && !address.password && address.pathname === "/" && !address.search && !address.hash) this.syncServer = address.origin;
+        }
         if (typeof raw.server === "string" && raw.server) this.server = raw.server;
         if (typeof raw.settings === "string") {
           this.settings = raw.settings
