@@ -1,7 +1,7 @@
 # nori's recipe for F-Droid. The one to submit to https://gitlab.com/fdroid/fdroiddata, as
 # metadata/com.norifm.nori.yml, comes from this file with a release's version and commit filled in:
 #   python3 tools/fdroid.py --recipe v1.4.0 > com.norifm.nori.yml
-# 1.4.0 is the first release with this app id (docs/developers/app-stores.md). Once the recipe is merged there, F-Droid's bot
+# 1.4.0 is the first release with this app id. Once the recipe is merged there, F-Droid's bot
 # adds later releases to their copy, and the versions here don't matter. F-Droid builds each tag once per ABI
 # and signs the APKs with its own key; the listing comes from fastlane/ in this repository.
 AntiFeatures:

@@ -210,7 +210,7 @@ single-ABI build, Gradle computes `versionCode` as the release code times ten pl
 
 `packaging/fdroid/com.norifm.nori.yml` is the recipe kept in F-Droid's
 [fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/com.norifm.nori.yml`. For the first
-submission, see [App stores](app-stores.md). After that, F-Droid's bot adds each new release tag to it
+submission, `python3 tools/fdroid.py --recipe v1.4.0` prints it for that release. After that, F-Droid's bot adds each new release tag to it
 there. Change it here first, then send the change to fdroiddata. Check it with `fdroid lint` and
 `fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
 
@@ -810,7 +810,8 @@ The publisher checks every checksum, and requires every selected platform before
 Linux desktop metadata lives in `packaging/linux/` (`com.norifm.nori.desktop`, `com.norifm.nori.metainfo.xml`,
 and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The offline
 source-build manifest lives in `packaging/flatpak/`. It serves our releases and CI. The Flathub submission
-needs its own manifest, written by a person: see [App stores](app-stores.md).
+needs its own manifest, written by a person: Flathub
+[forbids AI-assisted ones](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
 
 - `packaging/flatpak/com.norifm.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
   `org.gnome.Platform//51` (`org.gnome.Sdk//51` with the `rust-stable` and `llvm22` extensions). Skia is
