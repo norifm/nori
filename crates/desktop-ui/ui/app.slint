@@ -831,10 +831,12 @@ export global Sketch {
     out property <float> at: mod(animation-tick() / 1ms, root.pass / 1ms) / (root.pass / 1ms);
 }
 
-// A visible playing glyph reads the display clock while the music moves.
+// Whether the music moves, and the playing glyph's clock in seconds, which steps on while a glyph reads it
+// (app.rs `playing_clock`).
 export global Playing {
     in property <bool> advancing;
-    out property <float> clock: animation-tick() / 1s;
+    in-out property <float> clock;
+    pure callback now() -> float;
 }
 
 // The song playing's glyph, as Android's: four bars at speeds that never fall into step, moving with the
@@ -843,7 +845,7 @@ component PlayingBars inherits Rectangle {
     in property <color> colour;
     property <length> bar: self.width / 7;
     for i in 4: Rectangle {
-        property <float> level: Playing.advancing ? 0.5 + 0.5 * sin((Playing.clock * (5.1 + i * 1.3) + i * 1.7) * 1rad) : [0.35, 0.8, 0.5, 0.65][i];
+        property <float> level: Playing.advancing ? 0.5 + 0.5 * sin((Playing.now() * (5.1 + i * 1.3) + i * 1.7) * 1rad) : [0.35, 0.8, 0.5, 0.65][i];
         x: i * root.bar * 2;
         width: root.bar;
         height: root.height * (0.28 + 0.72 * self.level);
@@ -2003,7 +2005,9 @@ component Bar inherits Rectangle {
         root.previous = root.value;
     }
     changed value => {
-        root.transition = !Motion.reduced && (!root.progress || abs(root.value - root.previous) * root.width >= 1px) ? root.settling : 0ms;
+        // Playback moves it a pixel or so at a time (`nori_look::motion::step_px`): gliding there too would
+        // redraw a layer on every frame of the display for as long as a song plays. A seek goes further.
+        root.transition = !Motion.reduced && (!root.progress || abs(root.value - root.previous) * root.width >= 3px) ? root.settling : 0ms;
         root.previous = root.value;
     }
     in property <length> thin: 3px;
@@ -2958,6 +2962,33 @@ component Moving inherits ResultFace {
         root.seen = root.at;
     }
     init => { root.seen = root.at; }
+}
+
+// Which rows of a long list are drawn, of `length` rows `step` high in a page that scrolls: those between `from`
+// and `to` in the list, in `slots` elements that stay. Row i has slot i mod slots, so scrolling hands an element
+// the row that comes into sight in place of the one that left, whatever the list's length; an element for each
+// row, even an empty one, made a list of thousands slow to open and every frame of its scrolling.
+component RowSlots inherits Rectangle {
+    in property <int> length;
+    in property <length> step;
+    in property <length> from;
+    in property <length> to;
+    // The most `to` is past `from`. Not worked out from them: they move with every scroll, and a repeater makes
+    // its elements anew whenever its count is worked out again.
+    in property <length> span;
+    out property <int> first: clamp(floor(root.from / root.step), 0, root.length);
+    out property <int> end: clamp(ceil(root.to / root.step), root.first, root.length);
+    property <int> need: ceil(root.span / root.step) + 2;
+    out property <int> slots;
+    init => { root.slots = root.need; }
+    changed need => { root.slots = max(root.slots, root.need); }
+    // The row in `slot`.
+    public pure function at(slot: int) -> int {
+        root.first + mod(slot - mod(root.first, root.slots) + root.slots, root.slots)
+    }
+    visible: false;
+    width: 0;
+    height: 0;
 }
 
 // A page's song row that the page's newer answer moves (`SongRow::shift`, `SongRow::new`): one it kept
@@ -14836,10 +14867,20 @@ export component AppWindow inherits Window {
                                     y: 0;
                                     height: liked-songs.head;
                                 }
-                                for s[i] in root.songs: Rectangle {
-                                    y: liked-songs.head + i * 56px;
+                                liked-songs-seen := RowSlots {
+                                    length: root.songs.length;
+                                    step: 56px;
+                                    from: liked-songs.seen-from;
+                                    to: liked-songs.seen-to;
+                                    span: favorites-flick.height + 800px;
+                                }
+                                for slot in liked-songs-seen.slots: Rectangle {
+                                    property <int> i: liked-songs-seen.at(slot);
+                                    property <SongRow> s: root.songs[self.i];
+                                    y: liked-songs.head + self.i * 56px;
                                     height: 56px;
-                                    if (i + 1) * 56px > liked-songs.seen-from && i * 56px < liked-songs.seen-to: SongLine {
+                                    visible: self.i < liked-songs-seen.end;
+                                    if self.i < root.songs.length: SongLine {
                                         x: root.page-gutter - 8px;
                                         width: parent.width - 2 * self.x;
                                         song: s;
@@ -15109,25 +15150,36 @@ export component AppWindow inherits Window {
                                     y: folder-song-rows.top-gap;
                                     height: folder-song-rows.head;
                                 }
-                                for s[i] in root.folder-songs: Rectangle {
+                                // The row the keys chose comes into view.
+                                property <int> picked: KeyPick.section == 1 ? KeyPick.at - root.folder-children.length : -1;
+                                changed picked => {
+                                    if self.picked >= 0 && self.picked < root.folder-songs.length {
+                                        folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y + self.top-gap + self.head + self.picked * 56px - folder-flick.absolute-position.y - folder-flick.content-y, 56px, 0, Chrome.bottom-room);
+                                    }
+                                }
+                                folder-songs-seen := RowSlots {
+                                    length: root.folder-songs.length;
+                                    step: 56px;
+                                    from: folder-song-rows.seen-from;
+                                    to: folder-song-rows.seen-to;
+                                    span: folder-flick.height + 800px;
+                                }
+                                for slot in folder-songs-seen.slots: Rectangle {
+                                    property <int> i: folder-songs-seen.at(slot);
+                                    property <SongRow> s: root.folder-songs[self.i];
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    y: folder-song-rows.top-gap + folder-song-rows.head + i * 56px;
+                                    y: folder-song-rows.top-gap + folder-song-rows.head + self.i * 56px;
                                     height: 56px;
-                                    property <bool> picked: KeyPick.section == 1 && KeyPick.at == root.folder-children.length + i;
-                                    changed picked => {
-                                        if self.picked {
-                                            folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
-                                        }
-                                    }
-                                    if (i + 1) * 56px > folder-song-rows.seen-from && i * 56px < folder-song-rows.seen-to: SongLine {
+                                    visible: self.i < folder-songs-seen.end;
+                                    if self.i < root.folder-songs.length: SongLine {
                                         width: parent.width;
                                         song: s;
                                         number: s.index + 1;
                                         table: folder-song-rows.table;
                                         show-album: folder-song-rows.table;
                                         thumb: true;
-                                        picked: parent.picked;
+                                        picked: folder-song-rows.picked == i;
                                         picture: root.art(s.art, 0, root.covers-rev);
                                         menu-picture: root.art(s.art, 0, root.covers-rev);
                                         play => { root.song(6, s.index, s.id, -1); }
@@ -15665,10 +15717,20 @@ export component AppWindow inherits Window {
                                     y: 0;
                                     height: kept-songs.head;
                                 }
-                                for s[i] in root.songs: Rectangle {
-                                    y: kept-songs.head + i * 56px;
+                                kept-songs-seen := RowSlots {
+                                    length: root.songs.length;
+                                    step: 56px;
+                                    from: kept-songs.seen-from;
+                                    to: kept-songs.seen-to;
+                                    span: downloads-flick.height + 800px;
+                                }
+                                for slot in kept-songs-seen.slots: Rectangle {
+                                    property <int> i: kept-songs-seen.at(slot);
+                                    property <SongRow> s: root.songs[self.i];
+                                    y: kept-songs.head + self.i * 56px;
                                     height: 56px;
-                                    if (i + 1) * 56px > kept-songs.seen-from && i * 56px < kept-songs.seen-to: SongLine {
+                                    visible: self.i < kept-songs-seen.end;
+                                    if self.i < root.songs.length: SongLine {
                                         x: root.page-gutter - 8px;
                                         width: parent.width - 2 * self.x;
                                         song: s;
@@ -16038,7 +16100,8 @@ export component AppWindow inherits Window {
                                     // A playlist's and an artist's songs come from many albums: each row shows its cover and album.
                                     property <bool> mixed: root.page-kind != PageLayout.album;
                                     property <length> row-h: self.mixed ? 56px : 44px;
-                                    // Only the row being dragged stays alive beyond the visible range.
+                                    // Only the row being dragged stays beyond the rows in sight: it keeps its slot, and the row in sight
+                                    // whose slot that is (`lost`) takes a spare one.
                                     property <int> from: -1;
                                     property <int> revision;
                                     property <length> start;
@@ -16106,18 +16169,30 @@ export component AppWindow inherits Window {
                                         y: 0;
                                         height: song-rows.head;
                                     }
-                                    for s[i] in root.page-songs: SlidingRow {
-                                        song: s;
+                                    page-songs-seen := RowSlots {
+                                        length: root.page-songs.length;
                                         step: song-rows.row-h;
-                                        property <bool> held: song-rows.dragging && song-rows.from == i;
+                                        from: song-rows.seen-from;
+                                        to: song-rows.seen-to;
+                                        span: page-flick.height + 800px;
+                                    }
+                                    property <int> held-slot: self.from >= 0 ? mod(self.from, page-songs-seen.slots) : -1;
+                                    property <int> lost: self.from >= 0 && page-songs-seen.at(self.held-slot) != self.from ? page-songs-seen.at(self.held-slot) : -1;
+                                    for slot in page-songs-seen.slots + 1: SlidingRow {
+                                        property <int> i: slot == page-songs-seen.slots ? song-rows.lost : slot == song-rows.held-slot ? song-rows.from : page-songs-seen.at(slot);
+                                        property <SongRow> s: root.page-songs[self.i];
+                                        song: self.s;
+                                        step: song-rows.row-h;
+                                        visible: self.held || (self.i >= page-songs-seen.first && self.i < page-songs-seen.end);
+                                        property <bool> held: song-rows.dragging && song-rows.from == self.i;
                                         property <length> shift: !song-rows.dragging ? 0px
-                                            : i > song-rows.from && i <= song-rows.target ? -song-rows.row-h
-                                            : i < song-rows.from && i >= song-rows.target ? song-rows.row-h : 0px;
+                                            : self.i > song-rows.from && self.i <= song-rows.target ? -song-rows.row-h
+                                            : self.i < song-rows.from && self.i >= song-rows.target ? song-rows.row-h : 0px;
                                         animate shift { duration: 160ms; enabled: song-rows.dragging && !Motion.reduced; easing: ease-out; }
-                                        y: song-rows.head + i * song-rows.row-h + self.dy + (self.held ? song-rows.dy : self.shift);
+                                        y: song-rows.head + self.i * song-rows.row-h + self.dy + (self.held ? song-rows.dy : self.shift);
                                         z: self.held ? 1 : 0;
                                         height: song-rows.row-h;
-                                        if self.held || ((i + 1) * song-rows.row-h > song-rows.seen-from && i * song-rows.row-h < song-rows.seen-to): SongLine {
+                                        if self.i >= 0 && self.i < root.page-songs.length: SongLine {
                                             width: parent.width;
                                             movable: root.page-reorderable;
                                             lifted: parent.held;
