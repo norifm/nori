@@ -23,5 +23,10 @@ A touchscreen press can be cancelled while a Flickable is still deciding
 between a tap and a drag. In `input.rs`, an exit discards that delayed touch
 so the row cannot become pressed after the finger is gone.
 
+A ListView guesses the height of rows it has not made from those it has. Taken
+to the top in one step, a list with a taller row up there, such as the queue's
+with its captions, stopped short of it by the difference. In
+`model/repeater.rs`, such a step places the first row at the top edge.
+
 When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
-Linux and macOS. Remove each patch when upstream passes its tests.
+Linux and macOS, and `cargo test -p nori-desktop playing_bars_step`. Remove each patch when upstream passes its tests.

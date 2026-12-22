@@ -13448,15 +13448,13 @@ pub(crate) mod tests {
         frame();
         frame();
         assert!(playing.get_clock() == clock && !ui.window().has_active_animations(), "a playing row outside the viewport needs no frames");
-        // The list guesses the height of the rows it has not made, so one jump can stop short of the top.
-        for _ in 0..3 {
-            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(1100.0, 360.0), delta_x: 0.0, delta_y: 30_000.0,
-            });
-            settled(&ui);
-            settled(&ui);
-        }
-        assert_eq!(middle(&ui, "Track 1"), top, "scrolled back");
+        // One jump: the rows above, taller than those in sight, are not made yet.
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1100.0, 360.0), delta_x: 0.0, delta_y: 30_000.0,
+        });
+        settled(&ui);
+        settled(&ui);
+        assert_eq!(middle(&ui, "Track 1"), top, "scrolled back to the very top");
         let back = frame();
         assert!(frame().as_slice() != back.as_slice(), "back in view the bars move again");
     }
