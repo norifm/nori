@@ -47,7 +47,8 @@ impl Client {
     pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
-        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars).collect(), marked).await
+        // A paired device's library is asked only when shown: its songs carry their marks already.
+        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars && !c.core.provider.read().hosted).collect(), marked).await
     }
 
     /// [`Client::queue_favourites`] of the sources it could not reach, asked as the network comes back:
@@ -150,7 +151,7 @@ impl Client {
         for (source, c) in sources {
             let takes = songs.iter().all(|s| s.source == source);
             // Those that can't take the songs show only to say so: one that can't be read is left out.
-            let listed = match c.own_playlists_held(takes).await {
+            let listed = match c.own_playlists_held(takes.then_some(songs.as_slice())).await {
                 Err(_) if !takes => Vec::new(),
                 listed => listed?,
             };
@@ -220,21 +221,34 @@ impl Client {
     }
 
     /// The playlists of this client's own source that the signed-in account may change, each with its
-    /// songs when `read` (None: not read, or they could not be).
-    async fn own_playlists_held(&self, read: bool) -> NetResult<Vec<(crate::Playlist, Option<Vec<Song>>)>> {
+    /// matching songs, or None when not asked or unreadable.
+    async fn own_playlists_held(&self, selected: Option<&[Song]>) -> NetResult<Vec<(crate::Playlist, Option<Vec<Song>>)>> {
         let playlists = self.core.rules().playlists;
         if !playlists {
             return Ok(Vec::new());
         }
         // A provider without a Subsonic account names no user: its own playlists name no owner.
         let user = self.core.account.read().as_ref().map(|a| a.user.clone()).unwrap_or_default();
+        let edited = |mut p: crate::Playlist, songs| {
+            if p.changed_ms.is_none() {
+                let key = self.playlist_key(&p.id)?;
+                p.changed_ms = self.core.kv_get(&format!("edited:{key}")).and_then(|at| at.parse().ok());
+            }
+            Some((p, songs))
+        };
+        if let Some(songs) = selected.filter(|s| !s.is_empty() && self.core.paired_files()) {
+            if let Some(lists) = crate::providers::hosted::playlist_matches(self, songs).await? {
+                return Ok(lists.into_iter().filter(|(p, _)| crate::menus::playlist_editable(p, &user, playlists))
+                    .filter_map(|(p, songs)| edited(p, Some(songs))).collect());
+            }
+        }
         let Some(Page::Playlists { v }) = self.cached_or_fetched(Read::PlaylistList).await? else { return Ok(Vec::new()) };
         let mine: Vec<_> = v.into_iter().filter(|p| crate::menus::playlist_editable(p, &user, playlists)).collect();
-        if !read {
+        if selected.is_none() {
             return Ok(mine.into_iter().map(|p| (p, None)).collect());
         }
         let pages = futures_util::future::join_all(mine.iter().map(|p| self.picker_page(p))).await;
-        Ok(mine.into_iter().zip(pages).filter_map(|(mut p, page)| {
+        Ok(mine.into_iter().zip(pages).filter_map(|(p, page)| {
             let songs = if let Ok(Some(Page::PlaylistPage { v })) = page {
                 if !crate::menus::playlist_editable(&v.playlist, &user, playlists) {
                     return None;
@@ -243,12 +257,7 @@ impl Client {
             } else {
                 None
             };
-            // A local edit can rank an undated playlist, but cannot validate a cached page.
-            if p.changed_ms.is_none() {
-                let key = self.playlist_key(&p.id)?;
-                p.changed_ms = self.core.kv_get(&format!("edited:{key}")).and_then(|at| at.parse().ok());
-            }
-            Some((p, songs))
+            edited(p, songs)
         }).collect())
     }
 

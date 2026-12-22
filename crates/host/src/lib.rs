@@ -14,6 +14,8 @@ mod lyrics;
 mod macbt;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 pub use macbt::beside_main_run_loop;
+#[cfg(feature = "desktop")]
+mod netwatch;
 pub mod pages;
 pub mod player;
 #[cfg(feature = "desktop")]
@@ -23,6 +25,8 @@ mod destination;
 pub mod session;
 pub mod support;
 mod sleep;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod sync;
 mod tuning;
 
 use std::path::Path;
@@ -44,9 +48,11 @@ use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
 
-/// Whether a store installed this build (Flatpak, Nix): its updates come from there, and nori checks for none.
+/// Whether a store installed this build (Flatpak, Nix, a distribution's package): its updates come from
+/// there, and nori checks for none. A package in `/usr/bin` looks like nori's own `.deb` once installed, so
+/// its build sets `NORI_STORE_BUILD`.
 pub fn store_build() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
+    option_env!("NORI_STORE_BUILD").is_some() || std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
 }
 
 /// The database shared by all profiles and the settings.
@@ -209,21 +215,16 @@ pub fn jam_join(transport: Arc<dyn nori_core::transport::Transport>, settings: &
 /// profile before it. The account's profile active until now is opened again by [`jam_left`].
 pub fn jam_joined(settings: &Settings, pass: JamPass, name: &str) -> SavedServer {
     nori_core::remote::jam_joining(settings);
-    let prefs = settings.current().unwrap_or_default();
-    let guest = nori_core::remote::jam_profile(pass, prefs.active_server().cloned(), nori_core::settings::new_server_id(), name.into());
-    settings.put(nori_core::providers::profile_activated(prefs, guest.clone()));
+    let joining = settings.prefs(|p| p.active_server().cloned());
+    let guest = nori_core::remote::jam_profile(pass, joining, nori_core::settings::new_server_id(), name.into());
+    settings.change(|prefs| nori_core::providers::profile_activated(prefs.clone(), guest.clone()));
     guest
 }
 
 /// Drops the jam's guest profile; the profile to open now: the one open before the jam, else the first
 /// one saved, else none (the login).
 pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
-    let mut prefs = settings.current().unwrap_or_default();
-    let list = nori_core::remote::jam_return(settings, nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: prefs.active_server_id.clone() });
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    let back = prefs.active_server().cloned();
-    settings.put(prefs);
-    back
+    nori_core::remote::leave_guest_profile(settings)
 }
 
 /// A server named on the command line (`--url`, `--user`, `--password`).
@@ -381,6 +382,16 @@ pub fn forget_profile(data: &Path, id: &str, settings: &Settings) -> Result<(), 
     let names = nori_core::transfers::profile_download_names(&db, id).map_err(|e| format!("the database: {e}"))?;
     nori_engine::Store::remove_downloads(&music_dir(data), settings, &names).map_err(|e| format!("the downloads: {e}"))?;
     nori_core::transfers::profile_forget(&db, id).map_err(|e| format!("the database: {e}"))
+}
+
+/// [`forget_profile`] on a thread of its own, its failure logged.
+pub fn forget_profile_later(data: &Path, id: String, settings: Arc<Settings>) {
+    let data = data.to_path_buf();
+    spawn("nori-forget", move || {
+        if let Err(e) = forget_profile(&data, &id, &settings) {
+            nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
+        }
+    });
 }
 
 /// Runs `f` on a named thread.

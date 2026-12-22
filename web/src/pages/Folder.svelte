@@ -21,7 +21,7 @@
   const caption = $derived(dir ? W.folderCaption(folders.length, songs.length, seconds) : "");
 </script>
 
-<Page title={dir ? W.folderTitle(dir.name) : ""} back sketch="Songs" ready={!!dir} error={page.error}>
+<Page libraryPage title={dir ? W.folderTitle(dir.name) : ""} back sketch="Songs" ready={!!dir} error={page.error}>
   {#if caption}
     <div class="caption" {...folderMark(id, dir ? W.folderTitle(dir.name) : "", { source })}>{caption}</div>
   {/if}

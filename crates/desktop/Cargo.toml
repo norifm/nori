@@ -74,7 +74,7 @@ muda = { version = "0.19", default-features = false }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSApplication", "NSImage", "NSEvent", "block2", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSBundle", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSBundle", "NSNotification", "NSString"] }
 
 [build-dependencies]
 nori-windows-res = { path = "../windows-res" }

@@ -230,7 +230,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         val step = dev.nori.music.ffi.welcomeOn(_welcome.value, event)
         _welcome.value = step.flow
         if (step.then == dev.nori.music.ffi.WelcomeDo.Questions) {
-            _setup.value = SetupUi(dev.nori.music.ffi.settings.setupSteps(mobileData))
+            _setup.value = SetupUi(dev.nori.music.ffi.settings.setupSteps(mobileData, pairs = !nori.sync.paired.value))
             loadSetupCovers()
             _welcome.value = WELCOME
         }
@@ -290,12 +290,18 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Whether the settings action [action] asks first, and what it says; null for one done at once. */
     fun actionAsks(action: String, res: android.content.res.Resources): ActionAsk? = settingsActionAsks(res, action, settingsFacts.value)
 
+    /** Files a paired device serves. Switching sync off does not move them onto the phone. */
+    val librariesElsewhere = prefs.map { p -> p.servers.filter { it.kind == dev.nori.music.ffi.settings.ServerKind.Local }.map { it.id } }
+        .distinctUntilChanged()
+        .map { ids -> if (ids.isEmpty()) emptySet() else logged("file profiles") { nori.sync.call { it.librariesElsewhere().toSet() } } ?: emptySet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     /** What a settings page depends on besides the settings, from this platform. */
     val settingsFacts: StateFlow<SettingsFacts> by lazy {
-        combine(combine(dac, _sync, _storage, _folders, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
+        combine(combine(dac, _sync, _storage, _folders, librariesElsewhere, ::factsOf), update, nori.plugins.names, _backup, _folded) { f, u, names, b, folded -> f.copy(update = u, installsUpdates = nori.updates.installs, pluginNames = names, backup = b, folded = folded) }
             .stateIn(
                 viewModelScope, SharingStarted.WhileSubscribed(5_000),
-                factsOf(dac.value, _sync.value, _storage.value, _folders.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
+                factsOf(dac.value, _sync.value, _storage.value, _folders.value, librariesElsewhere.value).copy(update = update.value, installsUpdates = nori.updates.installs, pluginNames = nori.plugins.names.value, backup = _backup.value, folded = _folded.value),
             )
     }
 
@@ -305,11 +311,12 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** Folds group [id] on the profiles page, or opens it again. */
     fun foldGroup(id: String) = _folded.update { if (id in it) it - id else it + id }
 
-    private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>) = SettingsFacts(
+    private fun factsOf(d: DacState, s: SyncUi, st: StorageUi, folders: List<MusicFolder>, elsewhere: Set<String>) = SettingsFacts(
         dac = d,
         sync = s,
         storage = st,
         folders = folders,
+        librariesElsewhere = elsewhere,
     )
 
     /** A row's setting changed: its name and the value picked, which the core reads and applies; false for a name or value it does not take. */
@@ -331,12 +338,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun apply(change: SettingChange) {
-        // The active server's own settings go through the server's update, which connects it again.
-        if (change.server) {
-            change.prefs.server?.let(nori::updateServer)
-            return
-        }
         took(change)
+        if (change.server) change.prefs.server?.let { nori.serverUpdated(it.id) }
     }
 
     private fun took(change: SettingChange) {
@@ -366,6 +369,8 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         }
         val r = nori.plugins.restore(file, password)
         took(r.settings)
+        // The backup brings its sync and sync server settings, never the pairing.
+        nori.sync.settingsChanged()
         if (r.settings.server) r.settings.prefs.server?.let(nori::activate)
         BackupUi.Restored(r)
     }
@@ -603,6 +608,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     private val _account = MutableStateFlow(AccountUi())
     val account: StateFlow<AccountUi> = _account
+
+    /** A sign-in profile sync refused, being to another account than the profile syncs with. */
+    val otherAccount: StateFlow<dev.nori.music.OtherAccount?> = nori.otherAccount
 
     /** The open profile's rules as its core reports them; [rules] reads them. */
     val reportedRules = nori.reportedRules
@@ -860,23 +868,21 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Saved profiles [onto] and [id], in no group, as a new group called [name] in [onto]'s place. */
     fun groupProfiles(onto: String, id: String, name: String) =
-        nori.sourcesChanged(dev.nori.music.ffi.settings.serversGrouped(prefs.value.serverList(), onto, id, name.trim()))
+        nori.sourcesChanged { list -> dev.nori.music.ffi.settings.serversGrouped(list, onto, id, name.trim()) }
 
     /** A new group called [name], an empty folder after the profiles. */
     fun newGroup(name: String) {
-        val list = prefs.value.serverList()
-        nori.sourcesChanged(list.copy(servers = list.servers + dev.nori.music.ffi.settings.groupNew(name, emptyList())))
+        val group = dev.nori.music.ffi.settings.groupNew(name, emptyList())
+        nori.sourcesChanged { list -> list.copy(servers = list.servers + group) }
     }
 
     private fun changeProfile(id: String, change: (SavedServer) -> SavedServer) {
-        val list = prefs.value.serverList()
-        nori.sourcesChanged(list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }))
+        nori.sourcesChanged { list -> list.copy(servers = list.servers.map { if (it.id == id) change(it) else it }) }
     }
 
     /** The form open changes a saved profile ([dev.nori.music.ffi.AddEvent.Edit]) rather than adding one. */
     private var editingSaved = false
 
-    fun updateServer(profile: SavedServer) = nori.updateServer(profile)
     fun setProfileIcon(profile: SavedServer, icon: dev.nori.music.ffi.settings.ProfileIcon) = nori.setProfileIcon(profile, icon)
 
     /** Where the profiles' own pictures are kept (`profile_picture`), the app's files. */
@@ -948,7 +954,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [profile] saved with [account] in place of its namesake, or added. */
     fun putScrobbler(profile: SavedServer, account: dev.nori.music.ffi.settings.SavedScrobbler) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerPut(profile, account))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobblerPut(it, account) }
 
     /**
      * Whether [profile] is told what plays itself, so its scrobbling list starts with it: the open
@@ -959,11 +965,11 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [profile] saved with its server told what plays, or not. */
     fun switchServerScrobble(profile: SavedServer, on: Boolean) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobbleSwitched(profile, on))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobbleSwitched(it, on) }
 
     /** [profile] saved without account [id]. */
     fun removeScrobbler(profile: SavedServer, id: String) =
-        nori.setScrobblers(dev.nori.music.ffi.settings.profileScrobblerRemoved(profile, id))
+        nori.editProfile(profile.id) { dev.nori.music.ffi.settings.profileScrobblerRemoved(it, id) }
     fun renameProfile(profile: SavedServer, name: String) = nori.renameProfile(profile, name)
 
     /** Group [profile]'s items showing the member each comes from, or not. */
@@ -1150,6 +1156,23 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The user closed what the repair said: it is not said again. */
     fun repairShown() {
         viewModelScope.launch(Dispatchers.IO) { nori.settings.repairSaid() }
+    }
+
+    private val _unpaired = MutableStateFlow<String?>(null)
+    /** The device that unpaired this one (the core's `unpaired_by`): said until the user closes it or pairs again. */
+    val unpaired: StateFlow<String?> = _unpaired
+
+    // Read again whenever sync says something changed or happened: being unpaired, or paired again.
+    init {
+        viewModelScope.launch {
+            merge(nori.sync.changes, nori.sync.events).collect { _unpaired.value = logged("unpaired notice") { nori.sync.call { it.unpairedBy() } } }
+        }
+    }
+
+    /** The user closed the notice that another device unpaired this one: it is not said again. */
+    fun unpairedShown() {
+        _unpaired.value = null
+        nori.sync.post { it.unpairedSeen() }
     }
 
     /** What to say about the device that just connected; only while it is still the one playing. */

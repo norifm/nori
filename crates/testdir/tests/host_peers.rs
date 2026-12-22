@@ -20,7 +20,8 @@ fn scripts_start_host_clients_only_on_the_silent_output() {
     for entry in fs::read_dir(&tools).expect("tools/") {
         let path = entry.expect("an entry").path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-        if !name.ends_with(".sh") || name == "e2e-lib.sh" {
+        // sync-check.sh runs nori-cli only as --sync, which opens no sound card (tools/sync-check.py).
+        if !name.ends_with(".sh") || name == "e2e-lib.sh" || name == "sync-check.sh" {
             continue;
         }
         let text = fs::read_to_string(&path).expect("a script");

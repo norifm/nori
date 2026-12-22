@@ -194,6 +194,17 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     }
 
     /**
+     * The sync server's WebSockets: the one pool, none of a profile's TLS options (the sync server is no
+     * profile's server). Never forward a room URL to a redirect target. The core times the welcome.
+     */
+    val sockets: OkHttpClient by lazy {
+        build(null) { Hosts(null) }.newBuilder()
+            .followRedirects(false)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /**
      * Asked once per track, when its quality is chosen. A registered network callback would be woken
      * for every signal-strength change for as long as the process lives; this costs one binder call.
      */
@@ -606,7 +617,7 @@ fun NetException.lift(): Exception = when (this) {
     is NetException.Api -> CoreException.Api(code, reason)
     is NetException.Parse -> CoreException.Parse(reason)
     is NetException.Db -> CoreException.Db(reason)
-    is NetException.LocalScan, is NetException.PlaylistReadOnly -> this
+    is NetException.LocalScan, is NetException.PlaylistReadOnly, is NetException.PlaylistChanged, is NetException.LibraryUnconfirmed -> this
 }
 
 /** Runs a call into the core's client, turning its failures into the platform's exceptions. */

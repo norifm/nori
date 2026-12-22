@@ -703,8 +703,8 @@ private val SHEET_GLYPH_ICON = 20.dp
 private val SHEET_GLYPH_END = SHEET_INSET - (SHEET_GLYPH - SHEET_GLYPH_ICON) / 2
 
 /**
- * A link to a song, album or playlist, set before it is made: how long it works and whether whoever opens
- * it may download. Share link has the server make it and hands it to the system's share sheet.
+ * A link to a song, album or playlist, set before it is made: how long it works, whether whoever opens
+ * it may download, and whether it opens in nori. Share link has it made and hands it to the system's share sheet.
  */
 @Composable
 fun ShareSheet(actions: ActionsViewModel) {
@@ -713,6 +713,7 @@ fun ShareSheet(actions: ActionsViewModel) {
     NoriSheet(asked, actions::closeShare) { item ->
         var lasts by remember(item) { mutableStateOf(dev.nori.music.ffi.ShareLasts.YEAR) }
         var downloads by remember(item) { mutableStateOf(false) }
+        var inNori by remember(item) { mutableStateOf(actions.shareInNori.value) }
         Column(Modifier.windowInsetsPadding(gestureBarRoom).padding(bottom = 12.dp)) {
             SheetHead(item.cover, item.title, item.line)
             HeadLine()
@@ -724,12 +725,16 @@ fun ShareSheet(actions: ActionsViewModel) {
             ) { lasts = choices[it] }
             SheetGroup {
                 GroupRow(
-                    say.shareDownloads, { downloads = !downloads }, Modifier.testTag("share-downloads"), divider = false, minHeight = SHEET_ROW,
+                    say.shareDownloads, { downloads = !downloads }, Modifier.testTag("share-downloads"), minHeight = SHEET_ROW,
                     trailing = { NoriSwitch(downloads, { downloads = it }) },
+                )
+                GroupRow(
+                    say.openInNori, { inNori = !inNori }, Modifier.testTag("share-in-nori"), divider = false, minHeight = SHEET_ROW,
+                    trailing = { NoriSwitch(inNori, { inNori = it }) },
                 )
             }
             PillButton(
-                say.shareLinkButton, Iconoir.ShareIos, { actions.share(item, lasts, downloads) },
+                say.shareLinkButton, Iconoir.ShareIos, { actions.share(item, lasts, downloads, inNori) },
                 Modifier.fillMaxWidth().padding(start = SHEET_SIDE, end = SHEET_SIDE, top = SHEET_SIDE).testTag("share-link"),
                 prominent = true, enabled = !making,
             )
