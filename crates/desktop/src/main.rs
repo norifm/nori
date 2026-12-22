@@ -19,6 +19,7 @@ mod local_api;
 #[cfg(test)]
 mod long_lists;
 mod look;
+mod onboard;
 mod lyrics;
 #[cfg(target_os = "macos")]
 mod macos_links;

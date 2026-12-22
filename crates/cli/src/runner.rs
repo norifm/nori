@@ -1869,7 +1869,14 @@ impl Runner {
                 });
             }
             Cmd::AnalyseDownloads => s.analyse_downloads(),
-            Cmd::SoundPage(page, on) => s.sound_page(page, on),
+            Cmd::SoundPage(page, on) => {
+                // Opening the Equalizer reads the device again.
+                if on && page == nori_core::tuning::SoundPage::Equalizer {
+                    crate::onboard::run(s, crate::onboard::OnboardCmd::Read);
+                }
+                s.sound_page(page, on)
+            }
+            Cmd::OnboardEq(c) => crate::onboard::run(s, c),
             Cmd::SearchTyped(text) => {
                 let v = s.search_typed(&text);
                 app.search.view = Some(v);

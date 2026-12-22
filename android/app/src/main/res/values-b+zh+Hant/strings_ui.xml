@@ -1123,6 +1123,7 @@
     <string name="plugins_may_bluetooth">存取藍牙裝置</string>
     <string name="plugins_allow_bluetooth">允許藍牙</string>
     <string name="plugins_may_usb">存取 USB 音訊裝置</string>
+    <string name="plugins_may_usb_save">經你確認後向其儲存等化器設定</string>
     <string name="plugins_allow_usb">允許存取 USB</string>
     <string name="device_noise_off">標準</string>
     <string name="device_noise_canceling">降噪</string>

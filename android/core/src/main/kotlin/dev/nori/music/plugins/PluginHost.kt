@@ -327,6 +327,9 @@ class PluginHost(
     /** Whether a device plugin [id] speaks to over USB is attached without Android's permission. */
     suspend fun usbWaits(id: String): Boolean = withContext(Dispatchers.IO) { plugins.usbWaiting(id).isNotEmpty() }
 
+    /** The playing device's own equalizer, through the plugin speaking for it; [listener] hears each change. Opens the plugins: never on the main thread. */
+    fun onboardEq(listener: dev.nori.music.ffi.devices.OnboardListener): dev.nori.music.ffi.devices.OnboardEq = plugins.onboardEq(settings.core, listener)
+
     /** Android asks for each such device; whether all may be opened now. */
     suspend fun askUsb(id: String): Boolean = withContext(Dispatchers.IO) { plugins.askUsb(id) }
 

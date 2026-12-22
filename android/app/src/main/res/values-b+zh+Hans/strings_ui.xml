@@ -1123,6 +1123,7 @@
     <string name="plugins_may_bluetooth">访问蓝牙设备</string>
     <string name="plugins_allow_bluetooth">允许蓝牙</string>
     <string name="plugins_may_usb">访问 USB 音频设备</string>
+    <string name="plugins_may_usb_save">经你确认后向其保存均衡器设置</string>
     <string name="plugins_allow_usb">允许 USB 访问</string>
     <string name="device_noise_off">标准</string>
     <string name="device_noise_canceling">降噪</string>

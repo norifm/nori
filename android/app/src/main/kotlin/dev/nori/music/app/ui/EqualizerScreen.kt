@@ -87,7 +87,9 @@ private val ranges get() = EQ.eqRanges
 @Composable
 fun EqualizerScreen(vm: SettingsViewModel) {
     val p by vm.prefs.collectAsStateWithLifecycle()
-    LifecycleStartEffect(vm) { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, false) } }
+    val device by vm.onboard.view.collectAsStateWithLifecycle()
+    // Opened, it reads again what the playing device holds.
+    LifecycleStartEffect(vm) { vm.onboard.refresh(); vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, true); onStopOrDispose { vm.soundPageShown(dev.nori.music.ffi.queue.SoundPage.EQUALIZER, false) } }
     var headphones by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
 
@@ -96,109 +98,112 @@ fun EqualizerScreen(vm: SettingsViewModel) {
 
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = LocalChromeInset.current)) {
         LargeTitle(say.equalizer, Modifier.padding(end = Space.gutter - Space.tight)) {
-            NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
+            if (!device.onDevice) NoriSwitch(p.eqEnabled, { on -> vm.update { it.copy(eqEnabled = on) } })
         }
         var showProfiles by remember { mutableStateOf(false) }
         GroupCard {
             GroupRow(say.profiles, { showProfiles = true }, icon = Iconoir.MusicNote, chevron = true, divider = false)
         }
         Spacer(Modifier.height(8.dp))
-        // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
-        // move, the limiter says it is on, and nothing whatsoever happens to the sound.
-        val dac by vm.dac.collectAsStateWithLifecycle()
-        val bypass = remember(dac.bitPerfect, p.soundBypass, say) { dev.nori.music.ffi.settings.eqBypass(dac.bitPerfect, p.soundBypass)?.let(say::eqBypass) }
-        if (bypass != null) Surface(
-            shape = CardShape, color = MaterialTheme.colorScheme.errorContainer,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
-        ) {
-            Text(bypass, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
-        }
-
-        val graphic = p.eqMode == EqMode.GRAPHIC
-        val modeLine = remember { SlidingUnderlineState() }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).slidingUnderline(modeLine, if (graphic) 0 else 1)) {
-                Chip(say.eqGraphic, graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(0, it) }) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
-                Chip(say.eqParametric, !graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(1, it) }) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
-            }
-            ResetAction(vm, p)
-        }
-        if (graphic) {
-            val layouts = remember { dev.nori.music.ffi.settings.graphicLayouts().map { it.toInt() } }
-            val layoutLine = remember(layouts) { SlidingUnderlineState() }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()).slidingUnderline(layoutLine, layouts.indexOf(p.eqGraphic.size)),
-                horizontalArrangement = Arrangement.SpaceBetween,
+        OnboardEqualizer(vm, device)
+        // On the device, nori's own is out of the path and its editor would change nothing heard.
+        if (!device.onDevice) {
+            // Two settings switch the whole sample chain off. Without this the screen looks broken: bands
+            // move, the limiter says it is on, and nothing whatsoever happens to the sound.
+            val dac by vm.dac.collectAsStateWithLifecycle()
+            val bypass = remember(dac.bitPerfect, p.soundBypass, say) { dev.nori.music.ffi.settings.eqBypass(dac.bitPerfect, p.soundBypass)?.let(say::eqBypass) }
+            if (bypass != null) Surface(
+                shape = CardShape, color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 8.dp),
             ) {
-                layouts.forEachIndexed { index, count ->
-                    Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { layoutLine.placeLabel(index, it) }) {
-                        if (count != p.eqGraphic.size) vm.setEqLayout(count)
-                    }
-                }
+                Text(bypass, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
             }
-        }
-        val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
-        var open by remember { mutableStateOf(false) }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val color = MaterialTheme.colorScheme.surfaceContainer
-            Surface(onClick = { open = true }, modifier = Modifier.weight(1f).remoteRing(CardShape), shape = CardShape, color = color) {
-                val selected = current?.let { vm.presets.getOrNull(it) }
-                val name = selected?.let { say.preset(it.kind) } ?: say.customCurve
-                val label = say.presets
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    // Give the selected preset priority over the caption on a narrow phone or at large type sizes.
-                    val measure = rememberTextMeasurer()
-                    val labelStyle = MaterialTheme.typography.bodyMedium
-                    val valueStyle = MaterialTheme.typography.labelLarge
-                    val showLabel = measure.measure(label, labelStyle).size.width + measure.measure(name, valueStyle).size.width +
-                        with(LocalDensity.current) { 54.dp.roundToPx() } <= constraints.maxWidth
-                    Row(
-                        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp).then(if (showLabel) Modifier else Modifier.semantics { contentDescription = label }),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (showLabel) Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            name, Modifier.weight(1f), style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textAlign = if (showLabel) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start,
-                        )
-                        Icon(Iconoir.NavArrowDown, null, Modifier.size(18.dp))
-                    }
-                    NoriPopover(open, { open = false }, Modifier.widthIn(min = minOf(maxWidth, 280.dp))) {
-                        vm.presets.forEachIndexed { index, preset ->
-                            PopoverItem(say.preset(preset.kind), chosen = current == index) {
-                                open = false
-                                vm.applyPreset(preset)
-                            }
+
+            val graphic = p.eqMode == EqMode.GRAPHIC
+            val modeLine = remember { SlidingUnderlineState() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Space.gutter),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).slidingUnderline(modeLine, if (graphic) 0 else 1)) {
+                    Chip(say.eqGraphic, graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(0, it) }) { if (!graphic) vm.setEqMode(EqMode.GRAPHIC) }
+                    Chip(say.eqParametric, !graphic, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { modeLine.placeLabel(1, it) }) { if (graphic) vm.setEqMode(EqMode.PARAMETRIC) }
+                }
+                ResetAction(vm, p)
+            }
+            if (graphic) {
+                val layouts = remember { dev.nori.music.ffi.settings.graphicLayouts().map { it.toInt() } }
+                val layoutLine = remember(layouts) { SlidingUnderlineState() }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.gutter).horizontalScroll(rememberScrollState()).slidingUnderline(layoutLine, layouts.indexOf(p.eqGraphic.size)),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    layouts.forEachIndexed { index, count ->
+                        Chip(say.eqBandCount(count), count == p.eqGraphic.size, sidePadding = 10.dp, drawUnderline = false, onLabelPlaced = { layoutLine.placeLabel(index, it) }) {
+                            if (count != p.eqGraphic.size) vm.setEqLayout(count)
                         }
                     }
                 }
             }
-            Surface(onClick = { headphones = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
-                Icon(Iconoir.Headset, say.headphonePresets, Modifier.padding(11.dp))
+            val current by produceState<Int?>(null, p.eqMode, p.eqGraphic, p.eqBands) { value = vm.presetIndex(p) }
+            var open by remember { mutableStateOf(false) }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = GROUP_MARGIN),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val color = MaterialTheme.colorScheme.surfaceContainer
+                Surface(onClick = { open = true }, modifier = Modifier.weight(1f).remoteRing(CardShape), shape = CardShape, color = color) {
+                    val selected = current?.let { vm.presets.getOrNull(it) }
+                    val name = selected?.let { say.preset(it.kind) } ?: say.customCurve
+                    val label = say.presets
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        // Give the selected preset priority over the caption on a narrow phone or at large type sizes.
+                        val measure = rememberTextMeasurer()
+                        val labelStyle = MaterialTheme.typography.bodyMedium
+                        val valueStyle = MaterialTheme.typography.labelLarge
+                        val showLabel = measure.measure(label, labelStyle).size.width + measure.measure(name, valueStyle).size.width +
+                            with(LocalDensity.current) { 54.dp.roundToPx() } <= constraints.maxWidth
+                        Row(
+                            Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp).then(if (showLabel) Modifier else Modifier.semantics { contentDescription = label }),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (showLabel) Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                name, Modifier.weight(1f), style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                textAlign = if (showLabel) androidx.compose.ui.text.style.TextAlign.End else androidx.compose.ui.text.style.TextAlign.Start,
+                            )
+                            Icon(Iconoir.NavArrowDown, null, Modifier.size(18.dp))
+                        }
+                        NoriPopover(open, { open = false }, Modifier.widthIn(min = minOf(maxWidth, 280.dp))) {
+                            vm.presets.forEachIndexed { index, preset ->
+                                PopoverItem(say.preset(preset.kind), chosen = current == index) {
+                                    open = false
+                                    vm.applyPreset(preset)
+                                }
+                            }
+                        }
+                    }
+                }
+                Surface(onClick = { headphones = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
+                    Icon(Iconoir.Headset, say.headphonePresets, Modifier.padding(11.dp))
+                }
+                Surface(onClick = { importing = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
+                    Icon(Iconoir.Copy, say.pastePreset, Modifier.padding(11.dp))
+                }
             }
-            Surface(onClick = { importing = true }, modifier = Modifier.size(44.dp).remoteRing(CardShape), shape = CardShape, color = color) {
-                Icon(Iconoir.Copy, say.pastePreset, Modifier.padding(11.dp))
+            Spacer(Modifier.height(8.dp))
+            if (graphic) GraphicBands(vm, p) else ParametricBands(vm, p)
+
+            GroupLabel(say.output)
+            GroupCard {
+                val automatic = p.eqPreampDb == null
+                GroupRow(
+                    say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb, say) { say.preamp(p.effectivePreampDb) },
+                    divider = !automatic, trailing = { NoriSwitch(automatic, vm::setAutoPreamp, Modifier.padding(start = 12.dp)) },
+                )
+                p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        if (graphic) GraphicBands(vm, p) else ParametricBands(vm, p)
-
-        GroupLabel(say.output)
-        GroupCard {
-            val automatic = p.eqPreampDb == null
-            GroupRow(
-                say.autoPreamp, { vm.setAutoPreamp(!automatic) }, value = remember(p.effectivePreampDb, say) { say.preamp(p.effectivePreampDb) },
-                divider = !automatic, trailing = { NoriSwitch(automatic, vm::setAutoPreamp, Modifier.padding(start = 12.dp)) },
-            )
-            p.eqPreampDb?.let { v -> CardSlider(v, ranges.preamp.min..ranges.preamp.max, { x -> vm.setLevel(EqLevel.PREAMP, x) }, enabled = p.eqEnabled, divider = false) }
-        }
-
         Spacer(Modifier.height(10.dp))
         GroupCard {
             GroupRow(say.balance, value = remember(p.balance, say) { say.balance(p.balance) }, divider = false)

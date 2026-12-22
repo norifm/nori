@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [features]
 test-control = ["dep:png"]
+# A simulated USB device for trying a plugin (nori-host). Never in a release.
+fake-usb = ["nori-host/fake-usb"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

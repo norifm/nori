@@ -11,7 +11,7 @@ pub fn runs(api: u32) -> bool {
 }
 
 /// The extension points in the order of `wit/`'s `current` world exports: a section's bits, in turn.
-pub const POINTS: [&str; 13] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification", "account"];
+pub const POINTS: [&str; 14] = ["lifecycle", "hooks", "provider", "sound-stage", "preparation", "automix", "deciders", "slots", "device-control", "lyrics", "scrobbler", "notification", "account", "onboard-eq"];
 
 /// A plugin's categories, in the order the SDK writes them; the last is a plugin's that names none.
 pub const CATEGORIES: [&str; 4] = ["service", "device", "playback", "other"];
@@ -70,6 +70,20 @@ pub struct Usb {
     pub interface: u8,
     /// How each report that only asks starts, in hex.
     pub reads: Vec<String>,
+    /// How each report that changes what the device plays starts, and each that has it store that; empty from a
+    /// plugin built before them.
+    pub writes: Vec<String>,
+    pub stores: Vec<String>,
+}
+
+/// A device whose own equalizer it speaks for, as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Equalizer {
+    pub id: String,
+    pub name: String,
+    /// 0 USB, 1 Bluetooth.
+    pub port: u8,
+    pub outputs: Vec<String>,
 }
 
 /// A large file the manifest names.
@@ -132,6 +146,8 @@ pub struct Section {
     pub travel: Option<Travel>,
     /// The USB devices it speaks HID to; empty from a plugin built before them.
     pub usb: Vec<Usb>,
+    /// The devices whose own equalizer it speaks for; empty from a plugin built before them.
+    pub equalizers: Vec<Equalizer>,
 }
 
 /// Reads the section's fields in order.
@@ -251,12 +267,21 @@ impl Section {
             (Some(sign_in_copy), Some(guest_streams)) => Some(Travel { sign_in_copy, guest_streams }),
             _ => None,
         };
-        let usb = if i.0.is_empty() {
+        let mut usb = if i.0.is_empty() {
             Vec::new()
         } else {
-            (0..i.u16()?).map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()? })).collect::<Option<Vec<_>>>()?
+            (0..i.u16()?).map(|_| Some(Usb { vendor: i.u16()?, product: i.u16()?, interface: i.byte()?, reads: i.strs()?, writes: Vec::new(), stores: Vec::new() })).collect::<Option<Vec<_>>>()?
         };
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb })
+        // Each USB filter's writes and stores, in its order, then the equalizers.
+        let mut equalizers = Vec::new();
+        if !i.0.is_empty() {
+            (i.u16()? as usize == usb.len()).then_some(())?;
+            for u in &mut usb {
+                (u.writes, u.stores) = (i.strs()?, i.strs()?);
+            }
+            equalizers = (0..i.u16()?).map(|_| Some(Equalizer { id: i.str()?, name: i.str()?, port: i.byte()?, outputs: i.strs()? })).collect::<Option<Vec<_>>>()?;
+        }
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb, equalizers })
     }
 
     /// Its extension points, by name.

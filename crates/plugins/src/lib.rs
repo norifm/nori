@@ -25,6 +25,7 @@ mod lan;
 mod lyrics;
 mod manifest;
 mod notification;
+mod onboard_eq;
 mod package;
 mod pipes;
 mod prepare;
@@ -71,7 +72,7 @@ pub use lan::PeerWaits;
 pub use sink::{Encoding, Lead, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, UsbFilter, WakeEvent, API, POINTS};
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, Equalizer, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, UsbFilter, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
@@ -223,6 +224,10 @@ pub struct Plugins {
     buttons: notification::Decided,
     /// nori's own casters (DLNA, Chromecast), over the same LAN as a plugin's cast.
     casters: casters::Casters,
+    /// The playing device's own equalizer, once a client asked for it.
+    onboard: std::sync::OnceLock<Arc<nori_devices::onboard_eq::controller::OnboardEq>>,
+    /// A cast has the music, not the output.
+    casting: std::sync::atomic::AtomicBool,
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
@@ -308,6 +313,8 @@ impl Plugins {
             paused: Mutex::new(paused),
             buttons: Default::default(),
             casters: Default::default(),
+            onboard: Default::default(),
+            casting: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
         if crashed || replaced {
@@ -736,7 +743,7 @@ impl Plugins {
     /// What the enabled plugins lay over the settings.
     pub(crate) fn layer(&self) -> nori_settings::overrides::Layer {
         let preparing = self.preparing().map(|p| nori_player::stage::Prepares(Arc::downgrade(&p)));
-        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing }
+        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing, onboard_eq: self.bypassed() }
     }
 
     /// What the enabled plugins make of songs as the player reads them; None while none hears songs.
