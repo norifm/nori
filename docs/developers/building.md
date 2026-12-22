@@ -78,7 +78,7 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 For a fresh build where compile time matters more than runtime, try

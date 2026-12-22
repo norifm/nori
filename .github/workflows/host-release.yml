@@ -85,6 +85,10 @@ jobs:
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
+          # Checks the generated interface on every core; Windows cannot run a shell script as a wrapper.
+          if [[ $RUNNER_OS != Windows ]]; then
+            echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+          fi
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
@@ -181,6 +185,7 @@ jobs:
           rustup update stable --no-self-update && rustup default stable
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
       - name: Test the Linux clients
         run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
