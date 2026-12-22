@@ -92,24 +92,27 @@ class Resources(unittest.TestCase):
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
     @unittest.skipIf(os.name == "nt", "a shell script")
-    def test_only_the_generated_interface_compiles_with_the_unstable_front_end(self):
-        wrapper = str(Path(__file__).with_name("sccache.sh"))
+    def test_the_compiler_wrapper(self):
+        wrapper = Path(__file__).with_name("sccache.sh")
         with tempfile.TemporaryDirectory() as tmp:
-            for tool, says in (("rustc", "rustc"), ("sccache", "sccache $*;")):
-                path = Path(tmp) / tool
-                path.write_text(f'#!/bin/sh\necho "{says} $RUSTC_BOOTSTRAP $*"\n')
-                path.chmod(0o755)
+            for name in ("rustc", "clippy-driver", "sccache"):
+                tool = Path(tmp) / name
+                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n')
+                tool.chmod(0o755)
 
-            def compile(crate, path=tmp + ":/usr/bin:/bin"):
+            def compile(tool, crate, path="/usr/bin:/bin"):
                 env = {k: v for k, v in os.environ.items() if k != "RUSTC_BOOTSTRAP"}
-                return subprocess.check_output([wrapper, f"{tmp}/rustc", "--crate-name", crate, "src/lib.rs"],
-                                               env=dict(env, PATH=path), text=True)
+                return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
+                                               env=dict(env, PATH=path, CARGO_PRIMARY_PACKAGE="1")).strip()
 
-            self.assertIn("sccache", compile("nori_core"))
-            (Path(tmp) / "sccache").unlink()
-            self.assertEqual(compile("nori_core", "/usr/bin:/bin"), "rustc  --crate-name nori_core src/lib.rs\n")
-            self.assertEqual(compile("nori_desktop_ui", "/usr/bin:/bin"),
-                             "rustc 1 --crate-name nori_desktop_ui src/lib.rs -Zthreads=0\n")
+            # Without sccache it compiles directly.
+            self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
+            self.assertEqual(compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin"),
+                             f"sccache bootstrap= primary= {tmp}/rustc --crate-name nori_core")
+            self.assertEqual(compile("rustc", "nori_desktop_ui"),
+                             "rustc bootstrap=1 primary= --crate-name nori_desktop_ui -Zthreads=0")
+            self.assertEqual(compile("clippy-driver", "nori_core"),
+                             "clippy-driver bootstrap= primary=1 --crate-name nori_core")
 
     def test_nested_resource_does_not_deadlock(self):
         child = self.start(self.resource, [sys.executable, WRAPPER, self.resource,

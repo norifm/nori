@@ -10,5 +10,8 @@ case " $* " in
     set -- "$@" -Zthreads=0
     ;;
 esac
+# Cargo sets this for the crates its command line names, and sccache would keep a copy for each selection
+# that builds a crate. Only Clippy reads it.
+case "$1" in *clippy-driver*) ;; *) unset CARGO_PRIMARY_PACKAGE ;; esac
 if command -v sccache >/dev/null; then exec sccache "$@"; fi
 exec "$@"
