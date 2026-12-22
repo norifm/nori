@@ -1,6 +1,7 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Cargo's rustc wrapper: compile through sccache where it is installed. Named after it, since the cc crate
-# caches C and C++ only behind a wrapper called sccache.
+# caches C and C++ only behind a wrapper called sccache. Debian's sh would lose CARGO_BIN_EXE_nori-cli, whose
+# name is no shell variable's.
 #
 # The generated desktop interface (crates/desktop-ui) is 780k lines in one crate, and rustc checks types and
 # borrows on one core unless told otherwise. The flag is unstable, so only this crate's compiler gets it.

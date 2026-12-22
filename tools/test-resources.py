@@ -152,7 +152,8 @@ class Resources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("rustc", "clippy-driver", "sccache"):
                 tool = Path(tmp) / name
-                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n')
+                tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n'
+                                '[ "$1" != env ] || env\n')
                 tool.chmod(0o755)
 
             def compile(tool, crate, path="/usr/bin:/bin"):
@@ -160,6 +161,8 @@ class Resources(unittest.TestCase):
                 return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
                                                env=dict(env, PATH=path, TMPDIR=tmp, CARGO_PRIMARY_PACKAGE="1")).strip()
 
+            env = dict(os.environ, PATH="/usr/bin:/bin", **{"CARGO_BIN_EXE_nori-cli": "here"})
+            self.assertIn("CARGO_BIN_EXE_nori-cli=here", subprocess.check_output([wrapper, f"{tmp}/rustc", "env"], text=True, env=env))
             # Without sccache it compiles directly.
             self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
             self.assertEqual(compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin"),
