@@ -177,7 +177,8 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
     let end = if ending.breakdown { ending.music_end } else { ending.leave(0.0) };
     let quiet = (a.mixramp_end_ms > a.silence_start_ms).then_some(a.mixramp_end_ms as f64 + beat);
     let limit = quiet.map_or(end, |q| q.min(end));
-    let last = a.beat_offset_ms + downbeat_before(limit, a.beat_offset_ms, beat, bpb, a.downbeat_phase as i64) as f64 * beat;
+    let bars = Bars::leaving(a, beat);
+    let last = bars.before(limit);
     let on_line = |x: f64| {
         a.outro_start_ms > 0 && {
             let lines = (x - a.outro_start_ms as f64) / (4.0 * bar);
@@ -185,7 +186,7 @@ fn exits(a: &TrackAnalysis, out_dur: i64, beat: f64, fall: f64, unsung: f64) -> 
         }
     };
     let fits = |x: f64| x - beat >= a.silence_start_ms as f64 && !sings_after(a, x - unsung) && ending.skipped(x + fall) <= MAX_SKIP_MS as f64 && alive(a, x - beat, x);
-    let all: Vec<f64> = (0..=EXIT_BARS_BACK).map(|n| last - n as f64 * bar).filter(|&x| fits(x)).collect();
+    let all: Vec<f64> = (0..=EXIT_BARS_BACK).map(|n| bars.back(last, n)).filter(|&x| fits(x)).collect();
     // If the last line reaches the closing phrase, keep its final bars. A quiet answer
     // or a singer following a fade can fall below the level used to mark the last word.
     let closing = sings_after(a, limit.min(ending.exit) - 4.0 * bar);
@@ -225,8 +226,7 @@ const EXIT_BARS_BACK: i64 = 8;
 // The grid tolerates a downbeat up to a quarter beat before the music.
 // A pickup still has to start within the recording.
 fn first_downbeat(b: &TrackAnalysis, music: f64, beat: f64) -> f64 {
-    let n = downbeat_from(music, b.beat_offset_ms, beat, bar_beats(b), b.downbeat_phase as i64);
-    (b.beat_offset_ms + n as f64 * beat).max(0.0)
+    Bars::entering(b, beat).from(music).max(0.0)
 }
 
 /// Where the incoming song's music starts, and where it comes in: its first downbeat when that is at most a beat
@@ -324,8 +324,7 @@ pub(super) fn echo_bridge(p: &Pair) -> Option<Move> {
         return None;
     }
     let music = music_start(Some(b), p.room.in_dur) as f64;
-    let first = downbeat_from(music, b.beat_offset_ms, next, bar_beats(b), b.downbeat_phase as i64);
-    let first = b.beat_offset_ms + first as f64 * next;
+    let first = Bars::entering(b, next).from(music);
     let drives = |bars: &[BarProfile], at| bar_at(bars, at).is_some_and(|x| kick(x) && x.level_db >= EFFECT_SOURCE_DB && x.voice < 0.5);
     // Keep the pickup. Prefer a section change, then the earliest strong
     // downbeat after two bars. The repeats need a clear bar of their own.
@@ -664,8 +663,7 @@ fn ride(p: &Pair, reach: Reach) -> Option<Move> {
     let landing = from + lead;
     let outgoing_kick = bar_at(&a.outro_bars, x.at - beat).is_some_and(kick);
     let downbeat = beat_of(b).filter(|&(_, grid)| grid && on_grid && s.bass_swap && outgoing_kick && !x.word && !p.by_beats).and_then(|(next, _)| {
-        let n = downbeat_before(landing + 1.0, b.beat_offset_ms, next, bar_beats(b), b.downbeat_phase as i64);
-        let grid = b.beat_offset_ms + n as f64 * next;
+        let grid = Bars::entering(b, next).before(landing + 1.0);
         let old = attack(&a.outro_beats, x.at)?;
         let new = attack(&b.intro_beats, grid)?;
         // Keep the outgoing exit fixed, adjusting the length of the lead
@@ -1496,7 +1494,7 @@ pub(super) fn loop_ramp(p: &Pair) -> Option<Move> {
     let ending = Ending::of(a, p.room.out_dur);
     let quiet = (a.mixramp_end_ms > a.silence_start_ms).then_some(a.mixramp_end_ms as f64);
     let end = quiet.map_or(ending.leave(0.0), |q| q.min(ending.leave(0.0)));
-    let last = a.beat_offset_ms + downbeat_before(end, a.beat_offset_ms, beat, bpb, a.downbeat_phase as i64) as f64 * beat;
+    let last = Bars::leaving(a, beat).before(end);
     // Where the outgoing grid holds and its beats were measured: a constant grid laid over bars it does not hold for
     // drifts off them.
     let out_kept = steady_run(&cleaned(&a.outro_beats)).to_vec();

@@ -174,25 +174,89 @@ pub(super) fn bar_beats(a: &TrackAnalysis) -> i64 {
     i64::from(super::end_meter(a, 0))
 }
 
-/// Index of the last downbeat at or before `t_ms` on a grid of `beat_ms` beats from `offset_ms`, whose
-/// downbeats are the beats `phase` mod `bpb`.
-fn downbeat_before(t_ms: f64, offset_ms: f64, beat_ms: f64, bpb: i64, phase: i64) -> i64 {
-    let phase = phase.rem_euclid(bpb);
-    let mut n = ((t_ms - offset_ms) / beat_ms).floor() as i64;
-    while n.rem_euclid(bpb) != phase {
-        n -= 1;
-    }
-    n
+/// Bar starts of one end, counted on its constant grid. One count over a minute can be a beat or two out by the time it
+/// reaches the mix: a drifting band slips a beat against the grid and a song can drop one. The bar starts stored around
+/// a place then say where the bar really is.
+struct Bars<'a> {
+    offset: f64,
+    beat: f64,
+    meter: i64,
+    phase: i64,
+    heard: &'a [crate::types::Beat],
 }
 
-/// Index of the first downbeat from `t_ms` (a quarter beat early still counts) on the same grid.
-fn downbeat_from(t_ms: f64, offset_ms: f64, beat_ms: f64, bpb: i64, phase: i64) -> i64 {
-    let phase = phase.rem_euclid(bpb);
-    let mut n = (((t_ms - offset_ms) / beat_ms) - 0.25).ceil() as i64;
-    while n.rem_euclid(bpb) != phase {
-        n += 1;
+/// Bars either side of a place whose stored starts are asked, and the fewest that can move the count.
+const LOCAL_BARS: f64 = 3.0;
+const LOCAL_STARTS: usize = 3;
+
+impl<'a> Bars<'a> {
+    fn new(song: &TrackAnalysis, heard: &'a [crate::types::Beat], beat: f64) -> Self {
+        Bars { offset: song.beat_offset_ms, beat, meter: bar_beats(song), phase: i64::from(song.downbeat_phase), heard }
     }
-    n
+
+    /// The end of an outgoing song, on beats of `beat` ms.
+    fn leaving(a: &'a TrackAnalysis, beat: f64) -> Self {
+        Self::new(a, &a.outro_beats, beat)
+    }
+
+    /// The opening of an incoming one.
+    fn entering(b: &'a TrackAnalysis, beat: f64) -> Self {
+        Self::new(b, &b.intro_beats, beat)
+    }
+
+    fn at(&self, n: i64) -> f64 {
+        self.offset + n as f64 * self.beat
+    }
+
+    /// The beat of the bar that starts one around `t`, when enough of the starts stored there say so: two in three on
+    /// the same beat. Starts between two beats of the grid are at another tempo or off it, and say nothing.
+    fn heard_phase(&self, t: f64) -> Option<i64> {
+        const MOST: usize = 16;
+        if self.meter as usize > MOST {
+            return None;
+        }
+        let reach = LOCAL_BARS * self.meter as f64 * self.beat;
+        let from = self.heard.partition_point(|x| (x.at_ms as f64) < t - reach);
+        let mut votes = [0usize; MOST];
+        for x in self.heard[from..].iter().take_while(|x| x.at_ms as f64 <= t + reach).filter(|x| x.downbeat) {
+            let n = (x.at_ms as f64 - self.offset) / self.beat;
+            if (n - n.round()).abs() <= 0.25 {
+                votes[(n.round() as i64).rem_euclid(self.meter) as usize] += 1;
+            }
+        }
+        let total: usize = votes.iter().sum();
+        let (phase, &most) = votes.iter().enumerate().max_by_key(|v| v.1)?;
+        (most >= LOCAL_STARTS && 3 * most >= 2 * total).then_some(phase as i64)
+    }
+
+    /// That beat, or the whole end's own count.
+    fn local_phase(&self, t: f64) -> i64 {
+        self.heard_phase(t).unwrap_or(self.phase.rem_euclid(self.meter))
+    }
+
+    /// The last bar start at or before `t`.
+    fn before(&self, t: f64) -> f64 {
+        let n = ((t - self.offset) / self.beat).floor() as i64;
+        self.at(n - (n - self.local_phase(t)).rem_euclid(self.meter))
+    }
+
+    /// The first bar start from `t` (a quarter beat early still counts).
+    fn from(&self, t: f64) -> f64 {
+        let n = ((t - self.offset) / self.beat - 0.25).ceil() as i64;
+        self.at(n + (self.local_phase(t) - n).rem_euclid(self.meter))
+    }
+
+    /// The bar start `bars` bars back from the one at `last`.
+    fn back(&self, last: f64, bars: i64) -> f64 {
+        if bars == 0 { last } else { self.near(last - (bars * self.meter) as f64 * self.beat) }
+    }
+
+    /// The bar start nearest `t`, the later of two as near.
+    fn near(&self, t: f64) -> f64 {
+        let n = ((t - self.offset) / self.beat).round() as i64;
+        let ahead = (self.local_phase(t) - n).rem_euclid(self.meter);
+        self.at(n + if 2 * ahead > self.meter { ahead - self.meter } else { ahead })
+    }
 }
 
 pub(super) fn grid_ok(a: &TrackAnalysis) -> bool {
@@ -1316,7 +1380,6 @@ struct Lock {
     bpm_a: f64,
     /// The incoming tempo folded to the outgoing octave.
     b_bpm: f64,
-    bpb: i64,
     /// Outgoing beat and bar, ms (the incoming ones too once stretched).
     beat: f64,
     bar: f64,
@@ -1607,10 +1670,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     let (beat, bar, ratio) = (k.beat, k.bar, k.ratio);
     let ending = Ending::of(a, out_dur);
     let slows = room.slows.filter(|t| *t < ending.exit);
-    let downbeat_at = |t: f64| {
-        let n = downbeat_before(t + 0.5 * beat, a.beat_offset_ms, beat, k.bpb, a.downbeat_phase as i64);
-        a.beat_offset_ms + n as f64 * beat
-    };
+    let out_bars = Bars::leaving(a, beat);
+    let downbeat_at = |t: f64| out_bars.before(t + 0.5 * beat);
     let exit = ending.leave(4.0 * bar);
     let prof = k.profile;
     // (where the swap lands, a double drop)
@@ -1618,7 +1679,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     for end in [Some(ending.music_end), Some(exit), slows].into_iter().flatten() {
         let last = downbeat_at(end);
         for back in 0..=16usize {
-            let at = last - back as f64 * bar;
+            let at = out_bars.back(last, back as i64);
             if anchors.iter().all(|(t, ..)| (t - at).abs() > 0.5 * beat) {
                 anchors.push((at, false));
             }
@@ -1640,13 +1701,14 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     // The incoming song on its native grid.
     let beat_n = 60_000.0 / bpm_b;
     let bar_in = k.bar * ratio;
-    let nb = downbeat_from(b.silence_start_ms as f64, b.beat_offset_ms, beat_n, k.bpb, b.downbeat_phase as i64);
-    let first = b.beat_offset_ms + nb as f64 * beat_n;
-    // An analysis cue snapped to the nearest incoming downbeat.
+    let in_bars = Bars::entering(b, beat_n);
+    let first = in_bars.from(b.silence_start_ms as f64);
+    // An analysis cue snapped to the nearest incoming downbeat. An intro's end is where the music fills out, often on a
+    // pickup a beat or two off the bar: landing on it would hold the two songs' bars apart through the whole mix. Where
+    // no bar starts are known around it, a cue off the counted ones stays.
     let snap = |t: f64| -> f64 {
-        let m = ((t - first) / (k.bpb as f64 * beat_n)).round();
-        let d = first + m * k.bpb as f64 * beat_n;
-        if (d - t).abs() <= 0.5 * beat_n { d } else { t }
+        let d = in_bars.near(t);
+        if in_bars.heard_phase(t).is_some() || (d - t).abs() <= 0.5 * beat_n { d } else { t }
     };
     let drop = (b.drop_ms > 0).then(|| snap(b.drop_ms as f64));
     let intro_end = (b.intro_end_ms as f64 > first + 0.5 * bar_in).then(|| snap(b.intro_end_ms as f64));
@@ -1667,7 +1729,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
         }
     }
     for m in 1..=prof.most_bars[0] / 4 {
-        let d = first + (4 * m) as f64 * bar_in;
+        let d = in_bars.near(first + (4 * m) as f64 * bar_in);
         if landings.iter().all(|(t, ..)| (t - d).abs() > 0.5 * bar_in) {
             landings.push((d, Landing::Phrase));
         }
@@ -1980,7 +2042,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     } else {
         prof.most_bars[0]
     };
-    let k = Lock { ratio, pct, bpm_a, b_bpm, bpb, beat: beat_a, bar, dist, mild_clash, far, max_bars, limit, split, must_lock, separate: s.filter_effects, profile: prof, beats: warp::Kept::of(a, b) };
+    let k = Lock { ratio, pct, bpm_a, b_bpm, beat: beat_a, bar, dist, mild_clash, far, max_bars, limit, split, must_lock, separate: s.filter_effects, profile: prof, beats: warp::Kept::of(a, b) };
     if let Some(plan) = sung_coda(a, b, room, s, &k) {
         return Ok(plan);
     }
@@ -2475,7 +2537,8 @@ fn one_grid(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, room: Room, s:
         let beat = 60_000.0 / g.bpm;
         let bpb = bar_beats(g);
         let in_start = moves::music_start(b, in_dur);
-        let downbeat = |t: f64| (g.beat_offset_ms + downbeat_before(t, g.beat_offset_ms, beat, bpb, g.downbeat_phase as i64) as f64 * beat).round() as i64;
+        let bars_out = Bars::leaving(g, beat);
+        let downbeat = |t: f64| bars_out.before(t).round() as i64;
         // At the end, or on the bar the outgoing singing ends on, over the instrumental bars after it (a closing
         // breakdown's too).
         let after_line = (g.vocal_end_ms > 0).then(|| downbeat(g.vocal_end_ms as f64 + 0.5 * beat));
@@ -2502,8 +2565,7 @@ fn one_grid(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, room: Room, s:
     if let Some(g) = b.filter(|x| grid_ok(x)) {
         let beat = 60_000.0 / g.bpm;
         let bpb = bar_beats(g);
-        let nb = downbeat_from(g.silence_start_ms as f64, g.beat_offset_ms, beat, bpb, g.downbeat_phase as i64);
-        let in_start = (g.beat_offset_ms + nb as f64 * beat).round().max(0.0) as i64;
+        let in_start = Bars::entering(g, beat).from(g.silence_start_ms as f64).round().max(0.0) as i64;
         if in_start - g.silence_start_ms > MAX_SKIP_MS || sings_before(g, in_start as f64) {
             return None;
         }
@@ -4437,6 +4499,69 @@ mod tests {
         assert_eq!((p.in_fade_start_ms, p.in_fade_end_ms), (p.out_fade_start_ms, p.out_fade_end_ms), "one crossing");
         assert!(p.reverb.is_some() && p.out_start_ms as f64 + p.out_held_ms() <= 240_000.0, "{p:?}");
         check_skip(&p, &a, &track(170.0), 240_000);
+    }
+
+    /// Beats at 120 BPM from 120 ms, a bar on every fourth until beat `slip`, and `by` beats later after it.
+    fn slipping(slip: i64, by: i64, beats: std::ops::Range<i64>) -> Vec<crate::types::Beat> {
+        beats.map(|k| crate::types::Beat { at_ms: 120 + 500 * k, downbeat: (k - if k < slip { 0 } else { by }).rem_euclid(4) == 0, sure: true }).collect()
+    }
+
+    /// A song that drops two beats after its first bars: bars are counted from where they start around each place, and
+    /// from the whole end's count where the stored starts are few or split.
+    #[test]
+    fn bars_are_counted_where_they_start_nearby() {
+        let song = TrackAnalysis { intro_beats: slipping(20, 2, 0..100), ..track(120.0) };
+        let bars = Bars::entering(&song, 500.0);
+        let at = |k: i64| 120.0 + 500.0 * k as f64;
+        assert_eq!((bars.from(at(0)), bars.before(at(5)), bars.near(at(3))), (at(0), at(4), at(4)));
+        assert_eq!((bars.from(at(40)), bars.before(at(45)), bars.near(at(41))), (at(42), at(42), at(42)));
+        assert_eq!((bars.back(at(46), 0), bars.back(at(46), 1), bars.back(at(46), 10)), (at(46), at(42), at(8)), "each bar back where it starts");
+        let few = TrackAnalysis { intro_beats: slipping(0, 2, 40..47), ..track(120.0) };
+        assert_eq!(Bars::entering(&few, 500.0).from(at(40)), at(40), "two starts do not move the count");
+        let split = TrackAnalysis { intro_beats: (0..100).map(|k| crate::types::Beat { at_ms: 120 + 500 * k, downbeat: k % 2 == 0, sure: true }).collect(), ..track(120.0) };
+        assert_eq!(Bars::entering(&split, 500.0).from(at(40)), at(40), "starts on every other beat do not choose");
+        let between = TrackAnalysis { intro_beats: slipping(0, 2, 0..100).into_iter().map(|b| crate::types::Beat { at_ms: b.at_ms + 200, ..b }).collect(), ..track(120.0) };
+        assert_eq!(Bars::entering(&between, 500.0).from(at(40)), at(40), "starts between the beats say nothing");
+    }
+
+    /// The music fills out two beats after a bar starts: the mix lands on the bar, not on the cue, once the bars there
+    /// are known.
+    #[test]
+    fn an_intro_ending_off_the_bar_lands_on_it() {
+        let a = TrackAnalysis { outro_beats: slipping(0, 0, 320..477), ..track(120.0) };
+        for beats in [-1, 0, 1, 2] {
+            let b = TrackAnalysis { intro_beats: slipping(0, 0, 0..120), intro_end_ms: 120 + 500 * (32 + beats), ..track(120.0) };
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched(), "{beats}: {}", p.reason);
+            let bar = p.wall_of_in_song((120 + 500 * 32 - p.in_start_ms) as f64);
+            let k = (p.out_start_ms as f64 + p.out_song_ms(bar) - 120.0) / 2_000.0;
+            assert!((k - k.round()).abs() < 0.02, "{beats} beats off: an incoming bar at {k:.2} outgoing bars, {}", p.reason);
+        }
+    }
+
+    /// The bars of the two songs meet though the incoming one drops two beats before the mix lands, or the outgoing one
+    /// does before it leaves.
+    #[test]
+    fn a_dropped_beat_does_not_put_the_bars_apart() {
+        let steady = |outro: bool| if outro { slipping(0, 0, 320..477) } else { slipping(0, 0, 0..120) };
+        for (name, out, inc) in [("incoming", steady(true), slipping(20, 2, 0..120)), ("outgoing", slipping(400, 2, 320..477), steady(false))] {
+            let a = TrackAnalysis { outro_beats: out, ..track(120.0) };
+            let b = TrackAnalysis { intro_beats: inc, ..track(120.0) };
+            for s in [dj(), AutoMixSettings::default()] {
+                let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+                assert!(p.kind.beat_matched(), "{name}: {}", p.reason);
+                let end = p.duration_ms as f64;
+                let starts = |beats: &[crate::types::Beat], wall: &dyn Fn(i64) -> f64| -> Vec<f64> {
+                    beats.iter().filter(|x| x.downbeat).map(|x| wall(x.at_ms)).filter(|t| (end - 10_000.0..=end + 100.0).contains(t)).collect()
+                };
+                let left = starts(&a.outro_beats, &|t| p.wall_of_out_song((t - p.out_start_ms) as f64));
+                let came = starts(&b.intro_beats, &|t| p.wall_of_in_song((t - p.in_start_ms) as f64));
+                // Over the last bars of the mix, where both are on the far side of the dropped beats.
+                let both: Vec<f64> = came.into_iter().filter(|t| (left[0] - 30.0..=left[left.len() - 1] + 30.0).contains(t)).collect();
+                assert!(both.len() >= 2, "{name}: bars on both sides, {left:?} {both:?}");
+                assert!(both.iter().all(|t| left.iter().any(|x| (x - t).abs() <= 30.0)), "{name}: {left:?} against {both:?}, {}", p.reason);
+            }
+        }
     }
 
     #[test]
