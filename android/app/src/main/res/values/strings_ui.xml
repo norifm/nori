@@ -206,6 +206,10 @@
     <string name="sort_by">Sort by</string>
     <string name="sort_by_order">Sort by %1$s</string>
     <string name="descending">Descending</string>
+    <!-- The decades list's one order, and which way it runs. -->
+    <string name="decade_order">Decade</string>
+    <string name="newest_first">Newest first</string>
+    <string name="oldest_first">Oldest first</string>
     <string name="smart_rules">Rules</string>
     <string name="smart_order">Order</string>
     <string name="limit">Limit</string>

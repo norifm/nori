@@ -1323,6 +1323,13 @@ class Say(private val r: Resources) {
         GenreSort.BY_NAME -> name
     }
 
+    /** The decades list's one order (`browse::decade_sorts`), and which way it runs. */
+    fun decadeSort(s: dev.nori.music.ffi.library.DecadeSort): String = when (s) {
+        dev.nori.music.ffi.library.DecadeSort.DECADE -> r.getString(R.string.decade_order)
+    }
+    val newestFirst: String get() = r.getString(R.string.newest_first)
+    val oldestFirst: String get() = r.getString(R.string.oldest_first)
+
     /** A pill of the library. */
     fun librarySection(s: LibrarySection): String = when (s) {
         LibrarySection.ALL -> r.getString(R.string.library_all)

@@ -197,6 +197,9 @@
     <string name="sort_by">排序方式</string>
     <string name="sort_by_order">按%1$s排序</string>
     <string name="descending">降序</string>
+    <string name="decade_order">年代</string>
+    <string name="newest_first">最新在前</string>
+    <string name="oldest_first">最早在前</string>
     <string name="smart_rules">规则</string>
     <string name="smart_order">顺序</string>
     <string name="limit">上限</string>

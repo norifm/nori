@@ -206,6 +206,9 @@
     <string name="sort_by">Sortuj według</string>
     <string name="sort_by_order">Sortuj: %1$s</string>
     <string name="descending">Malejąco</string>
+    <string name="decade_order">Dekada</string>
+    <string name="newest_first">Od najnowszych</string>
+    <string name="oldest_first">Od najstarszych</string>
     <string name="smart_rules">Reguły</string>
     <string name="smart_order">Kolejność</string>
     <string name="limit">Limit</string>
