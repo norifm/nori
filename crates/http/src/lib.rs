@@ -559,14 +559,15 @@ impl Call {
         lock(&self.state)
     }
 
-    /// The request goes on over `stream`; Err once it was given up.
+    /// The request goes on over `stream`; Err once it was given up, of a kind `write_all` does not try again
+    /// (as it does `Interrupted`).
     fn uses(&self, stream: &TcpStream) -> io::Result<()> {
         match &mut *self.state() {
             CallState::Running { socket, .. } => {
                 *socket = Some(stream.try_clone()?);
                 Ok(())
             }
-            _ => Err(io::Error::new(io::ErrorKind::Interrupted, "given up")),
+            _ => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "given up")),
         }
     }
 }
@@ -916,6 +917,53 @@ mod tests {
         let answer = answer.recv_timeout(nori_testdir::STUCK).expect("an answer");
         assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
         heard.recv_timeout(nori_testdir::STUCK).expect("the client hung up");
+    }
+
+    /// A core request given up before it has a socket, then sent over a TLS connection at rest, ends. rustls
+    /// drops the error the head's write gets, so the body's write meets it: one of a kind that is tried
+    /// again would keep the thread at it for good.
+    #[test]
+    fn a_request_given_up_before_its_connection_ends() {
+        use nori_testdir::STUCK;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::mpsc::channel;
+
+        let cert = CertificateDer::from(include_bytes!("../tests/data/proxy-cert.der").to_vec());
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../tests/data/proxy-key.der").to_vec()));
+        let builder = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        let config = Arc::new(builder.with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/search", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            // The one connection taken: the second request goes over it or fails to connect.
+            let (c, _) = listener.accept().unwrap();
+            drop(listener);
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), c);
+            let (mut asked, mut b) = (Vec::new(), [0; 1024]);
+            while !asked.ends_with(b"\r\n\r\n{}") {
+                let n = tls.read(&mut b).unwrap();
+                asked.extend_from_slice(&b[..n]);
+            }
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            while tls.read(&mut b).is_ok_and(|n| n > 0) {}
+        });
+
+        let accepting = TlsConfig::builder().disable_verification(true).build();
+        let http = Http::with_config(Agent::config_builder().tls_config(accepting));
+        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }));
+        nori_core::transport::block_on(Call::run(STUCK, post.clone())).expect("an answer, its connection now at rest");
+
+        let (given_up, go) = channel();
+        let (ended, end) = channel();
+        let call = Call::run(STUCK, move || {
+            let _ = go.recv();
+            let _ = ended.send(post().map(|r| r.status));
+            Err(TransportError::Failed { kind: FailureKind::Other, detail: None })
+        });
+        drop(call);
+        given_up.send(()).unwrap();
+        let end = end.recv_timeout(STUCK).expect("the request ends");
+        assert!(matches!(end, Err(TransportError::Failed { kind: FailureKind::Interrupted, .. })), "{end:?}");
     }
 
     /// A song let go while its request waits on a server that sends nothing more: letting go hangs up
