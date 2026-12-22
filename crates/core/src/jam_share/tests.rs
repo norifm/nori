@@ -484,8 +484,17 @@ fn a_song_leaving_the_queue_leaves_the_share() {
 
     // Taken out while it was prepared: it leaves once in the playlist.
     rig.heard.take();
+    // The server's answer waits on what it will be.
+    let answer = rig.navi.provider.lock();
     share.add(4, provider_song("ext-ytm-song-x"));
+    let started = std::time::Instant::now();
+    while rig.heard.0.lock().is_empty() {
+        assert!(started.elapsed() < nori_testdir::STUCK, "never prepared");
+        std::thread::yield_now();
+    }
+    assert_eq!(rig.heard.take(), [JamShareEvent::Song { entry: 4, state: SharedSong::Preparing }]);
     share.remove(4);
+    drop(answer);
     rig.tasks.settle();
     assert_eq!(rig.playlists()[0].1, ["a"]);
     assert_eq!(rig.heard.take(), [], "nothing told of an entry gone");

@@ -1490,7 +1490,7 @@ mod tests {
 
     #[test]
     fn render_finishes_while_the_engine_reads() {
-        use std::{sync::mpsc, thread, time::Duration};
+        use std::{sync::mpsc, thread};
         let (heard, _) = heard_from(0);
         let reading = heard.ring.lock();
         let finished = thread::scope(|s| {
@@ -1500,7 +1500,7 @@ mod tests {
                 heard.pulled(1_020_000, 4_410, 44_100, 4_410);
                 done.send(()).unwrap();
             });
-            let finished = rendered.recv_timeout(Duration::from_secs(1)).is_ok();
+            let finished = rendered.recv_timeout(nori_testdir::STUCK).is_ok();
             drop(reading);
             finished
         });

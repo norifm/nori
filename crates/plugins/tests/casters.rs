@@ -289,23 +289,28 @@ fn navidrome() -> String {
 }
 
 /// A device asking `method` at `url` with `headers`, its connection open: what nori sends comes on it.
-fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> TcpStream {
+fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> std::io::Result<TcpStream> {
     let rest = url.strip_prefix("http://").unwrap();
     let (authority, path) = rest.split_at(rest.find('/').unwrap());
-    let mut c = TcpStream::connect(authority).unwrap();
-    c.set_read_timeout(Some(STUCK)).unwrap();
+    let mut c = TcpStream::connect(authority)?;
+    c.set_read_timeout(Some(STUCK))?;
     let headers: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n").unwrap();
-    c
+    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n")?;
+    Ok(c)
+}
+
+/// [`fetch_with`]; None when nori ends the connection without an answer, as it does to a device still
+/// asking for a song it lets go, or takes no connection.
+fn try_fetch(url: &str, method: &str, headers: &[(&str, &str)]) -> Option<(String, Vec<u8>)> {
+    let mut answer = Vec::new();
+    open_with(url, method, headers).ok()?.read_to_end(&mut answer).ok()?;
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    Some((String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec()))
 }
 
 /// What a device gets asking `method` at `url` with `headers`, until nori ends it: the head and body.
 fn fetch_with(url: &str, method: &str, headers: &[(&str, &str)]) -> (String, Vec<u8>) {
-    let mut c = open_with(url, method, headers);
-    let mut answer = Vec::new();
-    c.read_to_end(&mut answer).unwrap();
-    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+    try_fetch(url, method, headers).expect("an answer")
 }
 
 /// What a device gets asking the door `method` at `url`, with `range`: the head and the body.
@@ -548,8 +553,7 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     let (head, _) = fetch_with(&stream, "HEAD", &dlna);
     assert!(head.contains("Content-Type: audio/x-wav\r\n"), "{head}");
     assert!(head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=00") && head.contains("transferMode.dlna.org: Streaming") && head.contains("Accept-Ranges: bytes"), "{head}");
-    let early = open_with(&stream, "GET", &dlna);
-    early.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let early = open_with(&stream, "GET", &dlna).unwrap();
     let mut reader = BufReader::new(early);
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
@@ -624,7 +628,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
 
     // A previous queue entry must no longer be reachable, even while the next file is playing.
     rig.moment(1, true);
-    until("the previous file is released", || fetch_at(&song, "HEAD", None).0.starts_with("HTTP/1.1 404"));
+    until("the previous file is released", || try_fetch(&song, "HEAD", &[]).is_some_and(|(head, _)| head.starts_with("HTTP/1.1 404")));
     let current = tag(&renderer.asked("SetAVTransportURI").unwrap(), "CurrentURI").to_string();
     assert_ne!(current, song);
     assert!(fetch_at(&current, "HEAD", None).0.starts_with("HTTP/1.1 200"));
@@ -632,8 +636,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     // The cast ends: nori no longer serves its songs.
     assert!(rig.plugins.cast_button(CastButton::Stop));
     until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
-    let gone = std::panic::catch_unwind(|| fetch_at(&current, "HEAD", None));
-    assert!(gone.map_or(true, |(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
+    assert!(try_fetch(&current, "HEAD", &[]).is_none_or(|(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
 }
 
 /// A song in a local profile has no server: nori serves its file from this device, as it would serve a

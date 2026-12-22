@@ -242,6 +242,9 @@ to assert playback timing.
 - Give a table of slow cases a thread per case (`each` in `automix/tests.rs`), or make one test per row.
 - Tests build nori-player, nori-engine, nori-android, nori-ios and every dependency at opt-level 2.
   Other workspace crates, nori-core among them, are unoptimized, so keep their test data small.
+- Default settings ask ListenBrainz and lyrics services, and a slow answer holds up a test. Open sessions
+  on `Patient` (`crates/host/tests/common`), which reaches only `IP:port` addresses, or turn
+  `third_party_lookups` off.
 - Process-wide state (the core's queue, the active client, the AutoEQ fetch, the watch hook) needs its
   own test binary. Otherwise, the test must filter to what it made itself.
 
