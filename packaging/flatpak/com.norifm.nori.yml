@@ -1,9 +1,13 @@
+# nori built from source as a Flatpak, for our releases' source archive and CI. Don't submit this file to
+# Flathub: it is partly AI-written, which Flathub forbids for manifests, even when disclosed
+# (https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
 id: com.norifm.nori
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
 command: nori-desktop
 finish-args:
   - --share=network
@@ -16,18 +20,46 @@ finish-args:
   - --system-talk-name=org.bluez
   # The tray icon, registered with the panel's watcher (Settings, then Appearance, then Show in the tray).
   - --talk-name=org.kde.StatusNotifierWatcher
-build-options:
-  append-path: /usr/lib/sdk/rust-stable/bin
-  env:
-    CARGO_HOME: /run/build/nori/cargo
-    RUSTC_WRAPPER: ''
-    CARGO_INCREMENTAL: '0'
-    CARGO_PROFILE_DIST_LTO: thin
-    NORI_SUPPORT_URL: https://support.norifm.com
-    NORI_STRIPE_KEY: pk_live_51Uc5rd6Q64PVftNhhxLm37Rylox6756hhft9w1VGJhBYssnlVSHDM98TRRUvfOB8mAqxVwROsiEawIMdsjIXjBwL003adg13ph
-    SKIA_BINARIES_URL: file:///run/build/nori/skia-binaries-{key}.tar.gz
+cleanup:
+  - /bin/gn
 modules:
+  # Skia's build tool, only used while building.
+  - name: gn
+    buildsystem: simple
+    build-options:
+      env:
+        CC: gcc
+        CXX: g++
+    build-commands:
+      - python3 build/gen.py --allow-warnings --no-last-commit-position --out-path out
+      - install -Dm644 last_commit_position.h out/last_commit_position.h
+      - ninja -C out gn
+      - install -Dm755 out/gn /app/bin/gn
+    sources:
+      - type: git
+        url: https://gn.googlesource.com/gn
+        commit: 6e8dcdebbadf4f8aa75e6a4b6e0bdf89dce1513a
+      - type: inline
+        dest-filename: last_commit_position.h
+        contents: |
+          #define LAST_COMMIT_POSITION_NUM 2354
+          #define LAST_COMMIT_POSITION "2354 (6e8dcdebbadf)"
   - name: nori
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+      env:
+        CARGO_HOME: /run/build/nori/cargo
+        RUSTC_WRAPPER: ''
+        CARGO_INCREMENTAL: '0'
+        CARGO_PROFILE_DIST_LTO: thin
+        NORI_SUPPORT_URL: https://support.norifm.com
+        NORI_STRIPE_KEY: pk_live_51Uc5rd6Q64PVftNhhxLm37Rylox6756hhft9w1VGJhBYssnlVSHDM98TRRUvfOB8mAqxVwROsiEawIMdsjIXjBwL003adg13ph
+        # skia-bindings compiles Skia from the source below instead of downloading a build of it.
+        SKIA_SOURCE_DIR: /run/build/nori/skia
+        SKIA_GN_COMMAND: /app/bin/gn
+        SKIA_NINJA_COMMAND: /usr/bin/ninja
+        SKIA_USE_SYSTEM_LIBRARIES: '1'
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
     buildsystem: simple
     build-commands:
       - python3 tools/flatpak.py --vendor-git cargo/git cargo/vendor Cargo.lock
@@ -43,13 +75,18 @@ modules:
         url: https://github.com/norifm/nori.git
         tag: v1.3.7
       - cargo-sources.json
-      - type: file
-        only-arches:
-          - x86_64
-        url: https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/skia-binaries-30669978c3f39a73e8a7-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
-        sha256: 6e3dbc01dd725d31598513f24a3eb4cdd161eaf7530d355839f4447f01f94fbc
-      - type: file
-        only-arches:
-          - aarch64
-        url: https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/skia-binaries-30669978c3f39a73e8a7-aarch64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
-        sha256: 97867bf5aebc2c5197199db5f1356a76d420b821be1776a3e5fb69510b1693f7
+      # The tag skia-bindings names in its Cargo.toml ([package.metadata] skia).
+      - type: git
+        url: https://github.com/rust-skia/skia.git
+        tag: m157.2
+        commit: 6a8fe80eadfac737c12e64229a1b9530bc78f3d1
+        dest: skia
+      # The two libraries the SDK lacks, at the commits in Skia's DEPS file.
+      - type: git
+        url: https://chromium.googlesource.com/external/github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+        commit: eb744ea7a2b17040121b4bbb4d6f9e8a77e3cae7
+        dest: skia/third_party/externals/vulkanmemoryallocator
+      - type: git
+        url: https://skia.googlesource.com/external/github.com/google/wuffs-mirror-release-c.git
+        commit: 7411f488fe2e2c205c3d3b3d28638b7356522930
+        dest: skia/third_party/externals/wuffs
