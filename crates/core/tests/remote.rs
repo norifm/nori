@@ -5424,7 +5424,7 @@ fn asked_first_a_guest_waits_until_the_host_or_an_admin_lets_it_in() {
     assert_eq!(gus.until("the refusal", |r| r.jam_view().and_then(|v| v.refused)), Refusal::NotAllowed, "a guest waiting asks for nothing");
     let knocking = dee.until("Gus at the door", |r| r.jam_view().and_then(|v| v.knocking.first().cloned()));
     let knock = JamCall::Knock { member: knocking.id.clone(), name: "Gus".into() };
-    assert_eq!(*dee.shown.called.lock(), [knock.clone()], "an admin hears of the knock once, and of no request");
+    assert_eq!(*dee.shown.called.lock(), std::slice::from_ref(&knock), "an admin hears of the knock once, and of no request");
     let asked = JamCall::Song { name: "Dee".into(), title: String::new(), request: Some(1) };
     assert_eq!(*host.shown.called.lock(), [asked, knock], "the host hears of each once");
     assert!(gus.shown.called.lock().is_empty(), "nobody waits for Gus to decide");
