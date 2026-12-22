@@ -28,7 +28,7 @@ pub fn preset_name(kind: PresetKind) -> &'static str {
     }
 }
 
-fn kind_name(k: EqKind) -> &'static str {
+pub(crate) fn kind_name(k: EqKind) -> &'static str {
     match k {
         EqKind::Peaking => tr("Peak"),
         EqKind::LowShelf | EqKind::LowShelfSlope => tr("Low shelf"),

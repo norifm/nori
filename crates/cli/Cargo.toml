@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [features]
 default = ["sign-in-window"]
+# A simulated USB device for trying a plugin (nori-host). Never in a release.
+fake-usb = ["nori-host/fake-usb"]
 # The provider's sign-in page in a window (the system's web view: WebKitGTK on Linux), from this program.
 # Off for a machine without a desktop: signing in then takes pasted cookies.
 sign-in-window = ["dep:nori-sign-in-window"]

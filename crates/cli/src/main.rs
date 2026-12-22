@@ -9,6 +9,7 @@ mod i18n_gen;
 mod keys;
 mod lyrics;
 mod menu;
+mod onboard;
 mod runner;
 mod script;
 mod settings_view;

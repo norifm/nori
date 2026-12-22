@@ -1685,6 +1685,7 @@ fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
         None => tr("Off · switch it on to hear the bands"),
     };
     let area = heading(f, area, View::Equalizer.name(), head, t);
+    let area = onboard(f, area, app, t);
     if area.height < 6 || area.width < 20 {
         return;
     }
@@ -1703,6 +1704,21 @@ fn equalizer(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
     let mid = Rect { y: area.y + top_h + 1, height: under_area.y.saturating_sub(area.y + top_h + 2), ..area };
     let on_ = p.eq_enabled && bypass.is_none();
     curve(f, mid, &rows, &bands, &p, chosen, on_, app, t);
+}
+
+/// The lines on the playing device's own equalizer (crate::onboard::lines) under the Equalizer's title, as
+/// many as leave the editor its room; the area left.
+fn onboard(f: &mut Frame, area: Rect, app: &App, t: &Theme) -> Rect {
+    let lines = crate::onboard::lines(app.onboard.as_ref(), &app.prefs);
+    let n = (lines.len() as u16).min(area.height.saturating_sub(9));
+    if n == 0 {
+        return area;
+    }
+    for (i, line) in lines.iter().take(n as usize).enumerate() {
+        let style = if i == 0 { Style::default().fg(t.ink) } else { t.dim() };
+        text(f, Rect { y: area.y + i as u16, height: 1, ..area }, &fit(&format!(" {line}"), area.width as usize), style);
+    }
+    Rect { y: area.y + n + 1, height: area.height - n - 1, ..area }
 }
 
 /// The Support page: the stamp book, a seal per payment in the accent of its season, then what to give,

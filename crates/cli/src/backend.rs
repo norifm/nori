@@ -71,6 +71,8 @@ pub enum Msg {
     Reachable(Result<(), String>),
     /// Another device set the volume (0 to 1).
     Volume(f32),
+    /// The playing device's own equalizer changed (`Said::OnboardEq`).
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first (`Said::DownloadAsk`).
@@ -186,6 +188,7 @@ impl Msg {
             Msg::LoggedIn(r) => format!("logged in: {}", r.is_ok()),
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),
             Msg::Volume(v) => format!("volume {v}"),
+            Msg::OnboardEq(v) => format!("onboard eq {:?} {:?}", v.read, v.save),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::DownloadAsk(a) => format!("download ask {a:?}"),
             Msg::Shared(link) => format!("shared: {}", link.is_some()),
@@ -630,6 +633,7 @@ fn worded(s: Said) -> Option<Msg> {
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::Volume(v) => Msg::Volume(v),
+        Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),

@@ -37,6 +37,9 @@ use nori_remote::wire::Op;
 /// What a session reports from any thread.
 pub enum Said {
     Engine(Event),
+    /// The playing device's own equalizer changed ([`Handle::onboard`]): draw its section again.
+    #[cfg(feature = "desktop")]
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What the lyrics view shows changed ([`Handle::lyrics_heard`]).
     Lyrics(LyricsNow),
     Search(SearchView),
@@ -629,6 +632,9 @@ impl Session {
         h.follow_remote();
         #[cfg(feature = "desktop")]
         h.follow_bluetooth();
+        // A silent output never says what it plays on.
+        #[cfg(feature = "fake-usb")]
+        h.onboard_route("");
         h.account.keep_picture();
         h.resume_downloads();
         h.settle_rules();
@@ -1958,7 +1964,11 @@ impl Handle {
             Event::State(State::Ended) => self.ended(),
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
-            Event::Output { name } => self.device_curve(name.clone()),
+            Event::Output { name } => {
+                #[cfg(feature = "desktop")]
+                self.onboard_route(name);
+                self.device_curve(name.clone());
+            }
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }

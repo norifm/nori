@@ -3324,7 +3324,7 @@ fn official() -> nori_plugins::Repo {
 }
 
 fn card(id: &str, name: &str, rows: Vec<nori_plugins::PluginRow>) -> nori_plugins::PluginCard {
-    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+    nori_plugins::PluginCard { id: id.into(), version: "1.2.0".into(), name: name.into(), about: Some(format!("{name} does things")), enabled: false, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: vec!["api.example.com".into()], server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
 }
 
 fn plugin_row(id: &str, kind: nori_plugins::RowKind, value: Option<nori_plugins::Value>) -> nori_plugins::PluginRow {
@@ -6473,4 +6473,52 @@ fn sync_progress_polls_only_on_settings() {
     assert!(a.sync_at.is_none());
     assert!(!a.settings.facts.syncing);
     assert_eq!(a.settings.facts.sync, None);
+}
+
+/// The lines on the playing device's own equalizer and its U picker; a save is never one key: it asks first,
+/// and Esc sends nothing.
+#[test]
+fn equalizer_onboard_lines_and_a_save_that_asks_first() {
+    use nori_core::onboard_eq::controller::{OnboardRead, OnboardSave, OnboardView};
+    use nori_core::onboard_eq::fit::OnboardFit;
+    use nori_core::onboard_eq::OnboardCurve;
+    let mut a = app();
+    a.prefs.eq_enabled = true;
+    a.go(View::Equalizer);
+    let before = draw(&mut a, 120, 40);
+    assert!(!before.contains("Test DAC"));
+    key(&mut a, KeyCode::Char('U'));
+    assert!(a.overlay.is_none(), "nothing to choose without such a device");
+    a.handle(Msg::OnboardEq(OnboardView::hidden()));
+    assert_eq!(draw(&mut a, 120, 40), before, "a device no plugin speaks for changes nothing");
+    let band = nori_core::settings::SoundBand { kind: nori_core::EqKind::Peaking, freq: 1000., gain_db: -2., q: 1., channel: nori_core::settings::BandChannel::Both };
+    let curve = OnboardCurve { bands: vec![band], preamp_db: -5. };
+    let view = |save: OnboardSave, on_device: bool| OnboardView {
+        output: "USB: Test DAC".into(),
+        name: Some("Test DAC".into()),
+        read: OnboardRead::Ready { curve: curve.clone(), slot: Some("Bank 1".into()), active: true, can_copy: true, writable: true },
+        choice: true,
+        on_device,
+        choice_failed: false,
+        save,
+    };
+    a.handle(Msg::OnboardEq(view(OnboardSave::Idle, false)));
+    let s = draw(&mut a, 120, 40);
+    assert!(s.contains("In nori · U: more") && s.contains("Test DAC is also applying its own EQ, so you hear both."), "{s}");
+    a.handle(Msg::OnboardEq(view(OnboardSave::Preview { fit: OnboardFit { curve: curve.clone(), rms_db: 0.27 } }, true)));
+    let s = draw(&mut a, 120, 40);
+    assert!(s.contains("On Test DAC · U: more") && s.contains("Not saved yet · RMS error 0.27 dB") && s.contains("Active slot Bank 1 · Pre-amp -5 dB"), "{s}");
+    for confirm in [false, true] {
+        a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('U'), KeyModifiers::SHIFT)));
+        for _ in 0..2 {
+            key(&mut a, KeyCode::Down);
+        }
+        key(&mut a, KeyCode::Enter);
+        let s = draw(&mut a, 120, 40);
+        assert!(s.contains("Replace Bank 1 on Test DAC?") && s.contains("enter save · esc cancel"), "{s}");
+        let sent = a.cmds.len();
+        key(&mut a, if confirm { KeyCode::Enter } else { KeyCode::Esc });
+        let saves = a.cmds[sent..].iter().filter(|c| **c == Cmd::OnboardEq(crate::onboard::OnboardCmd::Save)).count();
+        assert_eq!(saves, usize::from(confirm));
+    }
 }

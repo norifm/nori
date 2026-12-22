@@ -2965,6 +2965,10 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_eq_profile_apply, h, |a, i| a.profile_apply(i.max(0) as usize));
     on!(ui.on_eq_profile_delete, h, |a, name| a.profile_delete(&name));
     on!(ui.on_eq_profile_save, h, |a, name| a.profile_save(&name));
+    crate::onboard::wire(ui, {
+        let h = h.clone();
+        move |act| h.with(|a| a.on_session(|s| crate::onboard::act(s, act)))
+    });
     on!(ui.on_eq_sized, h, |a, w, hh| {
         let ui = a.ui();
         ui.set_eq_curve_w(w);
@@ -8598,6 +8602,7 @@ impl App {
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
             Msg::Working => self.follow_work(),
+            Msg::OnboardEq(view) => crate::onboard::shown(&self.ui(), &view, self.root.app.settings.current().as_ref()),
             Msg::Overridden => {
                 self.window_settings();
                 self.repaint();
@@ -9542,6 +9547,9 @@ impl App {
         }
         if view == View::Equalizer {
             crate::eq::fill(&ui, &prefs);
+            if let Some(eq) = self.session.as_ref().and_then(|s| s.onboard()) {
+                crate::onboard::shown(&ui, &eq.view(), Some(&prefs));
+            }
             self.eq_extras();
         }
         if view == View::HomeRows {
@@ -9873,6 +9881,10 @@ impl App {
         }
         let was = std::mem::replace(&mut self.sound_page, now);
         self.on_session(|s| {
+            if now == Some(nori_core::tuning::SoundPage::Equalizer) {
+                // The Equalizer opened: what the playing device holds may have changed since.
+                crate::onboard::act(s, crate::onboard::OnboardAct::Read);
+            }
             if let Some(page) = now {
                 s.sound_page(page, true);
             }
@@ -11903,6 +11915,66 @@ pub(crate) mod tests {
         assert!((0.0..300.0).contains(&mode.absolute_position().y));
         let layout = ElementHandle::find_by_accessible_label(ui, "5 bands").next().unwrap();
         assert!((mode.absolute_position().x - layout.absolute_position().x).abs() < 1.0);
+    }
+
+    /// The playing device's own equalizer on the page: nothing of it without one, nori's editor away while the
+    /// equalizer runs on the device, and a save that is never one click.
+    #[test]
+    fn equalizer_makes_room_for_the_playing_devices_own() {
+        use i_slint_backend_testing::ElementHandle;
+        use crate::onboard::OnboardAct;
+        use nori_core::onboard_eq::controller::{OnboardRead, OnboardSave, OnboardView};
+        use nori_core::onboard_eq::{fit::OnboardFit, EqPlace, OnboardCurve};
+        use nori_core::settings::{BandChannel, SoundBand, StoredPrefs};
+        let rig = super::search_tests::rig(1280.0, 820.0, true);
+        let ui = &rig.ui;
+        crate::words::bind(ui.global::<crate::L10n>());
+        let prefs = StoredPrefs { eq_enabled: true, eq_graphic: vec![4.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], ..Default::default() };
+        crate::eq::fill(ui, &prefs);
+        let heard: std::rc::Rc<std::cell::RefCell<Vec<OnboardAct>>> = Default::default();
+        let acts = heard.clone();
+        crate::onboard::wire(ui, move |act| acts.borrow_mut().push(act));
+        ui.set_view(View::Equalizer);
+        rig.settle();
+        let has = |label: &str| ElementHandle::find_by_accessible_label(ui, label).next().is_some();
+        let click = |label: &str| {
+            let target = ElementHandle::find_by_accessible_label(ui, label).next().unwrap_or_else(|| panic!("no {label}"));
+            click_middle(ui, &target);
+            rig.settle();
+        };
+        keep_shot(&settled(ui), "onboard-none");
+        assert!(has("Graphic") && !has("In nori"));
+        let band = |kind, freq, gain_db, q| SoundBand { kind, freq, gain_db, q, channel: BandChannel::Both };
+        let curve = OnboardCurve { bands: vec![band(nori_core::EqKind::LowShelf, 84., 2.7, 0.7), band(nori_core::EqKind::Peaking, 1260., -2., 1.), band(nori_core::EqKind::Peaking, 7550., -6.4, 3.01)], preamp_db: -5. };
+        let show = |on_device, save| {
+            let read = OnboardRead::Ready { curve: curve.clone(), slot: Some("Bank 1".into()), active: true, can_copy: true, writable: true };
+            let view = OnboardView { output: "USB: Test DAC".into(), name: Some("Test DAC".into()), read, choice: true, on_device, choice_failed: false, save };
+            crate::onboard::shown(ui, &view, Some(&prefs));
+            rig.settle();
+        };
+        show(false, OnboardSave::Idle);
+        keep_shot(&settled(ui), "onboard-in-nori");
+        assert!(has("Graphic"), "nori's editor stays while nori has the equalizer");
+        click("On Test DAC");
+        assert_eq!(*heard.borrow(), [OnboardAct::Choose(EqPlace::Device)]);
+        show(true, OnboardSave::Idle);
+        keep_shot(&settled(ui), "onboard-on-device");
+        assert!(!has("Graphic") && has("In nori"));
+        show(true, OnboardSave::Preview { fit: OnboardFit { curve: curve.clone(), rms_db: 0.09 } });
+        keep_shot(&settled(ui), "onboard-preview");
+        heard.borrow_mut().clear();
+        click("Save to Test DAC");
+        keep_shot(&settled(ui), "onboard-confirm");
+        assert!(heard.borrow().is_empty(), "it asks first");
+        click("Cancel");
+        click("Save to Test DAC");
+        click("Save");
+        assert_eq!(*heard.borrow(), [OnboardAct::Save]);
+        show(true, OnboardSave::Confirmed);
+        keep_shot(&settled(ui), "onboard-saved");
+        crate::onboard::shown(ui, &OnboardView::hidden(), Some(&prefs));
+        rig.settle();
+        assert!(has("Graphic") && !has("In nori"), "gone with its plugin");
     }
 
     #[test]
@@ -14290,7 +14362,7 @@ pub(crate) mod tests {
             PluginRow { options: vec!["Small".into(), "Large".into()], value: Some(Value::Choice(0)), ..row("room_size", RowKind::Segments, "Room size", Some("room")) },
             PluginRow { value: Some(Value::Switch(true)), ..row("auto_pause", RowKind::Switch, "Pause when taken off", None) },
         ];
-        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
+        let card = PluginCard { id: "dev.sony".into(), version: "0.2.1".into(), name: "Sony".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: vec!["device-control".into()], overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows };
         nori_plugins::ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: Vec::new(), card }
     }
 
