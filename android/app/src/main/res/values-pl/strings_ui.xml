@@ -1009,8 +1009,8 @@
     <string name="devices_device_files">Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę.</string>
     <string name="devices_not_allowed">To urządzenie na to nie pozwala.</string>
     <string name="devices_unknown">Tego już nie ma.</string>
-    <string name="jam_start">Rozpocznij sesję Jam</string>
-    <string name="jam_yours">Twoja sesja Jam</string>
+    <string name="jam_start">Rozpocznij Jam</string>
+    <string name="jam_yours">Twój Jam</string>
     <string name="jam_title">Jam</string>
     <string name="jam_strip">Jam · %1$s</string>
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>

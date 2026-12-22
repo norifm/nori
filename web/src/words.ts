@@ -876,7 +876,7 @@ export const W = localized({
   jamJoin: "Join a Jam…",
   jamJoinTitle: "Join a Jam",
   jamJoinLead: "Paste the invite link someone sent you. You can ask for songs, and see what plays and who added it.",
-  jamJoinField: "https://…/nori/jam#…",
+  jamJoinField: "https://…/jam#…",
   join: "Join",
   joining: "Joining…",
   jamYours: "Your Jam",

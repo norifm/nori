@@ -6721,7 +6721,7 @@ component JamHeader inherits VerticalLayout {
         }
         if !Jam.guest: Capsule {
             y: (parent.height - self.height) / 2;
-            icon: Icons.plus;
+            icon: Icons.user-plus;
             text: L10n.t("Invite");
             clicked => { invite.show(); }
         }
@@ -9360,7 +9360,7 @@ component DevicesView inherits Rectangle {
                 }
                 // Someone else's jam, joined with their invite link.
                 if !Jam.guest && !Jam.starting: PanelRow {
-                    icon: Icons.plus;
+                    icon: Icons.user-plus;
                     title: L10n.t("Join a Jam…");
                     line: L10n.t("With the invite link someone sent you");
                     clicked => { root.join-jam(); }
@@ -20047,7 +20047,7 @@ export component AppWindow inherits Window {
                 border-radius: 8px;
                 clip: true;
                 icon: Icons.community;
-                placeholder: "https://…/nori/jam#…";
+                placeholder: "https://…/jam#…";
                 text <=> root.join-link;
                 accepted => { root.join-jam(root.join-link); }
             }
