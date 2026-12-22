@@ -84,6 +84,7 @@ import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
@@ -665,16 +666,17 @@ internal fun Albums(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
         if (!none || favorites || filtered) AlbumBar(vm, shuffle, find) { find = it }
         if (none) return@Column if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(if (favorites) Note.NO_FAVOURITE_ALBUMS else Note.NO_ALBUMS)
         // Until the first page is read, the grid's places.
-        LoadBox(if (albums.isEmpty()) Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, sort, find) }
+        LoadBox(if (albums.isEmpty()) Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, albums.size, sort, find) }
     }
 }
 
+/** [albums]: those Find keeps of the [read] so far. */
 @Composable
-private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, sort: dev.nori.music.ffi.library.AlbumSort, find: String) {
+private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, read: Int, sort: dev.nori.music.ffi.library.AlbumSort, find: String) {
     val nav = LocalNav.current
     Column {
         if (sort == dev.nori.music.ffi.library.AlbumSort.ARTIST_ROWS) {
-            ArtistRows(vm, find)
+            ArtistRows(vm, read, find)
             return@Column
         }
         // Ask for the covers just past the fold while the ones on screen are still arriving. The first row
@@ -689,7 +691,8 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
             }
         }
         // The next page a screenful before the end, from a snapshot observer rather than from item composition.
-        androidx.compose.runtime.LaunchedEffect(list, albums.size) {
+        // Looked at again with every page: one Find keeps nothing of leaves the end where it was.
+        androidx.compose.runtime.LaunchedEffect(list, albums.size, read) {
             androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= albums.size - 12 }.collect { if (it) vm.loadMore() }
         }
         // Two columns, counted rather than measured: an adaptive grid gave a wide phone a third column,
@@ -711,12 +714,12 @@ private val ARTIST_COVER = 112.dp
 
 /** The albums a shelf per artist: their name and how many, then their albums. */
 @Composable
-private fun ArtistRows(vm: AlbumsViewModel, find: String) {
+private fun ArtistRows(vm: AlbumsViewModel, read: Int, find: String) {
     val all by vm.rows.collectAsStateWithLifecycle()
     val rows = found(all, find) { row -> listOf(row.first().artist) + row.map { it.name } }
     val nav = LocalNav.current
     val list = rememberLazyListState()
-    LaunchedEffect(list, rows.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
+    LaunchedEffect(list, rows.size, read) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
     LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = Space.gutter + LocalChromeInset.current)) {
         items(rows, key = { it.first().rowKey }, contentType = { "artist" }) { row ->
             val first = row.first()
@@ -826,8 +829,10 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
     val read by vm.read.collectAsStateWithLifecycle()
     val described = indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
     val chips = filterChips(filter, starred, say)
-    var find by rememberSaveable { mutableStateOf("") }
-    val filtered = chips.isNotEmpty() || find.isNotBlank()
+    val find by vm.find.collectAsStateWithLifecycle()
+    val foundFor by vm.foundFor.collectAsStateWithLifecycle()
+    // What is found starts at its top, wherever the list was.
+    LaunchedEffect(list) { snapshotFlow { foundFor }.drop(1).collect { list.scrollToItem(0) } }
     Column {
         if (indexed) ListBar(
             remember(say) { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
@@ -836,7 +841,7 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
             metaChips = chips,
             onMetaOpen = { filterOpen = true },
             onMetaRemove = { if (it == FilterField.FAVORITES) vm.setStarredOnly(false) else vm.setFilter(removeFilterField(filter, it)) },
-            find = find, onFind = { find = it },
+            find = find, onFind = vm::setFind,
         )
         FilterSheet(
             filterOpen, albums = false, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
@@ -845,8 +850,9 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
         val sealed = rememberSealed(found(songs, find) { listOf(it.title, it.artist, it.album) }, actions)
         LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (sealed.isEmpty() && indexed) item(key = "none") {
-                    if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
+                // Said once the answer to what Find holds is in, not of the songs read before it.
+                if (sealed.isEmpty() && indexed && foundFor.isBlank() == find.isBlank() && (find.isBlank() || foundFor == find)) item(key = "none") {
+                    if (chips.isNotEmpty() || find.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
                 songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
             }

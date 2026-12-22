@@ -143,7 +143,7 @@ impl Core {
     /// A page of indexed songs at `offset`, sorted by `sort` and narrowed by `starred_only` and `filter`.
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
-        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() {
+        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
             let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
             return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
         }
@@ -725,6 +725,23 @@ fn filtered_by_item(sql: &mut String, args: &mut Vec<rusqlite::types::Value>, st
     }
 }
 
+/// Gives `c` the SQL function `found_in(words, field, ...)`: whether a list's Find for `words` keeps a row
+/// of these fields ([`nori_library::pages::Find`]).
+pub(crate) fn add_find(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use nori_library::pages::Find;
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function("found_in", -1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        // The words are folded once for a whole list.
+        let find = ctx.get_or_create_aux(0, |words| words.as_str().map(Find::new))?;
+        for field in 1..ctx.len() {
+            if find.keeps(&[ctx.get_raw(field).as_str_or_null()?.unwrap_or_default()]) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let recent = sort == "played";
@@ -745,6 +762,10 @@ fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bo
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(" AND i.grouping = {p} COLLATE NOCASE"));
+    }
+    if f.finds() {
+        let p = push(&mut args, Value::Text(f.find.clone()));
+        sql.push_str(&format!(" AND found_in({p}, i.title, i.artist, i.album)"));
     }
     if let Some(mood) = &f.mood {
         let p = push(&mut args, Value::Text(mood.clone()));
@@ -1164,6 +1185,32 @@ pub(crate) mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!((all, seen.len()), (n, n), "each song once");
+    }
+
+    /// Find looks through every song, not the pages read: in its title, artist and album, whatever the case
+    /// and accents, a page at a time in the list's order, and within the Filter and the favorites.
+    #[test]
+    fn find_looks_through_the_whole_list() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut songs: Vec<Song> = (0..SONG_PAGE + 50).map(|k| song(&format!("s{k:03}"), &format!("Harbour {k:03}"), "Ann", "Blue", if k < 3 { "Jazz" } else { "Rock" }, 1990)).collect();
+        songs.push(song("t", "Zeit für Émile", "Ben", "Red", "Rock", 1990));
+        songs.push(song("a", "Alone", "Zoë", "Red", "Rock", 1990));
+        songs.push(song("b", "Bound", "Cid", "Émigré", "Rock", 1990));
+        songs[1].starred = true;
+        db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
+        let ids = |find: &str, starred: bool, filter: LibraryFilter, offset: u32| {
+            let p = core.songs_filtered("TITLE".into(), false, starred, LibraryFilter { find: find.into(), ..filter }, offset).unwrap();
+            (p.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), p.exhausted)
+        };
+        assert_eq!(ids("emi", false, Default::default(), 0), (vec!["b".to_string(), "t".into()], true), "in the title and the album");
+        assert_eq!(ids("zoe", false, Default::default(), 0).0, ["a"], "in the artist");
+        let (first, more) = (ids("harb", false, Default::default(), 0), ids("harb", false, Default::default(), SONG_PAGE));
+        assert_eq!((first.0.len() as u32, first.1, more.0.len(), more.1), (SONG_PAGE, false, 50, true));
+        assert_eq!(more.0[0], "s200", "the next page goes on in the list's order");
+        assert_eq!(ids("harb", false, LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }, 0).0.len(), 3);
+        assert_eq!(ids("harb", true, Default::default(), 0).0, ["s001"]);
+        assert_eq!(ids("  ", false, Default::default(), 0).0.len() as u32, SONG_PAGE, "blank words keep every song");
+        assert!(ids("%", false, Default::default(), 0).0.is_empty(), "words are taken as they are");
     }
 
     #[test]

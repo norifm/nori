@@ -818,6 +818,7 @@ impl Core {
 /// Profile `server`'s connection to the database at `path`, and its mix board.
 fn open_profile(path: &str, server: &str) -> rusqlite::Result<(Connection, mixes::board::Board)> {
     let c = db::open(path, server)?;
+    browse::add_find(&c)?;
     let board = db::kv_get(&c, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
     Ok((c, board))
 }

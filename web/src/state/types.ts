@@ -80,6 +80,7 @@ export type LibraryFilter = {
   mood?: string | null;
   compilation?: boolean | null;
   releaseType?: string | null;
+  find?: string;
 };
 /** Distinct metadata values present in the offline index (`browse::LibraryFacets`). */
 export type LibraryFacets = {

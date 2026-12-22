@@ -997,9 +997,18 @@ pub struct LibraryFilter {
     pub compilation: Option<bool>,
     /// Albums only: release type tag (e.g. "Album", "EP", "Single", "Live").
     pub release_type: Option<String>,
+    /// Songs only: what the list's Find holds, kept in a title, an artist or an album ([`crate::pages::Find`]).
+    /// The list is read in pages, and Find is to reach the songs not read yet.
+    pub find: String,
 }
 
 impl LibraryFilter {
+    /// Whether Find holds words.
+    pub fn finds(&self) -> bool {
+        !self.find.trim().is_empty()
+    }
+
+    /// Whether nothing is picked in the Filter; Find's words are no part of it.
     pub fn is_empty(&self) -> bool {
         self.genre.is_none()
             && self.year_to == 0

@@ -4,10 +4,13 @@
   // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs. With `scope`,
   // a genre's or a decade's page's (ScopePage): the same list locked to it, the Filter offering its songs'
   // tags, Find after the page's `lead`, no Play or Shuffle of its own; `top` names the page for a check.
+  // The library's songs come a page at a time as the list nears its end, and Find looks through all of them
+  // in the core; a scope's come whole, so Find and a click's queue have every one.
   import type { Snippet } from "svelte";
   import { ask, read } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { library, reading } from "../state/library.svelte";
+  import { library } from "../state/library.svelte";
+  import { paged } from "../state/paged.svelte";
   import { player } from "../state/player.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
@@ -15,6 +18,7 @@
   import Icon from "../ui/Icon.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
+  import ReadOn from "../ui/ReadOn.svelte";
   import SongList from "../ui/SongList.svelte";
 
   let { scope, top = "songs", lead }: { scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
@@ -42,24 +46,35 @@
   });
   const chips = $derived(filterChips(metaFilter));
   const filtered = $derived(favorites || !filterEmpty(metaFilter));
+  let find = $state("");
+  /** What Find holds once the typing rests. */
+  let words = $state("");
+  $effect(() => {
+    const typed = find.trim() ? find : "";
+    if (scope || typed === words) return;
+    const rested = setTimeout(() => (words = typed), 150);
+    return () => clearTimeout(rested);
+  });
+  const asked = $derived(sort && { kind: "songs", sort: sort.name, reversed: sort.reversed, favorites, filter: { ...metaFilter, find: words }, scope });
   // Read once the order is known, and again whenever it or the filter changes; not shown before.
   // The page's name for a check: it does not change while the page is shown.
   // svelte-ignore state_referenced_locally
-  const page = reading(top, () => "songs", () => {
-    const [by, starred, filter, locked] = [sort, favorites, metaFilter, scope];
-    if (!by) return new Promise<Song[]>(() => {});
-    return read<{ songs: Song[] }>({ kind: "songs", sort: by.name, reversed: by.reversed, favorites: starred, filter, scope: locked }).then((p) => p.songs ?? []);
+  const page = paged(top, () => asked, async (list, from: number = 0) => {
+    if (!list) return new Promise<never>(() => {});
+    const p = await read<{ songs: Song[]; exhausted: boolean }>({ ...list, offset: from });
+    return { rows: p.songs ?? [], next: p.exhausted ? null : from + p.songs.length };
   });
-
-  let find = $state("");
-  const kept = found(() => page.data ?? [], (s) => [s.title, s.artist, s.album], () => find);
+  /** What is listed narrows with each letter, before the core's answer and where it has no index to ask. */
+  const kept = found(() => page.rows ?? [], (s) => [s.title, s.artist, s.album], () => find);
+  /** None listed are none there: the answer to these words is in, whole. */
+  const none = $derived(page.answered && !page.more && (!!scope || words === (find.trim() ? find : "")));
 
   async function choose(name: string) {
     sort = JSON.parse(await ask<string>("pick_song_sort", name));
   }
 </script>
 
-<Page bind:find section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.data} error={page.error}>
+<Page bind:find section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error}>
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />
@@ -84,7 +99,8 @@
       {/each}
     </div>
   {/if}
-  {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else}<p class="empty">{find.trim() ? W.nothingMatches(find.trim()) : !filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else if none}<p class="empty">{find.trim() ? W.nothingMatches(find.trim()) : !filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  <ReadOn list={page} />
   {#if filterOpen}
     <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
   {/if}

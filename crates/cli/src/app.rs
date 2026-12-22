@@ -791,6 +791,8 @@ pub struct Lists {
     pub songs_sel: Sel,
     pub songs_favorites: bool,
     pub songs_filter: LibraryFilter,
+    /// What the Library's Find held when its songs were asked for (`LibraryFilter::find`).
+    pub songs_find: String,
     pub songs_facets: Option<LibraryFacets>,
 }
 
@@ -812,6 +814,7 @@ impl Default for Lists {
             songs_sel: Sel::default(),
             songs_favorites: false,
             songs_filter: LibraryFilter::default(),
+            songs_find: String::new(),
             songs_facets: None,
         }
     }
@@ -828,6 +831,11 @@ enum Took {
 }
 
 impl Lists {
+    /// What Songs is narrowed by: its Filter and Find's words, looked for in the pages not read yet too.
+    fn songs_kept(&self) -> LibraryFilter {
+        LibraryFilter { find: self.songs_find.clone(), ..self.songs_filter.clone() }
+    }
+
     /// `req` as these lists ask it: the Library's own, or locked to their page's scope.
     fn req(&self, req: Req) -> Req {
         match &self.scope {
@@ -890,7 +898,7 @@ impl Lists {
                 || match view {
                     View::Albums => self.albums.ready().is_some_and(|v| found.keeps(&[&v[k].name, &v[k].artist])),
                     View::Artists => self.artists.ready().is_some_and(|v| found.keeps(&[&v[k].name])),
-                    _ => self.songs.ready().is_some_and(|v| found.keeps_song(&v[k])),
+                    _ => self.songs.ready().is_some_and(|v| found.keeps(&[&v[k].title, &v[k].artist, &v[k].album])),
                 }
         };
         let entries = self.len(view);
@@ -963,7 +971,7 @@ impl Lists {
             View::Artists => vec![Req::Artists],
             View::Songs => {
                 self.song_pages.reset();
-                let (starred, filter) = (self.songs_favorites, self.songs_filter.clone());
+                let (starred, filter) = (self.songs_favorites, self.songs_kept());
                 self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred, filter, offset }).into_iter().collect()
             }
             _ => Vec::new(),
@@ -971,14 +979,15 @@ impl Lists {
         reqs.into_iter().map(|r| self.req(r)).collect()
     }
 
-    /// The next page of list `view` (Albums or Songs) once the selection nears its end.
-    fn more(&mut self, view: View, orders: &Orders) -> Option<Req> {
+    /// The next page of list `view` (Albums or Songs) once the selection nears the end of what `find` keeps.
+    fn more(&mut self, view: View, orders: &Orders, find: &Filter) -> Option<Req> {
+        let kept = if find.text.is_empty() { self.len(view) } else { self.lines(view, find).len() };
         let ask = match view {
-            View::Albums if self.albums_sel.at + 50 >= self.len(view) => {
+            View::Albums if self.albums_sel.at + 50 >= kept => {
                 self.album_pages.ask().map(|offset| Req::Albums { order: orders.album, favorites: self.albums_favorites, filter: self.albums_filter.clone(), offset })
             }
-            View::Songs if self.songs_sel.at + 50 >= self.len(view) => {
-                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred: self.songs_favorites, filter: self.songs_filter.clone(), offset })
+            View::Songs if self.songs_sel.at + 50 >= kept => {
+                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred: self.songs_favorites, filter: self.songs_kept(), offset })
             }
             _ => None,
         };
@@ -1029,14 +1038,14 @@ impl Lists {
                 self.artists = Load::Failed(e);
                 Took::Kept
             }
-            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_filter) => Took::Stale,
+            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_kept()) => Took::Stale,
             (Req::Songs { offset, .. }, Ok(Data::Songs(v, exhausted))) => {
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
                     return Took::Stale;
                 }
                 let mut next = Vec::new();
                 if self.songs.page_in(offset, v, self.song_pages.more()) {
-                    let (sort, starred, filter) = (orders.song.clone(), self.songs_favorites, self.songs_filter.clone());
+                    let (sort, starred, filter) = (orders.song.clone(), self.songs_favorites, self.songs_kept());
                     next.extend(self.song_pages.ask().map(|offset| self.req(Req::Songs { sort, starred, filter, offset })));
                 }
                 Took::Listed(View::Songs, next)
@@ -3043,6 +3052,7 @@ impl App {
         self.dirty = true;
         // A list opens unfiltered.
         self.library.find = Filter::default();
+        self.look_for_found();
         // What the downloads weigh, beside their place.
         if self.sections().contains(&view) && self.places().contains(&Place::Downloads) {
             self.cmds.push(Cmd::Load(Req::DownloadsSize));
@@ -3892,6 +3902,10 @@ impl App {
                     Took::Listed(view, next) => {
                         self.cmds.extend(next.into_iter().map(Cmd::Load));
                         self.onto_entries(view);
+                        // Find may keep nothing of a page: on to the next.
+                        if view == self.view && !self.library.find.text.is_empty() {
+                            self.more();
+                        }
                     }
                     Took::Kept => {}
                 }
@@ -4439,7 +4453,25 @@ impl App {
                     *sel = Sel::default();
                 }
                 self.onto_entries(self.view);
+                self.look_for_found();
+                self.more();
             }
+        }
+    }
+
+    /// The Library's songs asked for by what Find holds in Songs now, where that changed; those listed stay
+    /// until they come. Another section's Find is not theirs: they are read again when Songs opens next.
+    fn look_for_found(&mut self) {
+        let words = if self.view == View::Songs && !self.library.find.text.trim().is_empty() { self.library.find.text.clone() } else { String::new() };
+        let lists = &mut self.library.lists;
+        if lists.songs_find == words {
+            return;
+        }
+        lists.songs_find = words;
+        if self.view == View::Songs {
+            self.reload_list();
+        } else {
+            lists.forget(View::Songs);
         }
     }
 
@@ -6069,13 +6101,13 @@ impl App {
         // The Library's list a genre's or a decade's page shows, as the Library's.
         if let Some(p) = self.pages.last_mut() {
             if let Some((scoped, view)) = p.scoped_mut() {
-                self.cmds.extend(scoped.lists.more(view, &orders).map(Cmd::Load));
+                self.cmds.extend(scoped.lists.more(view, &orders, &Filter::default()).map(Cmd::Load));
             }
             return;
         }
         let l = &mut self.library;
         match self.view {
-            View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders).map(Cmd::Load)),
+            View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders, &l.find).map(Cmd::Load)),
             View::Search => self.cmds.extend(self.search.more_due().map(Cmd::SearchMore)),
             View::History => {
                 let len = l.history.ready().map_or(0, Vec::len);
