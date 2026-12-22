@@ -30,6 +30,11 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
+    /// A guest follows the host's queue even if a song is unavailable on this device.
+    pub(crate) fn follows_jam(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.kind == nori_model::OriginKind::Jam)
+    }
+
     /// A new queue of `given` songs, from page `origin`: it follows the page while the rest of its songs
     /// are still coming.
     fn set_origin(&mut self, origin: Option<PageOrigin>, given: usize) {

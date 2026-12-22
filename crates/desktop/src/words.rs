@@ -49,7 +49,7 @@ pub fn provider(kind: &ServerKind, plugin_name: Option<String>) -> ProviderWords
         ServerKind::Subsonic => ProviderWords { name: "OpenSubsonic".into(), note: "", add: tr("Sign In").into(), no_user: tr("API key") },
         ServerKind::Plugin { id } => {
             let name = plugin_name.unwrap_or_else(|| id.clone());
-            ProviderWords { add: tr("Add {name}").replace("{name}", &name.to_string()), name, note: tr("From a plugin."), no_user: tr("No account") }
+            ProviderWords { add: tr("Add {name}").replace("{name}", &name.to_string()), name, note: tr("From a plugin."), no_user: tr("Not signed in") }
         }
         ServerKind::Local => ProviderWords { name: tr("Local files").into(), note: "", add: tr("Add Local files").into(), no_user: tr("On this computer") },
         ServerKind::Group => ProviderWords { name: tr("Group").into(), note: "", add: tr("New group").into(), no_user: tr("No profiles yet") },
@@ -314,6 +314,7 @@ pub fn setup_step(step: nori_core::setup::SetupStep) -> &'static str {
         S::Data => tr("On mobile data"),
         S::Online => tr("Online extras"),
         S::Look => tr("Make it yours"),
+        S::Pair => pair_a_device(),
     }
 }
 
@@ -476,9 +477,11 @@ pub fn picture_error(e: nori_covers::PictureError) -> &'static str {
     }
 }
 
-/// Asks before profile `name` is removed: the question, and what goes with it.
-pub fn remove_profile(name: &str) -> (String, &'static str) {
-    (tr("Remove {name}?").replace("{name}", name), tr("What nori keeps for it on this computer goes with it."))
+/// Asks before profile `name` is removed: the question, and what goes with it; a profile that syncs goes
+/// from every paired device.
+pub fn remove_profile(name: &str, synced: bool) -> (String, &'static str) {
+    let note = if synced { tr("It’s removed from all your devices, with what nori keeps for it.") } else { tr("What nori keeps for it on this computer goes with it.") };
+    (tr("Remove {name}?").replace("{name}", name), note)
 }
 
 /// Asks before removing `name`.
@@ -1282,6 +1285,8 @@ pub fn net_error(e: &NetError) -> String {
         NetError::Api { code: 41, .. } => tr("This server does not support token authentication."),
         NetError::Api { code: 50, .. } => tr("This user is not allowed to do that."),
         NetError::PlaylistReadOnly => tr("This playlist is read-only for your account."),
+        NetError::PlaylistChanged => tr("This playlist changed. Reopen it and try again."),
+        NetError::LibraryUnconfirmed => tr("The device with the files didn’t confirm the change."),
         NetError::Api { reason, .. } => return reason.clone(),
         NetError::Parse { .. } => tr("That address answered, but not like a Subsonic server. Check the URL (and any reverse-proxy path)."),
         NetError::Db { reason } => return tr("database: {reason}").replace("{reason}", &reason.to_string()),
@@ -1396,6 +1401,16 @@ pub fn back_in_mixes() -> &'static str {
 }
 pub fn share_failed() -> &'static str {
     tr("The server made no link")
+}
+
+/// A nori link opened to what this library does not hold.
+pub fn shared_elsewhere(name: &str) -> String {
+    tr("“{name}” isn’t in this library").replace("{name}", name)
+}
+
+/// The same, its public link opened in the browser instead.
+pub fn shared_in_browser(name: &str) -> String {
+    tr("“{name}” isn’t in this library. Opened in the browser.").replace("{name}", name)
 }
 
 pub fn added_to_playlist(name: &str) -> String {
@@ -1644,11 +1659,11 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
     let line = d.now.as_ref().map_or_else(|| tr("Idle").to_string(), |e| format!("{} · {}", e.title, e.artist));
     let note = match d.refused {
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
-        Some(Refusal::NotAllowed) => tr("That device said no."),
+        Some(Refusal::NotAllowed) => tr("That device doesn’t allow this."),
         Some(Refusal::Unknown) => tr("That is no longer there."),
         Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
-        Some(Refusal::DeviceFiles) => tr("Its songs are files on one device and play only there."),
+        Some(Refusal::DeviceFiles) => tr("To play these files, connect both devices to the same network and open the shared library."),
         None => "",
     };
     crate::DeviceRow {
@@ -1661,22 +1676,32 @@ pub fn device_row(d: Option<&nori_core::remote::RemoteDevice>, active: bool) -> 
     }
 }
 
-/// Who listens in the jam: "2 listening".
+/// Guests in the jam, including those only watching.
 pub fn jam_listening(n: usize) -> String {
     match n {
         0 => tr("No one yet").into(),
-        n => tr("{n} listening").replace("{n}", &n.to_string()),
+        n => tr("{n} joined").replace("{n}", &n.to_string()),
     }
 }
 
-/// The jam as the player's strip says it: "Jam · 2 listening".
+/// The jam as the player's strip says it: "Jam · 2 joined".
 pub fn jam_strip(n: usize) -> String {
-    tr("Jam · {value}").replace("{value}", &jam_listening(n).to_lowercase())
+    tr("Jam · {value}").replace("{value}", &jam_listening(n))
 }
 
-/// A guest's strip: "Jam · Desk · 2 listening".
+/// The strip while someone waits for this computer to decide: "Jam · Ana wants to join".
+pub fn jam_called(calling: &str) -> String {
+    tr("Jam · {value}").replace("{value}", calling)
+}
+
+/// The strip of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
+pub fn jam_outside(waits: bool) -> String {
+    if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
+}
+
+/// A guest's strip: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", (jam_listening(n).to_lowercase()).to_string())])
+    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_listening(n))])
 }
 
 /// Under a song a guest asked for.
@@ -1692,25 +1717,29 @@ pub fn jam_guest() -> &'static str {
     tr("Jam")
 }
 pub fn not_an_invite() -> &'static str {
-    tr("That is not a jam invite. Paste the whole link the host sent you.")
+    tr("That’s not a Jam invite. Paste the whole link the host sent you.")
 }
 pub fn jam_left() -> &'static str {
-    tr("You left the jam")
+    tr("You left the Jam")
 }
+pub fn jam_host_paused() -> &'static str {
+    tr("Paused by host")
+}
+
 /// Beside a jam guest's song while it paused its own listening: play joins the jam again.
 pub fn jam_paused_here() -> &'static str {
     tr("Paused here · Jam still playing")
 }
 
 pub fn jam_ended(host: Option<&str>) -> String {
-    host.map_or(tr("The jam ended").into(), |h| tr("{h} ended the jam").replace("{h}", h))
+    host.map_or(tr("The Jam ended").into(), |h| tr("{h} ended the Jam").replace("{h}", h))
 }
 
 /// Why a jam was not joined.
 pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     match e {
-        nori_host::JoinError::Own => tr("That's your own jam").into(),
-        nori_host::JoinError::Ended => tr("This jam has ended. Ask the host for a new invite.").into(),
+        nori_host::JoinError::Own => tr("That’s your own Jam").into(),
+        nori_host::JoinError::Ended => tr("This Jam has ended. Ask the host for a new invite.").into(),
         nori_host::JoinError::Failed(e) => jam_failed(e, false),
     }
 }
@@ -1738,39 +1767,91 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
     use nori_core::remote::Listening;
     match l {
         Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::ServerOff => tr("This server doesn't let guests listen along. You can still ask for songs."),
-        Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
+        Listening::HostOff => tr("The host isn’t letting guests listen along right now. You can still ask for songs."),
+        Listening::Refused => tr("The host’s songs don’t play on this device: it’s on another network. You can still ask for songs."),
     }
 }
 
+/// A jam shown to people nearby, by its host's name: "Pixel's jam".
+pub fn nearby_jam(host: &str) -> String {
+    tr("{host}’s Jam").replace("{host}", host)
+}
 pub fn jam_unsupported() -> &'static str {
-    tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.")
+    tr("This library can’t share audio with Jam guests.")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
     let help = match e {
-        JamError::UnsupportedRelay => return tr("Your server doesn't support jams yet. They need octo-fiesta with nori support in front of it.").into(),
-        JamError::InvalidInvite => return tr("That is not a jam invite. Paste the whole link the host sent you.").into(),
-        JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
-        JamError::InvalidReply => tr("The relay sent an unexpected reply. Check the relay and try again.").into(),
+        JamError::NoSyncServer => return tr("Jams need a sync server. Turn on “Use a sync server” in Settings.").into(),
+        JamError::InvalidInvite => return tr("That’s not a Jam invite. Paste the whole link the host sent you.").into(),
+        JamError::BrowserLan => tr("Use the nori app on the host’s local network.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
             NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
             NetError::Transport { kind: FailureKind::Tls, .. } => tr("The server's certificate was not accepted. Check the server address and certificate.").into(),
             NetError::Transport { .. } if hosting => tr("Could not reach the server. Check your connection and server address.").into(),
-            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the jam is still open.").into(),
+            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the Jam is still open.").into(),
             NetError::Http { status: 401 | 403 } if hosting => tr("The server denied access. Check your server sign-in.").into(),
             NetError::Http { status: 401 | 403 } if !hosting => tr("The host refused the invite. Ask for a fresh link.").into(),
-            NetError::Http { status: 404 } if !hosting => tr("The host could not find the jam. Ask for a fresh link.").into(),
+            NetError::Http { status: 404 } if !hosting => tr("The host could not find the Jam. Ask for a fresh link.").into(),
             NetError::Http { status } => tr("The request failed (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
             _ => tr("The request failed. Check the connection and try again.").into(),
         },
     };
-    message(tr("Could not {action} the jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
+    message(tr("Could not {action} the Jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
 }
-/// Under the invite, when the server's address is a home network's.
+/// Who knocks under Ask me first: "Ana wants to join".
+pub fn jam_knocking(name: &str) -> String {
+    tr("{name} wants to join").replace("{name}", name)
+}
+
+/// Who waits for this computer to decide in its jam: someone at the door, or a song asked for.
+pub fn jam_call(call: &nori_core::remote::JamCall) -> String {
+    use nori_core::remote::JamCall;
+    match call {
+        JamCall::Knock { name, .. } => jam_knocking(name),
+        JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", name.clone()), ("title", title.clone())]),
+    }
+}
+pub fn jam_let_in() -> &'static str {
+    tr("Let in")
+}
+pub fn jam_accept() -> &'static str {
+    tr("Accept")
+}
+
+/// Beside a song of the host's queue this guest can't get: it is skipped here.
+pub fn skipped_here() -> &'static str {
+    tr("Skipped here")
+}
+
+/// The line under the jam's header ([`nori_core::remote::JamView::note`]).
+pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
+    use nori_core::remote::{wire::Unreachable, JamNote};
+    match note {
+        JamNote::Waiting => tr("Waiting for the host to let you in").into(),
+        JamNote::HostGone => tr("The host is gone. The Jam ends in 5 minutes unless they come back.").into(),
+        JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", host),
+        JamNote::RequestsOnly => tr("Guests can only ask for songs: this library’s songs don’t play on their devices.").into(),
+        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can’t reach your server: it works only on your home network. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn’t answer a guest. Guests can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn’t have this library’s plugin. They can still ask for songs.").into(),
+        JamNote::NeedsPlugin { plugin } => tr("To listen along away from the host’s network, install {plugin} from your plugin repositories.").replace("{plugin}", plugin),
+    }
+}
+
+/// The upgrade notice for a device that used Jams or paired before sync v2.
+pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static str) {
+    let detail = match n {
+        nori_core::moved::MovedNotice::PairByCode => tr("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices."),
+        nori_core::moved::MovedNotice::AlreadyPaired => tr("Your devices stay paired. Update nori on each one. If you run your own sync server, update it too."),
+    };
+    (tr("Jams and device sync have changed"), detail)
+}
+
 pub fn jam_home_only(address: &str) -> String {
     tr("This invite only works on your home network ({address}). Set a public address in the server settings for guests elsewhere.").replace("{address}", address)
 }
@@ -1793,39 +1874,6 @@ pub fn cleared(songs: usize) -> String {
 
 pub fn link_copied() -> &'static str {
     tr("Link copied")
-}
-
-pub fn paired_with(name: &str) -> String {
-    tr("Paired with {name}").replace("{name}", name)
-}
-
-/// A paired device's row: whether it answers now, or when it was last nearby.
-pub fn paired_row(d: &nori_core::remote::PairedDevice) -> crate::PairedRow {
-    use nori_core::remote::PairedReach;
-    let line = match (d.reach, d.seen_days) {
-        (PairedReach::Answers, _) => tr("Nearby").to_string(),
-        (PairedReach::Silent, _) => tr("Can’t reach it").into(),
-        (PairedReach::Away, 0) => tr("Not nearby · seen today").into(),
-        (PairedReach::Away, 1) => tr("Not nearby · seen yesterday").into(),
-        (PairedReach::Away, n) => tr("Not nearby · seen {n} days ago").replace("{n}", &n.to_string()),
-    };
-    let reachable = d.reach == PairedReach::Answers;
-    crate::PairedRow { id: d.id.clone().into(), name: d.name.clone().into(), line: line.into(), kind: device_glyph(d.kind), reachable, active: d.active }
-}
-
-/// Why pairing with the device `name` (when its code says it) failed.
-pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> String {
-    use nori_core::remote::PairError;
-    let (who, at_start) = name.map_or((tr("the other device"), tr("The other device")), |n| (n, n));
-    match e {
-        PairError::NotACode => tr("That is not a pairing link. Copy the whole link from the other device.").into(),
-        PairError::Own => tr("That is this computer’s own code.").into(),
-        PairError::Unavailable => tr("This profile doesn’t pair: devices signed in to one server find each other.").into(),
-        PairError::Incompatible => tr("{at_start} uses an incompatible pairing version. Update nori on both devices and copy a new link.").replace("{at_start}", at_start),
-        PairError::Unreachable => tr("Can’t reach {who}. Is it on this network, with remote control on?").replace("{who}", who),
-        PairError::TimedOut => tr("{at_start} didn’t answer in time.").replace("{at_start}", at_start),
-        PairError::Refused => tr("{at_start} turned the code down. Paste the one it shows now.").replace("{at_start}", at_start),
-    }
 }
 
 /// Why pasted cookies did not sign the account in.
@@ -2319,6 +2367,295 @@ pub fn support_every_month() -> &'static str {
     tr("Every month")
 }
 
+// Pairing and profile sync (Settings › Your devices, the Pair a device sheet), in Android's words
+// (strings_ui.xml's sync_*), "this device" said as "this computer".
+pub fn your_devices() -> &'static str {
+    tr("Your devices")
+}
+
+pub fn pair_a_device() -> &'static str {
+    tr("Pair a device")
+}
+
+pub fn unpair_this_device() -> &'static str {
+    tr("Unpair this device")
+}
+
+pub fn unpair() -> &'static str {
+    tr("Unpair")
+}
+
+pub fn unpair_device(name: &str) -> String {
+    tr("Unpair {name}?").replace("{name}", name)
+}
+
+pub fn unpair_note() -> &'static str {
+    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.")
+}
+
+pub fn unpair_failed() -> &'static str {
+    tr("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.")
+}
+
+pub fn devices_section() -> &'static str {
+    tr("Devices")
+}
+
+pub fn sync_server_section() -> &'static str {
+    tr("Sync server")
+}
+
+pub fn use_sync_server() -> &'static str {
+    tr("Use a sync server")
+}
+
+pub fn sync_address() -> &'static str {
+    tr("Sync server address")
+}
+
+pub fn noris_own() -> &'static str {
+    tr("nori’s own")
+}
+
+pub fn keep_copy() -> &'static str {
+    tr("Keep an encrypted copy")
+}
+
+pub fn keep_copy_detail() -> &'static str {
+    tr("Only your devices can read it")
+}
+
+pub fn not_paired() -> &'static str {
+    tr("This computer isn’t paired with another.")
+}
+
+pub fn pairing_not_restored() -> &'static str {
+    tr("Pairing wasn’t restored.")
+}
+
+pub fn sync_this_profile() -> &'static str {
+    tr("Sync this profile")
+}
+
+pub fn advanced() -> &'static str {
+    tr("Advanced")
+}
+
+pub fn merge() -> &'static str {
+    tr("Merge")
+}
+
+pub fn keep_both() -> &'static str {
+    tr("Keep both")
+}
+
+pub fn merge_title() -> &'static str {
+    tr("The same account?")
+}
+
+pub fn unavailable() -> &'static str {
+    tr("Unavailable")
+}
+
+pub fn remove_there() -> &'static str {
+    tr("Remove there")
+}
+
+pub fn keep_there() -> &'static str {
+    tr("Keep there")
+}
+
+pub fn plugins_needed() -> &'static str {
+    tr("Plugins your profiles need")
+}
+
+pub fn installed_from_file() -> &'static str {
+    tr("Installed from a file on your other device")
+}
+
+/// A sign-in to another account than the one profile sync holds, `name`d when known.
+pub fn other_account(name: Option<&str>) -> String {
+    match name {
+        Some(name) => tr("This profile syncs with %1$s. Sign in to that account.").replace("%1$s", name),
+        None => tr("This profile syncs with another account. Sign in to that one.").into(),
+    }
+}
+
+/// The Pair a device sheet's fixed words.
+pub fn pair_words() -> crate::PairWords {
+    crate::PairWords {
+        title: pair_a_device().into(),
+        show_code: tr("Show this computer’s code").into(),
+        paste_link: tr("Type or paste a code").into(),
+        copy_link: tr("Copy link").into(),
+        valid: tr("The code works for five minutes.").into(),
+        valid_typed: tr("Scan or type this code on your other device. It works for five minutes.").into(),
+        placeholder: tr("Code or link").into(),
+        pair: tr("Pair").into(),
+        cancel: tr("Cancel").into(),
+        done: tr("Done").into(),
+        nearby: tr("Waiting nearby").into(),
+        check: tr("Check that the other screen shows the same three words.").into(),
+        join: tr("Join").into(),
+        keep_title: keep_copy().into(),
+        keep_line: keep_copy_detail().into(),
+    }
+}
+
+pub fn pair_reaching_server() -> &'static str {
+    tr("Reaching the sync server…")
+}
+
+pub fn paired() -> &'static str {
+    tr("Paired")
+}
+
+pub fn new_code() -> &'static str {
+    tr("New code")
+}
+
+/// The device with the profiles asks before it gives them to `name`.
+pub fn give_sign_ins(name: &str, profiles: u32) -> String {
+    match profiles {
+        // A device with no profile yet gives none: the question names only the device.
+        0 => format!("{} · {name}", pair_a_device()),
+        n => named_count(&tr_plural("sync_confirm_title", n.into(), "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?"), name, n),
+    }
+}
+
+/// The new device asks before it joins the devices of `name`, which took its code.
+pub fn join_devices(name: &str) -> String {
+    tr("Join %1$s’s devices?").replace("%1$s", name)
+}
+
+/// This side said yes; `name` has yet to.
+pub fn waiting_for(name: &str) -> String {
+    tr("Waiting for %1$s to confirm…").replace("%1$s", name)
+}
+
+/// The new device `name` leaves its group of `others` other devices.
+pub fn leaves_group(name: &str, others: u32) -> String {
+    named_count(&tr_plural("sync_confirm_leaves", others.into(), "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices."), name, others)
+}
+
+/// An Android plural's value filled: its `%2$d` with `n`, its `%1$s` with `name`.
+fn named_count(template: &str, name: &str, n: u32) -> String {
+    template.replace("%2$d", &n.to_string()).replace("%1$s", name)
+}
+
+/// Why pairing stopped or refused a code; `showing` on the device that shows its code, whose code ran out.
+pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) -> String {
+    use nori_core::sync::PairingRefused as R;
+    match reason {
+        R::NotACode => tr("This isn’t a nori pairing code.").into(),
+        R::Newer => tr("This code comes from a newer nori. Update nori to pair.").into(),
+        R::Expired if showing => tr("This code ran out.").into(),
+        R::Expired => tr("This code ran out. Make a new one on the other device.").into(),
+        R::AlreadyPaired => tr("That device is already paired with this one.").into(),
+        R::Gone => tr("This code was used, or the other device stopped pairing.").into(),
+        R::Tampered => tr("A device tried this code, but it didn’t match. Still waiting.").into(),
+        R::Spent => tr("This code was already used to pair a device.").into(),
+        R::Server { reason } => refused(*reason),
+        R::SyncOff => tr("To pair, turn on “Use a sync server”.").into(),
+        R::NoDevice { server } => tr("No device shows this code on %1$s. Both devices need the same sync server.").replace("%1$s", server),
+        R::WrongCode => tr("That code didn’t match. The other device now shows a new one.").into(),
+    }
+}
+
+/// A local time of day for Unix ms `at`, with the local time's offset from UTC `offset_s`.
+fn clock(at: i64, offset_s: i64) -> String {
+    let t = (at.div_euclid(1000) + offset_s).rem_euclid(86_400);
+    format!("{:02}:{:02}", t / 3600, t % 3600 / 60)
+}
+
+/// Why the sync server refused, in one sentence.
+pub fn refused(r: nori_core::sync::Refusal) -> String {
+    use nori_core::sync::Refusal as R;
+    match r {
+        R::Limit => tr("The sync server is busy."),
+        R::DailyWall => tr("The sync server reached its daily limit."),
+        R::Version => tr("The sync server needs another version of nori. Update nori."),
+        R::WrongSecret => tr("The sync server didn’t take the encrypted copy."),
+        R::Unavailable => tr("The sync server isn’t working right now."),
+        R::Invalid => tr("The sync server couldn’t read what nori sent. Restart nori to sync again."),
+    }
+    .into()
+}
+
+/// Where sync stands, in one line; nothing while it does not run.
+pub fn sync_state(state: nori_core::sync::SyncState, offset_s: i64) -> String {
+    use nori_core::sync::SyncState as S;
+    match state {
+        S::Idle => String::new(),
+        S::Connecting => tr("Connecting").into(),
+        S::Connected => tr("Connected").into(),
+        S::Offline { .. } => tr("Offline").into(),
+        S::Refused { refused: r, retry_ms } => format!("{} {}", refused(r), tr("Trying again at %1$s.").replace("%1$s", &clock(retry_ms, offset_s))),
+        S::Stopped { refused: r } => refused(r),
+        S::Resting => tr("Paused while nori is in the background").into(),
+    }
+}
+
+/// When another device of the group was last seen.
+pub fn last_seen(d: &nori_core::sync::Seen, now_ms: i64) -> String {
+    if d.online {
+        return tr("Online").into();
+    }
+    let minutes = (now_ms - d.last_ms).max(0) as u64 / 60_000;
+    match minutes {
+        0 => tr("Seen just now").into(),
+        m if m < 60 => tr_plural("sync_seen_minutes", m, "Seen %d minute ago", "Seen %d minutes ago"),
+        m if m < 24 * 60 => tr_plural("sync_seen_hours", m / 60, "Seen %d hour ago", "Seen %d hours ago"),
+        m if m < 48 * 60 => tr("Seen yesterday").into(),
+        m => tr_plural("sync_seen_days", m / (24 * 60), "Seen %d day ago", "Seen %d days ago"),
+    }
+}
+
+/// Settings' line to Your devices: whether this computer is paired, and with how many.
+pub fn your_devices_count(paired: bool, others: usize) -> String {
+    if !paired {
+        return tr("Not paired").into();
+    }
+    tr_plural("sync_devices", others as u64 + 1, "%d device", "%d devices")
+}
+
+/// What happened in the group, as a notice.
+pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
+    use nori_core::sync::SyncEvent as E;
+    match e {
+        E::NewDevice { name } => tr("New device paired: %1$s").replace("%1$s", name),
+        E::DeviceLeft { name } => tr("%1$s stopped syncing with this computer.").replace("%1$s", name),
+        E::Unpaired { name } => tr("%1$s unpaired this computer.").replace("%1$s", name),
+        E::UpdateThis => tr("Another device runs a newer nori. Update nori to keep syncing.").into(),
+        E::UpdateOther { name } => tr("%1$s needs a newer nori to keep syncing.").replace("%1$s", name),
+        E::Refused { reason } => refused(*reason),
+        E::Conflict { profile, kept, other, .. } => tr("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.").replace("%3$s", kept).replace("%2$s", other).replace("%1$s", profile),
+        E::RemovedWhileChanged { profile, removed, changed, .. } => tr("“%1$s” was removed on %2$s while %3$s changed it.").replace("%3$s", changed).replace("%2$s", removed).replace("%1$s", profile),
+        E::CertificateDropped { profile } => tr("“%1$s” moved to another server. Choose its certificate again.").replace("%1$s", profile),
+        E::CopyTooLarge => tr("Your profiles are too large to keep a copy on the sync server.").into(),
+    }
+}
+
+/// A sync conflict's button: the change not kept, in place of the one kept.
+pub fn use_other() -> &'static str {
+    tr("Use the other")
+}
+
+/// A removal's button, when another device changed the profile meanwhile.
+pub fn restore_removed() -> &'static str {
+    tr("Restore")
+}
+
+/// Reset pairing's confirmation: its title and what it says.
+pub fn reset_pairing() -> (&'static str, &'static str) {
+    (tr("Unpair this device?"), tr("Your other devices keep their data and stop syncing with this one."))
+}
+
+/// Asks before Sync this profile goes off on a profile that syncs.
+pub fn stop_syncing(name: &str) -> (String, &'static str) {
+    (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Your other devices can keep it, or remove it too."))
+}
+
 /// The Filter's switch, and its chip, narrowing a list to its favorites.
 pub fn favorites_only() -> &'static str {
     tr("Favorites")
@@ -2331,7 +2668,7 @@ mod tests {
     #[test]
     fn errors_point_to_the_failed_operation() {
         use nori_core::backup::{RestoreWarning, Restored};
-        use nori_core::remote::{JamError, PairError};
+        use nori_core::remote::JamError;
         use nori_host::desktop::BackupFailure;
         use nori_plugins::{PluginRestored, PluginReturn};
 
@@ -2340,14 +2677,14 @@ mod tests {
         assert!(update_failed(&error).contains("check for updates (HTTP 503)"));
         assert!(jam_failed(&JamError::Request { error }, true).contains("HTTP 503"));
         assert!(!jam_failed(&JamError::Local { reason: "No local network address is available".into() }, true).contains("octo-fiesta"));
-        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::UnsupportedRelay)).contains("octo-fiesta"));
-        assert!(pair_failed(PairError::Incompatible, Some("Desk")).contains("Update nori on both devices"));
+        assert!(jam_join_failed(&nori_host::JoinError::Failed(JamError::NoSyncServer)).contains("sync"));
         assert!(backup_failed(&BackupFailure::ReadFile("os error 2".into())).contains("read the backup file"));
         assert!(!backup_failed(&BackupFailure::WriteFile("os error 28".into())).contains("os error"));
         assert!(restored(&Restored {
             warning: Some(RestoreWarning::Favorites),
             settings: nori_core::settings::SettingChange { prefs: Default::default(), effect: 0, server: false },
             plugins: vec![PluginRestored { id: "fm.nori.test".into(), version: "1.0".into(), outcome: PluginReturn::Unavailable { reason: "Repository denied access".into() } }],
+            pairing_not_restored: false,
         }).contains("Some favorites could not be saved. · fm.nori.test could not be restored. Repository denied access"));
         let sound_db = sound_error(&nori_core::settings::SoundError::Db("sqlite busy".into()));
         assert!(sound_db.contains("save the sound settings") && !sound_db.contains("Db") && !sound_db.contains("sqlite"));
@@ -2449,6 +2786,63 @@ mod tests {
         assert_eq!(stats_plays(1_234_567), "1,234,567 plays");
         assert_eq!(stats_time(3_723_000), "1:02:03 listened");
         assert_eq!(stats_day(4), "Most plays on Fridays");
+    }
+
+    /// 2026-11-24 13:00 UTC; the computer's clock an hour ahead.
+    const NOW: i64 = 1_795_525_200_000;
+    const CET: i64 = 3600;
+
+    /// Android's words (strings_ui.xml's sync_*), "this device" said as "this computer".
+    #[test]
+    fn every_sync_state_has_words() {
+        use nori_core::sync::{Refusal as R, SyncState as S};
+        let in_min = |m: i64| NOW + m * 60_000;
+        for (state, words) in [
+            (S::Connecting, "Connecting"),
+            (S::Connected, "Connected"),
+            (S::Idle, ""),
+            (S::Offline { retry_ms: in_min(5) }, "Offline"),
+            (S::Refused { refused: R::Limit, retry_ms: in_min(1) }, "The sync server is busy. Trying again at 14:01."),
+            (S::Refused { refused: R::DailyWall, retry_ms: in_min(11 * 60 + 12) }, "The sync server reached its daily limit. Trying again at 01:12."),
+            (S::Stopped { refused: R::Version }, "The sync server needs another version of nori. Update nori."),
+            (S::Stopped { refused: R::Invalid }, "The sync server couldn’t read what nori sent. Restart nori to sync again."),
+            (S::Resting, "Paused while nori is in the background"),
+        ] {
+            assert_eq!(sync_state(state, CET), words, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_pairing_refused_says_why_in_a_sentence() {
+        use nori_core::sync::{PairingRefused as P, Refusal};
+        for (reason, showing, words) in [
+            (P::Expired, true, "This code ran out."),
+            (P::Expired, false, "This code ran out. Make a new one on the other device."),
+            (P::Gone, false, "This code was used, or the other device stopped pairing."),
+            (P::Server { reason: Refusal::DailyWall }, false, "The sync server reached its daily limit."),
+            (P::SyncOff, true, "To pair, turn on “Use a sync server”."),
+            (P::NoDevice { server: "https://sync.example".into() }, false, "No device shows this code on https://sync.example. Both devices need the same sync server."),
+            (P::WrongCode, false, "That code didn’t match. The other device now shows a new one."),
+        ] {
+            assert_eq!(pairing_refused(&reason, showing), words, "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_is_online_or_was_seen_a_while_ago() {
+        let seen = |ago_min: i64, online: bool| last_seen(&nori_core::sync::Seen { device: "d".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_min * 60_000, online }, NOW);
+        let said: Vec<String> = [(0, true), (0, false), (1, false), (59, false), (61, false), (5 * 60, false), (30 * 60, false), (4 * 24 * 60, false)].map(|(m, o)| seen(m, o)).into();
+        assert_eq!(said, ["Online", "Seen just now", "Seen 1 minute ago", "Seen 59 minutes ago", "Seen 1 hour ago", "Seen 5 hours ago", "Seen yesterday", "Seen 4 days ago"]);
+    }
+
+    #[test]
+    fn pairing_asks_and_tells_in_the_cores_numbers() {
+        assert_eq!(give_sign_ins("Pixel 8", 3), "Give Pixel 8 your sign-ins for 3 profiles?");
+        assert_eq!(give_sign_ins("Pixel 8", 1), "Give Pixel 8 your sign-ins for 1 profile?");
+        assert_eq!(leaves_group("Pixel 8", 2), "Pixel 8 will stop syncing with its 2 other devices.");
+        assert_eq!(sync_event(&nori_core::sync::SyncEvent::NewDevice { name: "Pixel 8".into() }), "New device paired: Pixel 8");
+        assert_eq!(other_account(Some("Ann")), "This profile syncs with Ann. Sign in to that account.");
+        assert_eq!(remove_profile("Home", false).1, "What nori keeps for it on this computer goes with it.");
     }
 
     #[test]
@@ -2554,6 +2948,45 @@ mod tests {
         for p in [Panel::Queue, Panel::Lyrics, Panel::Devices] {
             ui.set_full_panel(p);
             look(format!("Now Playing, {p:?}"));
+        }
+        // Pairing and sync, whose words reach the window only while devices pair or something happens.
+        use nori_core::sync::{PairingRefused as P, Refusal as R, SyncEvent as E, SyncState as S};
+        let (al, bo, cy) = (String::from("Al"), String::from("Bo"), String::from("Cy"));
+        let refusals = [R::Limit, R::DailyWall, R::Version, R::WrongSecret, R::Unavailable, R::Invalid];
+        let mut said: Vec<String> = [
+            your_devices(), pair_a_device(), unpair_this_device(), unpair(), unpair_note(), unpair_failed(), devices_section(), sync_server_section(),
+            use_sync_server(), sync_address(), noris_own(), keep_copy(), keep_copy_detail(), not_paired(), pairing_not_restored(), sync_this_profile(), advanced(),
+            merge(), keep_both(), merge_title(), unavailable(), remove_there(), keep_there(), plugins_needed(), installed_from_file(), pair_reaching_server(), paired(),
+            new_code(), use_other(), restore_removed(), reset_pairing().0, reset_pairing().1, stop_syncing("Al").1,
+        ]
+        .map(String::from)
+        .into();
+        said.extend([unpair_device("Al"), stop_syncing("Al").0, other_account(Some("Al")), other_account(None), give_sign_ins("Al", 0), join_devices("Al"), waiting_for("Al"), your_devices_count(false, 0)]);
+        for n in [1, 3] {
+            said.extend([give_sign_ins("Al", n), leaves_group("Al", n), your_devices_count(true, n as usize - 1)]);
+        }
+        let p = pair_words();
+        said.extend([p.title, p.show_code, p.paste_link, p.copy_link, p.valid, p.valid_typed, p.placeholder, p.pair, p.cancel, p.done, p.nearby, p.check, p.join, p.keep_title, p.keep_line].map(String::from));
+        let refused = [P::NotACode, P::Newer, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::SyncOff, P::NoDevice { server: al.clone() }, P::WrongCode];
+        said.extend(refused.iter().flat_map(|r| [pairing_refused(r, true), pairing_refused(r, false)]));
+        said.extend(refusals.into_iter().flat_map(|refused| [sync_state(S::Refused { refused, retry_ms: 0 }, 0), sync_state(S::Stopped { refused }, 0)]));
+        said.extend([S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting].map(|state| sync_state(state, 0)));
+        said.extend([0, 1, 5, 60, 300, 1_500, 9_000].map(|minutes| {
+            last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: false }, minutes * 60_000)
+        }));
+        said.push(last_seen(&nori_core::sync::Seen { device: al.clone(), name: al.clone(), kind: Default::default(), last_ms: 0, online: true }, 0));
+        let id = String::new;
+        said.extend([
+            E::NewDevice { name: al.clone() }, E::DeviceLeft { name: al.clone() }, E::Unpaired { name: al.clone() }, E::UpdateThis, E::UpdateOther { name: al.clone() }, E::CopyTooLarge,
+            E::Conflict { id: id(), profile: al.clone(), kept: bo.clone(), other: cy.clone() },
+            E::RemovedWhileChanged { id: id(), profile: al.clone(), removed: bo.clone(), changed: cy.clone() },
+            E::CertificateDropped { profile: al.clone() },
+        ].iter().map(sync_event));
+        for text in said {
+            if english.contains(text.trim()) {
+                left.push(format!("sync: {text}"));
+            }
+            left.extend(bare(&text).into_iter().map(|w| format!("sync: {w} (in no catalog entry, in “{text}”)")));
         }
         left.sort();
         left.dedup();

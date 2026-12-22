@@ -107,6 +107,7 @@ through. Many methods have defaults, so a provider writes only what it has.
 | `reminds_to_sign_in` | Whether the client reminds the user to sign in after the session ended |
 | `stop_reminding` | Stops the reminder until the next ended session |
 | `account_picture` | The signed-in account's picture |
+| `account_id` | The signed-in account's stable id, which profile sync checks a sign-in against |
 | `identities` | Who the account may act as, such as a Google account's YouTube channels |
 | `choose_identity` | Switches the account to one of those identities |
 
@@ -455,15 +456,10 @@ Include the source in `wire::Entry`, `Op::Star` and `wire::LibraryMark` so
 `Remote::star_asked` accepts their request only if the queue identifies a single source for
 that ID. If two accounts share the ID, ignore the request.
 
-A group's remote control speaks as its first member with an account (`Core::remote_member`):
-that account's other devices find it by that account, reach it through that member's server,
-and see it as that member's kind. On the wire (queues, commands and likes), that member's songs
-carry no source, as the other devices' own, and theirs arrive as that member's (`Naming` in `remote.rs`). Another member's
-songs keep their source, so a command or transfer containing one fails with
-`Refusal::OtherSource`, also when the other device asks for the queue itself: a phone on the server profile controls a computer playing a group, but
-a queue holding the computer's local files stays there. Jams hosted by a group use LAN
-connections (`Core::lan_only`), because no single server has all the music; guests query the
-host's sources through the host.
+Paired devices use their sync group for remote control. A grouped profile names songs from
+its first account like that account's own songs (`Naming` in `remote.rs`). Other sources
+keep their identifiers so a transfer can report `Refusal::OtherSource`. Jams use the sync
+server for control or the LAN listener when sync is off. Guests stream separately.
 
 ### One copy of an item
 
@@ -626,6 +622,24 @@ Changing another track doesn't trigger a fresh lookup for this file. If you repl
 - You can control playback remotely. Queue transfers involving device files fail with
   `Refusal::DeviceFiles` in either direction.
 - Guests in a LAN jam can't listen along because the host has no stream URL for local files.
+
+## A plugin's songs in a jam
+
+A jam's guest away from the host's network gets a plugin provider's songs as the plugin's manifest
+declares (`guest_streams`, see the [plugin reference](plugin-reference.md)). `Kinds::guest_streams` reads
+the declaration of an installed plugin; the host says it to its guests in `JamMusic::plugin`.
+`GuestStreams::source` (`crates/remote/src/jam.rs`) then decides, for one guest, where each song comes
+from (`GuestSource`):
+
+| Declared | On the host's network | Away, the plugin runs on the guest | Away, it does not |
+|---|---|---|---|
+| `SameNetwork` | `Host` | `RequestsOnly` | `RequestsOnly` |
+| `HostAddress` | `Host` | `HostAddress`, then the guest's lookup | `HostAddress` |
+| `GuestLookup` | `Host` | `Lookup` | `RequestsOnly` |
+
+`Host` is through the host's LAN door, as a LAN jam's guest plays (`HostedProvider`). In a jam on the
+sync server, the host resolves each `HostAddress` song once it nears and says the address with the
+song's parts; the guest's own lookup uses its plugin's provider and resolver (`sync.md`, Jams).
 
 ## Add a provider
 

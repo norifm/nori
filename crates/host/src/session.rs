@@ -30,7 +30,7 @@ use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, Cor
 use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
 use nori_look::cover::CoverColours;
 
-use nori_core::remote::{Press, Reach};
+use nori_core::remote::{JamCall, Press, Reach};
 use crate::{db_path, derive, net, save, Fetch, Keeper, Level};
 use nori_remote::wire::Op;
 
@@ -48,6 +48,9 @@ pub enum Said {
     /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
     /// Leave, and says so.
     JamEnded { host: Option<String> },
+    /// Someone new waits for this device to decide in a jam: the client says so, whatever it shows, and
+    /// offers to let them in or accept the song.
+    JamCalled(JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
@@ -298,6 +301,8 @@ pub struct Open<'a> {
     /// The platform's mDNS for remote control (Bonjour on iOS). None: with `desktop`, the session's own
     /// (mdns-sd); without, no nearby devices.
     pub discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    /// The client's sync, whose group room reaches my devices for remote control.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     /// Where work that waits on the network runs ([`crate::tasks`] natively).
     pub tasks: Arc<dyn Tasks>,
     /// Songs are kept as files under `data`: the stream cache and downloads. A browser keeps none.
@@ -389,6 +394,7 @@ pub struct Parts {
     /// The library's syncs running ([`Handle::syncing`]).
     syncs: std::sync::atomic::AtomicU32,
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
@@ -422,14 +428,16 @@ struct Reopening {
 
 /// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
 fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str, db: &str) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(|s| s.id != open && nori_remote::is_guest_key(&s.api_key));
-    if left.is_empty() {
+    let gone = |s: &nori_core::settings::SavedServer| s.id != open && nori_remote::is_guest_key(&s.api_key);
+    if !settings.prefs(|p| p.servers.iter().any(gone)) {
         return;
     }
-    prefs.servers = kept;
-    settings.put(prefs);
-    for guest in left {
+    let left = settings.update(|prefs| {
+        let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(gone);
+        prefs.servers = kept;
+        left
+    });
+    for guest in left.unwrap_or_default() {
         forget_guest_rows(db.to_owned(), &guest.id);
     }
 }
@@ -568,6 +576,10 @@ impl Session {
             out(Said::Engine(e));
         });
         let engine = Arc::new(start(library, app, CoreQueue(core.session.clone()), output, config, events));
+        // A jam host renews its public playlist on an existing audio wake, even during a long song.
+        if let Some(sync) = o.sync.clone() {
+            engine.on_wake(Some(Box::new(move || sync.woke())));
+        }
         engine.set_volume(level.get());
         let covers = o.covers.map(|config| Arc::new(Loader::new(config, cover_net)));
         let remotes = Arc::new(crate::remote::Remotes::new(level.clone()));
@@ -608,6 +620,7 @@ impl Session {
             seen: true.into(),
             syncs: Default::default(),
             discovery: o.discovery,
+            sync: o.sync,
             curve: Default::default(),
             tuning: Default::default(),
             tasks: o.tasks,
@@ -1149,10 +1162,16 @@ impl Handle {
             let discovery = self.discovery.clone();
             let player = Arc::new(crate::remote::HostPlayer(self.clone()));
             let shown = crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() };
-            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.tasks.clone());
+            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.sync.clone(), self.tasks.clone());
             #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
+            }
+            // On another network the doors of the devices nearby are elsewhere, and what failed is asked again.
+            #[cfg(feature = "desktop")]
+            {
+                let changed = Arc::downgrade(&r);
+                crate::netwatch::on_change(move || changed.upgrade().map(|r| r.network_back()).is_some());
             }
             // A guest listening along plays its jam's music here.
             if self.guest {
@@ -1634,9 +1653,8 @@ impl Handle {
     /// device arrive again.
     pub fn device_effect(&self, output: &str, effect: DeviceEffect) {
         let settings = &self.core.session.settings;
-        if let Some(prefs) = effect.apply.and_then(|s| Some(settings.current()?.with_sound(s))) {
-            let bits = settings.put(prefs.clone());
-            self.apply(bits, &prefs);
+        if let Some(change) = effect.apply.and_then(|s| settings.change(|p| p.clone().with_sound(s))) {
+            self.apply(change.effect, &change.prefs);
         }
         if effect.arrive {
             self.device_effect(output, self.core.device_arrive(output.to_string()));
@@ -1963,7 +1981,7 @@ impl Handle {
             _ => {}
         }
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::MixOut(_)
-                | Event::Buffering(_)) {
+                | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);
         }
     }
@@ -2175,6 +2193,12 @@ impl Handle {
     /// After a queue edit: tells the engine and schedules a save.
     fn edited(&self) {
         self.engine.queue_changed();
+        self.told_of_edit();
+    }
+
+    /// What follows a queue edit the engine was told of: the queue saved, lyrics fetched ahead, and the
+    /// remotes told.
+    fn told_of_edit(&self) {
         self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
         let client = self.client.clone();
         self.run(async move { client.lyrics_prefetch().await });
@@ -2268,13 +2292,15 @@ impl Handle {
         q.register(songs.clone());
         let change = q.handed(songs.iter().map(Keyed::key).collect(), index.min(songs.len() - 1) as u32, order, shuffle, repeat);
         self.engine.set_repeat(repeat);
-        self.edited();
+        self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
         if play {
             self.engine.play_at(at, position_ms);
         } else {
             self.engine.go_to(at, position_ms);
         }
+        // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
+        self.told_of_edit();
     }
 
     /// Applies a queue edit the core made itself (the offline bridge).
@@ -2459,6 +2485,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         mpris: None,
         device: nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop },
         discovery: None,
+        sync: None,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),

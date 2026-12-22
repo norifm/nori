@@ -221,6 +221,9 @@ class Library(
     suspend fun featuredPlaylists(): List<Playlist> = withContext(Dispatchers.IO) { client.featuredPlaylists() }
     /** Playlist [id]'s page where it is kept (the core's `read_playlist`). */
     fun playlist(id: String, at: dev.nori.music.ffi.PlaylistAt): Flow<PlaylistDetail> = shown { c, page -> c.readPlaylist(id, at, page) }.map { (it as Page.PlaylistPage).v }
+    /** The album grid's favorites, in their current order. */
+    fun favoriteAlbums(sort: AlbumSort, reversed: Boolean): Flow<List<Album>> =
+        shown { c, page -> c.readFavoriteAlbums(sort, reversed, page) }.map { (it as Page.Albums).v }
     /** The favourites, with this session's marks laid over them by the core as they are read. */
     fun starred(): Flow<Starred> = cached(Read.StarredItems) { (it as Page.StarredPage).v }
 
@@ -457,9 +460,25 @@ class Library(
     suspend fun createRadio(name: String, streamUrl: String) = write(Write.CreateRadio(name, streamUrl))
     suspend fun deleteRadio(id: String) = write(Write.DeleteRadio(id))
 
-    /** A public link to the [kind] [key], made by its source and open for [lasts]; [downloads] lets whoever opens it download. */
-    suspend fun share(kind: dev.nori.music.ffi.ShareKind, key: ItemKey, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean): String =
-        withContext(Dispatchers.IO) { lifted { client.shareLink(key.source, kind, key.id, lasts, downloads) } }
+    /**
+     * The link the share sheet makes to the [kind] [key] named [name] (the core's `share`): with [inNori] one that
+     * opens in nori, else its source's public link, open for [lasts]; [downloads] lets whoever opens that download.
+     */
+    suspend fun share(kind: dev.nori.music.ffi.ShareKind, key: ItemKey, name: String, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean): String =
+        withContext(Dispatchers.IO) { lifted { client.share(key.source, kind, key.id, name, dev.nori.music.ffi.ShareSet(lasts, downloads, inNori)) } }
+
+    /** Whether the share sheet makes links that open in nori, as it was last left. */
+    suspend fun shareInNori(): Boolean = withContext(Dispatchers.IO) { clientNow()?.shareInNori() ?: true }
+
+    /**
+     * Where nori link [link] leads (the core's `shared_at`); null for no such link. [signedIn]: a profile is in
+     * use, which a link that starts the app comes ahead of, so the lookup opens it. Nowhere here without one,
+     * or with one that does not open.
+     */
+    suspend fun sharedAt(link: String, signedIn: Boolean): dev.nori.music.ffi.SharedAt? = withContext(Dispatchers.IO) {
+        val opened = if (signedIn) runCatching { client }.getOrNull() else null
+        opened?.sharedAt(link) ?: dev.nori.music.ffi.sharedElsewhere(link)
+    }
 
     // ---- queue hand-off between devices ----
 
@@ -549,6 +568,11 @@ class Library(
 
     /** Another profile is active: the seals shown are its core's to answer. */
     fun onProfileChanged() = marksMoved()
+
+    private val _readableVersion = MutableStateFlow(0)
+    /** The library can be read again: its owner is back, with songs that may be others, or a jam's host let this guest in. */
+    val readableVersion: StateFlow<Int> = _readableVersion.asStateFlow()
+    fun readable() = _readableVersion.update { it + 1 }
 
     /** The account acts as another (the core dropped what it kept of the one before): hearts and lists are read again. */
     fun onAccountChanged() {

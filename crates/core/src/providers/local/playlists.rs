@@ -7,11 +7,11 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use super::scan;
-use crate::client::{NetResult, Write};
+use crate::client::{Client, NetResult, Write};
 use crate::transport::NetError;
 use crate::{db, Core, CoreError, Result};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Hash)]
 pub(super) struct List {
     pub name: String,
     pub songs: Vec<String>,
@@ -116,6 +116,37 @@ pub(super) fn write(core: &Core, change: Write) -> NetResult<()> {
     if list.name.is_empty() {
         return Err(NetError::PlaylistReadOnly);
     }
-    db::kv_put(&tx, &key, &serde_json::to_string(&list).expect("playlist is plain data"))?;
+    save(tx, &key, &list)
+}
+
+fn save(tx: rusqlite::Transaction<'_>, key: &str, list: &List) -> NetResult<()> {
+    db::kv_put(&tx, key, &serde_json::to_string(list).expect("playlist is plain data"))?;
     Ok(tx.commit()?)
+}
+
+/// Check and edit the same snapshot. The user sees only indexed songs, so move the
+/// corresponding stored entry without dropping unavailable files or merging repeats.
+pub(crate) fn edit_row(client: &Client, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<()> {
+    let mut db = client.core.db.lock();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut list = get(&tx, id)?.ok_or(NetError::PlaylistChanged)?;
+    let visible = {
+        let mut st = tx.prepare_cached(
+            "SELECT p.key FROM json_each(?1) p CROSS JOIN items i
+             ON i.server=sid() AND i.kind=2 AND i.id=p.value ORDER BY p.key"
+        )?;
+        let ids = serde_json::to_string(&list.songs).expect("song ids are strings");
+        let rows = st.query_map([ids], |r| r.get::<_, u32>(0).map(|pos| pos as usize))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if row.order != nori_remote::wire::PlaylistRow::order(visible.iter().map(|&i| list.songs[i].as_str())) {
+        return Err(NetError::PlaylistChanged);
+    }
+    let position = |n: u32| visible.get(n as usize).copied().ok_or(NetError::PlaylistChanged);
+    let from = position(row.from)?;
+    let song = list.songs.remove(from);
+    if let Some(to) = row.to {
+        list.songs.insert(position(to)?, song);
+    }
+    save(tx, &format!("{PREFIX}{id}"), &list)
 }

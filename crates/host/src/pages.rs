@@ -233,7 +233,7 @@ impl Handle {
     /// be read), so a shelf never shows without the others, and every answer holds each page as it last
     /// came. Only where none could be read and the index fills no shelf is there no page.
     fn library_shelves(&self, sort: LibrarySort, reversed: bool, seed: u64, each: &dyn Fn(Result<PageGot, PageFailed>)) {
-        let reads = self.core.library_overview_reads(sort);
+        let reads = self.core.library_overview_reads(sort, reversed, seed);
         let mut pages: Vec<Option<Page>> = vec![None; reads.len()];
         let mut settled = vec![false; reads.len()];
         let (mut sent, mut failed) = (false, None);

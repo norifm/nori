@@ -254,7 +254,8 @@ function pressed(e: KeyboardEvent) {
   let done = true;
   switch (e.key) {
     case " ":
-      if (rpc.player) void player.control("toggle");
+      if (remote.guestAudio) void remote.toggleGuestAudio();
+      else if (rpc.player) void player.control("toggle");
       else done = false;
       break;
     case "n":
