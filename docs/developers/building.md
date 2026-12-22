@@ -222,9 +222,9 @@ F-Droid's policy forbids downloading executable code without the user's consent,
 type sets the `store_build` resource (`src/fdroid/res`), and plugin updates wait for the user there
 (docs/developers/plugins.md).
 
-The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
-set, or the binary under `/nix/store`). There they check for no updates of their own, and plugin updates
-wait for the user too.
+The desktop and terminal clients find a Flatpak or Nix install on their own (`nori_host::store_build`:
+`FLATPAK_ID` set, or the binary under `/nix/store`). Other packages set `NORI_STORE_BUILD=1` when they
+build. There the clients check for no updates of their own, and plugin updates wait for the user too.
 
 ## The perf build
 
@@ -884,6 +884,34 @@ dependencies in `Cargo.lock` (`uniffi-rs`) and the prebuilt `rust-skia/skia-bina
 ```sh
 python3 tools/nix.py --check                     # verify sources.json matches Cargo.lock and Flatpak pins
 python3 tools/nix.py --update                    # refresh hashes after bumping uniffi-rs or skia-safe
+```
+
+### Linux distribution packages
+
+A distribution that builds nori from source needs these beyond the
+[Flatpak recipe](../../packaging/flatpak/com.norifm.nori.yml), which shows the build and the files to install:
+
+- Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
+  `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
+- Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
+  without sccache.
+- Set `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` to the Flatpak recipe's values. Both are public, and a build
+  without them has no Support page.
+- Depend on the libraries nori loads while it runs, which a scan of the binary misses: EGL and OpenGL,
+  `libwayland-client`, `libwayland-cursor`, `libwayland-egl`, `libxkbcommon`, `libxkbcommon-x11` (without it
+  the desktop client can't start on X11), `libX11`, `libXcursor`, `libXi` and `libXrandr`. `libpulse` finds
+  the output device, and `xdg-open` opens links.
+
+There is no prebuilt Skia for musl, so on Alpine `skia-bindings` compiles it, and the `gn` it downloads
+needs glibc. Install clang, `gn`, `ninja` (samurai) and Python, and the `-dev` packages of expat, fontconfig,
+freetype, harfbuzz, ICU, libjpeg-turbo, libpng and zlib, then set:
+
+```sh
+export FORCE_SKIA_BUILD=1 SKIA_USE_SYSTEM_LIBRARIES=1 SKIA_GN_COMMAND=gn SKIA_NINJA_COMMAND=ninja
+export CLANGCC=clang CLANGCXX=clang++
+# Skia builds for x86_64-linux-musl, and Alpine names its C++ headers x86_64-alpine-linux-musl.
+v=$(gcc -dumpversion)
+export CPLUS_INCLUDE_PATH="/usr/include/c++/$v/$(uname -m)-alpine-linux-musl:/usr/include/c++/$v"
 ```
 
 ## CI workflows

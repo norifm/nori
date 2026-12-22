@@ -48,9 +48,11 @@ use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
 
-/// Whether a store installed this build (Flatpak, Nix): its updates come from there, and nori checks for none.
+/// Whether a store installed this build (Flatpak, Nix, a distribution's package): its updates come from
+/// there, and nori checks for none. A package in `/usr/bin` looks like nori's own `.deb` once installed, so
+/// its build sets `NORI_STORE_BUILD`.
 pub fn store_build() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
+    option_env!("NORI_STORE_BUILD").is_some() || std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
 }
 
 /// The database shared by all profiles and the settings.
