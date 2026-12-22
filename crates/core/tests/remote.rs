@@ -514,7 +514,7 @@ impl Puppet {
     /// The commands it heard, with their ids.
     fn commands(&self) -> Vec<(String, u64, Op)> {
         self.heard.lock().iter().filter_map(|s| match s {
-            GroupSaid::Event { from, to, body: Body::Command { id, op } } if *to == self.id => Some((from.clone(), *id, (**op).clone())),
+            GroupSaid::Event { from, to, body: Body::Command { id, op }, .. } if *to == self.id => Some((from.clone(), *id, (**op).clone())),
             _ => None,
         }).collect()
     }
@@ -1936,7 +1936,7 @@ fn taking_the_playback_here_shows_no_pause_on_the_way() {
         songs: vec![Song::only_id("a".into())], index: 0, position_ms: 5_000,
         play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None,
     }) };
-    phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue });
+    phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue, at: None });
     assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
     phone.here(DeviceState { seq: 3, ..handed });
     relay.sim.pass(Duration::from_millis(500));
@@ -1992,7 +1992,7 @@ fn returning_here_does_not_wait_for_a_dead_device() {
             songs: vec![Song::only_id("remote".into())], index: 0, position_ms: 5_000,
             play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None,
         }) };
-        ghost.say(Some(&desk), GroupSaid::Event { from: "ghost".into(), to: desk.remote.id(), body: late });
+        ghost.say(Some(&desk), GroupSaid::Event { from: "ghost".into(), to: desk.remote.id(), body: late, at: None });
         if action == "wait" {
             assert!(matches!(desk.told(), Op::Replace { songs, .. } if songs[0].id == "remote"));
         } else if action == "play, then the queue" {
@@ -3001,7 +3001,7 @@ fn a_page_past_the_end_of_a_queue_that_shrank_is_empty() {
     phone.playing(&["s1", "s2", "s3"], 0);
     phone.remote.clone().serve(true);
     let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50 }) };
-    desk.say(Some(&phone), GroupSaid::Event { from: "desk".into(), to: phone.remote.id(), body: asked });
+    desk.say(Some(&phone), GroupSaid::Event { from: "desk".into(), to: phone.remote.id(), body: asked, at: None });
     eventually(&relay, "an empty page", || desk.heard.lock().iter().any(|s| matches!(s, GroupSaid::Event { body: Body::Page { from: 10, entries, .. }, .. } if entries.is_empty())));
     relay.close();
 }
@@ -3539,6 +3539,71 @@ fn far_devices_stay_listed_through_a_short_drop_and_are_hidden_by_one_that_lasts
     desk.until("the phone hidden while this device stays out of reach", |r| r.devices().is_empty().then_some(()));
     net.blackhole(false);
     desk.until("and listed again once it is back", listed);
+    relay.close();
+}
+
+/// A computer that sleeps keeps its connection, and the sync server may not notice: the first press it
+/// does not answer finds out. Awake again it is listed again, and does not carry out what was pressed.
+#[test]
+fn a_computer_that_sleeps_leaves_the_list_and_does_not_obey_late() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    let id = desk.remote.id();
+    let listed = |r: &Remote| r.devices().into_iter().find(|d| d.id == id && d.state.is_some()).map(|_| ());
+    phone.until("the desk", listed);
+    phone.remote.clone().pick(Some(id.clone()));
+    phone.until("the desk's controls", |r| r.active());
+    relay.sim.pass(Duration::from_secs(120));
+    assert!(phone.remote.active().is_some(), "nothing is asked of a device no one presses anything for");
+
+    let net = &desk.group.as_ref().unwrap().1;
+    net.sleep(true);
+    let start = relay.sim.now_us();
+    phone.remote.clone().send(id.clone(), Op::Next);
+    phone.until("the controls back here", |r| (r.active().is_none() && r.devices().is_empty()).then_some(()));
+    let after = (relay.sim.now_us() - start) / 1_000_000;
+    assert!((10..15).contains(&after), "gone {after} s after the press");
+
+    relay.sim.pass(Duration::from_secs(120));
+    net.sleep(false);
+    phone.until("the desk listed again", listed);
+    relay.sim.pass(Duration::from_secs(5));
+    assert!(desk.ops.try_recv().is_err(), "it does not play on when it is opened");
+    phone.remote.clone().send(id, Op::Next);
+    assert_eq!(desk.told(), Op::Next, "a new press arrives");
+    relay.close();
+}
+
+/// A device slower to answer than a press shows is not lost: it obeys, and stays listed all along.
+#[test]
+fn a_device_slow_to_answer_stays_listed() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    let id = desk.remote.id();
+    let listed = |r: &Remote| r.devices().into_iter().any(|d| d.id == id && d.state.is_some());
+    phone.until("the desk", |r| listed(r).then_some(()));
+    let net = &desk.group.as_ref().unwrap().1;
+    net.sleep(true);
+    phone.remote.clone().send(id.clone(), Op::Next);
+    relay.sim.pass(Duration::from_secs(6));
+    assert!(listed(&phone.remote), "listed as last heard");
+    // Pressed while it is taken for away: said once it is heard.
+    phone.remote.clone().send(id.clone(), Op::Pause);
+    net.sleep(false);
+    assert_eq!(desk.told(), Op::Next);
+    assert_eq!(desk.told(), Op::Pause);
+    for _ in 0..20 {
+        relay.sim.pass(Duration::from_secs(1));
+        assert!(listed(&phone.remote));
+    }
     relay.close();
 }
 
@@ -5775,7 +5840,7 @@ fn no_one_in_a_jams_room_takes_another_guests_place() {
     let dee_id = host.until("Dee in", |r| r.jam_view().filter(|v| v.members.len() == 2)).members[1].id.clone();
     host.remote.clone().jam_act(Op::Promote { member: dee_id.clone(), admin: true });
     dee.until("Dee an admin", |r| r.jam_view().filter(|v| v.members.iter().any(|m| m.role == Role::Admin)));
-    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }) }).unwrap();
+    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 7, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None }).unwrap();
 
     let dee_hello = hellos(&link, &seen.lock()).pop().expect("Dee's hello");
     mallory.say(None, dee_hello);
@@ -5973,7 +6038,7 @@ fn a_word_the_server_makes_an_admins_is_dropped() {
 
     let mallory_n = mallory.me();
     relay.sync.misroute(move |from, _| nori_sync::hub::Misrouted { from: if from == mallory_n { dee_n } else { from }, to_everyone: false });
-    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 9, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }) }).unwrap();
+    let request = |id: &str| serde_json::to_value(nori_remote::wire::JamSaid::Command { id: 9, op: Box::new(Op::Request { song: Song { id: id.into(), ..Default::default() } }), at: None }).unwrap();
     mallory.tell_as(&mallory.key, dee_n, request("s8"));
     mallory.tell(request("s9"));
     dee_words.into_iter().for_each(|p| mallory.say(None, p));

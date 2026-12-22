@@ -560,6 +560,12 @@ is given up after 3 seconds, as its foresight is. One for a device away waits fo
 go, and shows as foreseen meanwhile. So a press on a connection that died silently arrives about a
 second later, and a press during a reconnect arrives after it.
 
+A computer that sleeps can keep its connection, and the sync server need not notice. One that lets a
+command run out is treated as if it had left: listed for 10 more seconds, then gone, with the controls
+back on this device. Any word of it brings it back. Commands carry the time they were said. A device
+that wakes acknowledges those older than 30 seconds without carrying them out, so a laptop does not
+start to play when it is opened (`Remote::outlived`).
+
 `remote_say` sends whether a remote is attached or not, so a stopped remote's `Gone` still goes. Each
 `Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may
 be heard before its predecessor's last word, and the older word then counts for nothing.
@@ -857,8 +863,9 @@ the host, so a short reconnect shows nowhere.
 A host that sleeps or whose tab is frozen stays in the room, silent. A guest knows when it should hear
 from its host: when the song playing ends, and after its own request. If nothing comes, it asks once
 (`JamSaid::There`) and takes a host that does not answer for gone. The question waits in the host's
-socket, so the answer brings the jam back when the host wakes. A paused host is not asked, and a host
-that speaks on time costs no message (`Remote::watch_host`).
+socket, so the answer brings the jam back when the host wakes. Song requests made meanwhile are kept,
+other presses are not carried out late. A paused host is not asked, and a host that speaks on time costs
+no message (`Remote::watch_host`).
 
 Quitting nori or opening another profile ends a hosted jam at once. A host whose app went without a word
 (a crash, a phone ending it, a browser tab loaded again or gone to another page) comes back to its jam when nori starts with the

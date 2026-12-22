@@ -142,8 +142,15 @@ pub enum GroupSaid {
     CatalogPage { id: u64, page: Option<Box<HostPage>> },
     /// Its remote stopped.
     Gone { id: String, instance: Option<u64> },
-    /// An event from device `from` for device `to`.
-    Event { from: String, to: String, body: Body },
+    /// An event from device `from` for device `to`. `at`: when a command was said, Unix ms by its
+    /// sayer's clock.
+    Event {
+        from: String,
+        to: String,
+        body: Body,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
+    },
 }
 
 impl GroupSaid {
@@ -772,8 +779,14 @@ pub enum JamSaid {
         #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         packed: bool,
     },
-    /// A guest's command, or a guest's request of the host's provider; `id` is the guest's own sequence.
-    Command { id: u64, op: Box<Op> },
+    /// A guest's command, said at `at` (Unix ms by its clock), or a guest's request of the host's
+    /// provider; `id` is the guest's own sequence.
+    Command {
+        id: u64,
+        op: Box<Op>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
+    },
     Read { id: u64, read: HostRead },
     /// A guest could not get the songs from the host's server.
     Unreachable { why: Unreachable },
@@ -1191,7 +1204,7 @@ mod tests {
         let odd: DeviceState = serde_json::from_str(r#"{"seq":2,"lyrics":{"song":"s2","timing":"soon"}}"#).unwrap();
         assert_eq!((odd.seq, odd.lyrics), (2, None));
 
-        let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }) };
+        let said = JamSaid::Command { id: 2, op: Box::new(Op::Admit { member: "ann".into(), accept: true }), at: None };
         assert_eq!(serde_json::from_str::<JamSaid>(&serde_json::to_string(&said).unwrap()).unwrap(), said);
         assert!(!said.hosts() && JamSaid::End.hosts());
         let shared = JamState { music: Some(JamMusic { shared: vec![SharedSong { index: 3, state: Shared::Ready { url: "https://m/share/x".into(), cover: None, parts: Some(SourceParts { len: 9, most: 4 }) } }], door: Some(JamDoor { addresses: vec!["http://10.0.0.2:5".into()] }), plugin: Some(JamPlugin { id: "p".into(), streams: GuestStreams::GuestLookup, name: "P".into() }), ..Default::default() }), ..Default::default() };
@@ -1199,7 +1212,7 @@ mod tests {
         let old: JamState = serde_json::from_str(r#"{"members":[],"music":{"shared":"later"}}"#).unwrap();
         assert_eq!(old.music, None, "music a newer host wrote differently reads as none");
 
-        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, op: Box::new(Op::Pause) } };
+        let said = GroupSaid::Event { from: "desk".into(), to: "phone".into(), body: Body::Command { id: 4, op: Box::new(Op::Pause) }, at: None };
         let json = serde_json::to_string(&said).unwrap();
         assert!(json.contains(r#""t":"event""#), "{json}");
         assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);

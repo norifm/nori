@@ -705,7 +705,7 @@ impl Remote {
             }
             Some(Some(n)) => {
                 let id = self.next_id();
-                self.jam_tell(Some(n), &JamSaid::Command { id, op: Box::new(op) });
+                self.jam_tell(Some(n), &JamSaid::Command { id, op: Box::new(op), at: Some(self.tasks.unix_ms()) });
                 self.expect_answer();
             }
             // The host is not heard yet: nothing reaches it.
@@ -1152,7 +1152,10 @@ impl Remote {
         }
         let Some(member) = self.inner.lock().room_jam.as_ref().and_then(|r| r.guests.get(&from).map(|g| g.member.id.clone())).filter(|m| m == id) else { return };
         match said {
-            JamSaid::Command { id, op } => {
+            JamSaid::Command { id, op, at } if self.outlived(&op, at) => {
+                self.jam_tell(Some(from), &JamSaid::Ack { to: member, id, refusal: None });
+            }
+            JamSaid::Command { id, op, .. } => {
                 let now = self.now();
                 self.obey(Via::Jam(from), member, id, super::songs_of_host(*op), now);
             }
