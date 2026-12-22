@@ -636,15 +636,6 @@ fun rememberSongListState(actions: ActionsViewModel): SongListState {
     return remember(playing, done, selected, menu, rowMenu) { SongListState(playing, done, selected, menu, rowMenu) }
 }
 
-/** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]). */
-private class Sealed(val asked: List<Song>, val songs: List<Song>) {
-    /** [newer] with the seals answered here: what a list that changed shows until its own are answered. */
-    fun over(newer: List<Song>): List<Song> {
-        val seals = songs.associate { it.key to it.starred }
-        return newer.map { s -> seals[s.key]?.takeIf { it != s.starred }?.let { s.copy(starred = it) } ?: s }
-    }
-}
-
 /**
  * [songs] with each seal as the core has it ([ActionsViewModel.sealed]), asked again whenever a star moves:
  * what a list of songs shows. Always [songs]' own rows: until the core answers for them they carry the
@@ -652,12 +643,12 @@ private class Sealed(val asked: List<Song>, val songs: List<Song>) {
  */
 @Composable
 fun rememberSealed(songs: List<Song>, actions: ActionsViewModel): List<Song> {
-    var answer by remember(actions) { mutableStateOf<Sealed?>(null) }
+    var answer by remember(actions) { mutableStateOf<dev.nori.music.app.vm.Sealed?>(null) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(songs, actions, lifecycle) {
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(songs).collect { answer = Sealed(songs, it) } }
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(songs, answer).collect { answer = it } }
     }
-    return remember(songs, answer) { answer?.let { if (it.asked === songs) it.songs else it.over(songs) } ?: songs }
+    return remember(songs, answer) { answer?.over(songs) ?: songs }
 }
 
 /**
@@ -728,6 +719,8 @@ internal fun LazyListScope.songRows(
     keyedItems(
         count,
         key = { k -> rowKey(rows?.get(k)?.toInt() ?: k) },
+        // A row's place is in its key, or a count where the page made them (`row_keys`).
+        apart = keys != null || !animated,
         contentType = { "song" },
     ) { k ->
         val at = rows?.get(k)?.toInt() ?: k

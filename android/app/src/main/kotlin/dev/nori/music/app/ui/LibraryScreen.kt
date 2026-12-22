@@ -109,8 +109,11 @@ private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pa
 /** The places in [all] of the rows whose [words] [find] keeps (the core's `TextIndex`), all of them while it is empty. */
 @Composable
 private fun <T> found(all: List<T>, find: String, words: (T) -> List<String>): List<T> {
+    // Only once something is typed: a list read in pages is another list with each page, and its text would
+    // go over to the core again for every one of them.
+    if (find.isBlank()) return all
     val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map(words)) }
-    return remember(index, find) { if (find.isBlank()) all else index.view(find).rows.map { all[it.toInt()] } }
+    return remember(index, find) { index.view(find).rows.map { all[it.toInt()] } }
 }
 
 /**
@@ -776,9 +779,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
         )
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { header() } }) { all ->
-        // The names go over to nori-core's `TextIndex` once per list, each keystroke sends the filter.
-        val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map { listOf(it.name) }) }
-        val artists = remember(index, filter) { index.view(filter).rows.map { all[it.toInt()] } }
+        val artists = found(all, filter) { listOf(it.name) }
         val scroll = rememberLazyListState()
         Column {
             header()

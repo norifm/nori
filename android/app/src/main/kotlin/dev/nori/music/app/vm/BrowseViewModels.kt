@@ -974,6 +974,27 @@ class DownloadedArtistViewModel(app: Application) : ArtistViewModel(app) {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+/**
+ * A playlist as its page shows it: its songs in the order picked for it. Made off the UI thread, which a long
+ * playlist's sorting would hold up for each page of songs read.
+ */
+class PlaylistShown(val detail: PlaylistDetail, val order: PlaylistSongOrder) {
+    /** In the playlist's own order: its songs can be moved. */
+    val own: Boolean = dev.nori.music.ffi.library.playlistSongOrderOwn(order)
+    // In its own order the songs are where they are: they need not go over to the core to be told so.
+    private val ordered =
+        if (own) dev.nori.music.ffi.library.playlistSongsUnsorted(detail.songs.size.toUInt(), detail.songs.any { it.starredAt != null })
+        else dev.nori.music.ffi.library.playlistSongsOrdered(detail.songs, order)
+    /** The orders offered; none for a song or two. */
+    val sorts: List<PlaylistSongSort> = ordered.sorts
+    val songs: List<Song> = if (own) detail.songs else ordered.places.map { detail.songs[it.toInt()] }
+    /** Each row's key, the same in every order, so a new order moves the rows to their places. */
+    val keys: List<String> = dev.nori.music.app.ui.rowKeysOf(detail.songs).let { keys -> if (own) keys else ordered.places.map { keys[it.toInt()] } }
+
+    /** The row of the playlist's own list shown at [at]: what an edit names. */
+    fun place(at: Int): Int = if (own) at else ordered.places[at].toInt()
+}
+
 open class PlaylistViewModel(app: Application) : NoriViewModel(app) {
     /** The playlist shown: its id, and where it is kept. */
     protected val shown = MutableStateFlow<Pair<String, dev.nori.music.ffi.PlaylistAt>?>(null)
@@ -983,20 +1004,26 @@ open class PlaylistViewModel(app: Application) : NoriViewModel(app) {
         nori.library.playlistsVersion.flatMapLatest { nori.library.playlist(id, at) }
 
     /** Read again after a playlist changed here (renamed, a song moved or taken out). */
-    val ui: StateFlow<Load<PlaylistDetail>> by lazy {
-        shown.flatMapLatest { s -> if (s == null) flow { } else loadPlaylist(s.first, s.second) }.asLoad()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ui: StateFlow<Load<PlaylistShown>> by lazy {
+        shown.flatMapLatest { s -> if (s == null) flow { } else loadPlaylist(s.first, s.second) }
+            .flatMapLatest { detail -> order(detail.playlist).map { PlaylistShown(detail, it) } }
+            .flowOn(Dispatchers.Default)
+            .asLoad()
     }
 
     /** The playlist whose songs' order is read and kept, and that order (each playlist keeps its own). */
     private var ordered: Pair<dev.nori.music.ffi.model.Playlist, MutableStateFlow<PlaylistSongOrder>>? = null
 
     /** The order [playlist]'s songs were left in (the core's `playlist_song_order_saved`), read once per playlist. */
-    fun order(playlist: dev.nori.music.ffi.model.Playlist): StateFlow<PlaylistSongOrder> {
+    @Synchronized
+    private fun order(playlist: dev.nori.music.ffi.model.Playlist): StateFlow<PlaylistSongOrder> {
         ordered?.let { (p, order) -> if (p.id == playlist.id && p.source == playlist.source && p.mixed == playlist.mixed) return order }
         return MutableStateFlow(playlistSongOrderSaved(nori.settings.value.listPrefs, playlist)).also { ordered = playlist to it }
     }
 
     /** A tap on [sort]: the order shown turns around, another starts its own way, and the playlist keeps it. */
+    @Synchronized
     fun pickOrder(sort: PlaylistSongSort) {
         val (playlist, order) = ordered ?: return
         val next = playlistSongOrderPicked(order.value, sort)
