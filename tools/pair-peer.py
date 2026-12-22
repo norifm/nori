@@ -21,6 +21,8 @@ sys.path.insert(0, str(HERE))
 spec = __import__("importlib.util").util.spec_from_file_location("sync_check", HERE / "sync-check.py")
 sync_check = __import__("importlib.util").util.module_from_spec(spec)
 spec.loader.exec_module(sync_check)
+# The app these checks drive (tools/app.sh), not the sync check's own.
+sync_check.TEST_APP = os.environ.get("NORI_PKG", "dev.nori.music")
 
 
 def main():

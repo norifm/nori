@@ -2392,7 +2392,8 @@ remote_checks() {
     check "the peer is playing before it closes" wait_until 10 bash -c "'$app' remote devices | grep -Fq '$name (nearby): playing'"
     tmux kill-session -t "$peer"
     "$app" remote pick here >/dev/null
-    check "a closed peer immediately releases the phone controls" wait_for playingOn "" 3
+    # The phone waits 3 seconds for the peer's queue (FORESEEN_US in crates/core/src/remote.rs).
+    check "a closed peer releases the phone controls" wait_for playingOn "" 5
     "$app" play "$PLAIN" >/dev/null
     check "local playback works after the peer closes" sounds 10
     "$app" set remoteControl false >/dev/null
@@ -2547,7 +2548,7 @@ jam_checks() {
   check "the devices sheet offers to start a jam" wait_until 10 on_screen 'text="Start a Jam"' || return 1
   check "starting the jam expands the existing devices sheet" start_jam || return 1
   check "the devices sheet shows the hosted jam" wait_until 10 on_screen 'text="Your Jam"' || return 1
-  check "nobody listens yet" on_screen 'text="Jam · No one yet"'
+  check "nobody listens yet" on_screen 'text="No one yet"'
   check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
   tapnode text Invite
   wait_until 10 on_screen 'text="Invite to your Jam"'
@@ -2589,11 +2590,13 @@ jam_checks() {
   check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
   check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
   "$app" open devices >/dev/null
-  check "the devices sheet counts both" wait_until 10 on_screen 'text="2 joined"'
+  # Who asks comes before how many joined; the people under it are both.
+  check "the devices sheet says who asks" wait_until 10 on_screen 'text="Gus asked for “Far Song Two”"'
+  check "and lists both" bash -c "tree=\$('$here/ui-dump.sh'); [[ \"\$tree\" == *'text=\"Dee\"'* && \"\$tree\" == *'text=\"Gus\"'* ]]"
   adb shell input keyevent KEYCODE_BACK
   check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
-  check "Dee's Refuse button can be tapped" tapnode content-desc Refuse 2 || return 1
-  check "Refuse takes Dee's request away" wait_until 10 off_screen 'text="Asked by Dee"'
+  check "Dee's Decline button can be tapped" tapnode content-desc Decline 2 || return 1
+  check "Decline takes Dee's request away" wait_until 10 off_screen 'text="Asked by Dee"'
   tapnode content-desc Accept
   queued() { [[ "$(field upNext)" == *"$lib_song"* ]]; }
   check "Accept queues Gus's song" wait_until 15 queued
