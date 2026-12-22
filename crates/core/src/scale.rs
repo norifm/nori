@@ -147,6 +147,13 @@ fn run(t: &mut Table, n: usize) {
     let (artists, albums, songs) = library(n);
     let ids: Vec<ItemKey> = songs.iter().map(Keyed::key).collect();
     let now = db::now_ms();
+    let opened = || {
+        let core = crate::Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        core.configure(crate::ServerConfig { url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        core
+    };
+    // The account first: another one's first sign-in empties the index.
+    drop(opened());
     {
         let mut c = db::open(&path, "t").unwrap();
         t.row("index: whole library, first", || db::clear_library(&c).unwrap());
@@ -169,8 +176,8 @@ fn run(t: &mut Table, n: usize) {
         tx.commit().unwrap();
     }
     t.row("open: core", || crate::Core::new(path.clone(), "t".into(), Default::default()).unwrap());
-    let core = crate::Core::new(path.clone(), "t".into(), Default::default()).unwrap();
-    core.configure(crate::ServerConfig { url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+    let core = opened();
+    assert_eq!(core.index_size().unwrap().songs, n as u32, "the whole library is listed");
 
     t.row("index: again, unchanged (500)", || db::index(&mut core.db.lock(), &[], &[], &songs[..500.min(n)]).unwrap());
     t.row("search: one letter", || core.local_search("n".into(), 20).unwrap());
@@ -192,6 +199,9 @@ fn run(t: &mut Table, n: usize) {
         core.songs_page("TITLE".into(), false, true, 0, 0, 0).unwrap()
     });
     let genre = LibraryFilter { genre: Some("river".into()), ..Default::default() };
+    let find = |words: &str| LibraryFilter { find: words.into(), ..Default::default() };
+    t.row("songs: found by a letter", || core.songs_filtered("TITLE".into(), false, false, find("n"), 0).unwrap());
+    t.row("songs: found by a word few have", || core.songs_filtered("TITLE".into(), false, false, find("zzyzx"), 0).unwrap());
     t.row("songs: one genre", || core.songs_filtered("TITLE".into(), false, false, genre.clone(), 0).unwrap());
     for sort in [AlbumSort::Newest, AlbumSort::Recent, AlbumSort::Frequent, AlbumSort::ByName, AlbumSort::ByArtist, AlbumSort::ByGenre] {
         t.row(&format!("albums: {sort:?} first page"), || core.albums_indexed(sort, false, 0, 100).unwrap());
@@ -205,8 +215,12 @@ fn run(t: &mut Table, n: usize) {
     t.row("genres: summary", || core.scope_summary(genre.clone()).unwrap());
     t.row("genres: artists", || core.artists_in(genre.clone()).unwrap());
     t.row("decades: tiles", || core.browse_decades().unwrap());
-    for sort in [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::ByName, LibrarySort::Random] {
-        t.row(&format!("overview: {sort:?}"), || core.library_overview(Vec::new(), sort, false, 7).unwrap());
+    for sort in [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName, LibrarySort::Random] {
+        // As after a song ended: nothing kept of the listens.
+        t.row(&format!("overview: {sort:?}"), || {
+            (*core.recent.lock(), *core.first_songs.lock()) = (None, None);
+            core.library_overview(Vec::new(), sort, false, 7).unwrap()
+        });
     }
 
     t.row("history: page", || core.history_page(None).unwrap());

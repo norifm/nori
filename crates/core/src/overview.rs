@@ -2,7 +2,7 @@
 //! shelves made of those pages and the offline index. The orders are nori-library's
 //! ([`nori_library::overview`]).
 
-use crate::browse::{AlbumSort, Decade, GenreTile, LibrarySection, LibrarySort};
+use crate::browse::{AlbumSort, Decade, GenreTile, LibrarySection, LibrarySort, Tally};
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
 use crate::{db, Core, Result};
@@ -18,7 +18,40 @@ struct Grouped {
     cover: Option<String>,
     last: i64,
     plays: u64,
-    albums: Vec<(u64, u32, String)>,
+    albums: Vec<(u64, u32, Option<String>)>,
+    /// The album the last of `albums` is.
+    album: Option<Option<String>>,
+}
+
+impl Grouped {
+    fn add(&mut self, a: &Alike, last: i64, plays: u64) {
+        self.songs += a.songs;
+        self.cover = self.cover.take().max(a.cover.clone());
+        self.last = self.last.max(last);
+        self.plays += plays;
+        match self.albums.last_mut().filter(|_| self.album.as_ref() == Some(&a.album)) {
+            Some(album) => *album = (album.0 + plays, album.1 + a.songs, album.2.take().max(a.cover.clone())),
+            None => {
+                self.albums.push((plays, a.songs, a.cover.clone()));
+                self.album = Some(a.album.clone());
+            }
+        }
+    }
+
+    fn mosaic(self) -> Vec<String> {
+        mosaic(self.albums.into_iter().filter_map(|(plays, songs, cover)| Some((plays, songs, cover?))).collect())
+    }
+}
+
+/// The songs with one album, year, genre and genres. An album's songs mostly share them, so genres and
+/// decades are put together from these, a tenth as many as songs.
+struct Alike {
+    album: Option<String>,
+    year: i64,
+    genre: Option<String>,
+    genres: Option<String>,
+    songs: u32,
+    cover: Option<String>,
 }
 
 /// The [`Grouped`] of each genre or decade, by its name in lower case.
@@ -46,18 +79,6 @@ fn songs_listed(sort: LibrarySort) -> Option<(&'static str, bool)> {
         LibrarySort::Frequent => Some(("playCount", true)),
         LibrarySort::ByName => Some(("title", false)),
         LibrarySort::Random => None,
-    }
-}
-
-/// What the page asks of genres and decades in `sort`, as columns over their songs: the last listen and
-/// the plays, each zero where the order goes without it (both cost a look at every song's plays).
-fn measures(sort: LibrarySort) -> (String, String) {
-    let last = format!("max({})", crate::browse::SONG_LAST_PLAYED);
-    let plays = format!("sum({SONG_PLAYS})");
-    match sort {
-        LibrarySort::Recent => (last, "0".into()),
-        LibrarySort::Favorite | LibrarySort::Frequent => (last, plays),
-        LibrarySort::ByName | LibrarySort::Random => ("0".into(), "0".into()),
     }
 }
 
@@ -108,6 +129,8 @@ impl Core {
             }
         }
         let mut shelves = Vec::new();
+        // The genres and the decades, read together for the first shelf that wants either.
+        let mut groups: Option<[Groups; 2]> = None;
         for section in overview_sections(&rules.sections) {
             // The mosaic of each item, by its name in lower case: a genre's or a decade's.
             let mut mosaics = Groups::new();
@@ -132,7 +155,7 @@ impl Core {
                 }
                 LibrarySection::Genres => {
                     let tiles = if rules.indexed {
-                        mosaics = self.grouped("genre_each.value", &format!(", {}", db::items::EACH_GENRE), "g <> ''", " COLLATE NOCASE", sort)?;
+                        mosaics = self.grouped(&mut groups, 0, sort)?;
                         mosaics.values().map(|g| GenreTile { name: g.name.clone(), song_count: g.songs, cover_art: g.cover.clone() }).collect()
                     } else {
                         std::mem::take(&mut genres)
@@ -142,7 +165,7 @@ impl Core {
                 }
                 LibrarySection::Decades => {
                     let decades = if rules.indexed {
-                        mosaics = self.grouped("(year / 10) * 10", "", "year > 0", "", sort)?;
+                        mosaics = self.grouped(&mut groups, 1, sort)?;
                         mosaics.values().filter_map(|d| Some(Decade { start: d.name.parse().ok()?, song_count: d.songs })).collect()
                     } else {
                         Vec::new()
@@ -153,8 +176,8 @@ impl Core {
                 _ => continue,
             };
             let covers = match &items {
-                LibraryShelfItems::Genres { v } => v.iter().map(|g| mosaics.remove(&g.name.to_lowercase()).map(|g| mosaic(g.albums)).unwrap_or_default()).collect(),
-                LibraryShelfItems::Decades { v } => v.iter().map(|d| mosaics.remove(&d.start.to_string()).map(|d| mosaic(d.albums)).unwrap_or_default()).collect(),
+                LibraryShelfItems::Genres { v } => v.iter().map(|g| mosaics.remove(&g.name.to_lowercase()).map(Grouped::mosaic).unwrap_or_default()).collect(),
+                LibraryShelfItems::Decades { v } => v.iter().map(|d| mosaics.remove(&d.start.to_string()).map(Grouped::mosaic).unwrap_or_default()).collect(),
                 // Filled where the client keeps the playlists' songs ([`crate::client::Client::library_overview`]).
                 LibraryShelfItems::Playlists { v } => vec![Vec::new(); v.len()],
                 LibraryShelfItems::Albums { v } => vec![Vec::new(); v.len()],
@@ -202,6 +225,9 @@ impl Client {
 impl Core {
     /// The head of the indexed albums in `sort`'s order (the last played for Favorite).
     fn albums_overview(&self, sort: LibrarySort, reversed: bool, seed: u64) -> Result<Vec<crate::Album>> {
+        if albums_listed(sort) == AlbumSort::Recent && !reversed && !self.is_group() {
+            return self.albums_played_last();
+        }
         if sort != LibrarySort::Random {
             return self.albums_indexed(albums_listed(sort), reversed, 0, OVERVIEW_SHELF as u32);
         }
@@ -230,6 +256,9 @@ impl Core {
 
     /// The head of the indexed songs in `sort`'s order (the last played for Favorite).
     fn songs_overview(&self, sort: LibrarySort, reversed: bool, seed: u64) -> Result<Vec<crate::Song>> {
+        if matches!(songs_listed(sort), Some(("played", true))) && !reversed && !self.is_group() {
+            return self.songs_played_last();
+        }
         if let Some((key, descending)) = songs_listed(sort) {
             return Ok(self.songs_read(key, descending != reversed, false, 0, 0, 0, OVERVIEW_SHELF as u32)?.0);
         }
@@ -246,39 +275,129 @@ impl Core {
         Ok(songs)
     }
 
-    /// The indexed songs grouped by `key` (a genre's tag, a decade's first year) as [`Grouped`], by its name in
-    /// lower case, in one pass over them: grouped by key and album, so each group's albums come too, for
-    /// its mosaic. Its last listen and plays as far as `sort` asks.
-    fn grouped(&self, key: &str, also: &str, keeps: &str, collate: &str, sort: LibrarySort) -> Result<Groups> {
-        let (last, plays) = measures(sort);
+    /// The head of the indexed albums the last played first, those never played after them by name: the order
+    /// [`AlbumSort::Recent`] lists, from the listens alone instead of every album's songs.
+    fn albums_played_last(&self) -> Result<Vec<crate::Album>> {
+        let history = self.recent(true)?;
+        let mut played: Vec<(i64, &str)> = history.albums.iter().map(|((_, id), &at)| (at, id.as_str())).collect();
+        played.sort_unstable_by(|a, b| b.cmp(a));
+        let c = self.db.lock();
+        let mut found: Vec<(i64, crate::Album)> = Vec::new();
+        {
+            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE server=sid() AND kind={} AND id=?1", db::items::ALBUM, db::ItemKind::Album as i64))?;
+            for &(at, id) in &played {
+                // Albums played at the same moment go by name, so all of those are looked at.
+                if found.len() >= OVERVIEW_SHELF && found.last().is_some_and(|f| f.0 != at) {
+                    break;
+                }
+                found.extend(db::decoded(st.query_map([id], |r| db::items::album(r, 0))?, "albums")?.into_iter().map(|a| (at, a)));
+            }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| db::natural_cmp(&a.1.name, &b.1.name)));
+        let mut albums: Vec<_> = found.into_iter().map(|(_, a)| a).take(OVERVIEW_SHELF).collect();
+        if albums.len() < OVERVIEW_SHELF {
+            let ids = serde_json::to_string(&played.iter().map(|p| p.1).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
+            let mut st = c.prepare_cached(&format!(
+                "SELECT {} FROM items i WHERE server=sid() AND kind={} AND id NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key LIMIT ?2",
+                db::items::ALBUM,
+                db::ItemKind::Album as i64
+            ))?;
+            albums.extend(db::decoded(st.query_map(rusqlite::params![ids, (OVERVIEW_SHELF - albums.len()) as u32], |r| db::items::album(r, 0))?, "albums")?);
+        }
+        Ok(albums)
+    }
+
+    /// The head of the indexed songs the last played first, those never played after them: the order the
+    /// songs list has them in by "played", without a look at every song.
+    fn songs_played_last(&self) -> Result<Vec<crate::Song>> {
+        const { assert!(OVERVIEW_SHELF <= crate::browse::LATEST_SONGS) };
+        let history = self.recent(true)?;
+        let rows: Vec<i64> = history.latest.iter().map(|s| s.1).take(OVERVIEW_SHELF).collect();
+        let c = self.db.lock();
+        let mut songs = Vec::with_capacity(OVERVIEW_SHELF);
+        {
+            let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE rowid=?1", db::items::SONG))?;
+            for row in &rows {
+                songs.extend(db::decoded(st.query_map([row], |r| db::items::song(r, 0))?, "songs")?);
+            }
+        }
+        if rows.len() < OVERVIEW_SHELF {
+            let mut st = c.prepare_cached(&format!(
+                "SELECT {} FROM items i WHERE {} AND kind={} AND i.rowid NOT IN (SELECT value FROM json_each(?1)) ORDER BY i.rowid DESC LIMIT ?2",
+                db::items::SONG,
+                self.indexed_song_rows(),
+                db::ItemKind::Song as i64
+            ))?;
+            let known = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());
+            songs.extend(db::decoded(st.query_map(rusqlite::params![known, (OVERVIEW_SHELF - rows.len()) as u32], |r| db::items::song(r, 0))?, "songs")?);
+        }
+        Ok(songs)
+    }
+
+    /// The genres (`which` 0) or decades (1) of the indexed songs as [`Grouped`], by name in lower case, with
+    /// their last listen and plays as far as `sort` goes by them; `read` keeps both, each taken once.
+    fn grouped(&self, read: &mut Option<[Groups; 2]>, which: usize, sort: LibrarySort) -> Result<Groups> {
+        if read.is_none() {
+            *read = Some(self.groups(sort)?);
+        }
+        Ok(read.as_mut().map(|g| std::mem::take(&mut g[which])).unwrap_or_default())
+    }
+
+    /// The indexed songs by genre and by decade, in one pass over them.
+    fn groups(&self, sort: LibrarySort) -> Result<[Groups; 2]> {
+        let listens = if matches!(sort, LibrarySort::ByName | LibrarySort::Random) { None } else { Some(self.recent(true)?) };
         let sql = format!(
-            "SELECT {key} AS g, count(*), {}, {last}, {plays} FROM items i{also}
-             WHERE {} AND kind={} AND {keeps} GROUP BY g{collate}, i.album_id",
-            crate::browse::GENRE_COVER,
+            "SELECT album_id, CAST(coalesce(year, 0) AS TEXT), genre, genres, cover_art FROM items i WHERE {} AND kind={}",
             self.indexed_song_rows(),
             db::ItemKind::Song as i64
         );
-        let c = self.db.lock();
-        let mut st = c.prepare_cached(&sql)?;
-        let rows = st.query_map([], |r| {
-            let key = match r.get_ref(0)? {
-                rusqlite::types::ValueRef::Integer(n) => n.to_string(),
-                _ => r.get::<_, String>(0)?,
+        let mut alike = Tally::<Alike>::default();
+        {
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map([], |r| {
+                let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
+                let (album, year, genre, genres, cover) = (text(0)?, text(1)?, text(2)?, text(3)?, text(4)?);
+                let a = alike.of(&[album, year, genre, genres], || Alike {
+                    album: album.map(String::from),
+                    year: year.and_then(|y| y.parse().ok()).unwrap_or(0),
+                    genre: genre.map(String::from),
+                    genres: genres.map(String::from),
+                    songs: 0,
+                    cover: None,
+                });
+                a.songs += 1;
+                if cover > a.cover.as_deref() {
+                    a.cover = cover.map(String::from);
+                }
+                Ok(())
+            })?;
+            db::decoded(rows, "groups")?;
+        }
+        let mut alike = alike.into_values();
+        alike.sort_by(|a, b| a.album.cmp(&b.album));
+        let (mut genres, mut decades) = (Groups::new(), Groups::new());
+        for a in &alike {
+            let year = a.year.to_string();
+            let (last, plays) = listens
+                .as_ref()
+                .and_then(|h| h.alike.get(&[a.album.as_deref(), Some(&year), a.genre.as_deref(), a.genres.as_deref()]).copied())
+                .unwrap_or_default();
+            let plays = if sort == LibrarySort::Recent { 0 } else { plays };
+            let add = |groups: &mut Groups, name: String| groups.entry(name.to_lowercase()).or_insert_with(|| Grouped { name, ..Default::default() }).add(a, last, plays);
+            if a.year > 0 {
+                add(&mut decades, (a.year / 10 * 10).to_string());
+            }
+            // Every one of `genres`, else `genre` ([`db::items::EACH_GENRE`]).
+            let each = match &a.genres {
+                Some(json) => serde_json::from_str::<Vec<String>>(json).unwrap_or_default(),
+                None => a.genre.iter().cloned().collect(),
             };
-            Ok((key, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?.max(0) as u64))
-        })?;
-        let mut groups = Groups::new();
-        for (name, songs, cover, at, n) in db::decoded(rows, "groups")? {
-            let g = groups.entry(name.to_lowercase()).or_insert_with(|| Grouped { name, ..Default::default() });
-            g.songs += songs;
-            g.cover = g.cover.take().max(cover.clone());
-            g.last = g.last.max(at);
-            g.plays += n;
-            if let Some(cover) = cover {
-                g.albums.push((n, songs, cover));
+            for name in each.into_iter().filter(|g| !g.is_empty()) {
+                add(&mut genres, name);
             }
         }
-        Ok(groups)
+        Ok([genres, decades])
     }
 }
 
@@ -355,6 +474,79 @@ mod tests {
 
         let once = core.library_overview(pages.clone(), LibrarySort::Random, false, 7).unwrap();
         assert_eq!(core.library_overview(pages, LibrarySort::Random, false, 7).unwrap(), once, "a shuffle stays for its seed");
+    }
+
+    /// The heads of the albums and songs played last are those their own lists begin with, and the genres and
+    /// decades what a look at each song of theirs adds up to, whatever counted the plays and however tagged.
+    #[test]
+    fn the_shelves_are_what_every_song_adds_up_to() {
+        let core = indexed(Vec::new());
+        let mut seed = 7u64;
+        let mut random = |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let tags = ["Rock", "rock", "Jazz", "", "\u{c9}lectro", "\u{e9}lectro", "Folk"];
+        for listened in [0, 9, 160] {
+            db::clear_library(&core.db.lock()).unwrap();
+            let albums: Vec<Album> = (0..40).map(|a| Album { id: format!("al{a}"), name: format!("Album {}", (a * 7) % 40), ..Default::default() }).collect();
+            let mut songs = Vec::new();
+            for k in 0..400 {
+                let genres: Vec<String> = (0..random(4)).map(|_| tags[random(7) as usize].to_string()).collect();
+                let album = random(44);
+                songs.push(Song {
+                    id: format!("s{k}"),
+                    title: format!("Song {k}"),
+                    // Some of no album, some of one that is not listed.
+                    album_id: (album < 42).then(|| format!("al{album}")),
+                    cover_art: (random(5) > 0).then(|| format!("c{album}-{}", random(2))),
+                    genre: genres.first().cloned().or_else(|| (random(2) == 0).then(|| "Pop".into())),
+                    genres: if genres.len() > 1 { genres } else { Vec::new() },
+                    year: if random(9) == 0 { 0 } else { 1950 + random(70) as u32 },
+                    ..Default::default()
+                });
+            }
+            for _ in 0..listened {
+                let (k, at) = (random(400) as usize, 1_700_000_000_000 + random(40) as i64 * 86_400_000);
+                match random(3) {
+                    0 => (songs[k].played, songs[k].play_count) = (Some(format!("2026-01-{:02}T00:00:00Z", 1 + random(28))), random(5) as u32),
+                    1 => drop(core.db.lock().execute("INSERT OR REPLACE INTO song_stats(server, song_id, plays, last_played_ms) VALUES('t', ?1, ?2, ?3)", rusqlite::params![songs[k].id, random(6) as i64, at]).unwrap()),
+                    _ => drop(core.db.lock().execute("INSERT INTO server_plays(server, id, song_id, at_ms) VALUES('t', (SELECT coalesce(max(id), 0) + 1 FROM server_plays), ?1, ?2)", rusqlite::params![songs[k].id, at]).unwrap()),
+                }
+            }
+            db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();
+            for sort in [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName] {
+                let last = if sort == LibrarySort::ByName { "0".into() } else { format!("max({})", crate::browse::SONG_LAST_PLAYED) };
+                let plays = if matches!(sort, LibrarySort::Favorite | LibrarySort::Frequent) { format!("sum({SONG_PLAYS})") } else { "0".into() };
+                let [genres, decades] = core.groups(sort).unwrap();
+                for (got, key, also, keeps) in [(genres, "genre_each.value", format!(", {}", db::items::EACH_GENRE), "g <> ''"), (decades, "(year / 10) * 10", String::new(), "year > 0")] {
+                    let sql = format!("SELECT CAST({key} AS TEXT) AS g, count(*), max(cover_art), {last}, {plays} FROM items i{also} WHERE i.server=sid() AND kind=2 AND {keeps} GROUP BY g COLLATE NOCASE, i.album_id");
+                    let c = core.db.lock();
+                    let mut st = c.prepare(&sql).unwrap();
+                    let mut want = std::collections::HashMap::<String, (u32, Option<String>, i64, u64, Vec<(u64, u32, String)>)>::new();
+                    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)? as u64))).unwrap();
+                    for (name, songs, cover, last, plays) in rows.map(|r| r.unwrap()) {
+                        let w = want.entry(name.to_lowercase()).or_default();
+                        (w.0, w.2, w.3) = (w.0 + songs, w.2.max(last), w.3 + plays);
+                        w.1 = w.1.take().max(cover.clone());
+                        w.4.extend(cover.map(|cover| (plays, songs, cover)));
+                    }
+                    assert_eq!(got.len(), want.len());
+                    for (name, g) in got {
+                        let w = want.remove(&name).unwrap();
+                        assert_eq!((g.songs, g.cover.clone(), g.last, g.plays), (w.0, w.1, w.2, w.3), "{sort:?} {name}, {listened} listens");
+                        // An accented name in two cases is two groups to SQLite, so its albums may come in parts there.
+                        if name.is_ascii() {
+                            assert_eq!(g.mosaic(), mosaic(w.4), "{sort:?} {name}'s covers, {listened} listens");
+                        }
+                    }
+                }
+            }
+            let ids = |v: Vec<Album>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+            assert_eq!(ids(core.albums_overview(LibrarySort::Recent, false, 0).unwrap()), ids(core.albums_indexed(AlbumSort::Recent, false, 0, OVERVIEW_SHELF as u32).unwrap()), "{listened} listens");
+            let ids = |v: Vec<Song>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+            assert_eq!(ids(core.songs_overview(LibrarySort::Recent, false, 0).unwrap()), ids(core.songs_read("played", true, false, 0, 0, 0, OVERVIEW_SHELF as u32).unwrap().0), "{listened} listens");
+        }
     }
 
     /// A playlist without a cover of its own takes one of the songs this device keeps of it, asking nothing.
