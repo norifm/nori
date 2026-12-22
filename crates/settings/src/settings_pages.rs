@@ -565,6 +565,7 @@ impl Page<'_> {
             buffering.push(self.setting("songsAheadMobile").under());
         }
         buffering.push(self.setting("cacheMb"));
+        // The songs it queues are the offline index's: off while that is empty, where the clients say to fill it.
         let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));

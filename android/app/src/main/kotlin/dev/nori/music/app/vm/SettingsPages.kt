@@ -775,7 +775,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
                 val canChoose = enabled && volumes != null && (options.size > 1 || selected.isNotEmpty())
                 SettingRow.Choice(settingKey(title), "downloadFolder", title, options, selected, shown, canChoose)
             }
-            SettingsAction.DOWNLOAD_LIBRARY -> actionRow(R.string.settings_download_library, str(R.string.settings_download_library_detail), str(R.string.settings_download), enabled, "download-library")
+            SettingsAction.DOWNLOAD_LIBRARY -> actionRow(R.string.settings_download_library, str(if (enabled) R.string.settings_download_library_detail else R.string.settings_download_library_unindexed), str(R.string.settings_download), enabled, "download-library")
             SettingsAction.CLEAR_STREAM -> actionRow(R.string.settings_streamed, str(R.string.settings_streamed_detail), clearing, enabled, "clear-stream")
             SettingsAction.CLEAR_COVERS -> actionRow(R.string.settings_covers, str(R.string.settings_covers_detail), clearing, enabled, "clear-covers")
             SettingsAction.CLEAR_LYRICS -> actionRow(R.string.settings_lyrics_cache, str(R.string.settings_lyrics_cache_detail, Fmt.bytes(f.storage.lyricsBytes)), clearing, enabled, "clear-lyrics")

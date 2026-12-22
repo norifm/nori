@@ -267,7 +267,16 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     fun setupBack() = _setup.update { s -> s?.copy(at = (s.at - 1).coerceAtLeast(0)) }
 
-    init { viewModelScope.launch { runCatching { nori.library.indexSize() }.onSuccess { n -> _sync.update { it.copy(indexed = n) } } } }
+    // This model lives as long as the app: the index is counted again as a sync in the background fills it and
+    // as another profile opens, or what needs indexed songs stays off (#456).
+    init {
+        viewModelScope.launch {
+            combine(nori.library.indexVersion, prefs.map { it.activeServerId }.distinctUntilChanged()) { _, _ -> }.collect {
+                // The pictures an update could not read are its own count, not the index's.
+                runCatching { nori.library.indexSize() }.onSuccess { n -> _sync.update { it.copy(indexed = n.copy(picturesFailed = it.indexed.picturesFailed)) } }
+            }
+        }
+    }
 
     fun update(change: (StoredPrefs) -> StoredPrefs) = nori.settings.update(change)
 

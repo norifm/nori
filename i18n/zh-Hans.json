@@ -2485,6 +2485,7 @@
     "Up next": "即将播放",
     "Update": "更新",
     "Update %1$s": "更新 %1$s",
+    "Update Offline search first, under Library.": "请先在“音乐库”中更新离线搜索。",
     "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.": "请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。",
     "Update to %1$s": "更新到 %1$s",
     "Update to {version}": "更新到 {version}",

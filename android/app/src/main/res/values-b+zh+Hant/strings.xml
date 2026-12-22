@@ -253,6 +253,7 @@
     <string name="settings_download_location_failed">無法變更下載位置。請檢查儲存空間後再試一次。</string>
     <string name="settings_download_library">下載整個音樂庫</string>
     <string name="settings_download_library_detail">每首歌，依下載音質。</string>
+    <string name="settings_download_library_unindexed">請先在「音樂庫」中更新離線搜尋。</string>
     <string name="settings_download">下載</string>
     <string name="settings_cache_size">串流音樂快取空間</string>
     <string name="settings_stored">儲存在此裝置上</string>

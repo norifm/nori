@@ -259,6 +259,7 @@
     <string name="settings_download_location_failed">No se pudo cambiar la ubicación de descargas. Revisa el almacenamiento e inténtalo de nuevo.</string>
     <string name="settings_download_library">Descargar toda la biblioteca</string>
     <string name="settings_download_library_detail">Todas las canciones, con la calidad de descarga.</string>
+    <string name="settings_download_library_unindexed">Actualiza antes la Búsqueda sin conexión, en Biblioteca.</string>
     <string name="settings_download">Descargar</string>
     <string name="settings_cache_size">Espacio para música en streaming</string>
     <string name="settings_stored">Guardado en este dispositivo</string>

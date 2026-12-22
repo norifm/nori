@@ -309,6 +309,7 @@
     <string name="settings_download_location_failed">Could not change the download location. Check the storage and try again.</string>
     <string name="settings_download_library">Download the whole library</string>
     <string name="settings_download_library_detail">Every song, at the download quality.</string>
+    <string name="settings_download_library_unindexed">Update Offline search first, under Library.</string>
     <string name="settings_download">Download</string>
     <string name="settings_cache_size">Space for streamed music</string>
     <string name="settings_stored">Stored on this device</string>
