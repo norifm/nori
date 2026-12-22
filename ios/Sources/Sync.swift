@@ -20,6 +20,8 @@ struct SyncView {
     var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? false }
     var synced: [String] { d["synced"] as? [String] ?? [] }
     var offers: [(a: String, b: String)] { (d["offers"] as? [[String: Any]] ?? []).map { ($0["a"] as? String ?? "", $0["b"] as? String ?? "") } }
+    /// This iPod, as the others list it.
+    var name: String { d["name"] as? String ?? "" }
     var devices: [[String: Any]] { d["devices"] as? [[String: Any]] ?? [] }
     var nearby: [[String: Any]] { d["nearby"] as? [[String: Any]] ?? [] }
     /// The jams shown to people nearby, while Join a Jam looks for them.
@@ -128,10 +130,10 @@ final class YourDevicesPage: CardsPage {
         pairRow.alpha = v.on ? 1 : 0.4
         if v.paired {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
-            var rows: [UIView] = [GroupRow(Say.thisIPod, subtitle: v.state, icon: Glyph.device(0, 20))]
+            var rows: [UIView] = [GroupRow(v.name, subtitle: Say.thisIPod, icon: Glyph.device(0, 20))]
             rows += v.devices.map { d in
                 GroupRow(d["name"] as? String ?? "", subtitle: Say.syncSeen((d["lastMs"] as? NSNumber)?.int64Value ?? 0, online: d["online"] as? Bool ?? false, now: now),
-                         value: Say.syncResetConfirm, icon: Glyph.device(1, 20)) { [weak self] in
+                         value: Say.syncResetConfirm, icon: Glyph.device(d["kind"] as? Int ?? 0, 20)) { [weak self] in
                     guard let id = d["device"] as? String, let name = d["name"] as? String else { return }
                     self?.unpair(id, name: name)
                 }
@@ -313,7 +315,7 @@ final class PairPage: CardsPage {
             views.append(GroupLabel(Say.syncSectionNearby))
             views.append(GroupCard(v.nearby.map { d in
                 let link = d["link"] as? String ?? ""
-                return GroupRow(d["name"] as? String ?? "", icon: Glyph.draw(Iconoir.antennaSignal, 20), chevron: true) { [weak self] in self?.take(link, nearby: true) }
+                return GroupRow(d["name"] as? String ?? "", icon: Glyph.device(d["kind"] as? Int ?? 0, 20), chevron: true) { [weak self] in self?.take(link, nearby: true) }
             }))
         }
         views.append(GroupCard([GroupRow(Say.syncTypeCode, chevron: true) { [weak self] in self?.paste() }]))

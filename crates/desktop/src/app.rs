@@ -2729,7 +2729,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(sheet.on_close, h, |a| a.pair_close());
     let page = ui.global::<crate::YourDevices>();
-    page.set_title(words::YOUR_DEVICES.into());
+    page.set_title(words::your_devices().into());
     on!(page.on_back, h, |a| a.devices_page(false));
     on!(jam.on_leave, h, |a| a.leave_jam());
     on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
@@ -7398,7 +7398,7 @@ impl App {
                 let (title, note) = words::stop_syncing(&words::profile_label(p, self.kinds()));
                 let there = format!("{}{id}", crate::settings::SYNC_OFF_THERE);
                 let here = format!("{}{id}", crate::settings::SYNC_OFF_HERE);
-                return self.ask_choice(&title, note, (words::REMOVE_THERE, &there), (words::KEEP_THERE, &here));
+                return self.ask_choice(&title, note, (words::remove_there(), &there), (words::keep_there(), &here));
             }
             ProfilePart::Sync => nori_host::profile_look(settings, &id, |p| p.sync_off = true),
         }
@@ -9006,8 +9006,8 @@ impl App {
             Msg::SyncEvent(e) => {
                 use nori_core::sync::SyncEvent as E;
                 match &e {
-                    E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::USE_OTHER, Asked::UseOther(id.clone())),
-                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::RESTORE, Asked::UseOther(id.clone())),
+                    E::Conflict { id, .. } => self.ask(&words::sync_event(&e), words::use_other(), Asked::UseOther(id.clone())),
+                    E::RemovedWhileChanged { id, .. } => self.ask(&words::sync_event(&e), words::restore_removed(), Asked::UseOther(id.clone())),
                     // It stands until closed, the window in the background or not.
                     E::Unpaired { .. } => self.show_standing(),
                     _ => self.say(&words::sync_event(&e), !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. })),
@@ -9083,7 +9083,7 @@ impl App {
                 // Said in the note even on the welcome, which the profiles it brought back close.
                 if r.pairing_not_restored {
                     self.ui().set_welcome_restore_busy(false);
-                    self.ask(&format!("{} · {}", words::restored(&r), words::PAIRING_NOT_RESTORED), words::PAIR_A_DEVICE, Asked::Pair);
+                    self.ask(&format!("{} · {}", words::restored(&r), words::pairing_not_restored()), words::pair_a_device(), Asked::Pair);
                 } else {
                     self.welcome_restore(&words::restored(&r), r.warning.is_some(), false);
                 }
@@ -9890,6 +9890,12 @@ impl App {
         self.settings_shown();
     }
 
+    /// The group's other devices, their names told apart.
+    fn group_devices(&self) -> Vec<nori_core::sync::Seen> {
+        let me = nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Desktop };
+        nori_core::remote::group_devices(self.sync.devices(), me, words::kind_words())
+    }
+
     /// Pairing and profile sync as Your devices and the profiles show them now.
     fn sync_facts(&self) -> crate::settings::SyncFacts {
         let paired = nori_core::sync::paired(&self.root.app.settings);
@@ -9897,7 +9903,7 @@ impl App {
         crate::settings::SyncFacts {
             paired,
             state: self.sync.state(),
-            devices: self.sync.devices(),
+            devices: self.group_devices(),
             keeps_copy: self.sync.keeps_copy(),
             offers: self.sync.offers(),
             libraries_elsewhere: self.sync.libraries_elsewhere(),
@@ -10029,7 +10035,7 @@ impl App {
             nori_core::sync::PairingView::Sent => self.pair_close(),
             nori_core::sync::PairingView::Paired => {
                 self.pair_close();
-                self.say(words::PAIRED, false);
+                self.say(words::paired(), false);
             }
             _ => {
                 self.pair.nearby = self.sync.nearby();
@@ -10879,22 +10885,22 @@ impl App {
             Some(Act::YourDevices) => self.devices_page(true),
             Some(Act::PairDevice) => self.pair_open(),
             Some(Act::RemoveDevice(id)) => {
-                let Some(device) = self.sync.devices().into_iter().find(|d| d.device == id) else {
+                let Some(device) = self.group_devices().into_iter().find(|d| d.device == id) else {
                     return;
                 };
-                self.ask_sheet(&words::unpair_device(&device.name), words::unpair_note(), &format!("sync-unpair:{id}"), words::UNPAIR, None, false);
+                self.ask_sheet(&words::unpair_device(&device.name), words::unpair_note(), &format!("sync-unpair:{id}"), words::unpair(), None, false);
             }
             Some(Act::ResetPairing) => {
                 if self.sync.reset_notice().is_none() {
                     return;
                 }
                 let (title, note) = words::reset_pairing();
-                self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::RESET_PAIRING, None, false);
+                self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::unpair_this_device(), None, false);
             }
             Some(Act::SyncAddress) => {
                 let address = self.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default();
-                self.ask_sheet(words::SYNC_ADDRESS, "", crate::settings::SYNC_SERVER_TYPED, words::save(), Some(&address), false);
-                self.ui().set_ask_placeholder(words::NORIS_OWN.into());
+                self.ask_sheet(words::sync_address(), "", crate::settings::SYNC_SERVER_TYPED, words::save(), Some(&address), false);
+                self.ui().set_ask_placeholder(words::noris_own().into());
             }
             Some(Act::InstallNeeded) => self.install_needed(),
             Some(Act::Merge(a, b)) => {
@@ -18332,7 +18338,7 @@ pub(crate) mod tests {
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
         let heard = hear_sheet(&ui);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
-        pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), link: "nori://pair#near".into() }];
+        pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
         pair.fill(&ui, &PairingView::Idle);
         let sheet = ui.global::<crate::PairSheet>();
         sheet.set_open(true);
@@ -18348,7 +18354,7 @@ pub(crate) mod tests {
         let ask = |leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), asks_keep_copy } };
         pair.fill(&ui, &ask(Some(1), true));
         shot(&ui, "pair-confirm");
-        for line in ["Give ‘Pixel 8’ your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
+        for line in ["Give Pixel 8 your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
             assert!(shown(&ui, line), "{line}");
         }
         assert!(!shown(&ui, "Show this computer’s code"), "no roles while it asks");
@@ -18381,7 +18387,7 @@ pub(crate) mod tests {
         pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) });
         shot(&ui, "pair-code");
         assert!(ui.global::<crate::PairSheet>().get_qr().size().width > 0, "the QR code is drawn");
-        for line in ["K7M-2QX-9HD", "Scan it or type the code on your other device. It works for five minutes.", "Copy link"] {
+        for line in ["K7M-2QX-9HD", "Scan or type this code on your other device. It works for five minutes.", "Copy link"] {
             assert!(shown(&ui, line), "{line}");
         }
         click(&ui, "Copy link");
@@ -18410,14 +18416,14 @@ pub(crate) mod tests {
         let h = typed.clone();
         ui.on_setting_typed(move |name, _| h.borrow_mut().push(name.to_string()));
         let (title, note) = words::stop_syncing("Home");
-        for (set, v) in [(AppWindow::set_ask_title as fn(&AppWindow, SharedString), title.as_str()), (AppWindow::set_ask_note, note), (AppWindow::set_ask_button, words::REMOVE_THERE), (AppWindow::set_ask_name, "there"), (AppWindow::set_ask_other, words::KEEP_THERE), (AppWindow::set_ask_other_name, "here")] {
+        for (set, v) in [(AppWindow::set_ask_title as fn(&AppWindow, SharedString), title.as_str()), (AppWindow::set_ask_note, note), (AppWindow::set_ask_button, words::remove_there()), (AppWindow::set_ask_name, "there"), (AppWindow::set_ask_other, words::keep_there()), (AppWindow::set_ask_other_name, "here")] {
             set(&ui, v.into());
         }
         ui.set_ask_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Stop syncing Home?"));
         let pane = ui.global::<crate::OverPage>().get_dialog();
-        let remove = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, words::REMOVE_THERE).last().unwrap();
+        let remove = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, words::remove_there()).last().unwrap();
         assert!(remove.absolute_position().x + remove.size().width + 16.0 <= pane.x + pane.width, "both answers fit inside the sheet's padding");
         click(&ui, "Keep there");
         assert!(!ui.get_ask_open());
@@ -18442,7 +18448,7 @@ pub(crate) mod tests {
         ui.on_setting_action(move |name| h.borrow_mut().push(name.to_string()));
         ui.show().unwrap();
         click(&ui, "Restore a backup");
-        click(&ui, words::PAIR_A_DEVICE);
+        click(&ui, words::pair_a_device());
         assert_eq!(*asked.borrow(), ["restore", "sync-pair"]);
     }
 
@@ -18500,9 +18506,9 @@ pub(crate) mod tests {
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_view(View::Settings);
         ui.global::<crate::YourDevices>().set_open(true);
-        ui.global::<crate::YourDevices>().set_title(words::YOUR_DEVICES.into());
+        ui.global::<crate::YourDevices>().set_title(words::your_devices().into());
         let prefs = StoredPrefs { sync: true, ..Default::default() };
-        let device = nori_core::sync::Seen { device: "stable-id".into(), name: "Phone".into(), online: false, last_ms: 0 };
+        let device = nori_core::sync::Seen { device: "stable-id".into(), name: "Phone".into(), kind: nori_core::remote::wire::DeviceKind::Phone, online: false, last_ms: 0 };
         let sync = crate::settings::SyncFacts { paired: true, name: "Desk".into(), devices: vec![device], needed: vec![("YouTube Music".into(), false), ("SoundCloud".into(), false)], ..Default::default() };
         ui.set_settings(crate::settings::your_devices_rows(&prefs, &crate::settings::Facts { sync, ..Default::default() }, today));
         let asked = Rc::new(RefCell::new(Vec::new()));
@@ -18547,7 +18553,7 @@ pub(crate) mod tests {
         ui.global::<crate::Chrome>().set_top_w(900.0);
         ui.set_view(View::Settings);
         ui.global::<crate::YourDevices>().set_open(true);
-        ui.global::<crate::YourDevices>().set_title(words::YOUR_DEVICES.into());
+        ui.global::<crate::YourDevices>().set_title(words::your_devices().into());
         let prefs = StoredPrefs { sync: true, ..Default::default() };
         ui.set_settings(crate::settings::your_devices_rows(&prefs, &Default::default(), today));
         ui.show().unwrap();

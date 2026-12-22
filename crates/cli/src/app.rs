@@ -5032,7 +5032,7 @@ impl App {
     pub fn setup_ends(&self) -> Vec<(&'static str, Button)> {
         let Some(s) = &self.setup else { return Vec::new() };
         match s.step() {
-            SetupStep::Pair => vec![(crate::text::PAIR_A_DEVICE, Button::WelcomePair), (crate::text::setup_start(), Button::SetupStart)],
+            SetupStep::Pair => vec![(crate::text::pair_a_device(), Button::WelcomePair), (crate::text::setup_start(), Button::SetupStart)],
             _ if s.at + 1 < s.steps.len() => vec![(crate::text::setup_continue(), Button::SetupContinue)],
             _ => vec![(crate::text::setup_start(), Button::SetupStart)],
         }
@@ -7495,7 +7495,7 @@ impl App {
             }
             if crate::pairing::stage(*role, &shown.pairing, code.as_ref()) == crate::pairing::Stage::Done {
                 if shown.pairing == nori_core::sync::PairingView::Paired {
-                    self.say(crate::text::PAIRED, false);
+                    self.say(crate::text::paired(), false);
                 }
                 self.pair_close();
             }

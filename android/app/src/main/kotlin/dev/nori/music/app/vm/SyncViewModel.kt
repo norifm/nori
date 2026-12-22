@@ -137,6 +137,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** This device's name, as pairing gives it to the others. */
     val name: String = Remotes.deviceName(app)
+    val kind = Remotes.deviceKind(app)
 
     private val _view = MutableStateFlow(SyncView())
     val view: StateFlow<SyncView> = _view.asStateFlow()
@@ -169,7 +170,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             val p = nori.settings.value
             val next = sync.call { s ->
                 SyncView(
-                    read = true, on = p.sync, server = p.syncServer.orEmpty(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = s.devices(),
+                    read = true, on = p.sync, server = p.syncServer.orEmpty(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
                     keepsCopy = s.keepsCopy(), offers = s.offers(), synced = p.servers.map { it.id }.filter(s::synced).toSet(),
                     needed = s.neededPlugins(), installing = _view.value.installing,
                 )

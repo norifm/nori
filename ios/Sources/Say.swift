@@ -72,7 +72,7 @@ enum Say {
     static var syncResetText: String { L("Your other devices keep their data and stop syncing with this one.") }
     static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
     static var syncRemoveNote: String { L("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.") }
-    static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.") }
+    static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.") }
     static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
     static var syncSectionServer: String { L("Sync server") }
@@ -106,7 +106,7 @@ enum Say {
         case "Version": return L("The sync server needs another version of nori. Update nori.")
         case "WrongSecret": return L("The sync server didn’t take the encrypted copy.")
         case "Unavailable": return L("The sync server isn’t working right now.")
-        case "Invalid": return L("nori and the sync server don’t understand each other. Sync stops until nori starts again.")
+        case "Invalid": return L("The sync server couldn’t read what nori sent. Restart nori to sync again.")
         default: return ""
         }
     }
@@ -151,13 +151,13 @@ enum Say {
     static var syncTypeCode: String { L("Type or paste a code") }
     static var syncCopyLink: String { L("Copy link") }
     static var syncCodeLasts: String { L("The code works for five minutes.") }
-    static var syncCodeType: String { L("Scan it or type the code on your other device. It works for five minutes.") }
+    static var syncCodeType: String { L("Scan or type this code on your other device. It works for five minutes.") }
     static var syncNewCode: String { L("New code") }
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
     static func syncConfirmTitle(_ name: String, _ profiles: Int) -> String {
         // An iPod with no profile yet gives none: the question names only the device.
-        profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give ‘%@’ your sign-ins for 1 profile?", name) : LF("Give ‘%@’ your sign-ins for %lld profiles?", name, profiles)
+        profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name) : LF("Give %@ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Check that the other screen shows the same three words.") }
     static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
@@ -176,10 +176,10 @@ enum Say {
         case "Expired": return showing ? L("This code ran out.") : L("This code ran out. Make a new one on the other device.")
         case "AlreadyPaired": return L("That device is already paired with this one.")
         case "Gone": return L("This code was used, or the other device stopped pairing.")
-        case "Tampered": return L("A key came that doesn’t fit this code. Still waiting.")
-        case "Spent": return L("A key came for a code that was already used. Still waiting.")
+        case "Tampered": return L("A device tried this code, but it didn’t match. Still waiting.")
+        case "Spent": return L("This code was already used to pair a device.")
         case "Server": return syncRefused(server ?? "")
-        case "SyncOff": return L("Turn on Use a sync server to pair.")
+        case "SyncOff": return L("To pair, turn on “Use a sync server”.")
         case "NoDevice": return LF("No device shows this code on %@. Both devices need the same sync server.", server ?? "")
         case "WrongCode": return L("That code didn’t match. The other device now shows a new one.")
         default: return ""
@@ -454,7 +454,7 @@ enum Say {
                 ("swipeLeft", L("Swipe left")),
             ]),
             ("Remote control", L("Remote control"), [
-                ("remoteControl", L("Remote control and jams")),
+                ("remoteControl", L("Remote control and Jams")),
             ]),
             ("Server", L("Server"), [
                 ("thirdPartyLookups", L("Look up artist info and lyrics online")),
@@ -585,7 +585,7 @@ enum Say {
         }
     }
     static var libraryElsewhere: String { L("On another device") }
-    static var waitingForFiles: String { L("Open this profile on the device with your music. Keep sync and remote control on for both devices.") }
+    static var waitingForFiles: String { L("These files are on another device. Open this profile there, and keep sync and remote control on for both devices.") }
     static var profileWaitsNoPlugins: String { L("Plays from a plugin, which can’t run here") }
     static func forgetServer(_ name: String) -> String { LF("Forget %@?", name) }
     static var profilesUnsaved: String { L("Could not save the profiles.") }
@@ -1049,24 +1049,24 @@ enum Say {
     static var inviteLink: String { L("Invite link") }
     static var pasteInviteLink: String { L("Paste an invite link") }
     /// A jam shown to people nearby, by its host's device: "Pixel's jam".
-    static func nearbyJam(_ host: String) -> String { LF("%@'s jam", host) }
+    static func nearbyJam(_ host: String) -> String { LF("%@'s Jam", host) }
     static var join: String { L("Join") }
     static var joining: String { L("Joining…") }
-    static var notAnInvite: String { L("That is not a jam invite. Paste the whole link the host sent you.") }
-    static var ownJam: String { L("That's your own jam") }
-    static var jamInviteEnded: String { L("This jam has ended") }
+    static var notAnInvite: String { L("That’s not a Jam invite. Paste the whole link the host sent you.") }
+    static var ownJam: String { L("That’s your own Jam") }
+    static var jamInviteEnded: String { L("This Jam has ended") }
     static func jamJoinFailed(_ kind: Int32, code: Int32, detail: String) -> String {
         switch kind {
         case NORI_JAM_OWN: return ownJam
         case NORI_JAM_INVALID_INVITE: return notAnInvite
-        case NORI_JAM_NO_SYNC_SERVER: return L("Jams meet on the sync server. Turn on sync in Settings.")
-        case NORI_JAM_BROWSER_LAN: return L("Local network jams require the nori app.")
-        case NORI_JAM_LOCAL: return L("Could not set up the local jam connection.")
-        default: return failure(code, detail, during: L("Could not join the jam"))
+        case NORI_JAM_NO_SYNC_SERVER: return L("Jams need a sync server. Turn on “Use a sync server” in Settings.")
+        case NORI_JAM_BROWSER_LAN: return L("Local network Jams require the nori app.")
+        case NORI_JAM_LOCAL: return L("Could not set up the local Jam connection.")
+        default: return failure(code, detail, during: L("Could not join the Jam"))
         }
     }
     static var leaveJam: String { L("Leave") }
-    static var jamLeft: String { L("You left the jam") }
+    static var jamLeft: String { L("You left the Jam") }
     /// What repairing the app's damaged data did (`nori_ios_repair`), said until the user closes it.
     static func repaired(saved: Bool, lost: [String]) -> String {
         let done = saved ? L("nori found its data damaged and repaired it.") : L("nori can't save its data on this device; changes last until it closes.")
@@ -1120,13 +1120,13 @@ enum Say {
     static func sharedInBrowser(_ name: String) -> String { LF("“%@” isn’t in this library. Opened in the browser.", name) }
     static var analysisOfferYes: String { L("Analyze") }
     static var analysisOfferNo: String { L("Not Now") }
-    static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The jam ended") : LF("%@ ended the jam", host) }
+    static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The Jam ended") : LF("%@ ended the Jam", host) }
     static var listenHere: String { L("Listen Here") }
     static var playingHere: String { L("Playing Here") }
     static var youAskedFor: String { L("You Asked For") }
     static var asked: String { L("Asked") }
     static func jamOf(_ host: String) -> String { LF("%@’s Jam", host) }
-    static func listening(_ n: Int) -> String { n == 0 ? L("no one yet") : LF("%lld joined", n) }
+    static func listening(_ n: Int) -> String { n == 0 ? L("No one yet") : LF("%lld joined", n) }
     /// The jam on the player: "Jam · Desk · 2 joined".
     static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host, listening(n)) }
     /// A jam guest paused its own listening; play joins the jam again.
@@ -1136,7 +1136,7 @@ enum Say {
     static func jamNote(_ code: Int, host: String, plugin: String) -> String? {
         switch code {
         case 1: return L("Waiting for the host to let you in")
-        case 2: return L("The host is gone. The jam ends in 5 minutes unless they come back.")
+        case 2: return L("The host is gone. The Jam ends in 5 minutes unless they come back.")
         case 3: return LF("Paused by %@", host)
         // Plugins can't run on the iPod: none to install.
         case 4: return LF("Away from the host’s network, its songs need %@, a plugin, which can’t run here. You can still ask for songs.", plugin)
@@ -1145,11 +1145,11 @@ enum Say {
     }
     static func jamKnocking(_ name: String) -> String { LF("%@ wants to join", name) }
     static var jamLetIn: String { L("Let in") }
-    static var jamRefuse: String { L("Refuse") }
+    static var jamRefuse: String { L("Decline") }
     static var jamSkippedHere: String { L("Skipped here") }
     static var syncMoved: String { L("Jams and device sync have changed") }
     static var syncMovedPair: String { L("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.") }
-    static var syncMovedGroup: String { L("Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.") }
+    static var syncMovedGroup: String { L("Your devices stay paired. Update nori on each one. If you run your own sync server, update it too.") }
 
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {

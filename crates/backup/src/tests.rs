@@ -411,11 +411,12 @@ fn a_backup_without_favorites_restores() {
 
 /// Pairs `settings`' device as the first of a group, through an in-memory sync server, both devices saying yes.
 fn pair(settings: Arc<Settings>) {
-    use nori_sync::{hub::Hub, Admitting, JoinStep, Joining, Plays};
+    use nori_sync::{hub::Hub, Admitting, Here, JoinStep, Joining, Plays};
     use std::time::Duration;
     let hub = Hub::new(0);
+    let here = Here { kind: Default::default(), plays: Plays::Servers, copied: Vec::new(), plugins: Vec::new() };
     let (new, old) = (hub.link(), hub.link());
-    let mut joining = Joining::start(Some(&new), "https://sync.example".into(), "Mac".into(), Plays::Servers, None, Duration::ZERO, 0);
+    let mut joining = Joining::start(Some(&new), "https://sync.example".into(), "Mac".into(), &here, None, Duration::ZERO, 0);
     let link = new.heard().into_iter().find_map(|h| match joining.heard(&new, h, Duration::ZERO) {
         Some(JoinStep::Code { link, .. }) => Some(link),
         _ => None,
@@ -438,7 +439,7 @@ fn pair(settings: Arc<Settings>) {
         }
     }
     assert!(joined && admitting.accepted());
-    admitting.admit_first(&old, true, settings.clone(), &[], &nori_sync::Here { plays: nori_sync::Plays::Servers, copied: Vec::new(), plugins: Vec::new() }, 0).unwrap();
+    admitting.admit_first(&old, true, settings.clone(), &[], &here, 0).unwrap();
     settings.writer.flush();
 }
 

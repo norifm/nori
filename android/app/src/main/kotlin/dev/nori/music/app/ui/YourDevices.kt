@@ -66,10 +66,10 @@ fun YourDevices(settings: SettingsViewModel) {
         var failed by remember { mutableStateOf(false) }
         GroupLabel(say.syncSectionDevices)
         GroupCard(Modifier.testTag("your-devices")) {
-            GroupRow(vm.name, subtitle = say.syncThisDevice, icon = Iconoir.SmartphoneDevice)
+            GroupRow(vm.name, subtitle = say.syncThisDevice, icon = kindIcon(vm.kind))
             val now = remember(v.devices) { System.currentTimeMillis() }
             v.devices.forEachIndexed { index, d ->
-                GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = Iconoir.Computer, divider = v.on || index < v.devices.lastIndex) {
+                GroupRow(d.name, subtitle = say.syncSeen(d, now), icon = kindIcon(d.kind), divider = v.on || index < v.devices.lastIndex) {
                     if (v.on) TextAction(say.syncResetConfirm, { removing = d }, Modifier.testTag("unpair-${d.device}"))
                 }
             }
@@ -216,14 +216,14 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             CodeCard(step) { vm.showCode() }
         } else {
             GroupCard(Modifier.padding(top = 8.dp)) {
-                GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = Iconoir.SmartphoneDevice, divider = false)
+                GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = kindIcon(vm.kind), divider = false)
             }
         }
         if (takes) {
             if (nearby.isNotEmpty()) {
                 GroupLabel(say.syncSectionNearby)
                 GroupCard(Modifier.testTag("nearby")) {
-                    nearby.forEachIndexed { i, d -> GroupRow(d.name, { vm.take(d) }, icon = Iconoir.AntennaSignal, chevron = true, divider = i < nearby.lastIndex) }
+                    nearby.forEachIndexed { i, d -> GroupRow(d.name, { vm.take(d) }, icon = kindIcon(d.kind), chevron = true, divider = i < nearby.lastIndex) }
                 }
             }
             GroupLabel(say.syncSectionTake)

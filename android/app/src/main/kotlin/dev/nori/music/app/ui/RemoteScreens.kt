@@ -372,7 +372,7 @@ fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
 @Composable
 private fun YourJam(listening: Int, onOpen: () -> Unit, onEnd: () -> Unit) {
     GroupRow(
-        words(R.string.jam_yours), onOpen, subtitle = words(R.string.jam_strip, jamListening(listening)), icon = Iconoir.Community, divider = false,
+        words(R.string.jam_yours), onOpen, subtitle = jamListening(listening), icon = Iconoir.Community, divider = false,
         trailing = {
             IconButton(onEnd) { Icon(Iconoir.LogOut, words(R.string.jam_end_short), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) }
         },

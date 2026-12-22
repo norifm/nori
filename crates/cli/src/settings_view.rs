@@ -110,7 +110,7 @@ settings_groups! {
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
     (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
-    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and jams")),
+    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and Jams")),
     (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),
@@ -505,7 +505,7 @@ impl SettingsView {
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
                 Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
-                Some((PluginPage::YourDevices, _)) => vec![Page { title: text::YOUR_DEVICES.into(), summary: String::new(), sections: your_devices(prefs, &self.own.sync) }],
+                Some((PluginPage::YourDevices, _)) => vec![Page { title: text::your_devices().into(), summary: String::new(), sections: your_devices(prefs, &self.own.sync) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
                 Some((PluginPage::Plugin(id), _)) => vec![plugin_page(&self.own, id)],
@@ -768,7 +768,7 @@ impl SettingsView {
             Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
             Some(Row::Server { id, label, name: Some(_), .. }) => {
                 let synced = self.own.sync.paired && self.own.sync.synced.contains(id);
-                let note = if synced { text::REMOVED_EVERYWHERE } else { tr("What nori keeps for it on this computer goes with it.") };
+                let note = if synced { text::removed_everywhere() } else { tr("What nori keeps for it on this computer goes with it.") };
                 Some(ask(label, note.into(), Cmd::RemoveProfile(id.clone())))
             }
             _ => self.plugin_here().map(Self::remove_sheet),
@@ -959,7 +959,7 @@ fn sync_row(r: &settings_pages::SettingsRow, p: &StoredPrefs, f: &Facts, own: &O
     let sv = p.servers.get(index as usize).filter(|_| f.rules.settings.contains(&SettingsPart::ServerOptions))?;
     let syncs = own.sync.paired && own.sync.synced.contains(&sv.id);
     let asks = syncs.then(|| profile_label(sv, &own.kinds));
-    Some(Row::Toggle { switch: Switch::SyncProfile { id: sv.id.clone(), asks }, title: format!("  {}", text::SYNC_THIS_PROFILE), detail: String::new(), on: !sv.sync_off, enabled: true })
+    Some(Row::Toggle { switch: Switch::SyncProfile { id: sv.id.clone(), asks }, title: format!("  {}", text::sync_this_profile()), detail: String::new(), on: !sv.sync_off, enabled: true })
 }
 
 /// A saved profile's name as its row shows it.
@@ -972,8 +972,8 @@ fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -
     let label = |id: &str| p.servers.iter().find(|s| s.id == id).map(|s| profile_label(s, kinds));
     let (Some(a), Some(b)) = (label(&o.a), label(&o.b)) else { return Vec::new() };
     vec![
-        Row::Action { title: text::MERGE_TITLE.into(), detail: format!("{a} · {b}"), button: text::MERGE.into(), enabled: true, action: Act::Merge(o.clone()) },
-        Row::Button { title: text::KEEP_BOTH.into(), action: Act::KeepApart(o.clone()) },
+        Row::Action { title: text::merge_title().into(), detail: format!("{a} · {b}"), button: text::merge().into(), enabled: true, action: Act::Merge(o.clone()) },
+        Row::Button { title: text::keep_both().into(), action: Act::KeepApart(o.clone()) },
     ]
 }
 
@@ -993,18 +993,18 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
         devices.extend(s.devices.iter().map(|d| Row::Action {
             title: d.name.clone(),
             detail: text::last_seen(d, s.now_ms),
-            button: text::UNPAIR.into(),
+            button: text::unpair().into(),
             enabled: p.sync,
             action: Act::RemoveDevice(d.device.clone(), d.name.clone()),
         }));
     } else {
-        devices.push(info(if s.not_restored { text::PAIRING_NOT_RESTORED } else { text::NOT_PAIRED }, String::new()));
+        devices.push(info(if s.not_restored { text::pairing_not_restored() } else { text::not_paired() }, String::new()));
     }
-    devices.push(Row::Action { title: text::PAIR_A_DEVICE.into(), detail: String::new(), button: text::PAIR.into(), enabled: p.sync, action: Act::PairDevice });
+    devices.push(Row::Action { title: text::pair_a_device().into(), detail: String::new(), button: text::pair().into(), enabled: p.sync, action: Act::PairDevice });
     if s.paired && !s.devices.is_empty() {
-        devices.push(Row::Action { title: text::RESET_PAIRING.into(), detail: String::new(), button: text::UNPAIR.into(), enabled: true, action: Act::ResetPairing });
+        devices.push(Row::Action { title: text::unpair_this_device().into(), detail: String::new(), button: text::unpair().into(), enabled: true, action: Act::ResetPairing });
     }
-    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { text::INSTALLED_FROM_FILE.into() } else { String::new() })).collect();
+    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { text::installed_from_file().into() } else { String::new() })).collect();
     match (s.installing, s.needed.iter().any(|(_, from_file)| !from_file)) {
         (true, _) => needed.push(info(text::installing(), String::new())),
         (false, true) => needed.push(Row::Button { title: text::install().into(), action: Act::InstallNeeded }),
@@ -1012,25 +1012,25 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
     }
     let mut server = sync_server_rows(p);
     if p.sync && s.paired {
-        server.push(Row::Toggle { switch: Switch::KeepCopy, title: text::KEEP_COPY.into(), detail: text::KEEP_COPY_DETAIL.into(), on: s.keeps_copy, enabled: true });
+        server.push(Row::Toggle { switch: Switch::KeepCopy, title: text::keep_copy().into(), detail: text::keep_copy_detail().into(), on: s.keeps_copy, enabled: true });
     }
-    [section(text::DEVICES, devices), section(text::PLUGINS_NEEDED, needed), section(text::SYNC_SERVER, server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
+    [section(text::devices_section(), devices), section(text::plugins_needed(), needed), section(text::sync_server_section(), server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
 }
 
 /// Use a sync server, and while it is on the server's address.
 fn sync_server_rows(p: &StoredPrefs) -> Vec<Row> {
-    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::USE_SYNC_SERVER.into(), detail: String::new(), on: p.sync, enabled: true }];
+    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::use_sync_server().into(), detail: String::new(), on: p.sync, enabled: true }];
     if p.sync {
         let address = p.sync_server.clone().unwrap_or_default();
-        let shown = if address.is_empty() { text::NORIS_OWN.to_string() } else { address.clone() };
-        rows.push(Row::Text { title: text::SYNC_ADDRESS.into(), shown, secret: false, target: Target::SyncServer(address) });
+        let shown = if address.is_empty() { text::noris_own().to_string() } else { address.clone() };
+        rows.push(Row::Text { title: text::sync_address().into(), shown, secret: false, target: Target::SyncServer(address) });
     }
     rows
 }
 
 /// The first run's pairing page: the sync server's switch and address, under Advanced.
 pub fn setup_pair(p: &StoredPrefs) -> Vec<Section> {
-    vec![section(text::ADVANCED, sync_server_rows(p))]
+    vec![section(text::advanced(), sync_server_rows(p))]
 }
 
 /// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.
@@ -1304,7 +1304,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         Row::Toggle { switch: Switch::SyncProfile { id, asks: Some(name) }, on: true, .. } => {
             let (title, note) = text::stop_syncing(&name);
             let sync_off = |elsewhere| Box::new(Cmd::Sync(SyncCmd::Profile { id: id.clone(), on: false, elsewhere }));
-            Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: text::REMOVE_THERE.into(), cmd: sync_off(true), other: Some((text::KEEP_THERE.into(), sync_off(false))) })
+            Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: text::remove_there().into(), cmd: sync_off(true), other: Some((text::keep_there().into(), sync_off(false))) })
         }
         Row::Toggle { switch: Switch::SyncProfile { id, .. }, on, .. } => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Profile { id, on: !on, elsewhere: false })]),
         Row::Toggle { switch, .. } => Opened::Own(switch),
@@ -1344,7 +1344,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
                 link: None,
                 title: text::unpair_device(&name),
                 lines: vec![text::unpair_note().into()],
-                yes: text::UNPAIR.into(),
+                yes: text::unpair().into(),
                 cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(id))),
                 other: None,
             }),
@@ -1623,7 +1623,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "queueOffer" => tr("Continue from other devices"),
         "thirdPartyLookups" => tr("Look things up online"),
         "updateImports" => tr("Sync imported playlists"),
-        "remoteControl" => tr("Remote control and jams"),
+        "remoteControl" => tr("Remote control and Jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
         "castOriginal" => tr("Cast the original file"),
         "castVolumeStep" => tr("Volume key step"),
@@ -1811,7 +1811,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         }
         RowItem::Link { to: SettingsLink::YourDevices } => {
             let sync = &own.sync;
-            Row::Link { title: text::YOUR_DEVICES.into(), status: text::your_devices_count(sync.paired, sync.devices.len()), action: Act::Page(PluginPage::YourDevices) }
+            Row::Link { title: text::your_devices().into(), status: text::your_devices_count(sync.paired, sync.devices.len()), action: Act::Page(PluginPage::YourDevices) }
         }
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action } => {
@@ -1836,7 +1836,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
+                SettingsAction::JoinJam => Row::Button { title: tr("Join a Jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },

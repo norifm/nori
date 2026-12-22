@@ -30,7 +30,9 @@ export type SyncView = {
   serverRefused?: string;
   /** The sync server a typed code found nobody on. */
   syncServer?: string;
-  devices: { device: string; name: string; online: boolean; lastMs: number }[];
+  /** This browser, as the other devices list it. */
+  name: string;
+  devices: { device: string; name: string; kind: string; online: boolean; lastMs: number }[];
   keepsCopy: boolean;
   offers: { a: string; b: string }[];
   synced: string[];
@@ -46,7 +48,7 @@ class Sync {
   profiles = $state(0);
 
   async read() {
-    const v = JSON.parse(await ask<string>("sync_state")) as SyncView;
+    const v = JSON.parse(await ask<string>("sync_state", JSON.stringify(W.kinds))) as SyncView;
     this.view = v;
     facts.sync = v;
     return v;

@@ -17,7 +17,7 @@ pub struct Told {
 
 impl nori_core::sync::SyncClient for Told {
     fn here(&self) -> nori_core::sync::Here {
-        self.root.plugins().kinds.sync_here()
+        self.root.plugins().kinds.sync_here(nori_core::remote::wire::DeviceKind::Terminal)
     }
 
     fn profiles(&self, synced: nori_core::sync::ProfilesSynced) {
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(
             asked,
             Stage::Confirm {
-                question: "Give ‘Pixel 8’ your sign-ins for 3 profiles?".into(),
+                question: "Give Pixel 8 your sign-ins for 3 profiles?".into(),
                 words: "jazz cello tempo".into(),
                 leaves: Some("Pixel 8 will stop syncing with its 1 other device.".into()),
                 asks_keep: true

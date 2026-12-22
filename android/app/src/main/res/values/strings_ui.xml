@@ -348,7 +348,7 @@
     <string name="profile_kind_local">Local files</string>
     <string name="profile_kind_local_no_user">On this device</string>
     <string name="profile_kind_local_elsewhere">On another device</string>
-    <string name="profile_waiting_for_files">Open this profile on the device with your music. Keep sync and remote control on for both devices.</string>
+    <string name="profile_waiting_for_files">These files are on another device. Open this profile there, and keep sync and remote control on for both devices.</string>
     <string name="profile_kind_group">Group</string>
     <string name="provider_choose">Choose a provider</string>
     <!-- The first run: the welcome, where the music is, then the questions once it connects (nori-settings setup.rs). -->
@@ -1023,15 +1023,15 @@
     <string name="devices_not_allowed">That device said no.</string>
     <string name="devices_unknown">That is no longer there.</string>
     <!-- Jams: one phone plays, the others ask for songs. The jam lives in the player, its queue and the devices sheet. -->
-    <string name="jam_start">Start a jam</string>
-    <string name="jam_yours">Your jam</string>
+    <string name="jam_start">Start a Jam</string>
+    <string name="jam_yours">Your Jam</string>
     <string name="jam_title">Jam</string>
     <!-- The player's strip while this phone hosts a jam: "Jam · 2 joined". -->
     <string name="jam_strip">Jam · %1$s</string>
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>
     <string name="jam_of">%1$s’s Jam</string>
     <string name="jam_listening">%1$d joined</string>
-    <string name="jam_no_one">no one yet</string>
+    <string name="jam_no_one">No one yet</string>
     <string name="jam_invite_button">Invite</string>
     <string name="jam_invite_title">Invite to your Jam</string>
     <string name="jam_invite">Others join by scanning this code with nori, or by opening the link.</string>
@@ -1051,15 +1051,15 @@
     <string name="jam_make_admin">Make admin</string>
     <string name="jam_make_guest">Make guest</string>
     <string name="jam_send_out">Remove from the Jam</string>
-    <string name="jam_requests">Asked for</string>
+    <string name="jam_requests">Requests</string>
     <string name="jam_accept">Accept</string>
-    <string name="jam_decline">Refuse</string>
+    <string name="jam_decline">Decline</string>
     <string name="jam_will_download">Downloaded to your server if accepted</string>
     <string name="jam_asked_by">Asked by %1$s</string>
     <string name="jam_added_by">Added by %1$s</string>
     <string name="jam_failed">Could not start the Jam.</string>
-    <string name="jam_no_sync_server">Jams meet on the sync server. Turn on sync in Settings.</string>
-    <string name="jam_invalid_invite">This Jam invitation link is invalid.</string>
+    <string name="jam_no_sync_server">Jams need a sync server. Turn on “Use a sync server” in Settings.</string>
+    <string name="jam_invalid_invite">That’s not a Jam invite.</string>
     <string name="jam_native_required">Open this local network Jam in the nori app.</string>
     <string name="plugin_menu_unavailable">The plugin is unavailable.</string>
     <string name="plugin_menu_failed">The plugin could not complete the action.</string>
@@ -1098,7 +1098,7 @@
     <string name="jam_nearby">Show to people nearby</string>
     <string name="jam_nearby_line">Anyone on your network can join</string>
     <!-- A jam shown to people nearby, by its host's device: "Pixel's jam". -->
-    <string name="jam_nearby_host">%1$s’s jam</string>
+    <string name="jam_nearby_host">%1$s’s Jam</string>
     <string name="jam_yours_waiting">You asked for</string>
     <string name="jam_waiting_for_host">Waiting for the host</string>
     <string name="jam_asked">Asked the host for “%1$s”</string>
@@ -1108,11 +1108,11 @@
     <string name="jam_who_joins">Who can join</string>
     <string name="jam_anyone">Anyone with the link</string>
     <string name="jam_ask_first">Ask me first</string>
-    <string name="jam_streams">Guests stream from your server, at original quality, through a link that works while the jam runs.</string>
+    <string name="jam_streams">Guests stream from your server, at original quality, through a link that works while the Jam runs.</string>
     <string name="jam_knocking">%1$s wants to join</string>
     <string name="jam_let_in">Let in</string>
     <string name="jam_note_waiting">Waiting for the host to let you in</string>
-    <string name="jam_note_host_gone">The host is gone. The jam ends in 5 minutes unless they come back.</string>
+    <string name="jam_note_host_gone">The host is gone. The Jam ends in 5 minutes unless they come back.</string>
     <string name="jam_note_paused">Paused by %1$s</string>
     <string name="jam_note_requests_only">Guests can only ask for songs: this library’s songs don’t play on their devices.</string>
     <string name="jam_note_home_only">Guests can’t reach your server: it works only on your home network. They can still ask for songs.</string>
@@ -1253,14 +1253,14 @@
     <string name="sync_not_paired">This device isn’t paired with another.</string>
     <string name="sync_moved">Jams and device sync have changed</string>
     <string name="sync_moved_pair">Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.</string>
-    <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.</string>
+    <string name="sync_moved_group">Your devices stay paired. Update nori on each one. If you run your own sync server, update it too.</string>
     <string name="sync_pair">Pair a device</string>
     <string name="sync_reset">Unpair this device</string>
     <string name="sync_reset_title">Unpair this device?</string>
     <string name="sync_reset_text">Your other devices keep their data and stop syncing with this one.</string>
     <string name="sync_remove_title">Unpair %1$s?</string>
     <string name="sync_remove_note">It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.</string>
-    <string name="sync_remove_failed">Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.</string>
+    <string name="sync_remove_failed">Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.</string>
     <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
     <string name="sync_seen_now">Seen just now</string>
@@ -1283,7 +1283,7 @@
     <string name="sync_refused_version">The sync server needs another version of nori. Update nori.</string>
     <string name="sync_refused_secret">The sync server didn’t take the encrypted copy.</string>
     <string name="sync_refused_unavailable">The sync server isn’t working right now.</string>
-    <string name="sync_refused_invalid">nori and the sync server don’t understand each other. Sync stops until nori starts again.</string>
+    <string name="sync_refused_invalid">The sync server couldn’t read what nori sent. Restart nori to sync again.</string>
     <!-- What happened in the group, as the app's notice. -->
     <string name="sync_new_device">New device paired: %1$s</string>
     <string name="sync_device_left">%1$s stopped syncing with this device.</string>
@@ -1301,7 +1301,7 @@
     <string name="sync_section_code">This device’s code</string>
     <string name="sync_section_take">Another device’s code</string>
     <string name="sync_code_lasts">The code works for five minutes.</string>
-    <string name="sync_code_type">Scan it or type the code on your other device. It works for five minutes.</string>
+    <string name="sync_code_type">Scan or type this code on your other device. It works for five minutes.</string>
     <string name="sync_code_ran_out">This code ran out.</string>
     <string name="sync_new_code">New code</string>
     <string name="sync_show_code">Show this device’s code</string>
@@ -1316,8 +1316,8 @@
     <string name="sync_section_nearby">Waiting nearby</string>
     <string name="sync_starting">Reaching the sync server…</string>
     <plurals name="sync_confirm_title">
-        <item quantity="one">Give ‘%1$s’ your sign-ins for %2$d profile?</item>
-        <item quantity="other">Give ‘%1$s’ your sign-ins for %2$d profiles?</item>
+        <item quantity="one">Give %1$s your sign-ins for %2$d profile?</item>
+        <item quantity="other">Give %1$s your sign-ins for %2$d profiles?</item>
     </plurals>
     <string name="sync_join_title">Join %1$s’s devices?</string>
     <string name="sync_join_action">Join</string>
@@ -1334,9 +1334,9 @@
     <string name="sync_refused_expired">This code ran out. Make a new one on the other device.</string>
     <string name="sync_refused_already">That device is already paired with this one.</string>
     <string name="sync_refused_gone">This code was used, or the other device stopped pairing.</string>
-    <string name="sync_refused_tampered">A key came that doesn’t fit this code. Still waiting.</string>
-    <string name="sync_refused_spent">A key came for a code that was already used. Still waiting.</string>
-    <string name="sync_refused_off">Turn on Use a sync server to pair.</string>
+    <string name="sync_refused_tampered">A device tried this code, but it didn’t match. Still waiting.</string>
+    <string name="sync_refused_spent">This code was already used to pair a device.</string>
+    <string name="sync_refused_off">To pair, turn on “Use a sync server”.</string>
     <string name="sync_refused_no_device">No device shows this code on %1$s. Both devices need the same sync server.</string>
     <string name="sync_refused_wrong_code">That code didn’t match. The other device now shows a new one.</string>
     <!-- A profile and sync. -->

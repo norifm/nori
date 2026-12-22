@@ -2119,9 +2119,14 @@ sync_checks() {
     "$app" open settings/servers >/dev/null
     wait_until 10 on_screen "text=\"$1\"" && tapnode content-desc More "$at" && tapnode text "${2:-Edit}"
   }
-  tap_or_scroll() { tapnode_now text "$1" && return 0; adb shell input swipe 540 1800 540 900 300; return 1; }
+  tap_or_scroll() {
+    tapnode_now text "$1" && return 0
+    local size w h; size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); w=${size%x*}; h=${size#*x}
+    adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h * 3 / 8)) 300
+    return 1
+  }
   sync_off() { # sync_off <profile> <Keep there|Remove there>
-    edit_profile "$1" && tapnode text Advanced && wait_until 15 tap_or_scroll "Sync this profile" &&
+    edit_profile "$1" && wait_until 15 tap_or_scroll Advanced && wait_until 15 tap_or_scroll "Sync this profile" &&
       wait_until 10 on_screen "Stop syncing $1?" && tapnode text "$2" && adb shell input keyevent KEYCODE_BACK ||
       { adb exec-out screencap -p > "$work/sync-off-$1.png"; return 1; }
   }
@@ -2136,7 +2141,7 @@ sync_checks() {
   tapnode text "Pair a device"
   welcome_code() { "$app" sync pairing | grep -q 'pairing Code'; }
   check "and shows its code at once" wait_until 20 welcome_code
-  check "with how long it works" wait_until 10 on_screen 'The code works for five minutes.'
+  check "with how long it works" wait_until 10 on_screen 'It works for five minutes.'
   peer_start Mac
   peer "add Welcome $APP_URL $USER $PASS" >/dev/null
   peer "take $("$app" sync pairing | cut -d' ' -f3)" >/dev/null
@@ -2167,13 +2172,13 @@ sync_checks() {
   link=$(cut -d' ' -f3 <<< "$shown")
   check "the other device shows a code" test -n "$link" || return 1
   tapnode text "Pair a device"
-  check "a device in no group shows its code at once" wait_until 15 on_screen 'The code works for five minutes.'
-  tapnode text "Paste a link"; wait_until 5 field_focused; fill_field "$link"
+  check "a device in no group shows its code at once" wait_until 15 on_screen 'It works for five minutes.'
+  wait_until 15 tap_or_scroll "Type or paste a code"; wait_until 5 field_focused; fill_field "$link"
   # Done takes the link (Pair is under the keyboard).
   adb shell input keyevent KEYCODE_ENTER
   # Once in a dozen runs the screen stayed on "Reaching the sync server…" here: what the core and the
   # other device say then tells a screen that missed a change from a pairing that stopped.
-  check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give ‘iPad’ your sign-ins for' ||
+  check "the confirmation names the new device and its profiles" wait_until 20 on_screen 'Give iPad your sign-ins for' ||
     echo "     (the core's pairing: $("$app" sync pairing | cut -c1-60); the other device's: $(peer pairing | cut -c1-40))"
   peer_join() { shown=$(peer pairing); [[ "$shown" == "pairing Join "* ]]; }
   check "the new device asks to join" wait_until 20 peer_join
@@ -2523,26 +2528,26 @@ jam_checks() {
   check "the sync server serves its invite page" bash -c "curl -fsS '$sync_address/jam' | grep -q 'Open in nori'" || return 1
   "$app" sync server "$sync_address" >/dev/null
   start_jam() {
-    tapnode text "Start a jam" || return 1
+    tapnode text "Start a Jam" || return 1
     wait_until 10 on_screen 'text="Who can join"' || return 1
-    # The button that starts it: the last "Start a jam", once it shows under the choices' explanation (the
-    # sheet's title, also "Start a jam", scrolls away first).
+    # The button that starts it: the last "Start a Jam", once it shows under the choices' explanation (the
+    # sheet's title, also "Start a Jam", scrolls away first).
     start_button() {
       local tree; tree=$(ui)
-      [[ "${tree#*Guests stream from your server}" == *'text="Start a jam"'* ]] || return 1
-      tapnode_now text "Start a jam" "$(grep -o 'text="Start a jam"' <<< "$tree" | wc -l | tr -d ' ')"
+      [[ "${tree#*Guests stream from your server}" == *'text="Start a Jam"'* ]] || return 1
+      tapnode_now text "Start a Jam" "$(grep -o 'text="Start a Jam"' <<< "$tree" | wc -l | tr -d ' ')"
     }
     for _ in 1 2 3 4; do start_button && break; swiped; done
-    wait_until 10 on_screen 'text="Your jam"'
+    wait_until 10 on_screen 'text="Your Jam"'
   }
   lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
   "$app" set remoteControl true >/dev/null
   "$app" play "song:$first" >/dev/null; sounds 20
   "$app" open devices >/dev/null
-  check "the devices sheet offers to start a jam" wait_until 10 on_screen 'text="Start a jam"' || return 1
+  check "the devices sheet offers to start a jam" wait_until 10 on_screen 'text="Start a Jam"' || return 1
   check "starting the jam expands the existing devices sheet" start_jam || return 1
-  check "the devices sheet shows the hosted jam" wait_until 10 on_screen 'text="Your jam"' || return 1
-  check "nobody listens yet" on_screen 'text="Jam · no one yet"'
+  check "the devices sheet shows the hosted jam" wait_until 10 on_screen 'text="Your Jam"' || return 1
+  check "nobody listens yet" on_screen 'text="Jam · No one yet"'
   check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
   tapnode text Invite
   wait_until 10 on_screen 'text="Invite to your Jam"'
@@ -2551,7 +2556,7 @@ jam_checks() {
   link=$(ui | grep -oE 'text="https?://[^"]*/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
-  check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your jam"'
+  check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
   check "the invite content is replaced" off_screen 'text="Copy link"'
   adb shell input keyevent KEYCODE_BACK
   if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
@@ -2567,7 +2572,7 @@ jam_checks() {
   no_remote_songs() { local tree; tree=$(ui); [[ "$tree" == *"Let guests listen along"*"Show to people nearby"* && "$tree" != *"Allow remote songs"* ]]; }
   check "they offer no remote songs on navidrome" no_remote_songs
   adb shell input keyevent KEYCODE_BACK
-  check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your jam"'
+  check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
   adb shell input keyevent KEYCODE_BACK
   "$app" open queue >/dev/null
   jam_peer_start Gus; jam_peer_start Dee
@@ -2584,7 +2589,7 @@ jam_checks() {
   check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
   check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
   "$app" open devices >/dev/null
-  check "the devices sheet counts both" wait_until 10 on_screen 'text="Jam · 2 joined"'
+  check "the devices sheet counts both" wait_until 10 on_screen 'text="2 joined"'
   adb shell input keyevent KEYCODE_BACK
   check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
   check "Dee's Refuse button can be tapped" tapnode content-desc Refuse 2 || return 1
@@ -2609,9 +2614,9 @@ jam_checks() {
   check "on its own profile, in no jam" bash -c "'$app' remote view | grep -q 'no jam'"
   check "no jam under the song" off_screen 'text="Jam · '
   "$app" open devices >/dev/null
-  check "the devices sheet offers a jam again" wait_until 10 on_screen 'text="Start a jam"'
+  check "the devices sheet offers a jam again" wait_until 10 on_screen 'text="Start a Jam"'
   check "restarting the jam expands the existing devices sheet" start_jam || return 1
-  check "and it starts at once" wait_until 5 on_screen 'text="Your jam"'
+  check "and it starts at once" wait_until 5 on_screen 'text="Your Jam"'
   tapnode content-desc End
   adb shell input keyevent KEYCODE_BACK
   check "and ends" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"

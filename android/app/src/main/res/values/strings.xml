@@ -443,7 +443,7 @@
     <string name="settings_hint_licences">Open source libraries, fonts and data, and their terms</string>
     <!-- Remote control and jams (Settings > Other devices). -->
     <string name="settings_section_devices">Other devices</string>
-    <string name="settings_remote_control">Remote control and jams</string>
+    <string name="settings_remote_control">Remote control and Jams</string>
     <string name="settings_cast_devices">Cast to speakers and TVs</string>
     <string name="settings_hint_cast_devices">DLNA and Chromecast devices on your network</string>
     <string name="settings_cast_original">Cast the original file</string>

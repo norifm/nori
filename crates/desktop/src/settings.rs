@@ -553,7 +553,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "thirdPartyLookups" => (tr("Look things up online"), ""),
         "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
         "localApi" => (tr("Local API"), tr("Let local apps read your library and history and control playback")),
-        "remoteControl" => (tr("Remote control and jams"), ""),
+        "remoteControl" => (tr("Remote control and Jams"), ""),
         "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
         "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
@@ -797,7 +797,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             // A plugin's profile, synced to a computer that runs no plugins.
             let unavailable = kinds.waits(sv.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins);
             if unavailable {
-                detail = words::UNAVAILABLE.to_string();
+                detail = words::unavailable().to_string();
             }
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
@@ -941,8 +941,8 @@ pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, signed_out: b
     let hint = if sv.scrobblers.is_empty() && !itself { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
     rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     groups.push((tr("Scrobbling").to_string(), rows));
-    let sync = Row { kind: TOGGLE, name: ProfilePart::Sync.name(), title: words::SYNC_THIS_PROFILE.into(), on: !sv.sync_off, enabled: true, ..Default::default() };
-    groups.push((words::ADVANCED.to_string(), vec![sync]));
+    let sync = Row { kind: TOGGLE, name: ProfilePart::Sync.name(), title: words::sync_this_profile().into(), on: !sv.sync_off, enabled: true, ..Default::default() };
+    groups.push((words::advanced().to_string(), vec![sync]));
     model(groups, p, f, today)
 }
 
@@ -954,11 +954,11 @@ fn merge_row(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) ->
     Some(Row {
         kind: ACTION,
         name: format!("merge:{pair}"),
-        title: words::MERGE_TITLE.into(),
+        title: words::merge_title().into(),
         detail: format!("{a} · {b}"),
-        button: words::MERGE.into(),
+        button: words::merge().into(),
         enabled: true,
-        options: vec![(words::KEEP_BOTH.to_string(), format!("keep-apart:{pair}"))],
+        options: vec![(words::keep_both().to_string(), format!("keep-apart:{pair}"))],
         ..Default::default()
     })
 }
@@ -981,42 +981,42 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
             name: format!("sync-remove:{}", d.device),
             title: d.name.clone(),
             detail: words::last_seen(d, s.now_ms),
-            button: words::UNPAIR.into(),
+            button: words::unpair().into(),
             enabled: p.sync,
             ..Default::default()
         }));
     } else {
-        devices.push(info(if s.not_restored { words::PAIRING_NOT_RESTORED } else { words::NOT_PAIRED }, String::new()));
+        devices.push(info(if s.not_restored { words::pairing_not_restored() } else { words::not_paired() }, String::new()));
     }
-    devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::PAIR_A_DEVICE.into(), enabled: p.sync, ..Default::default() });
+    devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, ..Default::default() });
     if s.paired && !s.devices.is_empty() {
-        devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::RESET_PAIRING.into(), button: words::UNPAIR.into(), enabled: true, ..Default::default() });
+        devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), button: words::unpair().into(), enabled: true, ..Default::default() });
     }
-    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::INSTALLED_FROM_FILE.into() } else { String::new() })).collect();
+    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::installed_from_file().into() } else { String::new() })).collect();
     if s.needed.iter().any(|(_, from_file)| !from_file) {
         needed.push(Row { kind: BUTTON, name: INSTALL_NEEDED.into(), title: words::install().into(), enabled: !s.installing, ..Default::default() });
     }
     let mut server = sync_server_rows(p);
     if p.sync && s.paired {
-        server.push(Row { kind: TOGGLE, name: KEEP_COPY.into(), title: words::KEEP_COPY.into(), detail: words::KEEP_COPY_DETAIL.into(), on: s.keeps_copy, enabled: true, ..Default::default() });
+        server.push(Row { kind: TOGGLE, name: KEEP_COPY.into(), title: words::keep_copy().into(), detail: words::keep_copy_detail().into(), on: s.keeps_copy, enabled: true, ..Default::default() });
     }
-    let groups = [(words::DEVICES, devices), (words::PLUGINS_NEEDED, needed), (words::SYNC_SERVER, server)];
+    let groups = [(words::devices_section(), devices), (words::plugins_needed(), needed), (words::sync_server_section(), server)];
     model(groups.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| (title.to_string(), rows)).collect(), p, f, today)
 }
 
 /// Use a sync server, and while it is on the server's address.
 fn sync_server_rows(p: &StoredPrefs) -> Vec<Row> {
-    let mut rows = vec![Row { kind: TOGGLE, name: "sync".into(), title: words::USE_SYNC_SERVER.into(), on: p.sync, enabled: true, ..Default::default() }];
+    let mut rows = vec![Row { kind: TOGGLE, name: "sync".into(), title: words::use_sync_server().into(), on: p.sync, enabled: true, ..Default::default() }];
     if p.sync {
-        let address = p.sync_server.clone().unwrap_or_else(|| words::NORIS_OWN.into());
-        rows.push(Row { kind: ACTION, name: SYNC_ADDRESS.into(), title: words::SYNC_ADDRESS.into(), detail: address, button: tr("Change").into(), enabled: true, ..Default::default() });
+        let address = p.sync_server.clone().unwrap_or_else(|| words::noris_own().into());
+        rows.push(Row { kind: ACTION, name: SYNC_ADDRESS.into(), title: words::sync_address().into(), detail: address, button: tr("Change").into(), enabled: true, ..Default::default() });
     }
     rows
 }
 
 /// The first run's pairing page: the sync server's switch and address, under Advanced.
 pub fn setup_pair_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
-    model(vec![(words::ADVANCED.to_string(), sync_server_rows(p))], p, f, today)
+    model(vec![(words::advanced().to_string(), sync_server_rows(p))], p, f, today)
 }
 
 /// The ask sheet's name for removing profile `id`, once confirmed.
@@ -1074,7 +1074,7 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
         }).collect();
         let mut rows = rows;
         match sec.id {
-            SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::YOUR_DEVICES.into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
+            SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::your_devices().into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
             SectionId::Accounts => rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds))),
             _ => {}
         }
@@ -1234,7 +1234,7 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
             // Your devices holds pairing and the sync server behind its one row.
-            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || (r.name == YOUR_DEVICES && find.keeps(&[words::PAIR_A_DEVICE, words::SYNC_SERVER, words::USE_SYNC_SERVER, words::SYNC_ADDRESS, words::KEEP_COPY])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
                 let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
                     equalizer_shortcuts(&find)
@@ -2717,7 +2717,7 @@ mod tests {
     }
 
     fn seen(name: &str, ago_ms: i64, online: bool) -> nori_core::sync::Seen {
-        nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), last_ms: NOW - ago_ms, online }
+        nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_ms, online }
     }
 
     /// 2026-11-24 13:00 UTC.

@@ -749,9 +749,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%1$s dejará de sincronizarse con su %2$d otro dispositivo.</string>
+      <string>%1$s dejará de sincronizarse con %2$d dispositivo más.</string>
       <key>other</key>
-      <string>%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</string>
+      <string>%1$s dejará de sincronizarse con %2$d dispositivos más.</string>
     </dict>
   </dict>
   <key>sync_confirm_title</key>

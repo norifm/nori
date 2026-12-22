@@ -73,11 +73,11 @@ function playbackFailed(error: unknown): string {
 function jamFailed(error: unknown, joining: boolean): string {
   const e = failure(error);
   switch (e.kind) {
-    case "browserLan": return t("Local network jams require the nori app.");
-    case "invalidInvite": return t("That is not a jam invite. Paste the whole link the host sent you.");
-    case "noSyncServer": return t("Jams meet on the sync server. Turn on sync in Settings.");
-    case "remoteOff": return t("Turn on remote control and jams in Settings.");
-    default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the jam."));
+    case "browserLan": return t("Local network Jams require the nori app.");
+    case "invalidInvite": return t("That’s not a Jam invite. Paste the whole link the host sent you.");
+    case "noSyncServer": return t("Jams need a sync server. Turn on “Use a sync server” in Settings.");
+    case "remoteOff": return t("Turn on remote control and Jams in Settings.");
+    default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the Jam."));
   }
 }
 
@@ -132,7 +132,7 @@ export const W = localized({
   local: "Local files",
   libraryElsewhere: "On another device",
   loadPairedLibrary: "Load the player to browse music on your other device.",
-  waitingForFiles: "Open this profile on the device with your music. Keep sync and remote control on for both devices.",
+  waitingForFiles: "These files are on another device. Open this profile there, and keep sync and remote control on for both devices.",
   /** Under a profile no one signs in to (the desktop's `no_user`). */
   noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
   localAbout: "Music in a folder on this computer",
@@ -659,7 +659,7 @@ export const W = localized({
     Look: ["Appearance", "Season, theme, language"],
     Lyrics: ["Lyrics", "Display and sources"],
     Library: ["Library", "History, lookups, playlists"],
-    Devices: ["Devices", "Remote control and jams"],
+    Devices: ["Devices", "Remote control and Jams"],
     Data: ["Data and storage", "Stream quality, browser storage"],
     About: ["About", "Version, licenses"],
   } as Record<string, [string, string]>,
@@ -741,7 +741,7 @@ export const W = localized({
     tasteModel: "Keep listening history",
     thirdPartyLookups: "Look things up online",
     updateImports: "Sync imported playlists",
-    remoteControl: "Remote control and jams",
+    remoteControl: "Remote control and Jams",
     theme: "Appearance",
     language: "Language",
     motion: "Motion",
@@ -873,7 +873,7 @@ export const W = localized({
   jam: "Jam",
   jamStart: "Start a Jam",
   jamJoin: "Join a Jam…",
-  jamJoinTitle: "Join a jam",
+  jamJoinTitle: "Join a Jam",
   jamJoinLead: "Paste the invite link someone sent you. You can ask for songs, and see what plays and who added it.",
   jamJoinField: "https://…/nori/jam#…",
   join: "Join",
@@ -889,13 +889,13 @@ export const W = localized({
   jamAskedBy: (who: string) => tf("Asked by %1$s", who),
   jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
-  jamEnd: "End Jam",
-  jamLeave: "Leave Jam",
+  jamEnd: "End the Jam",
+  jamLeave: "Leave the Jam",
   jamUnavailable: "This library can’t share audio with Jam guests.",
   jamWhoJoins: "Who can join",
   jamAnyone: "Anyone with the link",
   jamAskFirst: "Ask me first",
-  jamStreams: "Guests stream from your server, at original quality, through a link that works while the jam runs.",
+  jamStreams: "Guests stream from your server, at original quality, through a link that works while the Jam runs.",
   jamHomeOnly: (address: string) => tf("This invite only works on your home network (%1$s). Set a public address in the server settings for guests elsewhere.", address),
   jamKnocking: (name: string) => tf("%1$s wants to join", name),
   jamLetIn: "Let in",
@@ -904,7 +904,7 @@ export const W = localized({
   jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
     switch (n.kind) {
       case "Waiting": return t("Waiting for the host to let you in");
-      case "HostGone": return t("The host is gone. The jam ends in 5 minutes unless they come back.");
+      case "HostGone": return t("The host is gone. The Jam ends in 5 minutes unless they come back.");
       case "Paused": return tf("Paused by %1$s", n.host ?? "");
       case "NeedsPlugin": return tf("To listen along away from the host’s network, install %1$s from your plugin repositories.", n.plugin ?? "");
       case "RequestsOnly": return t("Guests can only ask for songs: this library’s songs don’t play on their devices.");
@@ -920,8 +920,8 @@ export const W = localized({
     }
   },
   jamFailed,
-  jamOwn: "That is your own Jam.",
-  jamEnded: "That Jam has ended.",
+  jamOwn: "That’s your own Jam",
+  jamEnded: "This Jam has ended",
   jamInvite: "Invite",
   jamInviteTitle: "Invite to your Jam",
   jamInviteHint: "Others join by scanning this code with nori, or by opening the link.",
@@ -944,7 +944,7 @@ export const W = localized({
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
-  jamListening: (n: number) => (n === 0 ? t("no one yet") : tf("%1$d joined", n)),
+  jamListening: (n: number) => (n === 0 ? t("No one yet") : tf("%1$d joined", n)),
   jamWillDownload: "Downloaded to your server if accepted",
   jamYoursWaiting: "You asked for",
   jamWaitingForHost: "Waiting for the host",
@@ -1000,7 +1000,7 @@ export const W = localized({
   syncNotPaired: "This device isn’t paired with another.",
   syncMoved: "Jams and device sync have changed",
   syncMovedPair: "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.",
-  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you host your own sync server, update it to protocol v3.",
+  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you run your own sync server, update it too.",
   syncPair: "Pair a device",
   syncReset: "Unpair this device",
   syncResetTitle: "Unpair this device?",
@@ -1008,7 +1008,7 @@ export const W = localized({
   syncResetConfirm: "Unpair",
   syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
   syncRemoveNote: "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.",
-  syncRemoveFailed: "Couldn’t unpair. Check your connection, then open the latest nori on the devices you’re keeping. If you host sync yourself, check for a server update.",
+  syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);
@@ -1044,7 +1044,7 @@ export const W = localized({
     Version: "The sync server needs another version of nori. Update nori.",
     WrongSecret: "The sync server didn’t take the encrypted copy.",
     Unavailable: "The sync server isn’t working right now.",
-    Invalid: "nori and the sync server don’t understand each other. Sync stops until nori starts again.",
+    Invalid: "The sync server couldn’t read what nori sent. Restart nori to sync again.",
   } as Record<string, string>,
   /** What happened in the group, by the core's `SyncEvent`. */
   syncEvent: (e: SyncEventSaid) => {
@@ -1069,10 +1069,10 @@ export const W = localized({
   syncTypeCode: "Type or paste a code",
   syncLink: "Code or link",
   syncCodeLasts: "The code works for five minutes.",
-  syncCodeType: "Scan it or type the code on your other device. It works for five minutes.",
+  syncCodeType: "Scan or type this code on your other device. It works for five minutes.",
   syncNewCode: "New code",
   syncStarting: "Reaching the sync server…",
-  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give ‘%1$s’ your sign-ins for %2$d profile?", "Give ‘%1$s’ your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
+  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
   syncConfirmWords: "Check that the other screen shows the same three words.",
   syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
   syncJoinAction: "Join",
@@ -1087,10 +1087,10 @@ export const W = localized({
       case "Expired": return showing ? t("This code ran out.") : t("This code ran out. Make a new one on the other device.");
       case "AlreadyPaired": return t("That device is already paired with this one.");
       case "Gone": return t("This code was used, or the other device stopped pairing.");
-      case "Tampered": return t("A key came that doesn’t fit this code. Still waiting.");
-      case "Spent": return t("A key came for a code that was already used. Still waiting.");
+      case "Tampered": return t("A device tried this code, but it didn’t match. Still waiting.");
+      case "Spent": return t("This code was already used to pair a device.");
       case "Server": return W.syncRefused[server ?? ""] ?? "";
-      case "SyncOff": return t("Turn on Use a sync server to pair.");
+      case "SyncOff": return t("To pair, turn on “Use a sync server”.");
       case "NoDevice": return tf("No device shows this code on %1$s. Both devices need the same sync server.", server ?? "");
       case "WrongCode": return t("That code didn’t match. The other device now shows a new one.");
       default: return "";

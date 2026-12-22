@@ -547,7 +547,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if app.waiting_for_files() {
         let title = if app.view == View::Home { crate::text::listen_now() } else { app.view.name() };
         let body = heading(f, inner, title, tr("On another device"), t);
-        return empty(f, body, t, tr("Open this profile on the device with your music. Keep sync and remote control on for both devices."));
+        return empty(f, body, t, tr("These files are on another device. Open this profile there, and keep sync and remote control on for both devices."));
     }
     match app.view {
         View::Home => home(f, inner, app, t, focused),
@@ -2104,8 +2104,8 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
             let x = &d.list[k];
             Line::from(Span::styled(fit(&format!("  {}", crate::text::device_line(x)), w).into_owned(), if x.refused.is_some() { Style::default().fg(Color::LightRed) } else { t.dim() }))
         }
-        DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::PAIR_A_DEVICE, false)]),
-        DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::YOUR_DEVICES, false)]),
+        DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::pair_a_device(), false)]),
+        DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::your_devices(), false)]),
         DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&crate::text::jam_strip(listeners), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
@@ -2827,7 +2827,7 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let rr = Rect { x: col.x + 1, y, width: restore.width() as u16, height: 1 };
         put(f, Paragraph::new(Span::styled(restore, t.dim())), rr);
         app.hits.push((rr, Hit::Button(Button::WelcomeRestore)));
-        let pair = format!(" {} ", crate::text::PAIR_A_DEVICE);
+        let pair = format!(" {} ", crate::text::pair_a_device());
         let pr = Rect { x: rr.x + rr.width + 2, y, width: pair.width() as u16, height: 1 };
         put(f, Paragraph::new(Span::styled(pair, t.dim())), pr);
         app.hits.push((pr, Hit::Button(Button::WelcomePair)));
@@ -3188,7 +3188,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
-            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            said(&mut lines, crate::text::check_words(), t.dim());
             lines.push(Line::from(""));
             if let Some(l) = leaves {
                 said(&mut lines, l, ink);
@@ -3196,30 +3196,30 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             }
             if *asks_keep {
                 let mark = if keep { "[✓] " } else { "[ ] " };
-                lines.push(Line::from(vec![Span::styled(mark, if keep { t.current() } else { t.dim() }), Span::styled(crate::text::KEEP_COPY, ink)]));
-                said(&mut lines, &format!("    {}", crate::text::KEEP_COPY_DETAIL), t.dim());
+                lines.push(Line::from(vec![Span::styled(mark, if keep { t.current() } else { t.dim() }), Span::styled(crate::text::keep_copy(), ink)]));
+                said(&mut lines, &format!("    {}", crate::text::keep_copy_detail()), t.dim());
                 lines.push(Line::from(""));
             }
-            crate::text::PAIR_CONFIRM_KEYS
+            crate::text::pair_confirm_keys()
         }
         Stage::Join { question, words } => {
             lines.push(Line::from(Span::styled(question.clone(), bold().fg(t.ink))));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(words.clone(), bold().fg(t.accent))).alignment(Alignment::Center));
-            said(&mut lines, crate::text::CHECK_WORDS, t.dim());
+            said(&mut lines, crate::text::check_words(), t.dim());
             lines.push(Line::from(""));
-            crate::text::PAIR_JOIN_KEYS
+            crate::text::pair_join_keys()
         }
         Stage::Asked(waiting) => {
             said(&mut lines, waiting, t.dim());
             lines.push(Line::from(""));
-            crate::text::PAIR_WAITING_KEYS
+            crate::text::pair_waiting_keys()
         }
         Stage::Code { link, short, note } => {
             if fits {
                 lines.extend(qr.into_iter().map(|l| l.alignment(Alignment::Center)));
             } else if short.is_none() {
-                lines.push(Line::from(Span::styled(crate::text::PAIR_ROOM, t.dim())).alignment(Alignment::Center));
+                lines.push(Line::from(Span::styled(crate::text::pair_room(), t.dim())).alignment(Alignment::Center));
             }
             lines.push(Line::from(""));
             // The code to type, spaced out to read across a room: on a terminal it is the easy way in.
@@ -3231,56 +3231,56 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
             if let Some(n) = note {
                 lines.push(Line::from(Span::styled(n.clone(), red)).alignment(Alignment::Center));
             }
-            let valid = if short.is_some() { tr(crate::text::CODE_TYPE) } else { crate::text::CODE_VALID };
+            let valid = if short.is_some() { crate::text::code_type() } else { crate::text::code_valid() };
             said(&mut lines, valid, t.dim());
             lines.push(Line::from(""));
             said(&mut lines, link, t.dim());
             lines.push(Line::from(""));
-            if gives { crate::text::PAIR_CODE_KEYS } else { crate::text::PAIR_CODE_ONLY_KEYS }
+            if gives { crate::text::pair_code_keys() } else { crate::text::pair_code_only_keys() }
         }
         Stage::Stopped(why) => {
             said(&mut lines, why, red);
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(format!(" {} ", crate::text::NEW_CODE), t.select(true))));
+            lines.push(Line::from(Span::styled(format!(" {} ", crate::text::new_code()), t.select(true))));
             lines.push(Line::from(""));
-            crate::text::PAIR_STOPPED_KEYS
+            crate::text::pair_stopped_keys()
         }
         Stage::Waiting if role == Role::Show => {
-            lines.push(Line::from(Span::styled(crate::text::PAIR_REACHING_SERVER, t.dim())));
+            lines.push(Line::from(Span::styled(crate::text::pair_reaching_server(), t.dim())));
             lines.push(Line::from(""));
-            crate::text::PAIR_CODE_ONLY_KEYS
+            crate::text::pair_waiting_keys()
         }
         Stage::Taking(_) | Stage::Waiting => {
             if !sync.nearby.is_empty() {
-                lines.push(Line::from(Span::styled(crate::text::WAITING_NEARBY.to_uppercase(), t.dim())));
+                lines.push(Line::from(Span::styled(crate::text::waiting_nearby().to_uppercase(), t.dim())));
                 for (i, d) in sync.nearby.iter().enumerate() {
                     let picked = i == at.min(sync.nearby.len() - 1) && typed.trim().is_empty();
                     lines.push(Line::from(vec![Span::styled(if picked { " › " } else { "   " }, t.current()), Span::styled(d.name.clone(), ink)]));
                 }
                 lines.push(Line::from(""));
             }
-            lines.push(Line::from(Span::styled(tr(crate::text::PAIRING_LINK).to_uppercase(), t.dim())));
+            lines.push(Line::from(Span::styled(crate::text::pairing_link().to_uppercase(), t.dim())));
             let end: String = typed.chars().rev().take(iw.saturating_sub(1)).collect::<Vec<_>>().into_iter().rev().collect();
             lines.push(Line::from(Span::styled(format!("{end}▏"), ink)));
             lines.push(Line::from(""));
             match &now {
                 Stage::Taking(Some(why)) => said(&mut lines, why, red),
-                Stage::Waiting => said(&mut lines, crate::text::PAIR_REACHING_SERVER, t.dim()),
+                Stage::Waiting => said(&mut lines, crate::text::pair_reaching_server(), t.dim()),
                 _ => {}
             }
             lines.push(Line::from(""));
-            crate::text::PAIR_TAKE_KEYS
+            crate::text::pair_take_keys()
         }
         Stage::Done => "",
     };
     said(&mut lines, keys, t.dim());
     let r = centred(area, w, lines.len() as u16 + 3);
-    let inner = popup(f, r, Span::styled(crate::text::PAIR_TITLE, bold().fg(t.ink)), t);
+    let inner = popup(f, r, Span::styled(crate::text::pair_title(), bold().fg(t.ink)), t);
     let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
     put(f, Paragraph::new(lines), body);
     if tabs {
         let mut x = body.x;
-        for (side, words) in [(Role::Show, crate::text::SHOW_CODE), (Role::Take, tr(crate::text::PASTE_LINK))] {
+        for (side, words) in [(Role::Show, crate::text::show_code()), (Role::Take, crate::text::paste_link())] {
             let label = format!(" {words} ");
             let tab = Rect { x, y: body.y, width: (label.width() as u16).min(body.width), height: 1 };
             put(f, Paragraph::new(Span::styled(label.clone(), if side == role { t.select(true) } else { t.dim() })), tab);

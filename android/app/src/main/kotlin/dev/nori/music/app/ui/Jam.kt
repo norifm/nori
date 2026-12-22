@@ -63,7 +63,7 @@ import dev.nori.music.look.CoverLook
  * who asked for each song on its row. Everything is the core's (nori-core remote.rs); this words and draws it.
  */
 
-/** "Jam · 2 joined", or "Jam · no one yet". */
+/** "Jam · 2 joined", or "Jam · No one yet". */
 @Composable
 internal fun jamListening(n: Int): String = if (n == 0) words(R.string.jam_no_one) else words(R.string.jam_listening, n)
 

@@ -41,7 +41,7 @@ struct Told {
 
 impl SyncClient for Told {
     fn here(&self) -> Here {
-        self.root.plugins().kinds.sync_here()
+        self.root.plugins().kinds.sync_here(nori_core::remote::wire::DeviceKind::Terminal)
     }
 
     fn profiles(&self, synced: ProfilesSynced) {

@@ -2942,7 +2942,7 @@ component CollectionMenu inherits PopupWindow {
                 }
                 if root.jams: MenuLine {
                     icon: Icons.community;
-                    text: L10n.t("Start a jam");
+                    text: L10n.t("Start a Jam");
                     key-at: root.at-jam;
                     divider: root.extra.length > 0;
                     clicked => { root.jam(); root.close(); }
@@ -5669,7 +5669,7 @@ component FilesWaitNote inherits EmptyNote {
     callback devices;
     icon: Icons.computer;
     title: L10n.t("On another device");
-    line: L10n.t("Open this profile on the device with your music. Keep sync and remote control on for both devices.");
+    line: L10n.t("These files are on another device. Open this profile there, and keep sync and remote control on for both devices.");
     HorizontalLayout {
         alignment: center;
         TextButton {
@@ -6715,7 +6715,7 @@ component JamHeader inherits VerticalLayout {
             clicked => { people.show(); }
         }
         IconButton {
-            accessible-label: Jam.guest ? L10n.t("Leave the jam") : L10n.t("End the jam");
+            accessible-label: Jam.guest ? L10n.t("Leave the Jam") : L10n.t("End the Jam");
             y: (parent.height - self.height) / 2;
             glyph: Icons.log-out;
             size: 28px;
@@ -6817,7 +6817,7 @@ component JamHeader inherits VerticalLayout {
     if Jam.asks.length > 0: HorizontalLayout {
         padding-left: 4px;
         Text {
-            text: Jam.guest ? L10n.t("You asked for") : L10n.t("Asked for");
+            text: Jam.guest ? L10n.t("You asked for") : L10n.t("Requests");
             color: Theme.dim;
             font-size: 12px;
             font-weight: 600;
@@ -9260,7 +9260,7 @@ component DevicesView inherits Rectangle {
                 }
                 if Jam.on || Jam.hosting || Jam.note != "": PanelRow {
                     icon: Icons.community;
-                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a jam");
+                    title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a Jam");
                     line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
                     lit: Jam.hosting;
                     // Grayed where no guest could get anything: the note above says why.
@@ -9273,7 +9273,7 @@ component DevicesView inherits Rectangle {
                         }
                     }
                     if Jam.hosting: IconButton {
-                        accessible-label: L10n.t("End the jam");
+                        accessible-label: L10n.t("End the Jam");
                         y: (parent.height - self.height) / 2;
                         glyph: Icons.log-out;
                         size: 30px;
@@ -9311,7 +9311,7 @@ component DevicesView inherits Rectangle {
                         Toggle { on: Jam.start-nearby; toggled(v) => { Jam.start-nearby = v; } }
                     }
                     Text {
-                        text: L10n.t("Guests stream from your server, at original quality, through a link that works while the jam runs.");
+                        text: L10n.t("Guests stream from your server, at original quality, through a link that works while the Jam runs.");
                         color: Theme.dim;
                         font-size: 12px;
                         wrap: word-wrap;
@@ -9330,7 +9330,7 @@ component DevicesView inherits Rectangle {
                             clicked => { Jam.starting = false; }
                         }
                         Capsule {
-                            text: L10n.t("Start a jam");
+                            text: L10n.t("Start a Jam");
                             icon: Icons.community;
                             clicked => { Jam.start(); }
                         }
@@ -19991,7 +19991,7 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                text: L10n.t("Join a jam");
+                text: L10n.t("Join a Jam");
                 color: Theme.text;
                 font-size: 17px;
                 font-weight: 600;

@@ -22,6 +22,15 @@ import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.withContext
 
+/** What the kinds of device are called, to tell devices of one name apart. */
+internal fun kindWords() = dev.nori.music.app.ui.say.resources.let { r ->
+    dev.nori.music.ffi.KindWords(
+        r.getString(dev.nori.music.app.R.string.devices_kind_phone), r.getString(dev.nori.music.app.R.string.devices_kind_desktop),
+        r.getString(dev.nori.music.app.R.string.devices_kind_terminal), r.getString(dev.nori.music.app.R.string.devices_kind_guest),
+        r.getString(dev.nori.music.app.R.string.devices_kind_tv),
+    )
+}
+
 /**
  * The devices sheet and the jam (its header in the queue, the invite, the people, a guest's requests) over the
  * core's remote control (Remotes). Everything is the core's: the jam is read again whenever the core says
@@ -43,13 +52,6 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     val outputs: StateFlow<List<dev.nori.music.ffi.ReachedOutput>> = _outputs.asStateFlow()
 
     private val me = dev.nori.music.ffi.RemoteMe(dev.nori.music.remote.Remotes.deviceName(app), dev.nori.music.remote.Remotes.deviceKind(app))
-    private val kinds get() = dev.nori.music.app.ui.say.resources.let { r ->
-        dev.nori.music.ffi.KindWords(
-            r.getString(dev.nori.music.app.R.string.devices_kind_phone), r.getString(dev.nori.music.app.R.string.devices_kind_desktop),
-            r.getString(dev.nori.music.app.R.string.devices_kind_terminal), r.getString(dev.nori.music.app.R.string.devices_kind_guest),
-            r.getString(dev.nori.music.app.R.string.devices_kind_tv),
-        )
-    }
 
     /** The jam this phone hosts or is a guest in. */
     val jam: StateFlow<JamView?> = remotes.jam
@@ -76,7 +78,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** Join a Jam opened or closed: while open, the jams shown nearby are listed. */
     fun lookForJams(on: Boolean) = nori.sync.lookForJams(on)
 
-    /** Whether a jam can be started here; song, album and playlist menus offer "Start a jam" only then. */
+    /** Whether a jam can be started here; song, album and playlist menus offer "Start a Jam" only then. */
     val canStartJam: StateFlow<Boolean> = remotes.jamStart.map { it == dev.nori.music.ffi.JamStart.OFFERED }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
@@ -97,7 +99,7 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     }
 
     private fun refresh() = remotes.ask({ r ->
-        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, me, kinds) })
+        Shown(r.outputs(), r.devices().let { d -> d to dev.nori.music.ffi.deviceNames(d, me, kindWords()) })
     }) { shown ->
         _outputs.value = shown.outputs
         _devices.value = shown.devices.first

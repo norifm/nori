@@ -7,6 +7,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Icon from "../ui/Icon.svelte";
+  import { kindGlyph } from "../ui/OutputButton.svelte";
   import Page from "../ui/Page.svelte";
   import SyncServer from "../ui/SyncServer.svelte";
 
@@ -46,9 +47,9 @@
     {:else}
       <div class="group-label">{W.syncSectionDevices}</div>
       <div class="group" id="your-devices">
-        <div class="group-row"><Icon name="computer" /><span class="words"><span>{W.syncThisDevice}</span><span class="sub">{W.syncState(v.state, v.refused, v.retryMs)}</span></span></div>
+        <div class="group-row"><Icon name="computer" /><span class="words"><span>{v.name}</span><span class="sub">{W.syncThisDevice}</span></span></div>
         {#each v.devices as d (d.device)}
-          <div class="group-row"><Icon name="smartphone-device" /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>
+          <div class="group-row"><Icon name={kindGlyph[d.kind] ?? "computer"} /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>
             <button class="text-action" disabled={!v.on} aria-label={W.syncRemoveTitle(d.name)} onclick={() => void unpair(d.device, d.name)}>{W.syncResetConfirm}</button>
           </div>
         {/each}

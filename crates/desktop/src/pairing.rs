@@ -25,7 +25,7 @@ pub struct Told {
 
 impl nori_core::sync::SyncClient for Told {
     fn here(&self) -> nori_core::sync::Here {
-        self.root.plugins().kinds.sync_here()
+        self.root.plugins().kinds.sync_here(nori_core::remote::wire::DeviceKind::Desktop)
     }
 
     fn profiles(&self, synced: nori_core::sync::ProfilesSynced) {
@@ -101,9 +101,9 @@ impl Sheet {
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
             (_, PairingView::Waiting { name, .. }) => waiting(&words::waiting_for(name)),
             (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
-            (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
-            (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(reason, true), again: words::NEW_CODE.into(), ..Shown::default() },
-            (Role::Take, PairingView::Starting) => waiting(words::PAIR_REACHING_SERVER),
+            (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::pair_reaching_server()),
+            (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(reason, true), again: words::new_code().into(), ..Shown::default() },
+            (Role::Take, PairingView::Starting) => waiting(words::pair_reaching_server()),
             (Role::Take, PairingView::Refused { reason }) => Shown { stage: TAKING, error: words::pairing_refused(reason, false), ..Shown::default() },
             (Role::Take, PairingView::Idle | PairingView::Code { .. }) => Shown { stage: TAKING, ..Shown::default() },
         }
@@ -155,7 +155,7 @@ mod tests {
         let mut sheet = Sheet::new(Role::Take);
         let asked = sheet.shown(&confirmation(Some(1), true));
         assert_eq!(asked.stage, CONFIRM);
-        assert_eq!(asked.question, "Give ‘Pixel 8’ your sign-ins for 3 profiles?");
+        assert_eq!(asked.question, "Give Pixel 8 your sign-ins for 3 profiles?");
         assert_eq!(asked.code_words, "acorn bison cedar");
         assert_eq!(asked.leaves, "Pixel 8 will stop syncing with its 1 other device.");
         assert!(asked.asks_keep);

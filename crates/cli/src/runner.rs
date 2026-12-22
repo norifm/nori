@@ -755,7 +755,7 @@ impl Runner {
             paired,
             state: s.state(),
             pairing: s.pairing(),
-            devices: s.devices(),
+            devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
             keeps_copy: s.keeps_copy(),
             offers: s.offers(),
             libraries_elsewhere: s.libraries_elsewhere(),
@@ -793,7 +793,7 @@ impl Runner {
                     return;
                 }
                 let (title, lines) = crate::text::reset_pairing();
-                app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::UNPAIR.into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
+                app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::unpair().into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
                 return;
             }
             C::RemoveDevice(id) => {
@@ -944,7 +944,7 @@ impl Runner {
                 self.sync_read(app);
                 let mut said = crate::text::restored(r);
                 if r.pairing_not_restored {
-                    said = format!("{said} · {}", crate::text::PAIRING_NOT_RESTORED);
+                    said = format!("{said} · {}", crate::text::pairing_not_restored());
                 }
                 match (&self.session, r.settings.prefs.active_server()) {
                     (Some(s), _) => s.backup_restored(&r.settings),

@@ -340,7 +340,7 @@
     <string name="profile_kind_local">Archivos locales</string>
     <string name="profile_kind_local_no_user">En este dispositivo</string>
     <string name="profile_kind_local_elsewhere">En otro dispositivo</string>
-    <string name="profile_waiting_for_files">Abre este perfil en el dispositivo donde tienes la música. Mantén activados la sincronización y el control remoto en ambos dispositivos.</string>
+    <string name="profile_waiting_for_files">Estos archivos están en otro dispositivo. Abre allí este perfil y mantén activados la sincronización y el control remoto en ambos dispositivos.</string>
     <string name="profile_kind_group">Grupo</string>
     <string name="provider_choose">Elige un proveedor</string>
     <string name="welcome_title">Te damos la bienvenida a nori</string>
@@ -974,7 +974,7 @@
     <string name="jam_strip_guest">Jam · %1$s · %2$s</string>
     <string name="jam_of">Jam de %1$s</string>
     <string name="jam_listening">Invitados · %1$d</string>
-    <string name="jam_no_one">nadie aún</string>
+    <string name="jam_no_one">Nadie aún</string>
     <string name="jam_invite_button">Invitar</string>
     <string name="jam_invite_title">Invitar a tu Jam</string>
     <string name="jam_invite">Los demás se unen escaneando este código con nori o abriendo el enlace.</string>
@@ -994,15 +994,15 @@
     <string name="jam_make_admin">Hacer admin</string>
     <string name="jam_make_guest">Hacer invitado</string>
     <string name="jam_send_out">Quitar de la Jam</string>
-    <string name="jam_requests">Pedidas</string>
+    <string name="jam_requests">Peticiones</string>
     <string name="jam_accept">Aceptar</string>
     <string name="jam_decline">Rechazar</string>
     <string name="jam_will_download">Se descarga en tu servidor si lo aceptas</string>
     <string name="jam_asked_by">Pedida por %1$s</string>
     <string name="jam_added_by">Añadida por %1$s</string>
     <string name="jam_failed">No se pudo iniciar la Jam.</string>
-    <string name="jam_no_sync_server">Los Jams se reúnen en el servidor de sincronización. Activa la sincronización en Ajustes.</string>
-    <string name="jam_invalid_invite">Este enlace de invitación a la Jam no es válido.</string>
+    <string name="jam_no_sync_server">Las Jams necesitan un servidor de sincronización. Activa «Usar un servidor de sincronización» en Ajustes.</string>
+    <string name="jam_invalid_invite">Eso no es una invitación a una Jam.</string>
     <string name="jam_native_required">Abre esta Jam de red local en la app de nori.</string>
     <string name="plugin_menu_unavailable">El plugin no está disponible.</string>
     <string name="plugin_menu_failed">El plugin no pudo completar la acción.</string>
@@ -1049,7 +1049,7 @@
     <string name="jam_who_joins">Quién puede unirse</string>
     <string name="jam_anyone">Cualquiera con el enlace</string>
     <string name="jam_ask_first">Preguntarme antes</string>
-    <string name="jam_streams">Los invitados escuchan desde tu servidor, en calidad original, mediante un enlace que funciona mientras dura el Jam.</string>
+    <string name="jam_streams">Los invitados escuchan desde tu servidor, en calidad original, mediante un enlace que funciona mientras dura la Jam.</string>
     <string name="jam_knocking">%1$s quiere unirse</string>
     <string name="jam_let_in">Dejar entrar</string>
     <string name="jam_note_waiting">Esperando a que el anfitrión te deje entrar</string>
@@ -1192,14 +1192,14 @@
     <string name="sync_not_paired">Este dispositivo no está vinculado con otro.</string>
     <string name="sync_moved">Cambios en Jam y la sincronización</string>
     <string name="sync_moved_pair">Actualiza nori en cada dispositivo. Usa un enlace nuevo para cada Jam. Para controlar la reproducción en otro dispositivo, vincúlalo con un código en Tus dispositivos.</string>
-    <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si alojas tu propio servidor de sincronización, actualízalo al protocolo v3.</string>
+    <string name="sync_moved_group">Tus dispositivos siguen vinculados. Actualiza nori en cada uno. Si usas tu propio servidor de sincronización, actualízalo también.</string>
     <string name="sync_pair">Vincular un dispositivo</string>
     <string name="sync_reset">Desvincular este dispositivo</string>
     <string name="sync_reset_title">¿Desvincular este dispositivo?</string>
     <string name="sync_reset_text">Tus otros dispositivos conservan sus datos y dejan de sincronizarse con este.</string>
     <string name="sync_remove_title">¿Desvincular %1$s?</string>
     <string name="sync_remove_note">Deja de sincronizarse y conserva los inicios de sesión que tiene. Si perdiste el dispositivo, cambia esas contraseñas.</string>
-    <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y abre la última versión de nori en los dispositivos que quieras conservar. Si usas tu propio servidor de sincronización, comprueba si hay actualizaciones.</string>
+    <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y actualiza nori en tus otros dispositivos. Si usas tu propio servidor de sincronización, actualízalo también.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
     <string name="sync_seen_now">Visto ahora mismo</string>
@@ -1221,7 +1221,7 @@
     <string name="sync_refused_version">El servidor de sincronización necesita otra versión de nori. Actualiza nori.</string>
     <string name="sync_refused_secret">El servidor de sincronización no aceptó la copia cifrada.</string>
     <string name="sync_refused_unavailable">El servidor de sincronización no funciona ahora mismo.</string>
-    <string name="sync_refused_invalid">nori y el servidor de sincronización no se entienden. La sincronización se detiene hasta que nori vuelva a iniciarse.</string>
+    <string name="sync_refused_invalid">El servidor de sincronización no pudo leer lo que envió nori. Reinicia nori para volver a sincronizar.</string>
     <string name="sync_new_device">Nuevo dispositivo vinculado: %1$s</string>
     <string name="sync_device_left">%1$s dejó de sincronizarse con este dispositivo.</string>
     <string name="sync_unpaired">%1$s desvinculó este dispositivo.</string>
@@ -1237,7 +1237,7 @@
     <string name="sync_section_code">El código de este dispositivo</string>
     <string name="sync_section_take">El código de otro dispositivo</string>
     <string name="sync_code_lasts">El código vale durante cinco minutos.</string>
-    <string name="sync_code_type">Escanéalo o escribe el código en tu otro dispositivo. Vale durante cinco minutos.</string>
+    <string name="sync_code_type">Escanea o escribe este código en tu otro dispositivo. Vale durante cinco minutos.</string>
     <string name="sync_code_ran_out">Este código caducó.</string>
     <string name="sync_new_code">Código nuevo</string>
     <string name="sync_show_code">Mostrar el código de este dispositivo</string>
@@ -1260,8 +1260,8 @@
     <string name="sync_waiting_for">Esperando a que %1$s confirme…</string>
     <string name="sync_confirm_words">Comprueba que la otra pantalla muestra las mismas tres palabras.</string>
     <plurals name="sync_confirm_leaves">
-        <item quantity="one">%1$s dejará de sincronizarse con su %2$d otro dispositivo.</item>
-        <item quantity="other">%1$s dejará de sincronizarse con sus otros %2$d dispositivos.</item>
+        <item quantity="one">%1$s dejará de sincronizarse con %2$d dispositivo más.</item>
+        <item quantity="other">%1$s dejará de sincronizarse con %2$d dispositivos más.</item>
     </plurals>
     <string name="sync_pair_action">Vincular</string>
     <string name="sync_refused_not_a_code">Esto no es un código de vinculación de nori.</string>
@@ -1269,9 +1269,9 @@
     <string name="sync_refused_expired">Este código caducó. Crea uno nuevo en el otro dispositivo.</string>
     <string name="sync_refused_already">Ese dispositivo ya está vinculado con este.</string>
     <string name="sync_refused_gone">Este código ya se usó, o el otro dispositivo dejó de vincular.</string>
-    <string name="sync_refused_tampered">Llegó una clave que no corresponde a este código. Seguimos esperando.</string>
-    <string name="sync_refused_spent">Llegó una clave para un código ya usado. Seguimos esperando.</string>
-    <string name="sync_refused_off">Activa Usar un servidor de sincronización para vincular.</string>
+    <string name="sync_refused_tampered">Un dispositivo probó este código, pero no coincide. Seguimos esperando.</string>
+    <string name="sync_refused_spent">Este código ya se usó para vincular un dispositivo.</string>
+    <string name="sync_refused_off">Para vincular, activa «Usar un servidor de sincronización».</string>
     <string name="sync_refused_no_device">Ningún dispositivo muestra este código en %1$s. Ambos dispositivos necesitan el mismo servidor de sincronización.</string>
     <string name="sync_refused_wrong_code">Ese código no coincide. El otro dispositivo ahora muestra uno nuevo.</string>
     <string name="sync_profile">Sincronizar este perfil</string>

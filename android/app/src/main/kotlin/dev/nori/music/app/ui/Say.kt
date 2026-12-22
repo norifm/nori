@@ -1531,7 +1531,7 @@ class Say(private val r: Resources) {
     val syncMerge: String get() = r.getString(R.string.sync_merge)
     val syncKeepBoth: String get() = r.getString(R.string.sync_keep_both)
 
-    /** "Give ‘MacBook’ your sign-ins for 3 profiles?" */
+    /** "Give MacBook your sign-ins for 3 profiles?" */
     fun syncConfirmTitle(name: String, profiles: Int): String = r.getQuantityString(R.plurals.sync_confirm_title, profiles, name, profiles)
 
     /** "MacBook will stop syncing with its 1 other device." */

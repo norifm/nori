@@ -336,7 +336,7 @@
     <string name="profile_kind_local">本地文件</string>
     <string name="profile_kind_local_no_user">在此设备上</string>
     <string name="profile_kind_local_elsewhere">在另一台设备上</string>
-    <string name="profile_waiting_for_files">请在存有音乐的设备上打开此档案，并在两台设备上都开启同步和遥控。</string>
+    <string name="profile_waiting_for_files">这些文件在另一台设备上。请在那台设备上打开此档案，并在两台设备上都开启同步和遥控。</string>
     <string name="profile_kind_group">群组</string>
     <string name="provider_choose">选择提供方</string>
     <string name="welcome_title">欢迎使用 nori</string>
@@ -980,8 +980,8 @@
     <string name="jam_asked_by">%1$s 点的歌</string>
     <string name="jam_added_by">由 %1$s 添加</string>
     <string name="jam_failed">无法开始 Jam。</string>
-    <string name="jam_no_sync_server">Jam 需要同步服务器。请在设置中开启同步。</string>
-    <string name="jam_invalid_invite">此 Jam 邀请链接无效。</string>
+    <string name="jam_no_sync_server">Jam 需要同步服务器。请在设置中开启“使用同步服务器”。</string>
+    <string name="jam_invalid_invite">这不是 Jam 邀请。</string>
     <string name="jam_native_required">请在 nori 应用中打开此局域网 Jam。</string>
     <string name="plugin_menu_unavailable">插件不可用。</string>
     <string name="plugin_menu_failed">插件无法完成此操作。</string>
@@ -1170,14 +1170,14 @@
     <string name="sync_not_paired">本设备尚未与其他设备配对。</string>
     <string name="sync_moved">Jam 和设备同步有变化</string>
     <string name="sync_moved_pair">请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。</string>
-    <string name="sync_moved_group">设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，请将它更新到支持 v3 协议的版本。</string>
+    <string name="sync_moved_group">设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，也请更新它。</string>
     <string name="sync_pair">配对设备</string>
     <string name="sync_reset">取消配对此设备</string>
     <string name="sync_reset_title">取消配对此设备？</string>
     <string name="sync_reset_text">你的其他设备将保留数据并停止与本设备同步。</string>
     <string name="sync_remove_title">要取消与 %1$s 的配对吗？</string>
     <string name="sync_remove_note">这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请更改这些密码。</string>
-    <string name="sync_remove_failed">无法取消配对。请检查网络连接，然后在要保留的设备上打开最新版 nori。如果你自建了同步服务器，请检查服务器是否有更新。</string>
+    <string name="sync_remove_failed">无法取消配对。请检查网络连接，并更新其他设备上的 nori。如果你自建了同步服务器，也请更新它。</string>
     <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
     <string name="sync_seen_now">刚刚在线</string>
@@ -1199,7 +1199,7 @@
     <string name="sync_refused_version">同步服务器需要其他版本的 nori。请更新 nori。</string>
     <string name="sync_refused_secret">同步服务器未接受加密副本。</string>
     <string name="sync_refused_unavailable">同步服务器暂时不可用。</string>
-    <string name="sync_refused_invalid">nori 与同步服务器不兼容。重新启动 nori 前将暂停同步。</string>
+    <string name="sync_refused_invalid">同步服务器无法读取 nori 发送的内容。请重新启动 nori 以恢复同步。</string>
     <string name="sync_new_device">已配对新设备：%1$s</string>
     <string name="sync_device_left">%1$s 已停止与本设备同步。</string>
     <string name="sync_unpaired">%1$s 已取消与本设备的配对。</string>
@@ -1215,7 +1215,7 @@
     <string name="sync_section_code">本设备的配对码</string>
     <string name="sync_section_take">其他设备的配对码</string>
     <string name="sync_code_lasts">配对码 5 分钟内有效。</string>
-    <string name="sync_code_type">在另一台设备上扫描或输入配对码。5 分钟内有效。</string>
+    <string name="sync_code_type">在另一台设备上扫描或输入此配对码。5 分钟内有效。</string>
     <string name="sync_code_ran_out">配对码已过期。</string>
     <string name="sync_new_code">新配对码</string>
     <string name="sync_show_code">显示本设备的配对码</string>
@@ -1245,8 +1245,8 @@
     <string name="sync_refused_expired">配对码已过期。请在另一台设备上生成新码。</string>
     <string name="sync_refused_already">此设备已与该设备配对。</string>
     <string name="sync_refused_gone">配对码已使用，或另一台设备已停止配对。</string>
-    <string name="sync_refused_tampered">收到的密钥与此配对码不符。仍在等待。</string>
-    <string name="sync_refused_spent">收到的密钥对应的配对码已用过。仍在等待。</string>
+    <string name="sync_refused_tampered">有设备尝试了此配对码，但不匹配。仍在等待。</string>
+    <string name="sync_refused_spent">此配对码已用于配对设备。</string>
     <string name="sync_refused_off">请开启“使用同步服务器”以进行配对。</string>
     <string name="sync_refused_no_device">%1$s 上没有设备显示此配对码。两台设备需要使用同一个同步服务器。</string>
     <string name="sync_refused_wrong_code">配对码不匹配。另一台设备现已显示新的配对码。</string>

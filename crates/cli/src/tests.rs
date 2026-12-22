@@ -2589,7 +2589,7 @@ fn devices_panel() {
     let under = |name: &str| s.lines().skip_while(|l| !l.contains(name)).nth(1).unwrap_or_default().to_string();
     assert!(row("Desk").contains("computer") && under("Desk").contains("  Wish · Artist"), "what each plays, under it:\n{s}");
     assert!(row("Pixel").contains("phone") && under("Pixel").contains("  Idle"), "{s}");
-    assert!(s.contains("Start a jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
+    assert!(s.contains("Start a Jam") && s.lines().next().unwrap().contains("Devices"), "{s}");
 
     // Enter moves the music there; the keys step device by device.
     key(&mut a, KeyCode::Down);
@@ -2693,7 +2693,7 @@ fn jam_header_and_requests_in_the_queue() {
     let narrow = draw(&mut a, 36, 40);
     assert_eq!(under(&narrow, 2), crate::text::jam_downloads(), "wrapped:\n{narrow}");
     assert!(row("Song 2").contains("Song 2 · Gus  Artist") && !row("Song 3").contains("· Gus"), "who asked for it:\n{s}");
-    assert!(s.contains("End the jam") && s.contains("Jam · 2 joined"), "{s}");
+    assert!(s.contains("End the Jam") && s.contains("Jam · 2 joined"), "{s}");
 
     // Opens on the song playing, below the jam's rows.
     assert_eq!(a.queue_rows()[a.queue_sel.at], crate::app::QueueRow::Song(1));
@@ -2909,7 +2909,7 @@ fn joining_a_jam_with_its_invite_link() {
     key(&mut a, KeyCode::Enter);
     let s = draw(&mut a, 120, 30);
     dump("join", &s);
-    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That is not a jam invite"), "{s}");
+    assert!(s.contains(crate::text::join_how()) && s.contains("hello▏") && s.contains("That’s not a Jam invite"), "{s}");
     assert!(a.cmds.is_empty());
     a.handle(Msg::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
     a.handle(Msg::Paste(link.into()));
@@ -2920,7 +2920,7 @@ fn joining_a_jam_with_its_invite_link() {
     assert!(matches!(&a.overlay, Some(Overlay::Join { text, .. }) if text == link), "no typing while it joins");
     a.handle(Msg::Joined(Err(crate::text::jam_join_failed(&nori_host::JoinError::Failed(nori_core::remote::JamError::Request { error: nori_core::transport::NetError::Http { status: 404 } })))));
     let s = draw(&mut a, 120, 30);
-    assert!(s.contains("The host could not find the jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
+    assert!(s.contains("The host could not find the Jam.") && s.contains("fresh link.") && !s.contains(crate::text::joining()), "{s}");
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
 
@@ -2953,10 +2953,10 @@ fn join_a_jam_lists_the_jams_nearby_at_the_top() {
     dump("join-nearby", &s);
     let nearby = s.lines().position(|l| l.contains("NEARBY")).expect("the jams nearby");
     let how = s.lines().position(|l| l.contains(crate::text::join_how())).unwrap();
-    assert!(nearby < how && s.contains("› Pixel's jam") && s.contains("  Desk's jam"), "above the link, the first picked:\n{s}");
+    assert!(nearby < how && s.contains("› Pixel's Jam") && s.contains("  Desk's Jam"), "above the link, the first picked:\n{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
-    assert!(draw(&mut a, 120, 30).contains("› Desk's jam"));
+    assert!(draw(&mut a, 120, 30).contains("› Desk's Jam"));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds, [Cmd::JoinJam(jam("Desk", "k2").link)], "enter joins the one picked");
     a.handle(Msg::Joined(Err("gone".into())));
@@ -3045,7 +3045,7 @@ fn a_guests_queue_shows_the_jam() {
     let s = draw(&mut a, 160, 30);
     dump("guest-queue", &s);
     let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text} missing:\n{s}")).to_string();
-    let order: Vec<usize> = ["Jam · Desk · 2 joined", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
+    let order: Vec<usize> = ["Jam · Desk · 2 joined", "Gus, Dee", "Listen here", "You asked for", "Two · waiting for Desk", "Leave the Jam", "Song 2 · Gus"].iter().map(|t| s.find(t).unwrap_or_else(|| panic!("{t} missing:\n{s}"))).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "in this order:\n{s}");
     assert!(!s.contains("One") && !row("Jam · Desk").contains("invite") && !s.contains("⏎ add"), "only its own request, nothing to decide:\n{s}");
 
@@ -3552,7 +3552,7 @@ fn no_plugins_offers_the_browser_then_repos_and_a_file() {
 
     follow(&mut a, "Repos");
     let s = draw(&mut a, 140, 40);
-    assert!(s.contains("nori's own") && s.contains("[ Add repo ]"), "{s}");
+    assert!(s.contains("nori’s own") && s.contains("[ Add repo ]"), "{s}");
     // nori's own repo can't be removed.
     select_row(&mut a, |r| matches!(r, Row::Repo { .. }));
     a.cmds.clear();
@@ -3791,7 +3791,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     let s = draw(&mut a, 140, 40);
     dump("plugins-browser", &s);
     let line = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
-    assert!(line("Lyrics plus").contains("nori's own") && line("Lyrics plus").contains("Install ›"), "{s}");
+    assert!(line("Lyrics plus").contains("nori’s own") && line("Lyrics plus").contains("Install ›"), "{s}");
     assert!(line("Gain about").contains("Update ›"), "{s}");
     assert!(line("Radio about").contains("Installed ›") && line("Radio about").contains("friend.example"), "{s}");
     assert!(s.contains("gone.example · Repository index missing. Check the address."), "one quiet line:\n{s}");
@@ -6398,6 +6398,42 @@ fn screens_in_spanish() {
         }
         look(&mut a, &format!("help-{page}"));
     }
+    // Pairing and sync: Your devices, the Pair a device sheet's every stage, and what happened as a notice.
+    {
+        use nori_core::sync::{PairingRefused as P, PairingView as V, Refusal as R, SyncEvent as E, SyncState as S};
+        let words = || vec!["Ana".to_string(), "Lux".into(), "Lumen".into()];
+        let group = || crate::pairing::SyncShown { name: "Mine".into(), devices: vec![seen("Ana", 0, true), seen("Lux", 5, false), seen("Kept", 180, false), seen("bob", 9_000, false)], needed: vec![("Lumen".into(), true)], ..grouped() };
+        let states = [S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting, S::Stopped { refused: R::Version }, S::Stopped { refused: R::Invalid }, S::Refused { refused: R::DailyWall, retry_ms: 0 }];
+        for (i, state) in states.into_iter().enumerate() {
+            let prefs = StoredPrefs { servers: vec![profile("a", "Mine")], active_server_id: "a".into(), ..StoredPrefs::default() };
+            let mut a = syncing_app(prefs, crate::pairing::SyncShown { state, paired: i > 0, ..group() });
+            select_row(&mut a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
+            key(&mut a, KeyCode::Enter);
+            look(&mut a, &format!("your-devices-{i}"));
+        }
+        let confirmation = |profiles, leaves| V::Confirm { confirmation: nori_core::sync::Confirmation { name: "Ana".into(), profiles, leaves, words: words(), asks_keep_copy: true } };
+        let views = [
+            V::Starting, V::Code { link: "nori".into(), short: Some("K7M-2QX-9HD".into()) }, V::Code { link: "nori".into(), short: None },
+            V::Join { name: "Ana".into(), words: words() }, V::Waiting { name: "Ana".into(), side: nori_core::sync::PairSide::Show }, confirmation(1, Some(1)), confirmation(3, Some(2)), confirmation(0, None),
+        ];
+        let refused = [P::NotACode, P::Newer, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::Server { reason: R::Unavailable }, P::SyncOff, P::NoDevice { server: "Lux".into() }, P::WrongCode];
+        for (i, pairing) in views.into_iter().chain(refused.into_iter().map(|reason| V::Refused { reason })).enumerate() {
+            for (side, servers) in [("new", Vec::new()), ("old", vec![profile("a", "Mine")])] {
+                let mut a = pair_open(crate::pairing::SyncShown { pairing: pairing.clone(), ..if side == "old" { group() } else { Default::default() } }, servers);
+                look(&mut a, &format!("pair-{side}-{i}"));
+            }
+        }
+        let (ana, lux, mine) = (|| String::from("Ana"), || String::from("Lux"), || String::from("Mine"));
+        let events = [
+            E::NewDevice { name: ana() }, E::DeviceLeft { name: ana() }, E::Unpaired { name: ana() }, E::UpdateThis, E::UpdateOther { name: ana() }, E::CopyTooLarge,
+            E::Conflict { id: mine(), profile: mine(), kept: ana(), other: lux() }, E::RemovedWhileChanged { id: mine(), profile: mine(), removed: ana(), changed: lux() }, E::CertificateDropped { profile: mine() },
+        ];
+        for e in events {
+            let mut a = app();
+            a.say(crate::text::sync_event(&e), false);
+            look(&mut a, &format!("{e:?}"));
+        }
+    }
     left.sort();
     left.dedup();
     assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
@@ -6423,7 +6459,7 @@ fn an_artists_page_offers_its_instant_mix() {
 const SYNC_NOW: i64 = 1_795_525_200_000;
 
 fn seen(name: &str, ago_min: i64, online: bool) -> nori_core::sync::Seen {
-    nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), last_ms: SYNC_NOW - ago_min * 60_000, online }
+    nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: SYNC_NOW - ago_min * 60_000, online }
 }
 
 /// This computer in a group with a phone online and an iPod seen three hours ago.
@@ -6454,7 +6490,7 @@ fn syncing_app(prefs: StoredPrefs, sync: crate::pairing::SyncShown) -> App {
 }
 
 fn your_devices(a: &mut App) -> String {
-    select_row(a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::YOUR_DEVICES));
+    select_row(a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
     key(a, KeyCode::Enter);
     draw(a, 100, 40)
 }
@@ -6469,7 +6505,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
         let mut a = syncing_app(StoredPrefs { theme: mode, servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, crate::pairing::SyncShown { name: "Desk".into(), ..Default::default() });
         let s = your_devices(&mut a);
         dump(&format!("your-devices-alone-{name}"), &s);
-        for words in ["Your devices", "This computer isn't paired with another.", "Pair a device", "[ Pair ]", "SYNC SERVER", "Use a sync server", "Sync server address", "nori's own"] {
+        for words in ["Your devices", "This computer isn’t paired with another.", "Pair a device", "[ Pair ]", "SYNC SERVER", "Use a sync server", "Sync server address", "nori’s own"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
         assert!(!s.contains("Unpair this device") && !s.contains("Keep an encrypted copy"), "nothing of a group:\n{s}");
@@ -6483,7 +6519,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     let mut a = syncing_app(StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, crate::pairing::SyncShown { not_restored: true, ..Default::default() });
     let s = your_devices(&mut a);
     assert!(s.contains("Pairing wasn't restored."), "{s}");
-    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::PAIR_A_DEVICE));
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::pair_a_device()));
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "a computer in no group shows its code");
@@ -6498,7 +6534,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     assert!(matches!(&a.overlay, Some(Overlay::Confirm {title,cmd,..}) if title=="Unpair iPod?" && **cmd==Cmd::Sync(SyncCmd::RemoveDevice("ipod".into()))));
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
-    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::RESET_PAIRING));
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::unpair_this_device()));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::AskReset)), "asked first, with what it does");
     select_row(&mut a, |r| matches!(r, Row::Toggle { switch: Switch::KeepCopy, .. }));
@@ -6514,7 +6550,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     let mut a = syncing_app(off, crate::pairing::SyncShown::default());
     let s = your_devices(&mut a);
     assert!(!s.contains("Sync server address"), "no address while sync is off:\n{s}");
-    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::PAIR_A_DEVICE));
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::pair_a_device()));
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none(), "nothing pairs with the sync server off");
 }
@@ -6526,7 +6562,7 @@ fn the_devices_section_opens_your_devices() {
     let line = |sync: crate::pairing::SyncShown| {
         let mut a = syncing_app(prefs.clone(), sync);
         let s = draw(&mut a, 170, 260);
-        s.lines().find(|l| l.contains(crate::text::YOUR_DEVICES)).map(str::to_string).unwrap_or_else(|| panic!("listed:\n{s}"))
+        s.lines().find(|l| l.contains(crate::text::your_devices())).map(str::to_string).unwrap_or_else(|| panic!("listed:\n{s}"))
     };
     assert!(line(crate::pairing::SyncShown::default()).contains("Not paired ›"));
     assert!(line(grouped()).contains("3 devices ›"));
@@ -6587,10 +6623,10 @@ fn the_pair_sheet_shows_this_computers_code() {
         let s: String = (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect();
         LAST.with(|l| *l.borrow_mut() = Some(buf.clone()));
         dump(&format!("pair-code-{name}"), &s);
-        for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan it or type the code on your", "y copy link"] {
+        for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan or type this code on your", "y copy link"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
-        assert!(!s.contains(crate::text::PASTE_LINK), "nothing to give, nothing to take:\n{s}");
+        assert!(!s.contains(crate::text::paste_link()), "nothing to give, nothing to take:\n{s}");
         let (w, h, px) = photographed(&buf, 4);
         let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| px[y * w + x]);
         let grids = image.detect_grids();
@@ -6606,7 +6642,7 @@ fn the_pair_sheet_shows_this_computers_code() {
     a.sync_shown(crate::pairing::SyncShown { pairing: join, ..Default::default() });
     let s = draw(&mut a, 100, 40);
     dump("pair-join", &s);
-    for words in ["Join MacBook’s devices?", "acorn bison cedar", crate::text::CHECK_WORDS] {
+    for words in ["Join MacBook’s devices?", "acorn bison cedar", crate::text::check_words()] {
         assert!(s.contains(words), "{words}:\n{s}");
     }
     a.cmds.clear();
@@ -6624,7 +6660,7 @@ fn the_pair_sheet_shows_this_computers_code() {
     // The new device is in the group: the sheet closes and says so.
     a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Paired, paired: true, ..Default::default() });
     assert!(a.overlay.is_none());
-    assert_eq!(a.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::PAIRED));
+    assert_eq!(a.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::paired()));
 }
 
 /// The device with the profiles' side: the devices waiting nearby, picked with the arrows, and a pasted
@@ -6632,14 +6668,14 @@ fn the_pair_sheet_shows_this_computers_code() {
 #[test]
 fn the_pair_sheet_takes_a_link_or_a_device_waiting_nearby() {
     let nearby = vec![
-        nori_core::sync::NearbyDevice { service: "a".into(), name: "MacBook".into(), link: "nori://pair#mac".into() },
-        nori_core::sync::NearbyDevice { service: "b".into(), name: "Pixel 8".into(), link: "nori://pair#pixel".into() },
+        nori_core::sync::NearbyDevice { service: "a".into(), name: "MacBook".into(), kind: nori_core::remote::wire::DeviceKind::Desktop, link: "nori://pair#mac".into() },
+        nori_core::sync::NearbyDevice { service: "b".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#pixel".into() },
     ];
     let mut a = pair_open(crate::pairing::SyncShown { nearby, ..grouped() }, vec![profile("a", "Home")]);
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Take, .. })), "a computer in a group takes a code");
     let s = draw(&mut a, 100, 40);
     dump("pair-take", &s);
-    for words in ["Show this computer's code", "Type or paste a code", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
+    for words in ["Show this computer’s code", "Type or paste a code", "WAITING NEARBY", "› MacBook", "Pixel 8", "CODE OR LINK"] {
         assert!(s.contains(words), "{words}:\n{s}");
     }
     key(&mut a, KeyCode::Down);
@@ -6670,7 +6706,7 @@ fn the_pair_sheet_asks_before_giving_the_sign_ins() {
         a.prefs_changed(p.clone(), p);
         let s = draw(&mut a, 100, 40);
         dump(&format!("pair-confirm-{name}"), &s);
-        for words in ["Give ‘Pixel 8’ your sign-ins for 2 profiles?", "acorn bison cedar", crate::text::CHECK_WORDS, "Pixel 8 will stop syncing with its 1 other device.", "[✓] Keep an encrypted copy", "enter pair"] {
+        for words in ["Give Pixel 8 your sign-ins for 2 profiles?", "acorn bison cedar", crate::text::check_words(), "Pixel 8 will stop syncing with its 1 other device.", "[✓] Keep an encrypted copy", "enter pair"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
     }
@@ -6819,7 +6855,7 @@ fn the_first_run_ends_offering_to_pair() {
         assert_eq!(a.setup.as_ref().map(|s| s.step()), Some(SetupStep::Pair));
         let s = draw(&mut a, 90, 30);
         dump(&format!("setup-pair-{name}"), &s);
-        for words in ["Pair a device", "ADVANCED", "Use a sync server", "Sync server address", "nori's own", crate::text::setup_start(), "‹ Back"] {
+        for words in ["Pair a device", "ADVANCED", "Use a sync server", "Sync server address", "nori’s own", crate::text::setup_start(), "‹ Back"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
     }
@@ -6859,7 +6895,7 @@ fn the_welcome_offers_pairing() {
     let dir = nori_testdir::TempDir::new("cli-welcome-pair");
     let mut a = app_with_provider(&dir);
     let s = draw(&mut a, 90, 30);
-    assert!(s.contains(crate::text::restore()) && s.contains(crate::text::PAIR_A_DEVICE) && s.contains("r restore · d pair · q quit"), "{s}");
+    assert!(s.contains(crate::text::restore()) && s.contains(crate::text::pair_a_device()) && s.contains("r restore · d pair · q quit"), "{s}");
     key(&mut a, KeyCode::Char('d'));
     assert!(matches!(a.overlay, Some(Overlay::Pair { role: nori_core::sync::PairSide::Show, .. })), "its code, as it has nothing to give");
     assert!(a.cmds.contains(&Cmd::Sync(SyncCmd::Show)));

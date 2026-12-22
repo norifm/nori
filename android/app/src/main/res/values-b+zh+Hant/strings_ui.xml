@@ -336,7 +336,7 @@
     <string name="profile_kind_local">本機檔案</string>
     <string name="profile_kind_local_no_user">在此裝置上</string>
     <string name="profile_kind_local_elsewhere">在另一部裝置上</string>
-    <string name="profile_waiting_for_files">請在存有音樂的裝置上開啟此設定檔，並在兩部裝置上都開啟同步和遙控。</string>
+    <string name="profile_waiting_for_files">這些檔案在另一台裝置上。請在那台裝置上開啟此設定檔，並在兩台裝置上都開啟同步和遙控。</string>
     <string name="profile_kind_group">群組</string>
     <string name="provider_choose">選擇提供者</string>
     <string name="welcome_title">歡迎使用 nori</string>
@@ -980,8 +980,8 @@
     <string name="jam_asked_by">%1$s 點的歌</string>
     <string name="jam_added_by">由 %1$s 新增</string>
     <string name="jam_failed">無法開始 Jam。</string>
-    <string name="jam_no_sync_server">Jam 需要同步伺服器。請在設定中開啓同步。</string>
-    <string name="jam_invalid_invite">此 Jam 邀請連結無效。</string>
+    <string name="jam_no_sync_server">Jam 需要同步伺服器。請在設定中開啟「使用同步伺服器」。</string>
+    <string name="jam_invalid_invite">這不是 Jam 邀請。</string>
     <string name="jam_native_required">請在 nori 應用程式中開啟此區域網路 Jam。</string>
     <string name="plugin_menu_unavailable">外掛無法使用。</string>
     <string name="plugin_menu_failed">外掛無法完成此動作。</string>
@@ -1170,14 +1170,14 @@
     <string name="sync_not_paired">本裝置尚未與其他裝置配對。</string>
     <string name="sync_moved">Jam 和裝置同步有變更</string>
     <string name="sync_moved_pair">請更新每台裝置上的 nori。加入 Jam 請使用新連結。若要控制其他裝置上的播放，請在「你的裝置」中用配對碼配對。</string>
-    <string name="sync_moved_group">裝置仍保持配對。請更新每台裝置上的 nori。如果你自行架設同步伺服器，請將它更新至支援 v3 通訊協定的版本。</string>
+    <string name="sync_moved_group">裝置仍保持配對。請更新每台裝置上的 nori。如果你自行架設同步伺服器，也請更新它。</string>
     <string name="sync_pair">配對裝置</string>
     <string name="sync_reset">取消配對此裝置</string>
     <string name="sync_reset_title">取消配對此裝置？</string>
     <string name="sync_reset_text">你的其他裝置將保留資料並停止與本裝置同步。</string>
     <string name="sync_remove_title">要取消與 %1$s 的配對嗎？</string>
     <string name="sync_remove_note">這台裝置將停止同步，並保留已有的登入資訊。如果裝置已遺失，請更改這些密碼。</string>
-    <string name="sync_remove_failed">無法取消配對。請檢查網路連線，然後在要保留的裝置上開啟最新版 nori。如果你自架了同步伺服器，請檢查伺服器是否有更新。</string>
+    <string name="sync_remove_failed">無法取消配對。請檢查網路連線，並更新其他裝置上的 nori。如果你自行架設同步伺服器，也請更新它。</string>
     <string name="sync_reset_confirm">取消配對</string>
     <string name="sync_online">線上</string>
     <string name="sync_seen_now">剛剛在線</string>
@@ -1199,7 +1199,7 @@
     <string name="sync_refused_version">同步伺服器需要其他版本的 nori。請更新 nori。</string>
     <string name="sync_refused_secret">同步伺服器未接受加密副本。</string>
     <string name="sync_refused_unavailable">同步伺服器暫時不可用。</string>
-    <string name="sync_refused_invalid">nori 與同步伺服器不兼容。重新啟動 nori 前將暫停同步。</string>
+    <string name="sync_refused_invalid">同步伺服器無法讀取 nori 傳送的內容。請重新啟動 nori 以恢復同步。</string>
     <string name="sync_new_device">已配對新裝置：%1$s</string>
     <string name="sync_device_left">%1$s 已停止與本裝置同步。</string>
     <string name="sync_unpaired">%1$s 已取消與本裝置的配對。</string>
@@ -1215,7 +1215,7 @@
     <string name="sync_section_code">本裝置的配對碼</string>
     <string name="sync_section_take">其他裝置的配對碼</string>
     <string name="sync_code_lasts">配對碼 5 分鐘內有效。</string>
-    <string name="sync_code_type">在另一台裝置上掃描或輸入配對碼。5 分鐘內有效。</string>
+    <string name="sync_code_type">在另一台裝置上掃描或輸入此配對碼。5 分鐘內有效。</string>
     <string name="sync_code_ran_out">配對碼已過期。</string>
     <string name="sync_new_code">新配對碼</string>
     <string name="sync_show_code">顯示本裝置的配對碼</string>
@@ -1245,9 +1245,9 @@
     <string name="sync_refused_expired">配對碼已過期。請在另一台裝置上生成新碼。</string>
     <string name="sync_refused_already">此裝置已與該裝置配對。</string>
     <string name="sync_refused_gone">配對碼已使用，或另一台裝置已停止配對。</string>
-    <string name="sync_refused_tampered">收到的密鑰與此配對碼不符。仍在等待。</string>
-    <string name="sync_refused_spent">收到的密鑰對應的配對碼已用過。仍在等待。</string>
-    <string name="sync_refused_off">請開啓「使用同步伺服器」以進行配對。</string>
+    <string name="sync_refused_tampered">有裝置嘗試了此配對碼，但不相符。仍在等待。</string>
+    <string name="sync_refused_spent">此配對碼已用於配對裝置。</string>
+    <string name="sync_refused_off">請開啟「使用同步伺服器」以進行配對。</string>
     <string name="sync_refused_no_device">%1$s 上沒有裝置顯示此配對碼。兩台裝置需要使用同一個同步伺服器。</string>
     <string name="sync_refused_wrong_code">配對碼不符。另一台裝置現已顯示新的配對碼。</string>
     <string name="sync_profile">同步此設定檔</string>
