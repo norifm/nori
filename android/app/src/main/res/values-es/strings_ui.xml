@@ -984,7 +984,6 @@
     <string name="jam_share">Compartir</string>
     <string name="jam_end_short">Terminar</string>
     <string name="jam_people">Personas</string>
-    <string name="jam_people_count">Personas · %1$d</string>
     <string name="jam_people_none">Aún no se ha unido nadie. Se unen con el código o el enlace de la invitación.</string>
     <string name="jam_you_host">Tú · Anfitrión</string>
     <string name="jam_you_role">Tú · %1$s</string>
@@ -1050,7 +1049,6 @@
     <string name="jam_anyone">Cualquiera con el enlace</string>
     <string name="jam_ask_first">Preguntarme antes</string>
     <string name="jam_streams">Los invitados escuchan desde tu servidor, en calidad original, mediante un enlace que funciona mientras dura la Jam.</string>
-    <string name="jam_knocking">%1$s quiere unirse</string>
     <string name="jam_let_in">Dejar entrar</string>
     <string name="jam_note_waiting">Esperando a que el anfitrión te deje entrar</string>
     <string name="jam_note_host_gone">El anfitrión se ha ido. El Jam termina en 5 minutos si no vuelve.</string>

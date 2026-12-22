@@ -5,7 +5,7 @@ use nori_core::ItemKey;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
-use nori_core::remote::{Announcement, Discovery, Playing, Remote, RemoteMe, RemotePlayer, RemoteShown};
+use nori_core::remote::{Announcement, Discovery, JamCall, Playing, Remote, RemoteMe, RemotePlayer, RemoteShown};
 use nori_core::settings::ServerKind;
 use nori_core::settings_store::Settings;
 use nori_engine::testing::Virtual;
@@ -54,6 +54,7 @@ impl RemoteShown for Quiet {
     fn changed(&self) {}
     fn marks_changed(&self) {}
     fn jam_ended(&self, _: Option<String>) {}
+    fn jam_called(&self, _: JamCall) {}
 }
 
 /// The phone, whose settings `settings` keep, of the group `sync` is in: playing song `a` of its queue,

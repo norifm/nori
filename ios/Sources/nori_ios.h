@@ -90,6 +90,8 @@ typedef struct NoriReport {
 /// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag 1
 /// when they fit. nori_ios_download_answer answers it.
 #define NORI_REPORT_DOWNLOAD_ASK 30
+/// Someone, text by name, knocks at the jam this iPod is an admin in: its queue lets them in.
+#define NORI_REPORT_JAM_KNOCK 32
 
 typedef void (*NoriReportFn)(const NoriReport *report);
 

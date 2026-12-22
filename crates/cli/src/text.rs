@@ -2655,6 +2655,11 @@ pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n))
 }
 
+/// The strip while someone waits for this device to decide: "Jam · Ana wants to join".
+pub fn jam_called(call: &nori_core::remote::JamCall) -> String {
+    tr("Jam · {value}").replace("{value}", &jam_call(call))
+}
+
 /// A listener by name, and role when it is more than a guest's.
 pub fn jam_member(name: &str, role: Role) -> String {
     match role {
@@ -2692,6 +2697,15 @@ pub fn room_settings(along: bool, remote_songs: Option<bool>, ask_first: bool, n
 /// Who waits to be let into the jam: "Ana wants to join".
 pub fn jam_knocking(name: &str) -> String {
     tr("{name} wants to join").replace("{name}", name)
+}
+
+/// Who waits for this device to decide in its jam: someone at the door, or a song asked for.
+pub fn jam_call(call: &nori_core::remote::JamCall) -> String {
+    use nori_core::remote::JamCall;
+    match call {
+        JamCall::Knock { name, .. } => jam_knocking(name),
+        JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", name.clone()), ("title", title.clone())]),
+    }
 }
 pub fn jam_admit() -> &'static str {
     tr("⏎ let in · d no")

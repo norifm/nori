@@ -13,7 +13,7 @@ import { player } from "./player.svelte";
 import { sources } from "./sources.svelte";
 import { go } from "./route.svelte";
 import { ui } from "./ui.svelte";
-import type { Devices, Jam } from "./types";
+import type { Devices, Jam, JamCall } from "./types";
 
 class Remote {
   /** The jam; null before the player runs. */
@@ -40,6 +40,7 @@ class Remote {
     if (j !== this.keys[0]) {
       this.keys[0] = j;
       const jam = (this.jam = JSON.parse(j) as Jam | null);
+      this.answered();
       facts.jam = jam && { start: jam.start, hosting: jam.hosting, guest: jam.guest, members: jam.members.length, pending: jam.pending.length, listening: jam.listening, link: jam.link };
     }
     if (d !== this.keys[1]) {
@@ -125,10 +126,36 @@ class Remote {
     void this.read().catch(rpc.unlessElsewhere);
   }
 
+  /** The call the toast asks about, and whether the jam read here had it waiting. */
+  private asking: { call: JamCall; seen: boolean } | null = null;
+
+  /** Takes the toast down once its call is answered elsewhere: on the queue's row, or by another admin. */
+  private answered() {
+    const a = this.asking;
+    if (!a) return;
+    const c = a.call;
+    const waits = c.kind === "Knock" ? this.jam?.knocking.some((m) => m.id === c.member) : this.jam?.pending.some((p) => p.request === c.request);
+    if (waits) a.seen = true;
+    else if (a.seen) {
+      this.asking = null;
+      if (ui.toast === W.jamCall(c)) ui.say("");
+    }
+  }
+
+  /** Someone new waits for this browser to decide in its jam: said wherever the page is, with the answer. */
+  private called(c: JamCall) {
+    this.asking = { call: c, seen: false };
+    this.answered();
+    if (c.kind === "Knock") ui.offer(W.jamCall(c), W.jamLetIn, () => void this.act(() => ask("jam_admit", c.member, true)).catch(rpc.unlessElsewhere));
+    else if (c.request !== null) ui.offer(W.jamCall(c), W.accept, () => void this.act(() => ask("jam_decide", c.request, true)).catch(rpc.unlessElsewhere));
+    else ui.say(W.jamCall(c));
+  }
+
   follow() {
     rpc.onPlayerUp(() => void this.read().catch(rpc.unlessElsewhere));
     rpc.onSaid((s) => {
       if (s.kind === "remote") void this.read().catch(rpc.unlessElsewhere);
+      else if (s.kind === "jamCalled") this.called(s.call as JamCall);
       // A jam this guest was in ended: its profile goes, the one before opens again.
       else if (s.kind === "jamEnded") void this.leave().catch(rpc.unlessElsewhere);
     });

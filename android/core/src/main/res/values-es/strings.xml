@@ -15,6 +15,10 @@
     <string name="import_ready">«%1$s» lista para revisar</string>
     <string name="import_ready_found">%1$d de %2$d encontradas</string>
     <string name="import_liked_songs">Canciones que te gustan</string>
+    <string name="jam_channel">Jams</string>
+    <string name="jam_notice">Tu Jam</string>
+    <string name="jam_knocking">%1$s quiere unirse</string>
+    <string name="jam_asks_song">%1$s pide «%2$s»</string>
     <plurals name="summary_failed">
         <item quantity="one">No se pudo descargar %d canción</item>
         <item quantity="other">No se pudieron descargar %d canciones</item>

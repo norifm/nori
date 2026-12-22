@@ -40,7 +40,7 @@ mod jam_note;
 mod kept_jam;
 mod providers;
 mod room;
-pub use jam_note::{jam_admits, jam_lists_people, jam_note, JamNote};
+pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, jam_waits, JamCall, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
 use parking_lot::Mutex;
@@ -137,6 +137,9 @@ pub trait RemoteShown: Send + Sync {
     /// The jam this guest was in ended (its host ended it or sent it out, or was gone too long), once:
     /// the platform leaves it as after [`Remote::jam_leave`]. `host`: its host's name, if seen.
     fn jam_ended(&self, host: Option<String>);
+    /// Someone new waits for this device to decide in a jam, told once, after [`RemoteShown::changed`]:
+    /// the platform says so wherever the app is. [`JamView::call`] is who still waits.
+    fn jam_called(&self, call: JamCall);
 }
 
 /// The platform's mDNS (NsdManager on Android, mdns-sd on the desktop).
@@ -172,6 +175,10 @@ pub struct Playing {
     pub playing: bool,
     /// Waiting for the song's bytes while it should play.
     pub buffering: bool,
+    /// Listening along with a jam, paused on this device alone.
+    pub held: bool,
+    /// The network would not bring the song: held and tried again.
+    pub waiting: bool,
     pub mixing: bool,
     pub mix_out: Option<wire::MixRange>,
     /// The queue entry mixed out of, even after the incoming song becomes current.
@@ -189,7 +196,7 @@ pub struct Playing {
 
 impl Default for Playing {
     fn default() -> Self {
-        Playing { playing: false, buffering: false,
+        Playing { playing: false, buffering: false, held: false, waiting: false,
             mixing: false,
             mix_out: None,
             mix_from: None,
@@ -561,6 +568,8 @@ pub struct JamControls {
     pub playing: bool,
     /// This guest paused its own listening while the jam plays on; play joins it again where it is.
     pub paused_here: bool,
+    /// Listening along, the network does not bring the jam's song here: tried again until it does.
+    pub waiting: bool,
 }
 
 /// The host's playback as a guest listening along plays it: the host's queue around its song, the place
@@ -788,6 +797,8 @@ struct Hosted {
     at_door: HashSet<String>,
     /// As last kept for this device's app starting again.
     written: kept_jam::Written,
+    /// Who waits for the host to decide, as last told.
+    heard: jam_note::Heard,
     /// Where `addressed` is resolved, once one is.
     #[cfg(not(target_arch = "wasm32"))]
     resolving: Option<Arc<nori_tasks::Native>>,
@@ -795,7 +806,7 @@ struct Hosted {
 
 impl Hosted {
     fn new(jam: Jam, link: String) -> Hosted {
-        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), #[cfg(not(target_arch = "wasm32"))] resolving: None }
+        Hosted { jam, link, along: true, nearby: false, share: None, sharing: Default::default(), shared: HashMap::new(), whole_from_start: false, unshared: None, unreachable: None, door: None, plugin: None, addressed: HashMap::new(), at_door: HashSet::new(), written: Default::default(), heard: Default::default(), #[cfg(not(target_arch = "wasm32"))] resolving: None }
     }
 
     /// Every guest let in listens through this device's door, on its network: none of them meets what
@@ -814,8 +825,6 @@ impl Hosted {
 /// A guest listening along: how the host's clock stands to this one's, and the lead last given.
 #[derive(Default)]
 struct Listen {
-    // The local engine also reports stopped while joining, before the first lead.
-    started: bool,
     clock: ClockSync,
     given: Option<Lead>,
 }
@@ -1389,6 +1398,8 @@ struct Inner {
     guest: GuestJam,
     /// The name of the host of the jam this guest is in, as last seen.
     jam_host: Option<String>,
+    /// Who waits for this guest to decide while it is an admin, as last told.
+    heard: jam_note::Heard,
     /// A device asked to open this profile, and what waits for it to be here.
     switching: Option<Switching>,
 }
@@ -1822,18 +1833,25 @@ impl Inner {
         let listening = self.listening() == Listening::Playing;
         let controls = Controls::of(role, listening);
         let (there, here) = (st.playing, self.playing.playing);
-        let paused_here = listening && there && !here;
-        let playing = !paused_here && if controls.play_pause == Reach::Jam { there } else { here };
+        // Its own pause, not music still on its way or that would not come.
+        let paused_here = listening && there && self.playing.held;
+        // Its music on its way plays too: the button pauses it.
+        let playing = !paused_here
+            && match controls.play_pause {
+                Reach::Jam => there,
+                _ => here || listening && there,
+            };
         let audio = st.jam.as_ref()?.along.as_ref().map(|_| match role {
             Role::Guest if !there && !st.buffering && st.index.is_some() => JamAudio::HostPaused,
-            Role::Guest if paused_here && self.guest.listen().is_some_and(|l| l.started) => JamAudio::Paused,
+            Role::Guest if paused_here => JamAudio::Paused,
             Role::Guest if matches!(self.guest, GuestJam::Paused) => JamAudio::Paused,
             _ if listening => JamAudio::Listening,
             _ => JamAudio::Muted,
         });
         Some(JamControls { controls, audio,
             asks: role == Role::Guest,
-            playing, paused_here })
+            playing, paused_here,
+            waiting: listening && there && self.playing.waiting })
     }
 
     /// When the jam's host heard `st`'s place, on this device's clock, once its clock is known here
@@ -2188,13 +2206,9 @@ impl Remote {
             let playing = read();
             let started = playing.playing && !i.playing.playing;
             let stopped = !playing.playing && i.playing.playing;
-            // A guest listening along paused or played here: its controls say so.
-            let shown = i.guest.listen().is_some() && playing.playing != i.playing.playing;
-            if playing.playing {
-                if let Some(l) = i.guest.listen_mut() {
-                    l.started = true;
-                }
-            }
+            // A guest listening along paused, played or waits for its music here: its controls say so.
+            let says = |p: &Playing| (p.playing, p.held, p.waiting);
+            let shown = i.guest.listen().is_some() && says(&playing) != says(&i.playing);
             if started {
                 i.handed_to = None;
             }
@@ -4320,7 +4334,7 @@ impl Remote {
     /// The jam this guest is in as its host last said it, received at `received` (this device's clock),
     /// and what the host said to it meanwhile.
     fn took_rooms(self: &Arc<Self>, rooms: Vec<Room>, events: Vec<(String, Body)>, received: i64) {
-        {
+        let call = {
             let mut i = self.inner.lock();
             let clock_before = i.timed();
             for m in rooms.iter().flat_map(|r| &r.members) {
@@ -4348,10 +4362,14 @@ impl Remote {
             if let Some((_, Some(host))) = i.joined() {
                 i.jam_host = Some(host.name.clone());
             }
-        }
+            // An admin lets people in too; the songs asked for are the host's to decide.
+            let knocking = i.joined_jam().filter(|j| j.members.iter().any(|m| m.id == i.you && m.role == wire::Role::Admin)).map(|j| j.knocking.clone());
+            knocking.and_then(|k| i.heard.news(&k, &[]))
+        };
         self.follow_active();
         self.follow_lead();
         self.shown.changed();
+        self.called(call);
     }
 
     /// Takes up the search the app asked for, if it did.
@@ -5147,7 +5165,7 @@ impl Remote {
     fn publish(self: &Arc<Self>) {
         self.share_window();
         // Queue each publication under the lock that assigns its sequence.
-        {
+        let call = {
             let mut i = self.inner.lock();
             let mut state = self.state_now(&i);
             if !i.unsaid && i.published.as_ref().is_some_and(|(last, _)| same_but_time(last, &state)) {
@@ -5157,6 +5175,7 @@ impl Remote {
             i.seq += 1;
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
+            let call = i.hosted_mut().zip(state.jam.as_ref()).and_then(|(h, j)| h.heard.news(&j.knocking, &j.pending));
             state = self.published_state(&i, state);
             // Who reads the door is read first: telling the door answers their polls.
             let far = i.serving.then(|| i.out_of_reach());
@@ -5178,8 +5197,17 @@ impl Remote {
                 self.room_state(&mut i, state);
             }
             self.keep_jam(&mut i);
-        }
+            call
+        };
         self.shown.changed();
+        self.called(call);
+    }
+
+    /// Says who new waits for this device to decide in its jam.
+    fn called(&self, call: Option<JamCall>) {
+        if let Some(call) = call {
+            self.shown.jam_called(call);
+        }
     }
 
     fn published_state(&self, i: &Inner, mut state: DeviceState) -> DeviceState {
@@ -5867,6 +5895,7 @@ mod tests {
         fn changed(&self) {}
         fn marks_changed(&self) {}
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: JamCall) {}
     }
 
     /// A guest profile keeps the joining profile's proxy, and its headers and TLS exceptions only for a jam

@@ -870,6 +870,7 @@ impl Nori {
                 "listening": view.as_ref().map(|v| format!("{:?}", v.listening)),
                 "asks": controls.is_some_and(|c| c.asks),
                 "audio": controls.and_then(|c| c.audio).map(|a| format!("{a:?}")),
+                "musicWaits": controls.is_some_and(|c| c.waiting),
                 "controls": controls.map(|c| {
                     use nori_core::remote::Reach;
                     let c = c.controls;
@@ -883,6 +884,7 @@ impl Nori {
                 }),
                 "askFirst": view.as_ref().is_some_and(|v| v.ask_first),
                 "knocking": view.as_ref().filter(|v| v.admits()).map_or(Vec::new(), |v| v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect()),
+                "call": view.as_ref().and_then(|v| v.call()).map(|c| jam_call(&c)),
                 "waiting": view.as_ref().is_some_and(|v| v.waiting),
                 "listsPeople": view.as_ref().is_some_and(|v| v.lists_people()),
                 "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
@@ -1012,6 +1014,15 @@ impl Nori {
     }
 }
 
+/// Who waits for this browser to decide, as the page words it: the core's `JamCall`.
+fn jam_call(call: &nori_core::remote::JamCall) -> serde_json::Value {
+    use nori_core::remote::JamCall;
+    match call {
+        JamCall::Knock { member, name } => json!({ "kind": "Knock", "member": member, "name": name }),
+        JamCall::Song { name, title, request } => json!({ "kind": "Song", "name": name, "title": title, "request": request }),
+    }
+}
+
 /// A jam's note as the page words it: `{ kind, host?, why?, plugin? }`, the core's `JamNote`.
 fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
     use nori_core::remote::JamNote;
@@ -1098,6 +1109,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Reachable(r) => json!({ "kind": "reachable", "ok": r.is_ok() }),
         Said::Remote => json!({ "kind": "remote" }),
         Said::JamEnded { host } => json!({ "kind": "jamEnded", "host": host }),
+        Said::JamCalled(call) => json!({ "kind": "jamCalled", "call": jam_call(call) }),
         Said::Volume(v) => json!({ "kind": "volume", "volume": v }),
         Said::Curve(_) => return None,
         Said::Starred => json!({ "kind": "starred" }),

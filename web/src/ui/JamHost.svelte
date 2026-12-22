@@ -11,6 +11,7 @@
   import { W } from "../words";
   import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
+  import Knocks from "./Knocks.svelte";
   import PanelRow from "./PanelRow.svelte";
 
   const j = $derived(remote.jam);
@@ -94,7 +95,7 @@
   {:else if j.hosting}
     <div class="line">
       <Icon name="community" />
-      <div class="name"><h3>{W.jamYours}</h3><span class="sub">{W.jamListening(guests.length)}</span></div>
+      <div class="name"><h3>{W.jamYours}</h3><span class="sub">{j.call ? W.jamCall(j.call) : W.jamListening(guests.length)}</span></div>
       <button class="pill small" id="jam-invite" onclick={() => (inviting = true)}><Icon name="user-plus" />{W.jamInvite}</button>
       <button class="glyph end" aria-label={W.jamEnd} title={W.jamEnd} onclick={act(() => ask("jam_close"))}><Icon name="log-out" /></button>
     </div>
@@ -114,6 +115,7 @@
       <input type="checkbox" class="switch" checked={j.autoAccept} onchange={(e) => void act(() => ask("jam_auto_accept", e.currentTarget.checked))()} />
     </label>
     <h4>{W.jamPeople}</h4>
+    <Knocks />
     <ul class="members">
       {#each guests as m, ki (keyAt(guests, ki, (m) => m.id))}
         <li>
@@ -122,7 +124,7 @@
           <button class="glyph" aria-label={W.jamSendOut} title={W.jamSendOut} onclick={act(() => ask("jam_kick", m.id))}><Icon name="xmark" /></button>
         </li>
       {:else}
-        <li class="sub">{W.jamNoOne}</li>
+        {#if !j.knocking.length}<li class="sub">{W.jamNoOne}</li>{/if}
       {/each}
     </ul>
   {:else if !j.guest}

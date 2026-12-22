@@ -2720,9 +2720,15 @@ fn jam_header_and_requests_in_the_queue() {
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Invite { link }) if link.starts_with("http://octo:5274/nori/jam#")));
 
-    // The player bar says the jam is on.
+    // The player bar says who waits for an answer, else that the jam is on.
     a.overlay = None;
     key(&mut a, KeyCode::Esc);
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · Gus asked for “Wish”"), "by the song playing:\n{s}");
+    a.devices.jam.as_mut().unwrap().pending[0].song.title = "A title far too long for the line it stands on".into();
+    let s = draw(&mut a, 160, 30);
+    assert!(s.lines().rev().nth(2).unwrap().contains("Jam · Gus asked for “A title far"), "cut to the room there is:\n{s}");
+    a.devices.jam.as_mut().unwrap().pending.clear();
     let s = draw(&mut a, 160, 30);
     assert!(s.lines().rev().nth(2).unwrap().contains("Jam · 2 joined"), "by the song playing:\n{s}");
 }
@@ -2857,6 +2863,9 @@ fn the_host_lets_in_or_refuses_who_knocks_and_hears_why_guests_only_ask() {
     assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), true)));
     key(&mut a, KeyCode::Char('d'));
     assert_eq!(a.cmds.last(), Some(&Cmd::JamAdmit("ana".into(), false)));
+    key(&mut a, KeyCode::Esc);
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Jam · Ana wants to join"), "the player bar says it on every page:\n{s}");
 
     // A plain guest sees nobody knocking; an admin lets them in too.
     let mut g = guest();
@@ -3010,10 +3019,16 @@ fn a_guests_controls_go_by_its_role() {
     a.song = Some(song("h1", "Host song", 200));
     a.devices.controls = Some(JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
         asks: true,
-        playing: false, paused_here: true });
+        playing: false, paused_here: true, waiting: false });
     let s = draw(&mut a, 160, 30);
     dump("guest-paused-here", &s);
     assert!(s.contains(" ▶ ") && s.contains(crate::text::jam_paused_here()), "play, and paused here:\n{s}");
+    // Listening along, its music does not come: said for as long as it lasts.
+    let here = a.devices.controls.unwrap();
+    a.devices.controls = Some(JamControls { playing: true, paused_here: false, waiting: true, ..here });
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains(crate::text::waiting_for_server()) && !s.contains(crate::text::jam_paused_here()), "waiting for its music:\n{s}");
+    a.devices.controls = Some(here);
     a.full = true;
     let s = draw(&mut a, 160, 30);
     assert!(!s.contains('⏮') && !s.contains("Shuffle"), "play only:\n{s}");
@@ -3025,7 +3040,7 @@ fn a_guests_controls_go_by_its_role() {
     assert_eq!(a.cmds, [Cmd::Toggle], "its play, not a skip");
 
     a.devices.controls = Some(JamControls { controls: Controls::of(Role::Admin, true), audio: Some(nori_core::remote::JamAudio::Listening),
-        asks: false, playing: true, paused_here: false });
+        asks: false, playing: true, paused_here: false, waiting: false });
     assert!(draw(&mut a, 160, 30).contains("Jam · Desk"));
     a.full = true;
     let s = draw(&mut a, 160, 30);

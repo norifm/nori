@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(feature = "desktop")]
 use std::sync::Weak;
 
-use nori_core::remote::{JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
+use nori_core::remote::{JamCall, JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
 #[cfg(feature = "desktop")]
 use nori_core::remote::{Announcement, Discovery};
 use nori_core::playlist::PlaylistView;
@@ -166,6 +166,10 @@ impl RemoteShown for Shown {
 
     fn jam_ended(&self, host: Option<String>) {
         (self.out)(Said::JamEnded { host });
+    }
+
+    fn jam_called(&self, call: JamCall) {
+        (self.out)(Said::JamCalled(call));
     }
 }
 
@@ -783,6 +787,7 @@ pub(crate) mod tests {
 
         fn changed(&self) {}
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: JamCall) {}
     }
 
     /// The desk mirrored playing the second of three songs (200 s each) 10 s in, at volume 40.

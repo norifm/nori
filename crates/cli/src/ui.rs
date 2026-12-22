@@ -2087,7 +2087,6 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
     let active = d.active.as_ref().map(|(id, _)| id.as_str());
     let tick = |on: bool| Span::styled(if on { "✓ " } else { "  " }, t.current());
     let name = |s: &str, on: bool| Span::styled(s.to_string(), if on { t.current() } else { bold().fg(t.ink) });
-    let listeners = d.listeners().len();
     let mut sel = d.sel;
     list(f, body, &mut sel, rows.len(), ListRef::Devices, hits, t, focused, &|i, w| match rows[i] {
         DeviceRow::Offline => Line::from(vec![tick(app.effective.offline_mode), name(tr("Offline mode"), app.effective.offline_mode)]),
@@ -2111,7 +2110,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         }
         DeviceRow::Pair => Line::from(vec![Span::raw("  "), name(crate::text::pair_a_device(), false)]),
         DeviceRow::Manage => Line::from(vec![Span::raw("  "), name(crate::text::your_devices(), false)]),
-        DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&crate::text::jam_strip(listeners), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
+        DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&d.jam_news().unwrap_or_default(), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
         DeviceRow::Controlled(k) => {
@@ -2614,7 +2613,7 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let song = app.song.clone();
     // Right-aligned on the song's line: what is on, then the seal.
     let mut marks: Vec<(Span<'static>, Button)> = Vec::new();
-    if let Some(strip) = app.devices.jam_strip() {
+    if let Some(strip) = app.devices.jam_news() {
         marks.push((Span::styled(strip, t.current()), Button::Panel(if app.guest() { Panel::Queue } else { Panel::Devices })));
     }
     if app.queue_shuffled() {
@@ -2627,7 +2626,12 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let liked = app.starred(Starrable::Song, &s.key(), s.starred);
         marks.push((seal(liked, liked && app.flash.is_some_and(|(b, _)| b == Button::StarSong), t.dim(), t), Button::StarSong));
     }
-    let w: u16 = marks.iter().map(|(s, _)| s.width() as u16 + 3).sum::<u16>().saturating_sub(3);
+    let taken = |marks: &[(Span, Button)]| marks.iter().map(|(s, _)| s.width() + 3).sum::<usize>().saturating_sub(3);
+    // The jam's words, first, give way where they and the rest are too long (a title asked for, a host's name).
+    if let (over @ 1.., Some((strip, _))) = (taken(&marks).saturating_sub(bar.marks.width as usize), marks.first_mut()) {
+        strip.content = fit(&strip.content, strip.width().saturating_sub(over)).into_owned().into();
+    }
+    let w = taken(&marks) as u16;
     let at = Rect { x: bar.marks.x + bar.marks.width.saturating_sub(w), width: w.min(bar.marks.width), ..bar.marks };
     buttons(f, &mut app.hits, at, &marks);
     // The song takes what the marks leave.

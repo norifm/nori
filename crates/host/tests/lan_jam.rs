@@ -25,6 +25,7 @@ impl RemoteShown for Shown {
     fn changed(&self) { let _ = self.0.send(()); }
     fn marks_changed(&self) {}
     fn jam_ended(&self, _: Option<String>) { *self.1.lock().unwrap() = true; let _ = self.0.send(()); }
+    fn jam_called(&self, _: remote::JamCall) {}
 }
 fn wait(changed: &mpsc::Receiver<()>, ready: impl Fn() -> bool) {
     let until = Instant::now() + nori_testdir::STUCK;

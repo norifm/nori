@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { keyAt } from "../state/keys";
   // The jam over the queue, as Android has it: a guest's jam (whose it is, Leave, its own
   // requests waiting), or the requests to the jam this browser hosts. Hosting is in the devices pane.
@@ -7,26 +8,28 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import Knocks from "./Knocks.svelte";
   import type { Jam } from "../state/types";
 
   const j = $derived(remote.jam);
   const mine = $derived(j?.guest ? j.pending.filter((p) => p.fromId === j.you) : []);
   const decide = (request: number, accept: boolean) => void remote.act(() => ask("jam_decide", request, accept));
-  const admit = (member: string, accept: boolean) => void remote.act(() => ask("jam_admit", member, accept));
   $effect(() => void remote.read());
+
+  /** Marks `box` while more of it is below, for the row cut at its foot to go soft; looked at again as `_count` changes. */
+  function foot(box: HTMLElement, _count: number) {
+    const look = () => box.toggleAttribute("data-more", box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+    const sized = new ResizeObserver(look);
+    sized.observe(box);
+    box.addEventListener("scroll", look, { passive: true });
+    return { update: () => void tick().then(look), destroy: () => sized.disconnect() };
+  }
 </script>
 
 <!-- The jam's note, and who knocks under Ask me first for the host and its admins to let in. -->
 {#snippet notes(j: Jam)}
   {#if j.note}<p class="sub" id="jam-note">{W.jamNote(j.note)}</p>{/if}
-  {#each j.knocking as m (m.id)}
-    <div class="request knock">
-      <Icon name="user" />
-      <div class="text"><span class="clip">{W.jamKnocking(m.name)}</span></div>
-      <button class="glyph" aria-label={W.decline} title={W.decline} onclick={() => admit(m.id, false)}><Icon name="xmark" /></button>
-      <button class="glyph solid" aria-label={W.jamLetIn} title={W.jamLetIn} onclick={() => admit(m.id, true)}><Icon name="check" /></button>
-    </div>
-  {/each}
+  <Knocks />
 {/snippet}
 
 {#if j?.guest}
@@ -59,6 +62,7 @@
   <div class="jam-head" id="jam">
     {@render notes(j)}
     {#if j.pending.length}<h4>{W.jamRequests}</h4>{/if}
+    <div class="requests" use:foot={j.pending.length}>
     {#each j.pending as p, ki (keyAt(j.pending, ki, (p) => p.request))}
       <div class="request">
         <span class="art"><Cover src={p.song.cover} /></span>
@@ -71,6 +75,7 @@
         <button class="glyph solid" aria-label={W.accept} title={W.accept} onclick={() => decide(p.request, true)}><Icon name="check" /></button>
       </div>
     {/each}
+    </div>
   </div>
 {/if}
 
@@ -106,6 +111,14 @@
   }
   .sub {
     margin: 0;
+  }
+  /* A long line of requests scrolls within its own room, and the queue keeps the rest. */
+  .requests {
+    max-height: min(232px, 30vh);
+    overflow-y: auto;
+  }
+  .requests[data-more] {
+    mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
   }
   .request {
     display: flex;

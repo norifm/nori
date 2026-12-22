@@ -1041,7 +1041,6 @@
     <string name="jam_share">Share</string>
     <string name="jam_end_short">End</string>
     <string name="jam_people">People</string>
-    <string name="jam_people_count">People · %1$d</string>
     <string name="jam_people_none">No one has joined yet. They join with the invite’s code or link.</string>
     <string name="jam_you_host">You · Host</string>
     <string name="jam_you_role">You · %1$s</string>
@@ -1109,7 +1108,6 @@
     <string name="jam_anyone">Anyone with the link</string>
     <string name="jam_ask_first">Ask me first</string>
     <string name="jam_streams">Guests stream from your server, at original quality, through a link that works while the Jam runs.</string>
-    <string name="jam_knocking">%1$s wants to join</string>
     <string name="jam_let_in">Let in</string>
     <string name="jam_note_waiting">Waiting for the host to let you in</string>
     <string name="jam_note_host_gone">The host is gone. The Jam ends in 5 minutes unless they come back.</string>

@@ -2093,12 +2093,21 @@ impl Devices {
         self.jam.as_ref().map_or("", JamView::host)
     }
 
-    /// The jam as the player bar and the queue say it: "Jam · 2 joined", a guest's with its host.
+    /// The jam as the player bar and the devices say it: who waits for this device to decide, while someone
+    /// does; else [`Self::jam_strip`].
+    pub fn jam_news(&self) -> Option<String> {
+        self.jam.as_ref().and_then(JamView::call).map(|c| crate::text::jam_called(&c)).or_else(|| self.jam_strip())
+    }
+
+    /// The jam as the queue's head says it: "Jam · 2 joined", a guest's with its host.
     pub fn jam_strip(&self) -> Option<String> {
         let j = self.jam.as_ref()?;
         let n = self.listeners().len();
         if self.controls.is_some_and(|c| c.paused_here) {
             return Some(crate::text::jam_paused_here().to_string());
+        }
+        if self.controls.is_some_and(|c| c.waiting) {
+            return Some(crate::text::waiting_for_server().to_string());
         }
         Some(match () {
             _ if j.hosting => crate::text::jam_strip(n),

@@ -225,6 +225,13 @@ impl Following {
         self.start_lead_us = (self.start_lead_us * 2).min(START_LEAD_MAX_US);
     }
 
+    /// Starts afresh where the leader is, a start under way given up.
+    pub fn start_again(&mut self) {
+        self.starting = None;
+        self.leapt = true;
+        self.start_lead_us = START_LEAD_US;
+    }
+
     /// The last start began on time.
     pub fn started(&mut self) {
         self.start_lead_us = START_LEAD_US;

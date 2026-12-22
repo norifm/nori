@@ -94,7 +94,7 @@ fn reach_code(r: Reach) -> u8 {
 /// "c"}], "listening": 0 only shown, 1 playing here, 2 asked but the host lets no one, 3 asked but the
 /// server lets no guest, "play", "skip", "seek": what each control reaches by its role (0 offered not,
 /// 1 this iPod's own listening, 2 the host's playback), "playing": what the play button shows,
-/// "pausedHere": paused here while the jam plays on, "note": [`note_code`], "plugin": the host's plugin
+/// "pausedHere": paused here while the jam plays on, "musicWaits": the network does not bring its song, "note": [`note_code`], "plugin": the host's plugin
 /// this iPod would need, "unplayable", "knocking"}`. Its asks and asked songs are its own requests the
 /// host has yet to take.
 fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
@@ -108,6 +108,7 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
         "host": v.host(), "listeners": listeners, "listsPeople": v.lists_people(), "asked": asked, "asks": asks, "listening": listening_code(v.listening),
         "play": code(|c| c.play_pause), "skip": code(|c| c.skip), "seek": code(|c| c.seek),
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
+        "musicWaits": controls.is_some_and(|c| c.waiting),
         "note": v.note().map_or(0, |n| note_code(&n)), "plugin": v.needs_plugin, "unplayable": v.unplayable, "knocking": knocking,
     })
 }
@@ -265,12 +266,12 @@ mod tests {
         // Paused here, a plain guest's play and pause are its own; it skips and seeks nothing.
         let controls = JamControls { controls: Controls::of(Role::Guest, true), audio: Some(nori_core::remote::JamAudio::Paused),
             asks: true,
-            playing: false, paused_here: true };
+            playing: false, paused_here: true, waiting: false };
         assert_eq!(
             jam_json(&v, Some(controls)),
             json!({
                 "host": "Desk", "listeners": ["iPod", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
-                "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true,
+                "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true, "musicWaits": false,
                 "note": 0, "plugin": null, "unplayable": [], "knocking": [],
             })
         );
@@ -278,7 +279,7 @@ mod tests {
         assert_eq!((&away["note"], &away["plugin"]), (&json!(4), &json!("Tunes")), "away, it needs the host's plugin");
         let admin = JamControls { controls: Controls::of(Role::Admin, false), audio: Some(nori_core::remote::JamAudio::Muted),
             asks: false,
-            playing: true, paused_here: false };
+            playing: true, paused_here: false, waiting: false };
         let j = jam_json(&v, Some(admin));
         assert_eq!((&j["play"], &j["skip"], &j["seek"], &j["playing"]), (&json!(2), &json!(2), &json!(2), &json!(true)), "an admin's reach the host");
     }

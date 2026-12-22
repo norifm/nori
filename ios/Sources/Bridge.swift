@@ -231,6 +231,8 @@ struct Jam {
     let playing: Bool
     /// Paused here while the jam plays on: play joins it again.
     let pausedHere: Bool
+    /// The network does not bring the jam's song here: tried again until it does.
+    let musicWaits: Bool
     /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host,
     /// 4 away from the host's network its songs need `plugin`.
     let note: Int
@@ -253,6 +255,7 @@ struct Jam {
         seek = d["seek"] as? Int ?? 0
         playing = d["playing"] as? Bool ?? false
         pausedHere = d["pausedHere"] as? Bool ?? false
+        musicWaits = d["musicWaits"] as? Bool ?? false
         note = d["note"] as? Int ?? 0
         plugin = d["plugin"] as? String ?? ""
         unplayable = Set(d["unplayable"] as? [String] ?? [])
@@ -261,6 +264,7 @@ struct Jam {
 
     var strip: String {
         if pausedHere { return Say.jamPausedHere }
+        if musicWaits { return Say.waitingForServer }
         if !listsPeople { return Say.jamOutside(waits: note == 1) }
         return listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count)
     }
@@ -610,6 +614,8 @@ final class Core {
             switchProfile(nil)
         case NORI_REPORT_JAM_JOINED:
             Toast.show(Say.jamJoinFailed(flag, code: count, detail: text))
+        case NORI_REPORT_JAM_KNOCK:
+            Toast.show(Say.jamKnocking(text))
         case NORI_REPORT_JAM_LEFT:
             switchProfile(count == 0 ? Say.jamLeft : Say.jamEnded(text))
         case NORI_REPORT_SYNC where flag == NORI_SYNC_PROFILES && count != 0:

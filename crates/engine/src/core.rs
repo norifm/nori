@@ -1731,6 +1731,8 @@ pub fn playing(s: &crate::Status, volume: Option<u8>) -> nori_core::remote::Play
     nori_core::remote::Playing {
         playing: s.state == crate::State::Playing,
         buffering: s.buffering,
+        held: s.held,
+        waiting: s.waiting,
         mixing: s.mixing,
         mix_out: s.mix_out.map(|m| nori_core::remote::wire::MixRange { start_ms: m.start_ms, length_ms: m.length_ms }),
         mix_from: s.mix_from.map(|i| i as u32),

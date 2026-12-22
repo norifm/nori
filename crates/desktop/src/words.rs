@@ -1689,6 +1689,11 @@ pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n))
 }
 
+/// The strip while someone waits for this computer to decide: "Jam · Ana wants to join".
+pub fn jam_called(calling: &str) -> String {
+    tr("Jam · {value}").replace("{value}", calling)
+}
+
 /// The strip of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
 pub fn jam_outside(waits: bool) -> String {
     if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
@@ -1796,10 +1801,24 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     };
     message(tr("Could not {action} the Jam. {help}"), &[("action", action.to_string()), ("help", help.to_string())])
 }
-/// Under the invite, when the server's address is a home network's.
 /// Who knocks under Ask me first: "Ana wants to join".
 pub fn jam_knocking(name: &str) -> String {
     tr("{name} wants to join").replace("{name}", name)
+}
+
+/// Who waits for this computer to decide in its jam: someone at the door, or a song asked for.
+pub fn jam_call(call: &nori_core::remote::JamCall) -> String {
+    use nori_core::remote::JamCall;
+    match call {
+        JamCall::Knock { name, .. } => jam_knocking(name),
+        JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", name.clone()), ("title", title.clone())]),
+    }
+}
+pub fn jam_let_in() -> &'static str {
+    tr("Let in")
+}
+pub fn jam_accept() -> &'static str {
+    tr("Accept")
 }
 
 /// Beside a song of the host's queue this guest can't get: it is skipped here.

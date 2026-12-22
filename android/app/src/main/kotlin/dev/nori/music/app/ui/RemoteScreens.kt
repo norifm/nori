@@ -226,7 +226,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                         enabled = !unsupported, wraps = true,
                     ) { page = RoomPage.Start }
                     if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
-                    if (jams && hosted != null) YourJam(hosted.members.count { it.role != Role.HOST }, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
+                    if (jams && hosted != null) YourJam(hosted, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
                     hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
@@ -368,11 +368,12 @@ fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
     if (remote || pluginDevices.isNotEmpty() || controlled.isNotEmpty() || cast != null || finds) DevicesSheet(open, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
 }
 
-/** The jam this phone hosts, as the devices list it: a tap opens its queue, End ends it. */
+/** The jam this phone hosts, as the devices list it: how many joined, or who waits for an answer. A tap opens its queue, End ends it. */
 @Composable
-private fun YourJam(listening: Int, onOpen: () -> Unit, onEnd: () -> Unit) {
+private fun YourJam(j: dev.nori.music.ffi.JamView, onOpen: () -> Unit, onEnd: () -> Unit) {
+    val call = remember(j) { dev.nori.music.ffi.jamCall(j) }
     GroupRow(
-        words(R.string.jam_yours), onOpen, subtitle = jamListening(listening), icon = Iconoir.Community, divider = false,
+        words(R.string.jam_yours), onOpen, subtitle = call?.let(say::jamCall) ?: jamListening(j.members.count { it.role != Role.HOST }), icon = Iconoir.Community, divider = false,
         trailing = {
             IconButton(onEnd) { Icon(Iconoir.LogOut, words(R.string.jam_end_short), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) }
         },
@@ -414,11 +415,11 @@ private fun DeviceRow(
     }
     Column(Modifier.semantics { selected = active }) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, Modifier.size(24.dp), tint = ink)
-            Spacer(Modifier.width(14.dp))
+            Icon(icon, null, Modifier.size(GROUP_ICON), tint = ink)
+            Spacer(Modifier.width(GROUP_INSET))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = if (wraps) 3 else 1, overflow = TextOverflow.Ellipsis)
@@ -426,6 +427,6 @@ private fun DeviceRow(
             if (trailing != null) Text(trailing, Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp), color = scheme.onSurfaceVariant)
             action?.invoke()
         }
-        if (divider) Hairline(startIndent = 52.dp)
+        if (divider) Hairline(startIndent = GROUP_INSET * 2 + GROUP_ICON)
     }
 }

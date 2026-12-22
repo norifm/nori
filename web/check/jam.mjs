@@ -332,7 +332,10 @@ if (embedded || !only || only.includes("jam")) {
     expect(outside.page === "Waiting for the host to let you in" && !outside.shelves, "a guest outside sees that it waits, and no empty shelves");
     expect(!/No one yet|joined/.test(outside.jam), "a guest outside does not know who is in the jam");
     await until(host, async () => JSON.parse(await window.ask("jam")).knocking.length === 1);
-    await ask(host, "jam_admit", (await json(host, "jam")).knocking[0].id, true);
+    // The host is told wherever it is in the app, and lets the guest in from there.
+    const knock = await host.waitForFunction(() => document.querySelector(".toast button") && document.querySelector(".toast").innerText.trim(), null, { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
+    expect(/ wants to join\s*Let in$/.test(knock ?? ""), `the host is told who knocks (${knock})`);
+    await host.click(".toast button");
     await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
     expect(await guest.evaluate(() => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards")), "the guest's Home fills once the host lets it in");
 

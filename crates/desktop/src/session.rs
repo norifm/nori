@@ -160,6 +160,7 @@ pub enum Msg {
     Joined(Result<nori_core::remote::JamPass, String>),
     /// The jam this guest is in ended (its host's name, if seen).
     JamEnded(Option<String>),
+    JamCalled(nori_core::remote::JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// A heart changed, here or on another device.
@@ -610,6 +611,7 @@ fn worded(s: Said) -> Msg {
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| net_error(&e))),
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::JamEnded(host),
+        Said::JamCalled(call) => Msg::JamCalled(call),
         Said::Volume(v) => Msg::Volume(v),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,

@@ -1026,7 +1026,6 @@
     <string name="jam_share">Udostępnij</string>
     <string name="jam_end_short">Zakończ</string>
     <string name="jam_people">Osoby</string>
-    <string name="jam_people_count">Osoby · %1$d</string>
     <string name="jam_people_none">Nikt jeszcze nie dołączył. Dołącza się kodem lub linkiem z zaproszenia.</string>
     <string name="jam_you_host">Ty · Gospodarz</string>
     <string name="jam_you_role">Ty · %1$s</string>
@@ -1092,7 +1091,6 @@
     <string name="jam_anyone">Każdy z linkiem</string>
     <string name="jam_ask_first">Najpierw zapytaj mnie</string>
     <string name="jam_streams">Goście słuchają z twojego serwera, w oryginalnej jakości, przez link działający, dopóki trwa sesja Jam.</string>
-    <string name="jam_knocking">%1$s chce dołączyć</string>
     <string name="jam_let_in">Wpuść</string>
     <string name="jam_note_waiting">Czekasz, aż gospodarz cię wpuści</string>
     <string name="jam_note_host_gone">Gospodarz zniknął. Sesja Jam skończy się za 5 minut, jeśli nie wróci.</string>

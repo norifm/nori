@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use nori_core::profiles::CurveNotice;
-use nori_core::remote::Discovery;
+use nori_core::remote::{Discovery, JamCall};
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::settings::StoredPrefs;
@@ -92,6 +92,8 @@ pub const REPORT_IMPORTED: i32 = 29;
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 /// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
 pub const REPORT_SYNC: i32 = 31;
+/// Someone knocks at the jam this iPod is an admin in. [`Report::text`] is their name.
+pub const REPORT_JAM_KNOCK: i32 = 32;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -164,6 +166,7 @@ fn deliver_one(said: Said) {
             with_session(|s| crate::pages::warm_around(s, *index));
         }
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
+        Said::JamCalled(JamCall::Song { .. }) => return,
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
         // it has no plugins, whose rules come late.
@@ -262,6 +265,12 @@ fn pack(said: Said) -> Packed {
         Said::Remote => p.kind = REPORT_REMOTE,
         // Reported as the guest profile is dropped (jam::left).
         Said::JamEnded { .. } => {}
+        // An iPod hosts no jam: nobody asks it for a song.
+        Said::JamCalled(JamCall::Song { .. }) => {}
+        Said::JamCalled(JamCall::Knock { name, .. }) => {
+            p.kind = REPORT_JAM_KNOCK;
+            p.text = c(&name);
+        }
         Said::Volume(v) => {
             p.kind = REPORT_VOLUME;
             p.ms = (v * 1000.0).round() as i64;
@@ -1591,6 +1600,7 @@ mod tests {
         }
 
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: nori_core::remote::JamCall) {}
     }
 
     /// What sync tells a test's device: nothing it acts on, and that something changed.

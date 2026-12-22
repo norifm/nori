@@ -108,8 +108,8 @@ enum Playback {
     Idle,
     Playing,
     /// Playing to the listener, the song held where the network would not bring it: tried again at
-    /// `retry_at` (engine ms).
-    Waiting { retry_at: i64 },
+    /// `retry_at` (engine ms), or with every start while another device is followed (None).
+    Waiting { retry_at: Option<i64> },
     /// Paused, the fade down heard until `until` (engine ms), when the output stops.
     Pausing { until: i64 },
     Paused,
@@ -259,6 +259,8 @@ pub struct Status {
     pub buffering: bool,
     /// Holding a song the network would not bring, to try it again ([`Event::Waiting`]).
     pub waiting: bool,
+    /// Following another device ([`Event::Following`]), its music held here by this one's own pause.
+    pub held: bool,
     /// Actual file facts of the audible song (`id`), once open.
     pub file_quality: Option<nori_player::types::FileQuality>,
 }
@@ -290,6 +292,7 @@ impl Default for Status {
             awake: true,
             buffering: false,
             waiting: false,
+            held: false,
             file_quality: None,
         }
     }
@@ -1344,7 +1347,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let h = &self.h;
         let quiet = self.dip.is_none() && h.takeover.is_none() && h.entering.is_none() && h.probe.is_none() && h.at_end.is_none() && self.parked.is_none();
         // Waiting for the network, nothing plays: the next try comes when the device wakes or the network does.
-        let sleeps = self.waiting() || self.playback == Playback::Playing && quiet && self.chip().is_some_and(Offload::lets_cpu_sleep);
+        // Following, a song whose bytes came starts at its moment.
+        let waits = self.waiting() && (self.following.is_none() || self.parked.is_some() || self.p.waiting_for_bytes());
+        let sleeps = waits || self.playback == Playback::Playing && quiet && self.chip().is_some_and(Offload::lets_cpu_sleep);
         self.say_awake(!sleeps);
     }
 
@@ -1799,7 +1804,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// While music should move, opens the song again from scratch ([`Worker::start_again`]) once the
     /// position stood still [`STALL_RESTART_MS`] with no bytes on their way.
     fn restart_if_stalled(&mut self, now: i64) {
-        if !(self.going() && self.dip.is_none() && self.parked.is_none() && self.p.queue.read(|q| !q.is_empty())) {
+        if !(self.going() && !self.waiting() && self.dip.is_none() && self.parked.is_none() && self.p.queue.read(|q| !q.is_empty())) {
             self.stall = None;
             return;
         }
@@ -1888,6 +1893,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
             };
             f.hold(hold);
+            self.status.lock().held = hold;
             match c {
                 Command::Pause(fade) => self.pause(now, fade.unwrap_or(self.settings.fade_ms)),
                 Command::Toggle if hold => self.pause(now, self.settings.fade_ms),
@@ -2170,10 +2176,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let was = self.following.is_some();
         let Some(l) = leading else {
             self.following = None;
+            self.status.lock().held = false;
             self.p.sink.track.set_slip(0.0, 0.0, 0.0);
             self.p.unprime();
             self.p.engine.plans = Plans::Own;
             if was {
+                self.end_wait();
                 self.apply(self.settings.clone());
                 self.replan();
             }
@@ -2183,6 +2191,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             mix_place,
         } = *l;
         let now_us = self.clock.now_us();
+        if !was {
+            self.end_wait();
+        }
         let f = match self.following.as_mut() {
             Some(f) => {
                 f.lead(led, now_us);
@@ -2195,6 +2206,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // Listening along plays by itself: the focus is asked for as a play's is, refused it holds.
         if !was && !self.focus_play() {
             self.following.as_mut().expect("following").hold(true);
+            self.status.lock().held = true;
         }
         let plans = Plans::Led(mix.map(|(id, plan)| (id, Box::new(plan))));
         let replan = self.p.engine.plans != plans;
@@ -2211,6 +2223,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Following: makes this turn's step ([`follow`]), or starts the music made ready when its moment
     /// came.
     fn follow_lead(&mut self, now: i64) {
+        if self.following.as_ref().is_some_and(|f| !f.led.playing || f.held) {
+            // Paused there or here: nothing to wait for.
+            self.end_wait();
+        }
         let Some(f) = self.following.as_mut() else { return };
         let now_us = self.clock.now_us();
         if let Some(st) = f.starting {
@@ -2234,6 +2250,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 }
                 let why = if ready { "late" } else { "not ready" };
                 self.p.app.log(&format!("following: the start {} ms after its moment, {why}", (now_us - st.at_us) / 1000));
+                if !ready && self.p.stopped_for() == Some(Halt::Wait) {
+                    self.wait();
+                }
             } else {
                 f.starting = None;
                 f.started();
@@ -2865,7 +2884,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 (self.events)(Event::LongPause);
             }
         }
-        if matches!(self.playback, Playback::Waiting { retry_at } if now >= retry_at) {
+        if matches!(self.playback, Playback::Waiting { retry_at: Some(at) } if now >= at) {
             self.try_again();
         }
         if matches!(self.playback, Playback::Pausing { until } if now >= until) {
@@ -2905,16 +2924,21 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     }
 
     /// A song the network would not bring: held where it was, the output let go, still playing to the
-    /// listener, and tried again after [`WAIT_FIRST_MS`], then every [`WAIT_EVERY_MS`].
+    /// listener, and tried again after [`WAIT_FIRST_MS`], then every [`WAIT_EVERY_MS`]. Following another
+    /// device, each start tries it: said once, until one is heard.
     fn wait(&mut self) {
-        let now = self.now();
         let Some((i, ms)) = self.p.stopped_place() else { return };
+        let again = self.waiting();
         self.p.release();
         self.p.sink.track.release();
         self.parked = Some(Parked::let_go((i, ms)));
-        self.set(Playback::Waiting { retry_at: now + if self.tries == 0 { WAIT_FIRST_MS } else { WAIT_EVERY_MS } });
+        let retry_at = self.following.is_none().then(|| self.now() + if self.tries == 0 { WAIT_FIRST_MS } else { WAIT_EVERY_MS });
+        self.set(Playback::Waiting { retry_at });
         self.tries += 1;
         self.p.app.log(&format!("waiting for the network, song {i} at {ms} ms"));
+        if again {
+            return;
+        }
         {
             let mut st = self.status.lock();
             st.waiting = true;
@@ -2945,8 +2969,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         true
     }
 
-    /// The song waited on is opened again where it was.
+    /// The song waited on is opened again where it was, or where the device followed is now.
     fn try_again(&mut self) {
+        if let Some(f) = self.following.as_mut() {
+            return f.start_again();
+        }
         self.unwait();
         self.reopen();
         self.resume();
@@ -2971,7 +2998,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // Let go as after a long pause: the next play opens a new device.
             self.let_go();
         }
+        // Following, each start tries a song waited on: said when the wait began.
+        let said = self.waiting() && self.following.is_some();
         for (id, kind, message) in std::mem::take(&mut self.p.failures) {
+            if said && kind == PlaybackError::Network {
+                continue;
+            }
             (self.events)(Event::Error { id: Some(id), kind, message });
         }
         self.p.changes.clear();
@@ -3157,8 +3189,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Writes the status, then says what changed: a client reading the status on an event finds the
     /// event's song and state there.
     fn report(&mut self, now: i64) {
-        // Waiting for the network: the place and the loading said when it began stand.
-        if self.waiting() {
+        // Waiting for the network: the place and the loading said when it began stand, until a start
+        // where the device followed is now.
+        if self.waiting() && (self.following.is_none() || self.parked.is_some()) {
             return;
         }
         if let Some(p) = self.parked.as_ref() {
@@ -3491,7 +3524,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let mut at = |ms: i64| d = Some(d.map_or(ms, |x| x.min(ms)));
         let (pause_heard, retry_at) = match self.playback {
             Playback::Pausing { until } => (Some(until), None),
-            Playback::Waiting { retry_at } => (None, Some(retry_at)),
+            Playback::Waiting { retry_at } => (None, retry_at),
             _ => (None, None),
         };
         for t in [pause_heard, self.dip.as_ref().map(|d| d.at), self.idle_at, retry_at, self.told.title.as_ref().map(|t| t.1)].into_iter().flatten() {

@@ -10,6 +10,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dev.nori.music.Nori
 import dev.nori.music.ffi.Client
+import dev.nori.music.ffi.JamCall
 import dev.nori.music.ffi.JamControls
 import dev.nori.music.ffi.JamView
 import dev.nori.music.ffi.Mirror
@@ -17,6 +18,7 @@ import dev.nori.music.ffi.Remote
 import dev.nori.music.ffi.RemoteMe
 import dev.nori.music.ffi.RemotePlayer
 import dev.nori.music.ffi.RemoteShown
+import dev.nori.music.ffi.jamCall
 import dev.nori.music.ffi.Sight
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Op
@@ -147,12 +149,22 @@ class Remotes(private val context: Context, private val nori: Nori) {
             dev.nori.music.NoriLog.i("jam: ended (host ${host ?: "unseen"}); back to the profile before")
             main.post { nori.jamEnded(); _ended.trySend(host) }
         }
+
+        override fun jamCalled(call: JamCall) {
+            work { if (appShown) _called.trySend(call) else notice.show(call) }
+        }
     }
 
     private val _ended = kotlinx.coroutines.channels.Channel<String?>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     /** The jam this phone was a guest in ended, by its host's name if seen; the guest profile is gone by then. */
     val ended = _ended.receiveAsFlow()
+
+    private val _called = kotlinx.coroutines.channels.Channel<JamCall>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** Someone new waits for this phone to decide in its jam, for the app on screen to say; [notice] while it is not. */
+    val called = _called.receiveAsFlow()
+    private val notice = JamNotice(context) { nori.language.words }
 
     /** Reads the mirrored device again (on the worker) and shows it; [then] once it is shown. */
     private fun mirrorNow(then: () -> Unit = {}) {
@@ -165,6 +177,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         val r = remote
         val j = r?.jamView()
         val added = if (j != null) r.jamAdded() else emptyMap()
+        if (notice.called && j?.let(::jamCall) == null) notice.cancel()
         val playing = if (j?.hosting == false) r.jamPlaying() else null
         val controls = if (j?.hosting == false) r.jamControls() else null
         val start = r?.jamStart() ?: dev.nori.music.ffi.JamStart.UNAVAILABLE
@@ -282,6 +295,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
         remote?.stop()
         remote = null
         client = null
+        notice.cancel()
         if (hadRemote) _changes.update { it + 1 }
         // Nothing of the old one's stays shown: a guest's controls would hold back this phone's own player.
         mirrorNow()
@@ -331,6 +345,11 @@ class Remotes(private val context: Context, private val nori: Nori) {
             val r = if (on) current() else remote
             r?.sight(sight())
             r?.discoverActive(on && nori.settings.effective.value.remoteControl && !isGuest())
+            if (on && notice.called) {
+                // The app asks in the notification's place, if someone still waits.
+                notice.cancel()
+                r?.jamView()?.let(::jamCall)?.let(_called::trySend)
+            }
         }
     }
 

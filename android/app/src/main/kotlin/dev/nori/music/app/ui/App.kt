@@ -5,7 +5,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusGroup
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
@@ -431,6 +436,15 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             actions.messages.collectLatest { msg ->
                 snackbar.currentSnackbarData?.dismiss()
                 snackbar.showSnackbar(msg, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Short)
+            }
+        }
+        // Someone wants into the jam, or asked for a song: said wherever the app is, with the answer beside it.
+        LaunchedEffect(Unit) {
+            remote.called.collectLatest { call ->
+                // It goes once answered elsewhere: on the queue's row, or by another admin.
+                val answered = remote.jam.map { j -> j != null && dev.nori.music.ffi.jamWaits(j, call) }.dropWhile { !it }.filter { !it }.map { null }
+                val asked = flow { emit(snackbar.showSnackbar(say.jamCall(call), actionLabel = say.jamCallAnswer(call), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)) }
+                if (merge(asked, answered).first() == androidx.compose.material3.SnackbarResult.ActionPerformed) remote.answer(call)
             }
         }
         // Sync kept one side of a profile: the snackbar's button takes the other.

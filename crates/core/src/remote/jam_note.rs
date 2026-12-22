@@ -1,7 +1,9 @@
-//! What a jam's screen says under its header, and who there lets people in: the same on every client.
+//! What a jam's screen says under its header, who there lets people in, and who waits for this device to
+//! decide: the same on every client.
 
-use super::{JamGuests, JamView};
-use nori_remote::wire::{Role, Unreachable};
+use super::{JamGuests, JamMember, JamView};
+use nori_remote::wire::{Pending, Role, Unreachable};
+use std::collections::HashSet;
 
 /// The one line a jam's screen shows under its header, the one that matters most.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +23,61 @@ pub enum JamNote {
     Unreachable { why: Unreachable },
 }
 
+/// Someone in a jam waits for this device to decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum JamCall {
+    /// `name` (member id `member`) knocks under Ask me first, for the host and its admins.
+    Knock { member: String, name: String },
+    /// `name` asked the host for the song `title`. `request`: the request accepted right from the message;
+    /// None for a provider's song, which accepting downloads to the server: the queue says so first.
+    Song { name: String, title: String, request: Option<u64> },
+}
+
+impl JamCall {
+    fn knock(m: &JamMember) -> JamCall {
+        JamCall::Knock { member: m.id.clone(), name: m.name.clone() }
+    }
+
+    fn song(p: &Pending) -> JamCall {
+        JamCall::Song { name: p.from_name.clone(), title: p.song.title.clone(), request: (!p.provider).then_some(p.request) }
+    }
+}
+
+/// What this device was told of who waits in its jam, so that each is news once.
+#[derive(Default)]
+pub(super) struct Heard {
+    /// Everyone who knocked: one whose connection drops and comes back is no news.
+    knocked: HashSet<String>,
+    /// Songs wait: those asked for meanwhile wait with them.
+    songs: bool,
+}
+
+impl Heard {
+    /// What is new in who knocks and the songs asked of this device; the newest, when several are.
+    pub(super) fn news(&mut self, knocking: &[JamMember], asked: &[Pending]) -> Option<JamCall> {
+        let song = asked.first().filter(|_| !self.songs).map(JamCall::song);
+        self.songs = !asked.is_empty();
+        let knock = knocking.iter().filter(|m| self.knocked.insert(m.id.clone())).last().map(JamCall::knock);
+        knock.or(song)
+    }
+}
+
 impl JamView {
+    /// Who waits for this device to decide, the first of them: someone at the door, else a song asked for.
+    pub fn call(&self) -> Option<JamCall> {
+        let knock = self.knocking.first().filter(|_| self.admits()).map(JamCall::knock);
+        knock.or_else(|| self.pending.first().filter(|_| self.hosting).map(JamCall::song))
+    }
+
+    /// Whether `call` still waits for this device: a message asking about it goes once it is answered elsewhere.
+    pub fn waits(&self, call: &JamCall) -> bool {
+        match call {
+            JamCall::Knock { .. } => self.admits() && self.knocking.iter().any(|m| JamCall::knock(m) == *call),
+            JamCall::Song { .. } => self.hosting && self.pending.iter().any(|p| JamCall::song(p) == *call),
+        }
+    }
+
     /// This device lets in or turns away who knocks under Ask me first: the host and its admins.
     pub fn admits(&self) -> bool {
         self.hosting || self.members.iter().any(|m| m.id == self.you && m.role == Role::Admin)
@@ -59,6 +115,18 @@ impl JamView {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn jam_admits(view: &JamView) -> bool {
     view.admits()
+}
+
+/// [`JamView::call`], for Kotlin.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn jam_call(view: &JamView) -> Option<JamCall> {
+    view.call()
+}
+
+/// [`JamView::waits`], for Kotlin.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn jam_waits(view: &JamView, call: &JamCall) -> bool {
+    view.waits(call)
 }
 
 /// [`JamView::lists_people`], for Kotlin.
@@ -130,6 +198,45 @@ mod tests {
         for (what, v, note) in cases {
             assert_eq!(v.note(), note, "{what}");
         }
+    }
+
+    #[test]
+    fn each_caller_is_news_once() {
+        let who = |id: &str| JamMember { id: id.into(), name: id.to_uppercase(), role: Role::Guest };
+        let ask = |request, provider| Pending { request, from: "dee".into(), from_name: "Dee".into(), song: nori_remote::wire::Entry { title: format!("Song {request}"), ..Default::default() }, provider };
+        let knock = |id: &str| Some(JamCall::Knock { member: id.into(), name: id.to_uppercase() });
+        let song = |n: u64, request| Some(JamCall::Song { name: "Dee".into(), title: format!("Song {n}"), request });
+        let steps: [(&str, Vec<JamMember>, Vec<Pending>, Option<JamCall>); 9] = [
+            ("the first at the door", vec![who("ana")], vec![], knock("ana")),
+            ("still there", vec![who("ana")], vec![], None),
+            ("another beside", vec![who("ana"), who("bo")], vec![], knock("bo")),
+            ("both gone, their connections lost", vec![], vec![], None),
+            ("and back", vec![who("ana"), who("bo")], vec![], None),
+            ("a song asked for", vec![], vec![ask(1, false)], song(1, Some(1))),
+            ("another, waiting with it", vec![], vec![ask(1, false), ask(2, false)], None),
+            ("both decided", vec![], vec![], None),
+            ("a provider's, not accepted unseen", vec![], vec![ask(3, true)], song(3, None)),
+        ];
+        let mut heard = Heard::default();
+        for (what, knocking, asked, news) in steps {
+            assert_eq!(heard.news(&knocking, &asked), news, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_call_waits_until_it_is_answered() {
+        let ana = JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest };
+        let asked = Pending { request: 7, from: "ana".into(), from_name: "Ana".into(), song: Default::default(), provider: false };
+        let (knock, song) = (JamCall::knock(&ana), JamCall::song(&asked));
+        let mut host = JamView { knocking: vec![ana], pending: vec![asked], ..view(true) };
+        assert!(host.waits(&knock) && host.waits(&song));
+        host.pending[0].request = 8;
+        host.knocking.clear();
+        assert!(!host.waits(&knock) && !host.waits(&song), "let in, and another song asked for");
+        let mut guest = JamView { knocking: vec![JamMember { id: "ana".into(), name: "Ana".into(), role: Role::Guest }], ..view(false) };
+        assert!(!guest.waits(&knock), "a guest decides nothing");
+        guest.members[1].role = Role::Admin;
+        assert!(guest.waits(&knock));
     }
 
     #[test]

@@ -2388,6 +2388,8 @@ enum Asked {
     Pair,
     /// The side of this synced profile a conflict or a removal set aside.
     UseOther(String),
+    /// Lets in who knocks at the jam, or accepts the song asked for; gone once answered elsewhere.
+    Jam(nori_core::remote::JamCall),
     /// Opens a new bug report about this crash of the run before ([`nori_core::report::crash_issue_link`]).
     Crash(String),
 }
@@ -3306,12 +3308,17 @@ impl App {
             Some(Asked::Page(url)) => nori_host::desktop::open_in_browser(&url),
             Some(Asked::Pair) => self.pair_open(),
             Some(Asked::UseOther(id)) => self.sync.use_other(id),
+            Some(Asked::Jam(call)) => self.jam_answer(call),
             Some(Asked::Crash(crash)) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
                 nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Desktop.crash_issue_link(source, crash));
             }
             None => {}
         }
+        self.note_done();
+    }
+
+    fn note_done(&self) {
         let ui = self.ui();
         ui.set_note("".into());
         ui.set_note_action("".into());
@@ -8801,6 +8808,7 @@ impl App {
                 ui.set_join_error(e.into());
             }
             Msg::JamEnded(host) => self.left(&words::jam_ended(host.as_deref())),
+            Msg::JamCalled(call) => self.jam_called(&call),
             Msg::Working => self.follow_work(),
             Msg::Overridden => {
                 self.window_settings();
@@ -10291,6 +10299,10 @@ impl App {
             _ => self.root.app.settings.in_effect(|p| p.active_server().map(|s| s.url.clone())),
         };
         g.set_reach(home.filter(|s| nori_core::remote::is_home_only(s)).map_or_else(String::new, |s| words::jam_home_only(&s)).into());
+        match self.note_asks.take() {
+            Some(Asked::Jam(call)) if !view.as_ref().is_some_and(|v| v.waits(&call)) => self.note_done(),
+            asked => self.note_asks.set(asked),
+        }
         let shown = view.as_ref().map(crate::jam::shown);
         g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
         let asked = shown.as_ref().map(|s| s.asked.clone()).unwrap_or_default();
@@ -10304,11 +10316,13 @@ impl App {
             GuestAudio::HostPaused => words::jam_host_paused().to_string(),
             GuestAudio::Paused => words::jam_paused_here().to_string(),
             GuestAudio::Hidden if self.jam_controls.is_some_and(|c| c.paused_here) => words::jam_paused_here().to_string(),
+            _ if self.jam_controls.is_some_and(|c| c.waiting) => words::waiting_for_server().to_string(),
             _ => strip,
         };
         g.set_strip(strip.into());
         g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
         g.set_said(shown.as_ref().map_or_else(String::new, |s| s.note.clone()).into());
+        g.set_calling(shown.as_ref().map_or_else(String::new, |s| s.calling.clone()).into());
         let unplayable: HashSet<String> = view.as_ref().map(|v| v.unplayable.iter().cloned().collect()).unwrap_or_default();
         if unplayable != self.unplayable {
             self.unplayable = unplayable;
@@ -10326,6 +10340,27 @@ impl App {
             self.follow();
         }
         self.mirror();
+    }
+
+    /// Someone new waits for this computer to decide in its jam: said wherever the app is, with the answer.
+    fn jam_called(&self, call: &nori_core::remote::JamCall) {
+        use nori_core::remote::JamCall;
+        let said = words::jam_call(call);
+        match call {
+            JamCall::Knock { .. } => self.ask(&said, words::jam_let_in(), Asked::Jam(call.clone())),
+            JamCall::Song { request: Some(_), .. } => self.ask(&said, words::jam_accept(), Asked::Jam(call.clone())),
+            JamCall::Song { request: None, .. } => self.say(&said, false),
+        }
+    }
+
+    /// The note's button: lets them in, or accepts the song.
+    fn jam_answer(&self, call: nori_core::remote::JamCall) {
+        use nori_core::remote::{wire::Op, JamCall};
+        match call {
+            JamCall::Knock { member, .. } => self.jam_act(Op::Admit { member, accept: true }),
+            JamCall::Song { request: Some(request), .. } => self.jam_act(Op::Decide { request, accept: true }),
+            JamCall::Song { request: None, .. } => {}
+        }
     }
 
     /// A jam op of the host's own: accepting or refusing a request, a role, sending someone out.

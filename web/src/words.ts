@@ -3,6 +3,7 @@
 
 import { failure } from "./errors";
 import { localized, t, ta, tf, tp } from "./state/i18n.svelte";
+import type { JamCall } from "./state/types";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
@@ -900,6 +901,7 @@ export const W = localized({
   jamHomeOnly: (address: string) => tf("This invite only works on your home network (%1$s). Set a public address in the server settings for guests elsewhere.", address),
   jamKnocking: (name: string) => tf("%1$s wants to join", name),
   jamLetIn: "Let in",
+  jamCall: (c: JamCall) => (c.kind === "Knock" ? tf("%1$s wants to join", c.name) : tf("%1$s asked for “%2$s”", c.name, c.title)),
   jamSkippedHere: "Skipped here",
   /** The line under the jam's header, by the core's `JamNote`. */
   jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {

@@ -22,7 +22,7 @@
     <span class="art"><Cover src={s.cover} /></span>
     <span class="text">
       <span class="title clip">{s.title}</span>
-      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : s.artist}</span>
+      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : remote.jam?.musicWaits ? W.waitingForServer : s.artist}</span>
     </span>
   </button>
   {#if !n?.asks}

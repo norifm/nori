@@ -20,6 +20,12 @@
     <string name="import_ready_found">%1$d of %2$d found</string>
     <string name="import_liked_songs">Liked Songs</string>
 
+    <!-- Who waits for this phone to decide in its jam: said in the app, or by a notification while it is away. -->
+    <string name="jam_channel">Jams</string>
+    <string name="jam_notice">Your Jam</string>
+    <string name="jam_knocking">%1$s wants to join</string>
+    <string name="jam_asks_song">%1$s asked for “%2$s”</string>
+
     <!-- How a batch went. -->
     <plurals name="summary_failed">
         <item quantity="one">%d song couldn’t be downloaded</item>

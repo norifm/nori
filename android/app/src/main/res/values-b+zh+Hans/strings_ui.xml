@@ -963,7 +963,6 @@
     <string name="jam_share">分享</string>
     <string name="jam_end_short">结束</string>
     <string name="jam_people">成员</string>
-    <string name="jam_people_count">成员 · %1$d</string>
     <string name="jam_people_none">还没有人加入。可通过邀请码或链接加入。</string>
     <string name="jam_you_host">你 · 主持人</string>
     <string name="jam_you_role">你 · %1$s</string>
@@ -1029,7 +1028,6 @@
     <string name="jam_anyone">任何有链接的人</string>
     <string name="jam_ask_first">先征得我同意</string>
     <string name="jam_streams">来宾通过仅在 Jam 期间有效的链接，从你的服务器以原始音质播放。</string>
-    <string name="jam_knocking">%1$s 想加入</string>
     <string name="jam_let_in">允许加入</string>
     <string name="jam_note_waiting">正在等待主持人允许加入</string>
     <string name="jam_note_host_gone">主持人已离开。若 5 分钟内未返回，Jam 将结束。</string>

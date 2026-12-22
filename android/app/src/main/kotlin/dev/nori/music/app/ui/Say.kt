@@ -1669,6 +1669,12 @@ class Say(private val r: Resources) {
     }
 
     fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
+    fun jamCall(call: dev.nori.music.ffi.JamCall): String = dev.nori.music.remote.jamCallWords(r, call)
+    /** The button beside [jamCall]; none for a provider's song, which accepting downloads: the queue says so. */
+    fun jamCallAnswer(call: dev.nori.music.ffi.JamCall): String? = when (call) {
+        is dev.nori.music.ffi.JamCall.Knock -> r.getString(R.string.jam_let_in)
+        is dev.nori.music.ffi.JamCall.Song -> call.request?.let { r.getString(R.string.jam_accept) }
+    }
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
     val homeOffline: String get() = r.getString(R.string.home_offline)
     val homeOfflineOff: String get() = r.getString(R.string.home_offline_off)

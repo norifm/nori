@@ -72,6 +72,8 @@ struct Songs(Vec<(String, PathBuf, i64)>, Arc<Net>);
 struct Net {
     clock: Virtual,
     stalled_until: AtomicI64,
+    /// No request gets through until then on the rig's clock.
+    lost_until: AtomicI64,
     /// The songs are read from disk.
     downloaded: AtomicBool,
     /// Each file's bytes, by its path.
@@ -86,6 +88,9 @@ impl ByteSource for Net {
         let until = self.stalled_until.load(Ordering::Relaxed);
         if self.clock.now_ns() < until {
             self.clock.wait_until(until);
+        }
+        if self.clock.now_ns() < self.lost_until.load(Ordering::Relaxed) {
+            return Err(OpenError::Failed("the network is unreachable".into()));
         }
         let file = self.files.iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
         let len = file.len() as u64;
@@ -167,7 +172,7 @@ impl Songs {
                 (id.to_string(), path, (s.len() / 2) as i64 * 1000 / RATE as i64)
             })
             .collect();
-        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), files: bytes, turns: Mutex::new(None), dir }))
+        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), lost_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), files: bytes, turns: Mutex::new(None), dir }))
     }
 }
 
@@ -1137,6 +1142,57 @@ fn a_stalled_guest_catches_up() {
     in_step(&mut jam, 2_000, 8_000, 2.5, 5.0);
 }
 
+/// A guest whose song the network will not bring says so once, as playing alone does, however often it
+/// tries again; it joins the host where it is once the song comes, and waits for nothing while the host is
+/// paused or once it left.
+#[test]
+fn a_guest_waits_for_the_network() {
+    let (a, b, c) = (song(120.0, 1, None), song(120.0, 2, None), song(120.0, 3, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b), ("c", &c)], None, Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    let lost = |jam: &Jam, ms: i64| {
+        let g = &jam.guests[0].rig;
+        g.net.lost_until.store(g.now_ns() + ms * 1_000_000, Ordering::Relaxed);
+    };
+    let said = |jam: &Jam| {
+        let events = jam.guests[0].rig.events.lock();
+        let count = |what: fn(&Event) -> bool| events.iter().filter(|(_, e)| what(e)).count();
+        (count(|e| *e == Event::Waiting(true)), count(|e| *e == Event::Waiting(false)), count(|e| matches!(e, Event::Error { .. })))
+    };
+    let state = |jam: &Jam| {
+        let s = jam.guests[0].rig.engine.status();
+        (s.state, s.waiting, s.buffering)
+    };
+    lost(&jam, 40_000);
+    jam.join(0);
+    jam.run(35_000);
+    assert_eq!(state(&jam), (nori_engine::State::Playing, true, true), "{:?}", jam.guests[0].rig.logs.lock());
+    assert_eq!(said(&jam), (1, 0, 1), "said once: {:?}", jam.guests[0].rig.events.lock());
+    let (there, here) = (jam.host.engine.status().position_ms, jam.guests[0].rig.engine.status().position_ms);
+    assert!((there - here).abs() < 15_000, "it shows where the host is: {here} ms, {there} ms there");
+    jam.run(15_000);
+    assert_eq!(state(&jam), (nori_engine::State::Playing, false, false), "{:?}", jam.guests[0].rig.logs.lock());
+    assert_eq!(said(&jam), (1, 1, 1));
+    in_step(&mut jam, 1_000, 4_000, 2.5, 5.0);
+
+    // Nothing to wait for while the host is paused, nor for a guest that left.
+    lost(&jam, 60_000);
+    jam.host.engine.play_at(2, 0);
+    jam.run(20_000);
+    assert!(state(&jam).1, "{:?}", jam.guests[0].rig.logs.lock());
+    jam.host.engine.pause();
+    jam.run(1_000);
+    assert_eq!(state(&jam), (nori_engine::State::Paused, false, false));
+    jam.host.engine.play();
+    jam.run(15_000);
+    assert!(state(&jam).1, "{:?}", jam.guests[0].rig.logs.lock());
+    jam.guests[0].listening = false;
+    jam.guests[0].rig.engine.follow(None);
+    jam.run(1_000);
+    assert_eq!(state(&jam), (nori_engine::State::Paused, false, false));
+}
+
 /// How guest `g` said it follows the host, last.
 fn followed(jam: &Jam, g: usize) -> Option<Option<Followed>> {
     jam.guests[g].rig.events.lock().iter().rev().find_map(|(_, e)| match e {
@@ -1162,6 +1218,7 @@ fn a_guest_paused_here_joins_again_where_the_host_is() {
     jam.run(1_000);
     assert_eq!(g.status().state, nori_engine::State::Paused, "paused here");
     assert_eq!(followed(&jam, 0), Some(Some(Followed { playing: true, held: true })));
+    assert!(g.status().held, "its own pause, for the jam's controls");
     let heard = jam.guests[0].rig.card.0.lock().heard.len();
     jam.run(10_000);
     assert_eq!(jam.guests[0].rig.card.0.lock().heard.len(), heard, "silent here");
@@ -1170,6 +1227,7 @@ fn a_guest_paused_here_joins_again_where_the_host_is() {
     g.play();
     jam.run(1_000);
     assert_eq!(followed(&jam, 0), Some(Some(Followed { playing: true, held: false })));
+    assert!(!g.status().held);
     in_step(&mut jam, 1_000, 4_000, 2.5, 5.0);
 }
 

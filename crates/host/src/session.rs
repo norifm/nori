@@ -30,7 +30,7 @@ use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, Cor
 use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
 use nori_look::cover::CoverColours;
 
-use nori_core::remote::{Press, Reach};
+use nori_core::remote::{JamCall, Press, Reach};
 use crate::{db_path, derive, net, save, Fetch, Keeper, Level};
 use nori_remote::wire::Op;
 
@@ -48,6 +48,9 @@ pub enum Said {
     /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
     /// Leave, and says so.
     JamEnded { host: Option<String> },
+    /// Someone new waits for this device to decide in a jam: the client says so, whatever it shows, and
+    /// offers to let them in or accept the song.
+    JamCalled(JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
@@ -1978,7 +1981,7 @@ impl Handle {
             _ => {}
         }
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::MixOut(_)
-                | Event::Buffering(_)) {
+                | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);
         }
     }

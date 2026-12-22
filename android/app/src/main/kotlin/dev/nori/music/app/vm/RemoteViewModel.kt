@@ -59,6 +59,9 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
     /** The jam this phone was a guest in ended, by its host's name if seen; the phone's own profile is open again. */
     val ended = remotes.ended
 
+    /** Someone new waits for this phone to decide in its jam. */
+    val called = remotes.called
+
     /** The device playing while it is not this phone (Remotes.mirror). */
     val mirror: StateFlow<dev.nori.music.ffi.Mirror?> = remotes.mirror
     /** Where the music plays (the core's `destination`): what the devices list lights. */
@@ -179,6 +182,13 @@ class RemoteViewModel(app: Application) : NoriViewModel(app) {
 
     /** Lets [member], who knocks under Ask me first, into the jam, or turns them away. */
     fun admit(member: String, yes: Boolean) = jamAct(Op.Admit(member, yes))
+
+    /** Yes to [call], from the message that said it: lets them in, or accepts the song. */
+    fun answer(call: dev.nori.music.ffi.JamCall) = when (call) {
+        is dev.nori.music.ffi.JamCall.Knock -> admit(call.member, true)
+        is dev.nori.music.ffi.JamCall.Song -> call.request?.let { accept(it, true) }
+    }
+
     fun jamAutoAccept(on: Boolean) = remotes.jamAutoAccept(on)
 
     /** A jam op from here: the host's own, or a guest's sent to the host. */

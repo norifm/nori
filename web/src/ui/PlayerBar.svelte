@@ -35,11 +35,13 @@
       <button class="art" aria-label={s.title} onclick={() => (ui.full = true)}><Cover src={s.cover} radius="14px" /></button>
       <div class="text">
         <span class="title clip">{s.title}</span>
+        {#if remote.jam?.call}<button class="held clip" onclick={() => showing !== "queue" && ui.show("queue")}>{W.jamCall(remote.jam.call)}</button>{:else}
         <span class="sub clip">
-          {#if remote.guestAudio === "HostPaused"}{W.jamHostPaused}{:else}
+          {#if remote.guestAudio === "HostPaused"}{W.jamHostPaused}{:else if remote.jam?.musicWaits}{W.waitingForServer}{:else}
           {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{s.album}</a>{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
           {/if}
         </span>
+        {/if}
         {#if player.held}<button class="held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     {:else}
@@ -120,6 +122,7 @@
   .held {
     font-size: 12px;
     font-weight: 600;
+    line-height: 16px;
     text-align: left;
     color: var(--accent);
   }

@@ -144,6 +144,10 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 /** What the session's lyrics view shows for the song heard (`LyricsNow`): looked up, failed, found. */
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
+/** Who waits for this browser to decide in its jam (the core's `JamCall`): someone at the door, or a song
+ * asked for. `request`: the one accepted right from the message. */
+export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number | null };
+
 export type Jam = {
   start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
@@ -159,12 +163,16 @@ export type Jam = {
   autoAccept: boolean;
   listening: string | null;
   audio: "Muted" | "Listening" | "Paused" | "HostPaused" | null;
+  /** The network does not bring the Jam's song here: tried again until it does. */
+  musicWaits: boolean;
   asks: boolean;
   /** What this guest can do now, as decided by the core. No controls until the host answers. */
   controls: { playPause: boolean; skip: boolean; seek: boolean; reorder: boolean; volume: boolean } | null;
   askFirst: boolean;
   /** Who knocks under Ask me first, for the host and its admins. */
   knocking: { id: string; name: string }[];
+  /** Who waits for this browser to decide, the first of them. */
+  call: JamCall | null;
   /** This guest waits to be let in. */
   waiting: boolean;
   /** Who joined is known: a guest hears it once it is in. */

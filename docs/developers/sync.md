@@ -927,8 +927,12 @@ Each client draws a jam from `JamView` the same way. `JamView::note` is the one 
 the one that matters most (`JamNote`: waiting to be let in, the host gone, paused by the host, the host's
 plugin needed away from its network, or for the host why guests can't listen). `JamView::admits` says whether this device lets in who knocks under Ask
 me first (`knocking`): the host and its admins. `JamView::lists_people` says whether to show who joined: a
-guest waiting outside does not know. Kotlin reaches them through `jam_note`, `jam_admits` and
-`jam_lists_people`. `Core::library_waits` says why a page of the library can't be read yet: its files are
+guest waiting outside does not know. `JamView::call` is who waits for this device to decide (`JamCall`:
+someone knocking, or a song asked for); the devices list says it in place of how many joined. Someone new
+also reaches `RemoteShown::jam_called`, once: a client says so wherever the app is, with a button that lets
+them in or accepts the song. A song asked for while others wait is no news. Android posts a notification
+while the app is out of sight. Kotlin reaches the view's words through `jam_note`, `jam_admits`,
+`jam_lists_people` and `jam_call`. `Core::library_waits` says why a page of the library can't be read yet: its files are
 on another device, or the host has yet to let this guest in. Show that instead of the page, and read the
 page once it is over.
 The start sheet sets Ask me first, listening along, remote songs and Show to people nearby before the

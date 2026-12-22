@@ -56,6 +56,8 @@ pub struct Shown {
     pub knocking: Vec<JamPerson>,
     /// The line under the jam's header ([`JamView::note`]).
     pub note: String,
+    /// Who waits for this computer to decide, for the devices' row ([`JamView::call`]).
+    pub calling: String,
 }
 
 pub fn shown(v: &JamView) -> Shown {
@@ -70,6 +72,7 @@ pub fn shown(v: &JamView) -> Shown {
     let people: Vec<JamPerson> = v.listeners().map(|m| person(m, words::jam_role(m.role).into())).collect();
     let knocking = if v.admits() { v.knocking.iter().map(|m| person(m, words::jam_knocking(&m.name))).collect() } else { Vec::new() };
     let note = v.note().map_or_else(String::new, |n| words::jam_note(&n));
+    let calling = v.call().map_or_else(String::new, |c| words::jam_call(&c));
     let asks = v
         .asks()
         .map(|p| JamAsk {
@@ -83,11 +86,12 @@ pub fn shown(v: &JamView) -> Shown {
     let asked = if v.hosting { HashSet::new() } else { v.asks().map(|p| p.song.id.clone()).collect() };
     let listening = if v.lists_people() { words::jam_listening(people.len()) } else { String::new() };
     let strip = match () {
+        _ if !calling.is_empty() => words::jam_called(&calling),
         _ if v.hosting => words::jam_strip(people.len()),
         _ if v.lists_people() => words::jam_guest_strip(&host, people.len()),
         _ => words::jam_outside(v.waiting),
     };
-    Shown { strip, listening, people, asks, host, asked, knocking, note }
+    Shown { strip, listening, people, asks, host, asked, knocking, note, calling }
 }
 
 /// The invite link as a QR code, a pixel a module (app.slint scales it up unsmoothed).
@@ -145,7 +149,7 @@ mod tests {
         let s = shown(&v);
         let people: Vec<(&str, &str, bool)> = s.people.iter().map(|p| (p.name.as_str(), p.initial.as_str(), p.admin)).collect();
         assert_eq!(people, [("gus", "G", false), ("Dee", "D", true)], "the host is not among the listeners");
-        assert_eq!((s.strip.as_str(), s.listening.as_str()), ("Jam · 2 joined", "2 joined"));
+        assert_eq!((s.strip.as_str(), s.listening.as_str(), s.calling.as_str()), ("Jam · Gus asked for “Wish”", "2 joined", "Gus asked for “Wish”"));
         let asks: Vec<(&str, &str, &str, bool)> = s.asks.iter().map(|a| (a.request.as_str(), a.title.as_str(), a.line.as_str(), !a.note.is_empty())).collect();
         assert_eq!(asks, [("7", "Wish", "Asked by Gus", true), ("12000000000", "Blue", "Asked by Dee", false)], "only the provider's song says it is downloaded");
         assert_eq!(s.asks[0].art, "al-Wish");
