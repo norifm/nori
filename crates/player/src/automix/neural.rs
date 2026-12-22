@@ -1,5 +1,5 @@
-//! The optional end reader shares a log-mel input between Nori's rhythm model
-//! and Beat This! small0 (Foscarin, Schlüter and Widmer, ISMIR 2024).
+//! The optional end reader. Nori's own rhythm model follows the beats and bars of the
+//! minute at either end of a song, where a mix may happen.
 
 mod network;
 mod rhythm;
@@ -14,17 +14,14 @@ use super::{beats::MixEnd, tempo};
 use super::mel::{Bank, MELS};
 
 pub(crate) const FPS: f64 = 50.0;
-/// Frames read at once: 30 s, the model's training length.
+/// The most frames the model reads at once: 30 s.
 pub const WINDOW: usize = 1500;
-/// Frames at each edge of a chunk the model was not trained to answer for.
-pub(crate) const BORDER: usize = 6;
-/// Frames per model run: a window plus a border of silence either side.
-pub const CHUNK: usize = WINDOW + 2 * BORDER;
-/// The most frames read of one end: two runs of the model. A minute's last frame, centered on its cut edge, would be a
-/// third run for that frame alone.
-const READ_FRAMES: usize = 2 * WINDOW;
+/// Frames at each edge of a window that another window answers for, where the song goes on.
+pub(crate) const BORDER: usize = 50;
+/// The most frames read of one end: what two windows cover.
+const READ_FRAMES: usize = 2 * WINDOW - 2 * BORDER;
 const MODEL_RATE: f64 = 22050.0;
-/// torchaudio's `MelSpectrogram` with Beat This!'s settings; FFT length and hop scale with the rate (near 22 kHz)
+/// torchaudio's `MelSpectrogram` with the settings the model was trained on; FFT length and hop scale with the rate (near 22 kHz)
 /// so frames stay 46 ms long, 50 a second.
 pub struct LogMel {
     n_fft: usize,
@@ -94,19 +91,8 @@ pub(crate) fn decimate(x: &[f32], rate: u32) -> (Vec<f32>, f64) {
     (x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect(), rate as f64 / k as f64)
 }
 
-/// The small0 model, expanded once for the lifetime of an analysis worker.
-pub struct BeatThis(Box<network::Network>);
-
-/// Chunk starts over `n` frames, as beat_this's `split_piece`: overlapping by twice the border, from a border
-/// before the stretch to a border after it.
-fn chunk_starts(n: usize, chunk: usize) -> Vec<isize> {
-    let (n, c, b) = (n as isize, chunk as isize, BORDER as isize);
-    let mut starts: Vec<isize> = (-b..(n - b).max(-b + 1)).step_by((c - 2 * b) as usize).collect();
-    if n > c - 2 * b {
-        *starts.last_mut().expect("at least one") = n - (c - b);
-    }
-    starts
-}
+/// The rhythm model. Its weights stay packed in the executable.
+pub struct RhythmModel(Box<network::Network>);
 
 /// Beats and downbeats of one window, seconds from the window's first frame.
 #[derive(Debug, Default, Clone)]
@@ -136,60 +122,9 @@ fn peaks(logits: &[f32]) -> Vec<f64> {
     out
 }
 
-impl BeatThis {
+impl RhythmModel {
     pub fn bundled() -> Self {
         Self(Box::new(network::Network::load()))
-    }
-
-    /// Beat and downbeat logits per frame of `mel`, from the first chunk answering for each; outside is silence.
-    pub fn logits(&self, mel: &[[f32; MELS]]) -> (Vec<f32>, Vec<f32>) {
-        self.read(mel, network::TimeKeys::All)
-    }
-
-    fn read(&self, mel: &[[f32; MELS]], keys: network::TimeKeys) -> (Vec<f32>, Vec<f32>) {
-        let (n, c) = (mel.len(), CHUNK);
-        if n == 0 {
-            return (Vec::new(), Vec::new());
-        }
-        let mut beat = vec![f32::NAN; n];
-        let mut down = vec![f32::NAN; n];
-        for s in chunk_starts(n, c) {
-            let mut input = vec![0f32; c * MELS];
-            for (k, row) in input.as_chunks_mut::<MELS>().0.iter_mut().enumerate() {
-                let t = s + k as isize;
-                if t >= 0 && (t as usize) < n {
-                    row.copy_from_slice(&mel[t as usize]);
-                }
-            }
-            let out = self.0.run(input, keys);
-            for (k, pair) in out.as_chunks::<2>().0.iter().enumerate().take(c - BORDER).skip(BORDER) {
-                let t = s + k as isize;
-                if t >= 0 && (t as usize) < n && beat[t as usize].is_nan() {
-                    beat[t as usize] = pair[0];
-                    down[t as usize] = pair[1];
-                }
-            }
-        }
-        for v in beat.iter_mut().chain(down.iter_mut()) {
-            if v.is_nan() {
-                *v = -1000.0;
-            }
-        }
-        (beat, down)
-    }
-
-    /// Beats and downbeats of one window; border frames are dropped unless at the song's edge. Downbeats snap to
-    /// the nearest beat.
-    pub fn track(&self, mel: &[[f32; MELS]], song_start: bool, song_end: bool) -> Tracked {
-        let (mut beat, mut down) = self.logits(mel);
-        let n = beat.len();
-        for i in 0..n {
-            if (!song_start && i < BORDER) || (!song_end && i + BORDER >= n) {
-                beat[i] = -1000.0;
-                down[i] = -1000.0;
-            }
-        }
-        Tracked::from_peaks(&beat, &down)
     }
 }
 
@@ -205,15 +140,15 @@ impl Tracked {
     }
 }
 
-impl BeatThis {
+impl RhythmModel {
     /// Beats and downbeats of one end of a song (`x` mono at `rate`), seconds from its first sample: the first
     /// `READ_FRAMES` frames of an intro or the last of an outro; the cut edge counts as the song's edge.
     pub fn track_window(&self, x: &[f32], rate: u32, intro: bool) -> Tracked {
-        self.track_end(x, rate, if intro { MixEnd::Intro } else { MixEnd::Outro }, false).0
+        self.track_end(x, rate, if intro { MixEnd::Intro } else { MixEnd::Outro }).0
     }
 
     /// Only a window with both borders intact can also serve the opposite end.
-    pub(super) fn track_end(&self, x: &[f32], rate: u32, end: MixEnd, both: bool) -> (Tracked, bool) {
+    pub(super) fn track_end(&self, x: &[f32], rate: u32, end: MixEnd) -> (Tracked, bool) {
         if rate < FPS as u32 || x.is_empty() {
             return (Tracked::default(), false);
         }
@@ -222,7 +157,7 @@ impl BeatThis {
         let n = mel.len();
         let from = if end == MixEnd::Intro { 0 } else { n.saturating_sub(READ_FRAMES) };
         let whole = n <= READ_FRAMES;
-        let mut t = self.estimate(&mel[from..(from + READ_FRAMES).min(n)], end, whole, both);
+        let mut t = self.estimate(&mel[from..(from + READ_FRAMES).min(n)], end, whole);
         let shift = from as f64 / FPS;
         t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += shift);
         (t, whole)
@@ -328,11 +263,12 @@ mod tests {
     }
 
     #[test]
-    fn bundled_model_matches_small0_on_a_four_beat_pattern() {
+    fn bundled_model_hears_beats_and_bars_in_a_drum_pattern() {
         // Two-frame bass pulses at 120 BPM. Alternate a snare and accent every fourth pulse.
-        let mut mel = vec![[0.; MELS]; WINDOW];
-        for frame in (0..WINDOW).step_by(25) {
-            for row in &mut mel[frame..frame + 2] {
+        let mut mel = vec![[0.; MELS]; WINDOW + 700];
+        for frame in (0..mel.len()).step_by(25) {
+            let end = mel.len().min(frame + 2);
+            for row in &mut mel[frame..end] {
                 row[..16].fill(6.);
                 if frame % 50 == 25 {
                     row[50..104].fill(4.);
@@ -342,42 +278,21 @@ mod tests {
                 }
             }
         }
-        let (beat, down) = BeatThis::bundled().logits(&mel);
-        // Reference scores from small0's ONNX graph. Allow for different SIMD rounding.
-        for (frame, b, d) in [(1, 3.93641, -7.34186), (51, 5.99198, 6.06261), (751, 7.26486, 6.78040), (1475, 2.91920, -7.43014)] {
-            assert!((beat[frame] - b).abs() < 0.001, "beat at {frame}: {}", beat[frame]);
-            assert!((down[frame] - d).abs() < 0.001, "downbeat at {frame}: {}", down[frame]);
+        let t = RhythmModel::bundled().estimate(&mel, MixEnd::Intro, true);
+        let near = |times: &[f64], frame: usize| times.iter().any(|t| (t * FPS - frame as f64).abs() < 1.5);
+        for frame in (100..mel.len() - 25).step_by(25) {
+            assert!(near(&t.beats, frame), "no beat at frame {frame}: {:?}", t.beats);
+            assert_eq!(near(&t.downbeats, frame), frame % 100 == 0, "bar start at frame {frame}");
         }
-        let expected: Vec<_> = (51..WINDOW).step_by(100).map(|i| i as f64 / FPS).collect();
-        assert_eq!(peaks(&down), expected);
     }
 
     #[test]
-    fn a_frame_at_eof_does_not_cost_another_model_window() {
+    fn a_whole_read_is_two_runs_of_the_model() {
         let mel = LogMel::new(MODEL_RATE);
-        let samples = vec![0.0; WINDOW * mel.hop + 1];
-        let runs = |n| chunk_starts(mel.tracking_frames(&samples[..n]).len(), CHUNK).len();
-        assert_eq!(runs(samples.len() - 2), 1);
-        assert_eq!(runs(samples.len() - 1), 1);
-        assert_eq!(runs(samples.len()), 2, "the last center now has a sample");
-    }
-
-    /// As beat_this's split_piece; every frame of any stretch is answered for.
-    #[test]
-    fn chunks_cover_window() {
-        assert_eq!(chunk_starts(WINDOW, CHUNK), vec![-6]);
-        assert_eq!(chunk_starts(1500, 512), vec![-6, 494, 994]);
-        assert_eq!(chunk_starts(1500, 1500), vec![-6, 6]);
-        let read = ((crate::automix::beats::READ_MS as f64 / 1000.0 * FPS) as usize + 1).min(READ_FRAMES);
-        assert_eq!(chunk_starts(read, CHUNK).len(), 2, "a whole read is two runs of the model");
-        for c in [512, CHUNK] {
-            for n in [1, 40, 499, 500, 501, 1234, 1500] {
-                let starts = chunk_starts(n, c);
-                for t in 0..n as isize {
-                    assert!(starts.iter().any(|s| t >= s + BORDER as isize && t < s + (c - BORDER) as isize), "frame {t} of {n}");
-                }
-            }
-        }
+        let samples = vec![0.; crate::automix::beats::READ_MS as usize * MODEL_RATE as usize / 1000];
+        // The centered transform adds a frame at EOF that no sample belongs to.
+        assert_eq!(mel.frames(&samples).len(), READ_FRAMES + 1);
+        assert_eq!(mel.tracking_frames(&samples).len(), READ_FRAMES);
     }
 
     #[test]

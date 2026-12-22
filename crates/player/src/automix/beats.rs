@@ -15,8 +15,8 @@ pub const GRID_CHECKED: i32 = 1;
 /// The second pass supplied the grid.
 pub const GRID_NEURAL: i32 = 2;
 
-/// Read a minute to cover the tempo curve and up to 16-bar phrases.
-pub(crate) const READ_MS: i64 = 60_000;
+/// Covers the tempo curve and up to 16-bar phrases. Two runs of the rhythm model read 58 seconds.
+pub(crate) const READ_MS: i64 = 58_000;
 /// Fit a steady grid to the stretch closest to the transition.
 pub(crate) const GRID_MS: i64 = 30_000;
 /// Less music than this at an end is not worth a run.
@@ -361,7 +361,7 @@ impl Ends {
     /// Read each end on demand. On short songs the two cuts can be
     /// identical. Run the network once, still fitting a grid at each end.
     #[cfg(feature = "neural-beats")]
-    pub fn reader<'a>(&'a mut self, model: &'a super::neural::BeatThis, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
+    pub fn reader<'a>(&'a mut self, model: &'a super::neural::RhythmModel, row: &'a TrackAnalysis) -> impl FnMut(MixEnd) -> EndRead + 'a {
         let rate = self.rate.max(1);
         let whole = self.total <= self.ring.len() as u64;
         let mut outro = None;
@@ -387,13 +387,13 @@ impl Ends {
 /// Read one end of a song. The mono samples in `x` start `from_ms` into the file.
 /// Keep beats over the full cut and fit a grid to the [`GRID_MS`] next to the mix.
 #[cfg(feature = "neural-beats")]
-pub fn read(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
+pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64) -> EndRead {
     read_window(model, x, rate, end, from_ms, false).0
 }
 
 #[cfg(feature = "neural-beats")]
-fn read_window(model: &super::neural::BeatThis, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
-    let (mut t, whole) = model.track_end(x, rate, end, both);
+fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
+    let (mut t, whole) = model.track_end(x, rate, end);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
@@ -594,16 +594,16 @@ mod tests {
     #[test]
     fn windows_and_ends() {
         let r = row();
-        assert_eq!(window(&r, MixEnd::Intro, (0, 90_000)), Some((1_500, 61_500)));
-        assert_eq!(window(&r, MixEnd::Outro, (100_000, 200_000)), Some((138_000, 198_000)));
+        assert_eq!(window(&r, MixEnd::Intro, (0, 90_000)), Some((1_500, 59_500)));
+        assert_eq!(window(&r, MixEnd::Outro, (100_000, 200_000)), Some((140_000, 198_000)));
         assert_eq!(window(&r, MixEnd::Intro, (0, 20_000)), Some((1_500, 20_000)));
         assert_eq!(window(&r, MixEnd::Outro, (0, 30_000)), None);
         // Before a closing breakdown, where a mix leaves.
-        assert_eq!(window(&TrackAnalysis { exit_ms: 180_000, ..r.clone() }, MixEnd::Outro, (110_000, 200_000)), Some((120_000, 180_000)));
+        assert_eq!(window(&TrackAnalysis { exit_ms: 180_000, ..r.clone() }, MixEnd::Outro, (110_000, 200_000)), Some((122_000, 180_000)));
         let coda = TrackAnalysis { exit_ms: 190_000, vocal_end_ms: 197_900, ..r.clone() };
-        assert_eq!(window(&coda, MixEnd::Outro, (110_000, 200_000)), Some((138_000, 198_000)));
+        assert_eq!(window(&coda, MixEnd::Outro, (110_000, 200_000)), Some((140_000, 198_000)));
         let stops = TrackAnalysis { vocal_end_ms: 190_100, ..coda };
-        assert_eq!(window(&stops, MixEnd::Outro, (110_000, 200_000)), Some((130_000, 190_000)));
+        assert_eq!(window(&stops, MixEnd::Outro, (110_000, 200_000)), Some((132_000, 190_000)));
         assert_eq!(window(&TrackAnalysis { silence_end_ms: 0, ..r }, MixEnd::Intro, (0, 40_000)), None);
 
         // Ends keep head and tail mono decimated.

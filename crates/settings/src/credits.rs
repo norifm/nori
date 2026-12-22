@@ -94,7 +94,6 @@ const CORE: &[Entry] = &[
         "BSD-3-Clause",
         Some("BSD-3-Clause"),
     ),
-    entry(BEAT_MODEL, &["half"], "half", "Reading the compact beat model", "Kathryn Long and contributors", "MIT or Apache-2.0", MIT),
     entry(
         BEAT_MODEL,
         &["matrixmultiply"],
@@ -372,7 +371,7 @@ const DATA: &[Entry] = &[
         BEAT_MODEL,
         &[],
         "Beat This!",
-        "The small0 model that detects beats and downbeats for Automix",
+        "Teaching Nori's rhythm model to find beats and bars for Automix",
         "Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria (Foscarin, Schlüter and Widmer)",
         "MIT",
         MIT,

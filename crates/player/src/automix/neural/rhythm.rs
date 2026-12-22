@@ -1,92 +1,48 @@
-//! The tempo curve and bar count need up to a minute at each end. Use
-//! the longer Nori estimate throughout and also consult Beat This! on the
-//! 30 seconds closest to the transition. Both reuse one spectrogram.
+//! Read beats and bars over up to a minute at one end of a song. Overlapping windows
+//! share the work so every frame is scored with music on both sides of it.
 
-use super::{network::TimeKeys, BeatThis, Tracked, BORDER, FPS, MELS, WINDOW};
+use super::{RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
 use crate::automix::{beats::MixEnd, detection};
-use std::ops::Range;
 
-// Hops at 22,050 Hz. Training takes the nearest frame from the
-// 50 Hz spectrogram on the compact network's 512-sample clock.
-const SOURCE: usize = 441;
-const TARGET: usize = 512;
-
-fn input(mel: &[[f32; MELS]]) -> Vec<[u8; MELS / 2]> {
-    (0..mel.len())
-        .map_while(|i| mel.get((i * TARGET + SOURCE / 2) / SOURCE))
-        .map(|row| {
-            std::array::from_fn(|b| {
-                // Pool magnitudes before compressing them, as in the first pass.
-                let a = row[2 * b].exp();
-                let b = row[2 * b + 1].exp();
-                ((0.5 * (a + b)).ln() * 24.).round() as u8
-            })
+/// Where each window starts and which of its frames to keep. Neighbors overlap by two borders.
+fn windows(n: usize) -> Vec<(usize, std::ops::Range<usize>)> {
+    let step = WINDOW - 2 * BORDER;
+    let count = n.saturating_sub(2 * BORDER).div_ceil(step).max(1);
+    let start = |i: usize| if i + 1 == count { n.saturating_sub(WINDOW) } else { i * step };
+    (0..count)
+        .map(|i| {
+            let from = if i == 0 { 0 } else { start(i) + BORDER };
+            let to = if i + 1 == count { n } else { start(i + 1) + BORDER };
+            (start(i), from..to)
         })
         .collect()
-}
-
-fn coverage(n: usize, end: MixEnd, shared: bool) -> Range<usize> {
-    // When both ends share a cut, cover both with the same pair of reads.
-    // Avoid a second run for a trailing fraction of a second.
-    if shared && n > WINDOW + FPS as usize {
-        return 0..n;
-    }
-    match end {
-        MixEnd::Intro => 0..n.min(WINDOW),
-        MixEnd::Outro => n.saturating_sub(WINDOW)..n,
-    }
-}
-
-fn weight(cut: &Range<usize>, i: usize, n: usize) -> f32 {
-    if !cut.contains(&i) {
-        return 0.;
-    }
-    // Fade out the shorter window's vote over its final second. There
-    // is no change in evidence at a real song boundary.
-    let first = if cut.start == 0 { 1. } else { (i - cut.start) as f32 / FPS as f32 };
-    let last = if cut.end == n { 1. } else { (cut.end - i - 1) as f32 / FPS as f32 };
-    0.5 * first.min(last).min(1.)
 }
 
 fn probability(logit: f32) -> f32 {
     1. / (1. + (-logit).exp())
 }
 
-impl BeatThis {
-    pub(super) fn estimate(&self, mel: &[[f32; MELS]], end: MixEnd, whole: bool, both: bool) -> Tracked {
-        let n = mel.len();
-        if n == 0 {
-            return Tracked::default();
+impl RhythmModel {
+    /// Beat and bar logits for every frame.
+    pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(mel.len());
+        for (start, keep) in windows(mel.len()) {
+            let scores = self.0.run(&mel[start..mel.len().min(start + WINDOW)]);
+            out.extend(&scores[keep.start - start..keep.end - start]);
         }
-        // Release one network's scratch buffers before running the other.
-        let long = detection::rhythm(&input(mel));
-        let cut = coverage(n, end, both && whole);
-        let (beat, bar) = self.read(&mel[cut.clone()], TimeKeys::Multiscale);
-        let mut scores = Vec::with_capacity(n);
-        for i in 0..n {
-            if !whole && match end {
-                MixEnd::Intro => i + BORDER >= n,
-                MixEnd::Outro => i < BORDER,
-            } {
-                scores.push([0., 0.]);
-                continue;
-            }
-            // Interpolate logits in time, then combine probabilities. The
-            // two models have different logit scales.
-            let t = (i * SOURCE) as f64 / TARGET as f64;
-            let a = (t as usize).min(long.len() - 1);
-            let b = (a + 1).min(long.len() - 1);
-            let w = weight(&cut, i, n);
-            scores.push(std::array::from_fn(|k| {
-                let left = long[a][k + 1];
-                let p = probability(left + (long[b][k + 1] - left) * t.fract() as f32);
-                if w == 0. {
-                    return p;
-                }
-                let at = i - cut.start;
-                let local = if k == 0 { beat[at] } else { bar[at] };
-                p + w * (probability(local) - p)
-            }));
+        out
+    }
+
+    /// `whole` says that both edges are the song's own and not cuts through it.
+    pub(super) fn estimate(&self, mel: &[[f32; MELS]], end: MixEnd, whole: bool) -> Tracked {
+        let n = mel.len();
+        let mut scores = self.logits(mel);
+        for (i, row) in scores.iter_mut().enumerate() {
+            let cut = match end {
+                MixEnd::Intro => i + EDGE >= n,
+                MixEnd::Outro => i < EDGE,
+            };
+            *row = if cut && !whole { [0.; 2] } else { row.map(probability) };
         }
         if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
             Tracked { beats, downbeats }
@@ -98,41 +54,28 @@ impl BeatThis {
     }
 }
 
+/// Frames beside a cut that may hold half an attack.
+const EDGE: usize = 6;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn sample_the_512_clock_without_a_trailing_frame() {
-        let mut mel = [[0.; MELS]; 513];
-        for (i, row) in mel.iter_mut().enumerate() {
-            row.fill((i % 173) as f32 / 24.);
-        }
-        for n in 0..=mel.len() {
-            let actual = input(&mel[..n]);
-            for (i, row) in actual.iter().enumerate() {
-                let t = (i as f64 * 512. / 441.).round() as usize;
-                assert_eq!(row[0], (t % 173) as u8);
+    fn windows_cover_each_frame_once_with_music_around_the_seams() {
+        for n in (0..2 * WINDOW + 10).chain([5_000, 9_999]) {
+            let all = windows(n);
+            let mut next = 0;
+            for (i, (start, keep)) in all.iter().enumerate() {
+                assert_eq!(keep.start, next, "{n} frames");
+                assert!(keep.end <= n && keep.end - start <= WINDOW, "{n} frames");
+                assert!(i == 0 || keep.start - start >= BORDER, "{n} frames");
+                assert!(i + 1 == all.len() || start + WINDOW - keep.end >= BORDER, "{n} frames");
+                next = keep.end;
             }
-            assert!((actual.len() as f64 * 512. / 441.).round() as usize >= n);
+            assert_eq!(next, n);
         }
-    }
-
-    #[test]
-    fn the_near_window_ends_gradually_without_a_repeated_read() {
-        let n = WINDOW * 2;
-        let intro = coverage(n, MixEnd::Intro, false);
-        let outro = coverage(n, MixEnd::Outro, false);
-        assert_eq!(intro, 0..WINDOW);
-        assert_eq!(outro, WINDOW..n);
-        for i in 0..n {
-            assert_eq!(weight(&intro, i, n), weight(&outro, n - 1 - i, n));
-        }
-        assert_eq!(weight(&intro, 0, n), 0.5);
-        assert_eq!(weight(&intro, WINDOW - 26, n), 0.25);
-        assert_eq!(weight(&intro, WINDOW - 1, n), 0.);
-        assert_eq!(weight(&intro, WINDOW, n), 0.);
-        assert_eq!(coverage(WINDOW + 1, MixEnd::Intro, true), 0..WINDOW);
-        assert_eq!(coverage(n, MixEnd::Intro, true), 0..n);
+        assert_eq!(windows(WINDOW).len(), 1);
+        assert_eq!(windows(super::super::READ_FRAMES).len(), 2);
     }
 }

@@ -115,9 +115,8 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 36 uses joint voice and rhythm estimates for the vocal curve,
-/// bar profiles, beat lists and transition grids.
-pub const ANALYSIS_VERSION: i32 = 36;
+/// Version 37 reads the beats, bars and grid of each end with Nori's own rhythm model.
+pub const ANALYSIS_VERSION: i32 = 37;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;

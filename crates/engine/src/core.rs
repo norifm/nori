@@ -1598,7 +1598,7 @@ impl Drop for Model<'_> {
 
 struct BeatModel {
     #[cfg(feature = "neural-beats")]
-    tracker: nori_player::automix::neural::BeatThis,
+    tracker: nori_player::automix::neural::RhythmModel,
 }
 
 #[cfg(feature = "neural-beats")]
@@ -1609,7 +1609,7 @@ impl Models {
             return model;
         }
         let before = nori_core::heap::live_bytes();
-        let tracker = nori_player::automix::neural::BeatThis::bundled();
+        let tracker = nori_player::automix::neural::RhythmModel::bundled();
         let bytes = before.zip(nori_core::heap::live_bytes()).map_or(1, |(a, b)| (b - a).max(1) as u64);
         let model = Arc::new(BeatModel { tracker });
         *current = LoadedModel { model: Arc::downgrade(&model), bytes };

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{self, Ends, MixEnd};
-use nori_player::automix::neural::BeatThis;
+use nori_player::automix::neural::RhythmModel;
 
 struct Peak;
 
@@ -112,7 +112,7 @@ fn pieces(secs: usize, mut each: impl FnMut(&[f32])) {
 }
 
 /// One song measured with the model, as the measurer does it: the peak of each step over what was live before it.
-fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
+fn measure(model: &RhythmModel, secs: usize) -> [isize; 3] {
     let base = mark();
     let mut a = Analyzer::new(44_100, secs as u64 * 1000);
     let mut ends = Ends::new(44_100);
@@ -131,7 +131,7 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
         let g = read(end);
         let first = g.beats.first().unwrap().at_ms;
         let last = g.beats.last().unwrap().at_ms;
-        assert!(first < from + 1_000 && last > to - 1_000 && to - from == 60_000, "{end:?} tracked {first}..{last} ms");
+        assert!(first < from + 1_000 && last > to - 1_000 && to - from == 58_000, "{end:?} tracked {first}..{last} ms");
         assert!(g.grid.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
         windows += 1;
     }
@@ -143,9 +143,9 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     [decoded, run, left]
 }
 
-/// Even at exactly 60 seconds both reads cover the same recording.
+/// Even at exactly 58 seconds both reads cover the same recording.
 /// Fit the first and last 30 seconds separately on the shared predictions.
-fn short_song(model: &BeatThis, secs: usize) {
+fn short_song(model: &RhythmModel, secs: usize) {
     let mut ends = Ends::new(44_100);
     pieces(secs, |x| ends.feed(x, 2));
     let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
@@ -191,7 +191,7 @@ fn beat_model_heap_is_bounded() {
         eprintln!("resident {resident:.1} MiB before the model");
     }
     let base = mark();
-    let model = BeatThis::bundled();
+    let model = RhythmModel::bundled();
     let loaded = LIVE.load(Ordering::Relaxed) - base;
     let load_peak = peak() - base;
     eprintln!("model: {:.1} MiB held once loaded, {:.1} MiB at the peak of loading", mb(loaded), mb(load_peak));
@@ -215,11 +215,11 @@ fn beat_model_heap_is_bounded() {
         }
     }
     short_song(&model, 40);
-    short_song(&model, 60);
+    short_song(&model, 58);
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));
     assert!(after < 1 << 20, "model retained {:.1} MiB after drop", mb(after));
-    // The model's run does not grow with the song: both windows are 60 s whatever its length.
+    // The model's run does not grow with the song: both windows are 58 s whatever its length.
     assert!((runs[1] - runs[0]).abs() < 4 << 20, "a longer song costs the model no more: {runs:?}");
 }
