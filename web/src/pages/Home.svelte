@@ -68,14 +68,14 @@
 </script>
 
 <Page libraryPage title={W.listenNow} sketch="Home" ready={!!page.data} error={page.error}>
-  {#snippet head()}{#key route.visit}<Continue />{/key}{/snippet}
   {#if folder.waits}
     <div class="group again"><button class="group-row" id="folder-again" onclick={() => void folder.allow()}><Icon name="folder" /><span class="words"><span>{W.folderAgain(folder.name)}</span></span><Icon name="nav-arrow-right" /></button></div>
   {/if}
+  {#key route.visit}<Continue />{/key}
   {#if mixes.length}
     <section class="shelf" data-row="ForYou">
       <SectionTitle title={W.forYou} />
-      <Shelf count={mixes.length} least={176}>
+      <Shelf count={mixes.length}>
         {#each mixes as m, ki (keyAt(mixes, ki, (m) => m.id))}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
       </Shelf>
     </section>
@@ -98,17 +98,18 @@
     display: grid;
     min-width: 0;
   }
-  /* First row sits closer under the page title so the heading stays anchored to its shelf. */
-  :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
+  /* First row sits closer under the page title, or the card to carry on, so the heading stays anchored to its shelf. */
+  :global(.page-head) + :global(.reads) + .shelf > :global(.section-title),
+  :global(.offer) + .shelf > :global(.section-title) {
     padding-top: 12px;
   }
-  /* The desktop's Home: the first row 22 px under the title (36 under the card to carry on). */
+  /* The desktop's Home: the first row 22 px under the title, or 40 under the card to carry on. */
   @media (min-width: 720px) {
     :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
       padding-top: 6px;
     }
-    :global(#continue) + .shelf > :global(.section-title) {
-      padding-top: 36px;
+    :global(.offer) + .shelf > :global(.section-title) {
+      padding-top: 14px;
     }
   }
 </style>

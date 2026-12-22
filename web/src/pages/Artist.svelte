@@ -95,7 +95,7 @@
       <h2 class="section">{s.name}</h2>
       <Cards albums={s.albums} row />
     {/each}
-    {#if songs.length}<h2 class="section">{W.songs}</h2><SongList {songs} kind="Artist" id={a.id} shown={data?.few} />{/if}
+    {#if songs.length}<h2 class="section">{W.songs}</h2><SongList {songs} kind="Artist" id={a.id} source={a.source} shown={data?.few} />{/if}
     {#if about?.similar.length}<h2 class="section">{W.similarArtists}</h2><Cards artists={about.similar} row />{/if}
   {/if}
 </Page>

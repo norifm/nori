@@ -51,7 +51,7 @@
   </div>
   <div class="middle">
     <Controls />
-    {#if s}<Seek inline covered={ui.full} />{/if}
+    <Seek inline covered={ui.full} />
   </div>
   <div class="right" class:guest={!!remote.jam?.audio}>
     {#if s && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
@@ -81,7 +81,7 @@
     /* The cover sits 6px in; the corner is its 14px corner plus that. */
     padding: 0 12px 0 6px;
     border-radius: 20px;
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
   }
   .song {
     container: song / inline-size;
@@ -130,9 +130,11 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    padding-top: 3px;
   }
   .middle :global(.inline) {
     gap: 8px;
+    margin-top: -3px;
   }
   .middle :global(.time) {
     font-size: 11px;

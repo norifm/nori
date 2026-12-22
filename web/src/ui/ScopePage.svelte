@@ -71,7 +71,7 @@
   {#if alone}
     <SongList {songs} {kind} {id} />
   {:else if shown && scope}
-    <Hero cover={summary?.covers[0]} mosaic={summary?.covers ?? []} pending={!page.data} {title} label={songs.length ? W.listCaption(songs.length, seconds) : ""} playable={songs.length > 0} onplay={play}>
+    <Hero cover={summary?.covers[0]} mosaic={summary?.covers ?? []} collection pending={!page.data} {title} label={songs.length ? W.listCaption(songs.length, seconds) : ""} playable={songs.length > 0} page={id ? { kind, id } : undefined} onplay={play}>
       {#snippet actions()}{@render more()}{/snippet}
     </Hero>
     <!-- Another genre's lists start over: their filter and Find were this one's. -->

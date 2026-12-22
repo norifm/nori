@@ -26,8 +26,9 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel = W.find, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
+  const looksIn = $derived(findLabel ?? W.findIn(section ? W.librarySections[section] : title));
   const waiting = $derived(libraryPage || section ? remote.libraryWaits : null);
   const starting = $derived(!!waiting && remote.needsPlayer && !player.onDemand);
   $effect(() => {
@@ -77,14 +78,14 @@
 {#snippet findControl()}
   {#if find !== undefined}
     {#if ui.wide}
-      <FindField bind:value={find} label={findLabel} />
+      <FindField bind:value={find} label={looksIn} />
     {:else if finding}
       <div class="finding">
-        <FindField bind:value={find} label={findLabel} bind:input={field} close={() => toggleFind(false)} />
+        <FindField bind:value={find} label={looksIn} bind:input={field} close={() => toggleFind(false)} />
         <button class="glyph quiet close-find" aria-label={W.close} title={W.close} onclick={() => toggleFind(false)}><Icon name="xmark" /></button>
       </div>
     {:else}
-      <button class="glyph quiet find-button" bind:this={trigger} aria-label={findLabel} title={findLabel} onclick={() => toggleFind(true)}><Icon name="search" /></button>
+      <button class="glyph quiet find-button" bind:this={trigger} aria-label={looksIn} title={looksIn} onclick={() => toggleFind(true)}><Icon name="search" /></button>
     {/if}
   {/if}
 {/snippet}
@@ -123,11 +124,7 @@
               </div>
             {/if}
             {@render head?.()}
-            {#if section}
-              <div class="find-room">{@render findControl()}</div>
-            {:else}
-              {@render findControl()}
-            {/if}
+            {@render findControl()}
           </div>
         {/if}
       {/if}
@@ -177,7 +174,7 @@
   .page:has(:global(.illustrated)) .back,
   .page:has(:global(.illustrated)) .navi-btn {
     background: var(--glass);
-    border: var(--hairline) solid var(--outline);
+    border: var(--hairline) solid var(--chrome);
     -webkit-backdrop-filter: var(--frost);
     backdrop-filter: var(--frost);
     width: 38px;
@@ -234,16 +231,6 @@
   .head-end:empty {
     display: none;
   }
-  .head-end:has(:global(#continue)) {
-    order: 2;
-    width: 100%;
-    min-width: 0;
-  }
-  @media (min-width: 860px) {
-    .head-end:has(:global(#continue)) {
-      width: min(54%, 540px);
-    }
-  }
   h1 {
     font-size: 34px;
     line-height: 42px;
@@ -260,12 +247,6 @@
   .places {
     display: flex;
     gap: 8px;
-  }
-  /* Hold the room of Find (a field, or a phone's glyph) on every Library tab, so Places stay put on All, which has none. */
-  .find-room {
-    display: flex;
-    align-items: center;
-    width: 226px;
   }
   /* A tab still reading: its sketch stands where its rows will, under the room of the list's bar (.list-bar). */
   .library > :global(.reads > .sketch) {
@@ -302,9 +283,6 @@
       margin-inline-start: auto;
       gap: 0;
     }
-    .find-room {
-      width: 48px;
-    }
     h1 {
       font-size: 31px;
       line-height: 40px;
@@ -317,8 +295,7 @@
     .library-head h1 {
       font-size: 28px;
     }
-    .library-head .head-end .glyph,
-    .find-room {
+    .library-head .head-end .glyph {
       width: 40px;
     }
   }
@@ -330,14 +307,14 @@
   }
   @media (min-width: 720px) {
     .page-head {
-      margin: -1px 0 17px;
+      margin: 3px 0 13px;
     }
+    /* The Library's title 82 to 133 px down, its tabs under it, then the list's bar at 172. */
     .page-head.library-head {
-      margin-bottom: 10px;
+      margin: -3px 0 1px;
     }
-    /* A page of one column (Settings) stands its title 8 px higher, as the desktop's. */
-    .narrow .page-head {
-      margin-top: -9px;
+    .library-chips .chip {
+      height: 34px;
     }
     h1 {
       line-height: 52px;

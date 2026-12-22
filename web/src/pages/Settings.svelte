@@ -90,7 +90,7 @@
   /** The core's pages but About, which follows Plugins. */
   const pages = $derived((page.data?.names ?? []).filter((n) => n !== "About"));
   const about = $derived(page.data?.names.includes("About") ?? false);
-  const tabs = $derived([["Servers", W.servers], ...pages.map((n) => [n, W.settingsPages[n]?.[0] ?? n]), ["Plugins", W.plugins], ...(about ? [["About", W.settingsPages.About[0]]] : []), ...(page.data?.supported ? [["Support", W.supportTitle]] : [])]);
+  const tabs = $derived([["Servers", W.profiles], ...pages.map((n) => [n, W.settingsPages[n]?.[0] ?? n]), ["Plugins", W.plugins], ...(about ? [["About", W.settingsPages.About[0]]] : []), ...(page.data?.supported ? [["Support", W.supportTitle]] : [])]);
   /** The page's sections the rows draw: Appearance is the look, drawn whole, then the row opening Home's rows. */
   const drawn = $derived((page.data?.sections ?? []).filter((s) => name !== "Look" || s.id === "Home"));
 
@@ -323,7 +323,7 @@
         </span><Icon name="nav-arrow-right" />
       </a>
     {:else}
-      <p class="empty">{W.nothingMatches(query.trim())}</p>
+      <p class="empty">{W.nothingHas(query.trim())}</p>
     {/each}
   </div>
 {/snippet}
@@ -338,7 +338,7 @@
   <!-- One block centered in the page, in the top bar's column: the title, the categories as a rail at its
        left on a wide window (the settings' column ending at its right) and as chips under the title
        otherwise. The rail's first row stands level with the column's first header. -->
-  <Page title={W.settings} narrow bind:find={query} ready={!!page.data} error={page.error}>
+  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error}>
     <div class="framed">
       {#if searching}
         <div class="column">{@render matches()}</div>
@@ -358,10 +358,10 @@
     </div>
   </Page>
 {:else if !name}
-  <Page title={W.settings} narrow bind:find={query} ready={!!page.data} error={page.error}>
+  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error}>
     {#if searching}{@render matches()}{:else}
     <div class="group root">
-      <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.servers}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
+      <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.profiles}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
       {#each pages as n (n)}{@render rootRow(n)}{/each}
       <a class="group-row" href={href("settings", "Plugins")}><Icon name="view-grid" /><span class="words">{W.plugins}</span><Icon name="nav-arrow-right" /></a>
       {#if about}{@render rootRow("About")}{/if}
@@ -372,7 +372,7 @@
 {:else if name === "Support"}
   <Support />
 {:else if name === "Servers"}
-  <Page title={W.servers} back narrow ready={!!page.data} error={page.error}>{@render serversPage()}</Page>
+  <Page title={W.profiles} back narrow ready={!!page.data} error={page.error}>{@render serversPage()}</Page>
 {:else}
   <Page title={W.settingsPages[name]?.[0] ?? name} back narrow ready={!!page.data} error={page.error}>{@render settingsPage()}</Page>
 {/if}
@@ -542,9 +542,13 @@
 {/snippet}
 
 <style>
-  /* The title's words where a category's start, inside its pill. */
-  :global(.page:has(> .framed) > .page-head h1) {
-    padding-left: 14px;
+  /* The title's words where a category's start, inside its pill, and Find as far in at the other end. */
+  :global(.page:has(> .framed) > .page-head) {
+    padding-inline: 14px;
+    margin-bottom: -2px;
+  }
+  :global(.page:has(> .framed) .find) {
+    width: 320px;
   }
   /* The column and both rows follow the sidebar. A folded row takes no space or clicks. */
   :global(.page:has(> .framed)) {
@@ -637,6 +641,9 @@
   }
   .group {
     margin: 0 -4px;
+  }
+  .framed .group {
+    margin-inline: 0;
   }
   .root {
     margin-top: 10px;

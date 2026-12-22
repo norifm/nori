@@ -7,6 +7,7 @@
   import { href } from "../state/route.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
+  import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
   import ReadOn from "../ui/ReadOn.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -31,7 +32,7 @@
       {#if songs.length}<button class="text-action" onclick={() => void clear()}>{W.clearHistory}</button>{/if}
     </span>
   {/snippet}
-  {#if songs.length}<SongList {songs} />{:else}<p class="empty">{W.nothingPlayed}</p>{/if}
+  {#if songs.length}<SongList {songs} />{:else}<Empty icon="clock-rotate-right" title={W.none.History} line={W.noneLine.History} />{/if}
   <ReadOn list={page} />
 </Page>
 

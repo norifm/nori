@@ -77,7 +77,7 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
     background: color-mix(in srgb, var(--page) 85%, transparent);
     color: var(--ink);
     opacity: 0;

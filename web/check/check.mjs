@@ -722,6 +722,17 @@ if (!only || only.includes("play")) {
   expect(firstSoundMs < 1000, "the first Play sounds within a second");
   report.play = { firstSoundMs, song: n.song?.title, codecs: (await facts()).codecs, heardS: Math.round(after.seconds - before.seconds), dry: after.dry - before.dry, underruns: n.underruns };
   expect(after.seconds - before.seconds > 9 && after.dry === before.dry, "ten seconds play without running dry");
+  // The album's Play is Pause while the queue it started sounds: a press pauses there, the next goes on.
+  const pressed = async (state, label) => {
+    await page.click(".hero [data-key-play]");
+    await page.waitForFunction(async (s, l) => JSON.parse(await window.ask("now"))?.state === s && document.querySelector(".hero [data-key-play]").textContent.trim() === l, { timeout: 10000, polling: 100 }, state, label).catch(() => {});
+    const { state: is, id, positionMs } = await now();
+    return { is, id, positionMs, label: await page.$eval(".hero [data-key-play]", (b) => b.textContent.trim()) };
+  };
+  const reads = await page.$eval(".hero [data-key-play]", (b) => b.textContent.trim());
+  const [held, goes] = [await pressed("Paused", "Play"), await pressed("Playing", "Pause")];
+  report.play.press = { reads, held, goes };
+  expect(reads === "Pause" && held.is === "Paused" && held.label === "Play" && goes.is === "Playing" && goes.label === "Pause" && goes.id === n.id && goes.positionMs >= held.positionMs, "an album's Play pauses and resumes the queue it started");
 }
 
 if (!only || only.includes("recolor")) {

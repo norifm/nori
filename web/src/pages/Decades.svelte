@@ -7,7 +7,7 @@
   import { href } from "../state/route.svelte";
   import type { Decade } from "../state/types";
   import { W } from "../words";
-  import Icon from "../ui/Icon.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Lines from "../ui/Lines.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
@@ -49,7 +49,7 @@
     {#if order}<SortButton name={order.name} way={order.way} orders={order.all} labels={W.decadeSorts} ways={W.decadeWays} choose={() => void turn()} />{/if}
   </div>
   {#if decades.length}
-    {#if find.trim() && !kept.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
+    {#if find.trim() && !kept.length}<Empty icon="calendar" title={W.none.Decades} {find} />{/if}
     <Lines lines={kept.map((d) => ({ key: String(d.start), href: href("decade", String(d.start)), name: W.decade(d.start), count: d.songCount }))} />
-  {:else}<p class="empty"><Icon name="calendar" />{W.noDatedSongs}</p>{/if}
+  {:else}<Empty icon="calendar" title={W.none.Decades} line={W.noneLine.Decades} />{/if}
 </Page>

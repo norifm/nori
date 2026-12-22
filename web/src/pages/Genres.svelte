@@ -7,7 +7,7 @@
   import type { Genre } from "../state/types";
   import { W } from "../words";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
-  import Icon from "../ui/Icon.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -20,7 +20,6 @@
 
 <Page bind:find section="Genres" sketch="Genres" ready={!!page.data} error={page.error}>
   <CollectionOrder {page} labels={W.genreSorts} />
-  {#if !page.data?.length}<p class="empty"><Icon name="view-grid" />{W.noGenres}</p>
-  {:else if find.trim() && !kept.rows.length}<p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>{/if}
+  {#if !kept.rows.length}<Empty icon="view-grid" title={W.none.Genres} line={W.noneYet} find={page.data?.length ? find : ""} />{/if}
   <Lines lines={kept.rows.map((g) => ({ key: g.name, href: href("genre", g.name), name: g.name, count: g.songCount }))} />
 </Page>

@@ -517,6 +517,17 @@ button.group-row:active:enabled {
   margin-inline-start: auto;
 }
 
+/* A bare glyph at the end of a list's bar (Shuffle), as tall as its chips. */
+.glyph.bar-glyph {
+  width: 34px;
+  height: 34px;
+}
+
+.bar-glyph .icon {
+  width: 22px;
+  height: 22px;
+}
+
 @media (max-width: 539px) {
   .list-tools button > span {
     display: none;
@@ -1088,6 +1099,9 @@ input[type="range"].range::-moz-range-thumb {
   :root,
   .tinted {
     --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+  .list-bar {
+    margin-bottom: 14px;
   }
   /* 52 px under the shelf before it, which ends 6 px under its cards. */
   .section-title {

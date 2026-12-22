@@ -8,7 +8,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
-  import Icon from "../ui/Icon.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
@@ -52,14 +52,5 @@
   {#if first.data?.playlists}<Cards playlists={first.data.playlists} />
   {:else if songs.length}<SongList {songs} />
   {:else if albums.length}<Cards {albums} />
-  {:else if first.data !== undefined}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>{/if}
+  {:else if first.data !== undefined}<Empty icon="compact-disc" title={W.none.Albums} line={W.noneYet} />{/if}
 </Page>
-
-<style>
-  .empty {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink2);
-  }
-</style>

@@ -190,7 +190,7 @@
     background: var(--glass);
     -webkit-backdrop-filter: var(--frost);
     backdrop-filter: var(--frost);
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
     color: var(--ink);
   }
   .close :global(.icon) {

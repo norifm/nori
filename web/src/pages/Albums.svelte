@@ -1,8 +1,8 @@
 <script lang="ts">
   // Every album, in the order picked, under a bar: the order and which way it runs, which drops the core's
   // others (`album_order`; the one left last when the address names none, kept by the core), and the Filter
-  // (only the favorites, in that order, and the tags), a chip for each part on; Shuffle (random albums, each
-  // whole) and a field finding albums by name or artist as it is typed head the page. Then the albums: a
+  // (only the favorites, in that order, and the tags), a chip for each part on, and Shuffle (random albums, each
+  // whole) at its end; a field finding albums by name or artist as it is typed heads the page. Then the albums: a
   // grid, or a shelf per artist in the Artist order. With `scope`, a genre's or a decade's page's (ScopePage):
   // the same grid locked to it, the Filter offering its albums' tags, the field after the page's `lead`, no
   // Shuffle; `top` names the page for a check.
@@ -57,7 +57,7 @@
   }
 </script>
 
-<Page bind:find={filter} findLabel={W.filterAlbums} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
+<Page bind:find={filter} findLabel={W.findIn(W.albums)} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
   {#if sort}
     <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
@@ -68,7 +68,7 @@
           </button>
           {#if !scope}
             <div class="list-tools">
-              <button aria-label={W.shuffle} title={W.shuffle} class="pill quiet small" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
+              <button aria-label={W.shuffle} title={W.shuffle} class="glyph bar-glyph" onclick={() => void player.shuffleLibrary(true)}><Icon name="shuffle" /></button>
             </div>
           {/if}
           {#if favorites}

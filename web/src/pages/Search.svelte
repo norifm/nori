@@ -20,6 +20,7 @@
   import { come, go, lift, rise, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
+  import Empty from "../ui/Empty.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
@@ -110,8 +111,8 @@
   }
 </script>
 
-<!-- Before a search, a narrow page: in the top bar's column, as the desktop's. -->
-<Page libraryPage title={W.search} narrow>
+<!-- Before a search, a narrow page: in the top bar's column, as the desktop's, whose field there names it. -->
+<Page libraryPage title={ui.wide ? "" : W.search} narrow>
   {#if !ui.wide}
     <label class="field search-field box"><Icon name="search" /><input bind:this={field} type="search" placeholder={W.searchHint} aria-label={W.search} value={route.arg} oninput={(e) => searchFor(e.currentTarget.value)} onkeydown={(e) => e.key === "Enter" && (remember(), e.currentTarget.blur())} /></label>
   {/if}
@@ -127,13 +128,13 @@
       </ul>
     {/if}
     {#if browse?.genres.length}
-      <SectionTitle title={W.librarySections.Genres} href={href("genres")} />
+      <div class="way-in"><SectionTitle title={W.librarySections.Genres} href={href("genres")} /></div>
       <div class="genres">
         {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}<GenreTile genre={g} />{/each}
       </div>
     {/if}
     {#if browse?.decades.length}
-      <SectionTitle title={W.librarySections.Decades} href={href("decades")} />
+      <div class="way-in"><SectionTitle title={W.librarySections.Decades} href={href("decades")} /></div>
       <div class="decades-rail">
         {#each browse.decades as d (d.start)}
           <a class="decade-stop" href={href("decade", String(d.start))}>
@@ -159,7 +160,7 @@
       {#key v.kind ?? c?.href ?? c?.songKey}
         <div in:come out:go>
           {#if v.state === "nothing"}
-            <p class="empty"><Icon name="search" />{W.noResults}</p>
+            <Empty icon="search" title={W.noResults} />
           {:else if v.kind === null}
             {@const songs = items(v, "songs")}
             {#if t || songs.length}
@@ -521,6 +522,29 @@
   .decade-stop:active .axis::before {
     width: 2px;
     background: var(--accent);
+  }
+  /* The desktop's start page: each heading 8 px in with its arrow beside it, 10 px over what it heads. */
+  @media (min-width: 720px) {
+    .busy:not(.more) {
+      margin-bottom: -2px;
+    }
+    .way-in :global(.section-title),
+    .recent-head :global(.section-title) {
+      justify-content: flex-start;
+      gap: 14px;
+      padding: 28px 8px 10px;
+    }
+    .way-in :global(.section-title > span) {
+      flex: none;
+    }
+    :global(.reads + .way-in > .section-title),
+    :global(.reads + .recent-head > .section-title) {
+      padding-top: 0;
+    }
+    .decades-rail {
+      margin: 0;
+      padding-inline: 8px;
+    }
   }
   .recent-head {
     display: flex;
