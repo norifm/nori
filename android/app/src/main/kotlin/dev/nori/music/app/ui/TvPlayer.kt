@@ -213,7 +213,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                     }
                     // Down from the seek bar lands on play, not on whichever glyph sits under its middle.
                     // The bar keeps its line [PLAYER_GUTTER] in from its own edges, and that line ends at the others'.
-                    Box(Modifier.padding(horizontal = TV_EDGE - PLAYER_GUTTER).then(if (state.offersPlayPause) Modifier.focusProperties { down = sheet.play } else Modifier)) {
+                    Box(Modifier.padding(horizontal = TV_EDGE - PLAYER_GUTTER).then(if (state.offersPlayPause || state.guestAudio != null) Modifier.focusProperties { down = sheet.play } else Modifier)) {
                         if (radio) LookText(
                             say.playerLive, { look.color(CoverLook.ACCENT) },
                             Modifier.padding(horizontal = PLAYER_GUTTER, vertical = 12.dp),
@@ -224,7 +224,10 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                         // Out by a glyph's inset in its target, so the first and last glyphs end where the bar does.
                         Row(Modifier.fillMaxWidth().padding(start = TV_EDGE - GLYPH_INSET, end = TV_EDGE - GLYPH_INSET, top = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                             if (state.offersSkip) TvButton(Iconoir.RewindSolid, say.previous, 34.dp, ink) { vm.previous() }
-                            if (state.offersPlayPause) IconButton(vm::toggle, Modifier.remoteFocus().size(64.dp).focusRequester(sheet.play)) {
+                            val play = Modifier.remoteFocus().size(64.dp).focusRequester(sheet.play)
+                            val audio = state.guestAudio
+                            if (audio != null) JamAudioButton(audio, 52.dp, ink, play)
+                            else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                                 PlayPauseGlyph(state.playing, state.buffering, 52.dp, 22.dp, ink)
                             }
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }

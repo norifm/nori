@@ -31,6 +31,8 @@ pub mod update;
 pub mod support;
 pub mod remote;
 pub mod jam_pick;
+pub mod jam_share;
+pub mod moved;
 pub mod destination;
 pub mod providers;
 pub mod scrobblers;
@@ -71,6 +73,7 @@ pub use nori_backup as backup;
 #[cfg(feature = "cert")]
 pub use nori_cert as cert;
 pub use nori_local as local;
+pub use nori_sync as sync;
 pub use nori_devices::{autoeq, onboard_eq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
@@ -148,24 +151,17 @@ pub(crate) struct Account {
 
 pub(crate) enum Secret {
     /// An API key.
-    Key(String),
+    Key,
     /// A password, which Navidrome's own API also logs in with.
     Password(String),
 }
 
 impl Account {
-    /// What the LAN's remote control proves the account with.
-    pub(crate) fn proof(&self) -> &str {
-        match &self.secret {
-            Secret::Key(s) | Secret::Password(s) => s,
-        }
-    }
-
     /// The user and password Navidrome's own API logs in with; None with an API key.
     pub(crate) fn login(&self) -> Option<(String, String)> {
         match &self.secret {
             Secret::Password(p) => Some((self.user.clone(), p.clone())),
-            Secret::Key(_) => None,
+            Secret::Key => None,
         }
     }
 }
@@ -211,6 +207,9 @@ pub struct Core {
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
     cache_revision: AtomicU64,
+    /// Scopes paired-library validators to this open database.
+    #[cfg(not(target_arch = "wasm32"))]
+    favorites_version: Mutex<Option<Box<providers::local::favorites::FavoritesVersion>>>,
     /// When this session last let Home draw other random albums ([`Core::random_draws_renewed`]), in
     /// milliseconds; 0 before it did.
     draws_renewed_ms: std::sync::atomic::AtomicI64,
@@ -429,6 +428,8 @@ impl Core {
             ratings: Mutex::default(),
             remote: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            favorites_version: Default::default(),
             draws_renewed_ms: Default::default(),
             kept: Mutex::default(),
             asking: Default::default(),
@@ -760,13 +761,22 @@ impl Core {
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
         c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
+        self.stale_kept(prefix);
+        Ok(())
+    }
+
+    /// Paired pages live only in memory. A confirmed press needs no database write here.
+    pub(crate) fn stale_kept(&self, prefix: &str) {
         self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = kept.at.min(0));
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Invalidate just this playlist. Keep the edit time for sources without their own.
     pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
+        self.playlist_updated(key, deleted, None)
+    }
+
+    pub(crate) fn playlist_updated(&self, key: &str, deleted: bool, row: Option<nori_remote::wire::PlaylistRow>) -> Result<()> {
         let c = self.db.lock();
         let edit = format!("edited:{key}");
         if deleted {
@@ -775,10 +785,16 @@ impl Core {
             db::kv_put(&c, &edit, &db::now_ms().to_string())?;
         }
         c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
-        if let Some(kept) = self.kept.lock().get_mut(key) {
+        let mut pages = self.kept.lock();
+        let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if let Some(row) = row {
+            let Some(kept) = pages.remove(key) else { return Ok(()) };
+            drop(pages);
+            drop(c);
+            self.edit_kept_playlist(key, kept, row, revision)?;
+        } else if let Some(kept) = pages.get_mut(key) {
             kept.at = 0;
         }
-        self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

@@ -75,7 +75,7 @@ objc2-core-bluetooth = { version = "0.3", optional = true, default-features = fa
 dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # A profile of a provider without remote control, for the session's tests.
@@ -89,6 +89,8 @@ nori-testdir = { path = "../testdir" }
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # A cover too large for the media controls, made in the test (remote.rs).
 image-webp = "0.2"
+# A sync server in memory, which my devices in the tests are grouped through.
+nori-sync = { path = "../sync", features = ["testing"] }
 
 # The media controls' cover read by Windows' own decoder (remote.rs).
 [target.'cfg(target_os = "windows")'.dev-dependencies]

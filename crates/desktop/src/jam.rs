@@ -10,31 +10,69 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{words, JamAsk, JamPerson};
 
+/// A jam's settings as the start sheet sets them, before it starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Choice {
+    pub ask_first: bool,
+    pub along: bool,
+    pub remote_songs: bool,
+    pub nearby: bool,
+}
+
+impl Choice {
+    /// What a jam starts with.
+    pub const STARTED: Choice = Choice { ask_first: false, along: true, remote_songs: false, nearby: false };
+
+    /// Sets what differs from [`Choice::STARTED`] on the jam `r` just opened.
+    pub fn apply(self, r: &std::sync::Arc<nori_core::remote::Remote>) {
+        if self.ask_first != Self::STARTED.ask_first {
+            r.clone().jam_ask_first(self.ask_first);
+        }
+        if self.along != Self::STARTED.along {
+            r.clone().jam_along(self.along);
+        }
+        if self.remote_songs != Self::STARTED.remote_songs {
+            r.clone().jam_remote_songs(self.remote_songs);
+        }
+        if self.nearby != Self::STARTED.nearby {
+            r.clone().jam_nearby(self.nearby);
+        }
+    }
+}
+
 /// What the panels show of a jam.
 pub struct Shown {
     pub people: Vec<JamPerson>,
     /// The host's: every request waiting; a guest's: its own.
     pub asks: Vec<JamAsk>,
     pub strip: String,
+    /// How many joined; empty while a guest does not know (it waits to be let in).
     pub listening: String,
     /// The host's name.
     pub host: String,
     /// The songs a guest asked for that wait for the host.
     pub asked: HashSet<String>,
+    /// Who knocks under Ask me first, for the host and its admins.
+    pub knocking: Vec<JamPerson>,
+    /// The line under the jam's header ([`JamView::note`]).
+    pub note: String,
+    /// Who waits for this computer to decide, for the devices' row ([`JamView::call`]).
+    pub calling: String,
 }
 
 pub fn shown(v: &JamView) -> Shown {
     let host = v.host().to_string();
-    let people: Vec<JamPerson> = v
-        .listeners()
-        .map(|m| JamPerson {
-            id: m.id.as_str().into(),
-            name: m.name.as_str().into(),
-            initial: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
-            role: words::jam_role(m.role).into(),
-            admin: m.role == Role::Admin,
-        })
-        .collect();
+    let person = |m: &nori_core::remote::wire::JamMember, role: String| JamPerson {
+        id: m.id.as_str().into(),
+        name: m.name.as_str().into(),
+        initial: m.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+        role: role.into(),
+        admin: m.role == Role::Admin,
+    };
+    let people: Vec<JamPerson> = v.listeners().map(|m| person(m, words::jam_role(m.role).into())).collect();
+    let knocking = if v.admits() { v.knocking.iter().map(|m| person(m, words::jam_knocking(&m.name))).collect() } else { Vec::new() };
+    let note = v.note().map_or_else(String::new, |n| words::jam_note(&n));
+    let calling = v.call().map_or_else(String::new, |c| words::jam_call(&c));
     let asks = v
         .asks()
         .map(|p| JamAsk {
@@ -46,8 +84,14 @@ pub fn shown(v: &JamView) -> Shown {
         })
         .collect();
     let asked = if v.hosting { HashSet::new() } else { v.asks().map(|p| p.song.id.clone()).collect() };
-    let strip = if v.hosting { words::jam_strip(people.len()) } else { words::jam_guest_strip(&host, people.len()) };
-    Shown { strip, listening: words::jam_listening(people.len()), people, asks, host, asked }
+    let listening = if v.lists_people() { words::jam_listening(people.len()) } else { String::new() };
+    let strip = match () {
+        _ if !calling.is_empty() => words::jam_called(&calling),
+        _ if v.hosting => words::jam_strip(people.len()),
+        _ if v.lists_people() => words::jam_guest_strip(&host, people.len()),
+        _ => words::jam_outside(v.waiting),
+    };
+    Shown { strip, listening, people, asks, host, asked, knocking, note, calling }
 }
 
 /// The invite link as a QR code, a pixel a module (app.slint scales it up unsmoothed).
@@ -93,11 +137,19 @@ mod tests {
             refused: None,
             along: true,
             listening: nori_core::remote::Listening::Watching,
+            ask_first: false,
+            nearby: false,
+            knocking: Vec::new(),
+            guests: nori_core::remote::JamGuests::Listen,
+            waiting: false,
+            host_gone: false,
+            unplayable: Vec::new(),
+            needs_plugin: None,
         };
         let s = shown(&v);
         let people: Vec<(&str, &str, bool)> = s.people.iter().map(|p| (p.name.as_str(), p.initial.as_str(), p.admin)).collect();
         assert_eq!(people, [("gus", "G", false), ("Dee", "D", true)], "the host is not among the listeners");
-        assert_eq!((s.strip.as_str(), s.listening.as_str()), ("Jam · 2 listening", "2 listening"));
+        assert_eq!((s.strip.as_str(), s.listening.as_str(), s.calling.as_str()), ("Jam · Gus asked for “Wish”", "2 joined", "Gus asked for “Wish”"));
         let asks: Vec<(&str, &str, &str, bool)> = s.asks.iter().map(|a| (a.request.as_str(), a.title.as_str(), a.line.as_str(), !a.note.is_empty())).collect();
         assert_eq!(asks, [("7", "Wish", "Asked by Gus", true), ("12000000000", "Blue", "Asked by Dee", false)], "only the provider's song says it is downloaded");
         assert_eq!(s.asks[0].art, "al-Wish");
@@ -126,9 +178,17 @@ mod tests {
             refused: None,
             along: false,
             listening: nori_core::remote::Listening::Watching,
+            ask_first: false,
+            nearby: false,
+            knocking: Vec::new(),
+            guests: nori_core::remote::JamGuests::Listen,
+            waiting: false,
+            host_gone: false,
+            unplayable: Vec::new(),
+            needs_plugin: None,
         };
         let s = shown(&v);
-        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 2 listening"));
+        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 2 joined"));
         let asks: Vec<(&str, &str, bool)> = s.asks.iter().map(|a| (a.title.as_str(), a.line.as_str(), a.note.is_empty())).collect();
         assert_eq!(asks, [("X", "Waiting for Desk", true)], "only its own, with nothing to accept");
         assert_eq!(s.asked, HashSet::from(["x".to_string()]));

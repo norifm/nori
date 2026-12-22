@@ -53,7 +53,7 @@ pub struct Client {
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
     /// Told the profile's second address, so covers are keyed alike through both.
-    covers: Arc<crate::covers::CoverNet>,
+    pub(crate) covers: Arc<crate::covers::CoverNet>,
 }
 
 /// Changes made here the server has not taken.
@@ -161,7 +161,10 @@ impl Client {
     pub async fn write(&self, w: Write) -> NetResult<()> {
         let (stale, playlist) = self.stale(&w);
         let deleted = matches!(w, Write::DeletePlaylist { .. });
-        let starred = if let Write::Star { kind, .. } = &w { Some(*kind) } else { None };
+        let starred = match &w {
+            Write::Star { kind, id, on } => Some((*kind, self.core.paired_files().then(|| (id.clone(), *on)))),
+            _ => None,
+        };
         self.core.provider().write(self, w).await?;
         if let Some(key) = playlist {
             self.core.playlist_written(&key, deleted)?;
@@ -169,8 +172,8 @@ impl Client {
         for s in stale {
             self.core.cache_stale(s)?;
         }
-        if let Some(kind) = starred {
-            self.star_moved(kind)?;
+        if let Some((kind, mark)) = starred {
+            self.star_moved(kind, mark)?;
         }
         Ok(())
     }

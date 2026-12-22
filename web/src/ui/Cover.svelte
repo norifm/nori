@@ -6,6 +6,7 @@
   // centered on the corner's arc so its edge follows the corner; on a round cover, inside its edge. `mosaic`:
   // covers drawn as a mix's in its place, for an item with no picture of its own (the core's).
   import type { Profile } from "../state/types";
+  import { jamCover } from "../state/jamCover";
   import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
   import ProfileMark from "./ProfileMark.svelte";
@@ -14,7 +15,16 @@
 </script>
 
 <div class="cover" style:border-radius={round ? "50%" : radius} style:--corner={round ? "11px" : radius}>
-  {#if mosaic.length}<Mosaic covers={mosaic} />{:else if src}<img {src} alt="" loading="lazy" decoding="async" />{:else}<Icon name={fallback} />{/if}
+  {#if mosaic.length}
+    <Mosaic covers={mosaic} />
+  {:else if src?.startsWith("nori-jam://")}
+    <Icon name={fallback} />
+    {#key src}<img use:jamCover={src} hidden alt="" decoding="async" />{/key}
+  {:else if src}
+    <img {src} alt="" loading="lazy" decoding="async" />
+  {:else}
+    <Icon name={fallback} />
+  {/if}
   {#if mark}<span class="source" class:round title={mark.label} data-source={mark.id}><ProfileMark icon={mark.icon} letter={mark.letter} kind={mark.kind} picture={mark.picture} side={16} /></span>{/if}
 </div>
 

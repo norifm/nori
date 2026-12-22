@@ -84,6 +84,10 @@ fun StoredPrefs.serverList() = ServerList(servers, activeServerId)
 
 fun StoredPrefs.withServers(list: ServerList) = copy(servers = list.servers, activeServerId = list.activeServerId)
 
+/** A dialog can outlive the row that opened it. Apply only its edit to the saved profile. */
+internal fun ServerList.editedProfile(id: String, edit: (SavedServer) -> SavedServer) =
+    copy(servers = servers.map { if (it.id == id) edit(it) else it })
+
 /**
  * The settings are the core's (`settings_store.rs`): it reads them once, keeps them and writes them to
  * the app's database whenever they change. The playback service needs them synchronously on start,
@@ -152,7 +156,28 @@ class Settings(private val context: Context) {
     private val _effects = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 16)
     val effects: kotlinx.coroutines.flow.SharedFlow<Int> = _effects
 
-    fun update(change: (StoredPrefs) -> StoredPrefs) = put(change(state.value))
+    /** The change can run again if sync updated the profiles before the screen caught up. */
+    @Synchronized
+    fun update(change: (StoredPrefs) -> StoredPrefs) {
+        var before = state.value
+        while (true) {
+            val next = change(before)
+            if (next == before) {
+                if (before !== state.value) reload()
+                return
+            }
+            val edited = next.activeServerId != before.activeServerId || next.servers != before.servers
+            val effect = core.putIfProfiles(next, if (edited) before.serverList() else null)
+            if (effect == null) {
+                before = core.current() ?: return
+                continue
+            }
+            // The core first: anything reacting to the new value reads it from there.
+            set { next }
+            if (effect != 0u) _effects.tryEmit(effect.toInt())
+            return
+        }
+    }
 
     /** Where a band crosses to the core and back; one for the settings, taken in turn. */
     private val band = FloatArray(5)
@@ -206,8 +231,13 @@ class Settings(private val context: Context) {
     /**
      * A change by name the core has already kept (`setting_set`): taken in here, and nothing sent back.
      */
+    @Synchronized
     fun took(change: SettingChange) {
-        set { change.prefs }
+        val next = change.prefs
+        val before = state.value
+        // A sync notification can overtake a change returned from a background thread.
+        val current = if (before.servers != next.servers || before.activeServerId != next.activeServerId) core.current() ?: next else next
+        set { current }
         if (change.effect != 0u) _effects.tryEmit(change.effect.toInt())
     }
 
@@ -241,13 +271,10 @@ class Settings(private val context: Context) {
     /** Saved profile [id] removed (`Settings::profile_remove`), as [profilePlaced] writes a move. */
     fun profileRemoved(id: String): ServerList? = core.profileRemove(id)?.let { took(it.change); it.before }
 
-    /** Settings changed here or worked out by the core (a device's sound, a server's list), kept as they are. */
-    fun put(next: StoredPrefs) {
-        if (next == state.value) return
-        // The core first: whatever reacts to the new value (on any thread) reads it from there.
-        val effect = core.put(next)
-        set { next }
-        if (effect != 0u) _effects.tryEmit(effect.toInt())
+    /** The settings the core changed itself (the profiles sync brought): taken in here, nothing sent back. */
+    @Synchronized
+    fun reload() {
+        core.current()?.let { kept -> set { kept } }
     }
 
     /**

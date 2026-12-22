@@ -30,9 +30,13 @@ pub const PLAYER: u32 = 16;
 /// The stream cache's size limit, applied at once.
 pub const CACHE_LIMIT: u32 = 32;
 
+/// Only writes that have not reached this database yet. A queued deletion shadows the old row too.
+type AppWrites = Mutex<HashMap<&'static str, Arc<Option<String>>>>;
+
 /// The open settings and the database they are kept in.
 struct SettingsStore {
     db: Arc<Mutex<Connection>>,
+    pending: Arc<AppWrites>,
     /// The database's path as asked for, and where it is: the in-memory database holding it for the
     /// run when it can't be written ([`db::repair`]).
     asked: String,
@@ -104,6 +108,25 @@ fn migrate_profiles(c: &Connection) -> rusqlite::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Set once, before retiring the old LAN keys. The remote control switch was on by
+/// default and opening the pairing screen alone could create a LAN secret.
+const MOVED_NOTICE: &str = "syncV2Notice";
+
+fn migrate_pairings(c: &mut Connection) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO app_kv(key, value)
+         SELECT ?1, CASE WHEN EXISTS (
+             SELECT 1 FROM app_kv WHERE
+               (key IN ('remoteHostedInvites', 'host.beforeJam', 'syncGroup') AND value <> '')
+               OR (key = 'remotePaired' AND value LIKE '[{%')
+         ) THEN 'due' ELSE 'seen' END",
+        [MOVED_NOTICE],
+    )?;
+    tx.execute("DELETE FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'movedNotice')", [])?;
+    tx.commit()
 }
 
 /// Replaces every stored setting in one transaction.
@@ -184,7 +207,8 @@ impl SettingsStore {
         if legacy {
             migrate_profiles(&c)?;
         }
-        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
+        migrate_pairings(&mut c)?;
+        Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
     /// Replaces the settings with what `make` makes of them and queues the write. Returns the effect
@@ -307,6 +331,9 @@ impl SettingsStore {
     }
 
     fn app_value(&self, key: &str) -> Option<String> {
+        if let Some(value) = self.pending.lock().get(key).cloned() {
+            return value.as_ref().clone();
+        }
         self.db.lock().query_row("SELECT value FROM app_kv WHERE key=?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
 }
@@ -325,10 +352,15 @@ pub struct Settings {
     /// What a repair a profile's core asked for kept in memory for the run, the file held open
     /// elsewhere ([`Settings::repair_now`]); the settings' own database doesn't have it.
     kept_in_memory: Mutex<Option<db::repair::Repair>>,
+    /// Told after each change of the saved profiles, while profile sync runs.
+    profiles_watch: RwLock<Option<ProfilesWatch>>,
 }
 
 /// See [`Settings::watch`].
 pub type Watch = Arc<dyn Fn(&StoredPrefs, &StoredPrefs) + Send + Sync>;
+
+/// See [`Settings::watch_profiles`].
+pub type ProfilesWatch = Arc<dyn Fn() + Send + Sync>;
 
 fn removal_prefix(folder: &str) -> String {
     format!("removeDownload:{}:", json!(folder))
@@ -377,6 +409,12 @@ impl Settings {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Settings {
+    /// A copy of the settings as the user set them, which the settings screens show and edits start
+    /// from; None before they are open. What nori does reads [`Settings::effective`].
+    pub fn current(&self) -> Option<StoredPrefs> {
+        self.with_prefs(StoredPrefs::clone)
+    }
+
     /// Before moving files, make sure the app can find both locations after a restart.
     pub fn download_location_saved(&self) -> bool {
         self.writer.flush();
@@ -483,6 +521,25 @@ impl Settings {
         self.with_store(|s| s.edit(|_| prefs)).unwrap_or(0)
     }
 
+    /// Applies a screen edit only if its saved profiles and selection are current. Sync may
+    /// already have changed them while the notification is waiting for the UI thread. On
+    /// None the client reads the current settings and reapplies just its edit.
+    ///
+    /// For an edit to the profiles themselves, pass the list shown before the edit in
+    /// `before`. Other edits already carry the unchanged list in `prefs`.
+    pub fn put_if_profiles(&self, prefs: StoredPrefs, before: Option<ServerList>) -> Option<u32> {
+        self.with_store(|s| {
+            let (servers, active) = match &before {
+                Some(list) => (&list.servers, &list.active_server_id),
+                None => (&prefs.servers, &prefs.active_server_id),
+            };
+            if *active != s.prefs.active_server_id || *servers != s.prefs.servers {
+                return None;
+            }
+            Some(s.edit(|_| prefs).unwrap_or(0))
+        })
+    }
+
     /// Saved profile `id` moved into a group or out of every group, and the groups it empties, `agreed`,
     /// removed with it ([`crate::settings::servers_profile_placed`]), written at once over the profiles in
     /// the database ([`Settings::profiles_change`]). None when it moves nowhere there: the profiles changed
@@ -568,7 +625,7 @@ impl Settings {
                         Err(e) => alog::info(&format!("settings: could not write: {e}")),
                     }
                 }
-                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), asked, at, files: files.clone(), writer, prefs, writes, written });
+                *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, writes, written });
             }
             Ok::<_, rusqlite::Error>(match moved? {
                 Some(_) => None,
@@ -594,15 +651,21 @@ impl Settings {
     /// Notify the watcher after releasing the settings lock.
     fn write<R>(&self, f: impl FnOnce(&mut Option<SettingsStore>) -> R) -> R {
         let watch = self.watch.read().clone();
+        let profiles_watch = self.profiles_watch.read().clone();
         let mut k = self.kept.write();
         let before = watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.clone()));
+        let servers_before = profiles_watch.as_ref().and_then(|_| Some(k.as_ref()?.prefs.servers.clone()));
         let r = f(&mut k);
         let after = k.as_ref().map(|s| s.prefs.clone());
+        let servers_changed = servers_before.is_some_and(|b| k.as_ref().is_some_and(|s| s.prefs.servers != b));
         drop(k);
         if let (Some(watch), Some(before), Some(after)) = (watch, before, after) {
             if before != after {
                 watch(&before, &after);
             }
+        }
+        if let Some(told) = profiles_watch.filter(|_| servers_changed) {
+            told();
         }
         r
     }
@@ -621,6 +684,12 @@ impl Settings {
         *self.watch.write() = watch;
     }
 
+    /// Tells `watch` after every change of the saved profiles from now on, on the changing thread; None
+    /// stops.
+    pub fn watch_profiles(&self, watch: Option<ProfilesWatch>) {
+        *self.profiles_watch.write() = watch;
+    }
+
     fn with_store<R>(&self, f: impl FnOnce(&mut SettingsStore) -> Option<R>) -> Option<R> {
         self.write(|k| k.as_mut().and_then(f))
     }
@@ -637,20 +706,48 @@ impl Settings {
 
     /// Stores an `app_kv` value on the background thread.
     pub fn keep_app_value(&self, key: &'static str, value: String) {
-        let Some(db) = self.app_db() else { return };
-        self.writer.run(move || {
-            if let Err(e) = db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", params![key, value]) {
-                alog::info(&format!("{key}: could not write: {e}"));
-            }
-        });
+        self.set_app_value(key, Some(value));
+    }
+
+    /// Your devices owes this device its one notice after the update that left octo-fiesta's relay.
+    pub fn moved_notice_due(&self) -> bool {
+        self.app_value(MOVED_NOTICE).as_deref() == Some("due")
+    }
+
+    /// The notice after the update was shown.
+    pub fn moved_notice_seen(&self) {
+        self.keep_app_value(MOVED_NOTICE, "seen".into());
     }
 
     /// Removes an `app_kv` value on the background thread.
     pub fn forget_app_value(&self, key: &'static str) {
-        let Some(db) = self.app_db() else { return };
+        self.set_app_value(key, None);
+    }
+
+    // Reopening a sync session can follow pairing immediately. Let readers see the new group
+    // without waiting for the writer. Compare by identity so an older job cannot clear a later edit.
+    fn set_app_value(&self, key: &'static str, value: Option<String>) {
+        let open = self.kept.read();
+        let Some(store) = open.as_ref() else { return };
+        let (db, pending) = (store.db.clone(), store.pending.clone());
+        let next = Arc::new(value);
+        pending.lock().insert(key, next.clone());
         self.writer.run(move || {
-            if let Err(e) = db.lock().execute("DELETE FROM app_kv WHERE key=?1", [key]) {
-                alog::info(&format!("{key}: could not remove: {e}"));
+            let current = |v: &Arc<Option<String>>| Arc::ptr_eq(v, &next);
+            if !pending.lock().get(key).is_some_and(current) {
+                return;
+            }
+            let result = match next.as_ref() {
+                Some(value) => db.lock().execute("INSERT OR REPLACE INTO app_kv(key, value) VALUES(?1, ?2)", params![key, value]),
+                None => db.lock().execute("DELETE FROM app_kv WHERE key=?1", [key]),
+            };
+            if let Err(e) = result {
+                alog::info(&format!("{key}: could not write: {e}"));
+                return;
+            }
+            let mut writes = pending.lock();
+            if writes.get(key).is_some_and(current) {
+                writes.remove(key);
             }
         });
     }
@@ -700,6 +797,18 @@ impl Settings {
             let s = k.as_mut()?;
             let effect = s.edit(make)?;
             Some(SettingChange { prefs: s.prefs.clone(), server: false, effect })
+        })
+    }
+
+    /// Makes a local edit to the current settings and returns its result, or None before
+    /// opening them. Sync can change profiles between `current` and `put`. Keep the edit
+    /// in memory here and do any I/O or callbacks after it returns.
+    pub fn update<R>(&self, edit: impl FnOnce(&mut StoredPrefs) -> R) -> Option<R> {
+        self.with_store(|store| {
+            let mut next = store.prefs.clone();
+            let result = edit(&mut next);
+            store.edit(|_| next);
+            Some(result)
         })
     }
 
@@ -759,12 +868,6 @@ impl Settings {
     /// None before the settings are open, or with the database in memory.
     pub fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.kept.read().as_ref().and_then(|k| std::path::Path::new(&k.asked).parent().map(std::path::Path::to_path_buf))
-    }
-
-    /// A copy of the settings as the user set them, which the settings screens show and edits start
-    /// from; None before they are open. What nori does reads [`Settings::effective`].
-    pub fn current(&self) -> Option<StoredPrefs> {
-        self.with_prefs(StoredPrefs::clone)
     }
 
     /// `f` applied to the settings as the user set them, without copying them; None before they are open.
@@ -990,6 +1093,33 @@ mod tests {
     }
 
     #[test]
+    fn pending_app_values_belong_to_the_open_database() {
+        let dir = nori_testdir::TempDir::new("settings-pending");
+        let path = dir.join("nori.db").display().to_string();
+        let s = Settings { writer: Writer::held(), ..Settings::default() };
+        let other = Settings::default();
+        s.open(&path).unwrap();
+        other.open(&path).unwrap();
+        s.keep_app_value("group", "one".into());
+        s.forget_app_value("group");
+        s.keep_app_value("group", "two".into());
+        assert_eq!(s.app_value("group").as_deref(), Some("two"));
+        assert_eq!(other.app_value("group"), None);
+        s.writer.flush();
+        assert_eq!(other.app_value("group").as_deref(), Some("two"));
+        s.forget_app_value("group");
+        assert_eq!(s.app_value("group"), None);
+        assert_eq!(other.app_value("group").as_deref(), Some("two"));
+        s.keep_app_value("other", "first database".into());
+        s.open(&dir.join("second.db").display().to_string()).unwrap();
+        assert_eq!(s.app_value("other"), None);
+        s.writer.flush();
+        assert_eq!(other.app_value("group"), None);
+        assert_eq!(other.app_value("other").as_deref(), Some("first database"));
+        assert_eq!(s.app_value("other"), None);
+    }
+
+    #[test]
     fn the_saved_profiles_are_those_written() {
         let dir = nori_testdir::TempDir::new("settings-saved-servers");
         let s = Settings { writer: Writer::held(), ..Settings::default() };
@@ -1023,6 +1153,115 @@ mod tests {
         s.edit(|p| StoredPrefs { servers: Vec::new(), ..p.clone() });
         s.writer.flush();
         assert!(!kept("a-2.png"), "its profile removed");
+    }
+
+    #[test]
+    fn devices_paired_over_the_local_network_are_forgotten_on_opening() {
+        let dir = nori_testdir::TempDir::new("settings-lan-pairings");
+        let s = open(&dir);
+        for key in ["remotePaired", "remoteLanSecret", "syncGroup"] {
+            s.db.lock().execute("INSERT INTO app_kv(key, value) VALUES(?1, 'x')", [key]).unwrap();
+        }
+        drop(s);
+        let s = open(&dir);
+        let kept: Vec<String> = s.db.lock().prepare("SELECT key FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'syncGroup')").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(kept, ["syncGroup"], "a sync pairing stays");
+    }
+
+    #[test]
+    fn only_a_previous_jam_or_pairing_gets_the_upgrade_notice_once() {
+        for (key, value, due) in [
+            ("remoteLanSecret", "opened", false),
+            ("remotePaired", "[]", false),
+            ("remotePaired", r#"[{"id":"desk"}]"#, true),
+            ("remoteHostedInvites", "invite", true),
+            ("host.beforeJam", "home", true),
+            ("syncGroup", "paired", true),
+        ] {
+            let dir = nori_testdir::TempDir::new("settings-moved-notice");
+            let path = dir.join("nori.db").display().to_string();
+            let fresh = Settings::new();
+            fresh.open(&path).unwrap();
+            assert!(!fresh.moved_notice_due());
+            let db = fresh.app_db().unwrap();
+            db.lock().execute("DELETE FROM app_kv WHERE key=?1", [MOVED_NOTICE]).unwrap();
+            db.lock().execute("INSERT INTO app_kv(key, value) VALUES(?1, ?2)", [key, value]).unwrap();
+            drop(db);
+            drop(fresh);
+            let updated = Settings::new();
+            updated.open(&path).unwrap();
+            assert_eq!(updated.moved_notice_due(), due, "{key} {value}");
+            updated.moved_notice_seen();
+            updated.writer.flush();
+            drop(updated);
+            let again = Settings::new();
+            again.open(&path).unwrap();
+            assert!(!again.moved_notice_due(), "shown once, even with {key} still present");
+        }
+    }
+
+    #[test]
+    fn a_settings_screen_cannot_put_back_profiles_that_sync_changed() {
+        let dir = nori_testdir::TempDir::new("settings-screen-edit");
+        let settings = Settings::new();
+        settings.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let server = |id: &str| SavedServer { id: id.into(), name: id.into(), ..Default::default() };
+        let list = |p: &StoredPrefs| ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() };
+        let shown = StoredPrefs { servers: vec![server("Home"), server("Office")], active_server_id: "Home".into(), ..settings.current().unwrap() };
+        settings.put(shown.clone());
+
+        // Sync changed the first profile. The main thread has yet to reload its screen.
+        let mut synced = shown.clone();
+        synced.servers[0].name = "Records".into();
+        settings.put(synced.clone());
+        let toggle = |p: &StoredPrefs| StoredPrefs { offline_mode: !p.offline_mode, ..p.clone() };
+        let stale = settings.put_if_profiles(toggle(&shown), None);
+        assert_eq!(settings.current().unwrap().servers[0].name, "Records");
+        assert_eq!(stale, None);
+        assert!(settings.put_if_profiles(toggle(&synced), None).is_some());
+        assert_eq!(settings.current().unwrap(), toggle(&synced));
+
+        // A profile edit supplies the list it started with. Reapplying it to the current
+        // list keeps both edits and never restores a profile another device removed.
+        let rename = |mut prefs: StoredPrefs| {
+            prefs.servers.last_mut().unwrap().name = "Studio".into();
+            prefs
+        };
+        assert_eq!(settings.put_if_profiles(rename(toggle(&shown)), Some(list(&shown))), None);
+        let fresh = settings.current().unwrap();
+        assert!(settings.put_if_profiles(rename(fresh.clone()), Some(list(&fresh))).is_some());
+        let now = settings.current().unwrap();
+        assert_eq!(now.servers.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Records", "Studio"]);
+        let switched = StoredPrefs { active_server_id: "Office".into(), ..now.clone() };
+        settings.put(switched.clone());
+        assert_eq!(settings.put_if_profiles(toggle(&now), None), None);
+        settings.profile_remove("Home".into()).unwrap().unwrap();
+        assert_eq!(settings.put_if_profiles(toggle(&switched), None), None);
+        let kept = settings.current().unwrap();
+        assert_eq!(kept.active_server_id, "Office");
+        assert_eq!(kept.servers.len(), 1);
+        assert_eq!(kept.servers[0].name, "Studio");
+    }
+
+    #[test]
+    fn the_profiles_watch_hears_changes_of_the_saved_profiles_only() {
+        let dir = nori_testdir::TempDir::new("settings-profiles-watch");
+        let settings = Settings::new();
+        settings.open(&dir.join("nori.db").display().to_string()).unwrap();
+        let told = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = told.clone();
+        settings.watch_profiles(Some(Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })));
+        let with = |name: &str| StoredPrefs { servers: vec![SavedServer { id: "a".into(), name: name.into(), ..Default::default() }], ..settings.current().unwrap() };
+        settings.put(with("Home"));
+        settings.put(StoredPrefs { crossfade_sec: 3, ..settings.current().unwrap() });
+        settings.put(with("Home"));
+        settings.put(with("Music"));
+        assert_eq!(told.load(std::sync::atomic::Ordering::Relaxed), 2, "added, then renamed");
+        settings.watch_profiles(None);
+        settings.put(with("Work"));
+        assert_eq!(told.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     #[test]

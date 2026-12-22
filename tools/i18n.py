@@ -229,7 +229,7 @@ def web_word_literals() -> set[str]:
     skip = {
         "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "Automix",
         "MP3", "Opus", "DJ", "English", "Español", "Polski", "简体中文", "繁體中文", "EUR", "USD", "GBP", "PLN",
-        "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/nori/jam#…",
+        "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/jam#…",
         "user/repo or https://…/index.json",
     }
     in_w = text.find("export const W = localized({")

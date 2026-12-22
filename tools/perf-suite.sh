@@ -61,6 +61,7 @@ trap '[ -n "${vol:-}" ] && adb shell cmd media_session volume --stream 3 --set "
 say "build release"; (cd "$here/.." && ./gradlew :app:assembleRelease -PrustTargets="$abi" -q) || say "WARNING: release build failed, installing whatever is on disk"
 say "install"; adb install -r "$apk" >/dev/null || { adb uninstall $pkg >/dev/null; adb install "$apk" >/dev/null; }
 adb shell pm grant $pkg android.permission.POST_NOTIFICATIONS 2>/dev/null
+adb shell pm grant $pkg android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null
 adb shell cmd package compile -m speed-profile -f $pkg >/dev/null 2>&1
 wake; adb shell am force-stop $pkg; adb shell am start -W -n $pkg/.app.MainActivity >/dev/null; sleep 4
 if "$ui" has "Server URL"; then

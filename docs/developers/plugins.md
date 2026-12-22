@@ -41,6 +41,7 @@ Implement only the methods you need. The SDK supplies defaults for the rest.
 | `lyrics` | An additional lyrics source | None |
 | `scrobbler` | An additional service that receives listening history | None |
 | `notification` | The buttons on Android's media notification and lock screen | None |
+| `account` | The stable id of a provider's signed-in account, for profile sync | `youtube-music`, `soundcloud` |
 
 If your plugin supplies music, see [Implementing a provider](providers.md).
 

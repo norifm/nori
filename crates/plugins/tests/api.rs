@@ -1,10 +1,17 @@
 //! Pin the plugin interfaces so a host update keeps running existing plugins. Changing
 //! `device-state` under API 3 in nori 0.8.0 broke every plugin built before it (issue #143).
 
+use std::sync::Arc;
+
+use crate::common;
+
+use nori_plugins::testing::FIXTURE;
+use nori_plugins::wit::provider::{Page, Profile, Request};
+use nori_plugins::{GuestStreams, Plugins, SignInCopy};
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "a869d702a093924055deee245d8929a8693f3e763150e5bd31ae6a891eff10b1");
+const PINNED: (u32, &str) = (10, "96f316cdf66dcfcd864d85974559fe32729a7f338053b10cfb2f1a5d53144044");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -25,12 +32,39 @@ fn fingerprint() -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new host interface, or an extension point in a world of its own, only changes the fingerprint. Older
-/// hosts detect plugins that call an unlinked interface in `runtime::missing`. Changing an existing record, function or export
+/// A new host interface or optional export in the current world only changes the fingerprint. Older hosts detect plugins that call
+/// an unlinked interface in `runtime::missing`. Changing an existing record, function or export
 /// also requires a new API and rebuilt plugins. See docs/developers/plugin-host.md.
 #[test]
 fn the_wit_is_pinned_to_its_api() {
     let (api, pinned) = PINNED;
     assert_eq!(api, nori_plugins::API, "a new API pins its WIT here");
     assert_eq!(fingerprint(), pinned, "the WIT changed under API {api}: see this test's doc");
+}
+
+/// Plugins built before the optional account export keep signing in separately on each device
+/// and streaming jams on the host's network. New builds can opt in to sharing.
+#[test]
+fn a_plugin_built_before_an_addition_runs_with_its_defaults() {
+    let built = [
+        (nori_plugins::testing::before_account_export(), (SignInCopy::EachDevice, GuestStreams::SameNetwork, None)),
+        (nori_plugins::testing::fixture(""), (SignInCopy::Copied, GuestStreams::GuestLookup, Some("ada-account".to_string()))),
+    ];
+    for (from, said) in built {
+        let dir = nori_testdir::TempDir::new("plugins-addition");
+        let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(common::Noted::default()));
+        let manifest = plugins.install(&from).unwrap();
+        plugins.turn(FIXTURE.into(), true);
+        let worker = plugins.worker(FIXTURE).expect("it runs");
+        let profile = Profile { id: "p".into(), name: "ended".into(), address: String::new(), user: String::new(), password: String::new(), api_key: String::new() };
+        let account = nori_tasks::block_on(worker.call(move |s, x| {
+            x.nori_plugin_provider().call_open(&mut *s, &profile)?;
+            // Its session, ended at opening, is taken up again by a read.
+            let page = x.nori_plugin_provider().call_read(&mut *s, &Request::Artists)?;
+            assert!(matches!(page, Ok(Page::Artists(a)) if a.len() == 2), "it answers");
+            x.call_account_id(s)
+        }));
+        let account = account.expect("its calls went through");
+        assert_eq!((manifest.sign_in_copy, manifest.guest_streams, account), said, "{from:?}");
+    }
 }

@@ -70,12 +70,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Step::Pause => match self.following.as_mut() {
                 Some(f) => {
                     f.hold(true);
+                    self.status.lock().held = true;
                     self.pause(now, self.settings.fade_ms);
                 }
                 None => self.obey(Command::Pause(None), now),
             },
             Step::Resume => match self.following.as_mut() {
-                Some(f) => f.hold(false),
+                Some(f) => {
+                    f.hold(false);
+                    self.status.lock().held = false;
+                }
                 None if self.away.is_some() => self.obey(Command::Play, now),
                 None => self.play(),
             },

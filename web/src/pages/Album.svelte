@@ -48,7 +48,7 @@
   );
 </script>
 
-<Page back narrow sketch="Album" ready={!!a} error={page.error}>
+<Page libraryPage back narrow sketch="Album" ready={!!a} error={page.error}>
   {#if a}
     <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id)}>
       {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}

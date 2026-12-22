@@ -84,13 +84,6 @@ impl Account {
 
     /// Changes the saved profile with `change`, kept when it says it changed something.
     fn keep(&self, change: impl FnOnce(&mut SavedServer) -> bool) -> bool {
-        let settings = &self.0.settings;
-        let Some(mut prefs) = settings.current() else { return false };
-        let Some(s) = prefs.servers.iter_mut().find(|s| s.id == self.0.profile) else { return false };
-        let changed = change(s);
-        if changed {
-            settings.put(prefs);
-        }
-        changed
+        self.0.settings.update(|prefs| prefs.servers.iter_mut().find(|s| s.id == self.0.profile).is_some_and(change)).unwrap_or(false)
     }
 }

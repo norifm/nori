@@ -55,8 +55,9 @@
   /** A profile being added. */
   let adding = $state(false);
   /** Its name, and under it who signs in, or where when that is its name already (the desktop's). */
-  const named = (p: Profile) => p.label || W.subsonic;
+  const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   const line = (p: Profile) => {
+    if (p.elsewhere) return W.libraryElsewhere;
     const base = p.user && p.user !== named(p) ? p.user : p.host;
     return p.kind === "group" ? W.membersLine(p.members) : base;
   };

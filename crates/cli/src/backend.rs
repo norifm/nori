@@ -32,6 +32,19 @@ pub use nori_core::transport::block_on;
 
 /// Everything that wakes the event loop.
 pub enum Msg {
+    /// Sync changed the saved profiles, which the settings now keep.
+    ProfilesSynced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands, the pairing or the group's devices changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// The plugins synced profiles need were installed, or tried.
+    NeededInstalled,
+    /// The notice Your devices owes after the update that left octo-fiesta's relay, if any.
+    Moved(Option<nori_core::moved::MovedNotice>),
+    /// A sign-in was to another account than the one profile sync holds, `name`d when known: it was
+    /// signed out again.
+    OtherAccount(Option<String>),
     Key(KeyEvent),
     /// A mouse event and when the input thread read it: when the user clicked, as near as it can tell.
     Mouse(MouseEvent, Instant),
@@ -77,8 +90,10 @@ pub enum Msg {
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first (`Said::DownloadAsk`).
     DownloadAsk(nori_core::transfers::DownloadAsk),
-    /// The share sheet's link, or None when the server made none.
+    /// The share sheet's link, or None when none was made.
     Shared(Option<String>),
+    /// Where a nori link given to the app leads.
+    SharedAt(nori_core::share::SharedAt),
     /// What syncing the imported playlist did.
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
     /// Imported playlists synced by themselves.
@@ -93,8 +108,6 @@ pub enum Msg {
     Rules,
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Session id opened on its own thread ([`Session::open`]), or why it did not.
     Opened(u64, Box<Result<Session, String>>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
@@ -165,6 +178,12 @@ impl Msg {
     /// A short description for the debug log, without lyrics, pixels or passwords.
     pub fn brief(&self) -> String {
         match self {
+            Msg::ProfilesSynced(s) => format!("profiles synced: {:?}, {} removed", s.active, s.removed.len()),
+            Msg::SyncChanged => "sync changed".into(),
+            Msg::SyncEvent(e) => format!("sync: {e:?}"),
+            Msg::NeededInstalled => "needed plugins installed".into(),
+            Msg::Moved(n) => format!("moved notice: {n:?}"),
+            Msg::OtherAccount(_) => "signed in to another account".into(),
             Msg::Key(k) => format!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind),
             Msg::Mouse(m, _) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),
             Msg::Paste(p) => format!("paste of {} bytes", p.len()),
@@ -192,6 +211,7 @@ impl Msg {
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::DownloadAsk(a) => format!("download ask {a:?}"),
             Msg::Shared(link) => format!("shared: {}", link.is_some()),
+            Msg::SharedAt(at) => format!("a nori link leads {}", if matches!(at, nori_core::share::SharedAt::Here { .. }) { "here" } else { "elsewhere" }),
             Msg::Starred => "star marks".into(),
             Msg::Synced(..) => "playlist synced".into(),
             Msg::Imported => "imported playlists synced".into(),
@@ -205,7 +225,6 @@ impl Msg {
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
             Msg::Opened(id, r) => format!("session {id} opened: {}", r.is_ok()),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
-            Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
@@ -389,6 +408,10 @@ pub struct Open {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
+    /// This device's name, as my other devices and a jam list it.
+    pub name: String,
     pub tx: Sender<Msg>,
 }
 
@@ -431,7 +454,8 @@ impl Session {
             covers: o.images.then(|| nori_covers::Config { kept_dir: Some(o.root.data().join("download-covers")), ..nori_covers::Config::new(o.root.data().join("covers")) }),
             offline: o.offline,
             mpris: o.mpris,
-            kind: nori_core::remote::wire::DeviceKind::Terminal,
+            device: nori_core::remote::RemoteMe { name: o.name, kind: nori_core::remote::wire::DeviceKind::Terminal },
+            sync: o.sync,
             out,
         })?;
         Ok(Session { id, host, tx: o.tx })
@@ -598,17 +622,6 @@ impl Session {
         });
     }
 
-    /// Pairs with the device whose code `link` is; [`Msg::Paired`] says how it went.
-    pub fn pair(&self, link: String) {
-        let Some(r) = self.remote() else { return };
-        let (tx, me) = (self.tx.clone(), self.id);
-        nori_host::spawn("nori-pair", move || {
-            let name = nori_core::remote::pairing_name(link.clone());
-            let paired = block_on(r.pair(link)).map(|d| d.name).map_err(|e| crate::text::pair_failed(e, name.as_deref()));
-            let _ = tx.send(Msg::From(me, Box::new(Msg::Paired(paired))));
-        });
-    }
-
     /// Leaves the jam this guest is in, at once ([`Msg::Left`]); the relay is told on the way.
     pub fn jam_leave(&self) {
         if let Some(r) = self.remote() {
@@ -624,6 +637,7 @@ fn worded(s: Said) -> Option<Msg> {
     Some(match s {
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::Left(crate::text::jam_ended(host.as_deref())),
+        Said::JamCalled(call) => note(crate::text::jam_call(&call), false),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,

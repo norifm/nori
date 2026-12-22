@@ -27,7 +27,8 @@ for how the crates work together and [where to change things](../docs/developers
 | plugins | Wasmtime host, stores, settings overrides, sound stages, plugin pages and what plugins may send to USB devices; the LAN cast host and nori's own DLNA and Chromecast casters |
 | plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
 | sink-protocol | Frames exchanged with deep cast speakers |
-| remote | LAN and relay protocols, device rules and jam membership |
+| remote | LAN protocol, device rules and jam membership |
+| sync | Encrypted pairing, profile sync, remote control and jam rooms |
 | tasks, time | Executors and the shared clock |
 | android | UniFFI, JNI and AudioTrack for the Kotlin client in `android/` |
 | uniffi-jni-runtime, uniffi-bindgen | JNI runtime and Kotlin binding generator |

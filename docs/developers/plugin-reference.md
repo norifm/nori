@@ -5,10 +5,11 @@ to implement them, and [host interfaces](#host-interfaces) to call nori. Before 
 a plugin, check its [package layout](#package), [permissions](#permissions),
 [limits](#limits) and [API version](#api-version).
 
-The contract lives in `wit/`. `plugin.wit` defines the `plugin` world and exports.
-`types.wit`, `host.wit` and `net.wit` define shared types and host calls. The Rust SDK in
-`crates/plugin-sdk` converts names to snake case and appends `_` to Rust keywords, as in
-`settings::override_` and `session::move_`.
+The API is the WIT in `wit/`. `types.wit`, `host.wit` and `net.wit` hold what a plugin calls.
+`plugin.wit` holds what it exports, and two worlds. The `plugin` world is what every plugin of the API
+has. The `current` world adds the extension points added since, and the SDK builds it. The SDK,
+`crates/plugin-sdk`, is that WIT as Rust. WIT names become snake case, and a Rust keyword gets a trailing `_`: `settings::override_`,
+`session::move_`.
 
 ## Manifest
 
@@ -46,6 +47,8 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
 | `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
 | `usb` | `&[UsbFilter]` | Empty | USB audio devices the plugin speaks HID to, and the reports it may send them |
+| `sign_in_copy` | `SignInCopy` | `EachDevice` | Whether a provider's sign-in goes to the person's other devices |
+| `guest_streams` | `GuestStreams` | `SameNetwork` | How a jam's guest gets a provider's songs |
 | `equalizers` | `&[Equalizer]` | Empty | Devices whose own equalizer the plugin speaks for (`onboard-eq`) |
 
 Set `Category::Service` for music sources, `Device` for hardware integrations or
@@ -102,6 +105,33 @@ equalizers: &[Equalizer { id: "example", name: "Example DAC", port: EqualizerPor
 ```
 
 Find the output's name in nori's **Playing on** list. `*` matches any run of characters and case is ignored.
+
+### A provider on other devices
+
+Two fields say what happens to a provider's profile away from the device that added it. A plugin that
+names neither gets the defaults, which are always safe.
+
+`sign_in_copy` is for profile sync, which gives a person's paired devices the same profiles:
+
+| Value | Use it when | What syncs |
+|---|---|---|
+| `SignInCopy::EachDevice` | The service replaces the session, or ends one that two devices use | The profile alone |
+| `SignInCopy::Copied` | The same sign-in works on every device at once | The profile with its password and API key |
+
+With `EachDevice`, each device signs in itself. `Copied` sends only the profile's own fields. What the plugin keeps in its store stays on its device.
+With `EachDevice`, nori accepts a sign-in on another device only for the same account, which the
+`account` extension point names.
+
+`guest_streams` is for a jam with a guest who is not on the host's network:
+
+| Value | Use it when | How the guest gets a song |
+|---|---|---|
+| `GuestStreams::SameNetwork` | Neither of the others holds | Only through the host's device, on its network |
+| `GuestStreams::HostAddress` | The address `provider.source` gives works on any device for hours | The address the host sends |
+| `GuestStreams::GuestLookup` | The address works only for the device that asked, or only for minutes | Its own lookup by the song's id |
+
+With `HostAddress`, a guest who has the plugin looks the song up itself when the address fails. A
+lookup runs signed out. A guest who cannot get a song sees the queue and asks for songs.
 
 ### Menu actions, places and device filters
 
@@ -248,9 +278,14 @@ original input.
 | `lyrics` | `Lyrics` | `lookup` |
 | `scrobbler` | `Scrobbler` | `now-playing`, `scrobble` |
 | `notification` | `Notification` | `buttons` |
+| `account` | `Account` | `id` |
 | `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 
 `slots` also declares `shelf`, `page` and `search`. nori does not call them.
+
+`account.id` names the provider's signed-in account. Its value is the same on every device and does not
+change while the account lives, such as the service's user id. It is never a display name or a handle.
+It answers `None` while signed out.
 
 `lifecycle.start` runs when the plugin is turned on, before any other call. `lifecycle.action` runs for
 an action row, a command, a cast target picked (`cast:<id>`), and a notification button of the

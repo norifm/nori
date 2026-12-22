@@ -40,6 +40,8 @@ For the first frame of Home, read the cached data with `Client::home_kept`. Refr
 individually with `Client::read_refreshed`. See `crates/host/src/pages.rs`. The player and
 system media controls share `Now`, `QueueShown` and `Playback` from `crates/host/src/player.rs`.
 
+Pass the client’s `Syncing` to `Open::sync` for paired remote control and jams. See [Sync](sync.md).
+
 The session can deliver `Said` events on any thread. Dispatch UI updates to the platform's
 UI thread. After `Said::Working`, read `progress` once per second until it returns `None`.
 After `Said::Syncing`, a library sync has started or ended: while `syncing` returns true, read
@@ -342,7 +344,7 @@ Forward platform events to the shared engine and core.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
 - **A long pause.** The engine releases the output and sends `Event::LongPause`. Playback
   reopens the output. Keep the media session and notification until the user closes them.
-  If the app is in the background, `Remote` stops polling the relay but keeps the LAN listener
+  If the app is in the background, `Remote` stops polling a LAN jam host but keeps the LAN listener
   open. Polling resumes when playback starts or the app returns to the foreground. The client
   reports those changes through `played` and `sight`.
 

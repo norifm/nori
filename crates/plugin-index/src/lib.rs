@@ -434,6 +434,7 @@ mod tests {
             cover_sizes: vec![],
             pipes: vec![],
             song_link: None,
+            travel: None,
             usb: vec![],
             equalizers: vec![],
         };
