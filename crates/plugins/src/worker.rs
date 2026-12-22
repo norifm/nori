@@ -172,13 +172,18 @@ impl Worker {
                     };
                     let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone(), code.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
-                    let plugin = Plugin::instantiate(&mut store, component, linker)?;
+                    let instance = linker.instantiate(&mut store, component)?;
+                    let plugin = Plugin::new(&mut store, &instance)?;
+                    if manifest.extends("onboard-eq") {
+                        let equalizer = runtime::equalizer::Equalizer::new(&mut store, &instance)?;
+                        store.data_mut().equalizer = Some(Arc::new(equalizer));
+                    }
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
                         // What it started and never took is no first call's.
                         store.data_mut().started.call_ended();
                         if !manifest.usb.is_empty() {
-                            store.data().usb.let_go(&manifest.id);
+                            store.data().usb.call_ended(&manifest.id);
                         }
                     }
                     Ok(Running { store, plugin })
@@ -376,7 +381,7 @@ fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &P
     let host = r.store.data_mut();
     host.started.call_ended();
     if !host.manifest.usb.is_empty() {
-        host.usb.let_go(&host.id);
+        host.usb.call_ended(&host.id);
     }
     match called {
         Ok(v) => Some(v),

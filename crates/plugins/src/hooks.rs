@@ -105,6 +105,7 @@ impl Plugins {
         self.rehear();
         self.wake_again();
         self.rewatch();
+        self.equalizers_changed();
     }
 
     /// The hooks heard, after the enabled plugins changed or a caster's cast started or ended; the

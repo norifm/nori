@@ -369,8 +369,9 @@ impl Settings {
         let audio = if held.stages != layer.stages || held.preparing != layer.preparing || sound(was) != sound(now) { APPLY_AUDIO } else { 0 };
         let mix = if was.mix != now.mix { REPLAN } else { 0 };
         let settings = self.with_prefs(|p| effects(&effective(p, &held.overrides), &effective(p, &layer.overrides))).unwrap_or(0);
+        let eq = if held.onboard_eq != layer.onboard_eq { APPLY_AUDIO | SOUND } else { 0 };
         *held = layer;
-        audio | mix | settings
+        audio | mix | settings | eq
     }
 }
 

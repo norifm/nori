@@ -17,6 +17,8 @@ unlinked = ["dep:wit-bindgen"]
 headphones = []
 # A USB device over HID instead (src/usb.rs).
 usb = []
+# A USB DAC with an equalizer of its own instead (src/equalizer.rs).
+equalizer = []
 # A Home feed selected by a choice on the plugin page.
 home = []
 # Its stage in the song slot.

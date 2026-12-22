@@ -74,6 +74,14 @@ impl Default for Sound {
 }
 
 impl Sound {
+    /// Without the equalizer, which the output's device does itself: every other effect stays.
+    pub fn without_eq(mut self) -> Self {
+        self.bands.clear();
+        self.graphic.clear();
+        self.preamp_db = 0.0;
+        self
+    }
+
     /// Whether anything here touches the samples.
     pub fn on(&self) -> bool {
         let eq = !self.bands.is_empty() || !self.graphic.is_empty() || self.preamp_db != 0.0;

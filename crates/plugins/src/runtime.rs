@@ -25,6 +25,16 @@ wasmtime::component::bindgen!({
     },
 });
 
+/// The extension point added under API 10 (`wit/`'s `equalizer` world), found only in a plugin naming it.
+pub mod equalizer {
+    wasmtime::component::bindgen!({
+        world: "nori:plugin/equalizer",
+        path: "../../wit",
+        with: { "nori:plugin/types": crate::runtime::nori::plugin::types },
+    });
+    pub use exports::nori::plugin::onboard_eq as wit;
+}
+
 pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
@@ -225,6 +235,8 @@ pub struct Host {
     pub(crate) lan: Arc<crate::lan::Lan>,
     /// What its pipes may reach, and those it holds open among the plugins'.
     pub(crate) pipes: crate::pipes::Reach,
+    /// Its `onboard-eq` export, for a plugin naming it.
+    pub(crate) equalizer: Option<Arc<equalizer::Equalizer>>,
     /// Its folder.
     pub(crate) dir: std::path::PathBuf,
     pub(crate) cache: crate::cache::Cache,
@@ -288,6 +300,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         radio,
         usb,
         lan,
+        equalizer: None,
         dir: dir.to_path_buf(),
         plugins,
     };

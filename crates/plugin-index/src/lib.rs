@@ -435,6 +435,7 @@ mod tests {
             pipes: vec![],
             song_link: None,
             usb: vec![],
+            equalizers: vec![],
         };
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);

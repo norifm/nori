@@ -9,6 +9,7 @@ mod devices;
 mod lan;
 mod lyrics;
 mod notification;
+mod onboard_eq;
 mod pipes;
 mod preparation;
 mod repos;

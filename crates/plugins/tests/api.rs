@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (10, "7ff1dc18d49cb6fb1ee51d24b9a5c8ab9955241345e05babd271bd54644dd316");
+const PINNED: (u32, &str) = (10, "a869d702a093924055deee245d8929a8693f3e763150e5bd31ae6a891eff10b1");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {
@@ -25,8 +25,8 @@ fn fingerprint() -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new host interface only changes the fingerprint. Older hosts detect plugins that call
-/// an unlinked interface in `runtime::missing`. Changing an existing record, function or export
+/// A new host interface, or an extension point in a world of its own, only changes the fingerprint. Older
+/// hosts detect plugins that call an unlinked interface in `runtime::missing`. Changing an existing record, function or export
 /// also requires a new API and rebuilt plugins. See docs/developers/plugin-host.md.
 #[test]
 fn the_wit_is_pinned_to_its_api() {
