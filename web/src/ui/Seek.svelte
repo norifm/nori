@@ -11,7 +11,8 @@
   // animation would keep the browser drawing at the display's rate for a bar that stands still in most of
   // those frames. A second of the song is an even number of steps, so the times change in a step's frame,
   // as the core's `wait_ms` has it for the other clients. Nothing runs while the song holds or the page is
-  // hidden, or behind the full player. With no song it stands empty at 0:00.
+  // hidden, or behind the full player. With no song it stands empty at 0:00; a radio station, which has no
+  // length, says that it is live in its place.
   import { untrack } from "svelte";
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
@@ -79,6 +80,9 @@
   });
 </script>
 
+{#if player.song?.station}
+  <div class="seek live" class:inline>{W.live}</div>
+{:else}
 <div class="seek" class:inline>
   {#if inline}<span class="time">{W.time(shownMs)}</span>{/if}
   <div class="bar" use:wheel={(steps) => remote.can("seek") && !dragging && length > 0 && void player.control("wheel_seek", steps)}>
@@ -112,6 +116,7 @@
     <div class="times"><span>{W.time(shownMs)}</span>{#if mixing}<span class="mixing">{mixing}</span>{/if}<span>-{W.time(length - shownMs)}</span></div>
   {/if}
 </div>
+{/if}
 
 <style>
   .seek {
@@ -124,6 +129,18 @@
     align-items: center;
     gap: 9px;
     padding: 0;
+  }
+  /* As tall as the bar and its times, so nothing moves from a song to a station. */
+  .live {
+    justify-content: center;
+    min-height: 30px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .live.inline {
+    min-height: 0;
   }
   .bar {
     position: relative;

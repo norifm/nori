@@ -26,7 +26,7 @@ import "../../../android/app/src/main/res/font/inter.ttf";
 import "../../../android/app/src/main/res/font/literata.ttf";
 
 // The main window's views. `shelf` is one of Home's shelves shown whole.
-export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
+export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, radio, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
@@ -53,6 +53,7 @@ export struct LibraryTabs {
     genres: bool,
     decades: bool,
     folders: bool,
+    radio: bool,
     favorites: bool,
     downloads: bool,
     history: bool,
@@ -135,7 +136,7 @@ export struct Card {
     art: string,
     // The artist the subtitle names, whose page a click on it opens (an album's); empty for none.
     sub-artist: string,
-    // What it is: 0 an album, 1 an artist, 2 a playlist, 3 a song.
+    // What it is: 0 an album, 1 an artist, 2 a playlist, 3 a song, 9 a radio station.
     kind: int,
     // What its page shows until the page is read: an album's artist and year, the songs of an album or a
     // playlist (or an artist's releases) and their seconds, 0 where not known.
@@ -4184,6 +4185,87 @@ component PlainLine inherits Rectangle {
     }
 }
 
+// A radio station: its logo, under the bars while it plays, its name with the site it is from or what is on, and
+// its Delete at the end.
+component StationLine inherits Rectangle {
+    in property <string> text;
+    in property <string> line;
+    in property <string> source;
+    in property <image> picture;
+    in property <bool> playing;
+    // Chosen with the keys (`KeyPick`), as [PlainLine].
+    in property <bool> picked;
+    accessible-role: list-item;
+    accessible-label: root.text;
+    accessible-item-selected: root.picked;
+    callback clicked();
+    callback remove();
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed menu-asked => {
+        if root.picked { root.remove(); }
+    }
+    height: 60px;
+    border-radius: 10px;
+    background: Theme.wash(touch.has-hover || trash.hovered || root.picked, touch.pressed, transparent);
+    border-width: root.picked ? 1px : 0;
+    border-color: Theme.accent;
+    touch := RightPress {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        menu(x, y) => { root.remove(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        Art {
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 5px;
+            source: root.picture;
+            mark-source: root.source;
+            if root.playing: Rectangle {
+                border-radius: 5px;
+                background: #0000008c;
+                PlayingBars {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colour: white;
+                    width: 18px;
+                    height: 17px;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.text;
+                color: root.playing ? Theme.accent : Theme.text;
+                font-size: 15px;
+                overflow: elide;
+            }
+            Text {
+                text: root.line;
+                color: Theme.dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        trash := IconButton {
+            y: (parent.height - self.height) / 2;
+            accessible-label: L10n.t("Delete");
+            glyph: Icons.trash;
+            icon: 18px;
+            quiet: true;
+            opacity: touch.has-hover || self.hovered || root.picked ? 1 : 0;
+            clicked => { root.remove(); }
+        }
+    }
+}
+
 // A row in the Folders explorer's left tree: indented by depth, with a disclosure chevron when it can expand.
 component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
@@ -6318,7 +6400,7 @@ component PlayerControls inherits Rectangle {
             }
             // The device glyphs are drawn to the seal's height and line, and both at the size of the icons beside
             // them, so every line in the row is as thick.
-            if root.sealed: Seal {
+            if root.sealed && !root.live: Seal {
                 y: (parent.height - self.height) / 2;
                 size: 20px;
                 width: 34px;
@@ -11862,8 +11944,8 @@ component TopContent inherits Rectangle {
     property <bool> tight: root.room < 560px;
     // In a narrow window only Close needs to stay beside an active search.
     property <bool> writing: root.room < 464px && (input.focused || root.previewing);
-    property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.downloads || root.tabs.history;
-    property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
+    property <bool> has-library: root.tabs.all || root.tabs.albums || root.tabs.artists || root.tabs.songs || root.tabs.playlists || root.tabs.genres || root.tabs.decades || root.tabs.folders || root.tabs.radio || root.tabs.downloads || root.tabs.history;
+    property <bool> library-tab: root.tab == View.all || root.tab == View.albums || root.tab == View.artists || root.tab == View.songs || root.tab == View.playlists || root.tab == View.genres || root.tab == View.decades || root.tab == View.folders || root.tab == View.radio || root.tab == View.downloads || root.tab == View.history || root.tab == View.stats || root.tab == View.import;
     // A narrow field can use the full pill width for its preview.
     in property <bool> previewing;
     // The server has not answered what the field holds yet.
@@ -12244,6 +12326,18 @@ export component AppWindow inherits Window {
     in property <bool> oldest-first;
     in property <bool> folders-descending;
     callback reverse-decades();
+    // The radio stations, and which one plays (its id and source, as its card's; empty for none).
+    in property <[Card]> stations;
+    in property <string> playing-station;
+    in property <string> playing-station-source;
+    callback play-station(Card);
+    callback delete-station(Card);
+    // The dialog a new station is named in, and whether what is typed makes one (the core's `radio_can_add`).
+    in-out property <bool> station-open;
+    in-out property <string> station-name;
+    in-out property <string> station-url;
+    pure callback station-ready(string, string) -> bool;
+    callback add-station(string, string);
     callback reverse-folders();
     in property <bool> songs-filter-offered;
     in property <[FilterChip]> songs-filter-chips;
@@ -12679,12 +12773,12 @@ export component AppWindow inherits Window {
     // Where the page shown starts: an album's narrow column, import, downloads, or the gutter.
     property <length> page-x: (root.view == View.page && root.page-kind == PageLayout.album) || root.view == View.import || root.view == View.downloads ? Frame.column-x(self.page-w) : root.page-gutter;
     // The views hosted inside the Library hub (sharing the pinned Library title, Places, Find and section chips).
-    property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades || root.view == View.folders;
+    property <bool> in-library: root.view == View.all || root.view == View.albums || root.view == View.artists || root.view == View.songs || root.view == View.playlists || root.view == View.genres || root.view == View.decades || root.view == View.folders || root.view == View.radio;
     // An artist's picture: at most 40 % of the window's height, so the releases under it show.
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
-    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decade-list.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decade-list.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.radio && root.stations.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
+    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.radio ? L10n.t("Radio") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // The artist chosen on the Artists page, and what its pane shows of it: its name, its line of counts and
     // its releases; Play and Shuffle play it.
@@ -12930,7 +13024,7 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
@@ -12949,6 +13043,7 @@ export component AppWindow inherits Window {
         root.profile-renaming = "";
         root.scrobbler-step = 0;
         root.delete-open = false;
+        root.station-open = false;
         root.import-open = false;
         root.link-import-open = false;
         root.import-lists = [];
@@ -13002,7 +13097,8 @@ export component AppWindow inherits Window {
     callback move-playlist-song(int, int);
     in-out property <bool> rename-open;
     in-out property <string> rename-name;
-    // The playlist the rename or delete dialog was opened for: its id and name.
+    // The playlist the rename or delete dialog was opened for (or the radio station, for the latter): its id
+    // and name.
     property <Card> asked-playlist;
     in-out property <bool> picking-cover;
     property <bool> can-save-playlist: !root.picking-cover && root.rename-name != "" && (root.rename-name != root.asked-playlist.title || root.picked-cover.width > 0);
@@ -15548,6 +15644,55 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // The radio stations, a new one first, as Android's; a click plays one.
+                if root.view == View.radio: Fade {
+                    if waiting.sketch > 0: PageSketch {
+                        x: root.page-gutter;
+                        y: Frame.library-under-bar;
+                        width: parent.width - 2 * root.page-gutter;
+                        parts: root.sketch;
+                        fill: parent.height - self.y;
+                        opacity: waiting.sketch;
+                    }
+                    stations-list := LineList {
+                        pad: root.page-gutter;
+                        HorizontalLayout {
+                            height: Frame.library-under-bar - Frame.library-bar-y;
+                            alignment: start;
+                            PlaceAction {
+                                label: L10n.t("New station");
+                                icon: Icons.plus;
+                                named: true;
+                                accessible-action-default => { self.clicked(); }
+                                clicked => {
+                                    root.station-name = "";
+                                    root.station-url = "";
+                                    root.station-open = true;
+                                }
+                            }
+                        }
+                        for s[i] in root.stations: StationLine {
+                            opacity: waiting.answer;
+                            picked: KeyPick.at == i;
+                            changed picked => {
+                                if self.picked { stations-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            }
+                            text: s.title;
+                            // What is on, while it plays and says so.
+                            line: self.playing && root.now-title != s.title ? root.now-title + " · " + root.now-artist : s.sub;
+                            source: s.source;
+                            picture: root.art(s.art, 0, root.covers-rev);
+                            playing: root.playing-station == s.id && root.playing-station-source == s.source;
+                            clicked => { root.play-station(s); }
+                            remove => { root.confirm-delete(s); }
+                        }
+                    }
+                    Veil {
+                        scrolled: -stations-list.content-y;
+                        solid: Frame.library-head-end;
+                    }
+                }
+
                 // Folders as a two-pane file explorer: collapsible directory tree on the left,
                 // breadcrumbs, compact actions, subfolders and songs on the right.
                 if root.view == View.folders: Fade {
@@ -17201,9 +17346,9 @@ export component AppWindow inherits Window {
                     opacity: waiting.answer;
                     x: root.view == View.artists ? root.browser-w + (parent.width - root.browser-w) * 0.15 : parent.width * 0.2;
                     width: root.view == View.artists ? (parent.width - root.browser-w) * 0.7 : parent.width * 0.6;
-                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.decades ? Icons.calendar : root.view == View.folders ? Icons.folder : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
-                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("No folders") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
-                    line: root.find-text != "" ? root.find-note : root.view == View.decades ? L10n.t("No songs with a release year") : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : L10n.t("Your library has none yet.");
+                    icon: root.find-text != "" ? Icons.search : root.view == View.all ? Icons.album-list : root.view == View.albums ? Icons.compact-disc : root.view == View.artists ? Icons.user : root.view == View.playlists ? Icons.playlist : root.view == View.favorites ? Icons.seal-outline : root.view == View.genres ? Icons.view-grid : root.view == View.decades ? Icons.calendar : root.view == View.folders ? Icons.folder : root.view == View.radio ? Icons.antenna-signal : root.view == View.history ? Icons.clock-rotate-right : root.view == View.downloads ? Icons.download : Icons.music-note;
+                    title: root.find-text != "" ? L10n.t("Nothing matches") : root.view == View.all ? L10n.t("No playlists or favorites yet") : root.view == View.albums ? L10n.t("No albums") : root.view == View.artists ? L10n.t("No artists") : root.view == View.playlists ? L10n.t("No playlists") : root.view == View.favorites ? L10n.t("No favorites") : root.view == View.genres ? L10n.t("No genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("No folders") : root.view == View.radio ? L10n.t("No stations yet") : root.view == View.history ? L10n.t("Nothing played yet") : root.view == View.downloads ? L10n.t("Nothing downloaded yet") : L10n.t("No songs");
+                    line: root.find-text != "" ? root.find-note : root.view == View.decades ? L10n.t("No songs with a release year") : root.view == View.favorites ? L10n.t("Songs you mark with the seal gather here.") : root.view == View.playlists ? L10n.t("Playlists you make or save gather here.") : root.view == View.history ? L10n.t("Or listening history is off in Settings, under Library.") : root.view == View.downloads ? L10n.t("Albums, playlists and songs you download gather here.") : root.view == View.radio ? "" : L10n.t("Your library has none yet.");
                 }
                 if !root.waiting-list && !(root.waiting-home && root.view == View.home) && root.failed != "" && !root.loading && (root.view != View.search || (root.search-blank && root.browse-empty)): Text {
                     width: 60%;
@@ -17424,6 +17569,14 @@ export component AppWindow inherits Window {
                         text: L10n.t("Folders");
                         lit: root.view == View.folders;
                         clicked => { root.go(View.folders); }
+                    }
+                    if root.library-tabs.radio: ScrollingTab {
+                        reveal(left, span) => { sections.reveal(left, span); }
+                        mark(l, t, w, a) => { sections.mark(l, t, w, a); }
+                        compact: sections.compact;
+                        text: L10n.t("Radio");
+                        lit: root.view == View.radio;
+                        clicked => { root.go(View.radio); }
                     }
                 }
             }
@@ -18239,7 +18392,7 @@ export component AppWindow inherits Window {
                         volume: root.volume;
                         wheel(n) => { root.wheel-volume(n); }
                     }
-                    if !Jam.guest: Seal {
+                    if !Jam.guest && !root.live: Seal {
                         y: 0px;
                         liked: root.now-starred;
                         size: 28px;
@@ -20448,7 +20601,40 @@ export component AppWindow inherits Window {
                     icon: Icons.trash;
                     ink: Theme.danger;
                     label: Theme.ground;
-                    clicked => { root.delete-playlist(root.asked-playlist); }
+                    clicked => { if root.asked-playlist.kind == 9 { root.delete-station(root.asked-playlist); } else { root.delete-playlist(root.asked-playlist); } }
+                }
+            }
+        }
+
+        if root.station-open: station-dialog := Dialog {
+            title: L10n.t("New station");
+            dismissed => { root.station-open = false; }
+            property <bool> ready: root.station-ready(root.station-name, root.station-url);
+            Field {
+                icon: NoGlyph.glyph;
+                placeholder: L10n.t("Name");
+                text <=> root.station-name;
+                init => { self.take-focus(); }
+                accepted => { station-address.take-focus(); }
+            }
+            station-address := Field {
+                icon: NoGlyph.glyph;
+                placeholder: L10n.t("Stream URL");
+                text <=> root.station-url;
+                accepted => { if station-dialog.ready { root.add-station(root.station-name, root.station-url); } }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: L10n.t("Cancel");
+                    clicked => { root.station-open = false; }
+                }
+                Capsule {
+                    text: L10n.t("Add");
+                    enabled: station-dialog.ready;
+                    clicked => { root.add-station(root.station-name, root.station-url); }
                 }
             }
         }

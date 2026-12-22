@@ -52,6 +52,7 @@
     decade: () => import("../pages/Decade.svelte"),
     folders: () => import("../pages/Folders.svelte"),
     folder: () => import("../pages/Folder.svelte"),
+    radio: () => import("../pages/Radio.svelte"),
     songs: () => import("../pages/Songs.svelte"),
     history: () => import("../pages/History.svelte"),
     stats: () => import("../pages/Stats.svelte"),

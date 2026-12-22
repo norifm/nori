@@ -73,6 +73,8 @@ sha2 = { version = "0.10", optional = true }
 async-trait = "0.1"
 # Validate the server addresses shared with jam guests.
 url = "2"
+# The tiles of radio stations without a logo, as PNG.
+miniz_oxide = "0.9"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # This device's networks: its door is named at each, and another's tried on a shared one first.

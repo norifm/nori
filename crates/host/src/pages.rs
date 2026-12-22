@@ -60,6 +60,8 @@ pub enum PageAsk {
     Folders,
     /// One folder's subfolders and songs, by id, in the source it comes from (`Read::FolderById`).
     Folder(String, Option<String>),
+    /// The radio stations of the profile's sources (`Read::RadioList`).
+    Stations,
     /// The listening history, a page from `after` (None: the newest).
     History(Option<HistoryAfter>),
     /// The listening stats of `source`'s plays in `period`; with `sync`, the server account's new plays are
@@ -112,7 +114,7 @@ impl PageAsk {
             PageAsk::Artists => Reading::Artists,
             PageAsk::Playlists => Reading::Playlists,
             PageAsk::Favorites => Reading::Favorites,
-            PageAsk::Genres | PageAsk::Folders => Reading::Genres,
+            PageAsk::Genres | PageAsk::Folders | PageAsk::Stations => Reading::Genres,
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => Reading::Album,
             PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => Reading::Artist,
             PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. } => Reading::Playlist,
@@ -144,6 +146,7 @@ pub enum PageGot {
     Folders(Vec<Artist>),
     /// One folder's subfolders and songs.
     Folder(Box<Directory>),
+    Stations(Vec<nori_core::RadioStation>),
     History(HistoryPage),
     /// The stats, and how the server account's plays stood when asked for (with `sync`).
     Stats { page: Box<StatsPage>, server: Option<ServerHistory> },
@@ -371,6 +374,7 @@ impl Handle {
             ),
             PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
             PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
+            PageAsk::Stations => pages(Read::RadioList, &|p| if let Page::Stations { v } = p { Some(PageGot::Stations(v)) } else { None }),
             PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),
             PageAsk::Stats { period, source, sync } => {
                 let server = sync.then(|| block_on(self.client.server_history_sync()));

@@ -2943,7 +2943,7 @@ mod tests {
         bar.window().set_size(slint::LogicalSize::new(1000.0, 72.0));
         top.show().unwrap();
         bar.show().unwrap();
-        let views = [View::Home, View::Search, View::Albums, View::Artists, View::Playlists, View::Songs, View::Page, View::Login, View::Settings, View::Equalizer, View::Shelf, View::Favorites, View::Support, View::Genres, View::History, View::Downloads, View::Stats, View::Decades];
+        let views = [View::Home, View::Search, View::Albums, View::Artists, View::Playlists, View::Songs, View::Page, View::Login, View::Settings, View::Equalizer, View::Shelf, View::Favorites, View::Support, View::Genres, View::History, View::Downloads, View::Stats, View::Decades, View::Radio];
         let mut left = Vec::new();
         let mut look = |what: String| {
             i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(1));

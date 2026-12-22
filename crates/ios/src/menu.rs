@@ -471,6 +471,43 @@ pub unsafe extern "C" fn nori_ios_playlist_delete(playlist: *const c_char) -> *m
     })
 }
 
+/// Whether `name` and `url`, as typed, make a radio station (`browse::radio_can_add`).
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_station_ready(name: *const c_char, url: *const c_char) -> i32 {
+    nori_core::door::door(|| i32::from(nori_core::browse::radio_can_add(c_text(name), c_text(url).trim().into())))
+}
+
+/// Keeps a radio station on the server. Blocks. The action value is true when done.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_station_create(name: *const c_char, url: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        let (name, url) = (c_text(name).trim().to_string(), c_text(url).trim().to_string());
+        with_session(|s| nori_host::session::Handle::clone(s)).map_or(std::ptr::null_mut(), |h| {
+            action(h.station_create(name, url).map(|()| true))
+        })
+    })
+}
+
+/// Deletes the radio station of row `index` of list `list` off its server. Blocks. The action value is true
+/// when done.
+#[no_mangle]
+pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut c_char {
+    nori_core::door::door(|| {
+        let station = usize::try_from(index).ok().and_then(|i| crate::pages::list_song(list, i)).and_then(|s| {
+                let id = s.id.strip_prefix("radio:")?.to_string();
+                Some(nori_core::RadioStation { id, source: s.source, ..Default::default() })
+            });
+        let (Some(station), Some(h)) = (station, with_session(|s| nori_host::session::Handle::clone(s))) else { return std::ptr::null_mut() };
+        action(h.station_delete(station).map(|()| true))
+    })
+}
+
 /// The sleep timer's choices as JSON to free: `[{minutes, end, songs}]`, all zeros for "Off" (first,
 /// while one runs).
 #[no_mangle]

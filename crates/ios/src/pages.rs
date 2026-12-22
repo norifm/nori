@@ -80,6 +80,8 @@ pub const PAGE_STATS: i32 = 21;
 pub const PAGE_LIBRARY: i32 = 24;
 pub const PAGE_FOLDERS: i32 = 25;
 pub const PAGE_FOLDER: i32 = 26;
+/// The radio stations, each a song row that plays it alone.
+pub const PAGE_RADIO: i32 = 27;
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
 /// `(token, width, height, rgba, len, owner, stand_in)`: the pixels stay valid until `owner` is given to
@@ -406,7 +408,7 @@ pub(crate) fn song_json(s: &Song, i: usize) -> Value {
         "k": "song", "id": s.id, "key": nori_core::Keyed::key(s).text(), "ref": ItemRef::sent(&s.id, &s.source, false), "t": s.title, "s": s.artist, "a": s.album,
         "albumId": link(&s.album_id, &s.source), "artistId": link(&s.artist_id, &s.source),
         "c": cover(&s.cover_art), "d": s.duration, "i": i, "x": s.is_external, "n": s.track,
-        "disc": s.disc_number, "st": s.starred, "src": s.source,
+        "disc": s.disc_number, "st": s.starred, "src": s.source, "station": nori_core::is_radio(&s.id),
     })
 }
 
@@ -1252,6 +1254,14 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
             Err(e) => send_error(token, &e),
         },
+        PAGE_RADIO => pages(&client, token, Read::RadioList, &|p| match p {
+            Page::Stations { v } => {
+                let songs: Vec<Song> = v.iter().map(nori_core::RadioStation::song).collect();
+                let body = json!({ "sections": [songs_section("stations", &songs, 0)] });
+                Some(with_list(body, keep_list(token, songs, None)))
+            }
+            _ => None,
+        }),
         // Top-level music folders (`Read::FolderIndex`).
         PAGE_FOLDERS => pages(&client, token, Read::FolderIndex, &|p| match p {
             Page::Artists { v } => Some(json!({
@@ -1759,8 +1769,8 @@ pub extern "C" fn nori_ios_tap_song(list: u64, index: i32) -> i32 {
         let Some((mut songs, origin)) = list_songs(list) else { return 0 };
         let mut index = index.max(0) as usize;
         // A search's song plays alone: its results are not an album, and queueing the rest would have a
-        // provider fetch every one of them.
-        if origin.as_ref().is_some_and(|o| o.kind == OriginKind::Search) {
+        // provider fetch every one of them. So does a radio station, which has no end for the next to follow.
+        if origin.as_ref().is_some_and(|o| o.kind == OriginKind::Search) || songs.get(index).is_some_and(|s| nori_core::is_radio(&s.id)) {
             let Some(one) = songs.get(index).cloned() else { return 0 };
             (songs, index) = (vec![one], 0);
         }
@@ -1944,7 +1954,7 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_ARTISTS => Reading::Artists,
             PAGE_PLAYLISTS | PAGE_SMARTS | PAGE_LIBRARY => Reading::Playlists,
             PAGE_SONGS | PAGE_HISTORY | PAGE_QUEUE => Reading::Songs,
-            PAGE_GENRES | PAGE_FOLDERS | PAGE_STATS => Reading::Genres,
+            PAGE_GENRES | PAGE_FOLDERS | PAGE_RADIO | PAGE_STATS => Reading::Genres,
             PAGE_STARRED | PAGE_DOWNLOADS => Reading::Favorites,
             PAGE_SEARCH => Reading::Search,
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,

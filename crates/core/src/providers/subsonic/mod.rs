@@ -102,7 +102,11 @@ impl Provider for Subsonic {
     /// The server's answer, kept raw; a server has no home feed.
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
-        Ok(Some(Answer::Raw(client.fetch(endpoint, params).await?)))
+        let raw = client.fetch(endpoint, params).await?;
+        if let (Read::RadioList, Ok(Page::Stations { v })) = (&read, reads::page(client, &read, &raw)) {
+            client.find_logos(&v).await;
+        }
+        Ok(Some(Answer::Raw(raw)))
     }
 
     /// Stock octo-fiesta forwards only the search text to SquidWTF. A tagged request
@@ -130,7 +134,10 @@ impl Provider for Subsonic {
     }
 
     fn parse(&self, client: &Client, read: &Read, raw: &[u8]) -> NetResult<Page> {
-        reads::page(client, read, raw)
+        Ok(match reads::page(client, read, raw)? {
+            Page::Stations { v } => Page::Stations { v: client.core.with_logos(v) },
+            page => page,
+        })
     }
 
     fn scope(&self, client: &Client, read: &Read) -> String {

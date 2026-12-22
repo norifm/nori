@@ -89,7 +89,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
     var panel by rememberSaveable { mutableStateOf(Panel.ART) }
     val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it }
     // A radio station or live stream has no lyrics.
-    val radio = state.radio != null
+    val radio = state.radio
     LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) panel = Panel.ART }
     LaunchedEffect(sheet.panelAsked) {
         val asked = sheet.panelAsked ?: return@LaunchedEffect
@@ -231,7 +231,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 PlayPauseGlyph(state.playing, state.buffering, 52.dp, 22.dp, ink)
                             }
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }
-                            song?.takeIf { LocalRules.current.stars }?.let { s ->
+                            song?.takeIf { LocalRules.current.stars && !radio }?.let { s ->
                                 val starred = seal.of(s)
                                 val tap = LocalSealTap.current
                                 TvButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, 28.dp, { look.color(if (starred) CoverLook.ACCENT else CoverLook.ON) }) { tap(s, !starred) }
@@ -269,7 +269,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
 @Composable
 private fun NowPlayingLine(state: dev.nori.music.playback.PlayerState, coverUrl: String?) {
     val look = LocalLook.current
-    val meta = remember(state.current, state.radio) { playerTitleMeta(state.current, state.radio) }
+    val meta = remember(state.current) { playerTitleMeta(state.current) }
     Row(Modifier.fillMaxWidth().padding(start = TV_EDGE, end = TV_EDGE, bottom = 6.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
         Cover(coverUrl, 72.dp, radius = Radius.tile)
         Column(Modifier.weight(1f)) {
@@ -282,7 +282,7 @@ private fun NowPlayingLine(state: dev.nori.music.playback.PlayerState, coverUrl:
             LookText(meta.artist, { look.color(CoverLook.ON_60) }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             LookText(meta.album, { look.color(CoverLook.ON_45) }, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             // The seek bar's times say an error or a wait; a live stream has none, so it says them here.
-            val holdUp = if (state.radio != null) state.error?.let(say::playbackError) ?: if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null else null
+            val holdUp = if (state.radio) state.error?.let(say::playbackError) ?: if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null else null
             if (holdUp != null) LookText(holdUp, { look.color(CoverLook.ON_55) }, style = MaterialTheme.typography.bodySmall)
         }
     }

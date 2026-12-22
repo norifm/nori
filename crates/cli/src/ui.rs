@@ -285,7 +285,9 @@ fn song_line(s: &Song, marks: &Marks, number: usize, w: usize, t: &Theme, playin
         spans.push(Span::styled(pad(&s.album, c[3].saturating_sub(2)), t.dim()));
         spans.push(Span::raw("  "));
     }
-    spans.push(Span::styled(format!("{:>w$} ", clock(s.duration as i64 * 1000), w = c[4] - 1), t.dim()));
+    // A station runs on without an end.
+    let length = if nori_core::is_radio(&s.id) { String::new() } else { clock(s.duration as i64 * 1000) };
+    spans.push(Span::styled(format!("{length:>w$} ", w = c[4] - 1), t.dim()));
     Line::from(spans)
 }
 
@@ -557,7 +559,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     match app.view {
         View::Home => home(f, inner, app, t, focused),
         View::Search => search(f, inner, app, t, focused),
-        View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => {
+        View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders | View::Radio => {
             let body = sections(f, inner, app, t);
             library_section(f, body, app, t, focused);
         }
@@ -814,13 +816,14 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
     let App { library: l, hits, seals, rules, devices, prefs, settings, shown, .. } = app;
     let tags = Tags::of(prefs, &settings.own.kinds);
-    let d = Drawn { t, focused, hits, seals, stars: rules.stars, tags, marks: Marks::of(seals, rules, devices, tags), playing, shown };
+    let d = Drawn { t, focused, hits, seals, stars: rules.stars, tags, marks: Marks::of(seals, rules, devices, tags), playing, song: app.song.as_ref(), shown };
     let (sel, lref) = match view {
         View::Albums => (l.lists.albums_sel, ListRef::Albums),
         View::Artists => (l.lists.artists_sel, ListRef::Artists),
         View::Songs => (l.lists.songs_sel, ListRef::Songs),
         View::Genres => (l.genres_sel, ListRef::Genres),
         View::Folders => (l.folders_sel, ListRef::Folders),
+        View::Radio => (l.stations_sel, ListRef::Radio),
         View::All => (l.all_sel, ListRef::All),
         _ => (l.playlists_sel, ListRef::Playlists),
     };
@@ -829,6 +832,7 @@ fn library_section(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused:
         View::Albums | View::Artists | View::Songs => l.lists.sel_mut(view),
         View::Genres => &mut l.genres_sel,
         View::Folders => &mut l.folders_sel,
+        View::Radio => &mut l.stations_sel,
         View::All => &mut l.all_sel,
         _ => &mut l.playlists_sel,
     } = sel;
@@ -845,6 +849,7 @@ struct Drawn<'a> {
     tags: Tags<'a>,
     marks: Marks<'a>,
     playing: Option<nori_core::ItemKey>,
+    song: Option<&'a Song>,
     shown: &'a mut crate::app::Shown,
 }
 
@@ -862,13 +867,13 @@ struct Listed<'a> {
 
 /// Section `s` of the Library `l` as the Library draws it ([`library_section`]), and its selection after.
 fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s: Listed) -> Sel {
-    let Drawn { t, focused, hits, seals, stars, tags, marks, playing, shown } = d;
+    let Drawn { t, focused, hits, seals, stars, tags, marks, playing, song: now, shown } = d;
     let Listed { view, lines, lists, find, mut sel, lref } = s;
     let reading = match view {
         View::Albums => Reading::Albums,
         View::Artists => Reading::Artists,
         View::Songs => Reading::Songs,
-        View::Genres | View::Folders => Reading::Genres,
+        View::Genres | View::Folders | View::Radio => Reading::Genres,
         _ => Reading::Playlists,
     };
     let (loaded, more, one, many) = match view {
@@ -878,6 +883,7 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
         View::Songs => (state(&lists.songs), lists.song_pages.more(), "song", "songs"),
         View::Genres => (state(&l.genres), false, "genre", "genres"),
         View::Folders => (state(&l.folders), false, "folder", "folders"),
+        View::Radio => (state(&l.stations), false, "", ""),
         _ => (state(&l.playlists), false, "playlist", "playlists"),
     };
     use nori_core::browse::{library_sort_direction, sort_way, SortDirection};
@@ -902,7 +908,7 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
     let filtered = !chips.is_empty();
     let caption = match &loaded {
         // The All page's shelves are each a section's head: no count stands for them.
-        Ok(Some(n)) if view != View::All => crate::text::count(*n as u64, one, many) + if more { "+" } else { "" },
+        Ok(Some(n)) if !matches!(view, View::All | View::Radio) => crate::text::count(*n as u64, one, many) + if more { "+" } else { "" },
         _ => String::new(),
     };
     let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
@@ -923,6 +929,8 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
             sketch(f, body, t, shown, reading, false);
             return sel;
         }
+        // Adding one stands over the stations, there being none or not.
+        Ok(Some(0)) if view == View::Radio => empty(f, below(body, 2), t, tr("No stations yet")),
         Ok(Some(_)) if lines.is_empty() => {
             empty(f, body, t, if find.shown() || filtered { tr("Nothing matches") } else { tr("Nothing here yet") });
             return sel;
@@ -955,6 +963,18 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
             View::All => {
                 let Some(item) = l.all.ready().and_then(|v| v.iter().flat_map(|s| &s.items).nth(k)) else { return Line::from("") };
                 item_line(item.entry(), w, t, starred(item.entry(), seals, stars), false, tags)
+            }
+            View::Radio => {
+                let Some(s) = l.stations.ready().and_then(|v| v.get(k)) else { return Line::from("") };
+                let song = s.song();
+                let on = playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&song, p));
+                let (lead, style) = if on { ("▶ ", t.current()) } else { ("  ", Style::default().fg(t.ink)) };
+                // Beside its name the site it is from, or what is on.
+                let line = now.filter(|now| on && now.title != s.name)
+                    .map_or(song.artist, |now| format!("{} · {}", now.title, now.artist));
+                let name_w = (w * 9 / 20).max(12);
+                let name = pad(&fit(&tags.named(&s.name, &s.source), name_w.saturating_sub(4)), name_w.saturating_sub(2));
+                Line::from(vec![Span::styled(lead, style), Span::styled(name, style), Span::styled(fit(&line, w.saturating_sub(name_w + 1)).into_owned(), t.dim())])
             }
             View::Songs => {
                 let v = lists.songs.ready().map_or(&[][..], Vec::as_slice);
@@ -1540,7 +1560,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Genre { .. } | Page::Decade { .. } if p.songs_view().is_some() => {
             let Some((scoped, view)) = p.scoped() else { return };
             let lines = scoped.lists.lines(view, &scoped.find);
-            let d = Drawn { t, focused, hits, seals, stars, tags, marks, playing, shown };
+            let d = Drawn { t, focused, hits, seals, stars, tags, marks, playing, song: None, shown };
             let sel = section_list(f, body, d, library, Listed { view, lines: &lines, lists: &scoped.lists, find: &scoped.find, sel: scoped.lists.sel(view), lref: ListRef::Page });
             *p.sel() = sel;
         }
@@ -2641,7 +2661,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let w = area.width;
     let row = |y: u16| Rect { y, height: 1, ..area };
     // The title with the seal at the right end.
-    let sealed = app.rules.stars;
+    let sealed = app.rules.stars && !on_air(app);
     text(f, Rect { width: w.saturating_sub(if sealed { 4 } else { 0 }), ..row(y) }, &song.title, bold().fg(t.ink));
     if sealed {
         let liked = app.starred(Starrable::Song, &song.key(), song.starred);
@@ -2782,7 +2802,7 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if app.repeat() != nori_core::rules::REPEAT_OFF {
         marks.push((Span::styled(crate::text::repeat_word(app.repeat()), t.current()), Button::Repeat));
     }
-    if let Some(s) = song.as_ref().filter(|_| app.rules.stars) {
+    if let Some(s) = song.as_ref().filter(|_| app.rules.stars && !on_air(app)) {
         let liked = app.starred(Starrable::Song, &s.key(), s.starred);
         marks.push((seal(liked, liked && app.flash.is_some_and(|(b, _)| b == Button::StarSong), t.dim(), t), Button::StarSong));
     }
@@ -2854,7 +2874,7 @@ fn seek_line(f: &mut Frame, app: &mut App, t: &Theme, at: [Rect; 3]) {
     clock_line(f, app, t, at);
     (app.shown.clock, app.shown.clock_at) = (true, Some(at));
     app.seek_rect = at[1];
-    if app.offers(|c| c.seek) {
+    if app.offers(|c| c.seek) && !on_air(app) {
         app.hits.push((at[1], Hit::Seek));
     }
 }
@@ -2866,8 +2886,16 @@ pub fn draw_clock(f: &mut Frame, app: &mut App, at: [Rect; 3], now: Instant) {
     crate::art::finish_in(f.buffer_mut(), app.colors, at);
 }
 
-/// The time played, the bar and the song's length.
+/// Whether a radio station plays.
+fn on_air(app: &App) -> bool {
+    app.song.as_ref().is_some_and(|s| nori_core::is_radio(&s.id))
+}
+
+/// The time played, the bar and the song's length; a station, which has none, says that it is live.
 fn clock_line(f: &mut Frame, app: &App, t: &Theme, [a, track, b]: [Rect; 3]) {
+    if on_air(app) {
+        return put(f, Paragraph::new(Span::styled(tr("Live"), Style::default().fg(t.accent))).alignment(Alignment::Center), track);
+    }
     let len = app.song.as_ref().map_or(0, |s| s.duration as i64 * 1000);
     let pos = match app.drag {
         Some(crate::app::Drag::Seek(share)) => (share * len as f32) as i64,

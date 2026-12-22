@@ -1307,7 +1307,9 @@ pub fn matching_decades(decades: Vec<Decade>, labels: Vec<String>, query: &str) 
 /// Whether a new radio station can be added: it has a name and its stream is a web address.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn radio_can_add(name: String, url: String) -> bool {
-    !name.trim().is_empty() && url.starts_with("http")
+    let url = url.trim();
+    let host = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    !name.trim().is_empty() && host.is_some_and(|h| !h.is_empty() && !h.starts_with('/'))
 }
 
 /// How many items the library's reads ask for at a time.
@@ -1892,6 +1894,7 @@ mod tests {
         assert!(radio_can_add("FIP".into(), "https://x".into()));
         assert!(!radio_can_add(" ".into(), "https://x".into()));
         assert!(!radio_can_add("FIP".into(), "ftp://x".into()));
+        assert!(!radio_can_add("FIP".into(), "https://".into()), "no address yet");
     }
 
     #[test]

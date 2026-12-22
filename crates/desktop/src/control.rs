@@ -122,14 +122,14 @@ fn sync_answer(sync: &nori_core::sync::Syncing, ask: SyncAsk) -> serde_json::Val
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum View { Home, Search, All, Albums, Artists, Playlists, Songs, Favorites, Genres, Decades, Settings, Equalizer, Fullscreen }
+enum View { Home, Search, All, Albums, Artists, Playlists, Songs, Favorites, Genres, Decades, Radio, Settings, Equalizer, Fullscreen }
 
 impl View {
     fn shown(self) -> crate::View {
         match self {
             View::Home => crate::View::Home, View::Search => crate::View::Search, View::All => crate::View::All, View::Albums => crate::View::Albums,
             View::Artists => crate::View::Artists, View::Playlists => crate::View::Playlists, View::Songs => crate::View::Songs, View::Favorites => crate::View::Favorites,
-            View::Genres => crate::View::Genres, View::Decades => crate::View::Decades,
+            View::Genres => crate::View::Genres, View::Decades => crate::View::Decades, View::Radio => crate::View::Radio,
             View::Settings => crate::View::Settings, View::Equalizer => crate::View::Equalizer,
             View::Fullscreen => unreachable!("the full player is no view"),
         }

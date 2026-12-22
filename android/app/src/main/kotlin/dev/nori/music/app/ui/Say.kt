@@ -1074,8 +1074,8 @@ class Say(private val r: Resources) {
 
     // ---- the player ----
 
-    /** What the player's title says with no song: the station playing, or that nothing is. */
-    fun playerIdle(radio: String?): String = radio ?: r.getString(R.string.nothing_playing)
+    /** What the player's title says with no song. */
+    val playerIdle: String get() = r.getString(R.string.nothing_playing)
     val bridging: String get() = r.getString(R.string.bridging)
     val waitingForServer: String get() = r.getString(R.string.waiting_for_server)
     val upNext: String get() = r.getString(R.string.up_next)

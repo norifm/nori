@@ -11,6 +11,7 @@
     Genres: [href("genres"), "view-grid"],
     Decades: [href("decades"), "calendar"],
     Folders: [href("folders"), "folder"],
+    Radio: [href("radio"), "antenna-signal"],
     Favourites: [href("favorites"), "seal"],
     History: [href("history"), "clock-rotate-right"],
   };

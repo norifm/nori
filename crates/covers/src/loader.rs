@@ -1082,6 +1082,14 @@ impl<P: Paint> Inner<P> {
             *out = nori_core::local::cover_bytes(path).map_err(|e| Error::Transport { kind: FailureKind::Other, detail: Some(e.to_string()) })?;
             return Ok(());
         }
+        if let Some(tile) = nori_core::radio::station_tile(url) {
+            // Kept as a fetched one is: the system's media controls take a file.
+            if let Some(d) = self.disk().filter(|d| !d.contains(key)) {
+                let _ = d.put(key, &tile);
+            }
+            *out = tile;
+            return Ok(());
+        }
         let provider = is_provider_cover(url);
         if provider {
             if let Some(file) = self.provider_files.lock().touch(key) {

@@ -110,6 +110,18 @@ selects tracks using the local index.
 Use `nori-cli --script ... --data DIR --radio QUERY` to inspect recommendations for the first
 search result in an isolated copy of a library.
 
+### Internet radio stations
+
+A server's radio station plays as an ordinary queue entry (`RadioStation::song`): its ID starts with
+`radio:` and its `path` is the stream's address. Clients check `is_radio` where a live stream differs
+from a song: it shows Live instead of a seek bar and can't be starred, downloaded or scrobbled. A jam
+drops the address a guest sends, because the host would open anything its network reaches.
+
+The engine reads what the stream announces, and `Core::on_air` turns it into a title, an artist and a
+cover for every client. Covers come from the stream, then the listener's own library, then the station's
+logo, then a drawn tile. nori fetches logos from the server or the station's home page. It never sends
+what is playing to a lookup service.
+
 ### The app database
 
 Each app stores settings, profile data and the searchable library index in `nori.db`.

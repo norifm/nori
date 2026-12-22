@@ -27,7 +27,7 @@ use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
-use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
+use nori_engine::{Announced, AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store, Tuning};
 use nori_look::cover::CoverColours;
 
 use nori_core::remote::{JamCall, Press, Reach};
@@ -234,6 +234,14 @@ impl ByteSource for Audio {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
         given
+    }
+
+    fn push_live(&self, tuning: Tuning) -> Option<Tuning> {
+        if self.offline {
+            Some(tuning)
+        } else {
+            self.http.push_live(tuning)
+        }
     }
 }
 
@@ -720,6 +728,27 @@ impl Handle {
         self.plugins_heard(e);
         self.followed(e);
         self.sleep_heard(e);
+        if let Event::Title(announced) = e {
+            self.aired(announced.clone());
+        }
+    }
+
+    /// Looks in the library for the cover of the song a station `announced` without a picture; found while
+    /// it is still on, the station's title is said again, for the clients to show it.
+    fn aired(&self, announced: Announced) {
+        let station = self.engine.status_with(|s| s.id.clone());
+        let Some(station) = station.filter(|_| announced.picture.is_none() && !self.offline) else {
+            return;
+        };
+        let me = self.clone();
+        self.run(async move {
+            if me.client.clone().air_cover(station, announced.title.clone()).await
+                && me.engine.status_with(|s| s.announced.as_ref() == Some(&announced)) {
+                #[cfg(feature = "desktop")]
+                me.mpris_changed();
+                (me.out)(Said::Engine(Event::Title(announced)));
+            }
+        });
     }
 
     /// Tells the media controls the song or state changed.
@@ -730,12 +759,12 @@ impl Handle {
         }
     }
 
-    /// Tells the media controls of engine event `e`: the song or state changed, or the place jumped (a
-    /// seek, a restart, a song coming in past its start).
+    /// Tells the media controls of engine event `e`: the song, what a station announces or the state changed,
+    /// or the place jumped (a seek, a restart, a song coming in past its start).
     #[cfg(feature = "desktop")]
     fn mpris_heard(&self, e: &Event) {
         let Some(m) = &self.media else { return };
-        if matches!(e, Event::Song { .. } | Event::State(_) | Event::Looped { .. } | Event::Bridge { .. }) {
+        if matches!(e, Event::Song { .. } | Event::State(_) | Event::Looped { .. } | Event::Bridge { .. } | Event::Title(_)) {
             m.mpris.changed();
         }
         let jumped = self.engine.status_with(|s| m.seen.lock().jumped(s));
@@ -1437,6 +1466,16 @@ impl Handle {
         Ok(changed)
     }
 
+    /// A new radio station ([`nori_core::client::Client::station_create`]). Waits for it; not on a UI thread.
+    pub fn station_create(&self, name: String, stream_url: String) -> Result<(), NetError> {
+        block_on(self.client.clone().station_create(name, stream_url))
+    }
+
+    /// Deletes `station` from its source. Waits for it; not on a UI thread.
+    pub fn station_delete(&self, station: nori_core::RadioStation) -> Result<(), NetError> {
+        block_on(self.client.clone().station_delete(station))
+    }
+
     /// A new playlist named `name` of `songs`, kept where `Client::new_playlist_in` says. Waits for it;
     /// not on a UI thread.
     pub fn playlist_make(&self, name: String, songs: Vec<Song>) -> Result<(), NetError> {
@@ -1921,8 +1960,11 @@ impl Handle {
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
-    /// tells the server and shows it), else from here.
+    /// tells the server and shows it), else from here. A radio station is no song to star.
     pub fn star_song(&self, key: ItemKey, on: bool, there: Option<&crate::remote::Elsewhere>) {
+        if nori_core::is_radio(&key.id) {
+            return;
+        }
         if !there.is_some_and(|e| e.star(&key, on)) {
             self.star(key.source, Starrable::Song, key.id, on);
         }
@@ -2334,7 +2376,8 @@ impl Handle {
         let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
         let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
         if self.guest {
-            if let Some(r) = self.remotes.get() {
+            // A guest plays the host's library, not a station of its own.
+            if let Some(r) = self.remotes.get().filter(|_| !songs.iter().any(|s| nori_core::is_radio(&s.id))) {
                 r.jam_play(songs, start as u32, shuffle);
             }
             return;

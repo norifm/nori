@@ -457,8 +457,8 @@ class Library(
     suspend fun playlistChoices(songs: List<Song>): List<dev.nori.music.ffi.library.PlaylistChoice> =
         withContext(Dispatchers.IO) { lifted { client.playlistChoices(songs) } }
 
-    suspend fun createRadio(name: String, streamUrl: String) = write(Write.CreateRadio(name, streamUrl))
-    suspend fun deleteRadio(id: String) = write(Write.DeleteRadio(id))
+    suspend fun createRadio(name: String, streamUrl: String) = withContext(Dispatchers.IO) { lifted { client.stationCreate(name, streamUrl) } }
+    suspend fun deleteRadio(station: RadioStation) = withContext(Dispatchers.IO) { lifted { client.stationDelete(station) } }
 
     /**
      * The link the share sheet makes to the [kind] [key] named [name] (the core's `share`): with [inNori] one that
@@ -559,7 +559,8 @@ class Library(
         }.also { coverForm = it }
         val mark = id.indexOf(Covers.rules.sourceMark)
         val source = if (mark < 0) null else id.substring(mark + Covers.rules.sourceMark.length)
-        val prefix = form.prefixes[source] ?: return coreNow()?.let { c -> dev.nori.music.logged("cover address") { c.coverAddress(id, size.toUInt()) } }
+        // An address already (a radio station's logo) is the core's to read, as is a source without a prefix.
+        val prefix = form.prefixes[source]?.takeUnless { "://" in id } ?: return coreNow()?.let { c -> dev.nori.music.logged("cover address") { c.coverAddress(id, size.toUInt()) } }
         return prefix + android.net.Uri.encode(if (mark < 0) id else id.substring(0, mark)) + Covers.rules.sizeParam + size
     }
 

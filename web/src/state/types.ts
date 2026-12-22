@@ -31,12 +31,16 @@ export type Song = {
   starredAt?: number;
   /** A provider's, not in the library yet. */
   isExternal?: boolean;
+  /** An internet radio station: it runs on without an end, and has no page, seal or lyrics. */
+  station?: boolean;
   /** Which merged source of the profile it comes from; omitted for the profile's own. Required here, so
    * nothing made of a song can leave it out. */
   source: string | null | undefined;
 };
 /** `subtitle`: a card's line under its name, as the core words it. */
 export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; record?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; /** A provider's, by its flag or its id (the core's `is_provider`). */ remote?: boolean; source: string | null | undefined };
+/** An internet radio station, and what plays it. */
+export type Station = { id: string; name: string; song: Song; source: string | null | undefined };
 /** What a card plays whole. */
 export type Whole = "album" | "playlist" | "artist" | "mix";
 /** A mix on Home's "For you" (the core's `mix_cards`): `name` the core's `MixName`, up to four covers, and

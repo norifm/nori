@@ -380,6 +380,7 @@ void nori_ios_remote_pick(const char *id);
 #define NORI_PAGE_LIBRARY 24
 #define NORI_PAGE_FOLDERS 25
 #define NORI_PAGE_FOLDER 26
+#define NORI_PAGE_RADIO 27
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 
@@ -677,6 +678,10 @@ int32_t nori_ios_tap_song(uint64_t list, int32_t index);
 int32_t nori_ios_row_swipe(int32_t left, int32_t starred);
 char *nori_ios_playlist_save(const char *playlist, const char *old, const char *name, const uint8_t *image, size_t len);
 char *nori_ios_playlist_delete(const char *playlist);
+/// Radio stations: whether what is typed makes one, one added, and row `index` of the stations' list deleted.
+int32_t nori_ios_station_ready(const char *name, const char *url);
+char *nori_ios_station_create(const char *name, const char *url);
+char *nori_ios_station_delete(uint64_t list, int32_t index);
 /// The sleep timer (the core's): its choices as JSON to free [{minutes, end, songs}], and one set (all
 /// zeros: off).
 char *nori_ios_sleep_choices(void);

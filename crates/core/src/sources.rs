@@ -208,6 +208,7 @@ fn lists(read: &Read) -> bool {
             | Read::PlaylistList
             | Read::StarredItems
             | Read::GenreList
+            | Read::RadioList
             | Read::Search { .. }
             | Read::SearchMore { .. }
             | Read::SongPage { .. }
@@ -243,6 +244,11 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
         Page::AlbumPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Album, v.album.id.as_str(), Some(source.into()))),
         Page::ArtistPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Artist, v.artist.id.as_str(), Some(source.into()))),
         Page::DirectoryPage { v } => v.folders.iter_mut().for_each(|f| f.of_source(source)),
+        Page::Stations { v } => v.iter_mut().for_each(|s| {
+            s.source = Some(source.to_string());
+            let cover = s.cover_art.take().filter(|c| !c.is_empty());
+            s.cover_art = cover.map(|id| crate::ItemKey { source: Some(source.to_string()), id }.text().into_owned());
+        }),
         _ => {}
     }
     page
@@ -270,6 +276,7 @@ fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
         }
         Page::Songs { .. } => Page::Songs { v: merged(each(pages, Page::songs)) },
         Page::Playlists { .. } => Page::Playlists { v: pages.into_iter().flat_map(|p| if let Page::Playlists { v } = p.items { v } else { Vec::new() }).collect() },
+        Page::Stations { .. } => Page::Stations { v: pages.into_iter().flat_map(|p| if let Page::Stations { v } = p.items { v } else { Vec::new() }).collect() },
         Page::StarredPage { .. } => {
             let parts: Vec<Sourced<Starred>> = pages.into_iter().filter_map(|p| if let Page::StarredPage { v } = p.items { Some(Sourced { kind: p.kind, items: v }) } else { None }).collect();
             let artists = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.artists.clone() }).collect());
@@ -987,6 +994,19 @@ impl Client {
             Some(NewPlaylist::InSource { source }) => self.in_source(&source)?.write(crate::client::Write::CreatePlaylist { name, song_ids: songs.into_iter().map(|s| s.id).collect() }).await,
             None => Err(crate::providers::nowhere("playlist")),
         }
+    }
+
+    /// A new radio station: on the profile's own server, or a group's first member that keeps stations.
+    pub async fn station_create(self: Arc<Self>, name: String, stream_url: String) -> NetResult<()> {
+        let radio = |c: &Client| c.core.rules().sections.contains(&crate::browse::LibrarySection::Radio);
+        let keeper = if radio(&self) && !self.core.is_group() { Some(self.clone()) } else { self.core.others().into_iter().map(|(_, c)| c).find(|c| radio(c)) };
+        let write = crate::client::Write::CreateRadio { name: name.trim().into(), stream_url: stream_url.trim().into() };
+        keeper.ok_or_else(|| crate::providers::nowhere("station"))?.write(write).await
+    }
+
+    /// Deletes `station` from the source it is in.
+    pub async fn station_delete(self: Arc<Self>, station: crate::RadioStation) -> NetResult<()> {
+        self.in_source(&station.source)?.write(crate::client::Write::DeleteRadio { id: station.id }).await
     }
 
     /// Whether this playlist's source accepts a replacement cover.
@@ -2247,6 +2267,32 @@ pub(crate) mod tests {
         let of = |id: &str| crate::Song { id: "f-1".into(), source: Some(id.into()), ..Default::default() };
         assert_eq!(g.new_playlist_in(vec![of("b")]), Some(NewPlaylist::InSource { source: Some("b".into()) }));
         assert_eq!(g.new_playlist_in(vec![of("a"), of("b")]), Some(NewPlaylist::Mixed));
+    }
+
+    /// A second account's stations are listed after the profile's own, each naming its source; one plays
+    /// from its own address, is deleted where it is, and a new one goes to the profile's own server.
+    #[test]
+    fn stations_of_two_accounts() {
+        let (_dir, home, own_wire, _second, their_wire) = two_accounts();
+        let stations = |id: &str, name: &str| {
+            format!(r#"{{"subsonic-response":{{"status":"ok","internetRadioStations":{{"internetRadioStation":[{{"id":"{id}","name":"{name}","streamUrl":"http://{id}.example/live"}}]}}}}}}"#)
+        };
+        own_wire.answer(&stations("r1", "Ours"));
+        their_wire.answer(&stations("r1", "Theirs"));
+        let Page::Stations { v } = block(home.read_now(Read::RadioList)).unwrap() else { panic!("not stations") };
+        assert_eq!(v.iter().map(|s| (s.name.as_str(), s.source.as_deref())).collect::<Vec<_>>(), [("Ours", None), ("Theirs", Some("acct2"))]);
+
+        let song = v[1].song();
+        home.core.session.register(vec![song.clone()]);
+        assert_eq!(home.resolve_now(&song.key()).unwrap().url, "http://r1.example/live");
+
+        their_wire.answer(crate::client::tests::OK);
+        block(home.clone().station_delete(v[1].clone())).unwrap();
+        assert!(their_wire.asked().last().unwrap().contains("deleteInternetRadioStation"), "in its own source");
+        own_wire.answer(crate::client::tests::OK);
+        block(home.clone().station_create(" New ".into(), " http://new.example ".into())).unwrap();
+        let sent = own_wire.asked().last().unwrap().clone();
+        assert!(sent.contains("createInternetRadioStation") && sent.contains("name=New&"), "{sent}");
     }
 
     /// Star marks no screen shows.

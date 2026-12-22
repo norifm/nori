@@ -1476,6 +1476,11 @@ impl Nori {
         Ok(json!({ "name": sort.name(), "reversed": reversed, "way": way, "all": all }).to_string())
     }
 
+    /// Whether `name` and `url`, as typed, make a radio station (`browse::radio_can_add`).
+    pub fn station_ready(&self, name: String, url: String) -> bool {
+        nori_core::browse::radio_can_add(name, url.trim().into())
+    }
+
     /// Positions of the decades that Find `query` keeps (`browse::decade_matches`), in their order: `starts`
     /// (JSON, each decade's first year) and `labels` (JSON, the name the page shows for each, as `W.decade`).
     pub fn matching_decades(&self, starts: String, labels: String, query: String) -> Result<String, JsValue> {
@@ -1665,7 +1670,7 @@ impl Nori {
         use nori_core::settings::LibrarySection::*;
         let shown = nori_core::browse::library_sections_shown(self.rules().sections);
         let places = [History].into_iter().filter(|s| self.rules().sections.contains(s));
-        let drawn = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Decades | Folders | Favourites)).chain(places);
+        let drawn = shown.into_iter().filter(|s| matches!(s, All | Albums | Artists | Songs | Playlists | Genres | Decades | Folders | Radio | Favourites)).chain(places);
         Value::from(drawn.map(|s| format!("{s:?}")).collect::<Vec<_>>()).to_string()
     }
 

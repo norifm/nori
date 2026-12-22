@@ -1162,8 +1162,8 @@ impl Runner {
             self.heard = id.clone();
             app.heard(now.song);
             app.lyrics_now(s.lyrics_heard(id));
-        } else if stale {
-            // The queue's records may have changed (a seal corrected).
+        } else if stale || now.song.as_ref().map(|s| &s.title) != app.song.as_ref().map(|s| &s.title) {
+            // The queue's records may have changed (a seal corrected), or a station plays its next track.
             app.heard(now.song);
         }
         if stale {
@@ -1651,6 +1651,12 @@ impl Runner {
                 });
             }
             Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
+            Cmd::StationAdd { name, url } => self.on_thread(s, "nori-station", move |h| {
+                station_changed(h.station_create(name, url))
+            }),
+            Cmd::StationDelete(station) => self.on_thread(s, "nori-station", move |h| {
+                station_changed(h.station_delete(station))
+            }),
             Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said, None),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
@@ -1906,6 +1912,14 @@ impl Runner {
             }
             Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
+    }
+}
+
+/// The stations read again once a change to them was made, or why it was not.
+fn station_changed(r: Result<(), nori_core::transport::NetError>) -> Msg {
+    match r {
+        Ok(()) => Msg::Reload(crate::backend::Req::Stations),
+        Err(e) => Msg::Note { text: crate::text::net_error(&e), error: true }
     }
 
 }

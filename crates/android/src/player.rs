@@ -81,7 +81,6 @@ pub(crate) static CLASS: Class = Class {
         native!(c"offloaded", c"(J)Z", offloaded),
         native!(c"offloadWanted", c"(J)Z", offload_wanted),
         native!(c"pcmWhy", c"(J)Ljava/lang/String;", pcm_why),
-        native!(c"radio", c"(JLjava/lang/String;Ljava/lang/String;)V", radio),
         native!(c"memory", c"(J[J)V", memory),
         native!(c"fileQuality", c"(JLjava/lang/String;Ljava/lang/String;[J)[Ljava/lang/String;", file_quality),
     ],
@@ -1261,14 +1260,13 @@ impl Drop for JavaBody {
 
 // ---- library ----
 
-/// Songs open at the URL and cache key the client in use resolves; radio stations at the address Kotlin
-/// handed over with [`radio`].
+/// Songs open at the URL and cache key the client in use resolves, radio stations at the address the
+/// queue holds for them.
 struct AndroidLibrary {
     bridge: Bridge,
     queue: Arc<nori_core::queue::Session>,
     current: Arc<CurrentClient>,
     analyses: Arc<Analyses>,
-    stations: Arc<Mutex<Vec<(ItemKey, String)>>>,
     ahead: Arc<Ahead>,
 }
 
@@ -1276,18 +1274,10 @@ impl Library for AndroidLibrary {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         if is_radio(&id.id) {
             let bytes: Arc<dyn ByteSource> = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
-            let station = self.stations.lock().iter().find(|(s, _)| s == id).map(|(_, u)| u.clone());
-            // Not a station: a provider's live stream, at the address the provider resolves.
-            let (url, bytes) = match station {
-                Some(url) => (url, bytes),
-                None => {
-                    let client = self.current.get().ok_or("a station with no address")?;
+            let client = self.current.get().ok_or("a station with no address")?;
                     let target = client.resolve_now(id).ok_or("a live stream of a source the profile does not have")?;
-                    (target.url, resolving(&client, bytes))
-                }
-            };
             log(&format!("{id} is a live stream"));
-            return Ok(Located { source: Source::Live { url, bytes }, hint: None, duration_ms: None, estimated: false, from_second: None });
+            return Ok(Located { source: Source::Live { url: target.url, bytes: resolving(&client, bytes) }, hint: None, duration_ms: None, estimated: false, from_second: None });
         }
         let song = self.queue.song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
@@ -1452,7 +1442,8 @@ impl Events {
             Event::State(s) => (EVENT_STATE, state_code(s), String::new()),
             Event::Song { index, id, .. } => (EVENT_SONG, index as i32, id.text().into_owned()),
             Event::Looped { index, id, .. } => (EVENT_LOOPED, index as i32, id.text().into_owned()),
-            Event::Title(t) => (EVENT_TITLE, -1, t),
+            // The title, and on a second line the address of its picture, where it has one.
+            Event::Title(t) => (EVENT_TITLE, -1, t.picture.map_or(t.title.clone(), |p| format!("{}\n{p}", t.title))),
             Event::Bridge { .. } => (EVENT_BRIDGE, -1, String::new()),
             Event::Mixing(on) => (EVENT_MIXING, on as i32, String::new()),
             // Kotlin reads the position from the status.
@@ -1532,8 +1523,6 @@ struct Player {
     shared: Arc<Shared>,
     events: Arc<Events>,
     offload: Arc<OffloadEvents>,
-    /// Queued radio stations: (id, url).
-    stations: Arc<Mutex<Vec<(ItemKey, String)>>>,
     /// The last seek target and when it was asked: shown as the position until the engine has taken it,
     /// since media3 reads the position right after a seek returns.
     jumped: Mutex<Option<(i64, nori_engine::Moment)>>,
@@ -1585,9 +1574,8 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
         let shared = Arc::new(Shared::default());
         let quiet = Arc::new(Quiet::new());
         let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk }), float != 0, shared.clone());
-        let stations = Arc::new(Mutex::new(Vec::new()));
         let ahead = Ahead::new();
-        let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), stations: stations.clone(), ahead: ahead.clone() };
+        let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), ahead: ahead.clone() };
         let sound = queue.settings.current().map(|p| settings(&p, queue.settings.layer())).unwrap_or_default();
         let watch = Some(nori_engine::watch::Watcher(Arc::new(PerfWatch { current: current.clone(), bridge: bridge.clone() })));
         let config = Config { memory_mb: memory_mb.max(16) as u32, settings: sound, watch, platform: nori_player::decode::Platform { aac: crate::mediacodec::platform_aac(), later: None }, ..Config::default() };
@@ -1600,7 +1588,7 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
         let app = CoreApp::new(queue.clone(), analyses.clone()).bridging();
         let engine = Engine::start(library, app, CoreQueue(queue.clone()), Box::new(output), offloaded, config, move |e| tell.push(e));
         engine.ask_focus_of(Box::new(PlatformFocus(bridge.clone())));
-        PLAYERS.add(Arc::new(Player { engine, bridge, shared, events, offload, stations, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
+        PLAYERS.add(Arc::new(Player { engine, bridge, shared, events, offload, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
     })
 }
 
@@ -2092,17 +2080,6 @@ extern "system" fn pcm_why(env: JNIEnv, _: JClass, h: jlong) -> jstring {
             Some(why) => java_string(&env, &why),
             None => std::ptr::null_mut(),
         }
-    })
-}
-
-/// Registers the stream `url` of the radio station queued as `id`.
-extern "system" fn radio(env: JNIEnv, _: JClass, h: jlong, id: JString, url: JString) {
-    nori_core::door::door(|| {
-        let Some(p) = player(h) else { return };
-        let (Some(id), Some(url)) = (crate::key_of_text(&env, &id), crate::string(&env, &url)) else { return };
-        let mut s = p.stations.lock();
-        s.retain(|(i, _)| *i != id);
-        s.push((id, url));
     })
 }
 

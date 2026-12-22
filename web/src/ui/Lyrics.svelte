@@ -125,7 +125,7 @@
 >
   {#if failed}
     <p class="none">{W.lyricsFailed}</p>
-  {:else if !player.song}
+  {:else if !player.song || player.song.station}
     <p class="none">{W.noLyrics}</p>
   {:else if !shown}
     <p class="none">{W.lyricsLoading}</p>

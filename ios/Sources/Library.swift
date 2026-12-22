@@ -12,6 +12,7 @@ final class LibraryPage: UIViewController {
         (Say.playlists, 4, NORI_PAGE_PLAYLISTS),
         (Say.genres, 7, NORI_PAGE_GENRES),
         (Say.folders, 9, NORI_PAGE_FOLDERS),
+        (Say.stations, 10, NORI_PAGE_RADIO),
     ]
     /// The chips the open profile has (a jam guest's: the host's albums, artists, songs and genres).
     private var chips: [(String, Int, Int32)] = []
@@ -63,7 +64,8 @@ final class LibraryPage: UIViewController {
         page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(page.view)
         page.didMove(toParent: self)
-        page.tableView.tableHeaderView = kind == NORI_PAGE_PLAYLISTS ? page.sized(playlistTools(page)) : PageController.noHeader
+        page.tableView.tableHeaderView = kind == NORI_PAGE_PLAYLISTS ? page.sized(playlistTools(page))
+            : kind == NORI_PAGE_RADIO ? page.sized(stationTools(page)) : PageController.noHeader
         let status = UIApplication.shared.statusBarFrame.height
         let plate = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: status + head.frame.height))
         plate.backgroundColor = Theme.background
@@ -130,6 +132,50 @@ final class LibraryPage: UIViewController {
             self?.importFrom(into: page)
         })
         return GroupCard(rows)
+    }
+
+    /// The first thing over the radio stations: a new one, by its name and its stream's address.
+    private func stationTools(_ page: PageController) -> UIView {
+        GroupCard([GroupRow(Say.newStation, icon: Glyph.draw(Iconoir.plus, 20)) { [weak self, weak page] in
+            self?.newStation(into: page)
+        }])
+    }
+
+    private func newStation(into page: PageController?) {
+        let ask = UIAlertController(title: Say.newStation, message: nil, preferredStyle: .alert)
+        ask.view.tintColor = .black
+        ask.addTextField { field in
+            field.placeholder = Say.name
+            field.autocapitalizationType = .sentences
+            field.returnKeyType = .next
+        }
+        ask.addTextField { field in
+            field.placeholder = Say.streamUrl
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.returnKeyType = .done
+        }
+        let add = UIAlertAction(title: Say.add, style: .default) { [weak page] _ in
+            let (name, url) = (ask.textFields?[0].text ?? "", ask.textFields?[1].text ?? "")
+            off({ name.withCString { n in url.withCString { takeAction(nori_ios_station_create(n, $0)) } } }) { [weak page] (result: Result<Bool, BridgeFailure>) in
+                switch result {
+                case .success: page?.reload()
+                case .failure(let error): Toast.show(error.code.map { Say.failure($0, error.detail) } ?? Say.failed)
+                }
+            }
+        }
+        add.isEnabled = false
+        // Add lights up once both fields make a station.
+        for field in ask.textFields ?? [] {
+            field.addAction(for: .editingChanged) { [weak ask, weak add] in
+                let (name, url) = (ask?.textFields?[0].text ?? "", ask?.textFields?[1].text ?? "")
+                add?.isEnabled = name.withCString { n in url.withCString { nori_ios_station_ready(n, $0) } } != 0
+            }
+        }
+        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+        ask.addAction(add)
+        present(ask, animated: true)
     }
 
     /// Where an import's songs come from: a Spotify link, or a file (an M3U, a Spotify data export).

@@ -680,6 +680,11 @@ pub trait ByteSource: Send + Sync {
         Some(fill)
     }
 
+    /// [`ByteSource::push`] for a live stream.
+    fn push_live(&self, tuning: Tuning) -> Option<Tuning> {
+        Some(tuning)
+    }
+
     /// The URL a pushed loader asks for `url` at now ([`Filling::at`]): `url` itself unless a provider
     /// resolves it.
     fn resolve(&self, url: &str) -> Result<String, OpenError> {
@@ -830,8 +835,8 @@ struct State {
     /// A live stream.
     live: bool,
     /// ICY titles not yet passed by the reader (with their byte), and the last one passed.
-    titles: VecDeque<(u64, String)>,
-    announced: Option<String>,
+    titles: VecDeque<(u64, Announced)>,
+    announced: Option<Announced>,
     /// Times the length turned out shorter than promised ([`Loader::shortened`]).
     shortened: u32,
     /// The song ends before this byte ([`State::not_at`]): a promised length at or past it is ignored.
@@ -989,8 +994,11 @@ impl State {
     }
 
     /// Bytes ahead that make a read ready: [`READY`], or the window's high mark when that is less (no
-    /// more is fetched ahead).
+    /// more is fetched ahead); a live stream, which comes no faster than it plays, needs only [`LIVE_READY`].
     fn ready_bytes(&self) -> u64 {
+        if self.live {
+            return LIVE_READY;
+        }
         self.window.map_or(READY, |w| self.within_budget(w).high.clamp(1, READY))
     }
 
@@ -1072,7 +1080,8 @@ impl State {
         if let Some(at) = self.in_piece {
             return self.ready_from(at, now);
         }
-        self.at_end() || self.failed() || self.ahead() >= if self.live { LIVE_READY } else { self.ready_bytes() } || self.in_time(self.ahead(), now)
+        self.at_end() || self.failed() || self.ahead() >= self.ready_bytes()
+            || self.in_time(self.ahead(), now)
     }
 
     /// The running burst's rate, bytes per ms, once it ran for [`RATE_MS`].
@@ -1311,6 +1320,128 @@ impl Filling {
     }
 }
 
+/// A live stream's fetching apart from its I/O, as [`Filling`] is a song's: one connection held open and
+/// a window that moves with the reader. A dropped connection is opened again (the stream goes on where
+/// the station is now, whatever byte its [`Next::Open`] names); one that cannot be is the end.
+pub struct Tuning {
+    loaded: Arc<Loaded>,
+    url: String,
+    /// The open connection's announcements, taken out of its bytes; None while none is open.
+    icy: Option<Icy>,
+    /// Failures in a row.
+    failures: u32,
+    /// Bytes the open connection has given: one that gave [`LIVE_AHEAD`] plays on, and its close is not
+    /// a failure.
+    fed: u64,
+    /// What resolves `url` at each open, for a pushed loader of a provider's address.
+    resolving: Option<Arc<dyn ByteSource>>,
+}
+
+impl Tuning {
+    /// Pushed, its address resolves with `by` at each open ([`Tuning::at`]).
+    pub fn resolved_by(self, by: Option<Arc<dyn ByteSource>>) -> Tuning {
+        Tuning { resolving: by, ..self }
+    }
+
+    /// The URL to ask for at [`Next::Open`].
+    pub fn at(&self) -> Result<String, OpenError> {
+        match &self.resolving {
+            Some(by) => by.resolve(&self.url),
+            None => Ok(self.url.clone()),
+        }
+    }
+
+    /// The connection is still wanted; once not, the platform drops it.
+    pub fn open(&self) -> bool {
+        self.icy.is_some()
+    }
+
+    /// The next step; pending until it may have changed, when `cx`'s waker is woken. The connection
+    /// stays open meanwhile: it waits in the socket.
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Next> {
+        let loaded = self.loaded.clone();
+        let mut s = loaded.state.lock();
+        match self.next_locked(&mut s) {
+            Next::Wait => {
+                s.pusher = Some(cx.waker().clone());
+                Poll::Pending
+            }
+            next => Poll::Ready(next),
+        }
+    }
+
+    fn next_locked(&mut self, s: &mut State) -> Next {
+        if s.closed || s.failed() {
+            self.icy = None;
+            return Next::Stop;
+        }
+        if self.icy.is_some() && s.ahead() >= LIVE_AHEAD {
+            return Next::Wait;
+        }
+        let keep_from = s.reader_at.saturating_sub(LIVE_BEHIND);
+        // A pushed loader's opening tries again from the start.
+        if keep_from > s.base && !(s.pushed && s.opening > 0) {
+            let drop = ((keep_from - s.base) as usize).min(s.data.len());
+            s.data.drain(..drop);
+            s.base += drop as u64;
+        }
+        if self.icy.is_some() { Next::Read(s.end()) } else { Next::Open(s.end()) }
+    }
+
+    /// The station's answer: its `icy-metaint` where it sends announcements, or why there is none. Rest
+    /// this long before the next step, if any.
+    pub fn opened(&mut self, answer: Result<Option<usize>, String>) -> Option<Duration> {
+        match answer {
+            Ok(every) => {
+                self.loaded.state.lock().bursts += 1;
+                (self.icy, self.fed) = (Some(Icy::new(every)), 0);
+                None
+            }
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// What reading the connection brought: bytes, nothing at its end, or why it broke. Rest this long
+    /// before the next step, if any.
+    pub fn took(&mut self, got: Result<&[u8], String>) -> Option<Duration> {
+        let icy = self.icy.as_mut()?;
+        let why = match got {
+            Ok(bytes) if !bytes.is_empty() => {
+                self.fed += bytes.len() as u64;
+                if self.fed >= LIVE_AHEAD {
+                    self.failures = 0;
+                }
+                let mut s = self.loaded.state.lock();
+                let s = &mut *s;
+                icy.split(bytes, |part| match part {
+                    Aired::Music(m) => s.data.extend(m),
+                    Aired::Title(t) => s.titles.push_back((s.base + s.data.len() as u64, t)),
+                });
+                self.loaded.wake(s);
+                return None;
+            }
+            Ok(_) => "the station closed the connection".to_string(),
+            Err(e) => e,
+        };
+        // Closed or broken: connected again; one that gave too little to play on counts as a failure.
+        self.icy = None;
+        if self.fed >= LIVE_AHEAD { None } else { self.failed(why) }
+    }
+
+    /// One more failure in a row to get bytes from the station: ends the stream once they pass `RETRIES`,
+    /// otherwise the rest before the next try.
+    fn failed(&mut self, why: String) -> Option<Duration> {
+        self.failures += 1;
+        if self.failures > RETRIES {
+            let mut s = self.loaded.state.lock();
+            s.outcome = Outcome::Failed(why, Failure::Network);
+            self.loaded.wake(&mut s);
+            return None;
+        }
+        Some(self.loaded.resting(self.failures))
+    }
+}
+
 /// An opening's thread as the clock counts it ([`Loader::opener`]).
 pub(crate) struct Opener(Arc<Fetching>);
 
@@ -1436,22 +1567,33 @@ impl Loader {
 
     /// A live stream at `url` among `fetching`'s, loaded while held.
     pub fn live(fetching: &Arc<Fetching>, source: Arc<dyn ByteSource>, url: String, waits: Waits) -> Arc<Loader> {
-        let loaded = Arc::new(Loaded::new(fetching, State { live: true, ..State::default() }, waits));
+        let loaded = Arc::new(Loaded::new(fetching, State { live: true, pushed: true, ..State::default() }, waits));
         fetching.alive(&loaded);
-        let (l, from, at) = (loaded.clone(), source.clone(), url.clone());
+        let tuning = Tuning {
+            loaded: loaded.clone(),
+            url: url.clone(),
+            icy: None,
+            failures: 0,
+            fed: 0,
+            resolving: None,
+        };
+        if let Some(tuning) = source.push_live(tuning) {
+            loaded.state.lock().pushed = false;
+            let (l, from) = (loaded.clone(), source.clone());
         fetching.loading(true);
         std::thread::Builder::new()
             .name("nori-live".into())
             .spawn(move || {
-                l.run_live(&*from, &at);
+                    l.run_live(tuning, &*from);
                 l.ended();
             })
             .expect("a thread for loading");
+        }
         Arc::new(Loader(loaded, source, url))
     }
 
     /// The latest ICY title the reader reached, once.
-    pub fn announced(&self) -> Option<String> {
+    pub fn announced(&self) -> Option<Announced> {
         let mut s = self.0.state.lock();
         s.passed();
         s.announced.take()
@@ -2154,98 +2296,40 @@ impl Loaded {
         }
     }
 
-    /// Reads a live stream's connection, strips ICY titles and drops what the reader passed. A dropped
-    /// connection is reopened (the stream resumes where the station is); one that cannot be is the end.
-    fn run_live(&self, source: &dyn ByteSource, url: &str) {
-        let mut body: Option<Icy> = None;
+    /// A live stream's thread: [`Tuning`]'s steps over the source's blocking bodies.
+    fn run_live(&self, mut tuning: Tuning, source: &dyn ByteSource) {
+        let mut body: Option<Box<dyn Read + Send>> = None;
         let mut chunk = vec![0u8; LIVE_CHUNK];
-        let mut failures = 0;
-        // Bytes the open connection has given: one that gave [`LIVE_AHEAD`] plays on, and its close is
-        // not a failure.
-        let mut fed = 0;
         loop {
-            {
+            let next = {
                 let mut s = self.state.lock();
                 loop {
-                    if s.closed {
-                        return;
+                    let next = tuning.next_locked(&mut s);
+                    if next != Next::Wait {
+                        self.working(&mut s);
+                        break next;
                     }
-                    if body.is_none() || s.ahead() < LIVE_AHEAD {
-                        break;
-                    }
-                    // The reader stopped: the connection waits in the socket.
                     self.wait_idle(&mut s);
                 }
-                self.working(&mut s);
-                let keep_from = s.reader_at.saturating_sub(LIVE_BEHIND);
-                if keep_from > s.base {
-                    let drop = ((keep_from - s.base) as usize).min(s.data.len());
-                    s.data.drain(..drop);
-                    s.base += drop as u64;
+            };
+            let rest = match next {
+                Next::Open(_) => tuning.opened(source.open_live(&tuning.url).map(|(b, every)| {
+                    body = Some(b.reader);
+                    every
+                })),
+                Next::Read(_) => {
+                    let got = body.as_mut().expect("a body is open").read(&mut chunk);
+                    tuning.took(got.as_ref().map(|&n| &chunk[..n]).map_err(|e| e.to_string()))
                 }
-            }
-            if body.is_none() {
-                match source.open_live(url) {
-                    Ok((b, every)) => {
-                        self.state.lock().bursts += 1;
-                        body = Some(Icy::new(b.reader, every));
-                    }
-                    Err(e) => {
-                        failures += 1;
-                        if !self.retry_or_end(failures, e) {
-                            return;
-                        }
-                        continue;
-                    }
+                Next::Wait | Next::Stop => return,
+            };
+            if !tuning.open() {
+                body = None;
                 }
-                fed = 0;
-            }
-            let icy = body.as_mut().expect("a body is open");
-            let got = icy.read(&mut chunk);
-            let title = icy.title.take();
-            let mut s = self.state.lock();
-            let mut short = None;
-            match got {
-                Ok(n) if n > 0 => {
-                    fed += n as u64;
-                    if fed >= LIVE_AHEAD {
-                        failures = 0;
-                    }
-                    s.data.extend(&chunk[..n]);
-                }
-                // Closed or broken: reconnect; one that gave too little to play on counts as a failure.
-                got => {
-                    body = None;
-                    if fed < LIVE_AHEAD {
-                        failures += 1;
-                        short = Some(got.err().map_or_else(|| "the station closed the connection".to_string(), |e| e.to_string()));
-                    }
-                }
-            }
-            if let Some(t) = title {
-                let at = s.end();
-                s.titles.push_back((at, t));
-            }
-            self.wake(&mut s);
-            drop(s);
-            if let Some(why) = short {
-                if !self.retry_or_end(failures, why) {
-                    return;
-                }
-            }
+            if rest.is_some_and(|d| !self.rest(d)) {
+                return;
         }
-    }
-
-    /// After `failures` failures in a row to get bytes from a live station: ends the stream once they
-    /// pass `RETRIES` (false), otherwise rests before the next try (false once the song is let go).
-    fn retry_or_end(&self, failures: u32, why: String) -> bool {
-        if failures > RETRIES {
-            let mut s = self.state.lock();
-            s.outcome = Outcome::Failed(why, Failure::Network);
-            self.wake(&mut s);
-            return false;
         }
-        self.rest(self.resting(failures))
     }
 
     /// The loader thread died (panicked): readers are told the song failed and the engine is woken.
@@ -2420,72 +2504,92 @@ fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     }
 }
 
-/// A live stream body with ICY metadata stripped: every `every` bytes comes a length byte (in units
-/// of 16) and that much of `StreamTitle='...';`.
+/// A part of a live stream's bytes.
+enum Aired<'a> {
+    Music(&'a [u8]),
+    /// What it announces from here on, not said again while it repeats it.
+    Title(Announced),
+}
+
+/// Takes the ICY metadata out of a live stream's bytes, however they are cut: every `every` bytes comes a
+/// length byte (in units of 16) and that much of `StreamTitle='...';StreamUrl='...';`.
 struct Icy {
-    inner: Box<dyn Read + Send>,
     every: Option<usize>,
     /// Music bytes before the next metadata block.
     left: usize,
-    /// The last title, until the loader takes it.
-    title: Option<String>,
-    /// The last title the station sent; one it repeats is not said again.
-    sent: Option<String>,
+    /// The metadata block being read, and its length; None between blocks.
+    block: Option<(Vec<u8>, usize)>,
+    /// What the station announced last; repeated, it is not said again.
+    sent: Option<Announced>,
 }
 
 impl Icy {
-    fn new(inner: Box<dyn Read + Send>, every: Option<usize>) -> Icy {
+    fn new(every: Option<usize>) -> Icy {
         let every = every.filter(|&n| n > 0);
-        Icy { inner, every, left: every.unwrap_or(0), title: None, sent: None }
+        Icy { every, left: every.unwrap_or(0), block: None, sent: None }
     }
 
-    /// Reads one metadata block.
-    fn announcement(&mut self) -> io::Result<()> {
-        let mut len = [0u8; 1];
-        self.inner.read_exact(&mut len)?;
-        let n = len[0] as usize * 16;
-        if n == 0 {
-            return Ok(());
-        }
-        let mut text = vec![0u8; n];
-        self.inner.read_exact(&mut text)?;
-        if let Some(t) = stream_title(&text) {
-            if self.sent.as_ref() != Some(&t) {
-                self.sent = Some(t.clone());
-                self.title = Some(t);
+    /// Hands `part` each part of `bytes`, in order.
+    fn split(&mut self, mut bytes: &[u8], mut part: impl FnMut(Aired)) {
+        let Some(every) = self.every else { return part(Aired::Music(bytes)) };
+        while !bytes.is_empty() {
+            if self.left > 0 {
+                let (music, rest) = bytes.split_at(self.left.min(bytes.len()));
+                self.left -= music.len();
+                bytes = rest;
+                part(Aired::Music(music));
+                continue;
             }
+            let (block, len) = match &mut self.block {
+                Some(b) => (&mut b.0, b.1),
+                None => {
+                    let len = bytes[0] as usize * 16;
+                    bytes = &bytes[1..];
+                    let b = self.block.insert((Vec::with_capacity(len), len));
+                    (&mut b.0, len)
+                }
+            };
+            let (text, rest) = bytes.split_at((len - block.len()).min(bytes.len()));
+            block.extend_from_slice(text);
+            bytes = rest;
+            if block.len() < len {
+                continue;
+            }
+            if let Some(t) = announced(block).filter(|t| self.sent.as_ref() != Some(t)) {
+                self.sent = Some(t.clone());
+                part(Aired::Title(t));
+            }
+            (self.block, self.left) = (None, every);
         }
-        Ok(())
     }
 }
 
-impl Read for Icy {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(every) = self.every else { return self.inner.read(buf) };
-        if self.left == 0 {
-            self.announcement()?;
-            self.left = every;
-        }
-        let want = buf.len().min(self.left);
-        let n = self.inner.read(&mut buf[..want])?;
-        self.left -= n;
-        Ok(n)
-    }
+/// What a live stream announces: what is on, and the address of a picture of it, where it sends one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Announced {
+    pub title: String,
+    pub picture: Option<String>,
 }
 
-/// The title in an ICY block (`StreamTitle='Artist - Song';StreamUrl='';`, NUL padded). Non-UTF-8 is
-/// read as Latin-1, which stations use as often.
-pub fn stream_title(text: &[u8]) -> Option<String> {
+/// What an ICY block (`StreamTitle='Artist - Song';StreamUrl='';`, NUL padded) announces. Non-UTF-8 is
+/// read as Latin-1, which stations use as often. `StreamUrl` is the song's cover at some stations, and a
+/// page or anything else at others: only an address that names a picture is one.
+pub fn announced(text: &[u8]) -> Option<Announced> {
     let text = match std::str::from_utf8(text) {
         Ok(t) => t.to_string(),
         Err(_) => text.iter().map(|&b| b as char).collect(),
     };
-    let from = text.find("StreamTitle='")? + "StreamTitle='".len();
-    let rest = &text[from..];
+    let field = |name: &str| {
+        let rest = &text[text.find(name)? + name.len()..];
     // Ends at the field's closing quote; quotes inside are kept.
     let end = rest.find("';").or_else(|| rest.rfind('\'')).unwrap_or(rest.len());
-    let title = rest[..end].trim_matches(char::from(0)).trim();
-    (!title.is_empty()).then(|| title.to_string())
+        Some(rest[..end].trim_matches(char::from(0)).trim()).filter(|v| !v.is_empty())
+    };
+    let picture = field("StreamUrl='").filter(|url| {
+        let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+        (path.starts_with("https://") || path.starts_with("http://")) && [".jpg", ".jpeg", ".png", ".webp"].iter().any(|end| path.ends_with(end))
+    });
+    Some(Announced { title: field("StreamTitle='")?.into(), picture: picture.map(String::from) })
 }
 
 impl Seek for LoadedReader {
@@ -2766,6 +2870,8 @@ mod tests {
         let opening = State { pushed: true, len: Some(3_840_000), per_ms: Some(16.0), data: vec![0u8; 32 * 1024].into(), burst_from: Some((at, 4096)), ..State::default() };
         let later = at + Duration::from_millis(600);
         assert!(opening.ready_from(0, later) && !opening.ready_from(20 * 1024, later), "the floor from where the opening reads");
+        let station = State { pushed: true, live: true, data: vec![0u8; 40 * 1024].into(), ..State::default() };
+        assert!(station.ready_from(8 * 1024, later) && !station.ready_from(9 * 1024, later), "a station opening waits for its own amount too");
     }
 
     #[test]
@@ -3421,13 +3527,68 @@ mod tests {
             bytes.extend(block(title));
         }
         bytes.extend([7u8; 4]);
-        let mut icy = Icy::new(Box::new(io::Cursor::new(bytes)), Some(4));
-        let mut said = Vec::new();
-        let mut buf = [0u8; 4];
-        while icy.read(&mut buf).is_ok_and(|n| n > 0) {
-            said.extend(icy.title.take());
+        // However the network cuts them.
+        for cut in [1, 3, 7, bytes.len()] {
+            let (mut icy, mut said, mut music) = (Icy::new(Some(4)), Vec::new(), Vec::new());
+            for chunk in bytes.chunks(cut) {
+                icy.split(chunk, |part| match part {
+                    Aired::Music(m) => music.extend_from_slice(m),
+                    Aired::Title(t) => said.push(t.title),
+                });
+            }
+            assert_eq!(
+                (said, music),
+                (vec!["A - One".to_string(), "B - Two".into()], vec![7u8; 20]),
+                "cut every {cut} bytes"
+            );
         }
-        assert_eq!(said, ["A - One", "B - Two"]);
+    }
+
+    /// A platform that takes the station (the web) runs its connection on its own events: opened, read, held
+    /// open while the reader is behind, and opened again once closed.
+    #[test]
+    fn a_pushed_station_plays_on_the_platforms_events() {
+        #[derive(Default)]
+        struct Takes(Mutex<Option<Tuning>>);
+        impl ByteSource for Takes {
+            fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+                unreachable!("the platform asks for it")
+            }
+            fn push_live(&self, tuning: Tuning) -> Option<Tuning> {
+                *self.0.lock() = Some(tuning);
+                None
+            }
+        }
+        let source = Arc::new(Takes::default());
+        let l = Loader::live(&Arc::default(), source.clone(), "station".into(), RETRYING);
+        let mut t = source.0.lock().take().expect("handed over");
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(l.pushed());
+        assert_eq!((t.at().unwrap(), t.poll_next(&mut cx)),
+            ("station".into(), Poll::Ready(Next::Open(0))));
+        assert_eq!(
+            l.reader().read(&mut [0; 4]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "a read never waits"
+        );
+        assert_eq!(t.opened(Ok(Some(4))), None);
+        assert_eq!(t.took(Ok(b"abcd\x01StreamTitle='A';efgh")), None);
+        let mut got = [0; 8];
+        l.reader().read_exact(&mut got).unwrap();
+        assert_eq!((&got, l.announced()), (b"abcdefgh", Some(Announced { title: "A".into(), picture: None })));
+        assert!(
+            t.took(Ok(&[])).is_some() && !t.open(),
+            "closed too soon: rested, then asked again"
+        );
+        assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Open(8)));
+        t.opened(Ok(None));
+        t.took(Ok(&vec![1; LIVE_AHEAD as usize]));
+        assert!(
+            t.poll_next(&mut cx).is_pending() && t.open(),
+            "enough at hand: the connection waits"
+        );
+        drop(l);
+        assert_eq!(t.poll_next(&mut cx), Poll::Ready(Next::Stop));
     }
 
     #[test]

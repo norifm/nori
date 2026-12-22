@@ -1459,6 +1459,8 @@ fun NavRow(
     subtitleLead: (@Composable () -> Unit)? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    /** What it names is playing: its title in the accent, as a playing song's. */
+    lit: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val links = if (onClick != null && action != null) rememberRowLinks() else null
@@ -1471,7 +1473,7 @@ fun NavRow(
             if (leading != null) { leading(); Spacer(Modifier.size(12.dp)) }
             if (leadingText != null) Text(leadingText, Modifier.width(LEADING_TEXT), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = if (lit) scheme.primary else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                     subtitleLead?.invoke()
                     Text(

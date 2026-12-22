@@ -6,9 +6,9 @@ enum SongMenu {
     /// Shows song `index` of list `token`'s menu over `host`, laid out as Android's: the song with its seal
     /// and details, its names opening their pages, its format with the bare glyphs, then the lines in two
     /// groups. `player`: opened from the player card; `go` opens a page (album, artist); `edited`: the song
-    /// moved in or left its playlist.
+    /// moved in or left its playlist; `delete`: takes a radio station off its server, on the stations' list.
     static func show(_ song: Item, token: UInt64, index: Int, from host: UIViewController, player: Bool = false,
-                     edited: (() -> Void)? = nil, go: @escaping (UIViewController) -> Void) {
+                     edited: (() -> Void)? = nil, delete: (() -> Void)? = nil, go: @escaping (UIViewController) -> Void) {
         let starred: Int32 = Core.shared.isFavorite(song) ? 1 : 0
         DispatchQueue.global(qos: .userInitiated).async {
             let d = takenJSON(nori_ios_song_menu(token, Int32(index), starred, player ? 1 : 0)) as? [String: Any]
@@ -43,6 +43,9 @@ enum SongMenu {
                             }
                         }
                     }
+                }
+                if let delete {
+                    sheet.add(Say.deleteNamed(song.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true, run: delete)
                 }
                 sheet.show(from: host)
             }

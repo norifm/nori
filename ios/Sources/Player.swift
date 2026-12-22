@@ -288,7 +288,7 @@ final class PlayerCard: UIViewController {
         play.setImage(playing ? Glyph.bigPause : Glyph.bigPlay, for: .normal)
         play.accessibilityLabel = playing ? Say.pause : Say.play
         paintTime()
-        if now.playing && view.window != nil && !covered && UIApplication.shared.applicationState == .active {
+        if now.playing && !song.station && view.window != nil && !covered && UIApplication.shared.applicationState == .active {
             tick()
         } else {
             stopTicking()
@@ -338,6 +338,15 @@ final class PlayerCard: UIViewController {
     private func paintTime() {
         guard !scrubbing else { return }
         let now = Core.shared.now
+        // A station runs on without an end: that it is live stands where the times would.
+        if now.song?.station == true {
+            seek.isEnabled = false
+            seek.mix = nil
+            seek.value = 0
+            elapsed.text = ""
+            remaining.text = Say.live
+            return
+        }
         let total = (now.song?.seconds ?? 0) * 1000
         let at = total > 0 ? min(now.position, total) : now.position
         seek.isEnabled = total > 0
@@ -387,7 +396,7 @@ final class PlayerCard: UIViewController {
         let on = Core.shared.isFavorite(song)
         seal.setImage(on ? Glyph.sealed : Glyph.seal, for: .normal)
         seal.lit = on
-        seal.isHidden = song.external || !Core.shared.rules.stars
+        seal.isHidden = song.external || song.station || !Core.shared.rules.stars
     }
 
     @objc private func sealTapped() {
@@ -613,7 +622,7 @@ final class LyricsPanel: UIViewController, PlayerPanel {
         let on = Core.shared.isFavorite(song)
         seal.setImage(on ? Glyph.sealedSmall : Glyph.sealSmall, for: .normal)
         seal.lit = on
-        seal.isHidden = song.external || !Core.shared.rules.stars
+        seal.isHidden = song.external || song.station || !Core.shared.rules.stars
     }
 
     @objc private func sealTapped() {

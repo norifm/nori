@@ -2582,6 +2582,11 @@ fn a_jam_takes_requests_through_its_host() {
     assert!(host.remote.jam_view().unwrap().pending.is_empty());
     host.remote.jam_auto_accept(false);
 
+    // A station a guest names comes without the address it gave: the host would open any this device reaches.
+    let station = Song { id: "radio:9".into(), title: "FM 4".into(), path: Some("http://192.168.0.1/".into()), ..Default::default() };
+    dee.remote.clone().jam_act(Op::Request { song: station.clone() });
+    assert_eq!(host.told(), Op::Add { songs: vec![Song { path: None, ..station }], next: false });
+
     // A guest cannot accept, and is told.
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s4".into(), ..Default::default() } });
     let pending = gus.until("Gus's second request", |r| r.jam_view().and_then(|v| v.pending.first().cloned()));

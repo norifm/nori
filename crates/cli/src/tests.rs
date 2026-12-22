@@ -609,13 +609,15 @@ fn album_list_keys_and_clicks() {
     key(&mut a, KeyCode::Char(']'));
     assert_eq!(a.view, View::Folders);
     key(&mut a, KeyCode::Char(']'));
-    assert_eq!(a.view, View::Folders, "the last stays");
+    assert_eq!(a.view, View::Radio);
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.view, View::Radio, "the last stays");
     // The library's tab opens the section last open.
     a.go(View::Home);
     draw(&mut a, 160, 40);
-    let r = hit_rect(&a, Hit::Tab(View::Folders));
+    let r = hit_rect(&a, Hit::Tab(View::Radio));
     click(&mut a, r.x + 1, r.y);
-    assert_eq!(a.view, View::Folders);
+    assert_eq!(a.view, View::Radio);
 }
 
 /// The library's places are its first row, over the sections' chips, as the phone's: Favorites, Downloads
@@ -7410,4 +7412,57 @@ fn equalizer_onboard_lines_and_a_save_that_asks_first() {
         let saves = a.cmds[sent..].iter().filter(|c| **c == Cmd::OnboardEq(crate::onboard::OnboardCmd::Save)).count();
         assert_eq!(saves, usize::from(confirm));
     }
+}
+
+/// The library's radio stations: a new one is asked for by its name and address, enter plays the one chosen
+/// alone, its menu deletes it, and the one playing is marked and shows what it announces, live.
+#[test]
+fn radio_stations_are_listed_played_added_and_deleted() {
+    let station = |id: &str, name: &str| nori_core::RadioStation { id: id.into(), name: name.into(), stream_url: format!("https://radio.example/{id}"), ..Default::default() };
+    let mut a = app();
+    a.go(View::Radio);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Stations)), "{:?}", a.cmds);
+    a.handle(Msg::Data(Req::Stations, Ok(Data::Stations(Vec::new()))));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("New station") && s.contains("No stations yet"), "{s}");
+
+    key(&mut a, KeyCode::Enter);
+    chars(&mut a, "FIP");
+    key(&mut a, KeyCode::Enter);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty() && a.overlay.is_some(), "no address yet: asked again");
+    chars(&mut a, "radio.example/fip");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::StationAdd { name: "FIP".into(), url: "https://radio.example/fip".into() }]);
+
+    a.handle(Msg::Reload(Req::Stations));
+    a.handle(Msg::Data(Req::Stations, Ok(Data::Stations(vec![station("1", "FIP"), station("2", "NTS")]))));
+    key(&mut a, KeyCode::Down);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    let played = a.cmds.iter().find_map(|c| {
+        if let Cmd::Play { songs, .. } = c { Some(songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>()) } else { None }
+    });
+    assert_eq!(played.as_deref(), Some(&["radio:2".to_string()][..]), "the station alone: {:?}", a.cmds);
+
+    a.heard(Some(nori_core::on_air(station("2", "NTS").song(), Some("Floating Points - Vacuum Boogie"), None)));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("▶ NTS") && s.contains("Vacuum Boogie") && s.contains("Floating Points") && s.contains("Live") && !s.contains("▶ FIP"), "{s}");
+    assert!(!s.contains("好"), "no song to star: {s}");
+
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('f'));
+    key(&mut a, KeyCode::Char('D'));
+    assert!(a.cmds.is_empty(), "no song to star or download: {:?}", a.cmds);
+    a.open_menu();
+    let Some(Overlay::Menu { lines, item, .. }) = a.overlay.take() else { panic!("no menu") };
+    let delete = lines.iter().find_map(|l| match l {
+        crate::menu::MenuLine::Act(act @ crate::menu::MenuAct::DeleteStation(_)) => {
+            Some(act.clone())
+        }
+        _ => None,
+    });
+    a.menu_act(delete.expect("its Delete"), *item);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { cmd, .. }) if **cmd == Cmd::StationDelete(station("2", "NTS"))), "deleting asks first");
 }
