@@ -117,8 +117,9 @@ When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and
 For example, editing `web/compress.sh` runs those checks and the web job. Editing
 `crates/testdir/src/lib.rs` still checks the clients that use the library.
 
-For a full run or a change that reaches `nori-engine`, two runners split the binary and
-integration tests. A third runs the library tests. Check all three results for the total.
+For a full run or a change that reaches `nori-engine`, one runner takes the playback tests
+(`nori-engine`'s and `nori-player`'s), another the binaries and the other integration tests, and a third the
+library tests. Check all three results for the total.
 The second runner also builds the examples and runs the doctests.
 Linux jobs share Cargo downloads and keep separate build directories.
 

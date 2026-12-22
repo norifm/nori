@@ -70,12 +70,12 @@ jobs:
   rust:
     name: >-
       ${{ strategy.job-total == 1 && 'Rust · focused tests'
-          || matrix.shard == 1 && 'Rust · binaries & integration 1/2'
-          || matrix.shard == 2 && 'Rust · binaries & integration 2/2 + doctests'
+          || matrix.shard == 1 && 'Rust · playback tests'
+          || matrix.shard == 2 && 'Rust · binaries, integration & doctests'
           || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
-    # Split long runs by target, then by test name. Keep focused checks on one runner.
+    # Split long runs by target. Keep focused checks on one runner.
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +136,8 @@ jobs:
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
       # Select targets within the same workspace so dependency features match the shared cache.
-      # Library tests take about half as long as the binary and integration tests together.
+      # Playback's tests take as long as every other integration test together, and naming the binaries
+      # keeps each runner from compiling the other's.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
           SHARD: ${{ matrix.shard }}
@@ -148,10 +149,19 @@ jobs:
           if [[ $SHARD == 3 ]]; then
             targets=(--lib --exclude nori-web)
           elif [[ $SHARDS == 3 ]]; then
-            targets=(--bins --test '*' --partition "hash:$SHARD/2")
+            playback='engine|pipeline'
+            tests=$(cargo metadata --locked --no-deps --format-version=1 |
+              jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' | sort -u)
+            if [[ $SHARD == 1 ]]; then
+              tests=$(grep -xE "$playback" <<< "$tests")
+            else
+              targets=(--bins)
+              tests=$(grep -vxE "$playback" <<< "$tests")
+            fi
+            for test in $tests; do targets+=(--test "$test"); done
           fi
           TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          # The second partition usually finishes first, so it handles the extra builds.
+          # The second runner handles the extra builds.
           if [[ $SHARDS == 3 && $SHARD != 2 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
