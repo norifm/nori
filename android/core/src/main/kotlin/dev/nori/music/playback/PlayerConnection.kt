@@ -206,7 +206,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             queued = emptySet(), radio = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
             durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
-            jamGuest = guest, jam = jam,
+            jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
         val length = _state.value.durationMs
         _mixOut.value = m.mixOut?.takeIf { length > 0 && it.startMs in 0L until length }
@@ -532,6 +532,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
+            // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
+            jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
         )
         _mixOut.value = _state.value.let { s -> PlaybackService.rustPlayer?.mixOut(s.index, s.durationMs) }

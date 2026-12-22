@@ -3,7 +3,10 @@
 //! no account and nothing is streamed: a song plays from its file ([`Provider::file`]). Its favorites
 //! are the index's, so they follow a song that moved; playlist edits stay in the profile database.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod favorites;
 mod playlists;
+pub(crate) use playlists::edit_row;
 pub(crate) mod reads;
 mod scan;
 
@@ -14,7 +17,7 @@ use parking_lot::{Mutex, RwLock};
 
 pub use nori_local::{DevicePlaylist, Files, FoundFile, MediaSource, MusicPlace};
 
-use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, Stream};
+use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy, Stream};
 use crate::browse::{LibrarySection, ProfileRules, SettingsPart};
 use crate::cache_policy::Read;
 use crate::client::{Client, NetResult, Starrable, Write};
@@ -94,6 +97,10 @@ pub struct SongFile {
 }
 
 impl SongFile {
+    pub(crate) fn paired(path: String, files: Arc<dyn Files>) -> Self {
+        Self { path, files }
+    }
+
     pub fn open(&self) -> io::Result<Box<dyn MediaSource>> {
         self.files.open(&self.path)
     }
@@ -153,7 +160,7 @@ fn rules() -> ProfileRules {
         indexed: true,
         rescans: true,
         sections: vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders],
-        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Storage, About],
+        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Storage, About],
         remote: true,
         measures: true,
         stars: true,
@@ -193,7 +200,7 @@ impl Provider for Local {
             MusicPlace::Folders => vec![field(FormField::Name, false), field(FormField::Folders, false)],
             MusicPlace::Device => vec![field(FormField::Name, false)],
         };
-        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     /// Nothing to fill: a profile that names no folders reads the platform's own.
@@ -256,7 +263,11 @@ impl Provider for Local {
         nori_library::merged::SourceKind::Device
     }
 
-    fn cover_address(&self, _: &Core, cover: &str, _: u32) -> String {
+    fn cover_address(&self, _core: &Core, cover: &str, _: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = super::hosted::picture_path(_core, cover) {
+            return self.own.read().cover_address(&path);
+        }
         self.own.read().cover_address(cover)
     }
 
@@ -396,8 +407,17 @@ mod tests {
         assert_eq!(choices.iter().find(|item| item.playlist.id == p.id).unwrap().holds, 1);
         assert!(block(c.write(Write::AddToPlaylist { id: p.id.clone(), song_ids: vec![up.id.clone(), "ext-missing".into()] })).is_err());
         assert_eq!(titles(&detail(&c, &p).songs), ["Up", "Down"]);
+        // A legacy reader still gets the entire playlist. A cursor may only continue
+        // through the original version, even if the offset is valid after an edit.
+        use nori_remote::wire::{CatalogSelection, HostPage, HostRead};
+        let page = |selection| block(super::super::hosted::answer_catalog(&c, HostRead::Playlist { id: p.id.clone() }, selection, 1));
+        let HostPage::Playlist { songs, next: None, .. } = page(None).unwrap() else { panic!("expected the whole list") };
+        assert_eq!(titles(&songs), ["Up", "Down"]);
+        let HostPage::Playlist { songs, next: Some(cursor), .. } = page(Some(CatalogSelection::Playlist { after: None })).unwrap() else { panic!("expected a cursor") };
+        assert_eq!(titles(&songs), ["Up"]);
         let change = |p: &crate::Playlist, change| block(c.clone().playlist_change(p.clone(), change)).unwrap();
         change(&p, PlaylistChange::Add { songs: vec![up.clone()] });
+        assert!(page(Some(CatalogSelection::Playlist { after: Some(cursor) })).is_err());
         change(&p, PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone(), up.id.clone()], from: 0, to: 1 });
         assert_eq!(titles(&detail(&c, &p).songs), ["Down", "Up", "Up"]);
         change(&p, PlaylistChange::Edit { songs: vec![down.id.clone(), up.id.clone(), up.id.clone()], index: 1, edit: crate::menus::PlaylistEdit::Remove });
@@ -423,6 +443,37 @@ mod tests {
         block(c.sync_library()).unwrap();
         assert_eq!(lists(&c).len(), 1);
         assert_eq!(std::fs::read(dir.join("lists/mix.m3u")).unwrap(), b"../Hits/01.flac\n");
+    }
+
+    #[test]
+    fn editing_visible_rows_preserves_missing_files_and_rejects_an_older_order() {
+        use crate::menus::PlaylistEdit;
+        use crate::sources::PlaylistChange;
+        let dir = TempDir::new("playlist-rows");
+        library(&dir);
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let up = song(&c, "Up");
+        let down = song(&c, "Down");
+        let missing = song(&c, "Opening");
+        let original = vec![up.id.clone(), missing.id.clone(), down.id.clone()];
+        block(c.clone().playlist_create("Trip".into(), vec![up.clone(), missing.clone(), down.clone()])).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let p = v.into_iter().find(|p| p.name == "Trip").unwrap();
+        let stored = || playlists::get(&c.core.db.lock(), &p.id).unwrap().unwrap().songs;
+        let change = |edit| block(c.clone().playlist_change(p.clone(), edit));
+
+        std::fs::remove_file(dir.join("Ann/First/01.flac")).unwrap();
+        block(c.sync_library()).unwrap();
+        let stale = change(PlaylistChange::Edit { songs: original.clone(), index: 1, edit: PlaylistEdit::Remove });
+        assert!(matches!(stale, Err(crate::transport::NetError::PlaylistChanged)));
+        assert_eq!(stored(), original);
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: p.id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Up", "Down"]);
+        change(PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone()], from: 0, to: 1 }).unwrap();
+        assert_eq!(stored(), [missing.id.clone(), down.id.clone(), up.id.clone()]);
+        change(PlaylistChange::Edit { songs: vec![down.id.clone(), up.id], index: 1, edit: PlaylistEdit::Remove }).unwrap();
+        assert_eq!(stored(), [missing.id, down.id]);
     }
 
     #[test]

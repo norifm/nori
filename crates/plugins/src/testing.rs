@@ -204,6 +204,12 @@ pub fn older_api_package() -> PathBuf {
     checkout().join("crates/plugins/tests/data/test-api3.noriplugin")
 }
 
+/// API 10 fixture built at 5b63b7e00 with the release profile and opt-level "z" for wasm32-wasip2.
+/// It predates the optional account export and travel settings.
+pub fn before_account_export() -> PathBuf {
+    checkout().join("crates/plugins/tests/data/test-api10.noriplugin")
+}
+
 /// Lays out [`older_api_package`] under plugins folder `dir` as an older nori left it installed: on, from
 /// `repo`, held or not, with a key in its store. Installing refuses it here, so it is written as is.
 pub fn installed_by_an_older_nori(dir: &Path, repo: Option<&str>, held: bool) {

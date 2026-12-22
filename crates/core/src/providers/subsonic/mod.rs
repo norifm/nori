@@ -5,11 +5,12 @@
 mod native;
 mod reads;
 mod server;
+mod sharing;
 pub(crate) mod wire;
 
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
-use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo};
+use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy};
 use crate::browse::{profile_rules, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
@@ -20,6 +21,9 @@ use crate::Core;
 use crate::providers::local::SyncProgress;
 
 pub use server::login_check;
+pub(crate) use server::own_stream_url;
+pub use sharing::ShareError;
+pub(crate) use sharing::{Navidrome, Share};
 
 /// The Subsonic error for an item the server does not have.
 const NOT_FOUND: i32 = 70;
@@ -52,7 +56,7 @@ impl Provider for Subsonic {
             field(Headers, true),
         ];
         let fields = fields.into_iter().chain([super::PROXY_FIELD]).collect();
-        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     fn ready(&self, p: &SavedServer) -> bool {

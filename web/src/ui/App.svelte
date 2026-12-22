@@ -6,9 +6,13 @@
   // several are listed, each with its own (a server's form, or a folder asked for); once its first profile
   // is in, it asks its questions over the app.
   // A host that only plays from a server has the welcome pick it (`NORI_SKIP_WELCOME`).
-  import { ask, boot, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, playerSoon, takeOver } from "../rpc";
+  // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
+  // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
+  // has it; else on a page that offers the installed app and the public link it carries.
+  import { ask, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
-  import { hostConfig } from "../state/hostConfig.svelte";
+  import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
+  import { handOver } from "../state/handover";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { readMotion } from "./motion";
   import { drawn, library, syncImports } from "../state/library.svelte";
@@ -17,6 +21,10 @@
   import { refreshTheme } from "../state/theme.svelte";
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
+  import { itemHref, route } from "../state/route.svelte";
+  import { sync } from "../state/sync.svelte";
+  import JoinJam from "./JoinJam.svelte";
+  import PairDevice from "./PairDevice.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
   import AddProfile from "./AddProfile.svelte";
@@ -28,7 +36,11 @@
   import Welcome, { sourceWords } from "./Welcome.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
-  let phase = $state<"starting" | "login" | "elsewhere" | "in">("starting");
+  let entry = $state<"pair" | "jam" | "source">("pair");
+  let phase = $state<"starting" | "login" | "elsewhere" | "in" | "inviteError" | "shared">("starting");
+  /** What a nori link opened here names, when no library open here holds it: its name, the public link it
+   * carries, the app's own link to it, and whether a profile is open (which then is said not to hold it). */
+  let shared = $state.raw<{ name: string; public: string | null; app: string; signedIn: boolean } | null>(null);
   let failed = $state("");
   let busy = $state(false);
   let url = $state("");
@@ -83,6 +95,7 @@
   /** What repairing the damaged databases did as they opened (the core's `Repair`): over every page until
    * the user closes it. */
   let repaired = $state.raw<{ lost: string[]; saved: boolean } | null>(null);
+  let noticeHeight = $state(48);
 
   function repairClosed() {
     repaired = null;
@@ -110,6 +123,8 @@
   $effect(() => {
     if (library.opened > 0) void repairAsked();
   });
+  // Another worker took over: the unpaired notice as its sync has it.
+  onRestart(() => void sync.read().catch(() => {}));
   $effect(() => {
     if (library.opened > 0 && !document.hidden) void syncImports();
   });
@@ -124,9 +139,12 @@
     // that drops what the page kept of another's, as every switch does.
     remote.switched();
     void repairAsked();
+    // Where sync stands from the start: another device having unpaired this browser stands over every page
+    // until closed.
+    void sync.read().catch(() => {});
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
-    void drawn.then(playerSoon);
+    void drawn.then(() => player.startSoon());
   }
 
   // The profile did not open in the player's worker as it took over: said in the pages' place, and Try
@@ -145,7 +163,7 @@
     if (ui.unopened) void gateRead();
   });
   const gateName = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
-  const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.user);
+  const gateLine = (p: Profile) => (p.kind === "group" ? W.membersLine(p.members) : p.elsewhere ? W.libraryElsewhere : p.user);
 
   /** Another saved profile opened from the gate: the pages show, as at a start; one that doesn't open says so. */
   async function openOther(p: Profile) {
@@ -273,11 +291,59 @@
     else void welcomeOn({ kind: "back" });
   }
 
+  function showGuest() {
+    enter();
+    ui.show("queue");
+  }
+
+  /** Only the relay advertised by this web host may connect automatically from a link. */
+  async function openJam(link: string, server: string) {
+    if (phase === "login") {
+      phase = "starting";
+      await sync.act("sync_cancel");
+    }
+    const params = new URLSearchParams(link.slice(link.indexOf("#") + 1));
+    const [target, extra] = params.getAll("s");
+    if (extra !== undefined || target?.replace(/\/$/, "") !== server || !params.get("k") || !params.get("h")) {
+      failed = W.jamFailed({ kind: "invalidInvite" }, true);
+    } else {
+      try {
+        // The installed app joins in this page's place; this page joins when the app did not take the link.
+        if (publicApp) await handOver("nori://jam?" + link.slice(link.indexOf("#") + 1));
+        const result = await remote.join(link, "");
+        if (result === "joined") return showGuest();
+        failed = result === "own" ? W.jamOwn : W.jamEnded;
+      } catch (e) {
+        failed = W.jamFailed(e, true);
+      }
+    }
+    phase = "inviteError";
+  }
+
+  /** Nori link `link` opened, which the installed app takes as `app`: with its item in the open profile's
+   * library the player opens on its page (false); else the page that offers nori and the public link
+   * shows in the player's place (true). */
+  async function openShared(link: string, app: string, signedIn: boolean): Promise<boolean> {
+    type At = { at: "here"; kind: string; id: string; source: string | null } | { at: "elsewhere"; name: string; public: string | null };
+    const at = JSON.parse((await ask<string | null>("shared_at", link)) ?? "null") as At | null;
+    if (!at) return false;
+    if (at.at === "here") {
+      history.replaceState(null, "", "/" + itemHref(at.kind === "Playlist" ? "playlist" : "album", at.id, { source: at.source }));
+      route.read();
+      return false;
+    }
+    shared = { name: at.name, public: at.public, app, signedIn };
+    phase = "shared";
+    return true;
+  }
+
   async function start() {
     if (await updated()) return;
     const configReady = hostConfig.load();
     player.listen();
     remote.follow();
+    sync.follow((open) => void synced(open).catch(() => {}));
+    endWhenLeft(() => !!(remote.jam?.hosting || remote.jam?.guest || (sync.view?.paired && sync.view.on)));
     onMovedAway(() => {
       facts.movedAway = true;
       phase = "elsewhere";
@@ -287,16 +353,39 @@
       phase = "elsewhere";
       return;
     }
+    const invitation = location.pathname === "/jam" ? location.href : null;
+    const sharedLink = location.pathname === "/share" ? location.href : null;
+    if (invitation || sharedLink) history.replaceState(null, "", "/");
+    if (publicApp && await ask<boolean>("first_run")) {
+      let remembered = false;
+      try {
+        remembered = !!localStorage.getItem("nori-theme");
+      } catch {
+        // A private window may have no persistent storage.
+      }
+      if (!remembered) await ask("setting", "theme", "DARK");
+    }
     void refreshTheme();
     // Before any page: a count's words take the language's plural rule, and what moves the core's timings.
     await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
     await configReady;
+    if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
+    const relay = publicApp ? publicRelay : hostConfig.syncServer;
+    if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
-    if (!(await ui.opening(async () => (saved = await ask<boolean>("resume"))))) {
+    const opened = await ui.opening(async () => (saved = await ask<boolean>("resume")));
+    const sharedApp = sharedLink && opened ? await ask<string | null>("shared_app", sharedLink) : null;
+    if (sharedLink && sharedApp) {
+      // The link asks for nori: the installed app gets it first, this player when the app did not take it.
+      await handOver(sharedApp);
+      if (await openShared(sharedLink, sharedApp, saved)) return;
+    }
+    if (!opened) {
       // The profile in use did not open: why, with Try Again, in the pages' place.
       phase = "in";
     } else if (saved) enter();
+    else if (publicApp) phase = "login";
     else {
       if (hostConfig.server) url = hostConfig.server;
       else if (await isServer(location.origin)) url = location.origin;
@@ -326,6 +415,18 @@
       }
       phase = "login";
     }
+  }
+
+  /** Sync changed the saved profiles; `open`: the one in use changed, or another took its place. It opens
+   * (in place of the welcome on a new browser); with none left, the next start signs in. */
+  async function synced(open: boolean) {
+    if (!open) return;
+    if (!(await ask<boolean>("resume"))) {
+      location.hash = "";
+      return location.reload();
+    }
+    if (phase === "in") remote.switched();
+    else enter();
   }
 
   /** Tells the welcome what happened (`{ kind, source }`) and shows where it is now. */
@@ -374,10 +475,18 @@
   {#if gateAdding}<AddProfile close={() => (gateAdding = false)} added={() => ((gateAdding = false), (ui.unopened = null), enter())} />{/if}
   {#if ui.confirming}<Confirm />{/if}
 {:else if phase === "in"}
-  <Shell />
+  <Shell noticeHeight={repaired || sync.view?.unpairedBy ? noticeHeight : 0} />
   {#if setup}<Setup steps={setup} end={() => (setup = null)} />{/if}
+{:else if phase === "login" && publicApp}
+  {#if entry === "jam"}
+    <JoinJam close={() => (entry = "pair")} joined={showGuest} />
+  {:else if entry === "source"}
+    <AddProfile close={() => (entry = "pair")} added={enter} />
+  {:else}
+    <PairDevice launch={(to) => (entry = to)} pasteJam={(link) => void openJam(link, publicRelay)} />
+  {/if}
 {:else if phase === "login" && first && welcome.page === "picking"}
-  <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} />
+  <Welcome sources={welcome.sources} picked={welcome.picked} toggle={(source) => void welcomeOn({ kind: "toggled", source })} next={() => void welcomeNext()} pair={() => (sync.pairing = true)} />
 {:else if phase === "login" && several && connecting === null}
   <div class="gate" id="sign-ins">
     <h1>{W.welcomeSignIn}</h1>
@@ -411,6 +520,20 @@
     {#if failed}<p class="error">{failed}</p>{/if}
     {#if first && !hostConfig.skipWelcome}<button type="button" class="text-action" onclick={back}>{W.back}</button>{/if}
   </form>
+{:else if phase === "inviteError"}
+  <div class="gate">
+    <p class="error" role="alert">{failed}</p>
+    <a class="pill" href="/">{W.back}</a>
+  </div>
+{:else if phase === "shared" && shared}
+  <div class="gate" id="shared">
+    <h1>{shared.name}</h1>
+    {#if shared.signedIn}<p class="quiet-line">{W.sharedElsewhere(shared.name)}</p>{/if}
+    <a class="pill" id="shared-app" href={shared.app}>{W.openInNori}</a>
+    {#if shared.public}<a class="pill quiet" id="shared-public" href={shared.public} rel="noreferrer">{W.playInBrowser}</a>{/if}
+    <p class="quiet-line">{W.getNori()[0]}<a href="https://norifm.com">norifm.com</a>{W.getNori()[1]}</p>
+    <a class="text-action" href="/">{W.back}</a>
+  </div>
 {:else if phase === "elsewhere"}
   <div class="gate">
     <h1>{W.elsewhere}</h1>
@@ -425,11 +548,17 @@
   </div>
 {/if}
 {#if repaired}
-  <div class="standing" class:under-bar={phase === "in"} role="status">
+  <div class="standing" bind:offsetHeight={noticeHeight} class:under-bar={phase === "in"} role="status">
     <span>{W.repaired(repaired)}</span>
     <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={repairClosed}><Icon name="xmark" /></button>
   </div>
+{:else if phase === "in" && sync.view?.unpairedBy}
+  <div class="standing under-bar" bind:offsetHeight={noticeHeight} role="status" id="unpaired-notice">
+    <span>{W.syncEvent({ kind: "Unpaired", name: sync.view.unpairedBy })}</span>
+    <button class="glyph quiet" aria-label={W.close} title={W.close} onclick={() => void sync.unpairedSeen()}><Icon name="xmark" /></button>
+  </div>
 {/if}
+{#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}
 
 <style>
   /* The wordmark in the page's ink, its record's face the page's paper, centered in the window; a failure
@@ -476,7 +605,8 @@
   }
   form h1,
   #local-gate h1,
-  #sign-ins h1 {
+  #sign-ins h1,
+  #shared h1 {
     margin-bottom: 12px;
   }
   .pill {
@@ -551,8 +681,11 @@
   }
   .standing.under-bar {
     top: var(--top-h);
+    /* Above the page, under the player and any dialog opened from it. */
+    z-index: 35;
   }
   .standing span {
     padding: 10px 0;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -153,6 +153,9 @@ impl Core {
     /// provider's image server keeps ready for `size` ([`ready_size`]), else as the provider of the source
     /// it names ([`crate::Keyed::of_source`]) makes it. None for a source the profile does not have.
     pub fn cover_address(&self, id: String, size: u32) -> Option<String> {
+        if id.starts_with("file://") && self.rules.read().asks {
+            return None;
+        }
         let key = crate::ItemKey::from_text(&id);
         if let Some(source) = key.source {
             return self.source(&source)?.core.cover_address(key.id, size);
@@ -262,7 +265,7 @@ const SIGNATURE: [&str; 8] = ["u", "t", "s", "p", "apiKey", "v", "c", "f"];
 /// Whether cover URL `url` is a provider's ([`provider_cover_id`]); such covers are not cached since they
 /// change once the item is downloaded. Allocation-free (Android calls it per cover via `@FastNative`).
 pub fn is_provider_cover(url: &str) -> bool {
-    url.match_indices("&id=").any(|(at, mark)| provider_cover_id(&url[at + mark.len()..]))
+    url.starts_with("nori-jam://") || url.match_indices("&id=").any(|(at, mark)| provider_cover_id(&url[at + mark.len()..]))
 }
 
 /// What the cover loader (nori-covers) fetches through and keys covers by: the platform's transport,
@@ -272,6 +275,8 @@ pub fn is_provider_cover(url: &str) -> bool {
 #[derive(Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct CoverNet {
+    /// The open guest, if any. Its thumbnails stay in memory and leave with the session.
+    pub(crate) guest: parking_lot::Mutex<std::sync::Weak<Client>>,
     transport: std::sync::Mutex<Option<std::sync::Arc<dyn crate::transport::Transport>>>,
     transport_set: std::sync::Condvar,
     /// (alt host, primary host) pairs.
@@ -352,6 +357,14 @@ impl CoverNet {
 #[async_trait::async_trait]
 impl crate::transport::Transport for CoverNet {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<crate::transport::TransportResponse, crate::transport::TransportError> {
+        if url.starts_with("nori-jam://") {
+            let client = self.guest.lock().upgrade();
+            let body = match client {
+                Some(client) => client.jam_cover(&url).await,
+                None => None,
+            };
+            return Ok(crate::transport::TransportResponse { status: if body.is_some() { 200 } else { 404 }, body: body.unwrap_or_default(), headers: Vec::new() });
+        }
         self.transport()?.get(url, timeout_ms).await
     }
 

@@ -659,7 +659,8 @@ mod tests {
             covers: None,
             offline: true,
             mpris: None,
-            kind: nori_core::remote::wire::DeviceKind::Desktop,
+            device: nori_core::remote::RemoteMe { kind: nori_core::remote::wire::DeviceKind::Desktop, name: "Desktop".into() },
+            sync: None,
             out: Arc::new(|_| {}),
         })
         .unwrap();
