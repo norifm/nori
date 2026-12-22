@@ -906,7 +906,7 @@ export global Jam {
     in property <image> qr;
     // Who joined, the host left out.
     in property <[JamPerson]> people;
-    // "Jam · 2 joined", for the player and the devices panel; "2 joined" under the jam's title.
+    // "Jam · 2 joined" for the player; "2 joined" under the jam's title.
     in property <string> strip;
     in property <string> listening;
     in property <[JamAsk]> asks;
@@ -6712,7 +6712,7 @@ component JamHeader inherits VerticalLayout {
         }
         Text {
             horizontal-stretch: 1;
-            text: !Jam.guest ? L10n.t("Your Jam") : Jam.host != "" ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
+            text: Jam.guest && Jam.host != "" ? L10n.f("%1$s’s Jam", Jam.host) : L10n.t("Jam");
             color: Theme.text;
             font-size: 15px;
             font-weight: 700;
@@ -9283,7 +9283,7 @@ component DevicesView inherits Rectangle {
                 if Jam.on || Jam.hosting || Jam.note != "": PanelRow {
                     icon: Icons.community;
                     title: Jam.hosting ? L10n.t("Your Jam") : L10n.t("Start a Jam");
-                    line: Jam.hosting ? Jam.strip : L10n.t("Others join with a link and ask for songs");
+                    line: Jam.hosting ? Jam.listening : L10n.t("Others join with a link and ask for songs");
                     lit: Jam.hosting;
                     // Grayed where no guest could get anything: the note above says why.
                     enabled: Jam.hosting || Jam.note == "";
