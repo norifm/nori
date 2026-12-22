@@ -1125,7 +1125,9 @@ fn running() -> Result<nori_model::recovery::Running, String> {
 
 impl Mpris {
     /// `desktop_entry`: the app's .desktop file without `.desktop`, empty for one without (the terminal's).
-    /// Errors without a session bus, or off Linux.
+    /// On macOS, Now Playing and the media keys, for a program whose main thread runs its run loop
+    /// (`nori_host::beside_main_run_loop`): they start there, and their commands arrive on it.
+    /// Errors without a session bus, or on Windows.
     pub fn start(desktop_entry: &str) -> Result<Mpris, String> {
         Mpris::started(desktop_entry, None)
     }
@@ -1135,10 +1137,20 @@ impl Mpris {
         let current = Arc::new(Current::default());
         #[cfg(target_os = "linux")]
         return Ok(Mpris { served: bus::Served::start(desktop_entry, current.clone(), window)?, current });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (desktop_entry, window);
+            let listening = current.clone();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let _running = _running;
+                mac::listen(listening);
+            });
+            Ok(Mpris { current })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (desktop_entry, current, window);
-            Err("MPRIS is Linux's".into())
+            Err("no media controls without a window".into())
         }
     }
 
