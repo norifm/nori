@@ -721,7 +721,7 @@ mod tests {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
-            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
+            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");
@@ -801,7 +801,7 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales' count; the travel.
+        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales count, travel and USB count.
         let (devices, session, pages, category, covers, pipes, link, scales, travel, usb) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2, 2);
         let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], sign_in_copy: sdk::SignInCopy::Copied, guest_streams: sdk::GuestStreams::HostAddress, ..sdk::Manifest::new("fm.nori.new") };
         let said = (SignInCopy::Copied, GuestStreams::HostAddress);
@@ -825,7 +825,7 @@ mod tests {
             (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + travel + usb, true, true, unsaid),
             // Built before the travel.
             (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, travel + usb, true, true, unsaid),
-            (full, 0, true, true, said),
+            (sdk::Manifest { ..full }, 0, true, true, said),
             (full, usb, true, true, said),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
@@ -866,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn usb_filters_follow_the_menu_scales_and_say_how_reports_start() {
+    fn usb_filters_follow_travel_and_say_how_reports_start() {
         const KEY: sdk::UsbFilter = sdk::UsbFilter { vendor: 0x1209, product: 1, interface: 3, reads: &["07 bb 0b", "02 ?? 15"] };
         let read = |usb: &'static [sdk::UsbFilter]| {
             let m = sdk::Manifest { usb, ..sdk::Manifest::new("fm.nori.usb") };

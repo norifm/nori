@@ -719,6 +719,7 @@ world current {
     import media;
     import cast;
     import bluetooth;
+    import usb-hid;
     import parts;
     import home-filters;
 
