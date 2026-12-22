@@ -55,6 +55,8 @@ enum State {
 struct Opened {
     device: Device,
     config: StreamConfig,
+    /// The channels the engine feeds, at most the device's ([`fed_channels`]).
+    fed: usize,
     format: SampleFormat,
     #[cfg(windows)]
     diagnostics: Arc<wasapi::Diagnostics>,
@@ -224,6 +226,23 @@ fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig)
         .ok_or_else(|| format!("the device only takes {format:?} samples"))
 }
 
+/// The channels asked of the engine for a device opened with `device` of them: a mono or stereo song goes to
+/// a surround device or a many-channel interface as stereo, which [`spread`] puts on its first two. The
+/// engine's resampler makes no more than two, and an interface may offer nothing but eight (#453).
+fn fed_channels(want: usize, device: usize) -> usize {
+    if want <= 2 { device.min(2) } else { device }
+}
+
+/// Moves the frames of `fed` channels at the start of `data` apart to `device` channels each, in place: the
+/// first two carry the song, the others are silent. From the last frame back, so none is written over
+/// before it is read.
+fn spread<T: Copy + Default>(data: &mut [T], fed: usize, device: usize) {
+    for i in (0..data.len() / device).rev() {
+        data.copy_within(i * fed..(i + 1) * fed, i * device);
+        data[i * device + fed..(i + 1) * device].fill(T::default());
+    }
+}
+
 /// Keep the output buffer steady while tuning the equalizer. The engine's ring goes shallow,
 /// but rebuilding the stream on entering or leaving the equalizer would interrupt playback.
 const BUFFER_MS: u32 = 100;
@@ -254,6 +273,7 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
 ) -> Result<Stream, String> {
     let config = opened.config;
     let rate = config.sample_rate;
+    let (fed, channels) = (opened.fed, config.channels as usize);
     #[cfg(windows)]
     let diagnostics = opened.diagnostics.clone();
     let stream = opened.device
@@ -264,7 +284,11 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                     data.fill(T::default());
                     return;
                 };
-                let music = pull(&mut feed, data);
+                let frames = data.len() / channels;
+                let music = pull(&mut feed, &mut data[..frames * fed]);
+                if fed < channels {
+                    spread(data, fed, channels);
+                }
                 let t = info.timestamp();
                 let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
                 let now = clock_us();
@@ -345,12 +369,13 @@ impl AudioOutput for CpalOutput {
         };
         let buffer_size = buffer_size(chosen.sample_rate(), periods, cfg!(target_os = "windows"));
         let config = StreamConfig { channels: chosen.channels(), sample_rate: chosen.sample_rate(), buffer_size };
-        let got = OutputFormat { rate: config.sample_rate, channels: config.channels as usize, bits: 0 };
+        let fed = fed_channels(want.channels, config.channels as usize);
+        let got = OutputFormat { rate: config.sample_rate, channels: fed, bits: 0 };
         if let (Some(w), Some(d)) = (&self.watch, describe(&device)) {
             w(d);
         }
         self.state = State::Opened(Opened {
-            device, config, format,
+            device, config, fed, format,
             #[cfg(windows)]
             diagnostics: Arc::new(wasapi::Diagnostics::new(config.sample_rate, buffer_size)),
         });
@@ -483,6 +508,25 @@ mod tests {
         let rate = |converts| config(&ranges, song, converts, own).map(|c| c.sample_rate());
         assert_eq!(rate(true), Ok(192_000));
         assert_eq!(rate(false), Ok(44_100));
+    }
+
+    /// An interface that takes only eight channels (an SSL 12) is fed stereo on its first two: the eight
+    /// filled from a stereo ring played a song four times too fast (#453).
+    #[test]
+    fn a_device_of_many_channels_plays_stereo_on_its_first_two() {
+        use cpal::SupportedBufferSize::Unknown;
+        let ranges = [44_100, 48_000].map(|rate| SupportedStreamConfigRange::new(8, rate, rate, Unknown, SampleFormat::F32));
+        let own = || Ok(SupportedStreamConfig::new(8, 48_000, Unknown, SampleFormat::F32));
+        let opened = config(&ranges, OutputFormat { rate: 44_100, channels: 2, bits: 0 }, false, own).unwrap();
+        assert_eq!((opened.channels(), opened.sample_rate()), (8, 48_000));
+        assert_eq!([(1, 8), (2, 8), (1, 2), (2, 2), (2, 1), (1, 1), (6, 8), (6, 6)].map(|(want, device)| fed_channels(want, device)), [2, 2, 2, 2, 1, 1, 8, 6]);
+        // Two frames of eight: the engine filled the first four samples.
+        let mut data = [1, 2, 3, 4, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
+        spread(&mut data, 2, 8);
+        assert_eq!(data, [1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0]);
+        let mut three = [1, 2, 3, 4, 5, 6, 9, 9, 9];
+        spread(&mut three, 2, 3);
+        assert_eq!(three, [1, 2, 0, 3, 4, 0, 5, 6, 0]);
     }
 
     #[test]
