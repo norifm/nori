@@ -820,6 +820,9 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         Some(false) => said.push(tr("Asks to connect to any website.").into()),
         None => {}
     }
+    if c.usb {
+        said.push(tr("Reaches USB audio devices.").into());
+    }
     if !c.pipes.is_empty() {
         said.push(tr("Talks to Discord on this computer: sees your Discord name and sets your activity.").into());
     }
@@ -3053,6 +3056,31 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
         E::CertificateDropped { profile } => tr("“%1$s” moved to another server. Choose its certificate again.").replace("%1$s", profile),
         E::CopyTooLarge => tr("Your profiles are too large to keep a copy on the sync server.").into(),
     }
+}
+
+/// The outputs a saved sound profile is used on, by the names they are known by: "K3, Buds".
+fn profile_outputs(outputs: &[String]) -> String {
+    outputs.iter().map(|o| output_name(o)).collect::<Vec<_>>().join(", ")
+}
+
+/// What deleting a sound profile does, naming the outputs that stop using it.
+pub fn profile_loss(outputs: &[String]) -> String {
+    let line = tr("This can’t be undone.");
+    if outputs.is_empty() { line.into() } else { format!("{} {line}", android_form(tr("%1$s will stop using it."), &profile_outputs(outputs))) }
+}
+
+/// What saving over a sound profile does, and the outputs that keep it.
+pub fn profile_replace(outputs: &[String]) -> String {
+    let line = tr("The current sound takes its place.");
+    if outputs.is_empty() { line.into() } else { format!("{line} {}", android_form(tr("It stays assigned to %1$s."), &profile_outputs(outputs))) }
+}
+
+/// A saved sound profile in its list: its name, then the outputs it is used on.
+pub fn sound_profile_line(p: &nori_core::SoundProfile) -> String {
+    if p.outputs.is_empty() {
+        return p.name.clone();
+    }
+    format!("{}  ·  {}", p.name, tr("Used on {outputs}").replace("{outputs}", &profile_outputs(&p.outputs)))
 }
 
 /// An Android string's value filled: its `%1$s` with `value`, its `%%` a percent sign.

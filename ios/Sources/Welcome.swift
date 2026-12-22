@@ -345,7 +345,7 @@ final class SetupPage: UIViewController {
                 guard let toggle else { return }
                 _ = name.withCString { n in (toggle.isOn ? "true" : "false").withCString { v in nori_ios_set(n, v) } }
             }
-            let row = GroupRow(label, trailing: toggle)
+            let row = GroupRow(label, subtitle: Say.settingDetail(name), trailing: toggle)
             row.title.numberOfLines = 2
             return row
         }

@@ -42,6 +42,7 @@ mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod timers;
+mod usb;
 mod view;
 mod wake;
 mod worker;
@@ -60,6 +61,7 @@ pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
 pub use cast::{Card, Cards, Media, Service, SongBytes, TxtEntry};
+pub use usb::{UsbDevice, UsbFailure, UsbHid, UsbModel};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
@@ -69,7 +71,7 @@ pub use lan::PeerWaits;
 pub use sink::{Encoding, Lead, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, WakeEvent, API, POINTS};
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, UsbFilter, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
@@ -178,6 +180,8 @@ pub struct Plugins {
     checked_ms: Mutex<i64>,
     /// The platform's Bluetooth, the devices connected and the links plugins hold.
     pub(crate) radio: Arc<bluetooth::Radio>,
+    /// The platform's USB and the device a plugin has open.
+    pub(crate) usb: Arc<usb::Bus>,
     /// Which plugin controls which connected device.
     pub(crate) controls: Arc<devices::Controls>,
     /// Whether the platform watches devices connecting (while an enabled plugin reaches devices, or
@@ -282,6 +286,7 @@ impl Plugins {
             repos: Mutex::new(index.repos),
             checked_ms: Mutex::new(index.checked_ms),
             radio: Arc::default(),
+            usb: Arc::default(),
             controls: Arc::default(),
             watching: Mutex::new(false),
             bluetooth_outputs: Default::default(),
@@ -354,7 +359,7 @@ impl Plugins {
     /// read after `made` ([`pipes::Open::now`]).
     fn shared(&self, id: &str, made: u64) -> runtime::Shared {
         let pipes = pipes::Reach::new(&self.pipes, id, self.folder(id), made);
-        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
+        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), usb: self.usb.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
     }
 
     /// How the open profile's songs are found by id.
@@ -598,8 +603,8 @@ impl Plugins {
         }
     }
 
-    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, and its pipes, closed before
-    /// this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
+    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, its USB device, and its pipes, closed
+    /// before this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
     /// from it in this nori: turning it off, removing, installing, restoring or allowing it, and the switch
     /// over every plugin, all stop it here.
     pub(crate) fn stop(&self, id: &str) {
@@ -615,6 +620,7 @@ impl Plugins {
         let at = self.pipes.stop(id);
         drop(workers);
         self.lan.forget(id);
+        self.usb.let_go(id);
         self.pipes.close(id, at);
         changed
     }

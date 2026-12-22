@@ -88,6 +88,9 @@ The terminal client (crates/cli, nori-cli; not part of the Android app)
 The desktop and terminal clients' devices and sign-in (not part of the Android app)
   cpal, alsa (the sound card, crates/output-cpal) — Apache-2.0 (alsa also MIT)
   zbus, async-io (the media controls on Linux, crates/mpris) — zbus MIT; async-io MIT or Apache-2.0
+  hidapi (a plugin's USB devices, crates/host) — Copyright (c) 2010 Alan Ott, Signal 11 Software,
+    BSD-3-Clause (one of the licenses it is offered under; full text: android/app/src/main/assets/licences/
+    BSD-3-Clause.txt); hidapi-rs — Copyright 2017 The hidapi-rs Developers, MIT
   mdns-sd (nori found on the local network, crates/host) — Copyright (c) 2021-2022 Han Xu, MIT or Apache-2.0
   wry, tao (a provider's sign-in page, crates/sign-in-window) — Copyright (c) 2020-2023 Ngo Iok Ui &
     Tauri Programme within The Commons Conservancy; wry Apache-2.0 or MIT, tao Apache-2.0

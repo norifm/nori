@@ -296,7 +296,11 @@ final class GroupRow: UIControl {
     }
 
     override var isEnabled: Bool {
-        didSet { alpha = isEnabled ? 1 : 0.38 }
+        didSet {
+            alpha = isEnabled ? 1 : 0.38
+            // The traits set in `init` replace UIControl's own, so say a dimmed row is unavailable here.
+            accessibilityTraits = isEnabled ? accessibilityTraits.subtracting(.notEnabled) : accessibilityTraits.union(.notEnabled)
+        }
     }
 
     @objc private func fire() { tapped?() }

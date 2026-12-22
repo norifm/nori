@@ -103,15 +103,15 @@ macro_rules! settings_groups {
 }
 
 settings_groups! {
-    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folder")),
-    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, Automix, queue")),
-    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, volume, output")),
-    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme, colors, size")),
+    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folders")),
+    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Transitions, queue and autoplay")),
+    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, effects and output")),
+    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme and layout")),
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
-    (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
+    (Gid::Core(SettingsPage::Library), tr("Library"), tr("History, lookups, playlists")),
     (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and Jams")),
-    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
+    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads and space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),
     (Gid::Support, tr("Support nori"), tr("")),
@@ -1549,8 +1549,8 @@ fn info(title: &str, detail: String) -> Row {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
-        MusicFolders | ThisServer => tr("This server"),
+        Accounts => tr("Profiles"),
+        MusicFolders | ThisServer => tr("This profile"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
         Autoplay => tr("Autoplay"),
@@ -1564,16 +1564,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => "",
         HomeHidden => tr("Not shown"),
         Screen => tr("Screen"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => tr("Other devices"),
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -1593,18 +1595,20 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
             let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
             return ("Automix".into(), detail.into());
         }
+        // What leaves the computer, and what casting the file skips, said where they are switched.
+        "similarListenBrainz" => return (tr("Similar music from ListenBrainz").into(), tr("Shares artist and song names").into()),
+        "castOriginal" => return (tr("Cast the original file").into(), tr("No equalizer or AutoMix. The device must reach your server").into()),
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),
         "autoFill" => tr("When the queue ends"),
-        "autoFillBasis" => tr("Chosen by"),
+        "autoFillBasis" => tr("Choose by"),
         "autoFillRemote" => tr("Include remote songs"),
         "autoFillLive" => tr("Include live songs"),
-        "similarListenBrainz" => tr("Similar music from ListenBrainz"),
         "updateCheck" => tr("Check for updates automatically"),
         "updateBeta" => tr("Beta updates"),
         "offlineMode" => tr("Offline mode"),
         "bridgeOffline" => tr("Play downloads when offline"),
-        "playOnBluetooth" => tr("Play when Bluetooth connects"),
+        "playOnBluetooth" => tr("Resume when Bluetooth connects"),
         "headphoneSound" => tr("Headphone sound"),
         "compressor" => tr("Compressor"),
         "replayGain" => tr("Volume leveling"),
@@ -1626,7 +1630,6 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateImports" => tr("Sync imported playlists"),
         "remoteControl" => tr("Remote control and Jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
-        "castOriginal" => tr("Cast the original file"),
         "castVolumeStep" => tr("Volume key step"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
@@ -2054,7 +2057,8 @@ pub fn slider_share(row: &Row) -> Option<(f32, bool)> {
 
 // ---- the equalizer ----
 
-/// Equalizer screen controls: toolbar, bands, then the rest of the chain.
+/// Equalizer screen controls, in the screen's order: the switch on the title line, the editor (its bar,
+/// the bands, the pre-amp), the sound actions, then Output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EqRow {
     Enabled,
@@ -2063,6 +2067,10 @@ pub enum EqRow {
     /// How many graphic bands.
     Layout,
     Presets,
+    /// The saved sound profiles, to load or delete one.
+    Profiles,
+    /// The sound saved as a profile, named first.
+    SaveAs,
     AutoPreamp,
     Preamp,
     Band(usize),
@@ -2076,6 +2084,23 @@ pub enum EqRow {
     Ceiling,
 }
 
+/// Where a control sits on the equalizer screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqGroup {
+    /// The master switch, on the title line.
+    Title,
+    /// Over the curve: the two equalizers, the band count or Add band, and Reset.
+    Bar,
+    /// The bands, chosen on the curve and edited under it.
+    Bands,
+    /// Under the bands: the pre-amp they make room for.
+    Preamp,
+    /// What is done now and then: a preset, a saved profile, saving one.
+    Actions,
+    /// The output's own processing, whatever the equalizer does.
+    Output,
+}
+
 /// A parametric band's frequency step for [ and ], on the band scale (a sixth of an octave).
 const FREQ_STEP: f32 = 1.0 / 60.0;
 /// A parametric band's Q step for { and }.
@@ -2083,27 +2108,20 @@ const Q_STEP: f32 = 1.12;
 /// The band kinds there are (`EqKind`).
 const KINDS: i32 = 10;
 
-/// The controls in ← → order.
+/// The controls in ← → order, which is the order they are on screen.
 pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
     let graphic = p.eq_mode == EqMode::Graphic;
-    let mut rows = vec![EqRow::Enabled, EqRow::Mode];
-    if graphic {
-        rows.push(EqRow::Layout);
-    }
-    rows.extend([EqRow::Presets, EqRow::AutoPreamp]);
-    if p.eq_preamp_db.is_some() {
-        rows.push(EqRow::Preamp);
-    }
-    if !graphic {
-        rows.push(EqRow::AddBand);
-    }
-    rows.push(EqRow::Reset);
+    let mut rows = vec![EqRow::Enabled, EqRow::Mode, if graphic { EqRow::Layout } else { EqRow::AddBand }, EqRow::Reset];
     if graphic {
         rows.extend((0..p.eq_graphic.len()).map(EqRow::Slider));
     } else {
         rows.extend((0..p.eq_bands.len()).map(EqRow::Band));
     }
-    rows.extend([EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
+    rows.push(EqRow::AutoPreamp);
+    if p.eq_preamp_db.is_some() {
+        rows.push(EqRow::Preamp);
+    }
+    rows.extend([EqRow::Presets, EqRow::Profiles, EqRow::SaveAs, EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
     if p.limiter {
         rows.push(EqRow::Ceiling);
     }
@@ -2113,28 +2131,31 @@ pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
 impl EqRow {
     /// Title and value.
     pub fn words(&self, p: &StoredPrefs) -> (String, String) {
-        let on = |b: bool| (if b { "on" } else { "off" }).to_string();
         match *self {
-            EqRow::Enabled => (tr("Equalizer").into(), on(p.eq_enabled)),
-            EqRow::Mode => (tr("Kind").into(), if p.eq_mode == EqMode::Graphic { tr("graphic") } else { tr("parametric") }.into()),
-            EqRow::Layout => (tr("Bands").into(), p.eq_graphic.len().to_string()),
+            EqRow::Enabled => (tr("Equalizer").into(), text::on_off(p.eq_enabled).into()),
+            EqRow::Mode => (String::new(), if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }.into()),
+            EqRow::Layout => (String::new(), tr("{value} bands").replace("{value}", &p.eq_graphic.len().to_string())),
             EqRow::Slider(i) => {
                 let label = nori_core::dsp::graphic_bands(p.eq_graphic.len() as u32).get(i).map_or(0.0, |b| b.label_hz);
                 (numbers::iso_band(label, POINT), format!("{} dB", numbers::signed_db(p.eq_graphic.get(i).copied().unwrap_or(0.0), POINT)))
             }
             EqRow::Presets => (tr("Presets").into(), String::new()),
-            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), on(p.eq_preamp_db.is_none())),
+            EqRow::Profiles => (tr("Profiles").into(), String::new()),
+            EqRow::SaveAs => (tr("Save the sound as…").into(), String::new()),
+            // The level it plays at, automatic or not.
+            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), format!("{} dB", numbers::signed_db(nori_core::dsp::effective_preamp_db(p), POINT))),
             EqRow::Preamp => (tr("Pre-amp").into(), text::preamp(p.eq_preamp_db.unwrap_or(0.0), false)),
             EqRow::Band(i) => {
                 let b = p.eq_bands.get(i).copied().unwrap_or(nori_core::settings::band_from(0, 0.0, 0.0, 1.0, 0));
                 (text::band(b.freq, nori_core::settings::band_mark(b.kind as i32, b.channel as i32)), format!("{} dB", numbers::signed_db(b.gain_db, POINT)))
             }
-            EqRow::AddBand => (tr("Add a band").into(), String::new()),
-            EqRow::Reset => (tr("Back to flat").into(), String::new()),
+            EqRow::AddBand => (tr("Add band").into(), String::new()),
+            EqRow::Reset => (tr("Reset").into(), String::new()),
             EqRow::Balance => (tr("Balance").into(), text::balance(p.balance)),
-            EqRow::Mono => (tr("Mono").into(), on(p.mono)),
-            EqRow::Limiter => (tr("Limiter").into(), on(p.limiter)),
-            EqRow::Ceiling => (tr("Limiter ceiling").into(), text::ceiling(p.limiter_threshold_db)),
+            EqRow::Mono => (tr("Mono").into(), text::on_off(p.mono).into()),
+            EqRow::Limiter => (tr("Limiter").into(), text::on_off(p.limiter).into()),
+            // One step in from the limiter it belongs to, so its name needs no "limiter".
+            EqRow::Ceiling => (tr("Ceiling").into(), text::ceiling(p.limiter_threshold_db)),
         }
     }
 
@@ -2147,9 +2168,15 @@ impl EqRow {
         }
     }
 
-    /// Whether it is in the toolbar above the bands.
-    pub fn above_bands(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Layout | EqRow::Presets | EqRow::AutoPreamp | EqRow::Preamp | EqRow::AddBand | EqRow::Reset)
+    pub fn group(&self) -> EqGroup {
+        match self {
+            EqRow::Enabled => EqGroup::Title,
+            EqRow::Mode | EqRow::Layout | EqRow::AddBand | EqRow::Reset => EqGroup::Bar,
+            EqRow::Band(_) | EqRow::Slider(_) => EqGroup::Bands,
+            EqRow::AutoPreamp | EqRow::Preamp => EqGroup::Preamp,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs => EqGroup::Actions,
+            EqRow::Balance | EqRow::Mono | EqRow::Limiter | EqRow::Ceiling => EqGroup::Output,
+        }
     }
 
     /// Its point dragged to `pos` across the curve and `db` (rounded to 0.5 dB): a graphic band only up
@@ -2204,21 +2231,17 @@ impl EqRow {
 
     /// Whether a single click activates it.
     pub fn clicks(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
+        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
     }
 
-    /// Chip label.
-    pub fn chip(&self, p: &StoredPrefs) -> String {
-        let (title, value) = self.words(p);
-        match self {
-            EqRow::Enabled => (if p.eq_enabled { tr("Equalizer on") } else { tr("Equalizer off") }).into(),
-            EqRow::Presets => tr("Presets").into(),
-            EqRow::AddBand => tr("Add a band").into(),
-            EqRow::Reset => tr("Flat").into(),
-            EqRow::Mode => (if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }).into(),
-            EqRow::Layout => tr("{value} bands").replace("{value}", &(p.eq_graphic.len()).to_string()),
-            _ => format!("{} {}", title.trim(), value),
-        }
+    /// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp
+    /// set by hand.
+    pub fn resets(p: &StoredPrefs) -> bool {
+        p.eq_preamp_db.is_some()
+            || match p.eq_mode {
+                EqMode::Graphic => p.eq_graphic.iter().any(|g| *g != 0.0) || !p.eq_graphic_target.is_empty(),
+                EqMode::Parametric => !p.eq_bands.is_empty(),
+            }
     }
 
     /// ↑ or ↓ on it; None when the value would not change, so a key held at a range end sends nothing.
@@ -2256,7 +2279,7 @@ impl EqRow {
             }
             EqRow::Balance => level(EqLevel::Balance, p.balance, (p.balance + d / 10.0).clamp(r.balance.min, r.balance.max)),
             EqRow::Ceiling => level(EqLevel::Limiter, p.limiter_threshold_db, (p.limiter_threshold_db + d).clamp(r.limiter.min, r.limiter.max)),
-            EqRow::Presets | EqRow::AddBand | EqRow::Reset => None,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AddBand | EqRow::Reset => None,
         }
     }
 
@@ -2269,7 +2292,6 @@ impl EqRow {
             EqRow::Limiter => Some(Cmd::Setting("limiter".into(), (!p.limiter).to_string())),
             EqRow::AutoPreamp => Some(Cmd::Sound(SoundToolCmd::AutoPreamp(p.eq_preamp_db.is_some()))),
             EqRow::AddBand => Some(Cmd::Sound(SoundToolCmd::AddBand(1000.0, 0.0))),
-            EqRow::Reset => Some(Cmd::Sound(SoundToolCmd::ResetBands)),
             _ => None,
         }
     }
@@ -2352,7 +2374,7 @@ mod tests {
         assert!(servers.sections.iter().all(|section| !section.rows.is_empty()));
         let account = titles(nori_core::browse::profile_rules(false));
         let guest = titles(nori_core::browse::profile_rules(true));
-        for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {
+        for kept in ["Profiles", "Streaming quality", "Streamed music", "Appearance"] {
             assert!(account.iter().any(|t| t == kept) && guest.iter().any(|t| t == kept), "{kept}");
         }
         for gone in ["Quality for downloads", "Downloads"] {

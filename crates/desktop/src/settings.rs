@@ -31,9 +31,8 @@ pub(crate) const SERVER: i32 = 8;
 const NOTE: i32 = 9;
 const LINK: i32 = 11;
 const BUTTON: i32 = 12;
-/// The season tiles, and the four modes.
+/// The season tiles.
 const SEASONS: i32 = 13;
-const APPEARANCE_ROW: i32 = 14;
 /// What is stored, as a bar of its parts.
 const USAGE: i32 = 15;
 /// A plugin in a list: its tile and lines, then a switch or a button (`control`).
@@ -478,7 +477,7 @@ fn tab_page(f: &Facts, tab: i32) -> SettingsPage {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
+        Accounts => tr("Profiles"),
         MusicFolders => tr("This profile"),
         ThisServer => tr("This profile"),
         Between => tr("Between songs"),
@@ -493,16 +492,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => tr("Hold a row to move it"),
         HomeHidden => tr("Not shown"),
         Screen => tr("Window"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => if cfg!(unix) { tr("Apps and devices") } else { tr("Other devices") },
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -521,15 +522,15 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
         "autoFill" => (tr("When the queue ends"), ""),
-        "autoFillBasis" => (tr("Chosen by"), ""),
+        "autoFillBasis" => (tr("Choose by"), ""),
         "autoFillRemote" => (tr("Include remote songs"), ""),
         "autoFillLive" => (tr("Include live songs"), ""),
-        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")),
+        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Shares artist and song names")),
         "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
-        "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
+        "playOnBluetooth" => (tr("Resume when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
         "autoEqDownload" => (tr("AutoEQ list updates"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
@@ -555,7 +556,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
         "localApi" => (tr("Local API"), tr("Let local apps read your library and history and control playback")),
         "remoteControl" => (tr("Remote control and Jams"), ""),
-        "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
+        "castDevices" => (tr("Cast to speakers and TVs"), ""),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
         "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
         "wifi" => (tr("Streaming quality"), ""),
@@ -667,15 +668,17 @@ fn flag_rows(r: &SettingsRow, s: &SettingsState) -> Option<Vec<Row>> {
 fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: &Kinds, plugged: &Plugged) -> Option<Row> {
     let enabled = r.enabled;
     Some(match r.item {
-        RowItem::Setting { spec, value, .. } => {
+        RowItem::Setting { spec, value, chips } => {
             let (title, detail) = setting_words(&spec.name, s);
             let nested = r.depth > 0;
             match spec.kind {
                 SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
                 SettingKind::Choice => {
                     let options = spec.options.iter().map(|v| (option_words(&spec.name, v), v.clone())).collect();
-                    let kind = if spec.name == "season" { SEASONS } else { CHOICE };
-                    Row { nested, kind, name: spec.name, title, options, enabled, ..Default::default() }
+                    // A few short values all on view, as Android's chips; the page falls back to the value and
+                    // its chevron where they don't fit on one line.
+                    let kind = if spec.name == "season" { SEASONS } else if chips { SEGMENTS } else { CHOICE };
+                    Row { nested, kind, name: spec.name, title, detail, options, enabled, ..Default::default() }
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
@@ -1087,7 +1090,8 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             let s = seasons(p, today);
             let tiles = Row { options: season_names().into_iter().zip(["Spring", "Summer", "Autumn", "Winter"]).map(|(label, value)| (label.into(), value.into())).collect(), ..r };
             let follow = Row { kind: TOGGLE, name: s.switch, title: option_words("season", "FOLLOW"), on: s.following, enabled: true, ..Default::default() };
-            let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
+            // The four modes as the core's chips for the theme are drawn (`SEGMENTS`).
+            let appearance = Row { kind: SEGMENTS, chosen: Some(appearance_pick(p)), name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
             vec![tiles, follow, appearance]
         }).collect();
         let mut rows = rows;
@@ -1116,20 +1120,20 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             _ => groups.push((title.into(), rows)),
         }
     }
-    // The device played through ends Sound's Output group, its note under it.
+    // The device played through opens Sound's Output group; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-        let device = [
-            Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() },
-            Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
-            note(tr("A new device is used from the next start of nori.")),
-        ];
+        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), detail: tr("Takes effect the next time nori starts").into(), options: devices, enabled: true, ..Default::default() };
+        let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
-        match groups.iter_mut().find(|(t, _)| t == output) {
-            Some((_, rows)) => rows.extend(device),
-            None => groups.push((output.into(), device.into())),
-        }
+        let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
+            groups.push((output.into(), Vec::new()));
+            groups.len() - 1
+        });
+        let rows = &mut groups[at].1;
+        rows.insert(0, device);
+        rows.push(eq_output);
     }
     if page == SettingsPage::About {
         return about(groups);
@@ -1237,6 +1241,15 @@ fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
     }).collect()
 }
 
+/// A setting in full where its row in Settings keeps to a shorter line or none: a search finds it by these words too.
+fn search_hint(name: &str) -> &'static str {
+    match name {
+        "castDevices" => tr("DLNA and Chromecast devices on your network"),
+        "similarListenBrainz" => tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name"),
+        _ => "",
+    }
+}
+
 /// Search complete sections so a dependent control always keeps its switch and context.
 pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
     let query = query.trim();
@@ -1252,7 +1265,7 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
             // Your devices holds pairing and the sync server behind its one row.
-            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail, search_hint(&r.name)]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
                 let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
                     equalizer_shortcuts(&find)
@@ -1317,7 +1330,7 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
     let look = groups(p, f, kinds, plugged, SettingsPage::Look, today)
         .into_iter()
         .filter_map(|(title, rows)| {
-            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
+            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.name == APPEARANCE).collect() };
             (!rows.is_empty()).then_some((title, rows))
         })
         .collect();
@@ -1326,7 +1339,12 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
 
 /// The first run's online lookups: each one's own switch, as Settings draws it.
 pub fn setup_online_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
+    let mut groups = groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today);
+    // The first question it is asked keeps the whole of what ListenBrainz is for and what it is sent.
+    for row in groups.iter_mut().flat_map(|(_, rows)| rows).filter(|r| r.name == "similarListenBrainz") {
+        row.detail = search_hint(&row.name).into();
+    }
+    self::model(groups, p, f, today)
 }
 
 /// `groups` as the page draws them: each heading, then its rows with first and last marked.
@@ -1353,8 +1371,6 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             };
             let chosen = if let Some(c) = r.chosen {
                 c
-            } else if r.kind == APPEARANCE_ROW {
-                appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
             } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW {
@@ -2555,6 +2571,9 @@ mod tests {
         let bluetooth = search(" Bluetooth ");
         assert!(bluetooth.iter().any(|r| r.name == "playOnBluetooth"));
         assert!(!bluetooth.iter().any(|r| r.name == "castOriginal"));
+        for (query, name) in [("Chromecast", "castDevices"), ("instant mixes", "similarListenBrainz")] {
+            assert!(search(query).iter().any(|r| r.name == name), "{query}: found by words its row leaves out");
+        }
         assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);
     }
@@ -2713,7 +2732,7 @@ mod tests {
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
     }
 
-    /// The device played through is Sound's, last in its Output group, and nowhere on Appearance.
+    /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
@@ -2721,8 +2740,30 @@ mod tests {
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names[names.len() - 2..], [DEVICE, ""], "the device, then its note, end the group");
+        assert_eq!(names[0], DEVICE, "the device opens the group");
+        assert!(!output[0].detail.is_empty() && output.iter().all(|r| r.kind != NOTE), "its note is the row's second line, so the group stays one card");
+        assert_eq!(names.last().copied(), Some("eq-output"), "the equalizer's output link closes it");
         assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
+    }
+
+    /// The core's presentation reaches the page: a choice it shows as chips is drawn as chips (a longer one as
+    /// its value), and a dependent stands in under its setting, still drawn, with its value, while it can't act.
+    #[test]
+    fn chips_and_dependents_are_drawn_as_the_core_says() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let p = StoredPrefs { auto_fill: None, replay_gain: nori_core::settings::GainMode::Off, ..StoredPrefs::default() };
+        let rows: Vec<Row> = [SettingsPage::Playing, SettingsPage::Sound].into_iter().flat_map(|page| groups(&p, &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER)).flat_map(|(_, rows)| rows).collect();
+        let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name} is drawn"));
+        let drawn = |name: &str| (row(name).kind, row(name).nested, row(name).enabled);
+        assert_eq!(drawn("autoMix"), (SEGMENTS, false, true));
+        assert_eq!(drawn("crossfadeSec"), (CHOICE, false, true));
+        assert_eq!(drawn("autoFill"), (SEGMENTS, false, true));
+        assert_eq!(drawn("autoFillBasis"), (CHOICE, true, false), "autoplay stopped: its basis stays, in a step, unable to act");
+        assert_eq!(drawn("autoFillRemote"), (TOGGLE, true, false));
+        assert_eq!(drawn("replayGain"), (SEGMENTS, false, true));
+        assert_eq!(drawn("loudnessLevel"), (SEGMENTS, true, false), "leveling off: its level stays, chips in a step");
+        let model = lines(vec![(String::new(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
+        assert_eq!((model[1].nested, model[1].chosen), (true, 0), "the value kept while it can't act: Similar music");
     }
 
     /// With no plugin installed the tab says so in its head, with the way to get some; nothing under it.
@@ -2905,7 +2946,7 @@ mod tests {
         let rows = rows(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), look, OCTOBER);
         let kinds: Vec<_> = rows.iter().map(|r| r.kind).collect();
         let at = kinds.iter().position(|k| *k == SEASONS).expect("a season row");
-        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, APPEARANCE_ROW], "the season under its heading, then the theme's");
+        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, SEGMENTS], "the season under its heading, then the theme's");
         let tiles = rows.row_data(at).unwrap();
         assert_eq!((tiles.options.row_count(), tiles.chosen), (4, 2), "the four seasons, autumn worn while following");
         let follow = rows.row_data(at + 1).unwrap();
@@ -2960,7 +3001,7 @@ mod tests {
         let specs: Vec<String> = settings_model::specs().into_iter().map(|s| s.name).collect();
         for tab in 0..7 {
             for (_, rows) in groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
-                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE && r.name != DOWNLOAD_FOLDER) {
+                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE | SEGMENTS) && ![DEVICE, DOWNLOAD_FOLDER, APPEARANCE].contains(&r.name.as_str())) {
                     let name = toggled(&r.name, r.on).0;
                     assert!(specs.iter().any(|s| s == name), "{name} is not a core setting");
                     assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default())).0.eq(name), "{name} has no words");
@@ -2984,7 +3025,7 @@ mod tests {
     use nori_plugins::{Offer, Version};
 
     fn plugin_card(id: &str, rows: Vec<PluginRow>) -> PluginCard {
-        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
     }
 
     fn official() -> Repo {
@@ -3426,7 +3467,7 @@ mod tests {
     fn a_controlled_device_is_a_card_of_its_name_its_noise_chips_and_its_settings() {
         use nori_plugins::{Battery, Noise};
         use slint::Model;
-        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
+        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
         let d = ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: vec![Noise::Off, Noise::Canceling], card: card("dev.sony") };
         let on = PluginRow { id: "on".into(), label: "Touch".into(), kind: RowKind::Switch, ..row_blank() };
         let d = ControlledDevice { card: PluginCard { rows: vec![on], ..d.card.clone() }, ..d };

@@ -210,6 +210,13 @@ pub enum Cmd {
     Action(Chore),
     /// The answer to the last AutoEQ note (`Session::curve_answer`).
     Curve,
+    /// Reads the saved sound profiles again (`App::sound_profiles_read`); `open`, shows them.
+    SoundProfiles { open: bool },
+    /// Saves the sound in use as profile `0`, keeping the devices one by that name was used on.
+    SaveSoundProfile(String),
+    /// Makes saved profile `0`'s sound the one in use.
+    LoadSoundProfile(String),
+    DeleteSoundProfile(String),
     /// Opens a new bug report about this crash of the run before, in the browser.
     ReportCrash(String),
     /// Checks for a newer nori now (`Session::update_check`).
@@ -2325,6 +2332,17 @@ fn import_from() -> Overlay {
     Overlay::Picker { title: tr("Import playlist").into(), options, sel: Sel::default(), target: Target::ImportFrom }
 }
 
+/// The start of a saved sound profile's value in its picker, before its name.
+pub const SOUND_PROFILE: &str = "profile:";
+/// Save as's value in the sound profiles' picker.
+pub const SAVE_AS: &str = "save";
+
+/// The question before saved sound profile `p` is deleted, with the outputs that stop using it.
+fn delete_profile_sheet(p: &nori_core::SoundProfile) -> Overlay {
+    let title = crate::text::android_form(tr("Delete “%1$s”?"), &p.name);
+    Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![crate::text::profile_loss(&p.outputs)], yes: tr("Delete").into(), cmd: Box::new(Cmd::DeleteSoundProfile(p.name.clone())) }
+}
+
 /// What a picker sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -2352,6 +2370,10 @@ pub enum Target {
     GroupWith { onto: String, id: String },
     Device,
     Preset,
+    /// A saved sound profile, by [`SOUND_PROFILE`] and its name, or Save as ([`SAVE_AS`]).
+    SoundProfile,
+    /// A new sound profile's name.
+    SoundProfileName,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
     Playlist { songs: Vec<Song>, choices: Vec<nori_core::menus::PlaylistChoice>, query: String, searching: bool },
     PlaylistAlbum(Fetch),
@@ -2458,6 +2480,9 @@ impl Target {
             Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
+            Target::SoundProfile => value.strip_prefix(SOUND_PROFILE).map(|name| Cmd::LoadSoundProfile(name.to_string())),
+            // The app asks before it replaces a profile.
+            Target::SoundProfileName => None,
             Target::Playlist { choices, .. } => {
                 let c = choices.get(value.parse::<usize>().ok()?)?;
                 Some(Cmd::AddToPlaylist { playlist: c.playlist.clone(), songs: c.adds.clone() })
@@ -2782,6 +2807,8 @@ pub struct App {
     pub sync_at: Option<Instant>,
     pub settings: SettingsView,
     pub eq_sel: Sel,
+    /// The saved sound profiles, as last read.
+    pub sound_profiles: Vec<nori_core::SoundProfile>,
     pub support: crate::support::Support,
     pub login: Login,
     /// The first run's welcome: the sources picked, their plugins installing, their sign-ins.
@@ -5347,6 +5374,14 @@ impl App {
                 match k.code {
                     KeyCode::Down | KeyCode::Char('j') => sel.by(1, visible_len),
                     KeyCode::Up | KeyCode::Char('k') => sel.by(-1, visible_len),
+                    // A saved sound profile is deleted once the user says so.
+                    KeyCode::Char('d') | KeyCode::Delete if *target == Target::SoundProfile => {
+                        let name = visible.get(sel.at).and_then(|(_, value)| value.strip_prefix(SOUND_PROFILE)).map(str::to_string);
+                        match name.and_then(|name| self.sound_profiles.iter().find(|p| p.name == name).cloned()) {
+                            Some(profile) => self.overlay = Some(delete_profile_sheet(&profile)),
+                            None => self.dirty = false,
+                        }
+                    }
                     KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
                         // A playlist that has the songs already takes nothing.
                         let full = |value: &str| matches!(&*target, Target::Playlist { choices, .. } if value.parse::<usize>().ok().and_then(|i| choices.get(i)).is_some_and(|c| c.adds.is_empty()));
@@ -5392,6 +5427,7 @@ impl App {
                                 }
                                 Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
                                 Target::ProfilePlace(id) => self.profile_moving(id, &value),
+                                Target::SoundProfile if value == SAVE_AS => Some(self.save_as_sheet(String::new())),
                                 Target::ImportFrom if value == "file" => Some(Overlay::Input { title: tr("From a file").into(), text: String::new(), secret: false, target: Target::ImportFile }),
                                 Target::ImportFrom => Some(link_import(String::new())),
                                 Target::ImportList(mut lists) => {
@@ -5655,7 +5691,16 @@ impl App {
                         yes => self.cmds.push(yes),
                     }
                 }
-                KeyCode::Esc => self.overlay = None,
+                KeyCode::Esc => {
+                    let asked = (**cmd).clone();
+                    self.overlay = None;
+                    match asked {
+                        // Back to where a sound profile's question came from: its name, or the list.
+                        Cmd::SaveSoundProfile(name) => self.overlay = Some(self.save_as_sheet(name)),
+                        Cmd::DeleteSoundProfile(_) => self.sound_profiles_read(self.sound_profiles.clone(), true),
+                        _ => {}
+                    }
+                }
                 _ => self.dirty = false,
             },
             Overlay::Pair { .. } => self.pair_key(k),
@@ -5689,6 +5734,7 @@ impl App {
                         Target::PlaylistLink if !typed.trim().is_empty() => self.open_import(Load::Loading, Some(typed.trim().to_string())),
                         Target::StandInSearch(row) => self.stand_ins(row, typed.trim().to_string()),
                         Target::ImportName if !typed.trim().is_empty() => self.import_named(typed.trim().to_string()),
+                        Target::SoundProfileName => self.save_as_named(typed),
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });
@@ -7814,6 +7860,18 @@ impl App {
                 let options = nori_core::dsp::eq_presets().iter().enumerate().map(|(i, p)| (crate::text::preset(p.kind).to_string(), i.to_string())).collect();
                 self.overlay = Some(Overlay::Picker { title: tr("Presets").into(), options, sel: Sel::default(), target: Target::Preset });
             }
+            Some(crate::settings_view::EqRow::Profiles) => self.cmds.push(Cmd::SoundProfiles { open: true }),
+            Some(crate::settings_view::EqRow::SaveAs) => self.overlay = Some(self.save_as_sheet(String::new())),
+            // Asked first when it discards something, as desktop and web ask.
+            Some(crate::settings_view::EqRow::Reset) if crate::settings_view::EqRow::resets(&self.prefs) => {
+                let graphic = self.prefs.eq_mode == nori_core::settings::EqMode::Graphic;
+                let (title, line) = if graphic {
+                    (tr("Reset the graphic equalizer?"), tr("Every band goes back to 0 dB and Auto pre-amp turns on."))
+                } else {
+                    (tr("Reset the parametric equalizer?"), tr("Every band is removed and Auto pre-amp turns on."))
+                };
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: tr("Reset").into(), cmd: Box::new(Cmd::Sound(SoundToolCmd::ResetBands)) });
+            }
             Some(row) => {
                 if let Some(c) = row.open(&self.prefs) {
                     self.cmds.push(c);
@@ -7821,6 +7879,64 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// The saved sound profiles read (`open`: asked for, so shown, each with the devices it is used for).
+    /// With none saved, the list says so and offers Save as.
+    pub fn sound_profiles_read(&mut self, profiles: Vec<nori_core::SoundProfile>, open: bool) {
+        self.sound_profiles = profiles;
+        // A list open already shows the profiles as they are now; any other sheet stays.
+        let showing = matches!(&self.overlay, Some(Overlay::Picker { target: Target::SoundProfile, .. }));
+        if !(open || showing) || (self.overlay.is_some() && !showing) {
+            return;
+        }
+        let at = match &self.overlay {
+            Some(Overlay::Picker { sel, .. }) if showing => sel.at,
+            _ => 0,
+        };
+        let options: Vec<(String, String)> = if self.sound_profiles.is_empty() {
+            vec![(tr("No saved profiles").into(), String::new()), (tr("Save the sound as…").into(), SAVE_AS.into())]
+        } else {
+            self.sound_profiles.iter().map(|p| (crate::text::sound_profile_line(p), format!("{SOUND_PROFILE}{}", p.name))).collect()
+        };
+        let sel = Sel::on(if self.sound_profiles.is_empty() { 1 } else { at.min(options.len() - 1) });
+        self.overlay = Some(Overlay::Picker { title: tr("Profiles").into(), options, sel, target: Target::SoundProfile });
+    }
+
+    /// Save as's sheet, holding `name`; the profiles are read again so a name in use is asked about.
+    fn save_as_sheet(&mut self, name: String) -> Overlay {
+        self.cmds.push(Cmd::SoundProfiles { open: false });
+        Overlay::Input { title: tr("Save the sound as…").into(), text: name, secret: false, target: Target::SoundProfileName }
+    }
+
+    /// Save as given `typed`: nothing for a blank name (the sheet stays), a question before replacing a
+    /// profile of that name, otherwise saved.
+    fn save_as_named(&mut self, typed: String) {
+        let name = typed.trim().to_string();
+        if name.is_empty() {
+            self.overlay = Some(Overlay::Input { title: tr("Save the sound as…").into(), text: typed, secret: false, target: Target::SoundProfileName });
+        } else if let Some(taken) = self.sound_profiles.iter().find(|p| p.name == name) {
+            let lines = vec![crate::text::profile_replace(&taken.outputs)];
+            let title = crate::text::android_form(tr("Replace “%1$s”?"), &name);
+            self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Replace").into(), cmd: Box::new(Cmd::SaveSoundProfile(name)) });
+        } else {
+            self.cmds.push(Cmd::SaveSoundProfile(name));
+        }
+    }
+
+    /// Profile `name` saved: the list shows it, as desktop's and web's do.
+    pub fn sound_profile_saved(&mut self, name: &str, profiles: Vec<nori_core::SoundProfile>) {
+        self.sound_profiles_read(profiles, true);
+        let at = self.sound_profiles.iter().position(|p| p.name == name);
+        if let (Some(Overlay::Picker { sel, target: Target::SoundProfile, .. }), Some(at)) = (&mut self.overlay, at) {
+            *sel = Sel::on(at);
+        }
+    }
+
+    /// Saving profile `name` failed: said, and its sheet back with the name in it.
+    pub fn sound_profile_unsaved(&mut self, name: String) {
+        self.say(tr("Couldn’t save the sound profile."), true);
+        self.overlay = Some(Overlay::Input { title: tr("Save the sound as…").into(), text: name, secret: false, target: Target::SoundProfileName });
     }
 
     // ---- the mouse ----
@@ -8022,9 +8138,9 @@ impl App {
         };
         let r = nori_core::settings::EQ_RANGES.gain;
         self.cmds.push(Cmd::Sound(SoundToolCmd::AddBand(nori_core::dsp::band_freq_at(at), ((db * 2.0).round() / 2.0).clamp(r.min, r.max))));
-        // The new band's row: after the bands there are, where Balance is now.
+        // The new band's row: after the bands there are, where the pre-amp is now.
         let rows = crate::settings_view::eq_rows(&self.prefs);
-        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Balance)) {
+        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::AutoPreamp)) {
             self.focus = Focus::Main;
             self.eq_sel.at = at;
         }
