@@ -49,6 +49,14 @@ features the workspace enables on the test's crate. This keeps tests behind feat
 Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
 match the last check, in a later shell or agent session too. If you then
 edit a developer guide, the repository checks run again and other passing tests stay cached.
+For the crates that do need a check, `tools/tested.py` compares the built test programs with those that passed
+before, in any worktree on this machine. The linker leaves out what a program never calls, so an edit in
+`nori-core` rebuilds dozens of programs but changes only a few, and only those run. Files that tests read, such as
+`testdata`, count as part of a program. Files outside a crate must be listed in `READ_BY` in
+`tools/affected.py`, or CI and this check miss edits to them.
+
+A failed test doesn't stop the run, so you see every failure at once, and the next check repeats only the programs
+that failed or changed.
 Clippy still runs, beside the tests, and prints its report after theirs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 

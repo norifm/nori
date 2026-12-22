@@ -135,6 +135,14 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
+      # Most programs come out the same as master's or this pull request's last ones, whose tests passed. A pull
+      # request skips those. Master runs every test, and records what passed.
+      - if: strategy.job-total == 3 && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: tested-rust${{ matrix.shard }}-
       # Select targets within the same workspace so dependency features match the shared cache.
       # The engine's tests take about as long as every other integration test together, and naming the
       # binaries keeps each runner from compiling the other's.
@@ -146,6 +154,7 @@ jobs:
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
           targets=()
           # --lib overrides test = false on the wasm-only library.
+          if [[ $SHARDS == 3 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
           if [[ $SHARD == 3 ]]; then
             targets=(--lib --exclude nori-web)
           elif [[ $SHARDS == 3 ]]; then
@@ -168,6 +177,11 @@ jobs:
             cargo test "${workspace[@]}" --no-run
           fi
           cargo test "${workspace[@]}" --doc
+      - if: "!cancelled() && strategy.job-total == 3"
+        uses: actions/cache/save@v4
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
       - if: strategy.job-total == 1 || matrix.shard == 2
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.

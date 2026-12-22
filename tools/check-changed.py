@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """Run the changed crates' tests and Clippy through the shared build queue."""
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 
-from affected import ALWAYS, affected, checkout_only, workspace
+from affected import ALWAYS, affected, workspace
+import tested
+from tested import git_paths
 
-# These name the terminal, agent session or call. With them in the key, no result outlived its session.
-SESSION = ("AI_AGENT", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "OLDPWD", "SHLVL", "SSH_", "T3CODE_",
-           "TERM_", "TMUX", "XPC_", "__CF")
+# These name the terminal, agent session or call, or the place in the build queue. With them in the key, no
+# result outlived its session.
+SESSION = ("AI_AGENT", "CARGO_MAKEFLAGS", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "NEXTEST_TEST_THREADS", "OLDPWD",
+           "PWD", "SHLVL", "SSH_", "T3CODE_", "TERM_", "TMUX", "XPC_", "__CF")
 
 
 def build_flags(selected, users):
@@ -39,83 +38,14 @@ def build_flags(selected, users):
     return flags
 
 
-def git_paths(*args):
-    return [os.fsdecode(p) for p in subprocess.check_output(["git", *args, "-z"]).split(b"\0") if p]
+def environment():
+    return sorted((k, v) for k, v in os.environ.items() if not k.startswith(SESSION))
 
 
-def add_file(digest, path):
-    digest.update(os.fsencode(path) + b"\0")
-    path = Path(path)
-    try:
-        mode = path.lstat().st_mode
-        if stat.S_ISLNK(mode):
-            digest.update(os.fsencode(os.readlink(path)) + b"\0")
-        if path.is_file():
-            digest.update(mode.to_bytes(4, "little"))
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
-    except FileNotFoundError:
-        pass
-
-
-def fingerprints(packages, build):
-    # Read the checkout while the tools start. Hash their replies in a fixed order.
-    commands = (["rustc", "-vV"], ["cargo", "-vV"], ["cargo", "nextest", "--version"],
-                ["rustup", "target", "list", "--installed"], ["ffmpeg", "-version"])
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        versions = [pool.submit(subprocess.check_output, cmd, stderr=subprocess.DEVNULL)
-                    for cmd in commands if shutil.which(cmd[0])]
-        shared, tree, crate_files = file_fingerprints(packages, build)
-    for version in versions:
-        shared.update(version.result() + b"\0")
-    return shared, tree, crate_files
-
-
-def file_fingerprints(packages, build):
-    # Every manifest can affect feature unification, including in an unrelated crate.
-    shared = hashlib.sha256()
-    tree = hashlib.sha256()
-    crate_files = {name: hashlib.sha256() for name in packages.values()}
-    for path in sorted(set(git_paths("ls-files", "--cached", "--others", "--exclude-standard"))):
-        if checkout_only(path):
-            add_file(tree, path)
-            continue
-        crate = next((name for directory, name in packages.items() if path.startswith(directory)), None)
-        digest = crate_files[crate] if crate and Path(path).name != "Cargo.toml" else shared
-        add_file(digest, path)
-    for name, digest in sorted(crate_files.items()):
-        tree.update(name.encode() + b"\0" + digest.digest())
-
-    cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo"))
-    for cargo_dir in dict.fromkeys([*(p / ".cargo" for p in Path.cwd().parents), cargo_home]):
-        for name in ("config", "config.toml"):
-            add_file(shared, cargo_dir / name)
-    environment = sorted((k, v) for k, v in os.environ.items() if not k.startswith(SESSION))
-    shared.update(json.dumps([build, environment]).encode())
-    return shared, tree, crate_files
-
-
-def test_keys(shared, tree, crate_files, dependencies, selected):
-    keys = {}
-    for name in sorted(selected):
-        digest = shared.copy()
-        if name == ALWAYS:
-            digest.update(tree.digest())
-        else:
-            unseen, seen = {name}, set()
-            while unseen:
-                dep = unseen.pop()
-                seen.add(dep)
-                unseen.update(dependencies[dep] - seen)
-            for dep in sorted(seen):
-                digest.update(dep.encode() + b"\0" + crate_files[dep].digest())
-        keys[name] = digest.hexdigest()
-    return keys
-
-
-def run_checks(build, tests, scratch):
-    """Clippy runs beside the tests: building them needs Cargo's lock, but running them doesn't."""
+def run_checks(build, crates, keys, scratch, again=False):
+    """Test `crates` with Clippy beside: building the tests needs Cargo's lock, but running them doesn't."""
     clippy = ["cargo", "clippy", *build, "--all-targets", "--", "-D", "warnings"]
-    if tests is None:
+    if not crates:
         return subprocess.run(clippy).returncode
     metadata, binaries = scratch / "metadata.json", scratch / "binaries.json"
     with metadata.open("wb") as out:
@@ -127,20 +57,16 @@ def run_checks(build, tests, scratch):
         return built.returncode
     with (scratch / "clippy.log").open("w+") as log:
         lint = subprocess.Popen(clippy, stdout=log, stderr=subprocess.STDOUT)
-        tested = subprocess.run(["cargo", "nextest", "run", "--cargo-metadata", metadata, "--binaries-metadata", binaries,
-                                 "--no-tests=pass", *tests])
+        ran = tested.run(metadata, binaries, keys(json.loads(binaries.read_text())), tested.RECORD, again=again)
         linted = lint.wait()
         log.seek(0)
         print(log.read(), end="", flush=True)
-    return tested.returncode or linted
+    return ran or linted
 
 
 def main():
     packages, users = workspace()
-    dependencies = {name: set() for name in users}
-    for dep, dependents in users.items():
-        for name in dependents:
-            dependencies[name].add(dep)
+    dependencies = tested.dependencies_of(users)
     base = subprocess.check_output(["git", "merge-base", "origin/master", "HEAD"], text=True).strip()
     changes = git_paths("diff", "--name-only", "--no-renames", base)
     changes += git_paths("ls-files", "--others", "--exclude-standard")
@@ -159,40 +85,27 @@ def main():
     build = build_flags(selected, users)
     selected = set(packages.values()) if selected is None else selected
     cache = Path("build/changed-tests.json")
+    again = os.getenv("NORI_RETEST") == "1"
 
-    def keys():
-        return test_keys(*fingerprints(packages, build), dependencies, selected)
+    def read():
+        inputs = tested.Inputs.with_tools(packages, environment())
+        return inputs, {name: inputs.key(name, dependencies, inputs.sources, json.dumps(build).encode()) for name in selected}
 
-    stamps, saved = {}, {}
-    if os.getenv("NORI_RETEST") != "1":
-        try:
-            stamps = keys()
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"Test cache unavailable: {error}", file=sys.stderr, flush=True)
-        try:
-            previous = json.loads(cache.read_text())
-            if isinstance(previous, dict):
-                saved = previous
-        except (OSError, ValueError):
-            pass
-    pending = selected - {name for name, key in stamps.items() if saved.get(name) == key}
+    inputs, stamps = read()
+    saved = {} if again else tested.load(cache)
+    pending = {name for name in selected if saved.get(name) != stamps[name]}
     if pending != selected:
         print(f"Reused passing tests for {len(selected - pending)} crates", flush=True)
-    tests = None
-    if pending:
-        tests = [] if pending == set(packages.values()) else ["-E", " | ".join(f"package({name})" for name in sorted(pending))]
+
+    def keys(listing):
+        return tested.program_keys(listing, inputs, dependencies, pending)
+
     with tempfile.TemporaryDirectory(prefix="nori-check-") as scratch:
-        code = run_checks(build, tests, Path(scratch))
-    if code == 0 and pending and stamps:
-        try:
-            current = keys()
-            saved.update({name: stamps[name] for name in pending if stamps[name] == current[name]})
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.with_suffix(".tmp")
-            tmp.write_text(json.dumps(saved) + "\n")
-            tmp.replace(cache)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"Test cache unavailable: {error}", file=sys.stderr, flush=True)
+        code = run_checks(build, pending, keys, Path(scratch), again)
+    if code == 0 and pending:
+        # An edit made while the tests ran belongs to the next check.
+        now = read()[1]
+        tested.store(cache, saved | {name: stamp for name, stamp in stamps.items() if now[name] == stamp})
     return code
 
 

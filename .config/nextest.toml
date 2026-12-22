@@ -1,5 +1,7 @@
 [profile.default]
 test-threads = 4
+# Which programs passed (tools/tested.py).
+junit = { path = "junit.xml" }
 
 [[profile.default.overrides]]
 filter = 'test(/no_alloc|neural_memory/)'

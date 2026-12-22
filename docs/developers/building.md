@@ -532,7 +532,8 @@ The worktrees share these caches:
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
 
-`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
+`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
+programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
@@ -893,7 +894,10 @@ is still closed and removes all caches under its merge ref, including Gradle and
 
 The Linux jobs unpack one archive with every file that installing the system packages leaves behind
 (`.github/actions/apt`). `caches.yml` makes it for each runner image. Until it has, the jobs install
-the same packages from cached `.deb` files.
+the same packages from cached `.deb` files. A mirror that takes over a minute makes way for the next.
+
+A pull request's `rust` runners skip the [test programs](testing.md#which-tests-to-run) that are the same as when
+master's checks, or its own last ones, passed. Pushes to master run every test.
 
 The `desktop` job covers `nori-desktop` and `nori-desktop-ui`. The `rust` job tests affected crates
 in the rest of the workspace. Its runners split [test targets](testing.md#what-ci-runs) within
