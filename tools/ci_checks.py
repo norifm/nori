@@ -52,12 +52,12 @@ def select(paths, dirs, users):
     if (touches(*READ_BY, "web/compress.sh") or any(re.fullmatch(r"tools/[^/]+\.sh", p) for p in paths)
             or any(p.startswith("crates/") and p != "crates/README.md" for p in paths)):
         jobs.update(("rust", "clippy"))
-    if "nori-desktop" in tests or touches("tools/desktop-window-", "tools/touchpad-swipe.py", "tools/desktop-app.py"):
+    if "nori-desktop" in tests or touches("tools/desktop-window-", "tools/touchpad-swipe.py", "tools/desktop-app.py", "tools/sccache.sh"):
         jobs.add("desktop")
     if "nori-host" in tests:
         jobs.add("windows")
 
-    build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py")
+    build_tools = ("tools/with-resource.py", "tools/incremental.py", "tools/sccache_roots.py", "tools/sccache.sh")
     if "nori-web" in tests or touches(
         "web/", ".github/actions/web-toolchain/", "tools/check.sh", "tools/wasm-clang.sh",
         "tools/dev-server.sh", fonts, *build_tools,

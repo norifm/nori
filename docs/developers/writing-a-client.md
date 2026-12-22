@@ -581,4 +581,4 @@ use the same inputs to verify both implementations.
 
 1. When the Kotlin code changes, copy the updated functions to `crates/core/testdata/twins/CoreTwins.kt`.
 2. Run `tools/twins.sh` to generate `core_twins.tsv` on the JVM.
-3. Run `cargo test -j4 -p nori-core --test core twins::`. The Rust output must match every row.
+3. Run `cargo test -p nori-core --test core twins::`. The Rust output must match every row.

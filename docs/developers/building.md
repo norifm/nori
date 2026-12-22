@@ -14,8 +14,9 @@ repository root.
 Every build needs these tools:
 
 - Rust stable, installed with rustup.
-- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it, so
-  Cargo fails without it. To build without it, set `RUSTC_WRAPPER=` (empty), as CI does.
+- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it where it is
+  installed (`tools/sccache.sh`). Windows can't run that script: set `RUSTC_WRAPPER=sccache` there, or leave
+  it empty to build without.
 - FFmpeg 8 or newer on the `PATH`, for the Rust tests and the local server.
 
 Each client needs more. Install only what you build:
@@ -50,9 +51,10 @@ Mac, `brew install cargo-nextest bazelisk` installs both.
 
 ### Parallel jobs
 
-Cargo and Bazel use every core of a developer's machine. CI caps Cargo with `CARGO_BUILD_JOBS` in each
-workflow, to fit its runners' memory. To cap a machine of your own, set `CARGO_BUILD_JOBS` in your
-environment. `gradle.properties` keeps four Gradle workers everywhere.
+Cargo and Bazel use every core of a developer's machine. A build that goes through
+[the queue](#share-the-machine-with-other-worktrees) shares them with other worktrees and ignores `-j`. To cap a
+machine of your own, set `CARGO_BUILD_JOBS` in your environment. `gradle.properties` keeps four Gradle
+workers everywhere.
 
 ## Build and test the Rust workspace
 
@@ -76,11 +78,11 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 For a fresh build where compile time matters more than runtime, try
-`CARGO_PROFILE_DEV_LTO=off cargo build -j4 -p nori-player`. This disables link-time optimization
+`CARGO_PROFILE_DEV_LTO=off cargo build -p nori-player`. This disables link-time optimization
 within each crate. Keep the same setting across edits to reuse the compiled dependencies.
 The default runs the playback tests faster.
 
@@ -252,7 +254,7 @@ first.
 For layout and styling edits, build a live preview and run it with a separate data folder.
 
 ```sh
-SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -j4 -p nori-desktop \
+SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -p nori-desktop \
   --features slint/live-preview --config profile.dev.package.i-slint-compiler.opt-level=2
 target/debug/nori-desktop --data build/desktop-preview
 ```
@@ -537,12 +539,12 @@ Use this table to check which APIs firmware can depend on.
 
 ## Share the machine with other worktrees
 
-Heavy commands go through one machine-wide queue, so worktrees and agents take turns:
+Heavy commands go through one machine-wide queue, which worktrees and agents share:
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh changed` | Tests and Clippy for the crates that changed and their dependents |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four test threads |
+| `tools/check.sh changed` | Tests, and Clippy beside them, for the crates that changed and their dependents |
+| `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh web` | CI's wasm clippy of both web modules |
@@ -550,6 +552,13 @@ Heavy commands go through one machine-wide queue, so worktrees and agents take t
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
+
+The first build gets all but four cores, through a job server that Cargo and rustc share. A build of another
+worktree can run beside it on those four, at a low priority, on a machine with at least ten cores and 8 GB of
+free memory. Every other build waits its turn.
+On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
+whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
+alone, so switching between the two compiles the dependencies twice.
 
 `tools/check.sh web` and `tools/check.sh ipod` catch what a workspace build misses. Natively, nori-web is
 empty, and a workspace build turns on the desktop parts of nori-host that the iPod app leaves out.
@@ -570,14 +579,21 @@ The worktrees share these caches:
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
 
-`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
+`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
+programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
-removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Busy
-profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
-The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
-rebuilds the debug desktop app in about 35 seconds.
+removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. A few
+times a day it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
+has built, and the wrapper keeps the last two and anything from the past day. Busy profiles wait for a later
+cleanup. Removing the worktree removes its data with it.
+
+The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
+no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core
+instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). That takes up to 9 GB,
+so two worktrees take turns with it. To rule the flag out while chasing a compiler error, build with
+`RUSTC_WRAPPER=` (empty).
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
@@ -886,7 +902,7 @@ The workflows are in `.github/workflows/`:
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
-| Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
+| Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 Full release can build any `source` revision for testing. With `publish` on, the source must
@@ -917,17 +933,25 @@ code shared by test executables compress together.
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
 `caches.yml` keeps the newest cache for each job or package separately on master, candidate
-branches and each open PR. Caches expire after a week of inactivity on master and a day
-elsewhere. Gradle and npm manage their own caches. When a PR closes, cleanup verifies it
+branches and each open PR, and the newest two of each that Gradle's action saves. Caches expire
+after a week of inactivity on master and a day elsewhere. All of them share the repository's 10 GB,
+and a push to master briefly holds two of each, so keep what they hold at rest well below that:
+GitHub evicts the caches used least recently, which are the nightly's and the releases'. When a PR closes, cleanup verifies it
 is still closed and removes all caches under its merge ref, including Gradle and npm.
+
+The Linux jobs unpack one archive with every file that installing the system packages leaves behind
+(`.github/actions/apt`). `caches.yml` makes it for each runner image. Until it has, the jobs install
+the same packages from cached `.deb` files. A mirror that takes over a minute makes way for the next.
+
+A pull request's `rust` runners skip the [test programs](testing.md#which-tests-to-run) that are the same as when
+master's checks, or its own last ones, passed. Pushes to master run every test.
 
 The `desktop` job covers `nori-desktop` and `nori-desktop-ui`. The `rust` job tests affected crates
 in the rest of the workspace. Its runners split [test targets](testing.md#what-ci-runs) within
 that workspace so Cargo resolves dependencies with the same features. The runner that publishes
 the cache builds every test binary.
 
-The integration test runners share one cache of FFmpeg samples. The library runner skips FFmpeg
-and reuses Clippy's system packages. Only a full run can populate the fixture caches.
+The integration test runners share one cache of FFmpeg samples. Only a full run can populate the fixture caches.
 Each runner can save its small plugin archive on a PR. If the workspace lockfile changes,
 the same runner can reuse the archive when the Rust version, plugin inputs and plugin
 lockfile still match. The test host checks Wasmtime compatibility for each compiled copy.
@@ -939,8 +963,9 @@ dependencies. Cargo still resolves and builds the dependencies of the selected c
 Android and web share the Navidrome library generated by `tools/dev-server.sh`. A change to
 that script invalidates the library. Only a cache miss requires FFmpeg to generate the songs.
 
-The Android job installs Rust targets alongside the SDK and Gradle. It starts the emulator while
-restoring caches, building the debug APK and running unit tests. Use a perf or release build for
+The Android check has two jobs. `core` builds the Rust library. `debug` starts the emulator, compiles the
+Kotlin and runs the unit tests, then packages the APK around the library `core` uploaded
+(`.github/actions/wait-artifacts.sh`). Full release overlaps its Kotlin and Rust the same way. Use a perf or release build for
 playback measurements.
 
 After boot, CI installs the APK. The search check keeps one accessibility connection

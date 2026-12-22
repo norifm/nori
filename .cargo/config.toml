@@ -1,8 +1,9 @@
 # Every compile goes through sccache, one compiler cache for this checkout and every agent worktree beside
 # it: a fresh worktree reuses the dependencies (symphonia, SQLite, rustls, ...) instead of building them
-# again. Install it once with `cargo install --locked sccache`.
+# again. Install it once with `cargo install --locked sccache`. The script also has rustc check the generated
+# desktop interface on every core.
 [build]
-rustc-wrapper = "sccache"
+rustc-wrapper = "tools/sccache.sh"
 
 # Room for the dependencies of every profile and worktree; at 10 GB it was full and fresh worktrees missed.
 # Read when the sccache server starts (it stops after 10 idle minutes).

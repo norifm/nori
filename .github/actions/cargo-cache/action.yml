@@ -77,3 +77,8 @@ runs:
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
         # A fingerprint newer than this was written by this job's build.
         echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"
+        # Checks the generated desktop interface on every core. Cargo does not rebuild for another wrapper.
+        # Windows cannot run a shell script as one.
+        if [[ $RUNNER_OS != Windows ]]; then
+          echo "RUSTC_WRAPPER=$(cd "$TOOLS" && pwd)/sccache.sh" >> "$GITHUB_ENV"
+        fi

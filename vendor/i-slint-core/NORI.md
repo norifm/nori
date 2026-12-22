@@ -23,5 +23,5 @@ A touchscreen press can be cancelled while a Flickable is still deciding
 between a tap and a drag. In `input.rs`, an exit discards that delayed touch
 so the row cannot become pressed after the finger is gone.
 
-When upgrading Slint, run `cargo test -j4 -p nori-desktop compositor::` on
+When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
 Linux and macOS. Remove each patch when upstream passes its tests.

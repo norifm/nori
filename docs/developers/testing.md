@@ -26,7 +26,7 @@ Choose the checks that exercise the change.
 
 | Change | Focused check | Additional coverage |
 | --- | --- | --- |
-| Rust | `cargo test -p <crate>` | `tools/check.sh changed` tests affected crates and runs Clippy |
+| Rust | `tools/check.sh rust -p <crate>` | `tools/check.sh changed` tests affected crates and runs Clippy |
 | [AutoMix beat model](../../crates/player/models/README.md) | `cargo test -p nori-player --lib automix::neural` checks scores and downbeats | `cargo test -p nori-player --features neural-beats --test neural_memory -- --nocapture` measures peak heap and checks that the worker releases its buffers |
 | Shared code used by web or iPod | `tools/check.sh web` or `tools/check.sh ipod` | Check both builds if both use the change |
 | Web client | `tools/check.sh web` | [Browser checks](#test-the-web-client) for the affected flow |
@@ -41,13 +41,24 @@ Use `tools/check.sh rust --workspace` and `tools/check.sh clippy --workspace` fo
 when CI leaves gaps. A PR with equivalent coverage needs no duplicate local run.
 
 `tools/check.sh changed` builds just the affected packages and the repository checks for a
-terminal-only or desktop-only edit. Changes that reach both clients use the workspace feature set.
-For an integration test edit, the script asks Cargo which features the workspace enables on
-the test's crate. This keeps tests behind features such as `nori-engine/core` in the run.
+terminal-only or desktop-only edit. On a nightly toolchain they get
+[the workspace's features](building.md#share-the-machine-with-other-worktrees). On stable, changes that
+reach both clients build the whole workspace, and for an integration test edit the script asks Cargo which
+features the workspace enables on the test's crate. This keeps tests behind features such as
+`nori-engine/core` in the run.
 Passing tests are reused when their crate, its workspace dependencies, and the shared build inputs
-match the last check. Starting another shell or tool call can reuse those results. If you then
+match the last check, in a later shell or agent session too. If you then
 edit a developer guide, the repository checks run again and other passing tests stay cached.
-Clippy still runs. To run the selected tests again, use
+For the crates that do need a check, `tools/tested.py` compares the built test programs with those that passed
+before, in any worktree on this machine. The linker leaves out what a program never calls, so an edit in
+`nori-core` rebuilds dozens of programs but changes only a few, and only those run. Files that tests read, such as
+`testdata`, count as part of a program. Files outside a crate must be listed in `READ_BY` in
+`tools/affected.py`, or CI and this check miss edits to them. Environment variables that tests read belong in
+`READ_BY_TESTS` in `tools/check-changed.py`.
+
+A failed test doesn't stop the run, so you see every failure at once, and the next check repeats only the programs
+that failed or changed.
+Clippy still runs, beside the tests, and prints its report after theirs. To run the selected tests again, use
 `NORI_RETEST=1 tools/check.sh changed`.
 
 ### Which regression tests to keep
@@ -115,8 +126,9 @@ When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and
 For example, editing `web/compress.sh` runs those checks and the web job. Editing
 `crates/testdir/src/lib.rs` still checks the clients that use the library.
 
-For a full run or a change that reaches `nori-engine`, two runners split the binary and
-integration tests. A third runs the library tests. Check all three results for the total.
+For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
+another the binaries and the other integration tests, and a third the library tests. Check all three
+results for the total.
 The second runner also builds the examples and runs the doctests.
 Linux jobs share Cargo downloads and keep separate build directories.
 

@@ -17,8 +17,6 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   NEXTEST_STATUS_LEVEL: slow
-  # Clippy and the library tests can use the same apt cache.
-  NATIVE_DEPS: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
   # Ubuntu's pkg-config --libs fontconfig, without watching all of /usr/lib/x86_64-linux-gnu.
   # Fresh files there invalidate yeslogic-fontconfig-sys and the entire Slint build on every runner.
   FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
@@ -72,12 +70,12 @@ jobs:
   rust:
     name: >-
       ${{ strategy.job-total == 1 && 'Rust · focused tests'
-          || matrix.shard == 1 && 'Rust · binaries & integration 1/2'
-          || matrix.shard == 2 && 'Rust · binaries & integration 2/2 + doctests'
+          || matrix.shard == 1 && 'Rust · engine tests'
+          || matrix.shard == 2 && 'Rust · binaries, integration & doctests'
           || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
-    # Split long runs by target, then by test name. Keep focused checks on one runner.
+    # Split long runs by target. Keep focused checks on one runner.
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +89,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: ${{ matrix.shard == 3 && env.NATIVE_DEPS || 'ffmpeg libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev' }}
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -137,8 +135,17 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
+      # Most programs come out the same as master's or this pull request's last ones, whose tests passed. A pull
+      # request skips those. Master runs every test, and records what passed.
+      - if: strategy.job-total == 3 && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: tested-rust${{ matrix.shard }}-
       # Select targets within the same workspace so dependency features match the shared cache.
-      # Library tests take about half as long as the binary and integration tests together.
+      # The engine's tests take about as long as every other integration test together, and naming the
+      # binaries keeps each runner from compiling the other's.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
           SHARD: ${{ matrix.shard }}
@@ -147,13 +154,21 @@ jobs:
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
           targets=()
           # --lib overrides test = false on the wasm-only library.
+          if [[ $SHARDS == 3 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
           if [[ $SHARD == 3 ]]; then
             targets=(--lib --exclude nori-web)
           elif [[ $SHARDS == 3 ]]; then
-            targets=(--bins --test '*' --partition "hash:$SHARD/2")
+            targets=(--test engine)
+            if [[ $SHARD == 2 ]]; then
+              targets=(--bins)
+              for test in $(cargo metadata --locked --no-deps --format-version=1 |
+                jq -r '.packages[].targets[] | select(.kind == ["test"] and .name != "engine") | .name' | sort -u); do
+                targets+=(--test "$test")
+              done
+            fi
           fi
           TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          # The second partition usually finishes first, so it handles the extra builds.
+          # The second runner handles the extra builds.
           if [[ $SHARDS == 3 && $SHARD != 2 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -162,6 +177,11 @@ jobs:
             cargo test "${workspace[@]}" --no-run
           fi
           cargo test "${workspace[@]}" --doc
+      - if: "!cancelled() && strategy.job-total == 3"
+        uses: actions/cache/save@v4
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
       - if: strategy.job-total == 1 || matrix.shard == 2
         uses: ./.github/actions/cargo-cache-save
       # A focused run would leave a partial, immutable cache for later full runs.
@@ -190,7 +210,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev xvfb xdotool sway dbus-daemon libgl1-mesa-dri
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -250,7 +270,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: ${{ env.NATIVE_DEPS }}
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -349,6 +369,9 @@ jobs:
   android:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'android')
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/android-tests.yml
     with:
       source: ${{ github.sha }}

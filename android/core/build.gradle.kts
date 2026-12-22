@@ -128,7 +128,7 @@ val rustEnvironment = listOf("RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CC", "CXX", "CFLA
     .map { name -> providers.environmentVariable(name).orElse("").map { "$name=$it" } }
     .reduce { a, b -> a.zip(b) { x, y -> "$x\n$y" } }
     .zip(providers.environmentVariablesPrefixedBy("CARGO_")) { flags, cargo ->
-        "$flags\n${cargo.filterKeys { it !in setOf("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_TERM_COLOR") }.toSortedMap()}"
+        "$flags\n${cargo.filterKeys { it !in setOf("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "CARGO_TERM_COLOR") }.toSortedMap()}"
     }
     .zip(providers.environmentVariablesPrefixedBy("CC_")) { flags, cc -> "$flags\n${cc.toSortedMap()}" }
     .zip(providers.environmentVariablesPrefixedBy("CXX_")) { flags, cxx -> "$flags\n${cxx.toSortedMap()}" }
