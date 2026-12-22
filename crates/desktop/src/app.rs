@@ -10895,7 +10895,7 @@ impl App {
                     return;
                 }
                 let (title, note) = words::reset_pairing();
-                self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::unpair_this_device(), None, false);
+                self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::unpair(), None, false);
             }
             Some(Act::SyncAddress) => {
                 let address = self.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default();

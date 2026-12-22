@@ -3067,7 +3067,7 @@ fn a_guests_queue_shows_the_jam() {
     assert_eq!(a.cmds.last(), Some(&Cmd::Listen(true)));
     a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::HostOff;
     let s = draw(&mut a, 160, 30);
-    assert!(s.contains("Listen here") && s.contains("⏎ stop") && s.contains("The host doesn't let guests"), "{s}");
+    assert!(s.contains("Listen here") && s.contains("⏎ stop") && s.contains("The host isn’t letting guests"), "{s}");
     a.devices.jam.as_mut().unwrap().listening = nori_core::remote::Listening::Playing;
     let s = draw(&mut a, 160, 30);
     assert!(s.contains("Playing here") && s.contains("⏎ stop") && !s.contains("The host doesn't"), "{s}");
@@ -6512,7 +6512,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
         a.sync_shown(grouped());
         let s = draw(&mut a, 100, 40);
         dump(&format!("your-devices-{name}"), &s);
-        for words in ["Desk", "This computer · Connected", "Pixel 8", "Online", "iPod", "Seen 3 hours ago", "Unpair this device", "Keep an encrypted copy", "Only your devices can read it."] {
+        for words in ["Desk", "This computer · Connected", "Pixel 8", "Online", "iPod", "Seen 3 hours ago", "Unpair this device", "Keep an encrypted copy", "Only your devices can read it"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
     }

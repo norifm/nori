@@ -942,9 +942,9 @@
     <string name="devices_playing_on">正在 %1$s 上播放</string>
     <string name="devices_playing_here">正在此处播放</string>
     <string name="devices_stale">那边的播放队列已变化。请重试。</string>
-    <string name="devices_other_source">该设备从其他来源播放</string>
-    <string name="devices_device_files">要播放这些文件，请将两台设备连接到同一网络并打开共享音乐库</string>
-    <string name="devices_not_allowed">该设备拒绝了。</string>
+    <string name="devices_other_source">该设备从其他来源播放。</string>
+    <string name="devices_device_files">要播放这些文件，请将两台设备连接到同一网络并打开共享音乐库。</string>
+    <string name="devices_not_allowed">该设备不允许此操作。</string>
     <string name="devices_unknown">它已不在了。</string>
     <string name="jam_start">开始 Jam</string>
     <string name="jam_yours">你的 Jam</string>
@@ -1186,7 +1186,7 @@
     <string name="sync_section_server">同步服务器</string>
     <string name="sync_server_placeholder">nori 官方</string>
     <string name="sync_keep_copy">保留加密副本</string>
-    <string name="sync_keep_copy_detail">只有你的设备才能读取。</string>
+    <string name="sync_keep_copy_detail">只有你的设备才能读取</string>
     <string name="sync_section_install">档案需要的插件</string>
     <string name="sync_install_file">从另一台设备上的文件安装</string>
     <string name="sync_state_connecting">正在连接</string>

@@ -938,9 +938,9 @@ export const W = localized({
   /** Where to get nori, around the site's name, which is a link. */
   getNori: () => t("No nori yet? Get it at %1$s.").split("%1$s"),
   jamRemoteSongs: "Allow remote songs",
-  jamRemoteSongsLine: "Guests can request songs from external providers.",
+  jamRemoteSongsLine: "Guests can request songs from external providers",
   jamAutoAccept: "Auto-accept song requests",
-  jamAutoAcceptLine: "New requests go straight to the queue.",
+  jamAutoAcceptLine: "New requests go straight to the queue",
   jamMakeAdmin: "Make admin",
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
@@ -968,7 +968,7 @@ export const W = localized({
   /** A device's answer to the last thing asked of it, by `Refusal`. */
   refused: {
     stale: "The queue changed there. Try again.",
-    notAllowed: "That device said no.",
+    notAllowed: "That device doesn’t allow this.",
     unknown: "That is no longer there.",
     tooMany: "Too many songs waiting.",
     otherSource: "That device plays from another source.",
@@ -1025,7 +1025,7 @@ export const W = localized({
   syncServer: "Sync server address",
   syncServerOwn: "nori’s own",
   syncKeepCopy: "Keep an encrypted copy",
-  syncKeepCopyDetail: "Only your devices can read it.",
+  syncKeepCopyDetail: "Only your devices can read it",
   /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
   syncState: (state: string, refused?: string, retryMs?: number) => {
     const at = retryMs ? new Date(retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";

@@ -963,9 +963,9 @@
     <string name="devices_playing_on">Sonando en %1$s</string>
     <string name="devices_playing_here">Sonando aquí</string>
     <string name="devices_stale">La cola cambió allí. Inténtalo de nuevo.</string>
-    <string name="devices_other_source">Ese dispositivo reproduce desde otra fuente</string>
-    <string name="devices_device_files">Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida</string>
-    <string name="devices_not_allowed">Ese dispositivo dijo que no.</string>
+    <string name="devices_other_source">Ese dispositivo reproduce desde otra fuente.</string>
+    <string name="devices_device_files">Para reproducir estos archivos, conecta ambos dispositivos a la misma red y abre la biblioteca compartida.</string>
+    <string name="devices_not_allowed">Ese dispositivo no lo permite.</string>
     <string name="devices_unknown">Eso ya no está.</string>
     <string name="jam_start">Iniciar una Jam</string>
     <string name="jam_yours">Tu Jam</string>
@@ -1208,7 +1208,7 @@
     <string name="sync_section_server">Servidor de sincronización</string>
     <string name="sync_server_placeholder">De nori</string>
     <string name="sync_keep_copy">Guardar una copia cifrada</string>
-    <string name="sync_keep_copy_detail">Solo tus dispositivos pueden leerla.</string>
+    <string name="sync_keep_copy_detail">Solo tus dispositivos pueden leerla</string>
     <string name="sync_section_install">Complementos que necesitan tus perfiles</string>
     <string name="sync_install_file">Instalado desde un archivo en tu otro dispositivo</string>
     <string name="sync_state_connecting">Conectando</string>

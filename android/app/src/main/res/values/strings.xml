@@ -483,9 +483,9 @@
     <string name="settings_playlist_notes">Playlist notes</string>
     <string name="settings_hint_playlist_notes">Playlist descriptions. The text under a playlist\'s name</string>
     <string name="jam_remote_songs">Allow remote songs</string>
-    <string name="jam_remote_songs_line">Guests can request songs from external providers.</string>
+    <string name="jam_remote_songs_line">Guests can request songs from external providers</string>
     <string name="jam_auto_accept">Auto-accept song requests</string>
-    <string name="jam_auto_accept_line">New requests go straight to the queue.</string>
+    <string name="jam_auto_accept_line">New requests go straight to the queue</string>
     <string name="download_mobile_title">Download on mobile data?</string>
     <string name="download_mobile_text">You’re not on Wi-Fi. The songs will download over mobile data now.</string>
     <string name="download_mobile_yes">Download</string>

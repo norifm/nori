@@ -80,7 +80,7 @@ enum Say {
     static var syncServer: String { L("Sync server address") }
     static var syncServerOwn: String { L("nori’s own") }
     static var syncKeepCopy: String { L("Keep an encrypted copy") }
-    static var syncKeepCopyDetail: String { L("Only your devices can read it.") }
+    static var syncKeepCopyDetail: String { L("Only your devices can read it") }
     static func yourDevicesCount(_ paired: Bool, _ others: Int) -> String {
         paired ? (others == 0 ? L("1 device") : LF("%lld devices", others + 1)) : L("Not paired")
     }
@@ -1046,7 +1046,7 @@ enum Say {
     static var offlineMode: String { L("Offline mode") }
     static var homeOffline: String { L("Offline mode: downloads only") }
     static var turnOff: String { L("Turn off") }
-    static var joinJamHow: String { L("Paste the invite link the host sent you.") }
+    static var joinJamHow: String { L("Paste the invite link someone sent you.") }
     static var inviteLink: String { L("Invite link") }
     static var pasteInviteLink: String { L("Paste an invite link") }
     /// A jam shown to people nearby, by its host's device: "Pixel's jam".
@@ -1063,7 +1063,7 @@ enum Say {
         case NORI_JAM_NO_SYNC_SERVER: return L("Jams need a sync server. Turn on “Use a sync server” in Settings.")
         case NORI_JAM_BROWSER_LAN: return L("Local network Jams require the nori app.")
         case NORI_JAM_LOCAL: return L("Could not set up the local Jam connection.")
-        default: return failure(code, detail, during: L("Could not join the Jam"))
+        default: return failure(code, detail, during: L("Couldn’t join the Jam"))
         }
     }
     static var leaveJam: String { L("Leave") }
@@ -1155,8 +1155,8 @@ enum Say {
     /// Why a guest who asked to listen along does not, by `nori_ios_jam` listening code.
     static func jamAlong(_ code: Int) -> String? {
         switch code {
-        case 2: return L("The host doesn't let guests listen along right now. You can still ask for songs.")
-        case 4: return L("The host's songs don't play on this device: it's on another network. You can still ask for songs.")
+        case 2: return L("The host isn’t letting guests listen along right now. You can still ask for songs.")
+        case 4: return L("The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.")
         default: return nil
         }
     }
@@ -1165,7 +1165,7 @@ enum Say {
     static func refused(_ code: Int) -> String? {
         switch code {
         case 1: return L("The queue changed there. Try again.")
-        case 2: return L("That device said no.")
+        case 2: return L("That device doesn’t allow this.")
         case 3: return L("That is no longer there.")
         case 4: return L("Too many songs waiting.")
         case 5: return L("That device plays from another source.")

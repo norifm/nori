@@ -144,7 +144,6 @@
 "Could not download the AutoEQ list" = "No se pudo descargar la lista de AutoEQ";
 "Could not edit the playlist" = "No se pudo editar la playlist";
 "Could not fetch the sound curve" = "No se pudo obtener la curva de sonido";
-"Could not join the Jam" = "No se pudo entrar en la Jam";
 "Could not load the songs" = "No se pudieron cargar las canciones";
 "Could not load this page" = "No se pudo cargar esta página";
 "Could not look up lyrics" = "No se pudo buscar la letra";
@@ -155,6 +154,7 @@
 "Could not save the profiles." = "No se pudieron guardar los perfiles.";
 "Could not set up the local Jam connection." = "No se pudo establecer la conexión local con la Jam.";
 "Could not sync the playlist" = "No se pudo sincronizar la playlist";
+"Couldn’t join the Jam" = "No se pudo unir a la Jam";
 "Couldn’t open the browser. Copy the link to open it yourself." = "No se pudo abrir el navegador. Copia el enlace y ábrelo tú.";
 "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too." = "No se pudo desvincular. Comprueba tu conexión y actualiza nori en tus otros dispositivos. Si usas tu propio servidor de sincronización, actualízalo también.";
 "Create" = "Crear";
@@ -396,7 +396,7 @@
 "Online" = "En línea";
 "Online extras" = "Extras en línea";
 "Only SOCKS5 proxies work here." = "Aquí solo funcionan proxies SOCKS5.";
-"Only your devices can read it." = "Solo tus dispositivos pueden leerla.";
+"Only your devices can read it" = "Solo tus dispositivos pueden leerla";
 "Open in browser" = "Abrir en el navegador";
 "Open in nori" = "Abrir en nori";
 "Optional" = "Opcional";
@@ -411,7 +411,7 @@
 "Parametric" = "Paramétrico";
 "Password" = "Contraseña";
 "Paste an invite link" = "Pegue un enlace de invitación";
-"Paste the invite link the host sent you." = "Pega el enlace de invitación que te envió el anfitrión.";
+"Paste the invite link someone sent you." = "Pegue el enlace de invitación que le enviaron.";
 "Path" = "Ruta";
 "Pause" = "Pausa";
 "Paused by %@" = "En pausa por %@";
@@ -569,9 +569,9 @@
 "Thank you" = "Gracias";
 "That address answered, but not like a Subsonic server. Check the URL." = "Esa dirección respondió, pero no como un servidor Subsonic. Revisa la URL.";
 "That code didn’t match. The other device now shows a new one." = "Ese código no coincide. El otro dispositivo ahora muestra uno nuevo.";
+"That device doesn’t allow this." = "Ese dispositivo no lo permite.";
 "That device is already paired with this one." = "Ese dispositivo ya está vinculado con este.";
 "That device plays from another source." = "Ese dispositivo reproduce desde otra fuente.";
-"That device said no." = "Ese dispositivo dijo que no.";
 "That is no longer there." = "Eso ya no está.";
 "That picture is too large" = "Esa imagen es demasiado grande";
 "That’s not a Jam invite. Paste the whole link the host sent you." = "No es una invitación a una Jam. Pega el enlace completo que te envió el anfitrión.";
@@ -584,9 +584,9 @@
 "The download timed out." = "La descarga tardó demasiado.";
 "The equalizer off on this device" = "Ecualizador desactivado en este dispositivo";
 "The file can’t be read." = "No se puede leer el archivo.";
-"The host doesn't let guests listen along right now. You can still ask for songs." = "El anfitrión no deja escuchar a los invitados ahora. Aún puedes pedir canciones.";
 "The host is gone. The Jam ends in 5 minutes unless they come back." = "El anfitrión se ha ido. El Jam termina en 5 minutos si no vuelve.";
-"The host's songs don't play on this device: it's on another network. You can still ask for songs." = "Las canciones del anfitrión no suenan en este dispositivo: está en otra red. Aún puedes pedir canciones.";
+"The host isn’t letting guests listen along right now. You can still ask for songs." = "El anfitrión no deja escuchar a los invitados ahora. Aún puedes pedir canciones.";
+"The host’s songs don’t play on this device: it’s on another network. You can still ask for songs." = "Las canciones del anfitrión no suenan en este dispositivo: está en otra red. Aún puedes pedir canciones.";
 "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm." = "La clave y el secreto salen de last.fm/api/account/create. Luego autorizas a nori en Last.fm.";
 "The license text could not be read." = "No se pudo leer el texto de la licencia.";
 "The network request failed." = "Falló la petición de red.";

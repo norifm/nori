@@ -2461,7 +2461,7 @@ pub fn kind_words() -> KindWords {
 pub fn device_line(d: &RemoteDevice) -> String {
     let refused = match d.refused {
         Some(Refusal::Stale) => tr("The queue changed there. Try again."),
-        Some(Refusal::NotAllowed) => tr("That device said no."),
+        Some(Refusal::NotAllowed) => tr("That device doesn’t allow this."),
         Some(Refusal::Unknown) => tr("That is no longer there."),
         Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
@@ -2506,7 +2506,7 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     let help = match e {
         JamError::NoSyncServer => return tr("Jams need a sync server. Turn on “Use a sync server” in Settings.").into(),
         JamError::InvalidInvite => return tr("That’s not a Jam invite. Paste the whole link the host sent you.").into(),
-        JamError::BrowserLan => tr("Use the nori app on the host's local network.").into(),
+        JamError::BrowserLan => tr("Use the nori app on the host’s local network.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
             NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
@@ -2632,8 +2632,8 @@ pub fn jam_waiting(host: &str) -> String {
 pub fn jam_along(l: Listening) -> &'static str {
     match l {
         Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => tr("The host doesn't let guests listen along right now. You can still ask for songs."),
-        Listening::Refused => tr("The host's songs don't play on this device: it's on another network. You can still ask for songs."),
+        Listening::HostOff => tr("The host isn’t letting guests listen along right now. You can still ask for songs."),
+        Listening::Refused => tr("The host’s songs don’t play on this device: it’s on another network. You can still ask for songs."),
     }
 }
 
@@ -2781,7 +2781,7 @@ pub fn keep_copy() -> &'static str {
 }
 
 pub fn keep_copy_detail() -> &'static str {
-    tr("Only your devices can read it.")
+    tr("Only your devices can read it")
 }
 
 pub fn not_paired() -> &'static str {

@@ -416,9 +416,9 @@
     <string name="settings_playlist_notes">播放清單說明</string>
     <string name="settings_hint_playlist_notes">播放清單描述。名稱下方的文字</string>
     <string name="jam_remote_songs">允許遠端歌曲</string>
-    <string name="jam_remote_songs_line">訪客可要求外部來源的歌曲。</string>
+    <string name="jam_remote_songs_line">訪客可要求外部來源的歌曲</string>
     <string name="jam_auto_accept">自動接受點歌</string>
-    <string name="jam_auto_accept_line">新點的歌曲會直接加入播放佇列。</string>
+    <string name="jam_auto_accept_line">新點的歌曲會直接加入播放佇列</string>
     <string name="download_mobile_title">要使用行動數據下載嗎？</string>
     <string name="download_mobile_text">目前未連上 Wi-Fi。歌曲將使用行動數據下載。</string>
     <string name="download_mobile_yes">下載</string>

@@ -144,7 +144,6 @@
 "Could not download the AutoEQ list" = "无法下载 AutoEQ 列表";
 "Could not edit the playlist" = "无法编辑歌单";
 "Could not fetch the sound curve" = "无法获取音效曲线";
-"Could not join the Jam" = "无法加入 Jam";
 "Could not load the songs" = "无法加载歌曲";
 "Could not load this page" = "无法加载此页面";
 "Could not look up lyrics" = "无法查找歌词";
@@ -155,6 +154,7 @@
 "Could not save the profiles." = "无法保存档案。";
 "Could not set up the local Jam connection." = "无法建立本地 Jam 连接。";
 "Could not sync the playlist" = "无法同步歌单";
+"Couldn’t join the Jam" = "无法加入 Jam";
 "Couldn’t open the browser. Copy the link to open it yourself." = "无法打开浏览器。请复制链接自行打开。";
 "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too." = "无法取消配对。请检查网络连接，并更新其他设备上的 nori。如果你自建了同步服务器，也请更新它。";
 "Create" = "创建";
@@ -396,7 +396,7 @@
 "Online" = "在线";
 "Online extras" = "在线附加功能";
 "Only SOCKS5 proxies work here." = "此处仅支持 SOCKS5 代理。";
-"Only your devices can read it." = "只有你的设备才能读取。";
+"Only your devices can read it" = "只有你的设备才能读取";
 "Open in browser" = "在浏览器中打开";
 "Open in nori" = "在 nori 中打开";
 "Optional" = "可选";
@@ -411,7 +411,7 @@
 "Parametric" = "参数";
 "Password" = "密码";
 "Paste an invite link" = "粘贴邀请链接";
-"Paste the invite link the host sent you." = "粘贴主持人发给你的邀请链接。";
+"Paste the invite link someone sent you." = "粘贴别人发给你的邀请链接。";
 "Path" = "路径";
 "Pause" = "暂停";
 "Paused by %@" = "%@ 已暂停播放";
@@ -569,9 +569,9 @@
 "Thank you" = "谢谢";
 "That address answered, but not like a Subsonic server. Check the URL." = "该地址有响应，但不像 Subsonic 服务器。请检查 URL。";
 "That code didn’t match. The other device now shows a new one." = "配对码不匹配。另一台设备现已显示新的配对码。";
+"That device doesn’t allow this." = "该设备不允许此操作。";
 "That device is already paired with this one." = "此设备已与该设备配对。";
 "That device plays from another source." = "该设备从其他来源播放。";
-"That device said no." = "该设备拒绝了。";
 "That is no longer there." = "它已不在了。";
 "That picture is too large" = "图片太大";
 "That’s not a Jam invite. Paste the whole link the host sent you." = "这不是 Jam 邀请。请粘贴主持人发给你的完整链接。";
@@ -584,9 +584,9 @@
 "The download timed out." = "下载超时。";
 "The equalizer off on this device" = "此设备关闭均衡器";
 "The file can’t be read." = "无法读取文件。";
-"The host doesn't let guests listen along right now. You can still ask for songs." = "主持人目前不允许访客同步收听。你仍可点歌。";
 "The host is gone. The Jam ends in 5 minutes unless they come back." = "主持人已离开。若 5 分钟内未返回，Jam 将结束。";
-"The host's songs don't play on this device: it's on another network. You can still ask for songs." = "主持人的歌曲无法在此设备播放：它在其他网络中。你仍可点歌。";
+"The host isn’t letting guests listen along right now. You can still ask for songs." = "主持人目前不允许访客同步收听。你仍可点歌。";
+"The host’s songs don’t play on this device: it’s on another network. You can still ask for songs." = "主持人的歌曲无法在此设备播放：它在其他网络中。你仍可点歌。";
 "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm." = "密钥和共享密钥来自 last.fm/api/account/create。之后在 Last.fm 上允许 nori。";
 "The license text could not be read." = "无法读取许可证文本。";
 "The network request failed." = "网络请求失败。";

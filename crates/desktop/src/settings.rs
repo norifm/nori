@@ -1004,7 +1004,7 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
     }
     devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, glyph: MarkGlyph::Plus, ..Default::default() });
     if s.paired && !s.devices.is_empty() {
-        devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), button: words::unpair().into(), enabled: true, ..Default::default() });
+        devices.push(Row { kind: BUTTON, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), enabled: true, glyph: MarkGlyph::LogOut, ..Default::default() });
     }
     let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::installed_from_file().into() } else { String::new() })).collect();
     if s.needed.iter().any(|(_, from_file)| !from_file) {

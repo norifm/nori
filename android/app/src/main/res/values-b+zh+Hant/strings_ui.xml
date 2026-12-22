@@ -942,9 +942,9 @@
     <string name="devices_playing_on">正在 %1$s 上播放</string>
     <string name="devices_playing_here">正在此處播放</string>
     <string name="devices_stale">那邊的播放佇列已變更。請再試一次。</string>
-    <string name="devices_other_source">該裝置從其他來源播放</string>
-    <string name="devices_device_files">若要播放這些檔案，請將兩部裝置連線到同一網路並開啟共享音樂庫</string>
-    <string name="devices_not_allowed">該裝置拒絕了。</string>
+    <string name="devices_other_source">該裝置從其他來源播放。</string>
+    <string name="devices_device_files">若要播放這些檔案，請將兩部裝置連線到同一網路並開啟共享音樂庫。</string>
+    <string name="devices_not_allowed">該裝置不允許此操作。</string>
     <string name="devices_unknown">它已不在了。</string>
     <string name="jam_start">開始 Jam</string>
     <string name="jam_yours">你的 Jam</string>
@@ -1186,7 +1186,7 @@
     <string name="sync_section_server">同步伺服器</string>
     <string name="sync_server_placeholder">nori 官方</string>
     <string name="sync_keep_copy">保留加密副本</string>
-    <string name="sync_keep_copy_detail">只有你的裝置才能讀取。</string>
+    <string name="sync_keep_copy_detail">只有你的裝置才能讀取</string>
     <string name="sync_section_install">設定檔需要的外掛程式</string>
     <string name="sync_install_file">從另一台裝置上的檔案安裝</string>
     <string name="sync_state_connecting">正在連接</string>

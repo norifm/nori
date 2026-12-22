@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv }
+export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv, log-out }
 
 // A profile row on the profiles page: on its own, a group's folder open or shut, or a member under its group.
 export enum Fold { loose, open, shut, member }
@@ -6790,12 +6790,14 @@ component JamHeader inherits VerticalLayout {
             RoundButton {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.xmark;
+                accessible-label: L10n.t("Decline");
                 clicked => { Jam.admit(k.id, false); }
             }
             RoundButton {
                 y: (parent.height - self.height) / 2;
                 glyph: Icons.check;
                 lit: true;
+                accessible-label: L10n.t("Let in");
                 clicked => { Jam.admit(k.id, true); }
             }
         }
@@ -6803,7 +6805,7 @@ component JamHeader inherits VerticalLayout {
     // Who listens: their avatars overlapping and how many; the people popover on a click.
     HorizontalLayout {
         height: 34px;
-        spacing: 8px;
+        spacing: Jam.people.length == 0 ? 0px : 8px;
         padding-left: 4px;
         Rectangle {
             width: Jam.people.length == 0 ? 0 : min(Jam.people.length, 5) * 17px + 7px;
@@ -7005,9 +7007,8 @@ component JamHeader inherits VerticalLayout {
                     chose(v) => { Jam.set-ask-first(v); }
                 }
                 if !Jam.guest: HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 6px;
-                    padding-bottom: 6px;
+                    padding: 8px;
+                    padding-top: 0px;
                     spacing: 10px;
                     VerticalLayout {
                         alignment: center;
@@ -7018,7 +7019,7 @@ component JamHeader inherits VerticalLayout {
                             font-size: 13px;
                         }
                         Text {
-                            text: L10n.t("They hear the music on their own phones, in step with this computer.");
+                            text: L10n.t("They hear the music on their own phones, in step with this computer");
                             color: Theme.dim;
                             font-size: 11px;
                             wrap: word-wrap;
@@ -7036,7 +7037,7 @@ component JamHeader inherits VerticalLayout {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Text { text: L10n.t("Allow remote songs"); color: Theme.text; font-size: 13px; }
-                        Text { text: L10n.t("Guests can request songs from external providers."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                        Text { text: L10n.t("Guests can request songs from external providers"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.remote-songs; toggled(v) => { Jam.set-remote-songs(v); } }
                 }
@@ -7056,7 +7057,7 @@ component JamHeader inherits VerticalLayout {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         Text { text: L10n.t("Auto-accept song requests"); color: Theme.text; font-size: 13px; }
-                        Text { text: L10n.t("New requests go straight to the queue."); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
+                        Text { text: L10n.t("New requests go straight to the queue"); color: Theme.dim; font-size: 11px; wrap: word-wrap; }
                     }
                     Toggle { on: Jam.auto-accept; toggled(v) => { Jam.set-auto-accept(v); } }
                 }
@@ -8925,10 +8926,10 @@ component SettingLine inherits VerticalLayout {
                     mark: { icon: root.item.icon, letter: root.item.letter, glyph: root.item.glyph, picture: root.item.picture };
                     pickable: false;
                 }
-                // A row adding something, or one of the user's devices: its glyph in ink, as Android's.
+                // A row adding something, one of the user's devices, or the way out of their group: its glyph in ink, as Android's.
                 if (root.item.kind == 12 || root.item.kind == 3 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
                     y: (parent.height - self.height) / 2;
-                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : Icons.plus;
+                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : root.item.glyph == MarkGlyph.log-out ? Icons.log-out : Icons.plus;
                     colour: Theme.text;
                 }
                 VerticalLayout {

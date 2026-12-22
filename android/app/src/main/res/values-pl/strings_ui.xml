@@ -1005,9 +1005,9 @@
     <string name="devices_playing_on">Gra na %1$s</string>
     <string name="devices_playing_here">Gra tutaj</string>
     <string name="devices_stale">Kolejka na drugim urządzeniu się zmieniła. Spróbuj ponownie.</string>
-    <string name="devices_other_source">To urządzenie gra z innego źródła</string>
-    <string name="devices_device_files">Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę</string>
-    <string name="devices_not_allowed">To urządzenie odmówiło.</string>
+    <string name="devices_other_source">To urządzenie gra z innego źródła.</string>
+    <string name="devices_device_files">Aby odtworzyć te pliki, połącz oba urządzenia z tą samą siecią i otwórz udostępnioną bibliotekę.</string>
+    <string name="devices_not_allowed">To urządzenie na to nie pozwala.</string>
     <string name="devices_unknown">Tego już nie ma.</string>
     <string name="jam_start">Rozpocznij sesję Jam</string>
     <string name="jam_yours">Twoja sesja Jam</string>
@@ -1252,7 +1252,7 @@
     <string name="sync_section_server">Serwer synchronizacji</string>
     <string name="sync_server_placeholder">Od nori</string>
     <string name="sync_keep_copy">Przechowuj zaszyfrowaną kopię</string>
-    <string name="sync_keep_copy_detail">Mogą ją odczytać tylko twoje urządzenia.</string>
+    <string name="sync_keep_copy_detail">Mogą ją odczytać tylko twoje urządzenia</string>
     <string name="sync_section_install">Wtyczki potrzebne twoim profilom</string>
     <string name="sync_install_file">Zainstalowano z pliku na innym urządzeniu</string>
     <string name="sync_state_connecting">Łączenie</string>
