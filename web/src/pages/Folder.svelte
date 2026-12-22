@@ -7,7 +7,7 @@
   import { itemHref, itemKey } from "../state/route.svelte";
   import type { Directory } from "../state/types";
   import { W } from "../words";
-  import Icon from "../ui/Icon.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Lines from "../ui/Lines.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -33,7 +33,7 @@
       <SongList {songs} kind="Folder" {id} />
     </div>
   {:else if dir && !folders.length}
-    <p class="empty"><Icon name="folder" />{W.empty}</p>
+    <Empty icon="folder" title={W.empty} />
   {/if}
 </Page>
 

@@ -176,6 +176,12 @@ export const W = localized({
   /** A song's album as the player names it, when it has none but a release to open. */
   single: "Single",
   empty: "Nothing here yet",
+  /** A list with nothing in it, by the core's `LibrarySection`, and the line under. */
+  none: { All: "No playlists or favorites yet", Albums: "No albums", Artists: "No artists", Songs: "No songs", Playlists: "No playlists", Genres: "No genres", Decades: "Decades", Folders: "No folders", Favourites: "No favorites", History: "Nothing played yet" } as Record<string, string>,
+  noneLine: { Decades: "No songs with a release year", Playlists: "Playlists you make or save gather here.", Favourites: "Songs you mark with the seal gather here.", History: "Or listening history is off in Settings, under Library." } as Record<string, string>,
+  noneYet: "Your library has none yet.",
+  /** Under a list its field left nothing of. */
+  nothingHas: (text: string) => t("Nothing here has “{text}” in its name.").replace("{text}", text),
   forYou: "For you",
   /** The mixes on "For you", by the core's `MixName`. */
   mixNames: { Favourites: "Favorites", QuickPicks: "Quick picks", Discover: "Discover", Rewind: "Rewind", ListenAgain: "Listen again", Top: "Top songs" } as Record<string, string>,
@@ -194,10 +200,6 @@ export const W = localized({
   } as Record<string, string>,
   /** The Library's sections, by the core's `LibrarySection`. */
   librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Favourites: "Favorites", History: "History" } as Record<string, string>,
-  /** No decades: the offline index is empty. */
-  noDatedSongs: "No songs with a release year",
-  noGenres: "No genres",
-  noFolders: "No folders",
   /** A decade by its first year: "1990s". */
   decade: (start: number) => tf("%1$ds", start),
   /** A folder's title: its name, or Folder when unnamed. */
@@ -228,8 +230,6 @@ export const W = localized({
   decadeSorts: { decade: "Decade" } as Record<string, string>,
   /** Which way the decades list runs, by the core's `way`. */
   decadeWays: { down: "Newest first", up: "Oldest first" } as Record<string, string>,
-  noLibrarySongs: "Your library has no songs yet",
-  nothingPlayed: "Nothing played yet, or listening history is off in Settings, under Library",
   clearHistory: "Clear history",
   listeningStats: "Listening stats",
   listening: "Listening",
@@ -283,9 +283,9 @@ export const W = localized({
     recent: "Played",
   } as Record<string, string>,
   sortBy: "Sort by",
-  filterArtists: "Filter artists",
   filterAlbums: "Filter albums",
-  find: "Find",
+  /** A page's field, by what it lists. */
+  findIn: (list: string) => t("Find in {value}").replace("{value}", list),
   /** An artist's shelf, by the core's `ReleaseKind`. */
   shelf: (kind: string) =>
     t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? ""),
@@ -469,12 +469,8 @@ export const W = localized({
   searchFallback: (reason: string) => (reason ? tf("Server search failed: %1$s — showing offline results", reason) : t("Server search failed — showing offline results")),
   recentSearches: "Recent searches",
   clearSearches: "Clear",
-  noAlbums: "No albums yet",
-  noPlaylists: "No playlists yet",
   noSongs: "No songs yet",
   moreSongsComing: "More songs on the way",
-  noFavoriteSongs: "No favorite songs yet. Tap the seal on a song and it will be here.",
-  noFavoriteAlbums: "No favorite albums yet. Tap the seal on an album and it will be here.",
   loading: "Loading",
   failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
@@ -486,7 +482,6 @@ export const W = localized({
   time: clock,
   /** The heads over a list of songs in columns. */
   songHeads: { song: "Song", artist: "Artist", album: "Album", time: "Time" },
-  servers: "Servers",
   profiles: "Profiles",
   thisProfile: "This profile",
   addProfile: "Add profile",

@@ -133,7 +133,9 @@
       {#await pages[route.top]() then m}<m.default {...pageProps} />{/await}
     {:else}<Home />{/if}
   </main>
+  <div class="edge foot"></div>
   {#if ui.wide}
+    <div class="edge head"></div>
     <TopPill />
     {#if ui.side && !ui.full}<SideSheet pane={ui.side} docked={ui.docks} />{/if}
     <PlayerBar />
@@ -198,6 +200,7 @@
     --sidebar-in: var(--sidebar);
   }
   main,
+  .edge,
   .shell > :global(#nav),
   .shell > :global(#bar) {
     transition: --sidebar-in var(--slide);
@@ -215,6 +218,40 @@
     container-type: inline-size;
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+  /* The page thins out under the pills, as on Android and the desktop (its `fade_of`): whole 24 px before the
+     pill's strip, most of it there where the strip begins, a trace left at the window's edge for the glass. */
+  .edge {
+    --strip: calc(var(--bar-h) - 12px + env(safe-area-inset-bottom));
+    --toward: to bottom;
+    position: fixed;
+    left: 0;
+    right: var(--sidebar-in);
+    height: calc(var(--strip) + 24px);
+    z-index: 20;
+    pointer-events: none;
+    background: linear-gradient(
+      var(--toward),
+      transparent,
+      color-mix(in srgb, var(--page) 14%, transparent) 24px,
+      color-mix(in srgb, var(--page) 38%, transparent) calc(24px + var(--strip) * 0.3),
+      color-mix(in srgb, var(--page) 64%, transparent) calc(24px + var(--strip) * 0.6),
+      color-mix(in srgb, var(--page) 84%, transparent) calc(24px + var(--strip) * 0.85),
+      color-mix(in srgb, var(--page) 94%, transparent)
+    );
+  }
+  .foot {
+    bottom: 0;
+  }
+  .head {
+    --strip: 66px;
+    --toward: to top;
+    top: 0;
+  }
+  @media (min-width: 720px) {
+    .foot {
+      --strip: 82px;
+    }
   }
   /* Wide enough to float past the page column while the 8 px-inset mini cover lands on the 20 px gutter. */
   .dock {

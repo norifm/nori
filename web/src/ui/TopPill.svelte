@@ -124,7 +124,7 @@
     gap: 2px;
     padding: 0 8px;
     border-radius: 24px;
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
   }
   .tabs {
     flex: 1;

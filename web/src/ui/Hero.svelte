@@ -1,14 +1,15 @@
 <script lang="ts">
   // An album's, playlist's or artist's head: the cover, the title, who, what the list holds ("2026 · 4 songs ·
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
-  // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
+  // `playable`; Play is Pause while the queue `page` started sounds), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
   // chrome wear the season's paper dyed with the cover except in Midnight. `mosaic`: covers drawn as a mix's in
-  // the cover's place, for a page with no picture of its own (a genre's, a decade's); `pending` while that page
+  // the cover's place; `collection`: a page with no picture of its own (a genre's, a decade's); `pending` while that page
   // is read, its picture and what it holds keeping their room until they come.
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
+  import { pagePlay, type PlayedPage } from "../state/pagePlay.svelte";
   import { fade } from "svelte/transition";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -24,37 +25,37 @@
     fallback = "compact-disc",
     by,
     label = "",
+    page,
     onplay,
     playable = true,
     actions,
     item,
     record,
+    collection = false,
     pending = false,
-  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; pending?: boolean } = $props();
+  }: { cover?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
   lendCover(() => cover, () => record);
+  const play = pagePlay(() => page);
 </script>
 
-<div class="hero" class:collection={!!mosaic} class:circle={round} class:pending class:illustrated={!ui.wide && (mosaic !== undefined || !!(record && cover))}>
+<div class="hero" class:collection class:circle={round} class:pending class:illustrated={!ui.wide && (collection || !!(record && cover))}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={cover} {mosaic} {round} radius="var(--hero-art)" {fallback} /></div>
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    {#if (label || pending) && !ui.wide}<div class="label">{@render held()}</div>{/if}
+    <!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
+    {#if label || pending}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
     <div class="hero-actions">
-      <button class="pill" disabled={!playable} data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
+      <button class="pill" disabled={!playable && !play.toggles} data-key-play onclick={() => play.press(() => onplay(false))}><Icon name={play.pausing ? "pause-solid" : "play-solid"} />{play.pausing ? W.pause : W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
       <span class="grow"></span>
       {@render actions?.()}
     </div>
   </div>
 </div>
-<!-- On a wide window what the list holds stands on a line of its own over it, as the desktop's. -->
-{#if ui.wide}<div class="info clip">{@render held()}</div>{/if}
-<!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
-{#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || (pending ? "\u00a0" : "")}</span>{/key}{/snippet}
 
 <style>
   /* A picture still on its way: its plate, without the glyph of a page that has none. */
@@ -107,33 +108,34 @@
   .grow {
     flex: 1;
   }
-  /* The desktop's head on a wide window: the cover 270 px, the name 70 px down its side, the buttons at its
-     foot: Shuffle a bare glyph before Play, as on Android. */
+  /* The desktop's head on a wide window: the words and the buttons on the cover's foot, Shuffle a bare glyph
+     before Play and the seal right after it, the page's other glyphs at the end, a hairline under. The cover
+     gives way so the buttons stand on one line. */
   @media (min-width: 720px) {
     .hero {
       --hero-art: 8px;
-      align-items: stretch;
       gap: 28px;
+      padding-bottom: 24px;
       margin-bottom: 26px;
+      border-bottom: 1px solid var(--hair);
     }
     .art {
-      width: 270px;
+      width: clamp(160px, 100cqw - 32px - 28px - 428px, 240px);
     }
     .text {
       gap: 2px;
-      padding-top: 70px;
     }
     h1 {
-      font-size: 30px;
-      letter-spacing: -0.3px;
+      margin-bottom: 2px;
+      line-height: 1.45;
+      letter-spacing: -0.5px;
     }
     .by {
       color: var(--ink);
     }
     .hero-actions {
       gap: 6px;
-      margin-top: auto;
-      padding-top: 16px;
+      margin-top: 14px;
     }
     .hero-actions .pill {
       min-width: 180px;
@@ -154,20 +156,18 @@
     .shuffle span {
       display: none;
     }
+    .grow {
+      order: 1;
+    }
+    .hero-actions > :global(.glyph:not(.seal)) {
+      order: 2;
+    }
     .hero-actions :global(.glyph .icon) {
       width: 24px;
       height: 24px;
     }
-    .info {
-      height: 49px;
-      line-height: 48px;
-      margin-bottom: 26px;
-      border-bottom: 1px solid var(--hair);
-      font-size: 13px;
-      color: var(--ink2);
-    }
   }
-  @media (min-width: 720px) and (max-width: 849px) {
+  @container (min-width: 720px) and (max-width: 849px) {
     .hero-actions .pill:not(.shuffle) {
       min-width: 100px;
       padding-inline: 14px;
@@ -247,19 +247,13 @@
       width: 40px;
     }
   }
-  /* Genre and decade pages keep the album head's button layout and info bar with a smaller cover. */
+  /* Genre and decade pages keep the album head's layout with a smaller cover. */
   @media (min-width: 720px) {
     .hero.collection {
-      margin-bottom: 14px;
+      margin-bottom: 16px;
     }
     .collection .art {
       width: 144px;
-    }
-    .collection .text {
-      padding-top: 20px;
-    }
-    .hero.collection + .info {
-      margin-bottom: 16px;
     }
   }
   @media (max-width: 719px) {

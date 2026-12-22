@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nori_core::look::clock_on;
 use nori_core::lyrics_follow::LyricsNow;
+use nori_core::pages::HeroPress;
 use nori_core::race::LyricsPick;
 use nori_core::remote::JamError;
 use nori_core::rules::QueueMoment;
@@ -439,12 +440,23 @@ impl Nori {
         }
     }
 
-    /// Plays `songs` (JSON, as a page read them) from `start`, shuffled with `shuffle`; `kind` and `id`
-    /// name the page they are the list of (an album, a playlist), or are empty.
-    pub fn play(&self, songs: String, start: usize, shuffle: bool, kind: String, id: String) -> Result<(), JsValue> {
+    /// Plays `songs` (JSON, as a page read them) from `start`, shuffled with `shuffle`; `kind`, `id` and
+    /// `source` name the page they are the list of (an album, a playlist), or are empty.
+    pub fn play(&self, songs: String, start: usize, shuffle: bool, kind: String, id: String, source: Option<String>) -> Result<(), JsValue> {
         let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
-        let from = serde_json::from_value::<OriginKind>(Value::String(kind)).ok().map(|k| PageOrigin::new(k, id.as_str()));
-        self.with(|h| h.play(songs, start, shuffle, from)).ok_or_else(|| error("not signed in"))
+        self.with(|h| h.play(songs, start, shuffle, page_of(kind, id, source))).ok_or_else(|| error("not signed in"))
+    }
+
+    /// The Play of the page `kind`, `id` and `source` name, as it stands (`Session::page_buttons`):
+    /// `{ pausing, toggles }`: it reads Pause; a press pauses or resumes the page's queue rather than starting its songs.
+    pub fn page_play(&self, kind: String, id: String, source: Option<String>) -> String {
+        let stands = page_of(kind, id, source).and_then(|page| {
+            self.with(|h| {
+                let now = h.now();
+                h.page_buttons(&page, now.playing, now.buffering)
+            })
+        });
+        json!({ "pausing": stands.as_ref().is_some_and(|b| b.pausing), "toggles": stands.is_some_and(|b| b.play_press == HeroPress::Toggle) }).to_string()
     }
 
     /// Adds `songs` (JSON) after the current one (`next`) or at the end.
@@ -718,10 +730,10 @@ impl Nori {
 
     /// What the player shows playing (`nori_host::player`): this browser's playback, the account's
     /// device playing while it is another one, or a jam guest's host: `{ state, playing, index, id,
-    /// positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
+    /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
     /// deviceKind, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
-    /// `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
+    /// `page` the page this browser's queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
@@ -743,6 +755,7 @@ impl Nori {
                 "playing": n.playing,
                 "index": n.index,
                 "id": n.song.as_ref().map(|s| nori_core::Keyed::key(s).text().into_owned()),
+                "page": h.core.session.origin(),
                 "positionMs": n.position_now(),
                 "fadingMs": n.fading_ms(),
                 "pace": n.pace,
@@ -1165,6 +1178,11 @@ fn jam_error(e: JamError) -> JsValue {
         JamError::Request { error } => return error_value(net_failure(error)),
     };
     error_value(json!({ "kind": kind, "detail": e.to_string() }))
+}
+
+/// The page a queue plays from, by its `OriginKind`'s name; None when `kind` names none.
+fn page_of(kind: String, id: String, source: Option<String>) -> Option<PageOrigin> {
+    serde_json::from_value::<OriginKind>(Value::String(kind)).ok().map(|k| PageOrigin::of(k, id, source))
 }
 
 /// The songs of an album, playlist or artist of `source` (None: the profile's own), as the page names its kind.

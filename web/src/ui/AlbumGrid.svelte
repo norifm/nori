@@ -14,6 +14,7 @@
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cards from "./Cards.svelte";
+  import Empty from "./Empty.svelte";
   import { filterEmpty } from "./FilterDialog.svelte";
   import Icon from "./Icon.svelte";
   import { Near } from "./near.svelte";
@@ -82,10 +83,8 @@
 {@render head?.()}
 <Reads ready={first.data !== undefined || !!first.error} reading="Albums" />
 {#if first.error}<p class="empty">{W.pageFailed(first.error)}</p>
-{:else if first.data && !albums.length && filter.trim()}<p class="empty"><Icon name="search" />{W.nothingMatches(filter.trim())}</p>
-{:else if first.data && !albums.length && !filterEmpty(metaFilter)}<p class="empty"><Icon name="filter-list" />{W.nothingMatchesFilter}</p>
-{:else if first.data && !albums.length && favorites}<p class="empty"><Icon name="seal" />{W.noFavoriteAlbums}</p>
-{:else if first.data && !albums.length}<p class="empty"><Icon name="compact-disc" />{W.noAlbums}</p>
+{:else if first.data && !albums.length && (favorites || !filterEmpty(metaFilter))}<Empty icon="filter-list" title={W.nothingMatchesFilter} find={filter} />
+{:else if first.data && !albums.length}<Empty icon="compact-disc" title={W.none.Albums} line={W.noneYet} find={filter} />
 {:else if sort === "artistRows"}
   <div use:near.watch>
   {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(shelves, p.at, (row) => itemKey(row[0].id, row[0])))}

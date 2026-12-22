@@ -598,6 +598,8 @@ fn with_cover<T: serde::Serialize>(core: &Core, item: &T, art: Option<&String>, 
 fn album(core: &Core, a: &Album) -> Value {
     let mut v = with_cover(core, a, a.cover_art.as_ref(), a.source.as_deref(), (Starrable::Album, &a.id, a.starred));
     v["remote"] = Value::Bool(a.is_provider());
+    // Its card's line, which the record is not sent with: the artist and the year, the year alone on the artist's page.
+    v["subtitle"] = json!(a.subtitle);
     v
 }
 

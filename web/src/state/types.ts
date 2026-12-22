@@ -101,6 +101,9 @@ export type Now = {
   playing: boolean;
   index: number | null;
   id: string | null;
+  /** The page this browser's queue was started from (the core's `PageOrigin`): another page's Play may stand
+   * differently though the song stays (pagePlay.svelte.ts). */
+  page: { kind: string; id: string; source?: string } | null;
   positionMs: number;
   /** Paused while the fade is still heard: how much longer the place runs on, ms. */
   fadingMs: number;

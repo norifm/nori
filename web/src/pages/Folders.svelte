@@ -10,6 +10,7 @@
   import { ui } from "../state/ui.svelte";
   import type { Directory, Folder } from "../state/types";
   import { W } from "../words";
+  import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
   import { motion, still } from "../ui/motion";
   import { fade } from "svelte/transition";
@@ -255,17 +256,17 @@
 </script>
 
 <Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
-  <div class="bar list-bar">
-    <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />
-  </div>
+  {#if !ui.wide || !roots.length || !treeNodes.length}{@render bar()}{/if}
   {#if page.data && !roots.length}
-    <p class="empty"><Icon name="folder" />{W.noFolders}</p>
+    <Empty icon="folder" title={W.none.Folders} line={W.noneYet} />
   {:else if ui.wide}
     {#if find.trim() && !treeNodes.length}
-      <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
+      <Empty icon="folder" title={W.none.Folders} {find} />
     {:else if roots.length}
       <div class="panes">
         <!-- The keys (shortcuts.svelte.ts): Enter shows a folder beside and leads them to what it holds. -->
+        <div class="side">
+        {@render bar()}
         <ul class="tree" role="tree" aria-label={W.librarySections.Folders} data-key-pane="side" bind:this={tree}>
           {#each treeNodes as n, i (n.key)}
             <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined}>
@@ -321,6 +322,7 @@
             </li>
           {/each}
         </ul>
+        </div>
         <section class="chosen-pane" data-key-pane="beside">
           {#if chosen}
             <nav class="crumbs" aria-label={W.librarySections.Folders}>
@@ -357,7 +359,7 @@
                   <SongList {songs} kind="Folder" id={chosen.id} />
                 </div>
               {:else if !subfolders.length && !chosenLoading}
-                <p class="empty"><Icon name="folder" />{W.empty}</p>
+                <Empty icon="folder" title={W.empty} />
               {/if}
             {/if}
           {/if}
@@ -366,11 +368,17 @@
     {/if}
   {:else}
     {#if find.trim() && !kept.rows.length}
-      <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
+      <Empty icon="folder" title={W.none.Folders} {find} />
     {/if}
     <Lines lines={kept.rows.map((f) => ({ key: itemKey(f.id, f), href: itemHref("folder", f.id, f), name: W.folderTitle(f.name), icon: "folder" }))} />
   {/if}
 </Page>
+
+{#snippet bar()}
+  <div class="bar list-bar">
+    <SortButton name="name" way={reversed ? "down" : "up"} orders={["name"]} labels={W.artistSorts} choose={() => reversed = !reversed} />
+  </div>
+{/snippet}
 
 <style>
   ul {
@@ -391,7 +399,17 @@
     height: calc(100dvh - var(--top-h));
     margin: 0 calc(-1 * var(--gutter)) calc(-1 * (var(--bar-h) + var(--gap-section)));
     display: grid;
-    grid-template-columns: calc(var(--gutter) + 288px) 1fr;
+    grid-template-columns: calc(var(--gutter) - 12px + clamp(208px, (100cqw - 2 * var(--gutter)) * 0.35, 300px)) minmax(0, 1fr);
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--hair);
+  }
+  .side .list-bar {
+    flex: none;
+    margin: 0 12px 10px var(--gutter);
   }
   .tree,
   .chosen-pane {
@@ -400,7 +418,6 @@
   }
   .tree {
     padding: 0 12px calc(var(--bar-h) + 12px) calc(var(--gutter) - 12px);
-    border-right: 1px solid var(--hair);
   }
   .node {
     display: flex;

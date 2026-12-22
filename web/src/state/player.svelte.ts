@@ -194,9 +194,9 @@ class Player {
     }
   }
 
-  /** Plays `songs` from `start`; `kind` and `id` name the page they are the list of. Call from a click. */
-  play(songs: Song[], start: number, shuffle = false, kind = "", id = "") {
-    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id], true);
+  /** Plays `songs` from `start`; `kind`, `id` and `source` name the page they are the list of. Call from a click. */
+  play(songs: Song[], start: number, shuffle = false, kind = "", id = "", source?: string | null) {
+    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id, source ?? undefined], true);
   }
 
   enqueue(songs: Song[], next: boolean) {

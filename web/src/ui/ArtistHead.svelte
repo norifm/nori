@@ -3,8 +3,9 @@
   // page's whole width, at most 40 % of the window's height, on the cover's own wash, dissolving into the
   // page's paper; it drifts up slower than the page as the page scrolls and fades as it goes. Over its foot,
   // at the gutter (centered on a phone), the name and, as Android's and the desktop's pages, Shuffle as a
-  // bare glyph, Play as the ink pill, then the page's own buttons. The page and the chrome wear the picture's colors while it is open.
+  // bare glyph, Play as the ink pill (Pause while the queue this page started sounds), then the page's own buttons. The page and the chrome wear the picture's colors while it is open.
   import { itemMark } from "../state/menus";
+  import { pagePlay } from "../state/pagePlay.svelte";
   import type { Snippet } from "svelte";
   import { fade } from "svelte/transition";
   import { lendCover } from "../state/lend.svelte";
@@ -17,6 +18,7 @@
   let { id, name, cover, picture, source, onplay, actions }: { id: string; name: string; cover?: string; picture?: string; source: string | null | undefined; onplay: (shuffle: boolean) => void; actions?: Snippet } = $props();
 
   const lent = lendCover(() => cover, () => id);
+  const play = pagePlay(() => ({ kind: "Artist", id, source }));
   let loaded = $state(false);
   $effect(() => {
     void picture;
@@ -59,7 +61,7 @@
   <h1 {...itemMark("artist", id, { title: name, cover }, { source })}>{name}</h1>
   <div class="actions">
     <button class="glyph shuffle" data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /></button>
-    <button class="pill play" data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
+    <button class="pill play" data-key-play onclick={() => play.press(() => onplay(false))}><Icon name={play.pausing ? "pause-solid" : "play-solid"} />{play.pausing ? W.pause : W.play}</button>
     {@render actions?.()}
   </div>
 </header>

@@ -1,18 +1,18 @@
 <script lang="ts">
   // The Library's All page, as Android's: a shelf for each section the profile offers, in the core's order
   // (`library_overview`), each the head of that section in the page's one order. A shelf's title opens its
-  // section, which keeps its own order. Random is shuffled once per opening of the page: a heart or a
+  // section, which keeps its own order; Find keeps what is typed in each of them. Random is shuffled once per opening of the page: a heart or a
   // refresh leaves it in place. Genres and decades are tiles as Search's genres, in two rows that scroll
   // sideways together as Home's songs; an item with no picture of its own shows the core's mosaic.
-  import { read } from "../rpc";
+  import { ask, read } from "../rpc";
   import { keyAt } from "../state/keys";
   import { collections } from "../state/library.svelte";
   import type { Album, Artist, Decade, Genre, Playlist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
+  import Empty from "../ui/Empty.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
-  import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
   import Shelf from "../ui/Shelf.svelte";
@@ -36,14 +36,39 @@
   /** Rows a shelf of tiles has. */
   const ROWS = 2;
   const page = collections("all", "library", (by) => read<LibraryShelf[]>({ kind: "library", sort: by.name, reversed: by.reversed, seed }));
+
+  let find = $state("");
+  /** What Find looks at in each of a shelf's items. */
+  function words(s: LibraryShelf): string[][] {
+    switch (s.kind) {
+      case "songs": return s.items.map((x) => [x.title, x.artist, x.album]);
+      case "albums": return s.items.map((x) => [x.name, x.artist]);
+      case "decades": return s.items.map((x) => [W.decade(x.start)]);
+      default: return s.items.map((x) => [x.name]);
+    }
+  }
+  /** The shelves with what Find keeps of each (the core's `filter_rows`), those left with nothing gone. */
+  let kept = $state.raw<LibraryShelf[]>([]);
+  $effect(() => {
+    const [all, query] = [page.data ?? [], find];
+    if (!query.trim()) return void (kept = all);
+    let gone = false;
+    void Promise.all(all.map(async (s) => {
+      const rows = JSON.parse(await ask<string>("filter_rows", JSON.stringify(words(s)), query)) as number[];
+      return { ...s, items: rows.map((i) => s.items[i]), covers: rows.map((i) => s.covers[i]) } as LibraryShelf;
+    })).then((v) => !gone && (kept = v.filter((s) => s.items.length)));
+    return () => {
+      gone = true;
+    };
+  });
 </script>
 
-<Page section="All" sketch="Home" ready={!!page.data} error={page.error}>
+<Page bind:find section="All" sketch="Home" ready={!!page.data} error={page.error}>
   <CollectionOrder {page} labels={W.librarySorts} />
-  {#if page.data && !page.data.length}
-    <p class="empty"><Icon name="album-list" />{W.empty}</p>
+  {#if page.data && !kept.length}
+    <Empty icon="album-list" title={W.none.All} line={W.noneYet} find={page.data.length ? find : ""} />
   {:else}
-    {#each page.data ?? [] as s (s.section)}
+    {#each kept as s (s.section)}
       <section class="shelf" data-section={s.section}>
         <SectionTitle title={W.librarySections[s.section] ?? s.section} href={sectionPage[s.section]?.[0]} />
         {#if s.kind === "songs"}
@@ -75,6 +100,11 @@
   /* The first shelf's title sits under the order as Home's first row under its title. */
   :global(.bar) + .shelf > :global(.section-title) {
     padding-top: 0;
+  }
+  @media (min-width: 720px) {
+    :global(.bar) + .shelf > :global(.section-title) {
+      padding-top: 24px;
+    }
   }
   /* Tiles fill the shelf's rows a column at a time, as far apart down as Search's grid. */
   .tiles :global(.row) {

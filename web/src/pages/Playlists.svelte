@@ -12,6 +12,7 @@
   import type { ImportList, Playlist } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
@@ -66,15 +67,13 @@
 <Page bind:find section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
   <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   <CollectionOrder {page}>
+    <button aria-label={W.importPlaylist} title={W.importPlaylist} class="chip list-action import" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>
     <div class="list-tools">
       <button aria-label={W.newPlaylist} title={W.newPlaylist} class="chip list-action" id="new-playlist" onclick={() => void newPlaylist()}><Icon name="plus" /><span>{W.newPlaylist}</span></button>
-      <button aria-label={W.importPlaylist} title={W.importPlaylist} class="chip list-action" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>
     </div>
   </CollectionOrder>
-  {#if page.data?.length && !kept.rows.length}
-    <p class="empty"><Icon name="search" />{W.nothingMatches(find.trim())}</p>
-  {:else if !page.data?.length}
-    <p class="empty"><Icon name="playlist" />{W.noPlaylists}</p>
+  {#if !kept.rows.length}
+    <Empty icon="playlist" title={W.none.Playlists} line={W.noneLine.Playlists} find={page.data?.length ? find : ""} />
   {:else if shared.length}
     {#if mine.length}
       <SectionTitle title={W.myPlaylists} />
@@ -103,6 +102,9 @@
 {/if}
 
 <style>
+  .import :global(.icon) {
+    color: var(--ink2);
+  }
   .lists {
     overflow-y: auto;
     min-height: 0;

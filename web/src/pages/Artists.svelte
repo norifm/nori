@@ -19,6 +19,7 @@
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
   import { Near } from "../ui/near.svelte";
   import SortButton from "../ui/SortButton.svelte";
@@ -74,18 +75,16 @@
   });
 </script>
 
-<Page bind:find={filter} findLabel={W.filterArtists} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
-  {#if sort}
-    <div class="bar list-bar">
-      <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
-    </div>
-  {/if}
+<Page bind:find={filter} findLabel={W.findIn(W.artists)} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
+  {#if !ui.wide}{@render bar()}{/if}
   {#if !shown.length && !ui.wide}
-    <p class="empty"><Icon name="user" />{filter.trim() ? W.nothingMatches(filter.trim()) : W.empty}</p>
+    <Empty icon="user" title={W.none.Artists} line={W.noneYet} find={filter} />
   {:else if ui.wide}
     <div class="panes">
       <!-- The keys (shortcuts.svelte.ts): Enter on an artist shows it beside and leads them to its albums; on
            the one shown, it opens its page, as a double click. -->
+      <div class="side">
+      {@render bar()}
       <ul class="names" use:near.watch role="listbox" aria-label={W.artists} data-key-pane="side" data-key-open-chosen>
         {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(shown, p.at, (a) => itemKey(a.id, a)))}
           {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
@@ -99,6 +98,7 @@
           {/if}
         {/each}
       </ul>
+      </div>
       <section class="chosen-pane" data-key-pane="beside">
         <div class="title">
           {#if chosen}
@@ -110,11 +110,11 @@
         {#if chosen}
           <div class="caption">{caption}</div>
           {#each shelves as s, n (n)}
-            <h2 class="shelf">{s.name}</h2>
+            {#if n > 0}<h2 class="shelf">{s.name}</h2>{/if}
             <Cards albums={s.albums} row />
           {/each}
         {:else}
-          <p class="empty"><Icon name="user" />{filter.trim() ? W.nothingMatches(filter.trim()) : W.empty}</p>
+          <Empty icon="user" title={W.none.Artists} line={W.noneYet} find={filter} />
         {/if}
       </section>
     </div>
@@ -135,19 +135,21 @@
   {/if}
 </Page>
 
+{#snippet bar()}
+  {#if sort}
+    <div class="bar list-bar">
+      <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.artistSorts} {choose} />
+    </div>
+  {/if}
+{/snippet}
+
 <style>
   ul {
     list-style: none;
     margin: 0;
     padding: 0;
   }
-  .empty {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink2);
-  }
-  /* As the desktop's: the names under the Library's rows, the one chosen beside them with its field; from
+  /* As the desktop's: the order and the names under the Library's tabs, the one chosen beside them; from
      the top bar to the window's foot once scrolled there, each side scrolling on its own under the player. */
   .panes {
     position: sticky;
@@ -155,7 +157,17 @@
     height: calc(100dvh - var(--top-h));
     margin: 0 calc(-1 * var(--gutter)) calc(-1 * (var(--bar-h) + var(--gap-section)));
     display: grid;
-    grid-template-columns: 300px 1fr;
+    grid-template-columns: calc(var(--gutter) - 12px + clamp(208px, (100cqw - 2 * var(--gutter)) * 0.35, 300px)) minmax(0, 1fr);
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--hair);
+  }
+  .side .list-bar {
+    flex: none;
+    margin: 0 12px 10px var(--gutter);
   }
   .names,
   .chosen-pane {
@@ -163,8 +175,7 @@
     padding-bottom: calc(var(--bar-h) + 12px);
   }
   .names {
-    padding: 0 12px calc(var(--bar-h) + 12px);
-    border-right: 1px solid var(--hair);
+    padding: 2px 14px calc(var(--bar-h) + 12px) calc(var(--gutter) + 2px);
   }
   .name {
     display: flex;
@@ -203,7 +214,7 @@
     width: 48px;
   }
   .chosen-pane {
-    padding: 0 var(--gutter) calc(var(--bar-h) + 12px) 30px;
+    padding: 7px var(--gutter) calc(var(--bar-h) + 12px) 30px;
     min-width: 0;
   }
   .title {
@@ -236,10 +247,11 @@
     height: 15px;
   }
   .caption {
-    margin: 4px 0 12px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--line);
+    margin: 7px 0 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--hair);
     font-size: 12px;
+    line-height: 15px;
     font-weight: 600;
     color: var(--ink2);
     min-height: 15px;

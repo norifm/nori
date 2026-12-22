@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The queue another device or app left on the server, offered at the top of Home as Android offers it:
-  // the song, its queue position, Resume and a close.
+  // The queue another device or app left on the server, offered under Home's title as Android and the desktop
+  // offer it: the song, its queue position, Resume and a close. On a wide window it is three of the shelves'
+  // columns wide, on their grid; on a phone it fills the page.
   // The core keeps it while it stands; taken or closed, that queue is not offered again.
   import { ask } from "../rpc";
   import { player } from "../state/player.svelte";
@@ -41,6 +42,7 @@
 
 {#if offer && song}
   {@const o = offer}
+  <div class="offer">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="continue" onclick={() => void take(o)} id="continue">
     <div class="art"><Cover src={song.cover} radius="0px" /></div>
@@ -60,9 +62,13 @@
       }}><Icon name="xmark" /></button
     >
   </div>
+  </div>
 {/if}
 
 <style>
+  .offer {
+    margin-bottom: 18px;
+  }
   .continue {
     position: relative;
     display: flex;
@@ -162,10 +168,21 @@
       padding-right: 0;
     }
   }
-  /* Line up the offer with the heading and the first card on the shelf. */
+  /* The shelves' own columns (Shelf.svelte), so its edges stand on their cards'. */
   @media (min-width: 720px) {
+    .offer {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      column-gap: var(--grid-gap);
+      margin-bottom: 24px;
+      padding-top: 5px;
+    }
     .continue {
-      margin: 6px 0 0;
+      grid-column: span 3;
+      height: 124px;
+    }
+    .art {
+      width: 124px;
     }
     .close {
       top: 2px;

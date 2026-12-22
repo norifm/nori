@@ -27,6 +27,12 @@
     max-width: 100%;
     flex: none;
   }
+  /* The desktop's: a capsule, its words 32 px in. */
+  @media (min-width: 720px) {
+    .find {
+      border-radius: 17px;
+    }
+  }
   .find.expanded {
     flex: 1;
     min-width: 0;

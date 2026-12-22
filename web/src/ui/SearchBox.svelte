@@ -282,7 +282,7 @@
     --inner-art: 6px;
     border-radius: 24px;
     background: color-mix(in srgb, var(--page) 88%, transparent);
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
     position: absolute;
     top: 46px;
     left: 0;

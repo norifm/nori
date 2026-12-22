@@ -11,7 +11,7 @@
   // animation would keep the browser drawing at the display's rate for a bar that stands still in most of
   // those frames. A second of the song is an even number of steps, so the times change in a step's frame,
   // as the core's `wait_ms` has it for the other clients. Nothing runs while the song holds or the page is
-  // hidden, or behind the full player.
+  // hidden, or behind the full player. With no song it stands empty at 0:00.
   import { untrack } from "svelte";
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
@@ -86,7 +86,7 @@
       <div class="mix" style:left="{(mix?.[0] ?? 1) * 100}%" style:right="{(1 - (mix?.[1] ?? 1)) * 100}%" style:opacity={mix ? 1 : 0}></div>
       <div class="run" bind:this={run}></div>
     </div>
-    {#if remote.can("seek")}
+    {#if length > 0 && remote.can("seek")}
       <input
         type="range"
         min="0"
@@ -107,7 +107,7 @@
       />
     {/if}
   </div>
-  {#if inline}<span class="time">-{W.time(length - shownMs)}</span>{/if}
+  {#if inline}<span class="time">{length ? "-" : ""}{W.time(length - shownMs)}</span>{/if}
   {#if !inline}
     <div class="times"><span>{W.time(shownMs)}</span>{#if mixing}<span class="mixing">{mixing}</span>{/if}<span>-{W.time(length - shownMs)}</span></div>
   {/if}

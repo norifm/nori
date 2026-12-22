@@ -50,7 +50,7 @@
 
 <Page libraryPage back narrow sketch="Album" ready={!!a} error={page.error}>
   {#if a}
-    <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id)}>
+    <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} page={{ kind: "Album", id: a.id, source: a.source }} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id, a.source)}>
       {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
       {#snippet actions()}
         {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
@@ -63,7 +63,7 @@
     <Reads ready={!!data || !!page.error} reading="Album" known />
     {#each data?.discs ?? [] as disc (disc.disc)}
       {#if disc.headed}<h2 class="section">{disc.title ? W.discTitled(disc.disc, disc.title) : W.disc(disc.disc)}</h2>{/if}
-      <SongList {songs} kind="Album" id={a.id} numbered rows={disc.songs} />
+      <SongList {songs} kind="Album" id={a.id} source={a.source} numbered rows={disc.songs} lines={disc.lines} />
     {/each}
   {/if}
 </Page>

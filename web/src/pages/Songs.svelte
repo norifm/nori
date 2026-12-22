@@ -1,9 +1,9 @@
 <script lang="ts">
   // The library's songs in the order picked, under a bar as the Albums page's: the order and which way it
   // runs, which opens the others (the core's `song_sorts`; picking the one in use turns it around, kept by
-  // the core), and Favorites apart from them. Play plays them, Shuffle the core's random songs. With `scope`,
+  // the core), and Favorites apart from them. Shuffle, at its end, plays the core's random songs. With `scope`,
   // a genre's or a decade's page's (ScopePage): the same list locked to it, the Filter offering its songs'
-  // tags, Find after the page's `lead`, no Play or Shuffle of its own; `top` names the page for a check.
+  // tags, Find after the page's `lead`, no Shuffle of its own; `top` names the page for a check.
   // The library's songs come a page at a time as the list nears its end, and Find looks through all of them
   // in the core; a scope's come whole, so Find and a click's queue have every one.
   import type { Snippet } from "svelte";
@@ -14,6 +14,7 @@
   import { player } from "../state/player.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
+  import Empty from "../ui/Empty.svelte";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
   import Icon from "../ui/Icon.svelte";
   import SortButton from "../ui/SortButton.svelte";
@@ -74,7 +75,7 @@
   }
 </script>
 
-<Page bind:find section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error}>
+<Page bind:find findLabel={W.findIn(W.songs)} section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error}>
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />
@@ -83,8 +84,7 @@
       </button>
       {#if !scope}
         <div class="list-tools">
-          <button aria-label={W.play} title={W.play} class="pill small" onclick={() => void player.play(kept.rows, 0, false, "Songs", "")}><Icon name="play-solid" /><span>{W.play}</span></button>
-          <button aria-label={W.shuffle} title={W.shuffle} class="pill small quiet" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
+          <button aria-label={W.shuffle} title={W.shuffle} class="glyph bar-glyph" onclick={() => void player.shuffleLibrary(false)}><Icon name="shuffle" /></button>
         </div>
       {/if}
       {#if favorites}
@@ -99,7 +99,7 @@
       {/each}
     </div>
   {/if}
-  {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else if none}<p class="empty">{find.trim() ? W.nothingMatches(find.trim()) : !filterEmpty(metaFilter) ? W.nothingMatchesFilter : favorites ? W.noFavoriteSongs : W.noLibrarySongs}</p>{/if}
+  {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else if none && filtered}<Empty icon="filter-list" title={W.nothingMatchesFilter} {find} />{:else if none}<Empty icon="music-note" title={W.none.Songs} line={W.noneYet} {find} />{/if}
   <ReadOn list={page} />
   {#if filterOpen}
     <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
