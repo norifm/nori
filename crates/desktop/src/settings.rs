@@ -762,7 +762,11 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
-            let no_user = if f.sync.libraries_elsewhere.contains(&sv.id) { tr("On another device") } else { words.no_user };
+            let no_user = match () {
+                _ if nori_core::remote::is_guest_key(&sv.api_key) => tr("Guest"),
+                _ if f.sync.libraries_elsewhere.contains(&sv.id) => tr("On another device"),
+                _ => words.no_user,
+            };
             // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
             let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
             if group.is_some_and(|g| f.folded.contains(&g.id)) {

@@ -17,6 +17,8 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let url: String
         let active: Bool
         let elsewhere: Bool
+        /// A joined jam's: its address is the invite, which no one needs to read.
+        let guest: Bool
         /// A plugin's profile, which never opens here.
         let waits: Bool
         let kind: String
@@ -93,6 +95,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
                       name: $0["name"] as? String ?? "",
                       url: $0["url"] as? String ?? "", active: $0["active"] as? Bool ?? false,
                       elsewhere: $0["elsewhere"] as? Bool ?? false,
+                      guest: $0["guest"] as? Bool ?? false,
                       waits: $0["waits"] as? Bool ?? false, kind: $0["kind"] as? String ?? "",
                       icon: ($0["icon"] as? String).flatMap(ProfileIcon.init(rawValue:)) ?? .letter,
                       letter: $0["letter"] as? String ?? "",
@@ -211,7 +214,7 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
         let s = servers[indexPath.row]
         cell.textLabel?.text = s.label
         let empty = s.group && !all.contains { $0.parent == s.id }
-        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : empty ? Say.groupEmpty : s.elsewhere ? Say.libraryElsewhere : s.url.isEmpty ? nil : s.url
+        cell.detailTextLabel?.text = s.waits ? Say.profileWaitsNoPlugins : empty ? Say.groupEmpty : s.elsewhere ? Say.libraryElsewhere : s.guest ? Say.guest : s.url.isEmpty ? nil : s.url
         cell.accessoryType = s.active && !s.group ? .checkmark : .none
         cell.accessoryView = s.group ? foldButton(s) : nil
         cell.indentationLevel = s.parent.isEmpty ? 0 : 1

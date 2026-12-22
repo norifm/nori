@@ -264,7 +264,7 @@ fun ProfileLine(
             ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it.kind).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
         }.orEmpty()
         ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile.kind).noUser
-        else -> profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
+        else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
     }
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(

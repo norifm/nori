@@ -409,6 +409,9 @@ impl Nori {
             if elsewhere.contains(&p.id) {
                 row["elsewhere"] = Value::Bool(true);
             }
+            if nori_core::remote::is_guest_key(&p.api_key) {
+                row["guest"] = Value::Bool(true);
+            }
             row
         };
         let list: Vec<Value> = nori_core::settings::profile_rows(&prefs.servers, &[])

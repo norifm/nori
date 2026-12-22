@@ -838,7 +838,11 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
     /** A profile without a name or an address is called by its kind. */
     private fun serverLabel(sv: SavedServer): String = sv.label.ifBlank { words(sv).name }
 
-    private fun noUser(sv: SavedServer) = if (sv.id in f.librariesElsewhere) str(R.string.profile_kind_local_elsewhere) else words(sv).noUser
+    private fun noUser(sv: SavedServer) = when {
+        dev.nori.music.ffi.remote.isGuestKey(sv.apiKey) -> str(R.string.jam_role_guest)
+        sv.id in f.librariesElsewhere -> str(R.string.profile_kind_local_elsewhere)
+        else -> words(sv).noUser
+    }
 
     private fun words(sv: SavedServer) = providerWords(res, sv.kind, (sv.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.let { f.pluginNames[it.id] })
 
