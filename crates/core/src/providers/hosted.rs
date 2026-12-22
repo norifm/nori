@@ -589,14 +589,16 @@ pub(super) fn picture_path(core: &Core, id: &str) -> Option<String> {
     ).ok()
 }
 
+/// The largest picture read to be made small.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_INPUT: u64 = 12 << 20;
+
 #[cfg(not(target_arch = "wasm32"))]
 fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
     use std::io::Read;
-    use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
 
     let path = picture_path(core, id)?;
-    // Neither paths nor original files travel. Bound input, decoded pixels and encoded output.
-    const MAX_INPUT: u64 = 12 << 20;
+    // Neither paths nor original files travel.
     let bytes = if nori_local::kind_of(&path) == Some(nori_local::FileKind::Picture) {
         let mut bytes = Vec::new();
         std::fs::File::open(&path).ok()?.take(MAX_INPUT + 1).read_to_end(&mut bytes).ok()?;
@@ -604,6 +606,15 @@ fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
     } else {
         nori_local::cover_bytes(&path).ok()?
     };
+    small_jpeg(bytes, &[(240, 76), (144, 62)], 24 * 1024)
+}
+
+/// The picture in `bytes` as a JPEG of the first of `sizes` (its longer side in pixels, and its quality)
+/// that takes at most `most` bytes. Input, decoded pixels and output are bounded.
+#[cfg(not(target_arch = "wasm32"))]
+fn small_jpeg(bytes: Vec<u8>, sizes: &[(u32, u8)], most: usize) -> Option<Vec<u8>> {
+    use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
+
     if bytes.len() as u64 > MAX_INPUT { return None }
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
@@ -612,13 +623,13 @@ fn local_thumbnail(core: &Core, id: &str) -> Option<Vec<u8>> {
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    for (size, quality) in [(240, 76), (144, 62)] {
+    sizes.iter().find_map(|&(size, quality)| {
+        let size = size.min(image.width().max(image.height()));
         let small = image.thumbnail(size, size).into_rgb8();
         let mut out = Vec::new();
         JpegEncoder::new_with_quality(&mut out, quality).encode_image(&small).ok()?;
-        if out.len() <= 24 * 1024 { return Some(out) }
-    }
-    None
+        (out.len() <= most).then_some(out)
+    })
 }
 
 /// Only an owned local profile can answer this request. A jam guest never enters here.
@@ -730,7 +741,17 @@ pub(crate) async fn answer_read(client: &Arc<Client>, read: HostRead, paired: bo
             let bytes = match owner.core.kind() {
                 #[cfg(not(target_arch = "wasm32"))]
                 ServerKind::Local if !owner.core.provider.read().hosted => local_thumbnail(&owner.core, &key.id).ok_or_else(|| nowhere("local artwork"))?,
-                ServerKind::Subsonic => owner.fetch("getCoverArt", vec![("id".into(), key.id), ("size".into(), "320".into())]).await?,
+                ServerKind::Subsonic => {
+                    let at = |size: &str| owner.fetch("getCoverArt", vec![("id".into(), key.id.clone()), ("size".into(), size.into())]);
+                    match at("320").await? {
+                        bytes if thumbnail(&bytes) => bytes,
+                        // Servers answer a PNG with a PNG, at this size often more than is sent.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        bytes => small_jpeg(bytes, &[(320, 80), (240, 76)], MAX_COVER).ok_or_else(|| nowhere("jam thumbnail"))?,
+                        #[cfg(target_arch = "wasm32")]
+                        _ => at("160").await?,
+                    }
+                }
                 _ => return Err(nowhere("cover source")),
             };
             if !thumbnail(&bytes) {
@@ -948,6 +969,26 @@ mod tests {
         assert!(block(answer_read(&c, HostRead::Favorites { offset: 0, count: 10 }, false)).is_err());
         assert!(block(answer_read(&c, HostRead::Playlists, false)).is_err());
         assert!(wire.asked().is_empty());
+    }
+
+    /// Navidrome answers a PNG cover with a PNG, at 320 pixels often more than a guest is sent.
+    #[test]
+    fn a_guest_gets_a_cover_its_server_sends_too_large() {
+        let (c, wire) = crate::client::tests::client(crate::client::NetProfile::default());
+        let grain = |x: u32, y: u32| (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761).to_be_bytes();
+        let photo = image::RgbImage::from_fn(320, 320, |x, y| {
+            let g = grain(x, y);
+            image::Rgb([(x / 2) as u8 + g[0] / 8, (y / 2) as u8 + g[1] / 8, 90 + g[2] / 8])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert!(png.get_ref().len() > MAX_COVER);
+        wire.answers.lock().push_back(Ok((200, png.into_inner())));
+        let HostPage::Cover { data } = block(answer_read(&c, HostRead::Cover { id: "al-1".into() }, false)).unwrap() else { panic!("no cover") };
+        let sent = STANDARD.decode(data).unwrap();
+        assert!(thumbnail(&sent));
+        assert_eq!(image::load_from_memory(&sent).unwrap().width(), 320);
+        assert_eq!(wire.asked().len(), 1);
     }
 
     #[test]
