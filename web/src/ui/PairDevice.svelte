@@ -227,7 +227,7 @@
   .landing .sheet { width: min(360px, 100%); margin: auto; }
   .landing .body { border: 0; padding: 0; gap: var(--gap-row); }
   .landing h2 { font-size: 22px; line-height: 28px; margin-bottom: var(--gap-tight); }
-  .brand { --logo-ink: var(--ink); --logo-rice: var(--page); margin: 0 auto var(--gap-section); }
+  .brand { color: var(--ink); margin: 0 auto var(--gap-section); }
   .brand :global(svg) { display: block; width: 90px; }
   .landing .qr { width: min(240px, 62vw, 37dvh); }
   .landing .sub { margin: var(--gap-tight) 0; }

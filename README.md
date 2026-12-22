@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/brand/nori-wordmark.svg" alt="nori" width="280">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/nori-wordmark-dark.svg">
+    <img src="docs/brand/nori-wordmark-light.svg" alt="nori" width="260">
+  </picture>
 </p>
 
 <p align="center">
