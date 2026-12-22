@@ -489,6 +489,14 @@ private fun BluetoothAsk(vm: PluginsViewModel, modifier: Modifier = Modifier, ro
     if (row && !allowed) GroupCard(modifier) { GroupRow(say.allowBluetooth, { ask.launch(android.Manifest.permission.BLUETOOTH_CONNECT) }, icon = Iconoir.Bluetooth, chevron = true, divider = false) }
 }
 
+/** A row on plugin [id]'s page while a USB device of its waits for Android's permission. */
+@Composable
+private fun UsbAsk(vm: PluginsViewModel, id: String, modifier: Modifier = Modifier) {
+    LifecycleStartEffect(id) { vm.lookForUsb(id); onStopOrDispose { } }
+    val waits by vm.usbWaits.collectAsStateWithLifecycle()
+    if (id in waits) GroupCard(modifier) { GroupRow(say.allowUsb, { vm.allowUsb(id) }, icon = Iconoir.Headset, chevron = true, divider = false) }
+}
+
 /** Asks whether plugin [name] may reach any website; null: not asking. */
 @Composable
 private fun AnyHostDialog(name: String?, close: () -> Unit, allow: () -> Unit) {
@@ -563,6 +571,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
         }
         if (card != null) {
             if (vm.needsBluetooth(card) && card.enabled) BluetoothAsk(vm, Modifier.padding(top = Space.section))
+            if (card.usb && card.enabled) UsbAsk(vm, id, Modifier.padding(top = Space.section))
             // An update that newly asks to reach any website waits for the user here.
             if (card.anyHost == false && card.packageId != null) {
                 var asking by remember { mutableStateOf(false) }
