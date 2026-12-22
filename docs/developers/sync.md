@@ -129,6 +129,10 @@ wakes, which the audio already causes. It sends a ping only when one is due. A p
 app, the 15-minute timer can run late. A frozen app sends no keep-alives and can close the socket
 only when the OS lets it run again.
 
+A device that sleeps or loses its network closes nothing. Cloudflare drops a connection that stays
+silent. The self-hosted relay pings one after 100 seconds in a jam and after five minutes in a group,
+and drops it without an answer. A paused phone is woken by that at most twice before it lets go.
+
 ## The keys
 
 | Purpose | Primitive | Crate |
