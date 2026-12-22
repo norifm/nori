@@ -1877,6 +1877,18 @@ impl nori_mpris::Window for crate::compositor::Remote {
     }
 }
 
+/// The words the window is given once, and again when the language changes.
+fn fixed_words(ui: &AppWindow) {
+    ui.set_greeting(crate::words::listen_now().into());
+    ui.set_show_all_text(crate::words::show_all().into());
+    ui.set_mixing_label(crate::words::mixing().into());
+    ui.set_first_run_words(words::first_run());
+    ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
+    ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+    ui.global::<crate::PairSheet>().set_words(words::pair_words());
+    ui.global::<crate::YourDevices>().set_title(words::your_devices().into());
+}
+
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 /// Starts the app in `ui`; `crashed` is what the run before left of its crash, when this run was started
 /// again after it, offered for a report. `output`: where sessions play, the command line's; None for the
@@ -1885,12 +1897,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     let shelves = Rc::new(VecModel::from(Vec::new()));
     ui.set_shelves(ModelRc::from(shelves.clone()));
     words::bind(ui.global::<crate::L10n>());
-    ui.set_greeting(crate::words::listen_now().into());
-    ui.set_show_all_text(crate::words::show_all().into());
-    ui.set_mixing_label(crate::words::mixing().into());
-    ui.set_first_run_words(words::first_run());
-    ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
-    ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
+    fixed_words(ui);
     ui.set_paste_guide(nori_core::providers::paste_guide().into());
     wear_stage(ui);
     let (tx, inbox) = Tx::new(ui.as_weak());
@@ -2713,7 +2720,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(jam.on_copy_link, h, |a| a.jam_copy_link());
     let sheet = ui.global::<crate::PairSheet>();
-    sheet.set_words(words::pair_words());
     on!(sheet.on_role_chosen, h, |a, i| a.pair_role(if i == 0 { crate::pairing::Role::Show } else { crate::pairing::Role::Take }));
     on!(sheet.on_copy, h, |a| a.copy(a.ui().global::<crate::PairSheet>().get_link().into(), words::link_copied()));
     on!(sheet.on_take, h, |a, link| a.pair_take(link.to_string(), nori_core::sync::Came::Link));
@@ -2736,7 +2742,6 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(sheet.on_close, h, |a| a.pair_close());
     let page = ui.global::<crate::YourDevices>();
-    page.set_title(words::your_devices().into());
     on!(page.on_back, h, |a| a.devices_page(false));
     on!(jam.on_leave, h, |a| a.leave_jam());
     on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
@@ -3121,12 +3126,7 @@ impl App {
         if reworded {
             crate::i18n_gen::set_language(language);
             let ui = self.ui();
-            ui.set_greeting(crate::words::listen_now().into());
-            ui.set_show_all_text(crate::words::show_all().into());
-            ui.set_mixing_label(crate::words::mixing().into());
-            ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
-            ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
-            ui.set_first_run_words(words::first_run());
+            fixed_words(&ui);
             // These captions normally change only when the queue or the lyrics change. Leave the
             // queue entries, scroll position and current word alone when switching languages.
             if let Some(q) = &self.queue {
