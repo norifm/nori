@@ -16,7 +16,6 @@
 "%@ will stop syncing with its %lld other devices." = "%@ przestanie synchronizować się z pozostałymi urządzeniami (%lld).";
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";
 "%@ · %lld of %lld" = "%@ · %lld z %lld";
-"%@'s Jam" = "Jam: %@";
 "%@’s Jam" = "Jam: %@";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";

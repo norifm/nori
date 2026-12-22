@@ -2953,10 +2953,10 @@ fn join_a_jam_lists_the_jams_nearby_at_the_top() {
     dump("join-nearby", &s);
     let nearby = s.lines().position(|l| l.contains("NEARBY")).expect("the jams nearby");
     let how = s.lines().position(|l| l.contains(crate::text::join_how())).unwrap();
-    assert!(nearby < how && s.contains("› Pixel's Jam") && s.contains("  Desk's Jam"), "above the link, the first picked:\n{s}");
+    assert!(nearby < how && s.contains("› Pixel’s Jam") && s.contains("  Desk’s Jam"), "above the link, the first picked:\n{s}");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
-    assert!(draw(&mut a, 120, 30).contains("› Desk's Jam"));
+    assert!(draw(&mut a, 120, 30).contains("› Desk’s Jam"));
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds, [Cmd::JoinJam(jam("Desk", "k2").link)], "enter joins the one picked");
     a.handle(Msg::Joined(Err("gone".into())));
@@ -3552,7 +3552,7 @@ fn no_plugins_offers_the_browser_then_repos_and_a_file() {
 
     follow(&mut a, "Repos");
     let s = draw(&mut a, 140, 40);
-    assert!(s.contains("nori’s own") && s.contains("[ Add repo ]"), "{s}");
+    assert!(s.contains("nori's own") && s.contains("[ Add repo ]"), "{s}");
     // nori's own repo can't be removed.
     select_row(&mut a, |r| matches!(r, Row::Repo { .. }));
     a.cmds.clear();
@@ -3791,7 +3791,7 @@ fn the_browser_searches_narrows_and_opens_the_offer_shown() {
     let s = draw(&mut a, 140, 40);
     dump("plugins-browser", &s);
     let line = |name: &str| s.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{name} missing:\n{s}")).to_string();
-    assert!(line("Lyrics plus").contains("nori’s own") && line("Lyrics plus").contains("Install ›"), "{s}");
+    assert!(line("Lyrics plus").contains("nori's own") && line("Lyrics plus").contains("Install ›"), "{s}");
     assert!(line("Gain about").contains("Update ›"), "{s}");
     assert!(line("Radio about").contains("Installed ›") && line("Radio about").contains("friend.example"), "{s}");
     assert!(s.contains("gone.example · Repository index missing. Check the address."), "one quiet line:\n{s}");
@@ -6518,7 +6518,7 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     }
     let mut a = syncing_app(StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() }, crate::pairing::SyncShown { not_restored: true, ..Default::default() });
     let s = your_devices(&mut a);
-    assert!(s.contains("Pairing wasn't restored."), "{s}");
+    assert!(s.contains("Pairing wasn’t restored."), "{s}");
     select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == crate::text::pair_a_device()));
     a.cmds.clear();
     key(&mut a, KeyCode::Enter);
@@ -6764,7 +6764,7 @@ fn the_library_opens_when_the_holder_returns() {
     a.go(View::All);
     let s = draw(&mut a, 96, 25);
     dump("library-wait", &s);
-    assert!(s.contains("Open this profile on the device"), "{s}");
+    assert!(s.contains("These files are on another device. Open this profile there"), "{s}");
     let loads = |a: &App| a.cmds.iter().filter(|c| matches!(c, Cmd::Load(Req::Library { .. }))).count();
     assert_eq!(loads(&a), 0);
     a.files_changed(false);
@@ -6824,7 +6824,7 @@ fn the_profiles_offer_merges_and_sync_each_one() {
     assert!(a.overlay.is_none(), "one that doesn't sync asks nothing");
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Profile { id: "b".into(), on: false, elsewhere: false })));
 
-    for (id, note) in [("a", "It's removed from all your devices, with what nori keeps for it."), ("b", "What nori keeps for it on this computer goes with it.")] {
+    for (id, note) in [("a", "It’s removed from all your devices, with what nori keeps for it."), ("b", "What nori keeps for it on this computer goes with it.")] {
         select_row(&mut a, |r| matches!(r, Row::Server { id: i, .. } if i == id));
         key(&mut a, KeyCode::Char('d'));
         let Some(Overlay::Confirm { lines, cmd, .. }) = &a.overlay else { panic!("asked first") };

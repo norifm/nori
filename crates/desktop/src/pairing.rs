@@ -3,10 +3,10 @@
 //! this only words and draws it.
 
 use nori_core::sync::PairingView;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, VecModel};
 
 use crate::session::Msg;
-use crate::{words, AppWindow, PairSheet};
+use crate::{words, AppWindow, PairSheet, WaitingDevice};
 
 /// What the sheet draws, as app.slint numbers its stages.
 const WAITING: i32 = 0;
@@ -16,6 +16,8 @@ const CONFIRM: i32 = 3;
 const DONE: i32 = 4;
 const STOPPED: i32 = 5;
 const JOIN: i32 = 6;
+/// This side said yes, the other has yet to.
+const AGREED: i32 = 7;
 
 /// What sync tells the desktop, as the window's messages.
 pub struct Told {
@@ -99,7 +101,7 @@ impl Sheet {
             // The sheet closes: the core's notice says the new device was paired, and this one says Paired.
             (_, PairingView::Sent | PairingView::Paired) => Shown { stage: DONE, ..Shown::default() },
             (_, PairingView::Join { name, words: said }) => Shown { stage: JOIN, question: words::join_devices(name), code_words: said.join(" "), ..Shown::default() },
-            (_, PairingView::Waiting { name, .. }) => waiting(&words::waiting_for(name)),
+            (_, PairingView::Waiting { name, .. }) => Shown { stage: AGREED, line: words::waiting_for(name), ..Shown::default() },
             (Role::Show, PairingView::Code { link, short }) => Shown { stage: CODE, link: link.clone(), short: short.clone().unwrap_or_default(), ..Shown::default() },
             (Role::Show, PairingView::Idle | PairingView::Starting) => waiting(words::pair_reaching_server()),
             (Role::Show, PairingView::Refused { reason }) => Shown { stage: STOPPED, line: words::pairing_refused(reason, true), again: words::new_code().into(), ..Shown::default() },
@@ -135,7 +137,7 @@ impl Sheet {
         g.set_leaves(shown.leaves.into());
         g.set_asks_keep(shown.asks_keep);
         g.set_again(shown.again.into());
-        let nearby: Vec<SharedString> = self.nearby.iter().map(|n| n.name.as_str().into()).collect();
+        let nearby: Vec<WaitingDevice> = self.nearby.iter().map(|n| WaitingDevice { name: n.name.as_str().into(), kind: words::device_glyph(n.kind) }).collect();
         g.set_nearby(ModelRc::new(VecModel::from(nearby)));
     }
 }
@@ -171,7 +173,7 @@ mod tests {
         let join = show.shown(&PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
         assert_eq!((join.stage, join.question.as_str(), join.code_words.as_str()), (JOIN, "Join MacBook’s devices?", "acorn bison cedar"));
         let waiting = show.shown(&PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show });
-        assert_eq!((waiting.stage, waiting.line.as_str()), (WAITING, "Waiting for MacBook to confirm…"));
+        assert_eq!((waiting.stage, waiting.line.as_str()), (AGREED, "Waiting for MacBook to confirm…"));
         let ran_out = show.shown(&PairingView::Refused { reason: PairingRefused::Expired });
         assert_eq!((ran_out.stage, ran_out.line.as_str(), ran_out.again.as_str()), (STOPPED, "This code ran out.", "New code"));
         let mut take = Sheet::new(Role::Take);

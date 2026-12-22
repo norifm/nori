@@ -2550,7 +2550,7 @@ pub fn jams_nearby() -> &'static str {
 }
 /// A jam nearby, by its host's name: "Pixel's Jam".
 pub fn nearby_jam(host: &str) -> String {
-    tr("{host}'s Jam").replace("{host}", host)
+    tr("{host}’s Jam").replace("{host}", host)
 }
 pub fn join_how() -> &'static str {
     tr("Paste the invite link the host sent you:")
@@ -2703,13 +2703,13 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
         JamNote::Waiting => tr("Waiting for the host to let you in").into(),
         JamNote::HostGone => tr("The host is gone. The Jam ends in 5 minutes unless they come back.").into(),
         JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", host),
-        JamNote::RequestsOnly => tr("Guests can only ask for songs: this library's songs don't play on their devices.").into(),
-        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can't reach your server: it works only on your home network. They can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Guests can't play your songs: turn on sharing in Navidrome. They can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn't answer a guest. Guests can still ask for songs.").into(),
+        JamNote::RequestsOnly => tr("Guests can only ask for songs: this library’s songs don’t play on their devices.").into(),
+        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can’t reach your server: it works only on your home network. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.").into(),
+        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn’t answer a guest. Guests can still ask for songs.").into(),
         JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn't have this library's plugin. They can still ask for songs.").into(),
-        JamNote::NeedsPlugin { plugin } => tr("To listen along away from the host's network, install {plugin} from your plugin repositories.").replace("{plugin}", plugin),
+        JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn’t have this library’s plugin. They can still ask for songs.").into(),
+        JamNote::NeedsPlugin { plugin } => tr("To listen along away from the host’s network, install {plugin} from your plugin repositories.").replace("{plugin}", plugin),
     }
 }
 
@@ -2901,7 +2901,7 @@ pub fn pair_stopped_keys() -> &'static str {
 }
 
 pub fn pair_take_keys() -> &'static str {
-    tr("type or paste the code · ↑ ↓ waiting nearby · enter pair · tab this computer's code · esc close")
+    tr("type or paste the code · ↑ ↓ waiting nearby · enter pair · tab this computer’s code · esc close")
 }
 
 pub fn pair_confirm_keys() -> &'static str {

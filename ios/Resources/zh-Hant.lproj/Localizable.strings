@@ -16,7 +16,6 @@
 "%@ will stop syncing with its %lld other devices." = "%@ 將停止與另外 %lld 台裝置同步。";
 "%@ will stop syncing with its 1 other device." = "%@ 將停止與另 1 台裝置同步。";
 "%@ · %lld of %lld" = "%@ · %lld/%lld";
-"%@'s Jam" = "%@ 的 Jam";
 "%@’s Jam" = "%@ 的 Jam";
 "%d:%02d" = "%d:%02d";
 "%d:%02d:%02d" = "%d:%02d:%02d";

@@ -964,6 +964,18 @@ fn merge_row(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) ->
     })
 }
 
+/// What a device of the group is, before its name.
+fn device_mark(kind: nori_core::remote::wire::DeviceKind) -> MarkGlyph {
+    use nori_core::remote::wire::DeviceKind as K;
+    match kind {
+        K::Desktop => MarkGlyph::Computer,
+        K::Phone => MarkGlyph::Phone,
+        K::Terminal => MarkGlyph::Terminal,
+        K::Guest => MarkGlyph::Guest,
+        K::Tv => MarkGlyph::Tv,
+    }
+}
+
 /// Settings › Your devices: this computer and the group's others with when each was last seen, Pair a
 /// device and Reset pairing, the plugins synced profiles need with Install, then the sync server and the
 /// kept copy.
@@ -976,7 +988,7 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
     }
     if s.paired {
         let state = words::sync_state(s.state, s.offset_s);
-        devices.push(info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")));
+        devices.push(Row { glyph: MarkGlyph::Computer, ..info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")) });
         devices.extend(s.devices.iter().map(|d| Row {
             kind: ACTION,
             name: format!("sync-remove:{}", d.device),
@@ -984,12 +996,13 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
             detail: words::last_seen(d, s.now_ms),
             button: words::unpair().into(),
             enabled: p.sync,
+            glyph: device_mark(d.kind),
             ..Default::default()
         }));
     } else {
         devices.push(info(if s.not_restored { words::pairing_not_restored() } else { words::not_paired() }, String::new()));
     }
-    devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, ..Default::default() });
+    devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, glyph: MarkGlyph::Plus, ..Default::default() });
     if s.paired && !s.devices.is_empty() {
         devices.push(Row { kind: ACTION, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), button: words::unpair().into(), enabled: true, ..Default::default() });
     }

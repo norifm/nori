@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), short: Some("K7M-2QX-9HD".into()), note: None });
         let shown = ("nori://pair#v=1".to_string(), Some("K7M-2QX-9HD".to_string()));
         let tampered = stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Tampered }, Some(&shown));
-        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("A key came that doesn't fit this code. Still waiting.".into()) }, "the code stays while it waits on");
+        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("A device tried this code, but it didn’t match. Still waiting.".into()) }, "the code stays while it waits on");
         assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code ran out.".into()));
         assert_eq!(stage(Role::Take, &PairingView::Idle, None), Stage::Taking(None));
         assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn't a nori pairing code.".into())), "the link stays to fix, under its refusal");

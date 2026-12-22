@@ -209,17 +209,19 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
     (step as? PairStep.Join)?.let { j -> JoinQuestion(j, vm::join, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
+    // This side said yes: another way to pair would drop the one the other device is asked about.
+    val agreed = step is PairStep.Waiting
     Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
         LargeTitle(say.syncPair)
         if (role == PairRole.SHOWS) {
             GroupLabel(say.syncSectionCode)
             CodeCard(step) { vm.showCode() }
-        } else {
+        } else if (!agreed) {
             GroupCard(Modifier.padding(top = 8.dp)) {
                 GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = kindIcon(vm.kind), divider = false)
             }
         }
-        if (takes) {
+        if (takes && !agreed) {
             if (nearby.isNotEmpty()) {
                 GroupLabel(say.syncSectionNearby)
                 GroupCard(Modifier.testTag("nearby")) {

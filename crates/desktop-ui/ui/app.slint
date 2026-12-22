@@ -37,7 +37,7 @@ export enum PageLayout { album, artist, list }
 // (its `title`, not pressed), or a bare glyph on that line. A menu lists its lines in this order.
 export enum SongPlace { main, names, rest, title, note, glyphs }
 // The glyph a tile draws in place of an icon or letter: nori's own provider's server, or a profile's face.
-export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think }
+export enum MarkGlyph { none, server, files, group, plus, sing, surprise, talking, look-up, satisfied, think, computer, phone, terminal, guest, tv }
 
 // A profile row on the profiles page: on its own, a group's folder open or shut, or a member under its group.
 export enum Fold { loose, open, shut, member }
@@ -978,9 +978,16 @@ export struct PairWords {
     keep-line: string,
 }
 
+// A device nearby waiting to be paired: its name and `Glyphs.device`'s kind.
+export struct WaitingDevice {
+    name: string,
+    kind: int,
+}
+
 // Pair a device (pairing.rs fills it): this computer's code to show (`role` 0), or another device's to
 // take (1), and what pairing came to. `stage`: 0 a line while it waits, 1 the code, 2 taking a code, 3 the
-// confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question.
+// confirmation, 4 done, 5 stopped, with `again` to start over, 6 the new device's question, 7 a line while
+// the other device's user has yet to say yes.
 export global PairSheet {
     in-out property <bool> open;
     in property <PairWords> words;
@@ -1001,7 +1008,7 @@ export global PairSheet {
     in-out property <bool> keep: true;
     in property <string> again;
     // Devices nearby waiting to be paired.
-    in property <[string]> nearby;
+    in property <[WaitingDevice]> nearby;
     in-out property <string> pasted;
     callback role-chosen(int);
     callback copy();
@@ -2549,6 +2556,8 @@ component GoLine inherits Rectangle {
     in property <string> line;
     in property <string> value;
     in property <Glyph> glyph;
+    // A device's row: its kind (`Glyphs.device`), drawn before its name.
+    in property <int> device: -1;
     in property <bool> divider: true;
     callback clicked;
     height: root.line == "" ? 40px : 48px;
@@ -2558,6 +2567,15 @@ component GoLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 10px;
+        if root.device >= 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                glyph: Glyphs.device(root.device);
+                colour: Theme.text;
+                width: 18px;
+                height: 18px;
+            }
+        }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
@@ -8907,10 +8925,10 @@ component SettingLine inherits VerticalLayout {
                     mark: { icon: root.item.icon, letter: root.item.letter, glyph: root.item.glyph, picture: root.item.picture };
                     pickable: false;
                 }
-                // A row adding something: its glyph in ink, as Android's.
-                if root.item.kind == 12 && root.item.glyph != MarkGlyph.none: Icon {
+                // A row adding something, or one of the user's devices: its glyph in ink, as Android's.
+                if (root.item.kind == 12 || root.item.kind == 3 || (root.item.kind == 4 && root.item.name == "")) && root.item.glyph != MarkGlyph.none: Icon {
                     y: (parent.height - self.height) / 2;
-                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : Icons.plus;
+                    glyph: root.item.glyph == MarkGlyph.group ? Icons.community : root.item.glyph == MarkGlyph.computer ? Icons.computer : root.item.glyph == MarkGlyph.phone ? Icons.smartphone-device : root.item.glyph == MarkGlyph.terminal ? Icons.terminal : root.item.glyph == MarkGlyph.guest ? Icons.user : root.item.glyph == MarkGlyph.tv ? Icons.tv : Icons.plus;
                     colour: Theme.text;
                 }
                 VerticalLayout {
@@ -20471,7 +20489,7 @@ export component AppWindow inherits Window {
             title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
-            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage != 6: HorizontalLayout {
+            if PairSheet.stage != 3 && PairSheet.stage != 4 && PairSheet.stage < 6: HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
                 Chip {
@@ -20485,7 +20503,7 @@ export component AppWindow inherits Window {
                     clicked => { PairSheet.role-chosen(1); }
                 }
             }
-            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5: Wrapped {
+            if PairSheet.stage == 0 || PairSheet.stage == 4 || PairSheet.stage == 5 || PairSheet.stage == 7: Wrapped {
                 text: PairSheet.line;
                 color: PairSheet.stage == 5 ? Theme.danger : Theme.text;
                 font-size: 13px;
@@ -20592,7 +20610,8 @@ export component AppWindow inherits Window {
                 }
                 DialogGroup {
                     for n[i] in PairSheet.nearby: GoLine {
-                        title: n;
+                        title: n.name;
+                        device: n.kind;
                         glyph: Icons.nav-arrow-right;
                         divider: i + 1 < PairSheet.nearby.length;
                         clicked => { PairSheet.nearby-picked(i); }
@@ -20633,7 +20652,7 @@ export component AppWindow inherits Window {
                     text: PairSheet.again;
                     clicked => { PairSheet.restart(); }
                 }
-                if PairSheet.stage < 4 || PairSheet.stage == 6: SmallButton {
+                if PairSheet.stage < 4 || PairSheet.stage > 5: SmallButton {
                     y: (parent.height - self.height) / 2;
                     text: PairSheet.words.cancel;
                     clicked => { PairSheet.close(); }
