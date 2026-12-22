@@ -3061,6 +3061,31 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
     }
 }
 
+/// The outputs a saved sound profile is used on, by the names they are known by: "K3, Buds".
+fn profile_outputs(outputs: &[String]) -> String {
+    outputs.iter().map(|o| output_name(o)).collect::<Vec<_>>().join(", ")
+}
+
+/// What deleting a sound profile does, naming the outputs that stop using it.
+pub fn profile_loss(outputs: &[String]) -> String {
+    let line = tr("This can’t be undone.");
+    if outputs.is_empty() { line.into() } else { format!("{} {line}", android_form(tr("%1$s will stop using it."), &profile_outputs(outputs))) }
+}
+
+/// What saving over a sound profile does, and the outputs that keep it.
+pub fn profile_replace(outputs: &[String]) -> String {
+    let line = tr("The current sound takes its place.");
+    if outputs.is_empty() { line.into() } else { format!("{line} {}", android_form(tr("It stays assigned to %1$s."), &profile_outputs(outputs))) }
+}
+
+/// A saved sound profile in its list: its name, then the outputs it is used on.
+pub fn sound_profile_line(p: &nori_core::SoundProfile) -> String {
+    if p.outputs.is_empty() {
+        return p.name.clone();
+    }
+    format!("{}  ·  {}", p.name, tr("Used on {outputs}").replace("{outputs}", &profile_outputs(&p.outputs)))
+}
+
 /// An Android string's value filled: its `%1$s` with `value`, its `%%` a percent sign.
 pub fn android_form(template: &str, value: &str) -> String {
     template.replace("%1$s", value).replace("%%", "%")

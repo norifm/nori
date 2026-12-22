@@ -1494,7 +1494,7 @@ fn equalizer_screen() {
     a.go(View::Equalizer);
     assert_eq!(a.cmds.last(), Some(&Cmd::SoundPage(nori_core::tuning::SoundPage::Equalizer, true)), "the session is told it is in sight");
     let s = draw(&mut a, 160, 44);
-    assert!(s.contains("●") && s.contains("0 dB") && s.contains("1k") && s.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)) && s.contains(" Presets ") && !s.contains("▾") && s.contains("Equalizer on") && s.contains("Limiter"), "{s}");
+    assert!(s.contains("●") && s.contains("0 dB") && s.contains("1k") && s.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)) && s.contains(" Presets ") && !s.contains("▾") && s.contains("OUTPUT") && s.contains("Mono") && s.contains("Limiter"), "{s}");
     dump("equalizer", &s);
     // ← and → walk the chips and the faders and change nothing; redrawing asks nothing either.
     let before = a.cmds.len();
@@ -1547,7 +1547,7 @@ fn equalizer_screen() {
     a.prefs_changed(p.clone(), p);
     a.go(View::Equalizer);
     let s = draw(&mut a, 160, 44);
-    assert!(s.contains("Add a band") && s.contains("Parametric"), "{s}");
+    assert!(s.contains("Add band") && s.contains("Parametric"), "{s}");
     let rows = crate::settings_view::eq_rows(&a.prefs);
     a.eq_sel.at = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Band(1))).unwrap();
     let s = draw(&mut a, 160, 44);
@@ -1579,6 +1579,110 @@ fn equalizer_screen() {
     let plot = a.eq_plot;
     click(&mut a, plot.x + plot.width - 3, plot.y + plot.height - 2);
     assert!(matches!(a.cmds.last(), Some(Cmd::Sound(crate::app::SoundToolCmd::AddBand(freq, gain))) if *freq > 12_000.0 && *gain < -6.0), "{:?}", a.cmds.last());
+}
+
+/// On a terminal too short for the whole equalizer, walking every control keeps the one selected on
+/// screen: the page scrolls to it instead of dropping the curve or the band being edited.
+#[test]
+fn equalizer_keeps_the_selected_control_in_sight() {
+    use crate::settings_view::EqRow;
+    for mode in [nori_core::settings::EqMode::Graphic, nori_core::settings::EqMode::Parametric] {
+        let mut a = app();
+        let mut p = StoredPrefs { eq_enabled: true, eq_mode: mode, limiter: true, eq_preamp_db: Some(-2.0), ..StoredPrefs::default() };
+        p.eq_bands = (0..3).map(|i| nori_core::settings::SoundBand { kind: nori_core::EqKind::Peaking, freq: 100.0 * 10f32.powi(i), gain_db: 0.0, q: 1.0, channel: nori_core::settings::BandChannel::Both }).collect();
+        a.prefs_changed(p.clone(), p);
+        a.go(View::Equalizer);
+        let rows = crate::settings_view::eq_rows(&a.prefs);
+        for (i, row) in rows.iter().enumerate() {
+            let s = draw(&mut a, 100, 16);
+            assert_eq!(a.eq_sel.at, i);
+            assert!(a.hits.iter().any(|(_, h)| *h == Hit::Row(ListRef::Eq, i)), "{row:?} is off screen:\n{s}");
+            if let Some((band, _)) = row.band(&a.prefs) {
+                assert!(s.contains(crate::text::band_line(&a.prefs, band).as_str()), "{row:?}'s words are off screen:\n{s}");
+            }
+            key(&mut a, KeyCode::Right);
+        }
+        // Back at the top, the bar and the switch are where they were.
+        while a.eq_sel.at > 0 {
+            key(&mut a, KeyCode::Left);
+        }
+        let s = draw(&mut a, 100, 16);
+        assert!(s.contains("Graphic  Parametric") && a.hits.iter().any(|(_, h)| *h == Hit::Row(ListRef::Eq, rows.iter().position(|r| *r == EqRow::Reset).unwrap())), "{s}");
+    }
+}
+
+/// Reset asks first when it would discard bands or a pre-amp set by hand, and does nothing with nothing to
+/// reset; saving asks before replacing a profile and keeps a blank name's sheet open; the profiles' list says
+/// when there are none and asks before deleting one. Escape goes back a step.
+#[test]
+fn equalizer_sheets() {
+    use crate::settings_view::EqRow;
+    let mut a = app();
+    a.prefs.eq_enabled = true;
+    a.prefs.eq_graphic[2] = 4.0;
+    a.go(View::Equalizer);
+    let at = |a: &App, row: EqRow| crate::settings_view::eq_rows(&a.prefs).iter().position(|r| *r == row).unwrap();
+    a.eq_sel.at = at(&a, EqRow::Reset);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, cmd, .. }) if title == "Reset the graphic equalizer?" && **cmd == Cmd::Sound(crate::app::SoundToolCmd::ResetBands)), "asked first");
+    key(&mut a, KeyCode::Esc);
+    // Flat with the pre-amp automatic, there is nothing to reset.
+    a.prefs.eq_graphic[2] = 0.0;
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert!(a.overlay.is_none() && a.cmds.is_empty(), "{:?}", a.cmds);
+    // A pre-amp set by hand is something to discard.
+    a.prefs.eq_preamp_db = Some(-3.0);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { .. })), "a manual pre-amp is asked about");
+    key(&mut a, KeyCode::Esc);
+
+    let studio = nori_core::SoundProfile { name: "Studio".into(), json: String::new(), outputs: vec!["USB: K3".into()] };
+    a.eq_sel.at = at(&a, EqRow::SaveAs);
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, text, .. }) if title == "Save the sound as…" && text.is_empty()));
+    assert_eq!(a.cmds.last(), Some(&Cmd::SoundProfiles { open: false }), "the names are read again");
+    a.sound_profiles_read(vec![studio.clone()], false);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { .. })), "reading the names leaves the sheet");
+    key(&mut a, KeyCode::Char(' '));
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == " "), "a blank name saves nothing");
+    key(&mut a, KeyCode::Backspace);
+    for c in "Studio ".chars() {
+        key(&mut a, KeyCode::Char(c));
+    }
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, lines, yes, cmd, .. }) if title == "Replace “Studio”?" && yes == "Replace" && lines[0] == "The current sound takes its place. It stays assigned to K3." && **cmd == Cmd::SaveSoundProfile("Studio".into())), "the trimmed name is asked about");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == "Studio") && !a.cmds.contains(&Cmd::SaveSoundProfile("Studio".into())), "Escape goes back to the name");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SaveSoundProfile("Studio".into())));
+    a.sound_profile_unsaved("Studio".into());
+    assert!(matches!(&a.overlay, Some(Overlay::Input { text, .. }) if text == "Studio"), "a failed save keeps the name");
+    key(&mut a, KeyCode::Esc);
+    a.sound_profile_saved("Studio", vec![nori_core::SoundProfile { name: "Bright".into(), ..studio.clone() }, studio.clone()]);
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { sel, target: Target::SoundProfile, .. }) if sel.at == 1), "saved, the list shows it");
+    key(&mut a, KeyCode::Esc);
+
+    a.eq_sel.at = at(&a, EqRow::Profiles);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SoundProfiles { open: true }));
+    a.sound_profiles_read(Vec::new(), true);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("No saved profiles") && s.contains("Save the sound as…"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, .. }) if title == "Save the sound as…"), "Save as from the empty list");
+    key(&mut a, KeyCode::Esc);
+    a.sound_profiles_read(vec![studio], true);
+    let s = draw(&mut a, 100, 30);
+    assert!(s.contains("Studio  ·  Used on K3"), "the outputs it is used on: {s}");
+    key(&mut a, KeyCode::Char('d'));
+    assert!(matches!(&a.overlay, Some(Overlay::Confirm { title, lines, cmd, .. }) if title == "Delete “Studio”?" && lines[0] == "K3 will stop using it. This can’t be undone." && **cmd == Cmd::DeleteSoundProfile("Studio".into())), "asked first, with its outputs");
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(&a.overlay, Some(Overlay::Picker { target: Target::SoundProfile, .. })), "Escape goes back to the list");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::LoadSoundProfile("Studio".into())));
 }
 
 #[test]

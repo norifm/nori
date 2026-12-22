@@ -13962,6 +13962,38 @@ pub(crate) mod tests {
         assert!(cut.is_empty(), "{cut:#?}");
     }
 
+    /// A setting's chips stay on one line: where the page is too narrow for them, the row is its value and a
+    /// picker, and widening the window brings the chips back.
+    #[test]
+    fn settings_chips_that_do_not_fit_become_a_picker() {
+        use i_slint_backend_testing::ElementHandle;
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        let ui = window();
+        ui.set_view(View::Settings);
+        let show = |words: [&str; 3]| {
+            let options = ModelRc::new(VecModel::from(words.map(SharedString::from).to_vec()));
+            let row = crate::SettingRow { nested: true, kind: 23, name: "level".into(), title: "Level".into(), options, chosen: 1, enabled: true, first: true, last: true, ..Default::default() };
+            ui.set_settings(ModelRc::new(VecModel::from(vec![row])));
+        };
+        ui.show().unwrap();
+        let pickers = |width: f32| {
+            ui.window().set_size(slint::LogicalSize::new(width, 820.0));
+            let chrome = ui.global::<crate::Chrome>();
+            chrome.set_top_x(16.0);
+            chrome.set_top_w(width - 32.0);
+            ui.window().take_snapshot().unwrap();
+            ElementHandle::find_by_element_type_name(&ui, "SettingLine").flat_map(|line| line.query_descendants().match_type_name("Chooser").find_all()).count()
+        };
+        show(["Off", "Smooth", "DJ"]);
+        assert_eq!(pickers(520.0), 0, "short values fit a narrow page");
+        show(["Cicho (−23 LUFS)", "Normalnie (−18 LUFS)", "Głośno (−14 LUFS)"]);
+        assert_eq!(pickers(1280.0), 0, "long values fit a wide page");
+        assert_eq!(pickers(520.0), 1, "long values don't fit a narrow one");
+        assert_eq!(pickers(1280.0), 0, "the chips come back with the room");
+    }
+
     #[test]
     fn albums_come_page_after_page() {
         let page = |from: usize, n: usize| (from..from + n).map(|i| nori_core::Album { id: i.to_string(), ..Default::default() }).collect::<Vec<_>>();

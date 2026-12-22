@@ -10,6 +10,7 @@
 "%@ is on %@, so it takes only songs from there" = "%@ jest na %@, więc przyjmuje tylko utwory stamtąd";
 "%@ left" = "Zostało %@";
 "%@ needs a newer nori to keep syncing." = "%@ potrzebuje nowszej wersji nori, aby dalej synchronizować.";
+"%@ s" = "%@ s";
 "%@ stopped syncing with this iPod." = "%@ przestało synchronizować się z tym iPodem.";
 "%@ unpaired this iPod." = "%@ odłączyło tego iPoda.";
 "%@ wants to join" = "%@ chce dołączyć";
@@ -94,6 +95,7 @@
 "Automix" = "Automix";
 "Automix mixes songs best once they're analyzed." = "Automix miksuje najlepiej po analizie utworów.";
 "Automix's analysis changed in this update." = "Analiza Automix zmieniła się w tej aktualizacji.";
+"Autoplay" = "Autoodtwarzanie";
 "Autumn" = "Jesień";
 "Away from the host’s network, its songs need %@, a plugin, which can’t run here. You can still ask for songs." = "Poza siecią gospodarza jego utwory wymagają wtyczki %@, która tutaj nie działa. Nadal możesz prosić o utwory.";
 "BPM" = "BPM";
@@ -112,8 +114,8 @@
 "Card and receipts" = "Karta i rachunki";
 "Check that the other screen shows the same three words." = "Sprawdź, czy drugi ekran pokazuje te same trzy słowa.";
 "Choose an amount" = "Wybierz kwotę";
+"Choose by" = "Dobieraj według";
 "Choose picture" = "Wybierz zdjęcie";
-"Chosen by" = "Dobór muzyki";
 "Clear" = "Wyczyść";
 "Clear history" = "Wyczyść historię";
 "Cleartext HTTP was refused; use https://" = "Odrzucono nieszyfrowane HTTP; użyj https://";
@@ -160,8 +162,7 @@
 "Create" = "Utwórz";
 "Create playlist" = "Utwórz playlistę";
 "Created %@" = "Utworzono %@";
-"Crossfade (seconds)" = "Przenikanie (sekundy)";
-"Crossfade, Automix, queue" = "Przenikanie, Automix, kolejka";
+"Crossfade" = "Przenikanie";
 "Currency" = "Waluta";
 "Custom order" = "Własna kolejność";
 "Czech Koruna" = "Korona czeska";
@@ -175,6 +176,7 @@
 "Detecting beats for %@…" = "Wykrywanie rytmu: %@…";
 "Devices" = "Urządzenia";
 "Discover" = "Odkrywaj";
+"Display" = "Wyświetlanie";
 "Display and sources" = "Wyświetlanie i źródła";
 "Done" = "Gotowe";
 "Download" = "Pobierz";
@@ -195,10 +197,11 @@
 "EPs" = "EP-ki";
 "Edit" = "Edytuj";
 "Edit playlist" = "Edytuj playlistę";
+"Effects" = "Efekty";
 "End of track" = "Koniec utworu";
 "Ends %@" = "Koniec: %@";
 "Equalizer" = "EQ";
-"Equalizer, volume, output" = "EQ, głośność, wyjście";
+"Equalizer, effects and output" = "EQ, efekty i wyjście";
 "Euro" = "Euro";
 "Every month" = "Co miesiąc";
 "Exclude from mixes" = "Wyklucz z miksów";
@@ -288,6 +291,7 @@
 "Keep there" = "Zachowaj tam";
 "Language" = "Język";
 "Last played" = "Ostatnio grane";
+"Layout" = "Układ";
 "Leave" = "Opuść";
 "Leave as is" = "Zostaw bez zmian";
 "Leave out" = "Pomiń";
@@ -309,13 +313,13 @@
 "Listen again" = "Posłuchaj ponownie";
 "Listening" = "Słuchanie";
 "Listening stats" = "Statystyki słuchania";
-"Lists, search, history" = "Listy, wyszukiwanie, historia";
+"Lists and search" = "Listy i wyszukiwanie";
 "Live" = "Na żywo";
 "Local files" = "Pliki lokalne";
 "Local network Jams require the nori app." = "Sesje Jam w sieci lokalnej wymagają aplikacji nori.";
 "Long tracks" = "Długie utwory";
 "Longest" = "Najdłuższe";
-"Look up artist info and lyrics online" = "Wyszukuj informacje o wykonawcach i teksty online";
+"Look things up online" = "Wyszukuj informacje online";
 "Looking for lyrics…" = "Szukanie tekstu…";
 "Looking up" = "Patrzy w górę";
 "Loops, tempo bends and drops, like a DJ" = "Pętle, zmiany tempa i dropy, jak u DJ-a";
@@ -396,12 +400,15 @@
 "One per line, as Name: value." = "Jeden w linii, jako Nazwa: wartość.";
 "Online" = "Online";
 "Online extras" = "Dodatki online";
+"Online lyrics" = "Teksty online";
+"Online services" = "Usługi online";
 "Only SOCKS5 proxies work here." = "Działają tu tylko proxy SOCKS5.";
 "Only your devices can read it" = "Mogą ją odczytać tylko twoje urządzenia";
 "Open in browser" = "Otwórz w przeglądarce";
 "Open in nori" = "Otwórz w nori";
 "Optional" = "Opcjonalnie";
 "Other" = "Inna";
+"Other devices" = "Inne urządzenia";
 "Other output" = "Inne wyjście";
 "Others" = "Inne";
 "Output" = "Wyjście";
@@ -439,7 +446,7 @@
 "Plays go to each one that’s on, whatever this profile plays from." = "Odtworzenia trafiają do każdego włączonego, niezależnie od źródła profilu.";
 "Plugin" = "Wtyczka";
 "Polish Zloty" = "Złoty polski";
-"Prefer word-timed lyrics" = "Preferuj synchronizację słów";
+"Prefer word-by-word lyrics" = "Preferuj synchronizację słów";
 "Presets" = "Presety";
 "Previous" = "Poprzedni";
 "Profile" = "Profil";
@@ -454,8 +461,8 @@
 "Recently played" = "Ostatnio grane";
 "Refresh list" = "Odśwież listę";
 "Refresh the offline index" = "Odśwież indeks offline";
+"Remember sound per device" = "Zapamiętuj dźwięk dla urządzeń";
 "Remixes" = "Remiksy";
-"Remote control" = "Zdalne sterowanie";
 "Remote control and Jams" = "Zdalne sterowanie i sesje Jam";
 "Remove" = "Usuń";
 "Remove certificate" = "Usuń certyfikat";
@@ -509,6 +516,7 @@
 "Share link" = "Udostępnij link";
 "Shared playlists" = "Udostępnione playlisty";
 "Shared secret" = "Wspólny sekret";
+"Shares artist and song names" = "Udostępnia wykonawców i tytuły utworów";
 "Show profiles" = "Pokaż profile";
 "Show sources" = "Pokaż źródła";
 "Show this iPod’s code" = "Pokaż kod tego iPoda";
@@ -531,7 +539,7 @@
 "Smart playlists" = "Inteligentne playlisty";
 "Smiling" = "Uśmiech";
 "Song" = "Utwór";
-"Song rows" = "Rzędy utworów";
+"Song actions" = "Akcje utworów";
 "Songs" = "Utwory";
 "Songs copied to nori" = "Utwory skopiowane do nori";
 "Songs play whole, one after another" = "Utwory grają w całości, jeden po drugim";
@@ -539,7 +547,6 @@
 "Sort" = "Sortuj";
 "Sort by" = "Sortuj według";
 "Sound" = "Dźwięk";
-"Sound profile per output" = "Osobny profil dla każdego wyjścia";
 "Sound tuned for these headphones" = "Dźwięk dostrojony do tych słuchawek";
 "Soundtracks" = "Ścieżki dźwiękowe";
 "Speaker" = "Głośnik";
@@ -550,6 +557,7 @@
 "Stop" = "Zatrzymaj";
 "Stop download" = "Zatrzymaj pobieranie";
 "Stop syncing %@?" = "Przestać synchronizować %@?";
+"Storage" = "Pamięć";
 "Streamed music" = "Pamięć podręczna muzyki";
 "Summer" = "Lato";
 "Sundays" = "w niedziele";
@@ -623,7 +631,8 @@
 "The sync server isn’t working right now." = "Serwer synchronizacji teraz nie działa.";
 "The sync server needs another version of nori. Update nori." = "Serwer synchronizacji wymaga innej wersji nori. Zaktualizuj nori.";
 "The sync server reached its daily limit." = "Serwer synchronizacji osiągnął dzienny limit.";
-"Theme, colors, size" = "Motyw, kolory, rozmiar";
+"Theme" = "Motyw";
+"Theme and layout" = "Motyw i układ";
 "These files are on another device. Open this profile there, and keep sync and remote control on for both devices." = "Te pliki są na innym urządzeniu. Otwórz tam ten profil i włącz synchronizację oraz zdalne sterowanie na obu urządzeniach.";
 "They take about %@, more than the %@ free on this iPod." = "Zajmą około %@, więcej niż %@ wolnego na tym iPodzie.";
 "They take about %@." = "Zajmą około %@.";
@@ -663,6 +672,7 @@
 "Top result" = "Najlepszy wynik";
 "Top songs" = "Popularne utwory";
 "Track" = "Utwór nr";
+"Transitions, queue and autoplay" = "Przejścia, kolejka i autoodtwarzanie";
 "Treble boost" = "Więcej sopranów";
 "Treble cut" = "Mniej sopranów";
 "Try Again" = "Spróbuj ponownie";
@@ -687,7 +697,7 @@
 "User token" = "Token użytkownika";
 "Uses a matching AutoEQ curve when one is known" = "Używa pasującej krzywej AutoEQ, gdy jest znana";
 "Version" = "Wersja";
-"Version, updates, licenses" = "Wersja, aktualizacje, licencje";
+"Version, licenses" = "Wersja, licencje";
 "Vocal boost" = "Więcej wokalu";
 "Volume" = "Głośność";
 "Volume leveling" = "Wyrównywanie głośności";

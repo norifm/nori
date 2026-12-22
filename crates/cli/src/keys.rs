@@ -245,7 +245,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Eq, "", Action::Right, "", [(Right, N), (Char('l'), N)]),
     b!(Eq, "↑ ↓ / k j", Action::Increase, "Change it: a band by ½ dB, a switch on or off, the next choice", [(Up, N), (Char('k'), N)]),
     b!(Eq, "", Action::Decrease, "", [(Down, N), (Char('j'), N)]),
-    b!(Eq, "enter", Action::Open, "Switch, choose presets, add a band, back to flat", [(Enter, N)]),
+    b!(Eq, "enter", Action::Open, "Switch, add a band, reset, open presets or profiles, save as", [(Enter, N)]),
     b!(Eq, "d / delete", Action::Remove, "Remove the band (parametric)", [(Char('d'), N), (Delete, N)]),
     b!(Eq, "[ ]", Action::FreqDown, "Move the band lower or higher (parametric)", [(Char('['), N)]),
     b!(Eq, "", Action::FreqUp, "", [(Char(']'), N)]),
