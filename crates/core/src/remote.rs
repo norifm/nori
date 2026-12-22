@@ -3994,7 +3994,7 @@ impl Remote {
             let weak = Arc::downgrade(self);
             let members = weak.clone();
             let asks = weak.clone();
-            door.open_jam(secret, Box::new(move |from, body| {
+            door.open_jam(secret, Box::new(move |from, body, _| {
                 if let (Some(remote), Body::Command { id, op }) = (weak.upgrade(), body) { remote.obey(Via::LanJam, from.into(), id, songs_of_host(*op), remote.now()); }
             }), Box::new(move |listed| {
                 if let Some(remote) = members.upgrade() {
@@ -4094,9 +4094,13 @@ impl Remote {
         let opened = Door::open(
             me,
             secret,
-            Box::new(move |from, body| {
+            Box::new(move |from, body, at| {
                 if let (Some(r), Body::Command { id, op }) = (weak.upgrade(), body) {
-                    r.obey(Via::Door, from.to_string(), id, *op, r.now());
+                    if r.outlived(from, &op, Some(at)) {
+                        r.answer_to(Via::Door, from.to_string(), Body::Ack { id, refusal: None });
+                    } else {
+                        r.obey(Via::Door, from.to_string(), id, *op, r.now());
+                    }
                 }
             }),
             self.tasks.clone(),
@@ -4685,10 +4689,10 @@ impl Remote {
         self.answer_to(via, from, body);
     }
 
-    /// Whether a command said at `at`, by its sayer's clock, waited in this device's connection while it
-    /// slept and is too old to carry out: a computer must not start to play when it is opened. A song
-    /// asked for in a jam waits for its host anyway. Clocks can be wrong: only what is heard right after
-    /// a silence is judged, by how far behind `from`'s clock stood before.
+    /// Whether a command said at `at`, by its sayer's clock, waited in this device's connection or at its
+    /// door while it slept and is too old to carry out: a computer must not start to play when it is
+    /// opened. Clocks can be wrong: only what is heard right after a silence is judged, by how far behind
+    /// `from`'s clock stood before.
     fn outlived(&self, from: &str, op: &Op, at: Option<i64>) -> bool {
         let Some(at) = at else { return false };
         let now = self.tasks.unix_ms();
@@ -4699,7 +4703,7 @@ impl Remote {
         i.commanded = now;
         let behind = now - at;
         if now - i.woken < WOKEN_MS && behind - i.behind.get(from).copied().unwrap_or(0) > OUTLIVED_MS {
-            return !matches!(op, Op::Request { .. } | Op::Page { .. } | Op::Clock { .. });
+            return op.plays();
         }
         i.behind.insert(from.to_string(), behind);
         false

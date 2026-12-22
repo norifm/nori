@@ -565,9 +565,10 @@ command run out is treated as if it had left: listed for 10 more seconds, then g
 back on this device. Any word of it brings it back. The same goes for one nearby: a command its door
 does not take within 3 seconds goes through the room, and is awaited there (`Remote::door_shut`).
 
-Commands carry the time they were said. A device that wakes acknowledges those older than 30 seconds
-without carrying them out, so a laptop does not start to play when it is opened (`Remote::outlived`).
-Wall clocks can be wrong, so a sender is judged by how far behind its clock stood at its last command.
+Commands carry the time they were said; at a door, that is when the request was signed. A device that
+wakes acknowledges playback commands older than 30 seconds without carrying them out, so a laptop does
+not start to play when it is opened (`Remote::outlived`). A late favorite still counts. Wall clocks can
+be wrong, so a sender is judged by how far behind its clock stood at its last command.
 
 `remote_say` sends whether a remote is attached or not, so a stopped remote's `Gone` still goes. Each
 `Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may
@@ -867,7 +868,7 @@ A host that sleeps or whose tab is frozen stays in the room, silent. A guest kno
 from its host: when the song playing ends, and after its own request. If nothing comes, it asks once
 (`JamSaid::There`) and takes a host that does not answer for gone. The question waits in the host's
 socket, so the answer brings the jam back when the host wakes. Song requests made meanwhile are kept,
-other presses are not carried out late. A paused host is not asked, and a host that speaks on time costs
+playback commands are not carried out late. A paused host is not asked, and a host that speaks on time costs
 no message (`Remote::watch_host`).
 
 Quitting nori or opening another profile ends a hosted jam at once. A host whose app went without a word

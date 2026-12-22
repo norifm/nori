@@ -318,6 +318,14 @@ pub enum Op {
     Admit { member: String, accept: bool },
 }
 
+impl Op {
+    /// Whether it changes what plays, and so is worth nothing late. A favourite, a song asked for or an
+    /// answer to a guest still counts.
+    pub fn plays(&self) -> bool {
+        !matches!(self, Op::LibraryMarks { .. } | Op::Star { .. } | Op::LyricsTiming { .. } | Op::Page { .. } | Op::Clock { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. })
+    }
+}
+
 /// Why a device did not do a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]

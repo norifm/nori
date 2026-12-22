@@ -54,6 +54,8 @@ struct Relay {
     door_late: std::sync::atomic::AtomicBool,
     /// Requests to doors are refused, as by a device gone from the network; those under way still answer.
     doors_refuse: Mutex<Option<Duration>>,
+    /// Some while the devices with doors are frozen: what comes to a door waits here, unanswered.
+    door_backlog: Mutex<Option<Vec<Exchange>>>,
     /// Drop the reply after a library has taken the next request.
     lose_library_reply: std::sync::atomic::AtomicBool,
     retry_library_post: std::sync::atomic::AtomicBool,
@@ -93,7 +95,7 @@ impl Relay {
     fn new() -> Arc<Relay> {
         let sim = Arc::new(Native::simulated("nori-remote-test", START_US).unwrap());
         let sync = nori_sync::hub::Hub::on(sim.clone());
-        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
+        Arc::new_cyclic(|me| Relay { me: me.clone(), lan: Mutex::default(), sim, devices: Mutex::default(), asked: Mutex::default(), door_late: Default::default(), doors_refuse: Default::default(), door_backlog: Default::default(), lose_library_reply: Default::default(), retry_library_post: Default::default(), library_posts: Mutex::default(), navidrome: Default::default(), create_delay: Mutex::default(), share_delay: Mutex::default(), metered: Default::default(), lrclib: Default::default(), sync, groups: Mutex::default() })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -137,6 +139,11 @@ impl Transport for Relay {
                     self.sim.pass(wait);
                 }
                 return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("refused".into()) });
+            }
+            let frozen = self.door_backlog.lock().as_mut().map(|waiting| waiting.push(request.clone())).is_some();
+            if frozen {
+                self.sim.sleep(Duration::from_millis(request.timeout_ms.into())).await;
+                return Err(TransportError::Failed { kind: FailureKind::Timeout, detail: None });
             }
             let late = self.door_late.load(Ordering::Relaxed) && request.url.contains("noriRemote.poll");
             if request.url.contains("noriRemote.library") {
@@ -5380,8 +5387,9 @@ fn a_command_the_door_does_not_take_goes_through_the_group() {
     relay.close();
 }
 
-/// A device that sleeps answers neither at its door nor in the group's room: after a press it leaves the
-/// list like one farther away, though the poll its door holds is still open. Awake, it is back.
+/// An app that is frozen answers neither at its door nor in the group's room: after a press its device
+/// leaves the list like one farther away, though the poll its door holds is still open. Awake, it is back,
+/// and does not carry out what waited at its door.
 #[test]
 fn a_device_nearby_that_sleeps_leaves_the_list() {
     let relay = Relay::new();
@@ -5400,18 +5408,26 @@ fn a_device_nearby_that_sleeps_leaves_the_list() {
 
     let net = &phone.group.as_ref().unwrap().1;
     net.sleep(true);
-    *relay.doors_refuse.lock() = Some(Duration::ZERO);
+    *relay.door_backlog.lock() = Some(Vec::new());
     let start = relay.sim.now_us();
+    let star = Op::Star { id: "s1".into(), on: true, source: None };
     desk.remote.clone().send(id.clone(), Op::Pause);
+    desk.remote.clone().send(id.clone(), star.clone());
     desk.until("the controls back here", |r| (r.active().is_none() && r.devices().is_empty()).then_some(()));
     let after = (relay.sim.now_us() - start) / 1_000_000;
-    assert!((10..15).contains(&after), "gone {after} s after the press");
+    assert!((15..20).contains(&after), "gone {after} s after the press");
 
-    relay.sim.pass(Duration::from_secs(120));
+    relay.sim.pass(Duration::from_secs(25));
     net.sleep(false);
+    let waited = relay.door_backlog.lock().take().unwrap();
+    assert!(waited.iter().any(|r| r.url.contains("noriRemote.send")), "the press waits at the door");
+    for request in waited.iter().filter(|r| r.url.contains("noriRemote.send")) {
+        assert_eq!(relay.lan_exchange(request).unwrap().status, 200, "not too old for the door itself");
+    }
     desk.until("the phone listed again", |r| r.devices().into_iter().find(|d| d.id == id && d.state.is_some()));
     relay.sim.pass(Duration::from_secs(5));
-    assert!(phone.ops.try_recv().is_err(), "the old press is not carried out");
+    assert_eq!(phone.told(), star, "a favourite counts late");
+    assert!(phone.ops.try_recv().is_err(), "once, and the old press is not carried out");
     desk.remote.clone().send(id, Op::Pause);
     assert_eq!(phone.told(), Op::Pause, "a new press arrives");
     relay.close();
