@@ -543,8 +543,9 @@ cleanup. Removing the worktree removes its data with it.
 
 The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
 no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core
-instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). To rule the flag out
-while chasing a compiler error, build with `RUSTC_WRAPPER=` (empty).
+instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). That takes up to 9 GB,
+so two worktrees take turns with it. To rule the flag out while chasing a compiler error, build with
+`RUSTC_WRAPPER=` (empty).
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 

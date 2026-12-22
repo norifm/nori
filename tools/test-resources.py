@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -157,7 +158,7 @@ class Resources(unittest.TestCase):
             def compile(tool, crate, path="/usr/bin:/bin"):
                 env = {k: v for k, v in os.environ.items() if k != "RUSTC_BOOTSTRAP"}
                 return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
-                                               env=dict(env, PATH=path, CARGO_PRIMARY_PACKAGE="1")).strip()
+                                               env=dict(env, PATH=path, TMPDIR=tmp, CARGO_PRIMARY_PACKAGE="1")).strip()
 
             # Without sccache it compiles directly.
             self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
@@ -167,6 +168,31 @@ class Resources(unittest.TestCase):
                              "rustc bootstrap=1 primary= --crate-name nori_desktop_ui -Zthreads=0")
             self.assertEqual(compile("clippy-driver", "nori_core"),
                              "clippy-driver bootstrap= primary=1 --crate-name nori_core")
+
+    @unittest.skipUnless(shutil.which("lockf") or shutil.which("flock"), "needs a lock command")
+    def test_two_worktrees_take_turns_with_the_interface(self):
+        wrapper = Path(__file__).with_name("sccache.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("rustc", "clippy-driver"):
+                (Path(tmp) / tool).write_text('#!/bin/sh\necho start; read line; exit 3\n')
+                (Path(tmp) / tool).chmod(0o755)
+
+            def compile(tool):
+                child = subprocess.Popen([wrapper, f"{tmp}/{tool}", "--crate-name", "nori_desktop_ui"], text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         env=dict(os.environ, PATH="/usr/bin:/bin", TMPDIR=tmp))
+                self.children.append(child)
+                return child
+
+            first = compile("rustc")
+            self.assertEqual(self.read(first), "start")
+            second = compile("rustc")
+            # Clippy runs beside the tests of the same build.
+            self.assertEqual(self.read(compile("clippy-driver")), "start")
+            self.assertFalse(select.select([second.stdout], [], [], 0.5)[0], "ran beside the other")
+            first.communicate("\n", timeout=5)
+            self.assertEqual(first.returncode, 3)
+            self.assertEqual(self.read(second), "start")
 
     def test_nested_resource_does_not_deadlock(self):
         child = self.start(self.resource, [sys.executable, WRAPPER, self.resource,
