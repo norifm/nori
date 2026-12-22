@@ -313,7 +313,8 @@ fn other_level(bpm: f64, other: f64) -> Option<Level> {
 /// to one tempo, count it at another level (the model knows which beat better than the classical tracker): then their
 /// curve's grid where it holds; else the measured one when the two only differ by an octave, none at three against
 /// two. Beats that wander off one tempo say nothing of the level. An end without a confident grid takes its curve's
-/// where it holds; its beats following none, it has no grid; without beats it takes the whole song's.
+/// where it holds, or over its steady bars nearest the mix; its beats following none, it has no grid; without beats it
+/// takes the whole song's.
 fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<Curve>) {
     let (bpm, confidence, offset, stability, phase, meter, beats, source) = if outro {
         (a.outro_bpm, a.outro_bpm_confidence, a.outro_beat_offset_ms, a.outro_stability, a.outro_downbeat_phase, a.outro_beats_per_bar, &a.outro_beats, a.outro_grid_source)
@@ -345,7 +346,7 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
         return (end, by, curve);
     }
     let (end, by) = match &curve {
-        Some(c) => match c.holds(bars).then(|| from_curve(c)).flatten() {
+        Some(c) => match c.held(!outro, bars).and_then(|c| from_curve(&c)) {
             Some(w) => (w, Gridded::Beats),
             None => (unspanned(TrackAnalysis { bpm_confidence: 0.0, stability: 0.0, ..measured.unwrap_or_else(|| a.clone()) }), Gridded::Measured),
         },

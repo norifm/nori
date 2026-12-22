@@ -36,6 +36,8 @@ const HOLD_MAX_FILLED: f64 = 0.2;
 const HOLD_MIN_SURE: f64 = 0.5;
 const HOLD_SCATTER_MS: f64 = 15.0;
 const HOLD_TEMPO_CHANGE: f64 = 0.06;
+/// The fewest bars of one tempo worth mixing over in an end that does not keep to it throughout.
+const RUN_MIN_BARS: usize = 8;
 /// A song slows to its end when its last bar is this much slower than the bars before its last four.
 const SLOWS_BY: f64 = 0.03;
 /// Where slowing starts: the first beat this much slower than before.
@@ -120,6 +122,39 @@ impl Curve {
             && (sure as f64) >= HOLD_MIN_SURE * (n - filled) as f64
             && self.scatter_ms() <= HOLD_SCATTER_MS
             && self.steady(meter)
+    }
+
+    /// The beats the next song can follow: all of them where they hold; else the run of one tempo nearest the edge of
+    /// the song (`first`, its opening), drawn anew. A band stopping, slowing or losing the beat for a bar somewhere in
+    /// its last minute says nothing of the bars around it.
+    pub fn held(&self, first: bool, meter: usize) -> Option<Curve> {
+        if self.holds(meter) {
+            return Some(self.clone());
+        }
+        let run = |(from, to): (usize, usize)| {
+            let mut points = self.points[from..=to].to_vec();
+            smooth(&mut points);
+            Some(Curve { points }).filter(|c| c.holds(meter))
+        };
+        let mut runs = self.runs(meter).into_iter().filter(|(from, to)| to - from >= RUN_MIN_BARS * meter);
+        if first { runs.find_map(run) } else { runs.rev().find_map(run) }
+    }
+
+    /// The longest runs of beats, first to last, over which the tempo changes by [`HOLD_TEMPO_CHANGE`] at most within
+    /// any four bars.
+    fn runs(&self, meter: usize) -> Vec<(usize, usize)> {
+        let most = HOLD_TEMPO_CHANGE.ln_1p();
+        let m = self.points.len() - 1;
+        let (mut runs, mut from) = (Vec::new(), 0);
+        for j in 1..m {
+            let apart = (from.max(j.saturating_sub(4 * meter))..j).rev().find(|&i| (self.ibi(j) / self.ibi(i)).ln().abs() > most);
+            if let Some(i) = apart {
+                runs.push((from, j));
+                from = i + 1;
+            }
+        }
+        runs.push((from, m));
+        runs
     }
 
     /// Whether the beats keep to one tempo, however loose: see [`HOLD_TEMPO_CHANGE`].
@@ -489,6 +524,37 @@ mod tests {
         assert!(c.holds(4), "scatter {:.1} ms, change {:.3}", c.scatter_ms(), c.tempo_change(16));
         let wild = Curve::of(&beats(drift(150.0, 16.0))).expect("a curve");
         assert!(!wild.holds(4), "change {:.3}", wild.tempo_change(16));
+    }
+
+    /// A band stopping for a moment, or slowing at the very end, keeps the steady bars on the side of the mix. One
+    /// steady for a few bars only has none.
+    #[test]
+    fn the_steady_bars_next_to_the_mix_are_kept() {
+        let (mut t, mut times) = (1_000.0, Vec::new());
+        for k in 0..140 {
+            times.push(t);
+            t += match k {
+                59 => 1_170.0,
+                125.. => 500.0 + 25.0 * (k - 124) as f64,
+                _ => 500.0,
+            };
+        }
+        let c = Curve::of(&beats(times.iter().copied())).expect("a curve");
+        assert!(!c.holds(4));
+        let span = |first| {
+            let run = c.held(first, 4).expect("a run");
+            assert!((run.period(first, 16) - 500.0).abs() < 2.0);
+            (run.points[0].heard_ms, run.points[run.points.len() - 1].heard_ms)
+        };
+        let (opening, ending) = (span(true), span(false));
+        assert!(opening.0 == times[0] && opening.1 <= times[59] && opening.1 >= times[52], "{opening:?}");
+        assert!(ending.0 >= times[60] && ending.0 <= times[67] && ending.1 >= times[122] && ending.1 <= times[130], "{ending:?}");
+        let wandering = Curve::of(&beats((0..120).scan(0.0, |t, k| {
+            *t += if k / 12 % 2 == 0 { 500.0 } else { 600.0 };
+            Some(*t)
+        })))
+        .expect("a curve");
+        assert!(wandering.held(false, 4).is_none());
     }
 
     /// An ending slowing over its last bars is found where it starts slowing; a steady one is not.
