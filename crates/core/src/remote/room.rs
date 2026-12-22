@@ -1152,7 +1152,7 @@ impl Remote {
         }
         let Some(member) = self.inner.lock().room_jam.as_ref().and_then(|r| r.guests.get(&from).map(|g| g.member.id.clone())).filter(|m| m == id) else { return };
         match said {
-            JamSaid::Command { id, op, at } if self.outlived(&op, at) => {
+            JamSaid::Command { id, op, at } if self.outlived(&member, &op, at) => {
                 self.jam_tell(Some(from), &JamSaid::Ack { to: member, id, refusal: None });
             }
             JamSaid::Command { id, op, .. } => {

@@ -1374,6 +1374,9 @@ struct Inner {
     /// ([`Remote::outlived`]).
     commanded: i64,
     woken: i64,
+    /// How far behind this one each controller's wall clock stood at its last command, in ms: the way
+    /// here is in it, and so is a clock that is wrong.
+    behind: HashMap<String, i64>,
     /// The latest commands taken, by sender and id: one sent again (its door's answer lost, then sent
     /// through the group's room) is answered without being carried out twice.
     taken: VecDeque<Obeyed>,
@@ -4678,17 +4681,22 @@ impl Remote {
 
     /// Whether a command said at `at`, by its sayer's clock, waited in this device's connection while it
     /// slept and is too old to carry out: a computer must not start to play when it is opened. A song
-    /// asked for in a jam waits for its host anyway. Clocks can be wrong, so only what is heard right
-    /// after a silence is judged by them.
-    fn outlived(&self, op: &Op, at: Option<i64>) -> bool {
+    /// asked for in a jam waits for its host anyway. Clocks can be wrong: only what is heard right after
+    /// a silence is judged, by how far behind `from`'s clock stood before.
+    fn outlived(&self, from: &str, op: &Op, at: Option<i64>) -> bool {
+        let Some(at) = at else { return false };
         let now = self.tasks.unix_ms();
         let mut i = self.inner.lock();
         if now - i.commanded > OUTLIVED_MS {
             i.woken = now;
         }
         i.commanded = now;
-        now - i.woken < WOKEN_MS && at.is_some_and(|at| now - at > OUTLIVED_MS)
-            && !matches!(op, Op::Request { .. } | Op::Page { .. } | Op::Clock { .. })
+        let behind = now - at;
+        if now - i.woken < WOKEN_MS && behind - i.behind.get(from).copied().unwrap_or(0) > OUTLIVED_MS {
+            return !matches!(op, Op::Request { .. } | Op::Page { .. } | Op::Clock { .. });
+        }
+        i.behind.insert(from.to_string(), behind);
+        false
     }
 
     fn answer_to(&self, via: Via, to: String, body: Body) {
@@ -5536,7 +5544,7 @@ impl Remote {
             self.out(Out::send(Link::Group(device), outgoing));
         }
         for (from, at, (id, op)) in commands {
-            if self.outlived(&op, at) {
+            if self.outlived(&from, &op, at) {
                 self.answer_to(Via::Group, from, Body::Ack { id, refusal: None });
             } else {
                 self.obey(Via::Group, from, id, op, received);

@@ -564,7 +564,8 @@ A computer that sleeps can keep its connection, and the sync server need not not
 command run out is treated as if it had left: listed for 10 more seconds, then gone, with the controls
 back on this device. Any word of it brings it back. Commands carry the time they were said. A device
 that wakes acknowledges those older than 30 seconds without carrying them out, so a laptop does not
-start to play when it is opened (`Remote::outlived`).
+start to play when it is opened (`Remote::outlived`). Wall clocks can be wrong, so a sender is judged by
+how far behind its clock stood at its last command.
 
 `remote_say` sends whether a remote is attached or not, so a stopped remote's `Gone` still goes. Each
 `Here` and `Gone` carries the remote's `instance`. A remote made again at once, for another profile, may

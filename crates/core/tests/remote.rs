@@ -3578,6 +3578,32 @@ fn a_computer_that_sleeps_leaves_the_list_and_does_not_obey_late() {
     relay.close();
 }
 
+/// A controller whose clock is wrong is obeyed once its clock is known, also after a silence.
+#[test]
+fn a_controller_with_a_wrong_clock_is_obeyed() {
+    let relay = Relay::new();
+    let phone = Puppet::new(&relay, "phone");
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1", "s2"], 0);
+    desk.remote.clone().serve(true);
+    phone.here(DeviceState::default());
+    desk.until("the phone", |r| (!r.devices().is_empty()).then_some(()));
+    let press = |id: u64, op: Op| {
+        let at = Some(relay.sim.unix_ms() - 10 * 60 * 1000);
+        phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: Body::Command { id, op: Box::new(op) }, at });
+        eventually(&relay, "its answer", || phone.answers().iter().any(|(answered, _)| *answered == id));
+        desk.ops.try_recv().ok()
+    };
+    assert_eq!(press(1, Op::Next), None, "it could have waited 10 minutes");
+    relay.sim.pass(Duration::from_secs(6));
+    assert_eq!(press(2, Op::Next), Some(Op::Next), "pressed again, it did not");
+    for id in 3..6 {
+        relay.sim.pass(Duration::from_secs(300));
+        assert_eq!(press(id, Op::Pause), Some(Op::Pause), "after a silence too");
+    }
+    relay.close();
+}
+
 /// A device slower to answer than a press shows is not lost: it obeys, and stays listed all along.
 #[test]
 fn a_device_slow_to_answer_stays_listed() {
