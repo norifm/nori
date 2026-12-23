@@ -254,6 +254,8 @@ pub struct Core {
     import_files: Mutex<Option<copies::ImportFiles>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// The artists of a group found to be one, by the one a page was opened for ([`Client::read_each_artist`]).
+    artist_twins: Mutex<std::collections::HashMap<ItemKey, sources::ArtistTwins>>,
     /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
     imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
@@ -399,6 +401,7 @@ impl Core {
             first_songs: Mutex::default(),
             import_files: Mutex::default(),
             album_lists: Mutex::default(),
+            artist_twins: Mutex::default(),
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
@@ -735,6 +738,16 @@ impl Core {
         let c = self.db.lock();
         c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
         self.stale_kept(prefix);
+        Ok(())
+    }
+
+    /// Kept answers whose key starts with `prefix` are over, a random draw's and a Home's too: asked again
+    /// at the next read, and shown until then.
+    pub(crate) fn cache_over(&self, prefix: &str) -> Result<()> {
+        let c = self.db.lock();
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", rusqlite::params![prefix, cache_policy::DRAW_OVER])?;
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = cache_policy::DRAW_OVER);
+        self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

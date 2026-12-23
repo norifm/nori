@@ -47,8 +47,9 @@ impl Client {
     pub async fn queue_favourites(self: Arc<Self>, marked: Arc<dyn StarsShown>) {
         let own = (!self.core.is_group()).then(|| (None, self.clone()));
         let sources = own.into_iter().chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        let queued: std::collections::HashSet<Option<String>> = self.core.session.store(|s| s.songs.keys().map(|k| k.source.clone()).collect());
         // A paired device's library is asked only when shown: its songs carry their marks already.
-        self.favourites_asked(sources.filter(|(_, c)| c.core.rules().stars && !c.core.provider.read().hosted).collect(), marked).await
+        self.favourites_asked(sources.filter(|(id, c)| queued.contains(id) && c.core.rules().stars && !c.core.provider.read().hosted).collect(), marked).await
     }
 
     /// [`Client::queue_favourites`] of the sources it could not reach, asked as the network comes back:
@@ -65,8 +66,12 @@ impl Client {
     /// reached is kept for [`Client::queue_favourites_missed`]. `marked` is told once one answered.
     async fn favourites_asked(&self, sources: Vec<(Option<String>, Arc<Client>)>, marked: Arc<dyn StarsShown>) {
         let mut listed = false;
-        for (source, c) in sources {
-            match c.refresh(Read::StarredItems, None, None).await {
+        let asks = sources.into_iter().map(|(source, c)| async move {
+            let answer = c.refresh(Read::StarredItems, None, None).await;
+            (source, c, answer)
+        });
+        for (source, c, answer) in futures_util::future::join_all(asks).await {
+            match answer {
                 Ok(_) => {
                     self.core.correct_queued(&source, &c.core, c.core.provider().lists_all_favorites());
                     listed = true;
@@ -122,12 +127,29 @@ impl Client {
 
     /// What playing the artist plays ([`Client::artist_page_songs`]), from the cached artist page if any.
     pub async fn artist_songs_of(&self, artist_id: String) -> NetResult<Vec<Song>> {
-        let Some(Page::ArtistPage { v }) = self.cached_or_fetched(Read::ArtistById { id: artist_id }).await? else { return Ok(Vec::new()) };
+        let read = Read::ArtistById { id: artist_id };
+        let page = match self.cached_or_fetched(read.clone()).await {
+            Err(e) if e.unserved() => self.indexed_page(&read)?.ok_or(e)?,
+            page => match page? {
+                Some(page) => page,
+                None => return Ok(Vec::new()),
+            },
+        };
+        let Page::ArtistPage { v } = page else { return Ok(Vec::new()) };
         Ok(self.artist_page_songs(v).await)
     }
 
-    /// What playing album `id` plays, asked of the server now.
+    /// What playing album `id` plays: its page read a moment ago, or all of it the offline index holds, else
+    /// asked of the server now.
     pub async fn album_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
+        let page = Read::AlbumById { id: id.clone() };
+        let stored = self.read_stored(page.clone())?;
+        if let (true, Some(Page::AlbumPage { v })) = (stored.fresh, stored.page) {
+            return Ok(v.songs);
+        }
+        if let Some(Page::AlbumPage { v }) = self.page_ahead(&page)? {
+            return Ok(v.songs);
+        }
         Ok(match self.read_now(Read::AlbumSongs { id }).await? {
             Page::Songs { v } => v,
             Page::AlbumPage { v } => v.songs,
@@ -277,8 +299,12 @@ impl Client {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
 
-    /// What playing playlist `id` plays, asked of the server now.
+    /// What playing playlist `id` plays: its page read a moment ago, else asked of the server now.
     pub async fn playlist_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
+        let stored = self.read_stored(Read::PlaylistById { id: id.clone() })?;
+        if let (true, Some(Page::PlaylistPage { v })) = (stored.fresh, stored.page) {
+            return Ok(v.songs);
+        }
         Ok(playlist_songs(self.read_now(Read::PlaylistSongs { id }).await?))
     }
 
@@ -318,8 +344,12 @@ impl Client {
         if !self.core.is_group() {
             return Ok(self.offer_of(self.queue_pulled().await?, playing, shown, None));
         }
-        for (id, c) in self.core.others() {
-            let Ok(page) = c.queue_pulled().await else { continue };
+        let asks = self.core.others().into_iter().map(|(id, c)| async move {
+            let page = c.queue_pulled().await;
+            (id, c, page)
+        });
+        for (id, c, page) in futures_util::future::join_all(asks).await {
+            let Ok(page) = page else { continue };
             if let Some(offer) = c.offers(playing).then(|| self.offer_of(page, playing, shown.clone(), Some((&id, &c)))).flatten() {
                 return Ok(Some(offer));
             }
@@ -382,14 +412,33 @@ impl Client {
     async fn refresh(&self, read: Read, stored_digest: Option<u64>, parts: Option<crate::cache_policy::Parts>) -> NetResult<Option<Page>> {
         // Asked while another read of the page is on its way (Home and a widget at a profile's opening), it
         // waits for that answer: a plugin answers one call at a time, so asking again would wait twice.
-        let turn = self.turn(&read).await;
-        if turn.as_ref().is_some_and(|t| t.waited) {
+        use crate::cache_policy::Asked;
+        let mut turn = self.turn(&read).await;
+        if let Some(t) = turn.as_ref().filter(|t| t.waited) {
             let now = self.read_stored(read.clone())?;
-            if now.fresh {
+            // A page with a provider's items is never fresh, but it came this moment.
+            let came = matches!(t.heard(), Asked::Came(at) if *at == self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed));
+            if now.fresh || came && now.page.is_some() {
                 return Ok(now.page.filter(|_| now.digest != stored_digest));
             }
         }
-        match self.read_fetch(read, stored_digest, parts).await {
+        // Nor does each in the row wait out the same unreachable server.
+        let failed = turn.as_ref().and_then(|t| if let Asked::Failed(e) = t.heard() { Some(e.clone()) } else { None });
+        let answer = match failed {
+            Some(e) => Err(e),
+            None => {
+                let answer = self.read_fetch(read, stored_digest, parts).await;
+                if let Some(t) = &mut turn {
+                    t.tell(match &answer {
+                        Ok(_) => Asked::Came(self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed)),
+                        Err(e) if e.outcome() == nori_net::transport::Outcome::Offline => Asked::Failed(e.clone()),
+                        Err(_) => Asked::Nothing,
+                    });
+                }
+                answer
+            }
+        };
+        match answer {
             Err(e) if stored_digest.is_some() && !matches!(e, crate::transport::NetError::Api { .. }) => Ok(None),
             other => other,
         }
@@ -456,7 +505,7 @@ impl Client {
         }
         let answer = match answer {
             // No answer came, and nothing kept was shown: all the offline index holds of it.
-            Err(e) if !shown && e.outcome() == nori_net::transport::Outcome::Offline => match self.indexed_page(&read)? {
+            Err(e) if !shown && e.unserved() => match self.indexed_page(&read)? {
                 Some(page) => Ok(Some(page)),
                 None => Err(e),
             },
@@ -692,6 +741,91 @@ pub(crate) mod tests {
         let (before, pages) = read(Read::ArtistById { id: "ar3".into() }, &artist(""));
         assert!(before == 1 && matches!(&pages[0], Page::ArtistPage { v } if v.filling), "it listed a provider's album: {pages:?}");
         assert_eq!(read(Read::AlbumById { id: "other".into() }, &album_answer("other")).0, 0, "whose songs it may add to an album too");
+    }
+
+    /// Playing an artist asks a server for none of the albums the index holds whole, and with the server
+    /// out of reach plays what the index has, asking it once, not once an album.
+    #[test]
+    fn an_artist_plays_from_the_offline_index() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let album = |id: &str, songs: u32| crate::Album { id: id.into(), name: id.into(), artist_id: Some("ar1".into()), song_count: songs, ..Default::default() };
+        let song = |id: &str, album: &str| Song { id: id.into(), title: id.into(), album_id: Some(album.into()), artist_id: Some("ar1".into()), ..Default::default() };
+        let artist = crate::Artist { id: "ar1".into(), name: "Arca".into(), ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &[artist], &[album("one", 1), album("two", 1), album("part", 3), album("rest", 3)], &[song("a", "one"), song("b", "two"), song("c", "part"), song("d", "rest")]).unwrap();
+        let listed = r#"{"id":"one","name":"one","songCount":1},{"id":"two","name":"two","songCount":1},{"id":"part","name":"part","songCount":3}"#;
+        wire.route("getArtist", &format!(r#"{{"subsonic-response":{{"status":"ok","artist":{{"id":"ar1","name":"Arca","album":[{listed}]}}}}}}"#));
+        wire.route("getAlbum", r#"{"subsonic-response":{"status":"ok","album":{"id":"part","name":"part","song":[{"id":"c","title":"c","isDir":false},{"id":"c2","title":"c2","isDir":false}]}}}"#);
+        let plays = || block(c.artist_songs_of("ar1".into())).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let asked = |part: &str| wire.asked().iter().filter(|u| u.contains(part)).count();
+        assert_eq!(plays(), ["a", "b", "c", "c2"]);
+        assert_eq!(asked("getAlbum"), 1, "only the album the index has a part of");
+
+        let (c2, wire2) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        crate::db::index(&mut c2.core.db.lock(), &[crate::Artist { id: "ar1".into(), name: "Arca".into(), ..Default::default() }], &[album("part", 3), album("rest", 3)], &[song("c", "part"), song("d", "rest")]).unwrap();
+        wire2.fail(FailureKind::Timeout);
+        wire2.fail(FailureKind::Timeout);
+        let mut away = block(c2.artist_songs_of("ar1".into())).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+        away.sort();
+        assert_eq!(away, ["c", "d"]);
+        assert!(wire2.asked().len() <= 3, "{:?}", wire2.asked());
+    }
+
+    /// Reads waiting in a row for one page end with the read they waited for: its answer, though a page with
+    /// a provider's items is never fresh, or its failure, not each waiting out the same dead server.
+    #[test]
+    fn readers_in_a_row_share_an_answer_and_a_failure() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        *wire.pends.lock() = true;
+        let read = || c.cached_or_fetched(Read::AlbumById { id: "al".into() });
+        wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"al","song":[{"id":"ext-deezer-song-1","title":"x","isDir":false}]}}}"#);
+        let (a, b) = block(futures_util::future::join(read(), read()));
+        assert!(a.unwrap().is_some() && b.unwrap().is_some());
+        assert_eq!(wire.asked().len(), 1, "one request for both");
+
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        *wire.pends.lock() = true;
+        let read = || c.cached_or_fetched(Read::AlbumById { id: "al".into() });
+        wire.fail(FailureKind::Timeout);
+        let (a, b, d) = block(futures_util::future::join3(read(), read(), read()));
+        assert!(a.is_err() && b.is_err() && d.is_err());
+        assert_eq!(wire.asked().len(), 1, "one wait for all");
+        wire.fail(FailureKind::Timeout);
+        assert!(block(read()).is_err());
+        assert_eq!(wire.asked().len(), 2, "a later reader asks anew");
+    }
+
+    /// Behind a proxy a stopped server answers 502: a page the index holds opens as when nothing answers.
+    #[test]
+    fn a_server_down_behind_its_proxy_opens_pages_from_the_index() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let song = Song { id: "one".into(), title: "one".into(), album_id: Some("al".into()), ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &[], &[crate::Album { id: "al".into(), name: "Arca".into(), song_count: 2, ..Default::default() }], &[song]).unwrap();
+        wire.answers.lock().push_back(Ok((502, b"<html>Bad Gateway</html>".to_vec())));
+        let mut last = None;
+        block(c.read_each(Read::AlbumById { id: "al".into() }, |p| last = Some(p))).unwrap();
+        assert!(matches!(last, Some(Page::AlbumPage { v }) if v.songs.len() == 1));
+    }
+
+    /// A refresh of Home that finds no server leaves what was kept on the page, and for the next start.
+    #[test]
+    fn a_refresh_that_fails_keeps_the_pages() {
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let read = || Read::AlbumList { kind: crate::browse::AlbumSort::Random, size: 2, offset: 0, genre: None };
+        let albums = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{id}","name":"{id}"}}]}}}}}}"#);
+        let shown = || {
+            let mut pages = Vec::new();
+            block(c.read_each(read(), |p| pages.push(p.albums().into_iter().map(|a| a.id).collect::<String>()))).map(|()| pages)
+        };
+        wire.answer(&albums("one"));
+        assert_eq!(shown().unwrap(), ["one"]);
+        c.drop_cached(crate::browse::home_refresh_drops()).unwrap();
+        wire.fail(FailureKind::Connect);
+        assert_eq!(shown().unwrap(), ["one"], "asked, and kept");
+        wire.answer(&albums("two"));
+        assert_eq!(shown().unwrap(), ["one", "two"], "a new draw once it answers");
     }
 
     /// A server's sync keeps its playlists for the offline index: offline, a playlist opens and plays from

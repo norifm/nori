@@ -525,8 +525,12 @@ impl Client {
         let mut lists = Vec::new();
         let mut failed = None;
         let own = std::iter::once((None, self)).filter(|(_, c)| !c.core.is_group());
-        for (id, c) in own.chain(others.iter().map(|(id, c)| (Some(id.clone()), &**c))) {
-            match c.genre_songs_own(genre.clone()).await {
+        let asks = own.chain(others.iter().map(|(id, c)| (Some(id.clone()), &**c))).map(|(id, c)| {
+            let ask = c.genre_songs_own(genre.clone());
+            async move { (id, c, ask.await) }
+        });
+        for (id, c, answer) in futures_util::future::join_all(asks).await {
+            match answer {
                 Ok(songs) => lists.push(Sourced { kind: c.core.holds(), items: crate::sources::songs_of_source(songs, &id) }),
                 Err(e) => failed = failed.or(Some(e)),
             }

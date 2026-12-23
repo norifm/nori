@@ -309,6 +309,16 @@ impl NetError {
         }
     }
 
+    /// The server is not there to answer: out of reach, down behind its proxy (502, 503), too busy, or a
+    /// captive portal's page in its place. What the device knows of its library stands in for it then.
+    pub fn unserved(&self) -> bool {
+        match self {
+            NetError::Http { status } => *status >= 500 || matches!(status, 408 | 429),
+            NetError::Parse { .. } => true,
+            e => e.outcome() == Outcome::Offline,
+        }
+    }
+
     /// The request never left: the next try cannot be a repeat.
     pub fn nothing_sent(&self) -> bool {
         use FailureKind::*;

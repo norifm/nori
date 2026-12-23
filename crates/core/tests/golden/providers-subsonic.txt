@@ -1404,7 +1404,7 @@ asked unstar&id=s2
 kept FsFFsFssFFFFssFFFFFF
 stored StarredItems: starred [ar1*] [] [s1*/200,s9*/90] 2 #d2ef8b7a38c4e784 digest=true fresh=false
 == Home's refresh drops the lists
-kept -----FssFFF-s-FFFFFs
+kept sssssFssFFFsssFFFFFs
 == a page the server no longer has is dropped
 read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2/180] #6b18028fee167518

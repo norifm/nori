@@ -14,6 +14,8 @@ use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, Serv
 
 /// Ping timeout for the first address before falling back to the second.
 const ADDRESS_PROBE_MS: u32 = 2_500;
+/// How much longer the first address has once the second answered.
+const ADDRESS_GRACE_MS: u32 = 400;
 
 /// Tries the server puts off before a queued write is dropped, counted [`TRY_SPACING_MS`] apart.
 const MOST_TRIES: i64 = 10;
@@ -97,6 +99,20 @@ pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)>
 async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) -> NetResult<()> {
     wire::parse(&transport::get(transport, server.url("ping", &[]), timeout_ms).await?)?;
     Ok(())
+}
+
+/// Whether the `first` address answers. Both are asked: away from home a dead first one is not waited for
+/// once the `second` has answered, but for a moment more, as the first is the better one where both do.
+async fn first_answers(transport: &dyn Transport, first: &api::Server, second: &api::Server) -> bool {
+    use futures_util::future::{select, Either};
+    let asked = std::pin::pin!(ping(transport, first, ADDRESS_PROBE_MS));
+    match select(asked, std::pin::pin!(ping(transport, second, ADDRESS_PROBE_MS))).await {
+        Either::Left((answer, _)) => answer.is_ok(),
+        Either::Right((Err(_), asked)) => asked.await.is_ok(),
+        Either::Right((Ok(()), asked)) => match select(asked, std::pin::pin!(ping(transport, first, ADDRESS_GRACE_MS))).await {
+            Either::Left((answer, _)) | Either::Right((answer, _)) => answer.is_ok(),
+        },
+    }
 }
 
 /// Verifies a profile before it is kept, opening nothing: pings its address, else `alt_url`. On error 41
@@ -344,9 +360,7 @@ impl Client {
     /// only when nothing of it was sent.
     pub(super) async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32) -> NetResult<Vec<u8>> {
         let p = self.scoped(endpoint, params);
-        if self.on_second_address() && *self.second_on.lock() != (self.nets)() {
-            self.choose_address().await;
-        }
+        self.address_chosen().await;
         match self.get(endpoint, &p, timeout_ms).await {
             Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {
                 if !self.choose_address().await {
@@ -401,7 +415,12 @@ impl Client {
     /// Pings the first address briefly and uses the second if it does not answer. Called on foreground,
     /// after failures, and on the second address once the device's networks changed. Returns whether the
     /// address changed.
+    ///
+    /// A group has no address of its own: each member's is chosen.
     pub async fn choose_address(&self) -> bool {
+        if self.core.is_group() {
+            return self.members_addressed().await;
+        }
         let (url, alt) = {
             let p = self.profile.read();
             (p.url.clone(), p.alt_url.clone())
@@ -409,10 +428,10 @@ impl Client {
         if blank(&alt) {
             return false;
         }
-        let probe = self.core.server.read().rebased(&url);
+        let (first, second) = (self.core.server.read().rebased(&url), self.core.server.read().rebased(&alt));
         let nets = (self.nets)();
-        let first_answers = ping(&*self.transport, &probe, ADDRESS_PROBE_MS).await.is_ok();
-        *self.second_on.lock() = if first_answers { Vec::new() } else { nets };
+        let first_answers = first_answers(&*self.transport, &first, &second).await;
+        *self.chosen_on.lock() = Some(nets);
         self.core.use_address(if first_answers { url } else { alt });
         let changed = self.second.swap(!first_answers, Ordering::Relaxed) == first_answers;
         if changed {
@@ -439,6 +458,25 @@ impl Client {
 }
 
 impl Client {
+    /// Chooses the address before the first request, and again once the device's networks changed: a home
+    /// address asked from elsewhere answers nothing until its connecting times out, 10 s later. Requests
+    /// made meanwhile wait for the one choice.
+    async fn address_chosen(&self) {
+        if blank(&self.profile.read().alt_url) || self.chosen_on.lock().as_ref() == Some(&(self.nets)()) {
+            return;
+        }
+        let _one = self.choosing.lock().await;
+        if self.chosen_on.lock().as_ref() != Some(&(self.nets)()) {
+            self.choose_address().await;
+        }
+    }
+
+    /// Boxed: a member's choice is the same function as the group's.
+    fn members_addressed(&self) -> futures_util::future::BoxFuture<'_, bool> {
+        let members = self.core.others();
+        Box::pin(async move { futures_util::future::join_all(members.iter().map(|(_, c)| c.choose_address())).await.contains(&true) })
+    }
+
     pub(crate) async fn flush_writes(&self) -> NetResult<()> {
         if self.core.is_group() {
             return self.members_flushed().await;
@@ -865,6 +903,34 @@ mod tests {
         fake.fail(FailureKind::Timeout);
         let (_, during) = block(futures_util::future::join(c.choose_address(), async { c.core.url_prefix("stream") }));
         assert!(during.starts_with("https://wan.example/"), "{during}");
+    }
+
+    /// The first requests of an opening page wait for one choice of address, not each for a home address
+    /// that answers nothing here until its connecting times out; at home the first address is asked at once.
+    #[test]
+    fn the_address_is_chosen_before_the_first_request() {
+        let open = || {
+            let (c, fake) = client(two_addresses());
+            *c.chosen_on.lock() = None;
+            *fake.pends.lock() = true;
+            (c, fake)
+        };
+        let (c, fake) = open();
+        fake.route("lan:4533/rest/ping", "");
+        fake.route("wan.example", OK);
+        block(futures_util::future::join(c.fetch("getGenres", vec![]), c.fetch("getArtists", vec![]))).0.unwrap();
+        let asked = fake.asked();
+        let on = |part: &str| asked.iter().filter(|u| u.contains(part)).count();
+        assert_eq!((on("lan:4533/rest/getGenres"), on("lan:4533/rest/getArtists")), (0, 0), "{asked:?}");
+        assert_eq!((on("wan.example/rest/getGenres"), on("wan.example/rest/getArtists"), on("wan.example/rest/ping")), (1, 1, 1), "one choice for both");
+
+        let (c, fake) = open();
+        fake.route("lan:4533", OK);
+        fake.route("wan.example", OK);
+        block(c.fetch("getGenres", vec![])).unwrap();
+        block(c.fetch("getGenres", vec![])).unwrap();
+        assert!(!c.on_second_address());
+        assert_eq!(fake.asked().iter().filter(|u| u.contains("lan:4533/rest/ping")).count(), 1, "chosen once on a network");
     }
 
     thread_local! {

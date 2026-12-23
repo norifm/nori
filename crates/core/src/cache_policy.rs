@@ -32,7 +32,7 @@ const BROWSE: i64 = 2 * MINUTE;
 /// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
 /// When a random draw that is over was kept: never fresh, whatever its window.
-const DRAW_OVER: i64 = -1;
+pub(crate) const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
 /// How long a saved provider page is shown before its source answers again.
@@ -442,12 +442,35 @@ fn merged(mut shown: Vec<FeedShelf>, fresh: Vec<FeedShelf>) -> Vec<FeedShelf> {
 
 /// The reads on their way to the source, by kept key ([`Client::turn`]).
 #[derive(Default)]
-pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<()>>>>);
+pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<Asked>>>>);
+
+/// How the last read of a page's row of reads ended; those in the row waited for it.
+#[derive(Default)]
+pub(crate) enum Asked {
+    #[default]
+    Nothing,
+    /// It came, and is kept as of this revision of the kept pages.
+    Came(u64),
+    /// The source could not be reached.
+    Failed(crate::transport::NetError),
+}
 
 /// A read's turn to ask the source, and whether it waited for another read of its page.
 pub(crate) struct Turn {
-    _held: futures_util::lock::OwnedMutexGuard<()>,
+    held: futures_util::lock::OwnedMutexGuard<Asked>,
     pub(crate) waited: bool,
+}
+
+impl Turn {
+    /// How the read waited for ended.
+    pub(crate) fn heard(&self) -> &Asked {
+        if self.waited { &self.held } else { &Asked::Nothing }
+    }
+
+    /// Tells the reads waiting how this one ended.
+    pub(crate) fn tell(&mut self, asked: Asked) {
+        *self.held = asked;
+    }
 }
 
 /// A page kept in memory for the session, when it came and its digest.
@@ -761,15 +784,15 @@ impl Client {
             match asking.get(&key).and_then(std::sync::Weak::upgrade) {
                 Some(lock) => lock,
                 None => {
-                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(()));
+                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(Asked::Nothing));
                     asking.insert(key, std::sync::Arc::downgrade(&lock));
                     lock
                 }
             }
         };
         Some(match lock.clone().try_lock_owned() {
-            Some(held) => Turn { _held: held, waited: false },
-            None => Turn { _held: lock.lock_owned().await, waited: true },
+            Some(held) => Turn { held, waited: false },
+            None => Turn { held: lock.lock_owned().await, waited: true },
         })
     }
 
@@ -872,7 +895,7 @@ impl Client {
     /// comes, an item's page as the offline index holds it ([`Client::indexed_page`]).
     pub(crate) async fn read_now_own(&self, read: Read) -> NetResult<Page> {
         match self.read_now_parts(read.clone(), None).await {
-            Err(e) if e.outcome() == nori_net::transport::Outcome::Offline => self.indexed_page(&read)?.ok_or(e),
+            Err(e) if e.unserved() => self.indexed_page(&read)?.ok_or(e),
             answer => answer,
         }
     }

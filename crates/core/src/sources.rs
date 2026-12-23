@@ -92,6 +92,11 @@ impl Core {
         self.provider().holds()
     }
 
+    /// What `source` holds ([`Core::holds`]).
+    fn holds_in(&self, source: &Option<String>) -> SourceKind {
+        source.as_ref().and_then(|id| self.source(id)).map_or_else(|| self.holds(), |c| c.core.holds())
+    }
+
     /// What may be done with an item of `source`: that source's rules; None for a source the profile does
     /// not have (any more).
     pub fn rules_of(&self, source: &Option<String>) -> Option<crate::browse::ProfileRules> {
@@ -300,6 +305,29 @@ fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
     })
 }
 
+/// Of an artist of a group: in each source searched, the ids of the artists that are the same one.
+pub(crate) type ArtistTwins = Vec<(Option<String>, Vec<String>)>;
+/// Their pages, by source, in the profile's order.
+type Twins = (Option<String>, Vec<Sourced<crate::ArtistDetail>>);
+
+/// `opened`, an artist's page of `source` (which holds `kind`), and `twins`' as one page, in the profile's
+/// order of sources; `opened` as it is when there are none.
+fn one_artist(opened: &crate::ArtistDetail, source: &Option<String>, kind: SourceKind, twins: &[Twins]) -> crate::ArtistDetail {
+    if twins.iter().all(|(_, pages)| pages.is_empty()) {
+        return opened.clone();
+    }
+    let own = || std::iter::once((kind, opened));
+    let here = twins.iter().position(|(at, _)| at == source);
+    let mut parts: Vec<(SourceKind, &crate::ArtistDetail)> = if here.is_none() { own().collect() } else { Vec::new() };
+    for (at, (_, pages)) in twins.iter().enumerate() {
+        parts.extend(own().filter(|_| here == Some(at)));
+        parts.extend(pages.iter().map(|p| (p.kind, &p.items)));
+    }
+    let albums = merged(parts.iter().map(|(kind, d)| Sourced { kind: *kind, items: d.albums.clone() }).collect());
+    let songs = merged(parts.iter().map(|(kind, d)| Sourced { kind: *kind, items: d.songs.clone() }).collect());
+    crate::ArtistDetail { filling: opened.filling, ..crate::ArtistDetail::new(opened.artist.clone(), albums, songs) }
+}
+
 /// `read` as a list of albums read a page at a time: its first page, the page asked, and its size.
 fn album_pages(read: &Read) -> Option<(Read, usize, usize)> {
     let at = |offset: i32, size: i32| (offset.max(0) as usize, size.max(0) as usize);
@@ -381,11 +409,21 @@ impl Client {
         let order = list_order(&first);
         let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
         let kept = if offset == 0 { None } else { self.core.album_lists.lock().remove(&key) };
+        // A list starts with every source's first page: asked together.
+        let mut firsts = match offset {
+            0 => futures_util::future::join_all(lanes.iter().map(|(_, c)| c.album_list_page(&first, 0, size as u32))).await.into_iter().map(Some).collect(),
+            _ => Vec::new(),
+        };
         let mut list = kept.unwrap_or_else(|| ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), order));
         let mut failed = None;
         while let Some((at, from)) = list.wants(offset + size) {
             let (id, c) = lanes[at];
-            let albums = match c.album_list_page(&first, from, size as u32).await {
+            let asked = if from == 0 { firsts.get_mut(at).and_then(Option::take) } else { None };
+            let answer = match asked {
+                Some(answer) => answer,
+                None => c.album_list_page(&first, from, size as u32).await,
+            };
+            let albums = match answer {
                 Ok(page) => page.map(|p| match id {
                     Some(id) => stamped(p, id),
                     None => p,
@@ -417,32 +455,41 @@ impl Client {
             return Ok(());
         }
         let mut latest: Vec<Option<Sourced<Page>>> = Vec::new();
-        let mut fresh = true;
         let own = self.read_stored(read.clone())?;
-        fresh &= own.fresh;
-        let mut digests = vec![own.digest];
+        // Each source's page as kept: its digest, and whether it is fresh.
+        let mut kept = vec![(own.digest, own.fresh)];
         latest.push(own.page.map(|p| Sourced { kind: self.core.holds(), items: p }));
         for (id, c) in &others {
             let stored = c.read_stored(read.clone())?;
-            fresh &= stored.fresh;
-            digests.push(stored.digest);
+            kept.push((stored.digest, stored.fresh));
             latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
         }
         let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(&read, latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
+        let had = latest.iter().any(Option::is_some);
         if let Some(p) = shown(&latest) {
             each(p);
-        }
-        if fresh {
-            return Ok(());
         }
         let mut changed = false;
         let mut failed = None;
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        for (at, (id, c)) in sources.enumerate() {
-            match c.read_refresh(read.clone(), digests[at]).await {
+        // Those whose page is not fresh, asked together: the wait is the slowest source's, not all of theirs.
+        let mut asks: futures_util::stream::FuturesUnordered<_> = sources
+            .enumerate()
+            .filter(|(at, _)| !kept[*at].1)
+            .map(|(at, (id, c))| {
+                let ask = c.read_refresh(read.clone(), kept[at].0);
+                async move { (at, id, c, ask.await) }
+            })
+            .collect();
+        while let Some((at, id, c, answer)) = futures_util::StreamExt::next(&mut asks).await {
+            match answer {
                 Ok(Some(p)) => {
                     latest[at] = Some(Sourced { kind: c.core.holds(), items: match id { Some(id) => stamped(p, id), None => p } });
                     changed = true;
+                    // With nothing to look at yet, what came so far shows; a page that stands changes once.
+                    if !had && !asks.is_empty() {
+                        shown(&latest).into_iter().for_each(&mut each);
+                    }
                 }
                 Ok(None) => {}
                 Err(e) => failed = Some(e),
@@ -467,7 +514,7 @@ impl Client {
             return self.albums_merged(first, offset, size, others).await;
         }
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        let mut answers = Vec::new();
+        let answers;
         if let Some(show) = &mut preview {
             // Search every member together. Parts arrive in network order, but join_all
             // keeps the profile order for deduplication and ranking.
@@ -495,9 +542,11 @@ impl Client {
                 }
             };
         } else {
-            for (id, c) in sources {
-                answers.push((id, c, c.read_now_own(read.clone()).await));
-            }
+            answers = futures_util::future::join_all(sources.map(|(id, c)| {
+                let ask = c.read_now_own(read.clone());
+                async move { (id, c, ask.await) }
+            }))
+            .await;
         }
         let mut pages = Vec::new();
         let mut failed = None;
@@ -548,11 +597,13 @@ impl Client {
     /// [`Client::read_refreshed`] of a list read across the sources: the merged page once a source
     /// answered; None when none could be reached while one is kept.
     pub(crate) async fn read_refreshed_merged(&self, read: Read) -> NetResult<Option<Page>> {
-        let kept = self.read_kept(read.clone())?;
-        match self.read_now(read).await {
-            Ok(page) => Ok(Some(page)),
-            Err(_) if kept.is_some() => Ok(None),
-            Err(e) => Err(e),
+        let mut kept = self.read_kept(read.clone())?.is_some() && album_pages(&read).is_none();
+        let mut latest = None;
+        // The merged pages kept come first, and nothing after them when no source has news.
+        let answer = self.read_each(read.clone(), |p| if !std::mem::take(&mut kept) { latest = Some(p) }).await;
+        match answer {
+            Err(e) if self.read_kept(read)?.is_none() => Err(e),
+            _ => Ok(latest),
         }
     }
 
@@ -586,8 +637,9 @@ impl Client {
     pub(crate) async fn home_feed(&self) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut feed, mut failed) = (None, None);
         let others = self.core.others();
-        for (id, c) in self.with_feed(&others) {
-            match c.cached_or_fetched(Read::HomeFeed).await.map(|p| p.map(|p| stamped_in(p, id))) {
+        let asks = self.with_feed(&others).map(|(id, c)| async move { c.cached_or_fetched(Read::HomeFeed).await.map(|p| p.map(|p| stamped_in(p, id))) });
+        for answer in futures_util::future::join_all(asks).await {
+            match answer {
                 Ok(Some(Page::Feed { v })) => feed.get_or_insert_with(Vec::new).extend(v),
                 Ok(_) => {}
                 Err(e) => failed = Some(e),
@@ -667,45 +719,75 @@ impl Client {
     /// as it comes, then, once the others answered, one page with the albums and songs of every artist of
     /// the same name ([`OneItem::same`]) in every source, its own included, as merged search shows them
     /// as one; an item two of them have shows once.
+    ///
+    /// Which artists those are is remembered while the profile is open: the next time the page starts as one,
+    /// from what is kept of them, and no source is searched again.
     pub async fn read_each_artist(self: Arc<Self>, source: Option<String>, id: String, mut each: impl FnMut(Page)) -> NetResult<()> {
+        let others = self.core.others();
+        let key = crate::ItemKey { source: source.clone(), id: id.clone() };
+        let known: ArtistTwins = self.core.artist_twins.lock().get(&key).cloned().unwrap_or_default();
+        let twins_kept = self.twins_kept(&known);
         let mut opened = None;
         self.clone().read_each_in(source.clone(), Read::ArtistById { id }, |p| {
-            if let Page::ArtistPage { v } = &p {
-                opened = Some(v.clone());
-            }
-            each(p)
+            let Page::ArtistPage { v } = p else { return each(p) };
+            let page = one_artist(&v, &source, self.core.holds_in(&source), &twins_kept);
+            opened = Some(v);
+            each(Page::ArtistPage { v: page });
         })
         .await?;
         let Some(opened) = opened else { return Ok(()) };
-        let others = self.core.others();
         if others.is_empty() {
             return Ok(());
         }
-        // All asked together: one slow source holds up no other's answer.
-        let (opened, source) = (&opened, &source);
-        let sources = std::iter::once((None, self.clone())).chain(others.into_iter().map(|(id, c)| (Some(id), c)));
-        let parts = futures_util::future::join_all(sources.map(|(at, c)| async move {
-            let mut parts = Vec::new();
-            let opened_here = at == *source;
-            if opened_here {
-                parts.push(Sourced { kind: c.core.holds(), items: opened.clone() });
-            }
-            let Ok(Page::Found { v }) = c.read_now_own(Read::Search { query: opened.artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await else { return parts };
-            for same in v.artists.into_iter().filter(|a| a.same(&opened.artist) && !(opened_here && a.id == opened.artist.id)) {
-                if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: same.id }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
-                    parts.push(Sourced { kind: c.core.holds(), items: v });
+        // All asked together: one slow source holds up no other's answer. One not searched yet is; one that
+        // could not be is searched the next time.
+        let (artist, source, known) = (&opened.artist, &source, &known);
+        let sources = std::iter::once((None, self.clone())).filter(|_| !self.core.is_group()).chain(others.into_iter().map(|(id, c)| (Some(id), c)));
+        let asked = futures_util::future::join_all(sources.map(|(at, c)| async move {
+            let ids = match known.iter().find(|(source, _)| *source == at) {
+                Some((_, ids)) => ids.clone(),
+                None => match c.read_now_own(Read::Search { query: artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await {
+                    Ok(Page::Found { v }) => v.artists.into_iter().filter(|a| a.same(artist) && !(at == *source && a.id == artist.id)).map(|a| a.id).collect(),
+                    _ => return None,
+                },
+            };
+            let mut pages = Vec::new();
+            for id in &ids {
+                if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: id.clone() }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
+                    pages.push(Sourced { kind: c.core.holds(), items: v });
                 }
             }
-            parts
+            Some(((at.clone(), ids), (at, pages)))
         }))
         .await;
-        let parts: Vec<_> = parts.into_iter().flatten().collect();
-        if parts.len() > 1 {
-            let albums = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.albums.clone() }).collect());
-            let songs = merged(parts.into_iter().map(|p| Sourced { kind: p.kind, items: p.items.songs }).collect());
-            each(Page::ArtistPage { v: crate::ArtistDetail::new(opened.artist.clone(), albums, songs) });
+        let (found, twins): (ArtistTwins, Vec<_>) = asked.into_iter().flatten().unzip();
+        self.core.artist_twins.lock().insert(key, found);
+        let page = one_artist(&opened, source, self.core.holds_in(source), &twins);
+        let shown = one_artist(&opened, source, self.core.holds_in(source), &twins_kept);
+        let listed = |v: &crate::ArtistDetail| -> Vec<crate::ItemKey> { v.albums.iter().map(Keyed::key).chain(v.songs.iter().map(Keyed::key)).collect() };
+        if listed(&page) != listed(&shown) {
+            each(Page::ArtistPage { v: page });
         }
         Ok(())
+    }
+
+    /// What is kept of the artists remembered as one with the page's.
+    fn twins_kept(&self, known: &ArtistTwins) -> Vec<Twins> {
+        known
+            .iter()
+            .filter_map(|(at, ids)| {
+                let other = match at {
+                    Some(id) => Some(self.core.source(id)?),
+                    None => None,
+                };
+                let c = other.as_deref().unwrap_or(self);
+                let pages = ids.iter().filter_map(|id| match c.read_stored(Read::ArtistById { id: id.clone() }).ok()?.page.map(|p| stamped_in(p, at.as_deref()))? {
+                    Page::ArtistPage { v } => Some(Sourced { kind: c.core.holds(), items: v }),
+                    _ => None,
+                });
+                Some((at.clone(), pages.collect()))
+            })
+            .collect()
     }
 
     /// [`Client::read_each`] of an item's read in the source it comes from; its pages say that source. A
@@ -804,8 +886,12 @@ impl Client {
     /// error only when none could be reached and none is kept.
     pub async fn home_feed_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut changed, mut failed, mut all) = (false, None, Vec::new());
-        for (id, c) in self.home_feeds() {
-            let fresh = match c.read_refreshed(Read::HomeFeed).await {
+        let asks = self.home_feeds().into_iter().map(|(id, c)| async move {
+            let answer = c.read_refreshed(Read::HomeFeed).await;
+            (id, c, answer)
+        });
+        for (id, c, answer) in futures_util::future::join_all(asks).await {
+            let fresh = match answer {
                 Ok(page) => page,
                 Err(e) => {
                     failed = Some(e);
@@ -1446,6 +1532,75 @@ pub(crate) mod tests {
         wire.answer(artist);
         let shown = pages(Some("yt"), "f-ar");
         assert_eq!(shown.last().unwrap(), &[own("a1"), own("a2"), yt("f-b"), yt("f-ch-al")], "the channel of its own source joined");
+    }
+
+    /// Opened again, an artist's page is one across the sources from its first answer on, and no source is
+    /// searched for it a second time.
+    #[test]
+    fn an_artist_opened_again_is_one_at_once() {
+        let (_dir, g, a, b) = saved_group();
+        let artist = |id: &str, album: &str| format!(r#"{{"subsonic-response":{{"status":"ok","artist":{{"id":"{id}","name":"Fay","album":[{{"id":"{album}","name":"{album}","artist":"Fay"}}]}}}}}}"#);
+        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"artist":[{{"id":"{id}","name":"Fay"}}]}}}}}}"#);
+        for (wire, id, album) in [(&a, "ar-a", "one"), (&b, "ar-b", "two")] {
+            wire.route("getArtist", &artist(id, album));
+            wire.route("search3", &found(id));
+        }
+        let pages = || {
+            let mut pages = Vec::new();
+            block(g.clone().read_each_artist(Some("a".into()), "ar-a".into(), |p| {
+                let Page::ArtistPage { v } = p else { panic!("an artist") };
+                pages.push(v.albums.into_iter().map(|a| a.id).collect::<Vec<_>>());
+            }))
+            .unwrap();
+            pages
+        };
+        assert_eq!(pages(), [vec!["one".to_string()], vec!["one".into(), "two".into()]], "its own source's first, then every one's");
+        let searches = |wire: &Fake| wire.asked().iter().filter(|u| u.contains("search3")).count();
+        let before = (searches(&a), searches(&b));
+        assert_eq!(pages(), [vec!["one".to_string(), "two".into()]], "one page, whole from the start");
+        assert_eq!((searches(&a), searches(&b)), before);
+        // One that could not be searched is not taken for one without the artist.
+        let (_dir, g, a, b) = saved_group();
+        a.route("getArtist", &artist("ar-a", "one"));
+        a.route("search3", &found("ar-a"));
+        let last = |g: &Arc<Client>| {
+            let mut last = Vec::new();
+            block(g.clone().read_each_artist(Some("a".into()), "ar-a".into(), |p| if let Page::ArtistPage { v } = p { last = v.albums.into_iter().map(|a| a.id).collect::<Vec<_>>() })).unwrap();
+            last
+        };
+        assert_eq!(last(&g), ["one"], "b can't be reached");
+        b.route("getArtist", &artist("ar-b", "two"));
+        b.route("search3", &found("ar-b"));
+        assert_eq!(last(&g), ["one", "two"], "searched again once it can");
+    }
+
+    /// A group's list asks its members together: with nothing kept, what one answered shows while another
+    /// is still out, and a member whose page is fresh is not asked.
+    #[test]
+    fn a_groups_list_waits_for_no_slow_member() {
+        use futures_util::FutureExt;
+        let (_dir, g, a, b) = saved_group();
+        let lists = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"{id}","name":"{id}","songCount":1}}]}}}}}}"#);
+        *a.held.lock() = true;
+        a.answer(&lists("slow"));
+        b.answer(&lists("quick"));
+        let pages = std::cell::RefCell::new(Vec::new());
+        let names = |p: Page| if let Page::Playlists { v } = p { v.into_iter().map(|p| p.id).collect::<Vec<_>>() } else { panic!("playlists") };
+        {
+            let mut read = std::pin::pin!(g.read_each(Read::PlaylistList, |p| pages.borrow_mut().push(names(p))));
+            assert!(read.as_mut().now_or_never().is_none());
+            assert_eq!(pages.borrow().last(), Some(&vec!["quick".to_string()]), "b's, while a is out");
+            a.release();
+            block(read).unwrap();
+        }
+        assert_eq!(pages.borrow().last(), Some(&vec!["slow".to_string(), "quick".into()]), "in the profile's order");
+        // Only a's page grew old: b is not asked again.
+        g.core.source("a").unwrap().core.cache_stale("page:playlists").unwrap();
+        a.answer(&lists("newer"));
+        let asked = b.asked().len();
+        block(g.read_each(Read::PlaylistList, |p| pages.borrow_mut().push(names(p)))).unwrap();
+        assert_eq!(pages.borrow().last(), Some(&vec!["newer".to_string(), "quick".into()]));
+        assert_eq!(b.asked().len(), asked);
     }
 
     /// Songs go to nori's own playlists in a profile of several sources, and to their one source's own

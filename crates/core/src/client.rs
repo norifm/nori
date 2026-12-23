@@ -22,9 +22,11 @@ pub struct Client {
     pub(crate) profile: RwLock<NetProfile>,
     /// Requests go to the profile's second address (stream quality is capped then).
     pub(crate) second: AtomicBool,
-    /// This device's networks when requests moved to the second address: once they are others, the first
-    /// is tried again.
-    pub(crate) second_on: parking_lot::Mutex<Vec<nori_remote::lan::Net>>,
+    /// This device's networks when the address was last chosen ([`Client::choose_address`]): once they are
+    /// others it is chosen again. None before the first request.
+    pub(crate) chosen_on: parking_lot::Mutex<Option<Vec<nori_remote::lan::Net>>>,
+    /// Held while an address is chosen: the requests of an opening page wait for one choice.
+    pub(crate) choosing: futures_util::lock::Mutex<()>,
     /// This device's networks ([`crate::remote::own_nets`]).
     pub(crate) nets: fn() -> Vec<nori_remote::lan::Net>,
     /// State shared between lyrics lookups (failing services, YouTube matches).
@@ -127,7 +129,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), second_on: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.
@@ -136,6 +138,7 @@ impl Client {
             self.covers.alike(&profile.url, &profile.alt_url);
         }
         *self.profile.write() = profile;
+        *self.chosen_on.lock() = None;
     }
 
     /// Whether requests go to the second address.
@@ -143,15 +146,16 @@ impl Client {
         self.second.load(Ordering::Relaxed)
     }
 
-    /// Evicts kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`]),
-    /// here and in each of a group's members, which keep the pages a group shows: a manual refresh.
+    /// Makes the kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`])
+    /// old, a random draw's too, here and in each of a group's members, which keep the pages a group shows:
+    /// a manual refresh. They show until the source answers, and stay when it can't be reached.
     pub fn drop_cached(&self, prefixes: Vec<String>) -> NetResult<()> {
         let members = self.core.others();
-        for p in prefixes {
+        for p in &prefixes {
             for (_, c) in &members {
-                c.core.cache_evict(p.clone())?;
+                c.core.cache_over(p)?;
             }
-            self.core.cache_evict(p)?;
+            self.core.cache_over(p)?;
         }
         Ok(())
     }
@@ -301,6 +305,8 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::default());
         let c = Client::new(core, fake.clone(), Default::default());
         c.set_profile(profile);
+        // As after its first request: no ping before a test's own.
+        *c.chosen_on.lock() = Some((c.nets)());
         (c, fake)
     }
 
