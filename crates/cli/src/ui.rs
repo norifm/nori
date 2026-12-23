@@ -554,7 +554,7 @@ fn page_view(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             return empty(f, body, t, tr("Waiting for the host to let you in"));
         }
         let body = heading(f, inner, title, tr("On another device"), t);
-        return empty(f, body, t, tr("These files are on another device. Open this profile there, and keep sync and remote control on for both devices."));
+        return empty(f, body, t, tr("These files are on another device. Open nori there."));
     }
     match app.view {
         View::Home => home(f, inner, app, t, focused),
@@ -3086,9 +3086,13 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let step = s.step();
     let look = matches!(step, nori_core::setup::SetupStep::Look | nori_core::setup::SetupStep::Pair);
     let rows = app.setup_rows();
+    // After the update that made devices pair, the page says why.
+    let (title, why) = if s.update { crate::text::moved_notice() } else { (crate::text::setup_step(step), "") };
+    let why = wrap(why, area.width.saturating_sub(4).min(64) as usize);
     let answers = nori_core::setup::setup_answers(step);
     // The online lookups' rows: each section's title, its rows and a line after, then Continue.
     let height = match (look, rows.is_empty()) {
+        (true, _) if step == nori_core::setup::SetupStep::Pair => 9 + why.len() as u16 + u16::from(s.update) + rows.iter().map(|s| s.rows.len() as u16 + 2).sum::<u16>(),
         (true, _) => 17,
         (false, false) => 7 + rows.iter().map(|s| s.rows.len() as u16 + 2).sum::<u16>(),
         (false, true) => 14 + 3 * answers.len() as u16,
@@ -3101,17 +3105,20 @@ fn setup(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         put(f, Paragraph::new(Span::styled(back, t.dim())), br);
         app.hits.push((br, Hit::Button(Button::SetupBack)));
     }
-    let dots: Vec<Span> = (0..s.steps.len()).flat_map(|i| [Span::styled(if i == s.at { "━━" } else { "•" }, Style::default().fg(if i == s.at { t.accent } else { t.line })), Span::raw(" ")]).collect();
+    let dots: Vec<Span> = (0..if s.update { 0 } else { s.steps.len() }).flat_map(|i| [Span::styled(if i == s.at { "━━" } else { "•" }, Style::default().fg(if i == s.at { t.accent } else { t.line })), Span::raw(" ")]).collect();
     put(f, Paragraph::new(Line::from(dots)).alignment(Alignment::Center), row_of(col, 0));
-    if !look {
+    if !look && !s.update {
         let skip = crate::text::setup_skip();
         let width = (skip.width() as u16).min(col.width);
         let sr = Rect { x: col.x + col.width - width, width, ..row_of(col, 0) };
         put(f, Paragraph::new(Span::styled(skip, t.dim())), sr);
         app.hits.push((sr, Hit::Button(Button::SetupSkip)));
     }
-    text(f, row_of(col, 2), crate::text::setup_step(step), bold().fg(t.ink));
-    let body = below(col, 4);
+    text(f, row_of(col, 2), title, bold().fg(t.ink));
+    for (i, line) in why.iter().enumerate().filter(|_| s.update) {
+        text(f, row_of(col, 4 + i as u16), line, t.dim());
+    }
+    let body = below(col, if s.update { 5 + why.len() as u16 } else { 4 });
     if !rows.is_empty() {
         rows_page(f, body, app, &s, &rows, t);
     } else {

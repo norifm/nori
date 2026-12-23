@@ -2170,7 +2170,7 @@ sync_checks() {
   tapnode text "Pair a device"
   welcome_code() { "$app" sync pairing | grep -q 'pairing Code'; }
   check "and shows its code at once" wait_until 20 welcome_code
-  check "with how long it works" wait_until 10 on_screen 'It works for five minutes.'
+  check "with how long it works" wait_until 10 on_screen 'Scan or type this on your other device'
   peer_start Mac
   peer "add Welcome $APP_URL $USER $PASS" >/dev/null
   peer "take $("$app" sync pairing | cut -d' ' -f3)" >/dev/null
@@ -2186,8 +2186,8 @@ sync_checks() {
 
   sync_forget
   devices_page
-  check "a device in no group says so" wait_until 10 on_screen 'isn’t paired with another'
-  tapnode text "Sync server address"; wait_until 5 field_focused; fill_field "$address"
+  check "a device in no group says what pairing is for" wait_until 10 on_screen 'Share profiles and control playback'
+  tapnode text "Your own server"; wait_until 5 field_focused; fill_field "$address"
   adb shell input keyevent KEYCODE_ENTER
   devices_page
   check "the sync server address is kept" wait_until 10 on_screen "text=\"$address\""
@@ -2201,7 +2201,7 @@ sync_checks() {
   link=$(cut -d' ' -f3 <<< "$shown")
   check "the other device shows a code" test -n "$link" || return 1
   tapnode text "Pair a device"
-  check "a device in no group shows its code at once" wait_until 15 on_screen 'It works for five minutes.'
+  check "a device in no group shows its code at once" wait_until 15 on_screen 'Scan or type this on your other device'
   wait_until 15 tap_or_scroll "Type or paste a code"; wait_until 5 field_focused; fill_field "$link"
   # Done takes the link (Pair is under the keyboard).
   adb shell input keyevent KEYCODE_ENTER
@@ -2278,7 +2278,7 @@ sync_checks() {
 
   # Reset pairing.
   tapnode text "Unpair this device"
-  check "Unpair this device says the others keep their data" wait_until 10 on_screen 'keep their data and stop syncing with this one'
+  check "Unpair this device says the others keep their data" wait_until 10 on_screen 'Nothing is deleted'
   tapnode text Unpair
   heard_left() { peer devices >/dev/null; peer_told DeviceLeft; }
   check "the Mac hears the phone left" wait_until 20 heard_left

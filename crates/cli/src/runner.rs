@@ -246,7 +246,6 @@ struct Runner {
     /// A backup restored here had a pairing, which it doesn't bring: Your devices says so.
     not_restored: bool,
     /// The notice after the update, shown in Your devices this run; asked for once.
-    moved: Option<nori_core::moved::MovedNotice>,
     moved_asked: bool,
 }
 
@@ -330,7 +329,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, installing: false, not_restored: false, moved: None, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -436,15 +435,12 @@ impl Runner {
                 s.update_check(false);
                 s.analysis_offer();
                 if !self.moved_asked {
-                    // Asking counts as showing it: Your devices shows it this run.
                     self.moved_asked = true;
                     let (client, tx) = (s.account().client().clone(), self.tx.clone());
                     nori_host::spawn("nori-moved", move || {
-                        let notice = client.moved_notice();
-                        if notice.is_some() {
-                            client.moved_notice_seen();
+                        if client.moved_notice() {
+                            let _ = tx.send(Msg::Moved);
                         }
-                        let _ = tx.send(Msg::Moved(notice));
                     });
                 }
                 if !app.in_sight {
@@ -835,6 +831,7 @@ impl Runner {
         let shown = crate::pairing::SyncShown {
             paired,
             state: s.state(),
+            server: s.server_in_use(),
             auth_key: s.auth_key(),
             pairing: s.pairing(),
             devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
@@ -845,7 +842,6 @@ impl Runner {
             needed: s.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, own.plugins.clone(), own.offers().to_vec()), n.repo.is_none())).collect(),
             installing: self.installing,
             not_restored: self.not_restored && !paired,
-            moved: self.moved,
             nearby: s.nearby(),
             jams: s.nearby_jams(),
             name: nori_host::device_name(),
@@ -866,7 +862,10 @@ impl Runner {
             C::Take { link, nearby } => {
                 s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link }, nori_host::device_name());
             }
-            C::Confirm { keep } => s.pair_confirm(keep),
+            C::Confirm { keep } => {
+                s.pair_confirm(keep);
+                prefs_changed(app);
+            }
             C::Join => s.pair_join(),
             C::Cancel => s.pair_cancel(),
             C::Look(on) => s.pair_look(on),
@@ -884,7 +883,10 @@ impl Runner {
                 }
             }
             C::Reset => s.reset(),
-            C::KeepCopy(on) => s.keep_copy(on),
+            C::KeepCopy(on) => {
+                s.keep_copy(on);
+                prefs_changed(app);
+            }
             C::Merge(offer) => s.merge(offer),
             C::KeepApart(offer) => s.keep_apart(offer.a, offer.b),
             C::UseOther(id) => s.use_other(id),
@@ -901,11 +903,25 @@ impl Runner {
                 prefs_changed(app);
             }
             C::Server(address) => {
-                let kept = Some(address.trim().to_string()).filter(|a| !a.is_empty());
-                settings.change(|p| nori_core::settings::StoredPrefs { sync_server: kept.clone(), ..p.clone() });
-                s.settings_changed();
+                if !s.use_server(address.clone()) {
+                    app.say(crate::text::server_bad(), true);
+                    app.overlay = Some(crate::app::Overlay::sync_address(address));
+                }
                 prefs_changed(app);
             }
+            C::AskServer => app.overlay = Some(crate::app::Overlay::sync_address(String::new())),
+            C::OwnServer { address, key } => {
+                let typed = s.use_own_server(address.clone(), key.clone(), nori_host::device_name());
+                if !typed.address {
+                    app.say(crate::text::server_bad(), true);
+                    app.overlay = Some(crate::app::Overlay::Input { title: crate::text::sync_address().into(), text: address, secret: false, target: crate::app::Target::OwnServer });
+                } else if !typed.key {
+                    app.say(crate::text::auth_key_wrong(), true);
+                    app.overlay = Some(crate::app::Overlay::auth_key(key, true));
+                }
+                prefs_changed(app);
+            }
+            C::MovedSeen => settings.moved_notice_seen(),
             C::AuthKey { typed, pairing } => {
                 if !s.set_auth_key(typed.clone(), nori_host::device_name()) {
                     app.say(crate::text::auth_key_wrong(), true);
@@ -997,10 +1013,7 @@ impl Runner {
                 }
                 return self.sync_read(app);
             }
-            Msg::Moved(notice) => {
-                self.moved = *notice;
-                return self.sync_read(app);
-            }
+            Msg::Moved => return app.moved(),
             Msg::NeededInstalled => {
                 self.installing = false;
                 self.plugin(app, crate::app::PluginCmd::Read);
@@ -2179,7 +2192,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, installing: false, not_restored: false, moved: None, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

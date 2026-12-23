@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,8 +37,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.nori.music.app.R
 import dev.nori.music.app.vm.PairStep
 import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.app.vm.SyncView
 import dev.nori.music.app.vm.SyncViewModel
 import dev.nori.music.app.vm.PairRole
 import dev.nori.music.app.vm.takesCode
@@ -56,10 +62,11 @@ fun YourDevices(settings: SettingsViewModel) {
     val v by vm.view.collectAsStateWithLifecycle()
     LifecycleResumeEffect(vm) { vm.read(); onPauseOrDispose {} }
     if (!v.read) return
-    SyncUpgradeNotice(vm)
+    val draft = rememberServerDraft(vm, v)
+    val asks = rememberCoroutineScope()
     if (!v.paired) {
         Text(say.syncNotPaired, Modifier.padding(horizontal = Space.gutter, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PillButton(say.syncPair, Iconoir.Plus, { nav.go("pair-device") }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
+        PillButton(say.syncPair, Iconoir.Plus, { asks.launch { if (draft.keep(vm, v)) nav.go("pair-device") } }, Modifier.padding(horizontal = GROUP_MARGIN, vertical = 12.dp).fillMaxWidth().testTag("pair-device"), prominent = true, enabled = v.on)
     } else {
         val scope = rememberCoroutineScope()
         var removing by remember { mutableStateOf<Seen?>(null) }
@@ -108,58 +115,155 @@ fun YourDevices(settings: SettingsViewModel) {
     }
     NeededPlugins(vm, v)
     GroupLabel(say.syncSectionServer)
-    SyncServerCard(vm, v)
+    SyncServerCard(vm, v, draft)
 }
 
-/** Show only when the listener opens playback devices or sync settings. */
+/**
+ * Once after the update that made devices pair, over the app as it opens: why, which sync server, and Pair a
+ * device, or Later. Swiped away counts as Later. Never over the first run or the welcome.
+ */
 @Composable
-internal fun SyncUpgradeNotice(vm: SyncViewModel = viewModel()) {
+internal fun SyncUpgradeHost(settings: SettingsViewModel, pair: () -> Unit) {
+    val welcome by settings.welcome.collectAsStateWithLifecycle()
+    val setup by settings.setup.collectAsStateWithLifecycle()
+    if (welcome.page != dev.nori.music.ffi.WelcomePage.Picking || setup != null) return
+    val vm: SyncViewModel = viewModel()
     LaunchedEffect(vm) { vm.askMoved() }
     val moved by vm.moved.collectAsStateWithLifecycle()
-    NoriDialog(moved, vm::movedSeen) { notice ->
-        AlertCard(
-            title = { Text(say.syncMoved, Modifier.testTag("moved-notice")) },
-            text = { Text(if (notice == dev.nori.music.ffi.MovedNotice.ALREADY_PAIRED) say.syncMovedGroup else say.syncMovedPair) },
-            confirmButton = { TextAction(say.done, vm::movedSeen) },
-        )
+    val v by vm.view.collectAsStateWithLifecycle()
+    NoriSheet(moved && v.read, vm::movedSeen) {
+        val draft = rememberServerDraft(vm, v)
+        val scope = rememberCoroutineScope()
+        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).windowInsetsPadding(gestureBarRoom).testTag("moved-notice")) {
+            SheetTitle(say.syncMoved)
+            Text(
+                say.syncMovedPair, Modifier.padding(start = Space.gutter, end = Space.gutter, bottom = 10.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SyncServerCard(vm, v, draft, switch = false)
+            PillButton(
+                say.syncPair, Iconoir.Plus, { scope.launch { if (draft.keep(vm, v)) { vm.movedSeen(); pair() } } },
+                Modifier.padding(start = SHEET_SIDE, end = SHEET_SIDE, top = 16.dp).fillMaxWidth().testTag("moved-pair"), prominent = true,
+            )
+            TextAction(words(R.string.update_later), vm::movedSeen, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp).testTag("moved-later"))
+        }
     }
 }
 
 /**
- * Use a sync server, its address and, on a server of one's own, its auth key, kept on Done and when the page
- * is left; paired, the kept copy's switch. Your devices has it, the first run's last page, and Pair a device.
+ * The sync server as a screen edits it: which is picked, and the address and key typed for the user's own.
+ * Nothing counts until [keep] takes it, so a server picked with no address yet is nobody's.
  */
-@Composable
-fun SyncServerCard(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) {
-    GroupCard {
-        val status = listOfNotNull(say.syncState(v.state), v.groupOrigin).joinToString(" · ")
-        Toggle(say.syncOn, status, v.on, key = settingKey(say.syncOn)) { vm.setOn(it) }
-        var address by remember(v.server) { mutableStateOf(v.server) }
-        var key by remember(v.authKey) { mutableStateOf(v.authKey) }
-        val wrong by vm.wrongKey.collectAsStateWithLifecycle()
-        // nori's own server has no key.
-        val keyed = address.isNotBlank()
-        val keep by androidx.compose.runtime.rememberUpdatedState { vm.setServer(address, key.takeIf { keyed && it != v.authKey }) }
-        androidx.compose.runtime.DisposableEffect(vm) { onDispose { keep() } }
-        GroupField(
-            address, { address = it }, Modifier.testTag("sync-server").spotlight(settingKey(say.syncServer)), label = say.syncServer, stacked = true,
-            placeholder = say.syncServerPlaceholder, enabled = v.on, divider = v.paired || keyed,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
-            onDone = { keep() },
-        )
-        if (keyed) GroupField(
-            key, { key = it }, Modifier.testTag("sync-auth-key"), label = say.syncAuthKey, stacked = true,
-            placeholder = say.syncAuthKeyPlaceholder, enabled = v.on, divider = v.paired,
-            supporting = say.syncAuthKeyWrong.takeIf { key.isNotEmpty() && key == wrong },
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters, autoCorrectEnabled = false,
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
-            ),
-            onDone = { keep() },
-        )
-        if (v.paired) Toggle(say.syncKeepCopy, say.syncKeepCopyDetail, v.keepsCopy, divider = false) { vm.keepCopy(it) }
+class ServerDraft(v: SyncView) {
+    var own by mutableStateOf(v.ownServer != null)
+    var address by mutableStateOf(v.ownServer.orEmpty())
+    var key by mutableStateOf(v.authKey)
+
+    /** What was typed as the address and is none; empty when nothing was. */
+    var noAddress by mutableStateOf<String?>(null)
+
+    /** What was typed as the auth key and is none. */
+    var noKey by mutableStateOf<String?>(null)
+
+    /** Whether it says anything else than what is in use. */
+    fun changes(v: SyncView): Boolean = own != (v.ownServer != null) || own && (address.trim() != v.ownServer.orEmpty() || key.trim() != v.authKey)
+
+    /** The auth key held when last followed. */
+    private var held = v.authKey
+
+    /**
+     * The server in use changed: an address typed before stays, to go back to, and so does a key being typed, as
+     * one that doesn't read does when the server typed with it was taken.
+     */
+    fun follow(v: SyncView) {
+        own = v.ownServer != null
+        v.ownServer?.let { address = it }
+        if (key.trim() == held) key = v.authKey
+        held = v.authKey
+    }
+
+    /** Uses what it says from now on; false, saying why at the field, when that is no server. */
+    suspend fun keep(vm: SyncViewModel, v: SyncView): Boolean {
+        if (!changes(v)) return true
+        val (typedAddress, typedKey) = address to key
+        val typed = vm.useServer(typedAddress.takeIf { own }, typedKey)
+        noAddress = typedAddress.takeIf { !typed.address }
+        noKey = typedKey.takeIf { !typed.key }
+        // A key taken shows as it is written, however it was typed: [follow] brings it.
+        if (typed.address && typed.key) held = typedKey.trim()
+        return typed.address && typed.key
     }
 }
+
+/** A draft of the server [v] says is in use, kept as the screen it is on goes. */
+@Composable
+fun rememberServerDraft(vm: SyncViewModel, v: SyncView): ServerDraft {
+    val draft = remember(vm) { ServerDraft(v) }
+    LaunchedEffect(v.ownServer, v.authKey) { draft.follow(v) }
+    val now by androidx.compose.runtime.rememberUpdatedState(v)
+    androidx.compose.runtime.DisposableEffect(vm) {
+        onDispose { if (draft.changes(now)) vm.leaveServer(draft.address.takeIf { draft.own }, draft.key) }
+    }
+    return draft
+}
+
+/**
+ * Where paired devices sync: with [switch], whether they do at all; nori's server or the user's own, whose
+ * address and auth key open under it; and the encrypted copy kept there. Once other devices meet on a server,
+ * it alone is shown. Your devices has it, the first run's last page, Pair a device and the upgrade's sheet.
+ */
+@Composable
+fun SyncServerCard(vm: SyncViewModel, v: SyncView, draft: ServerDraft, switch: Boolean = true) {
+    val scope = rememberCoroutineScope()
+    val keep = { scope.launch { draft.keep(vm, v) }; Unit }
+    val pick = { own: Boolean ->
+        draft.own = own
+        draft.noAddress = null
+        // One of the user's own counts once its address is in.
+        if (!own || draft.address.isNotBlank()) keep()
+    }
+    if (switch) GroupCard { Toggle(say.syncOn, if (v.on) say.syncState(v.state) else "", v.on, key = settingKey(say.syncOn), divider = false) { vm.setOn(it) } }
+    if (!v.on) return
+    GroupCard(Modifier.padding(top = if (switch) 8.dp else 0.dp).testTag("sync-servers")) {
+        if (!v.serverFixed || !draft.own) ServerPick(say.syncServerNori, say.syncServerNoriDetail, !draft.own, Modifier.testTag("sync-server-nori"), divider = !v.serverFixed) { pick(false) }
+        if (!v.serverFixed || draft.own) ServerPick(
+            say.syncServerMine, v.ownServer.takeIf { v.serverFixed }, draft.own,
+            Modifier.testTag("sync-server-own").spotlight(settingKey(say.syncServer)), divider = draft.own,
+        ) { pick(true) }
+        if (draft.own) {
+            if (!v.serverFixed) GroupField(
+                draft.address, { draft.address = it }, Modifier.testTag("sync-server"), label = say.syncServer, stacked = true,
+                placeholder = say.syncServerPlaceholder, autofocus = draft.address.isEmpty() && !LocalTv.current,
+                supporting = say.syncServerBad.takeIf { draft.noAddress == draft.address },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+                onDone = keep,
+            )
+            GroupField(
+                draft.key, { draft.key = it }, Modifier.testTag("sync-auth-key"), label = say.syncAuthKey, stacked = true,
+                placeholder = say.syncAuthKeyPlaceholder, divider = false,
+                supporting = say.syncAuthKeyWrong.takeIf { draft.key.isNotEmpty() && draft.noKey == draft.key },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters, autoCorrectEnabled = false,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+                ),
+                onDone = keep,
+            )
+        }
+    }
+    if (v.serverFixed) Text(
+        say.syncServerFixed, Modifier.padding(horizontal = Space.gutter, vertical = 8.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    GroupCard(Modifier.padding(top = if (v.serverFixed) 0.dp else 8.dp).testTag("sync-copy")) {
+        Toggle(say.syncKeepCopy, say.syncKeepCopyDetail, v.keepsCopy, divider = false) { vm.keepCopy(it) }
+    }
+}
+
+/** One of the servers to sync through, checked while [picked]. */
+@Composable
+private fun ServerPick(name: String, line: String?, picked: Boolean, modifier: Modifier, divider: Boolean, onPick: () -> Unit) = GroupRow(
+    name, { if (!picked) onPick() }, modifier.semantics { selected = picked }, subtitle = line, divider = divider,
+) { if (picked) Icon(Iconoir.Check, null, Modifier.padding(start = 8.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary) }
 
 /**
  * Plugins the profiles sync brought play from and this phone lacks, listed with one Install for them all
@@ -220,7 +324,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
             else -> {}
         }
     }
-    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
+    (step as? PairStep.Confirm)?.let { c -> PairConfirmation(c.confirmation, vm.view.value.keepsCopy, { vm.confirm(c.confirmation, it) }, vm::cancelPairing) }
     (step as? PairStep.Join)?.let { j -> JoinQuestion(j, vm::join, vm::cancelPairing) }
     val refused = (step as? PairStep.Refused)?.reason?.takeIf { role == PairRole.TAKES }
     // This side said yes: another way to pair would drop the one the other device is asked about.
@@ -272,9 +376,9 @@ private fun OwnServer(vm: SyncViewModel) {
     val v by vm.view.collectAsStateWithLifecycle()
     if (!v.read || v.paired) return
     var open by rememberSaveable { mutableStateOf(false) }
-    if (open || v.server.isNotEmpty()) {
+    if (open || v.ownServer != null) {
         GroupLabel(say.syncSectionServer)
-        SyncServerCard(vm, v)
+        SyncServerCard(vm, v, rememberServerDraft(vm, v))
     } else TextAction(say.syncServerOwn, { open = true }, Modifier.padding(start = Space.gutter - 12.dp, top = 8.dp).testTag("own-server"))
 }
 
@@ -407,8 +511,8 @@ internal fun Paste(w: ScanWords, prefill: String = "", takes: (String) -> Boolea
  * whether to keep an encrypted copy (kept, unless switched off here).
  */
 @Composable
-private fun PairConfirmation(c: Confirmation, onPair: (Boolean) -> Unit, onCancel: () -> Unit) {
-    var keep by rememberSaveable(c.words) { mutableStateOf(true) }
+private fun PairConfirmation(c: Confirmation, keeps: Boolean, onPair: (Boolean) -> Unit, onCancel: () -> Unit) {
+    var keep by rememberSaveable(c.words) { mutableStateOf(keeps) }
     val scheme = MaterialTheme.colorScheme
     NoriDialog(c, onCancel) {
         AlertCard(

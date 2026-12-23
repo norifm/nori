@@ -13,6 +13,7 @@ import dev.nori.music.ffi.sync.PairSide
 import dev.nori.music.ffi.sync.PairingView
 import dev.nori.music.ffi.sync.ResetNotice
 import dev.nori.music.ffi.sync.Seen
+import dev.nori.music.ffi.sync.ServerTyped
 import dev.nori.music.ffi.sync.SyncEvent
 import dev.nori.music.ffi.sync.SyncState
 import dev.nori.music.ffi.sync.Syncing
@@ -35,18 +36,20 @@ data class SyncView(
     val read: Boolean = false,
     /** The `sync` setting. */
     val on: Boolean = true,
-    /** The `syncServer` setting; empty for nori's own. */
-    val server: String = "",
-    /** The auth key this phone holds for that server; empty when none. */
+    /** The user's own sync server in use; null for nori's. */
+    val ownServer: String? = null,
+    /** The group's other devices meet on that server: it stays until this phone is unpaired. */
+    val serverFixed: Boolean = false,
+    /** The auth key this phone holds for the server the settings name; empty when none. */
     val authKey: String = "",
-    val groupOrigin: String? = null,
     val state: SyncState = SyncState.Idle,
     /** The core has this phone in a group, while sync runs. */
     val inGroup: Boolean = false,
     val pairing: PairingView = PairingView.Idle,
     /** The group's other devices, in the core's order: those in the room first, then the most recently seen. */
     val devices: List<Seen> = emptyList(),
-    val keepsCopy: Boolean = false,
+    /** An encrypted copy is kept on the server: by the group, or by the one this phone would start. */
+    val keepsCopy: Boolean = true,
     /** Saved profiles that may be one account. */
     val offers: List<MergeOffer> = emptyList(),
     /** The saved profiles that sync: removing one removes it from every paired device. */
@@ -153,9 +156,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     private val _step = MutableStateFlow<PairStep>(PairStep.Idle)
     val step: StateFlow<PairStep> = _step.asStateFlow()
 
-    private val _moved = MutableStateFlow<dev.nori.music.ffi.MovedNotice?>(null)
-    /** The notice Your devices shows once after the update that left octo-fiesta's relay. */
-    val moved: StateFlow<dev.nori.music.ffi.MovedNotice?> = _moved.asStateFlow()
+    private val _moved = MutableStateFlow(false)
+
+    /** The app is to ask, once after the update that made devices pair, to pair this one. */
+    val moved: StateFlow<Boolean> = _moved.asStateFlow()
 
     /** Devices waiting nearby with their pairing screen open. */
     val nearby: StateFlow<List<NearbyDevice>> = sync.nearby
@@ -172,8 +176,9 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch {
             val p = nori.settings.value
             val next = sync.call { s ->
+                val server = s.serverInUse()
                 SyncView(
-                    read = true, on = p.sync, server = p.syncServer.orEmpty(), authKey = s.authKey(), inGroup = s.inGroup(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
+                    read = true, on = p.sync, ownServer = server.own, serverFixed = server.fixed, authKey = s.authKey(), inGroup = s.inGroup(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
                     keepsCopy = s.keepsCopy(), offers = s.offers(), synced = p.servers.map { it.id }.filter(s::synced).toSet(),
                     needed = s.neededPlugins(), installing = _view.value.installing,
                 )
@@ -190,13 +195,13 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         if (checkedUpgrade) return
         checkedUpgrade = true
         viewModelScope.launch(Dispatchers.IO) {
-            _moved.value = logged("sync upgrade notice") { client().movedNotice() }
+            _moved.value = logged("sync upgrade notice") { client().movedNotice() } == true
         }
     }
 
-    /** Rotation or leaving the page alone must not dismiss the notice. */
+    /** The user answered: the notice does not come back. Rotation or closing the app alone must not dismiss it. */
     fun movedSeen() {
-        _moved.value = null
+        _moved.value = false
         viewModelScope.launch(Dispatchers.IO) {
             logged("sync upgrade notice seen") { client().movedNoticeSeen() }
         }
@@ -245,25 +250,27 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         sync.settingsChanged()
     }
 
-    private val _wrongKey = MutableStateFlow<String?>(null)
-
-    /** The auth key last given that is none, as typed. */
-    val wrongKey: StateFlow<String?> = _wrongKey.asStateFlow()
-
-    /** The `syncServer` setting, blank for nori's own, and [key], the auth key typed for that server; null when it was not edited. */
-    fun setServer(address: String, key: String?) {
-        val kept = address.trim().ifEmpty { null }
-        if (kept != nori.settings.value.syncServer) {
-            nori.settings.update { it.copy(syncServer = kept) }
-            sync.settingsChanged()
-        }
-        if (key != null) sync.post { s ->
-            _wrongKey.value = key.takeIf { !s.setAuthKey(it, name) }
-            read()
-        }
+    /**
+     * Uses the user's own sync server at [own], as typed, with its auth key [key], from now on; null for nori's.
+     * What was typed and doesn't read changes nothing.
+     */
+    suspend fun useServer(own: String?, key: String): ServerTyped {
+        val typed = sync.call { s -> if (own == null) ServerTyped(s.useServer(""), true) else s.useOwnServer(own, key, name) }
+        // The core changed its own settings: the app's copy is read again before the next edit writes it back.
+        nori.settings.reload()
+        read()
+        return typed
     }
 
-    fun keepCopy(on: Boolean) = act { it.keepCopy(on) }
+    /** As [useServer], for a screen that goes. */
+    fun leaveServer(own: String?, key: String) {
+        viewModelScope.launch { useServer(own, key) }
+    }
+
+    fun keepCopy(on: Boolean) = act {
+        it.keepCopy(on)
+        nori.settings.reload()
+    }
 
     /** Shows this device's code, to join a group. */
     fun showCode() {
@@ -284,7 +291,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     fun look(on: Boolean) = sync.look(on)
 
     /** Yes to the confirmation; [keepCopy] answers the first pairing's question. */
-    fun confirm(displayed: Confirmation, keepCopy: Boolean) = act { it.pairConfirmDisplayed(displayed, keepCopy) }
+    fun confirm(displayed: Confirmation, keepCopy: Boolean) = act {
+        it.pairConfirmDisplayed(displayed, keepCopy)
+        nori.settings.reload()
+    }
 
     /** Yes to joining the group whose device took this one's code. */
     fun join() = act { it.pairJoin() }

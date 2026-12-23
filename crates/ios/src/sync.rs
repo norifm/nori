@@ -25,8 +25,6 @@ pub const SYNC_PROFILES: i32 = 1;
 /// Something happened in the group, to word: `text` is `{ kind, name?, refused? }`, `kind` the
 /// `SyncEvent` by name.
 pub const SYNC_EVENT: i32 = 2;
-/// Sync upgrade notice. 1 for legacy devices, 2 for an existing sync group.
-pub const SYNC_MOVED: i32 = 3;
 
 struct Told {
     settings: Arc<Settings>,
@@ -128,12 +126,13 @@ fn state(sync: &Syncing) -> String {
     let jams: Vec<_> = sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect();
     let prefs = SETTINGS.get().and_then(|s| s.current()).unwrap_or_default();
     let paired = paired();
+    let server = sync.server_in_use();
     let opens = format!("{:?}", nori_core::sync::pair_side(sync.pairing(), paired, prefs.servers.len() as u32));
     let offers: Vec<_> = sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect();
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
         "state": state, "refused": refused, "retryMs": retry_ms, "name": crate::session::DEVICE_NAME, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
-        "server": prefs.sync_server.unwrap_or_default(), "authKey": sync.auth_key(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
+        "ownServer": server.own, "serverFixed": server.fixed, "authKey": sync.auth_key(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
         PairingView::Code { link, short } => v["pairing"] = json!({ "code": link, "short": short }),
@@ -164,28 +163,27 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
     })
 }
 
-/// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
-/// pairing, paired, on, server, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
-/// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
-/// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
-/// Asks, on a thread of its own, whether Your devices owes the notice after the update; a [`SYNC_MOVED`]
-/// report says when it does, and asking counts as showing it.
+/// Whether to ask the user, once after the update that made devices pair, to pair this iPod; 0 when not.
 #[no_mangle]
-pub extern "C" fn nori_ios_moved_notice() {
+pub extern "C" fn nori_ios_moved_notice() -> i32 {
+    nori_core::door::door(|| SETTINGS.get().is_some_and(|s| s.moved_notice_due() && !paired()) as i32)
+}
+
+/// The user answered that.
+#[no_mangle]
+pub extern "C" fn nori_ios_moved_seen() {
     nori_core::door::door(|| {
-        let Some((client, _)) = crate::session::server() else { return };
-        nori_host::spawn("nori-ios-moved", move || {
-            let Some(notice) = client.moved_notice() else { return };
-            client.moved_notice_seen();
-            let code = match notice {
-                nori_core::moved::MovedNotice::PairByCode => 1,
-                nori_core::moved::MovedNotice::AlreadyPaired => 2,
-            };
-            report(REPORT_SYNC, SYNC_MOVED, code, "");
-        });
+        if let Some(settings) = SETTINGS.get() {
+            settings.moved_notice_seen();
+            settings.writer.flush();
+        }
     })
 }
 
+/// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
+/// pairing, paired, on, ownServer, serverFixed, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
+/// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
+/// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
     nori_core::door::door(|| {
@@ -483,15 +481,17 @@ pub extern "C" fn nori_ios_sync_on(on: i32) {
     })
 }
 
-/// The sync server's address; blank for nori's own.
+/// The sync server's address, as typed; blank for nori's. Zero when it is no address, and then nothing changed.
 ///
 /// # Safety
 /// `address` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_sync_server(address: *const c_char) {
+pub unsafe extern "C" fn nori_ios_sync_server(address: *const c_char) -> i32 {
     nori_core::door::door(|| {
-        let address = c_text(address).trim().to_string();
-        change(|p| p.sync_server = Some(address).filter(|a| !a.is_empty()));
+        let address = c_text(address);
+        let used = SYNC.get().is_some_and(|s| s.use_server(address));
+        SETTINGS.get().iter().for_each(|s| s.writer.flush());
+        used as i32
     })
 }
 

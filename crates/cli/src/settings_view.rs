@@ -983,10 +983,6 @@ fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -
 /// kept copy.
 fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
     let mut devices = Vec::new();
-    if let Some(n) = s.moved {
-        let (pair, relay) = text::moved_notice(n);
-        devices.push(info(pair, relay.to_string()));
-    }
     if s.paired {
         let state = text::sync_state(s.state, s.offset_s);
         let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -1011,33 +1007,60 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
         (false, true) => needed.push(Row::Button { title: text::install().into(), action: Act::InstallNeeded }),
         (false, false) => {}
     }
-    let mut server = sync_server_rows(p, s);
-    if p.sync && s.paired {
-        server.push(Row::Toggle { switch: Switch::KeepCopy, title: text::keep_copy().into(), detail: text::keep_copy_detail().into(), on: s.keeps_copy, enabled: true });
-    }
+    let server = sync_rows(p, s);
     [section(text::devices_section(), devices), section(text::plugins_needed(), needed), section(text::sync_server_section(), server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
 }
 
-/// Use a sync server, and while it is on the server's address and, on one of the user's own, its auth key. In
-/// no group, the switch says how finding one by the key goes.
-fn sync_server_rows(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Row> {
+/// Use a sync server, and while it is on [`server_rows`]. In no group, the switch says how finding one by the
+/// auth key goes.
+fn sync_rows(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Row> {
     let state = if p.sync && !s.paired { text::sync_state(s.state, s.offset_s) } else { String::new() };
     let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::use_sync_server().into(), detail: state, on: p.sync, enabled: true }];
     if p.sync {
-        let address = p.sync_server.clone().unwrap_or_default();
-        let shown = if address.is_empty() { text::noris_own().to_string() } else { address.clone() };
-        rows.push(Row::Text { title: text::sync_address().into(), shown, secret: false, target: Target::SyncServer(address) });
-        if p.sync_server.is_some() {
-            let shown = if s.auth_key.is_empty() { text::auth_key_placeholder().to_string() } else { s.auth_key.clone() };
-            rows.push(Row::Text { title: text::auth_key().into(), shown, secret: false, target: Target::AuthKey { held: s.auth_key.clone(), pairing: false } });
-        }
+        rows.extend(server_rows(s));
     }
     rows
 }
 
-/// The first run's pairing page: the sync server's switch, address and auth key, under Advanced.
-pub fn setup_pair(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
-    vec![section(text::advanced(), sync_server_rows(p, s))]
+/// nori's sync server or the user's own, whose address and auth key follow it, and the encrypted copy kept
+/// there. Once other devices meet on a server, there is no choice.
+fn server_rows(s: &crate::pairing::SyncShown) -> Vec<Row> {
+    let own = s.server.own.as_ref();
+    let name = if own.is_some() { text::server_own() } else { text::server_nori() };
+    let mut rows = Vec::new();
+    if s.server.fixed {
+        rows.push(info(tr("Server"), own.map_or_else(|| name.to_string(), |address| format!("{name} · {address}"))));
+        rows.push(meaning(text::server_fixed()));
+    } else {
+        let options = vec![(text::server_nori().to_string(), String::new()), (text::server_own().to_string(), OWN.to_string())];
+        rows.push(Row::Choice { target: Target::SyncServerPick, title: tr("Server").into(), options, shown: name.into(), enabled: true, chips: true });
+        if own.is_none() {
+            rows.push(meaning(text::server_nori_detail()));
+        }
+        if let Some(address) = own {
+            rows.push(Row::Text { title: text::sync_address().into(), shown: address.clone(), secret: false, target: Target::SyncServer(address.clone()) });
+        }
+    }
+    if own.is_some() {
+        let shown = if s.auth_key.is_empty() { text::auth_key_placeholder().to_string() } else { s.auth_key.clone() };
+        rows.push(Row::Text { title: text::auth_key().into(), shown, secret: false, target: Target::AuthKey { held: s.auth_key.clone(), pairing: false } });
+    }
+    rows.push(Row::Toggle { switch: Switch::KeepCopy, title: text::keep_copy().into(), detail: text::keep_copy_detail().into(), on: s.keeps_copy, enabled: true });
+    rows
+}
+
+/// What the row above means, which the keys pass over.
+fn meaning(words: &str) -> Row {
+    Row::Prose { text: words.into(), quiet: true }
+}
+
+/// The value of the server row's choice of the user's own.
+pub const OWN: &str = "own";
+
+/// The first run's pairing page: the sync server as Your devices has it. After the update that made devices
+/// pair, the page asks only which.
+pub fn setup_pair(p: &StoredPrefs, s: &crate::pairing::SyncShown, update: bool) -> Vec<Section> {
+    vec![section(text::sync_server_section(), if update { server_rows(s) } else { sync_rows(p, s) })]
 }
 
 /// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.

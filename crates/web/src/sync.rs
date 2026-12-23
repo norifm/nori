@@ -195,7 +195,7 @@ struct Kinds {
     tv: String,
 }
 
-/// Where sync stands, as the page reads it: `{ paired, on, server, authKey, state, refused?, retryMs?, pairing,
+/// Where sync stands, as the page reads it: `{ paired, on, ownServer, serverFixed, authKey, state, refused?, retryMs?, pairing,
 /// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
 /// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
@@ -205,10 +205,12 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
     let me = nori_core::remote::RemoteMe { name: crate::device_name(), kind: DeviceKind::Desktop };
+    let server = sync.server_in_use();
     let mut v = json!({
         "paired": paired,
         "on": prefs.sync,
-        "server": prefs.sync_server.clone().unwrap_or_default(),
+        "ownServer": server.own,
+        "serverFixed": server.fixed,
         "authKey": sync.auth_key(),
         "opens": format!("{:?}", nori_core::sync::pair_side(pairing.clone(), paired, prefs.servers.len() as u32)),
         "gives": !prefs.servers.is_empty(),

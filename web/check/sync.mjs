@@ -405,10 +405,13 @@ try {
     await fresh.evaluate((s) => window.ask("sync_server", s), server);
     await fresh.click("#welcome-pair");
     check(await there(() => document.querySelector("#pair-short") && document.querySelector("#sync-address")), "the pairing sheet has the sync server under its code");
+    await type("#sync-address", "my server");
+    check(await there(() => document.querySelector("#sync-address-wrong")), "what is no address says so");
     await type("#sync-address", address);
-    check(await there(() => document.querySelector("#pair-sheet")?.textContent.includes("The sync server is private.")), "without the key it says the server is private");
+    check(await there(() => document.querySelector("#pair-sheet")?.textContent.includes("Check the sync server’s auth key.")), "without the key it says the server is private");
     await type("#sync-auth-key", key.slice(0, -1));
     check(await there(() => document.querySelector("#sync-auth-key-wrong")), "a mistyped key says so");
+    check(await there((typed) => document.querySelector("#sync-auth-key").value === typed, key.slice(0, -1)), "and stays to be corrected");
     await keep("auth-key-wrong");
     await type("#sync-auth-key", key.toLowerCase());
     check(await there(() => window.nori.page === "home", undefined, 60000), "with the key alone the browser opens the terminal's profile");

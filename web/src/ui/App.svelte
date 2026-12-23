@@ -27,6 +27,7 @@
   import PairDevice from "./PairDevice.svelte";
   import { W } from "../words";
   import Setup from "./Setup.svelte";
+  import SyncUpgrade from "./SyncUpgrade.svelte";
   import AddProfile from "./AddProfile.svelte";
   import Confirm from "./Confirm.svelte";
   import ProfileMark from "./ProfileMark.svelte";
@@ -141,7 +142,7 @@
     void repairAsked();
     // Where sync stands from the start: another device having unpaired this browser stands over every page
     // until closed.
-    void sync.read().catch(() => {});
+    void sync.read().then(() => sync.askMoved()).catch(() => {});
     void folder.opened();
     // The player module once the first page shows, so Play never waits for it.
     void drawn.then(() => player.startSoon());
@@ -559,6 +560,8 @@
   </div>
 {/if}
 {#if sync.pairing && (phase === "in" || phase === "login")}<PairDevice />{/if}
+<!-- The first run asks to pair by itself. -->
+{#if sync.moved && phase === "in" && !setup}<SyncUpgrade />{/if}
 
 <style>
   /* The wordmark in the page's ink, centered in the window; a failure to start said under it

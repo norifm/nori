@@ -118,6 +118,32 @@ enum Where {
     Shelf(i32),
 }
 
+/// `next`'s rows put into `prev` where they are the same rows, so a field being typed in keeps the keys and a
+/// chip's underline slides; `next` itself, to be shown instead, where they are others.
+fn refilled(prev: &ModelRc<crate::SettingRow>, next: ModelRc<crate::SettingRow>) -> Option<ModelRc<crate::SettingRow>> {
+    let model = prev.as_any().downcast_ref::<VecModel<crate::SettingRow>>().filter(|model| {
+        model.row_count() == next.row_count()
+            && (0..model.row_count()).all(|i| {
+                matches!(
+                    (model.row_data(i), next.row_data(i)),
+                    (Some(a), Some(b)) if a.kind == b.kind && a.name == b.name && a.options.row_count() == b.options.row_count()
+                )
+            })
+    });
+    let Some(model) = model else { return Some(next) };
+    for i in 0..next.row_count() {
+        let (Some(old), Some(mut row)) = (model.row_data(i), next.row_data(i)) else { continue };
+        // The options model stays when its labels match, so chip underlines keep their instances.
+        if (0..old.options.row_count()).all(|j| old.options.row_data(j) == row.options.row_data(j)) {
+            row.options = old.options.clone();
+        }
+        if old != row {
+            model.set_row_data(i, row);
+        }
+    }
+    None
+}
+
 fn library_waits_shown(ui: &AppWindow, waits: Option<nori_core::providers::LibraryWait>) {
     ui.set_library_waits(waits.is_some());
     ui.set_waits_for_host(waits == Some(nori_core::providers::LibraryWait::Host));
@@ -1372,7 +1398,8 @@ pub struct App {
     /// The songs of the host's queue this jam guest can't get, skipped here.
     unplayable: HashSet<String>,
     /// The notice after the update, shown in Your devices this run; asked for once.
-    moved: Option<nori_core::moved::MovedNotice>,
+    /// The sync server, as Your devices, the first run and the dialog after the update edit it.
+    server: crate::pairing::ServerDraft,
     moved_asked: bool,
     /// Those the signed-in account may act as, as last read, for the account sheet.
     identities: Vec<nori_core::providers::Identity>,
@@ -1921,7 +1948,11 @@ fn fixed_words(ui: &AppWindow) {
     ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
     ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
     ui.global::<crate::PairSheet>().set_words(words::pair_words());
-    ui.global::<crate::YourDevices>().set_title(words::your_devices().into());
+    let page = ui.global::<crate::YourDevices>();
+    page.set_title(words::your_devices().into());
+    let (title, why) = words::moved_notice();
+    page.set_upgrade_title(title.into());
+    page.set_upgrade_why(why.into());
 }
 
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
@@ -2124,7 +2155,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             jam_controls: None,
             asked: HashSet::new(),
             unplayable: HashSet::new(),
-            moved: None,
+            server: Default::default(),
             moved_asked: false,
             identities: Vec::new(),
             pair: Default::default(),
@@ -2822,6 +2853,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(sheet.on_close, h, |a| a.pair_close());
     let page = ui.global::<crate::YourDevices>();
     on!(page.on_back, h, |a| a.devices_page(false));
+    on!(page.on_upgrade_pair, h, |a| {
+        if a.server_kept() {
+            a.upgrade_answered();
+            a.pair_open();
+        }
+    });
+    on!(page.on_upgrade_later, h, |a| a.upgrade_answered());
     on!(jam.on_leave, h, |a| a.leave_jam());
     on!(ui.on_import_playlist_link, h, |a, link| a.import_playlist_link(link.trim().to_string()));
     on!(ui.on_import_playlist_file, h, |a| a.import_playlist_file());
@@ -3173,13 +3211,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             a.sync.reset();
             a.settings_shown();
         }
-        _ if name == crate::settings::SYNC_SERVER_TYPED => a.sync_server_typed(text.trim()),
-        _ if name == crate::settings::SYNC_AUTH_KEY_TYPED => {
-            if !a.sync.set_auth_key(text.to_string(), nori_host::device_name()) {
-                a.say(words::auth_key_wrong(), true);
-            }
-            a.settings_shown();
-        }
+        _ if name.starts_with(crate::settings::SYNC_ADDRESS) || name.starts_with(crate::settings::SYNC_AUTH_KEY) => a.server_typed(&name, &text),
         _ if name.starts_with(crate::settings::SYNC_OFF_THERE) => a.sync_off(&name[crate::settings::SYNC_OFF_THERE.len()..], true),
         _ if name.starts_with(crate::settings::SYNC_OFF_HERE) => a.sync_off(&name[crate::settings::SYNC_OFF_HERE.len()..], false),
         _ if name == crate::settings::ADDRESS_ALL => a.save_form(AfterAdding::Remind, Some(false)),
@@ -3503,6 +3535,9 @@ impl App {
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
+                if !std::mem::replace(&mut self.moved_asked, true) {
+                    s.moved_notice();
+                }
                 if self.hidden {
                     s.in_sight(false);
                 }
@@ -8992,10 +9027,12 @@ impl App {
                 self.welcome_on(if on { WelcomeEvent::Installed { plugin } } else { WelcomeEvent::InstallRefused { plugin } });
             }
             Msg::Jam(Err(e)) => self.say(&words::jam_failed(&e, true), true),
-            Msg::Moved(notice) => {
-                self.moved = notice;
+            // The first run asks to pair by itself.
+            Msg::Moved if self.setup.is_none() => {
+                self.ui().global::<crate::YourDevices>().set_upgrade_open(true);
                 self.settings_shown();
             }
+            Msg::Moved => {}
             Msg::Joined(Ok(pass)) => self.joined(pass),
             Msg::Joined(Err(e)) => {
                 let ui = self.ui();
@@ -9969,8 +10006,17 @@ impl App {
         self.profiles_shown();
         let today = crate::look::Today::now();
         let view = ui.get_view();
-        if view == View::Settings {
+        let upgrade = ui.global::<crate::YourDevices>().get_upgrade_open();
+        if view == View::Settings || upgrade || self.setup.is_some() {
             self.facts.sync = self.sync_facts();
+        }
+        if upgrade {
+            let page = ui.global::<crate::YourDevices>();
+            if let Some(rows) = refilled(&page.get_upgrade_rows(), crate::settings::upgrade_rows(&prefs, &self.facts, today)) {
+                page.set_upgrade_rows(rows);
+            }
+        }
+        if view == View::Settings {
             let tabs = crate::settings::tabs(&self.facts.rules.settings);
             let tab_names: Vec<SharedString> = tabs.iter().map(|t| SharedString::from(crate::settings::tab_name(*t))).collect();
             let current_tabs = ui.get_settings_tabs();
@@ -10009,32 +10055,8 @@ impl App {
         } else {
             crate::settings::rows(prefs, &self.facts, self.kinds(), &self.plugged, ui.get_settings_tab(), today)
         };
-        let prev = ui.get_settings();
-        let reuse = prev.as_any().downcast_ref::<VecModel<crate::SettingRow>>().filter(|model| {
-            model.row_count() == next.row_count()
-                && (0..model.row_count()).all(|i| {
-                    matches!(
-                        (model.row_data(i), next.row_data(i)),
-                        (Some(a), Some(b)) if a.kind == b.kind && a.name == b.name && a.options.row_count() == b.options.row_count()
-                    )
-                })
-        });
-        if let Some(model) = reuse {
-            for i in 0..next.row_count() {
-                if let Some(mut row) = next.row_data(i) {
-                    // Reuse the options model when the labels match so chip underlines keep their instances and slide.
-                    if let Some(old) = model.row_data(i) {
-                        if (0..old.options.row_count()).all(|j| old.options.row_data(j) == row.options.row_data(j)) {
-                            row.options = old.options;
-                        }
-                    }
-                    if model.row_data(i).as_ref() != Some(&row) {
-                        model.set_row_data(i, row);
-                    }
-                }
-            }
-        } else {
-            ui.set_settings(next);
+        if let Some(rows) = refilled(&ui.get_settings(), next) {
+            ui.set_settings(rows);
         }
     }
 
@@ -10064,23 +10086,39 @@ impl App {
         self.jam_shown();
     }
 
-    /// The sync server's address as typed; empty for nori's own. A new code is made on it.
-    fn sync_server_typed(&mut self, address: &str) {
-        let address = Some(address.to_string()).filter(|a| !a.is_empty());
-        self.root.app.settings.change(|p| nori_core::settings::StoredPrefs { sync_server: address, ..p.clone() });
-        self.sync.settings_changed();
-        self.settings_shown();
+    /// The address or the auth key of the user's own sync server typed, under its row's `name`: taken up once
+    /// it is done, and before that only kept.
+    fn server_typed(&mut self, name: &str, text: &str) {
+        use crate::settings::{SYNC_ADDRESS, TYPING};
+        let wrong = if name.starts_with(SYNC_ADDRESS) {
+            self.server.address = text.to_string();
+            std::mem::take(&mut self.server.no_address)
+        } else {
+            self.server.key = text.to_string();
+            std::mem::take(&mut self.server.no_key)
+        };
+        if !name.ends_with(TYPING) {
+            self.server_kept();
+        } else if wrong {
+            self.settings_shown();
+        }
     }
 
-    /// The pairing sheet's own sync server: its address, and the auth key it lets this computer in with. A
-    /// mistyped key stays to be corrected.
+    /// Uses the sync server picked and typed; false, its row saying why, when it is none.
+    fn server_kept(&mut self) -> bool {
+        let kept = self.server.keep(&self.sync);
+        self.settings_shown();
+        kept
+    }
+
+    /// The pairing sheet's own sync server: its address, and the auth key it lets this computer in with. What
+    /// doesn't read stays to be corrected; no address goes back to nori's.
     fn own_server_typed(&mut self, address: &str, key: &str) {
-        self.sync_server_typed(address);
-        let taken = self.sync.set_auth_key(key.to_string(), nori_host::device_name());
+        let typed = if address.is_empty() { nori_core::sync::ServerTyped { address: self.sync.use_server(String::new()), key: true } } else { self.sync.use_own_server(address.into(), key.into(), nori_host::device_name()) };
         let ui = self.ui();
         let sheet = ui.global::<crate::PairSheet>();
-        sheet.set_own_error(if taken { "" } else { words::auth_key_wrong() }.into());
-        sheet.set_own(!taken);
+        sheet.set_own_error(if !typed.address { words::server_bad() } else if !typed.key { words::auth_key_wrong() } else { "" }.into());
+        sheet.set_own(!(typed.address && typed.key));
         self.settings_shown();
         self.pair_shown();
     }
@@ -10100,10 +10138,6 @@ impl App {
         if open && ui.get_view() != View::Settings {
             self.go(View::Settings);
         }
-        if open && !self.moved_asked {
-            self.moved_asked = true;
-            self.on_session(|s| s.moved_notice());
-        }
         self.settings_shown();
     }
 
@@ -10113,14 +10147,21 @@ impl App {
         nori_core::remote::group_devices(self.sync.devices(), me, words::kind_words())
     }
 
+    /// The dialog after the update was answered, either way: it does not come back.
+    fn upgrade_answered(&mut self) {
+        self.ui().global::<crate::YourDevices>().set_upgrade_open(false);
+        self.root.app.settings.moved_notice_seen();
+    }
+
     /// Pairing and profile sync as Your devices and the profiles show them now.
-    fn sync_facts(&self) -> crate::settings::SyncFacts {
+    fn sync_facts(&mut self) -> crate::settings::SyncFacts {
+        self.server.follow(self.sync.server_in_use(), self.sync.auth_key());
         let paired = nori_core::sync::paired(&self.root.app.settings);
         let now_ms = nori_core::db::now_ms();
         crate::settings::SyncFacts {
             paired,
             state: self.sync.state(),
-            auth_key: self.sync.auth_key(),
+            server: self.server.clone(),
             devices: self.group_devices(),
             keeps_copy: self.sync.keeps_copy(),
             offers: self.sync.offers(),
@@ -10131,7 +10172,6 @@ impl App {
             installing: self.installing,
             now_ms,
             offset_s: nori_core::library::local_offset_s(now_ms / 1000),
-            moved: self.moved,
         }
     }
 
@@ -10259,7 +10299,7 @@ impl App {
             }
             _ => {
                 self.pair.nearby = self.sync.nearby();
-                self.pair.fill(&ui, &view);
+                self.pair.fill(&ui, &view, self.sync.keeps_copy());
             }
         }
     }
@@ -10314,7 +10354,10 @@ impl App {
         };
         self.ui().set_setup_rows(rows);
         let pair = self.setup.as_ref().is_some_and(|s| s.step() == SetupStep::Pair);
-        self.ui().set_setup_pair_rows(if pair { crate::settings::setup_pair_rows(prefs, &self.facts, today) } else { ModelRc::default() });
+        let next = if pair { crate::settings::setup_pair_rows(prefs, &self.facts, today) } else { ModelRc::default() };
+        if let Some(rows) = refilled(&self.ui().get_setup_pair_rows(), next) {
+            self.ui().set_setup_pair_rows(rows);
+        }
         self.ui().set_setup_sync_on(prefs.sync);
     }
 
@@ -10445,6 +10488,9 @@ impl App {
 
     /// Pair a device on the first run's last page: the run is over, and the Pair a device sheet opens.
     fn setup_pair(&mut self) {
+        if !self.server_kept() {
+            return;
+        }
         self.setup = None;
         self.setup_shown();
         self.pair_open();
@@ -11162,7 +11208,15 @@ impl App {
                 self.say(crate::i18n_gen::tr("Checking…"), false);
             }
             Some(Act::YourDevices) => self.devices_page(true),
-            Some(Act::PairDevice) => self.pair_open(),
+            Some(Act::PairDevice) => {
+                if self.server_kept() {
+                    self.pair_open();
+                }
+            }
+            Some(Act::SyncServer { own }) => {
+                self.server.pick(own, &self.sync);
+                self.settings_shown();
+            }
             Some(Act::RemoveDevice(id)) => {
                 let Some(device) = self.group_devices().into_iter().find(|d| d.device == id) else {
                     return;
@@ -11175,15 +11229,6 @@ impl App {
                 }
                 let (title, note) = words::reset_pairing();
                 self.ask_sheet(title, note, crate::settings::RESET_CONFIRMED, words::unpair(), None, false);
-            }
-            Some(Act::SyncAddress) => {
-                let address = self.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default();
-                self.ask_sheet(words::sync_address(), "", crate::settings::SYNC_SERVER_TYPED, words::save(), Some(&address), false);
-                self.ui().set_ask_placeholder(words::noris_own().into());
-            }
-            Some(Act::SyncAuthKey) => {
-                self.ask_sheet(words::auth_key(), "", crate::settings::SYNC_AUTH_KEY_TYPED, words::save(), Some(&self.sync.auth_key()), false);
-                self.ui().set_ask_placeholder(words::auth_key_placeholder().into());
             }
             Some(Act::InstallNeeded) => self.install_needed(),
             Some(Act::Merge(a, b)) => {
@@ -18847,7 +18892,7 @@ pub(crate) mod tests {
         let heard = hear_sheet(&ui);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
         pair.nearby = vec![nori_core::sync::NearbyDevice { service: "pixel-8".into(), name: "Pixel 8".into(), kind: nori_core::remote::wire::DeviceKind::Phone, link: "nori://pair#near".into() }];
-        pair.fill(&ui, &PairingView::Idle);
+        pair.fill(&ui, &PairingView::Idle, true);
         let sheet = ui.global::<crate::PairSheet>();
         sheet.set_open(true);
         ui.show().unwrap();
@@ -18857,12 +18902,12 @@ pub(crate) mod tests {
         click(&ui, "Pair");
         click(&ui, "Show this computer’s code");
         assert_eq!(*heard.borrow(), ["take nori://pair#v=1", "role 0"]);
-        pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::NotACode });
+        pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::NotACode }, true);
         assert!(shown(&ui, "This isn’t a nori pairing code."));
         let ask = |leaves, asks_keep_copy| PairingView::Confirm { confirmation: Confirmation { name: "Pixel 8".into(), profiles: 3, leaves, words: ["acorn", "bison", "cedar"].map(String::from).to_vec(), asks_keep_copy } };
-        pair.fill(&ui, &ask(Some(1), true));
+        pair.fill(&ui, &ask(Some(1), true), true);
         shot(&ui, "pair-confirm");
-        for line in ["Give Pixel 8 your sign-ins for 3 profiles?", "acorn bison cedar", "Check that the other screen shows the same three words.", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
+        for line in ["Give Pixel 8 your sign-ins for 3 profiles?", "acorn bison cedar", "Same words on the other screen?", "Pixel 8 will stop syncing with its 1 other device.", "Keep an encrypted copy"] {
             assert!(shown(&ui, line), "{line}");
         }
         assert!(!shown(&ui, "Show this computer’s code"), "no roles while it asks");
@@ -18874,7 +18919,7 @@ pub(crate) mod tests {
         assert_eq!(*heard.borrow(), ["confirm true", "confirm false", "close"], "keeping a copy is chosen first, and can be turned off");
         // Opened again, as pair_open makes it.
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Take);
-        pair.fill(&ui, &ask(None, false));
+        pair.fill(&ui, &ask(None, false), true);
         assert!(!shown(&ui, "Keep an encrypted copy"), "a later pairing asks nothing of a copy");
         assert!(sheet.get_keep(), "the next confirmation asks to keep one again");
     }
@@ -18887,28 +18932,28 @@ pub(crate) mod tests {
         ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
         let heard = hear_sheet(&ui);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
-        pair.fill(&ui, &PairingView::Starting);
+        pair.fill(&ui, &PairingView::Starting, true);
         ui.global::<crate::PairSheet>().set_open(true);
         ui.show().unwrap();
         assert!(shown(&ui, "Reaching the sync server…"));
         let link = "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1";
-        pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) });
+        pair.fill(&ui, &PairingView::Code { link: link.into(), short: Some("K7M-2QX-9HD".into()) }, true);
         shot(&ui, "pair-code");
         assert!(ui.global::<crate::PairSheet>().get_qr().size().width > 0, "the QR code is drawn");
-        for line in ["K7M-2QX-9HD", "Scan or type this code on your other device. It works for five minutes.", "Copy link"] {
+        for line in ["K7M-2QX-9HD", "Scan or type this on your other device", "Copy link"] {
             assert!(shown(&ui, line), "{line}");
         }
         click(&ui, "Copy link");
-        pair.fill(&ui, &PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        pair.fill(&ui, &PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() }, true);
         shot(&ui, "pair-join");
-        for line in ["Join MacBook’s devices?", "acorn bison cedar", "Check that the other screen shows the same three words."] {
+        for line in ["Join MacBook’s devices?", "acorn bison cedar", "Same words on the other screen?"] {
             assert!(shown(&ui, line), "{line}");
         }
         click(&ui, "Join");
-        pair.fill(&ui, &PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show });
+        pair.fill(&ui, &PairingView::Waiting { name: "MacBook".into(), side: nori_core::sync::PairSide::Show }, true);
         assert!(shown(&ui, "Waiting for MacBook to confirm…"));
-        pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::Expired });
-        assert!(shown(&ui, "This code ran out.") && !shown(&ui, "Copy link"));
+        pair.fill(&ui, &PairingView::Refused { reason: PairingRefused::Expired }, true);
+        assert!(shown(&ui, "This code expired.") && !shown(&ui, "Copy link"));
         click(&ui, "New code");
         assert_eq!(*heard.borrow(), ["copy", "join", "restart"]);
     }
@@ -18932,7 +18977,7 @@ pub(crate) mod tests {
         sheet.on_own_typed(move |address, key| h.borrow_mut().push(format!("{address} {key}")));
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
         let code = nori_core::sync::PairingView::Code { link: "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1".into(), short: Some("K7M-2QX-9HD".into()) };
-        pair.fill(&ui, &code);
+        pair.fill(&ui, &code, true);
         sheet.set_open(true);
         ui.show().unwrap();
         assert!(!shown(&ui, "Use your own sync server"), "a computer in a group has its server");
@@ -18954,7 +18999,7 @@ pub(crate) mod tests {
         assert_eq!(*heard.borrow(), ["own", "https://sync.example 34567-89ABC"], "Cancel closed only the form");
         // Let in by the key, or asked to join meanwhile: the question shows over the form.
         sheet.set_own(true);
-        pair.fill(&ui, &nori_core::sync::PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        pair.fill(&ui, &nori_core::sync::PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() }, true);
         assert!(shown(&ui, "Join MacBook’s devices?"));
     }
 
@@ -19040,12 +19085,117 @@ pub(crate) mod tests {
         shot(&ui, "setup-pair-day");
         dress(nori_core::settings::ThemeMode::Dark);
         shot(&ui, "setup-pair-night");
-        for line in ["Pair a device", "Use a sync server", "Sync server address", "Start listening"] {
+        for line in ["Pair a device", "Use a sync server", "nori’s server", "Your own server", "Keep an encrypted copy", "Start listening"] {
             assert!(shown(&ui, line), "{line}");
         }
         click_last(&ui, "Pair a device");
         click_last(&ui, "Start listening");
         assert_eq!(*heard.borrow(), ["pair", "next"]);
+    }
+
+    /// Your devices and the dialog after the update, at the size and in the theme of `dressed`.
+    fn sync_window(theme: nori_core::settings::ThemeMode) -> AppWindow {
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 860.0));
+        ui.global::<crate::Chrome>().set_top_x(190.0);
+        ui.global::<crate::Chrome>().set_top_w(900.0);
+        crate::look::plain(&Default::default(), &nori_core::settings::StoredPrefs { theme, ..Default::default() }, false, crate::look::Today { month: 10, day: 19, southern: false }).paint(&ui);
+        ui
+    }
+
+    fn own_server(address: &str, no_address: bool) -> crate::pairing::ServerDraft {
+        crate::pairing::ServerDraft { own: true, address: address.into(), no_address, ..Default::default() }
+    }
+
+    /// After the update that made devices pair, the app asks once as it opens: which sync server, the copy kept
+    /// there, and Pair a device or Later. The user's own server opens its fields, and what doesn't read says so.
+    #[test]
+    fn the_update_asks_to_pair_with_the_server_to_use() {
+        use nori_core::settings::ThemeMode;
+        testing_platform();
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        for (name, theme) in [("day", ThemeMode::Light), ("night", ThemeMode::Dark)] {
+            let ui = sync_window(theme);
+            ui.set_view(View::Home);
+            let page = ui.global::<crate::YourDevices>();
+            let (title, why) = words::moved_notice();
+            page.set_upgrade_title(title.into());
+            page.set_upgrade_why(why.into());
+            let rows = |server| crate::settings::upgrade_rows(&Default::default(), &crate::settings::Facts { sync: crate::settings::SyncFacts { server, ..Default::default() }, ..Default::default() }, today);
+            page.set_upgrade_rows(rows(Default::default()));
+            page.set_upgrade_open(true);
+            ui.global::<crate::PairSheet>().set_words(words::pair_words());
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let h = heard.clone();
+            ui.on_setting_action(move |name| h.borrow_mut().push(name.to_string()));
+            let h = heard.clone();
+            ui.on_setting_typed(move |name, text| h.borrow_mut().push(format!("{name}={text}")));
+            let h = heard.clone();
+            ui.on_setting_toggled(move |name, on| h.borrow_mut().push(format!("{name}={on}")));
+            let h = heard.clone();
+            page.on_upgrade_pair(move || h.borrow_mut().push("pair".into()));
+            let h = heard.clone();
+            page.on_upgrade_later(move || h.borrow_mut().push("later".into()));
+            ui.show().unwrap();
+            assert!(ui.get_dialog_open() && shown(&ui, title) && shown(&ui, why));
+            assert!(shown(&ui, "nori’s server") && shown(&ui, words::keep_copy()) && !shown(&ui, words::sync_address()));
+            shot(&ui, &format!("sync-upgrade-{name}"));
+            click(&ui, "nori’s server");
+            assert!(heard.borrow().is_empty(), "the one picked already does nothing");
+            click(&ui, "Your own server");
+            assert_eq!(heard.borrow_mut().drain(..).collect::<Vec<_>>(), ["sync-server-own"]);
+            page.set_upgrade_rows(rows(own_server("", false)));
+            assert!(shown(&ui, words::sync_address()) && shown(&ui, words::auth_key()));
+            shot(&ui, &format!("sync-upgrade-own-{name}"));
+            // The empty address has the keys at once.
+            for c in ["n", "a", "s", "\n"] {
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: c.into() });
+                ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: c.into() });
+            }
+            assert_eq!(heard.borrow_mut().drain(..).collect::<Vec<_>>(), ["sync-address:typing=n", "sync-address:typing=na", "sync-address:typing=nas", "sync-address=nas"]);
+            page.set_upgrade_rows(rows(own_server("my server", true)));
+            assert!(shown(&ui, words::server_bad()));
+            shot(&ui, &format!("sync-upgrade-wrong-{name}"));
+            click_last(&ui, "Pair a device");
+            click_last(&ui, "Later");
+            let heard = heard.borrow();
+            assert_eq!(heard[heard.len() - 2..], ["pair", "later"], "{heard:?}");
+        }
+    }
+
+    /// Your devices in each of its states: alone, on the user's own server, and in a group.
+    #[test]
+    fn your_devices_shows_the_server_in_use() {
+        use nori_core::settings::{StoredPrefs, ThemeMode};
+        testing_platform();
+        let today = crate::look::Today { month: 10, day: 19, southern: false };
+        let seen = |name: &str, kind, online| nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind, online, last_ms: 0 };
+        use nori_core::remote::wire::DeviceKind as K;
+        let group = |server| crate::settings::SyncFacts { paired: true, name: "Desk".into(), state: nori_core::sync::SyncState::Connected, devices: vec![seen("Pixel 8", K::Phone, true), seen("Living room", K::Tv, false)], server, now_ms: 3 * 3_600_000, ..Default::default() };
+        let fixed = |own: bool| crate::pairing::ServerDraft { own, address: if own { "https://sync.example".into() } else { String::new() }, fixed: true, ..Default::default() };
+        for (theme, dress) in [("day", ThemeMode::Light), ("night", ThemeMode::Dark)] {
+            let ui = sync_window(dress);
+            ui.set_view(View::Settings);
+            let page = ui.global::<crate::YourDevices>();
+            page.set_open(true);
+            page.set_title(words::your_devices().into());
+            ui.show().unwrap();
+            for (name, on, sync) in [
+                ("alone", true, crate::settings::SyncFacts::default()),
+                ("own", true, crate::settings::SyncFacts { server: own_server("https://sync.example", false), ..Default::default() }),
+                ("off", false, crate::settings::SyncFacts::default()),
+                ("group", true, group(fixed(false))),
+                ("group-own", true, group(fixed(true))),
+            ] {
+                ui.set_settings(crate::settings::your_devices_rows(&StoredPrefs { sync: on, ..Default::default() }, &crate::settings::Facts { sync, ..Default::default() }, today));
+                shot(&ui, &format!("your-devices-{name}-{theme}"));
+                assert!(shown(&ui, "Pair a device"));
+                assert_eq!(shown(&ui, "nori’s server"), on && name != "group-own", "{name}");
+                assert_eq!(shown(&ui, "Your own server"), on && name != "group", "{name}");
+                assert_eq!(shown(&ui, words::server_fixed()), name.starts_with("group"), "{name}");
+                assert_eq!(shown(&ui, words::keep_copy()), on, "{name}");
+            }
+        }
     }
 
     /// Your devices lists the plugins synced profiles need with one Install, which asks for them all.
@@ -19118,7 +19268,7 @@ pub(crate) mod tests {
         let plate = (row.absolute_position().x - 8.0, row.absolute_position().y + 2.0);
         let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
         ui.global::<crate::PairSheet>().set_words(words::pair_words());
-        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into(), short: None });
+        pair.fill(&ui, &nori_core::sync::PairingView::Code { link: "nori://pair#v=1".into(), short: None }, true);
         ui.global::<crate::PairSheet>().set_open(true);
         draw_frames(&ui);
         let pane = ui.global::<crate::OverPage>().get_dialog();

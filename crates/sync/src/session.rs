@@ -629,6 +629,23 @@ impl Session {
         self.save();
     }
 
+    /// This device, alone in its group, goes on in a new one of its own on `server`, and the copy kept
+    /// where it was goes. The client connects the session there.
+    pub(crate) fn moved_alone(&mut self, relay: &dyn Relay, server: String) {
+        if self.keeps_copy() {
+            relay.copy_off(&self.room(), self.group().key.copy_secret(), self.off_marker(), None);
+        }
+        relay.leave(&self.room());
+        self.start_over();
+        self.kept.group.server = server;
+        self.save();
+    }
+
+    /// Whether the group has no other device.
+    pub(crate) fn alone(&self) -> bool {
+        self.group().seen.is_empty()
+    }
+
     /// Nothing heard from the group's room before counts in the one the device joins next.
     fn elsewhere_now(&mut self) {
         self.kept.observed_off = None;
@@ -1366,6 +1383,13 @@ impl Session {
     pub fn reset(&mut self, relay: &dyn Relay) {
         self.say(relay, To::Everyone, &Said::Bye);
         relay.leave(&self.room());
+        self.start_over();
+        self.save();
+        self.connect(relay);
+    }
+
+    /// The group becomes a new one of this device alone, with a new key and nothing on a server yet.
+    fn start_over(&mut self) {
         self.kept.group.keep.on = self.keeps_copy();
         self.kept.group.keep.replaces = None;
         self.kept.prior_off.clear();
@@ -1382,8 +1406,6 @@ impl Session {
         self.on_server = OnServer::Unknown;
         self.playing_at.set(None);
         self.members.clear();
-        self.save();
-        self.connect(relay);
     }
 }
 

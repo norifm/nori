@@ -18,6 +18,12 @@
 
   type Step = { step: string; answers: string[] };
   let { steps, end }: { steps: Step[]; end: () => void } = $props();
+  /** Pair a device ends the run on it, once the server picked is one. */
+  async function pair() {
+    if (!(await sync.server.keep())) return;
+    sync.pairing = true;
+    end();
+  }
 
   let at = $state(0);
   void sync.read();
@@ -131,7 +137,6 @@
           {/each}
         </div>
       {:else if shown.step === "Pair"}
-        <div class="group-label">{W.advanced}</div>
         <SyncServer />
       {:else if shown.step === "Online"}
         {#each online as sec (sec.id)}
@@ -156,7 +161,7 @@
   {/key}
   <div class="start">
     {#if shown.step === "Pair"}
-      <button class="pill" id="setup-pair" disabled={!sync.view?.on} onclick={() => ((sync.pairing = true), end())}>{W.syncPair}</button>
+      <button class="pill" id="setup-pair" disabled={!sync.view?.on} onclick={() => void pair()}>{W.syncPair}</button>
       <button class="text-action" id="setup-start" onclick={end}>{W.setupStart}</button>
     {:else if last}<button class="pill" id="setup-start" onclick={end}>{W.setupStart}</button>
     {:else}<button class="pill" id="setup-continue" disabled={!chosen && shown.answers.length > 0} onclick={() => go(1)}>{W.continueOn}</button>{/if}

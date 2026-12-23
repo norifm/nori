@@ -14,12 +14,15 @@ struct SyncView {
 
     var paired: Bool { d["paired"] as? Bool ?? false }
     var on: Bool { d["on"] as? Bool ?? true }
-    var server: String { d["server"] as? String ?? "" }
-    /// The auth key held for that server; empty when none.
+    /// The user's own sync server in use; nil for nori's.
+    var ownServer: String? { d["ownServer"] as? String }
+    /// The group's other devices meet on that server: it stays until this iPod is unpaired.
+    var serverFixed: Bool { d["serverFixed"] as? Bool ?? false }
+    /// The auth key held for the server the settings name; empty when none.
     var authKey: String { d["authKey"] as? String ?? "" }
     var gives: Bool { d["gives"] as? Bool ?? false }
     var opensShowing: Bool { (d["opens"] as? String ?? "Show") == "Show" }
-    var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? false }
+    var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? true }
     var synced: [String] { d["synced"] as? [String] ?? [] }
     var offers: [(a: String, b: String)] { (d["offers"] as? [[String: Any]] ?? []).map { ($0["a"] as? String ?? "", $0["b"] as? String ?? "") } }
     /// This iPod, as the others list it.
@@ -54,54 +57,93 @@ struct SyncView {
     var starting: Bool { pairing as? String == "Starting" }
 }
 
-/// Use a sync server and its address, asked for in a field; on one of the user's own, its auth key; paired, the
-/// kept copy's switch. Your devices has it, the first run's last page, and a pairing screen in no group, which
-/// such a server alone may let in.
-func syncServerCard(_ v: SyncView, from host: UIViewController, changed: @escaping () -> Void) -> GroupCard {
-    let on = UISwitch()
-    on.isOn = v.on
-    on.onTintColor = Theme.switchOn
-    on.addAction {
-        nori_ios_sync_on(on.isOn ? 1 : 0)
-        changed()
-    }
-    var rows: [UIView] = [GroupRow(Say.syncOn, subtitle: v.on && !v.state.isEmpty ? v.state : nil, trailing: on)]
-    let address = GroupRow(Say.syncServer, value: v.server.isEmpty ? Say.syncServerOwn : v.server, chevron: true) { [weak host] in
-        let ask = UIAlertController(title: Say.syncServer, message: nil, preferredStyle: .alert)
-        ask.view.tintColor = .black
-        ask.addTextField { field in
-            field.text = v.server
-            field.placeholder = Say.syncServerOwn
-            field.keyboardType = .URL
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
+/// Where paired devices sync: with `toggle`, whether they do at all; nori's server or the user's own, whose
+/// address is asked for as it is picked and stands under it with its auth key; and the encrypted copy kept
+/// there. Once other devices meet on a server, it alone is shown. Your devices has it, the first run's last
+/// page, a pairing screen in no group, and the page after the update that made devices pair.
+func syncServerCards(_ v: SyncView, toggle: Bool = true, from host: UIViewController, changed: @escaping () -> Void) -> [UIView] {
+    var cards: [UIView] = []
+    if toggle {
+        let on = UISwitch()
+        on.isOn = v.on
+        on.onTintColor = Theme.switchOn
+        on.addAction {
+            nori_ios_sync_on(on.isOn ? 1 : 0)
+            changed()
         }
-        ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
-        ask.addAction(UIAlertAction(title: Say.save, style: .default) { _ in
-            (ask.textFields?.first?.text ?? "").withCString { nori_ios_sync_server($0) }
+        cards.append(GroupCard([GroupRow(Say.syncOn, subtitle: v.on && !v.state.isEmpty ? v.state : nil, trailing: on)]))
+    }
+    guard v.on else { return cards }
+    let own = v.ownServer != nil
+    let pick = { (mine: Bool, name: String, detail: String?, picked: @escaping () -> Void) -> GroupRow in
+        let check = UIImageView(image: Glyph.draw(Iconoir.check, 20))
+        check.tintColor = Theme.accent
+        check.alpha = own == mine ? 1 : 0
+        let row = GroupRow(name, subtitle: detail, trailing: check) { if own != mine { picked() } }
+        row.accessibilityTraits = own == mine ? [.button, .selected] : .button
+        return row
+    }
+    var rows: [UIView] = []
+    if !v.serverFixed || !own {
+        rows.append(pick(false, Say.syncServerNori, Say.syncServerNoriDetail) {
+            _ = "".withCString { nori_ios_sync_server($0) }
             changed()
         })
-        host?.present(ask, animated: true)
     }
-    address.isEnabled = v.on
-    address.alpha = v.on ? 1 : 0.4
-    rows.append(address)
-    if v.on && !v.server.isEmpty {
+    if !v.serverFixed || own {
+        rows.append(pick(true, Say.syncServerMine, v.serverFixed ? v.ownServer : nil) { [weak host] in
+            if let host { askServer("", from: host, changed: changed) }
+        })
+    }
+    if own {
+        if !v.serverFixed {
+            rows.append(GroupRow(Say.syncServer, value: v.ownServer, chevron: true) { [weak host] in
+                if let host { askServer(v.ownServer ?? "", from: host, changed: changed) }
+            })
+        }
         rows.append(GroupRow(Say.syncAuthKey, value: v.authKey.isEmpty ? Say.syncAuthKeyPlaceholder : v.authKey, chevron: true) { [weak host] in
             if let host { askAuthKey(v.authKey, from: host, changed: changed) }
         })
     }
-    if v.paired && v.on {
-        let keep = UISwitch()
-        keep.isOn = v.keepsCopy
-        keep.onTintColor = Theme.switchOn
-        keep.addAction {
-            nori_ios_sync_keep_copy(keep.isOn ? 1 : 0)
+    cards.append(GroupCard(rows))
+    if v.serverFixed {
+        let fixed = label(Fonts.font(13), Theme.secondary, lines: 0)
+        fixed.text = Say.syncServerFixed
+        cards.append(inset(fixed))
+    }
+    let keep = UISwitch()
+    keep.isOn = v.keepsCopy
+    keep.onTintColor = Theme.switchOn
+    keep.addAction {
+        nori_ios_sync_keep_copy(keep.isOn ? 1 : 0)
+        changed()
+    }
+    cards.append(GroupCard([GroupRow(Say.syncKeepCopy, subtitle: Say.syncKeepCopyDetail, trailing: keep)]))
+    return cards
+}
+
+/// The address of the user's own sync server, asked for in a field over `text`; one that is none is asked again,
+/// saying so.
+private func askServer(_ text: String, wrong: Bool = false, from host: UIViewController, changed: @escaping () -> Void) {
+    let ask = UIAlertController(title: Say.syncServer, message: wrong ? Say.syncServerBad : nil, preferredStyle: .alert)
+    ask.view.tintColor = .black
+    ask.addTextField { field in
+        field.text = text
+        field.placeholder = "sync.example.com"
+        field.keyboardType = .URL
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+    }
+    ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+    ask.addAction(UIAlertAction(title: Say.save, style: .default) { [weak host] _ in
+        let typed = ask.textFields?.first?.text ?? ""
+        if typed.withCString({ nori_ios_sync_server($0) }) == 0, let host {
+            askServer(typed, wrong: true, from: host, changed: changed)
+        } else {
             changed()
         }
-        rows.append(GroupRow(Say.syncKeepCopy, subtitle: Say.syncKeepCopyDetail, trailing: keep))
-    }
-    return GroupCard(rows)
+    })
+    host.present(ask, animated: true)
 }
 
 /// The sync server's auth key, asked for in a field over `text`; a mistyped one is asked again, saying so.
@@ -137,7 +179,6 @@ final class YourDevicesPage: CardsPage {
         super.viewDidLoad()
         title = Say.yourDevices
         NotificationCenter.default.addObserver(self, selector: #selector(lay), name: .noriSync, object: nil)
-        Core.shared.askMoved()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -147,18 +188,11 @@ final class YourDevicesPage: CardsPage {
 
     @objc private func lay() {
         let v = SyncView.read()
-        // Once after the update that left octo-fiesta's relay.
-        var notice: [UIView] = []
-        if Core.shared.moved != 0 {
-            let words = label(Fonts.font(15), Theme.secondary, lines: 0)
-            words.text = Say.syncMoved + "\n\n" + (Core.shared.moved == 2 ? Say.syncMovedGroup : Say.syncMovedPair)
-            notice.append(inset(words))
-        }
         let pair = { [weak self] in
             guard let self, v.on else { return }
             self.navigationController?.pushViewController(PairPage(), animated: true)
         }
-        var views: [UIView] = notice
+        var views: [UIView] = []
         let pairRow = GroupRow(Say.syncPair, icon: Glyph.draw(Iconoir.plus, 20), chevron: true, tapped: pair)
         pairRow.alpha = v.on ? 1 : 0.4
         if v.paired {
@@ -181,7 +215,7 @@ final class YourDevicesPage: CardsPage {
         if v.paired && !v.devices.isEmpty {
             views.append(GroupCard([GroupRow(Say.syncReset, icon: Glyph.draw(Iconoir.logOut, 20)) { [weak self] in self?.reset() }]))
         }
-        views += [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
+        views += [GroupLabel(Say.syncSectionServer)] + syncServerCards(v, from: self) { [weak self] in self?.lay() }
         set(views)
     }
 
@@ -203,6 +237,36 @@ final class YourDevicesPage: CardsPage {
             self?.lay()
         }
         sheet.show(from: self)
+    }
+}
+
+/// Once after the update that made devices pair, over the app as it opens: why, which sync server and the copy
+/// kept there, and Pair a device, or Later.
+final class UpgradePage: CardsPage {
+    /// Pairs, once the page is gone.
+    var pairs: (() -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = Say.syncMoved
+        NotificationCenter.default.addObserver(self, selector: #selector(lay), name: .noriSync, object: nil)
+        lay()
+    }
+
+    @objc private func lay() {
+        let why = label(Fonts.font(15), Theme.secondary, lines: 0)
+        why.text = Say.syncMovedPair
+        let pair = PillButton(Say.syncPair, Glyph.draw(Iconoir.plus, 18))
+        pair.addAction { [weak self] in self?.answer(pairing: true) }
+        let later = PillButton(Say.syncLater, nil, prominent: false)
+        later.addAction { [weak self] in self?.answer(pairing: false) }
+        set([inset(why)] + syncServerCards(SyncView.read(), toggle: false, from: self) { [weak self] in self?.lay() } + [inset(pair), inset(later)])
+    }
+
+    private func answer(pairing: Bool) {
+        nori_ios_moved_seen()
+        let pairs = pairing ? self.pairs : nil
+        presentingViewController?.dismiss(animated: !Motion.plain) { pairs?() }
     }
 }
 
@@ -263,7 +327,7 @@ final class PairPage: CardsPage {
     }
 
     private func take(_ link: String, nearby: Bool) {
-        keep = true
+        keep = SyncView.read().keepsCopy
         if nearby {
             link.withCString { nori_ios_sync_take_nearby($0) }
         } else {
@@ -345,8 +409,8 @@ final class PairPage: CardsPage {
 
     /// Under the code of an iPod in no group: its owner's sync server, whose auth key alone lets it in.
     private func ownServer(_ v: SyncView) -> [UIView] {
-        if own || !v.server.isEmpty {
-            return [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
+        if own || v.ownServer != nil {
+            return [GroupLabel(Say.syncSectionServer)] + syncServerCards(v, from: self) { [weak self] in self?.lay() }
         }
         return [GroupCard([GroupRow(Say.syncServerOwnUse, chevron: true) { [weak self] in
             self?.own = true

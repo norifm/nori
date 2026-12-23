@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -537,7 +538,7 @@ private fun OnlineStep(vm: SettingsViewModel) {
 
 /**
  * The last page while this phone is in no group: Pair a device ends the run on Pair a device, Start listening
- * ends it; the sync server's switch and address under Advanced, as Your devices has them.
+ * ends it; the sync server over them, as Your devices has it.
  */
 @Composable
 private fun PairStep(vm: SettingsViewModel) {
@@ -545,14 +546,16 @@ private fun PairStep(vm: SettingsViewModel) {
     val v by sync.view.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val finish = rememberFinish(vm)
+    if (!v.read) return
+    val draft = rememberServerDraft(sync, v)
+    val asks = androidx.compose.runtime.rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 160.dp)) {
+        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 160.dp)) {
             StepTitle(SetupStep.PAIR)
-            GroupLabel(say.advanced)
-            SyncServerCard(sync, v)
+            SyncServerCard(sync, v, draft)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            PillButton(say.syncPair, Iconoir.Plus, { finish { nav.go("pair-device") } }, Modifier.fillMaxWidth().testTag("setup-pair"), prominent = true, enabled = v.on)
+            PillButton(say.syncPair, Iconoir.Plus, { asks.launch { if (draft.keep(sync, v)) finish { nav.go("pair-device") } } }, Modifier.fillMaxWidth().testTag("setup-pair"), prominent = true, enabled = v.on)
             TextAction(say.setupStart, { finish {} }, Modifier.padding(top = 8.dp).testTag("setup-start"))
         }
     }

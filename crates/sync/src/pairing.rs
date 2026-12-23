@@ -814,7 +814,13 @@ impl Admitting {
         })
     }
 
-    /// Both users confirmed the group's first pairing: this device makes the group on the code's server,
+    /// The server a group made with this pairing meets on: the one the user picked on this device, which asks
+    /// about it, else the one the code names. A new device names nori's until its user says otherwise.
+    pub(crate) fn group_server(&self, store: &Settings) -> String {
+        store.with_prefs(|p| p.sync_server.clone()).flatten().filter(|s| crate::wire::server_url(s).is_some()).unwrap_or_else(|| self.code.server.clone())
+    }
+
+    /// Both users confirmed the group's first pairing: this device makes the group ([`Admitting::group_server`]),
     /// keeping a copy there when `keep_copy`, and sends its key. The session is the client's to keep and
     /// connect; no group is made when the new device left the meeting ([`PairingRefused::Gone`]) or did
     /// not say yes. Like [`Welcomed::join`], it returns any changes to the profiles here.
@@ -829,7 +835,7 @@ impl Admitting {
         }
         // Do not restore group membership on a pairing that cannot complete.
         self.require_present(relay)?;
-        let (mut kept, out) = alone(GroupKey::new(), self.code.server.clone(), self.name.clone(), keep_copy, &store, servers, here, now_ms).ok_or(PairingRefused::SyncOff)?;
+        let (mut kept, out) = alone(GroupKey::new(), self.group_server(&store), self.name.clone(), keep_copy, &store, servers, here, now_ms).ok_or(PairingRefused::SyncOff)?;
         let new = self.send(relay, &kept.group, here.kind, kept.book.state(), now_ms)?;
         let group = &mut kept.group;
         if let Some(public) = &self.public {

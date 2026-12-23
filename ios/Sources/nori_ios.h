@@ -75,8 +75,6 @@ typedef struct NoriReport {
 #define NORI_SYNC_CHANGED 0
 #define NORI_SYNC_PROFILES 1
 #define NORI_SYNC_EVENT 2
-/// Sync upgrade notice. 1 for legacy devices, 2 for an existing sync group.
-#define NORI_SYNC_MOVED 3
 #define NORI_SUPPORT_FAILED 0
 #define NORI_SUPPORT_GIVEN 1
 #define NORI_SUPPORT_REFRESHED 2
@@ -173,8 +171,10 @@ typedef void (*NoriNearbyBrowseFn)(int32_t service, int32_t on);
 void nori_ios_sync_on_nearby(NoriNearbyAnnounceFn announce, NoriNearbyBrowseFn browse);
 void nori_ios_sync_nearby_found(int32_t service, const char *name, const char *hosts, uint16_t port, const char *txt);
 void nori_ios_sync_nearby_lost(int32_t service, const char *name);
-/// Asks whether Your devices owes the notice after the update; NORI_REPORT_SYNC NORI_SYNC_MOVED says when.
-void nori_ios_moved_notice(void);
+/// Whether to ask, once after the update that made devices pair, to pair this iPod; 0 when not. Not on the main thread.
+int32_t nori_ios_moved_notice(void);
+/// The user answered that.
+void nori_ios_moved_seen(void);
 /// Shows a code to pair this iPod into a group; NORI_REPORT_SYNC follows with it.
 void nori_ios_sync_code(void);
 /// Takes another device's pasted code: NULL when it reads, otherwise why not, to free.
@@ -194,8 +194,8 @@ void nori_ios_sync_settings_changed(void);
 void nori_ios_sync_keep_copy(int32_t on);
 /// Use a sync server on (1) or off: off, nothing connects.
 void nori_ios_sync_on(int32_t on);
-/// The sync server's address; blank for nori's own.
-void nori_ios_sync_server(const char *address);
+/// The sync server's address, as typed; blank for nori's. 0 when it is no address, and then nothing changed.
+int32_t nori_ios_sync_server(const char *address);
 /// That server's auth key, as typed; blank forgets it. 0 when it is no whole key, and then nothing changed.
 int32_t nori_ios_sync_auth_key(const char *key);
 /// Makes saved profiles a and b one on every device; the one in use stays.

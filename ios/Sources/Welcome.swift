@@ -373,11 +373,11 @@ final class SetupPage: UIViewController {
     }
 
     /// The last page while the iPod is in no group: Pair a device ends the run on its page, Start listening
-    /// ends it; the sync server's switch and address under Advanced, as Your devices has them.
+    /// ends it; the sync server over them, as Your devices has it.
     private func pairing() -> UIView {
         let v = SyncView.read()
-        let server = syncServerCard(v, from: self) { [weak self] in self?.show(0) }
-        let page = scrolling([heading(run.questions[run.at].step), GroupLabel(Say.advanced), server], spacing: 0, foot: 138)
+        let server = syncServerCards(v, from: self) { [weak self] in self?.show(0) }
+        let page = scrolling([heading(run.questions[run.at].step)] + server, spacing: 0, foot: 138)
         let start = PillButton(Say.setupStart, nil, prominent: false)
         start.addAction { [weak self] in self?.move(1) }
         pin(start, in: page)

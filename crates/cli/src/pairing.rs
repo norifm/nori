@@ -40,6 +40,8 @@ pub struct SyncShown {
     /// In a group: profiles sync and Reset pairing is offered.
     pub paired: bool,
     pub state: SyncState,
+    /// The sync server in use.
+    pub server: nori_core::sync::ServerInUse,
     /// The auth key held for the sync server the settings name; empty when none.
     pub auth_key: String,
     pub pairing: PairingView,
@@ -58,8 +60,6 @@ pub struct SyncShown {
     pub installing: bool,
     /// A backup restored here had a pairing, which it doesn't bring.
     pub not_restored: bool,
-    /// The notice after the update that left octo-fiesta's relay, shown this run.
-    pub moved: Option<nori_core::moved::MovedNotice>,
     /// The devices waiting nearby with their pairing screen open.
     pub nearby: Vec<NearbyDevice>,
     /// The jams shown to people nearby, while Join a jam is open.
@@ -76,17 +76,17 @@ impl Default for SyncShown {
         SyncShown {
             paired: false,
             state: SyncState::Idle,
+            server: nori_core::sync::ServerInUse { own: None, fixed: false },
             auth_key: String::new(),
             pairing: PairingView::Idle,
             devices: Vec::new(),
-            keeps_copy: false,
+            keeps_copy: true,
             offers: Vec::new(),
             synced: Vec::new(),
             libraries_elsewhere: Vec::new(),
             needed: Vec::new(),
             installing: false,
             not_restored: false,
-            moved: None,
             nearby: Vec::new(),
             jams: Vec::new(),
             name: String::new(),
@@ -184,11 +184,11 @@ mod tests {
         assert_eq!(stage(Role::Show, &code, None), Stage::Code { link: "nori://pair#v=1".into(), short: Some("K7M-2QX-9HD".into()), note: None });
         let shown = ("nori://pair#v=1".to_string(), Some("K7M-2QX-9HD".to_string()));
         let tampered = stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Tampered }, Some(&shown));
-        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("A device tried this code, but it didn’t match. Still waiting.".into()) }, "the code stays while it waits on");
-        assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code ran out.".into()));
+        assert_eq!(tampered, Stage::Code { link: shown.0.clone(), short: shown.1.clone(), note: Some("That didn’t match. Still waiting.".into()) }, "the code stays while it waits on");
+        assert_eq!(stage(Role::Show, &PairingView::Refused { reason: PairingRefused::Expired }, Some(&shown)), Stage::Stopped("This code expired.".into()));
         assert_eq!(stage(Role::Take, &PairingView::Idle, None), Stage::Taking(None));
         assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::NotACode }, None), Stage::Taking(Some("This isn’t a nori pairing code.".into())), "the link stays to fix, under its refusal");
-        assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::Expired }, None), Stage::Taking(Some("This code ran out. Make a new one on the other device.".into())));
+        assert_eq!(stage(Role::Take, &PairingView::Refused { reason: PairingRefused::Expired }, None), Stage::Taking(Some("This code expired. Make a new one.".into())));
         assert_eq!(stage(Role::Take, &PairingView::Sent, None), Stage::Done);
     }
 }

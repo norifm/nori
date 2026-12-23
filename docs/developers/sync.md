@@ -1135,10 +1135,19 @@ playback service. The iPod does it from its foreground and background calls and 
 
 Every client has the pairing screens: Your devices, Pair a device, Sync this profile and the merge
 offers. Their first run ends with Pair a device while the device is in no group:
-`setup_steps(_, pairs)` makes `SetupStep::Pair` its last step. The sync server's switch, address and, on
-a server of the user's own, auth key show under it, as Your devices has them. In no group, Pair a device
-offers the address and the auth key under its code, for a device that joins by them alone. Their welcome offers Pair a device too, so a new device can take its
-profiles from another before it has any.
+`setup_steps(_, pairs)` makes `SetupStep::Pair` its last step. The sync server shows with it, as Your
+devices has it. In no group, Pair a device offers the address and the auth key under its code, for a device
+that joins by them alone. Their welcome offers Pair a device too, so a new device can take its profiles
+from another before it has any.
+
+The sync server is one of two, picked by name: nori's or the user's own. `Syncing::server_in_use` says which
+a screen shows. A server of the user's own counts once its address is in, so a screen keeps that pick to
+itself until then. `use_own_server` takes the address and auth key as typed and says which of them doesn't
+read. While the group has other devices, its server is `fixed`: the screens show it alone. A device alone in
+its group takes the group to the server picked next, with a new key, and deletes the copy it leaves behind.
+
+The switch for the encrypted copy shows before any pairing too. `Syncing::keep_copy` keeps the answer in
+`syncKeepCopy` for a group this device starts, and turns the copy of the group it is in on or off.
 
 The terminal's screens are `crates/cli/src/pairing.rs` (what it shows, and the sheet's stage for each
 `PairingView`), Your devices in `settings_view.rs` and the sheet in `ui.rs`. It draws the QR code in half
@@ -1155,15 +1164,20 @@ The iPod's are in `ios/Sources/Sync.swift` over `nori_ios_sync_*`. Its Settings 
 devices, and a swipe on a profile sets Sync this profile. Like a browser, it runs no
 plugins, so its Your devices lists none that profiles need. Its Bonjour lists devices waiting nearby.
 
-Your devices shows upgrade guidance once if this installation previously paired, hosted a Jam or
-saved the profile to return to after joining one. Android also shows it when opening the playback
-device picker and remembers dismissal. The migration records `syncV2Notice` before dropping the old
-LAN keys. The old remote control switch was on by default, so it cannot identify actual use.
+After the update that made devices pair, the app asks once, as it opens, to pair this device: which sync
+server, the encrypted copy, and Pair a device or Later. The migration decides who is asked and records
+`syncV2Notice` before dropping the old LAN keys: a device that paired, hosted a Jam or saved the profile to
+return to after joining one, and any with remote control on and a Subsonic profile. Devices signed in to one
+server found each other without pairing and left no other trace. Remote control was on by default, so
+some who never used it are asked too. A device already in a group is not. Closing the app without answering
+asks again at the next start.
 Existing sync groups keep their keys. Update the relay to protocol v3 before updating clients.
 Music servers need no changes.
 
 A paired device uses its group's server. The `syncServer` setting names the server a new code is made
-on: nori's own unless another is named. With `sync` off, nothing connects and pairing answers
+on: nori's own unless another is named. The first pairing makes the group on the server picked on the
+device that lets the other in, or on the code's when it picked none: a new device names nori's until its
+user says otherwise. With `sync` off, nothing connects and pairing answers
 `SyncOff`.
 
 ## Tests

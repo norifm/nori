@@ -363,8 +363,13 @@ pub enum SyncCmd {
     KeepApart(nori_core::sync::MergeOffer),
     /// Sync this profile on or off for profile `id`; off with `elsewhere`, the other devices remove it too.
     Profile { id: String, on: bool, elsewhere: bool },
-    /// The sync server's address; blank for nori's own.
+    /// The sync server's address, as typed: one that is none is asked again. Blank for nori's.
     Server(String),
+    /// Asks for the address of the user's own sync server, which counts once it is in.
+    AskServer,
+    /// The user's own sync server, typed from the pairing sheet, which shows a code made there; what doesn't
+    /// read is asked again.
+    OwnServer { address: String, key: String },
     /// The auth key of that server, as typed: a mistyped one is asked again, going back to the pairing sheet
     /// from there.
     AuthKey { typed: String, pairing: bool },
@@ -374,6 +379,8 @@ pub enum SyncCmd {
     UseOther(String),
     /// The user closed the notice that another device unpaired this computer.
     UnpairedSeen,
+    /// The user answered the page after the update that made devices pair.
+    MovedSeen,
 }
 
 /// What the runner does with the plugins (Settings › Plugins); each reads them again after.
@@ -1741,6 +1748,8 @@ pub struct Setup {
     /// The line with the keys: an answer, then Continue; on the look, each setting row, then Start
     /// listening.
     pub line: usize,
+    /// The pairing page alone, after the update that made devices pair.
+    pub update: bool,
 }
 
 impl Setup {
@@ -2453,7 +2462,9 @@ pub enum Target {
     SupportCurrency,
     /// What to do with the monthly payment: its card and receipts, stopping it or keeping it going.
     SupportMonthly,
-    /// The sync server's address, as set now (empty for nori's own).
+    /// nori's sync server or the user's own ([`crate::settings_view::OWN`]).
+    SyncServerPick,
+    /// The address of the user's own sync server, as set now (empty for none).
     SyncServer(String),
     /// That server's auth key, as held now (empty for none); `pairing`, asked for from the pairing sheet.
     AuthKey { held: String, pairing: bool },
@@ -2477,6 +2488,11 @@ pub struct FilterOf {
 }
 
 impl Overlay {
+    /// The field for the address of the user's own sync server, holding `text`.
+    pub(crate) fn sync_address(text: String) -> Overlay {
+        Overlay::Input { title: crate::text::sync_address().into(), text: text.clone(), secret: false, target: Target::SyncServer(text) }
+    }
+
     /// The field for the sync server's auth key; `pairing`, over the pairing sheet, which it goes back to.
     pub(crate) fn auth_key(text: String, pairing: bool) -> Overlay {
         Overlay::Input { title: crate::text::auth_key().into(), text: text.clone(), secret: false, target: Target::AuthKey { held: text, pairing } }
@@ -2561,7 +2577,8 @@ impl Target {
             }
             Target::ScrobblerKind(_) => None,
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
-            Target::SyncServer(_) => Some(Cmd::Sync(SyncCmd::Server(value))),
+            Target::SyncServerPick if value == crate::settings_view::OWN => Some(Cmd::Sync(SyncCmd::AskServer)),
+            Target::SyncServerPick | Target::SyncServer(_) => Some(Cmd::Sync(SyncCmd::Server(value))),
             Target::AuthKey { pairing, .. } => Some(Cmd::Sync(SyncCmd::AuthKey { typed: value, pairing })),
             // The Support page and library filters keep these themselves.
             Target::OwnServer | Target::OwnServerKey(_) | Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
@@ -4050,7 +4067,7 @@ impl App {
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => {}
-            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::ProfilesSynced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::Moved(_) | Msg::OtherAccount(_) => {}
+            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::ProfilesSynced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::Moved | Msg::OtherAccount(_) => {}
         }
     }
 
@@ -5258,8 +5275,27 @@ impl App {
     /// mobile network.
     pub fn setup_start(&mut self) {
         let pairs = !self.settings.own.sync.paired;
-        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false, pairs), at: 0, answers: Vec::new(), line: 0 });
+        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false, pairs), at: 0, answers: Vec::new(), line: 0, update: false });
         self.setup_to(0);
+    }
+
+    /// Once after the update that made devices pair: the first run's pairing page alone, saying why. Its keys
+    /// start on Pair a device. The first run asks by itself.
+    pub fn moved(&mut self) {
+        if self.setup.is_some() || self.view == View::Login {
+            return;
+        }
+        self.setup = Some(Setup { steps: vec![SetupStep::Pair], at: 0, answers: Vec::new(), line: 0, update: true });
+        let line = self.setup_rows().iter().map(|s| s.rows.len()).sum();
+        self.setup.iter_mut().for_each(|s| s.line = line);
+        self.dirty = true;
+    }
+
+    /// The run is over; the page after the update does not come back.
+    fn setup_end(&mut self) {
+        if self.setup.take().is_some_and(|s| s.update) {
+            self.cmds.push(Cmd::Sync(SyncCmd::MovedSeen));
+        }
     }
 
     /// The first run's page of Settings' own rows: the online lookups, or the look; none on a question.
@@ -5267,7 +5303,7 @@ impl App {
         match self.setup.as_ref().map(|s| s.step()) {
             Some(SetupStep::Look) => crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now()),
             Some(SetupStep::Online) => crate::settings_view::setup_online(&self.prefs, &self.settings.own, self.rules.clone(), crate::art::Day::now()),
-            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs, &self.settings.own.sync),
+            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs, &self.settings.own.sync, self.setup.as_ref().is_some_and(|s| s.update)),
             _ => Vec::new(),
         }
     }
@@ -5277,7 +5313,7 @@ impl App {
     pub fn setup_ends(&self) -> Vec<(&'static str, Button)> {
         let Some(s) = &self.setup else { return Vec::new() };
         match s.step() {
-            SetupStep::Pair => vec![(crate::text::pair_a_device(), Button::WelcomePair), (crate::text::setup_start(), Button::SetupStart)],
+            SetupStep::Pair => vec![(crate::text::pair_a_device(), Button::WelcomePair), (if s.update { crate::text::later() } else { crate::text::setup_start() }, Button::SetupStart)],
             _ if s.at + 1 < s.steps.len() => vec![(crate::text::setup_continue(), Button::SetupContinue)],
             _ => vec![(crate::text::setup_start(), Button::SetupStart)],
         }
@@ -5288,7 +5324,7 @@ impl App {
         if !self.prefs.sync {
             return self.dirty = false;
         }
-        self.setup = None;
+        self.setup_end();
         self.pair_open();
     }
 
@@ -5361,9 +5397,11 @@ impl App {
         let Some(s) = &mut self.setup else { return };
         let row = rows.get(s.line).cloned();
         let end = s.line.checked_sub(rows.len()).and_then(|i| ends.get(i)).map(|e| e.1);
+        // The keys pass over the lines explaining the row above them.
+        let note = |line: &usize| matches!(rows.get(*line), Some(crate::settings_view::Row::Prose { .. }));
         match (k.code, row) {
-            (KeyCode::Up | KeyCode::Char('k'), _) => s.line = s.line.saturating_sub(1),
-            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1).min(rows.len() + ends.len().saturating_sub(1)),
+            (KeyCode::Up | KeyCode::Char('k'), _) => s.line = (0..s.line).rev().find(|l| !note(l)).unwrap_or(s.line),
+            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1..rows.len() + ends.len()).find(|l| !note(l)).unwrap_or(s.line),
             (KeyCode::Left | KeyCode::Char('h'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, false, &mut Sel::on(s.line))),
             (KeyCode::Right | KeyCode::Char('l'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, true, &mut Sel::on(s.line))),
             (KeyCode::Enter | KeyCode::Char(' '), None) => match end {
@@ -5376,6 +5414,7 @@ impl App {
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),
                 _ => {}
             },
+            (KeyCode::Esc, _) if s.update => self.setup_end(),
             (KeyCode::Esc, _) => self.setup_back(),
             _ => self.dirty = false,
         }
@@ -5863,9 +5902,8 @@ impl App {
                             self.pair_open();
                         }
                         Target::OwnServerKey(address) => {
-                            self.cmds.push(Cmd::Sync(SyncCmd::Server(address)));
-                            self.cmds.push(Cmd::Sync(SyncCmd::AuthKey { typed, pairing: true }));
                             self.pair_open();
+                            self.cmds.push(Cmd::Sync(SyncCmd::OwnServer { address, key: typed }));
                         }
                         Target::AuthKey { pairing, .. } => {
                             self.cmds.push(Cmd::Sync(SyncCmd::AuthKey { typed, pairing }));
@@ -7838,7 +7876,7 @@ impl App {
     /// Opens Pair a device on the side this computer takes: in no group, its code shows at once.
     pub fn pair_open(&mut self) {
         let role = nori_core::sync::pair_side(self.settings.own.sync.pairing.clone(), self.settings.own.sync.paired, self.prefs.servers.len() as u32);
-        self.overlay = Some(Overlay::Pair { role, text: String::new(), at: 0, keep: true, shown: None });
+        self.overlay = Some(Overlay::Pair { role, text: String::new(), at: 0, keep: self.settings.own.sync.keeps_copy, shown: None });
         self.cmds.push(Cmd::Sync(SyncCmd::Look(true)));
         let under_way = !matches!(self.settings.own.sync.pairing, nori_core::sync::PairingView::Idle | nori_core::sync::PairingView::Refused { .. } | nori_core::sync::PairingView::Sent | nori_core::sync::PairingView::Paired);
         if !under_way {
@@ -8374,7 +8412,7 @@ impl App {
             Button::SetupBack => self.setup_back(),
             Button::SetupSkip => self.setup_next(),
             Button::SetupContinue => self.setup_continue(),
-            Button::SetupStart => self.setup = None,
+            Button::SetupStart => self.setup_end(),
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
             Button::CloseNotice => self.close_notice(),

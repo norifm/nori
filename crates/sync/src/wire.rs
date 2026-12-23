@@ -305,6 +305,16 @@ pub(crate) fn server_url(server: &str) -> Option<url::Url> {
     }
 }
 
+/// The sync server at `typed`, an address a user typed: without a scheme it is `http` at home, where a
+/// server seldom has a certificate, and `https` elsewhere. None when no sync server can be there.
+pub(crate) fn typed_server(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    if typed.contains("://") {
+        return server_url(typed).map(|_| typed.to_string());
+    }
+    ["http", "https"].into_iter().map(|scheme| format!("{scheme}://{typed}")).find(|server| server_url(server).is_some())
+}
+
 /// The room under the server's optional path prefix; `access` is what this device presents to a private
 /// server ([`crate::keys::AuthKey::access`]).
 pub fn room_url(server: &str, room: &RoomName, kind: RoomKind, access: Option<&str>) -> Option<String> {
@@ -392,6 +402,24 @@ pub(crate) fn read_up(frame: &[u8]) -> Up<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_typed_without_its_scheme_is_found() {
+        for (typed, server) in [
+            ("sync.example.com", Some("https://sync.example.com")),
+            (" sync.example.com/nori/ ", Some("https://sync.example.com/nori")),
+            ("192.168.1.20:8080", Some("http://192.168.1.20:8080")),
+            ("nas:8080", Some("http://nas:8080")),
+            ("https://nas", Some("https://nas")),
+            ("http://192.168.1.20", Some("http://192.168.1.20")),
+            // Out on the internet the devices' connection is encrypted too.
+            ("http://sync.example.com", None),
+            ("my server", None),
+            ("me@example.com", None),
+        ] {
+            assert_eq!(typed_server(typed).as_deref(), server, "{typed}");
+        }
+    }
 
     #[test]
     fn what_a_member_sends_is_these_bytes() {
