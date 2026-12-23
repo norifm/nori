@@ -13,7 +13,7 @@ const HEAD: usize = 32;
 /// Channels of the layers over time.
 const WIDTH: usize = 320;
 const KERNELS: [usize; 6] = [7, 11, 15, 15, 23, 31];
-const WEIGHTS: &[u8; 9_522_248] = include_bytes!("../../../models/tracker.weights");
+const WEIGHTS: &[u8; 9_522_576] = include_bytes!("../../../models/tracker.weights");
 
 // The exporter writes the layers in the order they run.
 struct Weights(&'static [u8]);
@@ -493,6 +493,7 @@ pub(super) struct Network {
     fuse: [Linear; 2],
     head: Linear,
     part: Linear,
+    voice: Linear,
 }
 
 impl Network {
@@ -525,6 +526,7 @@ impl Network {
             fuse: [Linear::load(w, 3 * 256, 128), Linear::load(w, 3 * 128, 128)],
             head: Linear::load(w, 128, 2),
             part: Linear::load(w, WIDTH, 1),
+            voice: Linear::load(w, WIDTH, 1),
         };
         assert!(weights.0.is_empty());
         network
@@ -558,9 +560,9 @@ impl Network {
         (self.project.apply(&x), detail)
     }
 
-    /// Logits at each of up to [`WINDOW`] frames: for a beat, a bar start, and if a bar starts there, for a new part of
-    /// the song.
-    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 3]> {
+    /// Logits at each of up to [`WINDOW`] frames: for a beat, a bar start, if a bar starts there for a new part of the
+    /// song, and for someone singing.
+    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 4]> {
         assert!(mel.len() <= WINDOW);
         if mel.is_empty() {
             return Vec::new();
@@ -573,8 +575,8 @@ impl Network {
             forward.apply(&mut x);
         }
         x = normalize(&x, &self.norm);
-        // One for two frames: a part begins with a bar, whose own logit says when.
-        let parts = self.part.apply(&x);
+        // One for two frames: a part begins with a bar, whose own logit says when, and nobody sings for one.
+        let (parts, voice) = (self.part.apply(&x), self.voice.apply(&x));
         x = self.widen.apply(&x);
         let mut both = Vec::with_capacity(mel.len() * 256);
         for (slow, detail) in x.as_chunks::<128>().0.iter().zip(detail.as_chunks::<{ 8 * 16 }>().0) {
@@ -586,7 +588,7 @@ impl Network {
             both = over_time(layer, &both);
         }
         let scores = self.head.apply(&both);
-        scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| [beat + bar, bar, parts[i / 2]]).collect()
+        scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| [beat + bar, bar, parts[i / 2], voice[i / 2]]).collect()
     }
 }
 
@@ -621,11 +623,11 @@ mod tests {
 
     #[test]
     fn packed_model_matches_the_exporter() {
-        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "f734391bbfcc272c168c764b1a0b3c4a9291ea33e2706054476d1c7b4811c53b");
+        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "fa2e4ab44216c96d6211c2206263c07307622f9429f639af505983455823b891");
         let network = Network::load();
         // A full window, and a short song with an odd number of frames.
-        let full = [(0, [2.38357, 0.85861, -2.95208]), (1, [1.52678, 0.71248, -2.95208]), (100, [2.07849, 0.32935, -3.37449]), (250, [2.43342, -1.57023, -3.81017]), (1499, [-2.75917, -3.31773, -2.89857])];
-        let short = [(0, [2.04048, 0.85393, -2.93339]), (1, [1.38313, 0.73555, -2.93339]), (100, [1.6117, 0.1569, -3.34567]), (250, [1.8196, -1.7728, -3.82192]), (406, [-4.42655, -4.6208, -2.48823])];
+        let full = [(0, [1.53121, 0.0867, -2.38601, 1.56352]), (1, [0.47148, -0.2108, -2.38601, 1.56352]), (100, [1.8539, 0.37341, -4.87469, 0.75009]), (250, [2.27851, -0.26554, -4.77817, 0.11909]), (1499, [-1.10047, -1.83967, -3.69951, 3.05044])];
+        let short = [(0, [1.56747, -0.00426, -2.16777, 1.35206]), (1, [0.42943, -0.23354, -2.16777, 1.35206]), (100, [1.60591, 0.04613, -5.03854, 0.53733]), (250, [2.04856, -0.14803, -4.89756, -0.30079]), (406, [-3.70676, -4.05594, -3.77811, 0.62029])];
         // Rounding every row to bytes moves these scores by up to 0.2, and by 0.03 on real music.
         #[cfg(target_arch = "aarch64")]
         let allowed = if narrow::available() { 0.25 } else { 1e-3 };

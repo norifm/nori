@@ -286,10 +286,12 @@ mod tests {
             }
         }
         let t = RhythmModel::bundled().estimate(&mel, MixEnd::Intro, true);
+        // As read: a stretch it counts in halves is joined.
+        let bars = super::super::beats::whole_bars(&t.beats, t.downbeats);
         let near = |times: &[f64], frame: usize| times.iter().any(|t| (t * FPS - frame as f64).abs() < 1.5);
         for frame in (100..mel.len() - 25).step_by(25) {
             assert!(near(&t.beats, frame), "no beat at frame {frame}: {:?}", t.beats);
-            assert_eq!(near(&t.downbeats, frame), frame % 100 == 0, "bar start at frame {frame}");
+            assert_eq!(near(&bars, frame), frame % 100 == 0, "bar start at frame {frame}");
         }
     }
 

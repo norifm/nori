@@ -32,8 +32,9 @@ The [end reader](../src/automix/neural/rhythm.rs) follows the beats and bars of 
 [runner](../src/automix/neural/network.rs) reads 30 seconds at a time, in two overlapping
 windows. The reader keeps individual beat times through tempo changes and fits a steady
 grid only for the part nearest the transition. The model also says how surely a new part
-of the song begins at each bar. The end of the intro, the drop and the phrases that a mix
-lands on follow it.
+of the song begins at each bar, and 25 times a second how surely someone sings. The end of
+the intro, the drop and the phrases that a mix lands on follow the first. Where the singing
+starts and ends follows the second.
 
 `tracker.weights` holds 9.3 million signed bytes, with a scale for each output of a matrix.
 They stay packed in the executable. Each layer expands its own weights while it runs, so
