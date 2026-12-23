@@ -23,8 +23,8 @@ fn probability(logit: f32) -> f32 {
 }
 
 impl RhythmModel {
-    /// Beat and bar logits for every frame.
-    pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 2]> {
+    /// Logits for every frame: a beat, a bar start, and a new part of the song where a bar starts.
+    pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 3]> {
         let mut out = Vec::with_capacity(mel.len());
         for (start, keep) in windows(mel.len()) {
             let scores = self.0.run(&mel[start..mel.len().min(start + WINDOW)]);
@@ -36,26 +36,30 @@ impl RhythmModel {
     /// `whole` says that both edges are the song's own and not cuts through it.
     pub(super) fn estimate(&self, mel: &[[f32; MELS]], end: MixEnd, whole: bool) -> Tracked {
         let n = mel.len();
-        let mut scores = self.logits(mel);
-        for (i, row) in scores.iter_mut().enumerate() {
-            let cut = match end {
-                MixEnd::Intro => i + EDGE >= n,
-                MixEnd::Outro => i < EDGE,
-            };
-            *row = if cut && !whole { [0.; 2] } else { row.map(probability) };
-        }
+        let logits = self.logits(mel);
+        // How many frames beside the cut are at `edge` or nearer to it.
+        let cut = |i: usize, edge: usize| !whole && match end {
+            MixEnd::Intro => i + edge >= n,
+            MixEnd::Outro => i < edge,
+        };
+        let parts = logits.iter().enumerate().map(|(i, row)| if cut(i, PART_EDGE) { None } else { Some(probability(row[2] + PART_LIMIT)) }).collect();
+        let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, _])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
         if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
-            Tracked { beats, downbeats }
+            Tracked { beats, downbeats, parts }
         } else {
             // A short clip or a sparse passage may not establish a meter.
             let (beat, bar): (Vec<_>, Vec<_>) = scores.into_iter().map(|[a, b]| (a - 0.5, b - 0.5)).unzip();
-            Tracked::from_peaks(&beat, &bar)
+            Tracked { parts, ..Tracked::from_peaks(&beat, &bar) }
         }
     }
 }
 
 /// Frames beside a cut that may hold half an attack.
 const EDGE: usize = 6;
+/// Frames beside a cut where too little of one side is heard to tell a new part.
+const PART_EDGE: usize = 3 * FPS as usize;
+/// Added to a part's logit so that a third is the best place to draw the line (`phrase::SECTION_CHANGE`).
+const PART_LIMIT: f32 = 0.6;
 
 #[cfg(test)]
 mod tests {

@@ -116,7 +116,7 @@ impl TrackAnalysis {
     }
 }
 
-/// Version 37 reads the beats, bars and grid of each end with Nori's own rhythm model.
+/// Version 37 reads the beats, bars, grid and parts of each end with Nori's own rhythm model.
 pub const ANALYSIS_VERSION: i32 = 37;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.

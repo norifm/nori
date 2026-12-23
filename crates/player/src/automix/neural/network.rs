@@ -13,7 +13,7 @@ const HEAD: usize = 32;
 /// Channels of the layers over time.
 const WIDTH: usize = 320;
 const KERNELS: [usize; 6] = [7, 11, 15, 15, 23, 31];
-const WEIGHTS: &[u8; 9_521_920] = include_bytes!("../../../models/tracker.weights");
+const WEIGHTS: &[u8; 9_522_248] = include_bytes!("../../../models/tracker.weights");
 
 // The exporter writes the layers in the order they run.
 struct Weights(&'static [u8]);
@@ -492,6 +492,7 @@ pub(super) struct Network {
     widen: Linear,
     fuse: [Linear; 2],
     head: Linear,
+    part: Linear,
 }
 
 impl Network {
@@ -523,6 +524,7 @@ impl Network {
             widen: Linear::load(w, WIDTH, 256),
             fuse: [Linear::load(w, 3 * 256, 128), Linear::load(w, 3 * 128, 128)],
             head: Linear::load(w, 128, 2),
+            part: Linear::load(w, WIDTH, 1),
         };
         assert!(weights.0.is_empty());
         network
@@ -556,8 +558,9 @@ impl Network {
         (self.project.apply(&x), detail)
     }
 
-    /// Logits for a beat and a bar start at each of up to [`WINDOW`] frames.
-    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 2]> {
+    /// Logits at each of up to [`WINDOW`] frames: for a beat, a bar start, and if a bar starts there, for a new part of
+    /// the song.
+    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 3]> {
         assert!(mel.len() <= WINDOW);
         if mel.is_empty() {
             return Vec::new();
@@ -569,7 +572,10 @@ impl Network {
             local.apply(&mut x);
             forward.apply(&mut x);
         }
-        x = self.widen.apply(&normalize(&x, &self.norm));
+        x = normalize(&x, &self.norm);
+        // One for two frames: a part begins with a bar, whose own logit says when.
+        let parts = self.part.apply(&x);
+        x = self.widen.apply(&x);
         let mut both = Vec::with_capacity(mel.len() * 256);
         for (slow, detail) in x.as_chunks::<128>().0.iter().zip(detail.as_chunks::<{ 8 * 16 }>().0) {
             both.extend(slow);
@@ -580,7 +586,7 @@ impl Network {
             both = over_time(layer, &both);
         }
         let scores = self.head.apply(&both);
-        scores.as_chunks::<2>().0.iter().map(|&[beat, bar]| [beat + bar, bar]).collect()
+        scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| [beat + bar, bar, parts[i / 2]]).collect()
     }
 }
 
@@ -615,11 +621,11 @@ mod tests {
 
     #[test]
     fn packed_model_matches_the_exporter() {
-        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "f1d3f8995fe9fae29ab3a2f649e1c019912b06d8a6d1f46fcf0698b9d5ad15b8");
+        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "f734391bbfcc272c168c764b1a0b3c4a9291ea33e2706054476d1c7b4811c53b");
         let network = Network::load();
         // A full window, and a short song with an odd number of frames.
-        let full = [(0, [1.93808, 0.7755]), (1, [0.76872, 0.17938]), (100, [2.45297, 1.34078]), (250, [2.25366, -0.45327]), (1499, [-1.9174, -2.79661])];
-        let short = [(0, [1.77775, 0.66648]), (1, [0.68544, 0.10995]), (100, [1.81954, 0.96257]), (250, [1.73383, -0.60523]), (406, [-4.13696, -4.70542])];
+        let full = [(0, [2.38357, 0.85861, -2.95208]), (1, [1.52678, 0.71248, -2.95208]), (100, [2.07849, 0.32935, -3.37449]), (250, [2.43342, -1.57023, -3.81017]), (1499, [-2.75917, -3.31773, -2.89857])];
+        let short = [(0, [2.04048, 0.85393, -2.93339]), (1, [1.38313, 0.73555, -2.93339]), (100, [1.6117, 0.1569, -3.34567]), (250, [1.8196, -1.7728, -3.82192]), (406, [-4.42655, -4.6208, -2.48823])];
         // Rounding every row to bytes moves these scores by up to 0.2, and by 0.03 on real music.
         #[cfg(target_arch = "aarch64")]
         let allowed = if narrow::available() { 0.25 } else { 1e-3 };

@@ -101,6 +101,9 @@ pub struct RhythmModel(Box<network::Network>);
 pub struct Tracked {
     pub beats: Vec<f64>,
     pub downbeats: Vec<f64>,
+    /// How surely a new part of the song begins if a bar does, 0..1, at each frame from the song's start or, for an
+    /// ending, from where it was read. None beside a cut.
+    pub parts: Vec<Option<f32>>,
 }
 
 /// Frames with a positive logit that are the maximum of the 7 around them; adjacent ties merge at their mean.
@@ -138,7 +141,7 @@ impl Tracked {
             .filter_map(|d| beats.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())))
             .collect();
         downbeats.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-        Tracked { beats, downbeats }
+        Tracked { beats, downbeats, parts: Vec::new() }
     }
 }
 
@@ -308,7 +311,7 @@ mod tests {
 
         // Grid from beats and downbeats.
         let beats: Vec<f64> = (0..40).map(|i| 0.3 + i as f64 * 0.5).collect();
-        let t = Tracked { downbeats: beats.iter().skip(2).step_by(3).copied().collect(), beats };
+        let t = Tracked { downbeats: beats.iter().skip(2).step_by(3).copied().collect(), beats, ..Tracked::default() };
         let g = grid(&t, false, |_| true).unwrap();
         assert!((g.bpm - 120.0).abs() < 1e-6 && (g.offset_s - 0.3).abs() < 1e-6);
         assert_eq!((g.beats_per_bar, g.downbeat_phase, g.other_phase), (3, 2, None));
@@ -322,7 +325,7 @@ mod tests {
         let loose = |i: usize| if i.is_multiple_of(2) { 0.07 } else { -0.06 };
         let track = |start: usize| {
             let beats: Vec<f64> = (0..60).map(|i| 0.3 + i as f64 * 0.5 + if (start..14).contains(&i) || i >= 44 { loose(i) } else { 0.0 }).collect();
-            Tracked { downbeats: beats.iter().step_by(4).copied().collect(), beats }
+            Tracked { downbeats: beats.iter().step_by(4).copied().collect(), beats, ..Tracked::default() }
         };
         // A minority of misplaced beats is rejected by the robust fit. In that case the
         // grid still holds for the whole song and the onset check need not run.
@@ -334,13 +337,13 @@ mod tests {
         assert_eq!(g.span_s, Some((beats[14], beats[43])), "{g:?}");
         assert_eq!(grid(&t, true, |_| false).unwrap().span_s, None, "a run whose beats the music does not have");
         let steady: Vec<f64> = (0..60).map(|i| 0.3 + i as f64 * 0.5).collect();
-        assert_eq!(grid(&Tracked { downbeats: steady.iter().step_by(4).copied().collect(), beats: steady }, true, |_| true).unwrap().span_s, None);
+        assert_eq!(grid(&Tracked { downbeats: steady.iter().step_by(4).copied().collect(), beats: steady, ..Tracked::default() }, true, |_| true).unwrap().span_s, None);
     }
 
     #[test]
     fn alternate_beats_give_two_bars() {
         let beats: Vec<f64> = (0..40).map(|i| 0.3 + i as f64 * 0.5).collect();
-        let t = Tracked { downbeats: beats.iter().skip(1).step_by(2).copied().collect(), beats };
+        let t = Tracked { downbeats: beats.iter().skip(1).step_by(2).copied().collect(), beats, ..Tracked::default() };
         let g = grid(&t, false, |_| true).unwrap();
         assert_eq!(g.beats_per_bar, 4);
         let mut both = [g.downbeat_phase, g.other_phase.unwrap()];

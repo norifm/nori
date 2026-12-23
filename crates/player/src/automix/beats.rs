@@ -99,7 +99,43 @@ pub(crate) fn settle_bar(row: &TrackAnalysis, end: MixEnd, g: EndGrid) -> Option
 pub struct EndRead {
     pub grid: Option<EndGrid>,
     pub beats: Vec<Beat>,
+    pub parts: Parts,
 }
+
+/// How surely a new part of the song begins at a bar, 0..1, read every [`Parts::STEP_MS`] from `from_ms`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Parts {
+    pub from_ms: i64,
+    pub sure: Vec<Option<f32>>,
+}
+
+impl Parts {
+    pub const STEP_MS: i64 = 20;
+    /// A bar's start can lie a frame or two beside the model's.
+    const REACH: i64 = 2;
+
+    /// The surest reading around `ms`; None where nothing was read.
+    fn at(&self, ms: i64) -> Option<f32> {
+        let i = (ms - self.from_ms + Self::STEP_MS / 2).div_euclid(Self::STEP_MS);
+        (i - Self::REACH..=i + Self::REACH).filter_map(|i| *self.sure.get(usize::try_from(i).ok()?)?).reduce(f32::max)
+    }
+}
+
+impl EndRead {
+    /// The bar near `ms` where a part most surely begins; None without one.
+    fn part_near(&self, ms: i64) -> Option<i64> {
+        self.beats.iter()
+            .filter(|b| b.downbeat && (b.at_ms - ms).abs() <= CUE_REACH_MS)
+            .filter_map(|b| Some((self.parts.at(b.at_ms)?, b.at_ms)))
+            .filter(|(sure, _)| *sure >= PART_SURE)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at)| at)
+    }
+}
+
+/// How far a cue moves to a part, and how sure that one has to be: the limit that finds the most parts people marked.
+const CUE_REACH_MS: i64 = 9_000;
+const PART_SURE: f32 = 0.3;
 
 /// The fewest beats of the model's that replace an end's.
 const MIN_MODEL_BEATS: usize = 8;
@@ -173,11 +209,27 @@ fn retain_coda(row: &TrackAnalysis, beats: &mut Vec<Beat>) {
 /// from the full scan when the cut agrees. Mark the end checked even without a
 /// usable grid. Returns whether the new grid was adopted.
 pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
+    let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
+    // The model hears where parts begin far better than the change in the sound tells.
+    let bars = match end {
+        MixEnd::Intro => &mut row.intro_bars,
+        MixEnd::Outro => &mut row.outro_bars,
+    };
+    for bar in bars {
+        bar.change = read.parts.at(bar.start_ms).unwrap_or(bar.change);
+    }
+    // The cues found from the sound alone are often a bar or two beside the part they mean.
+    let cues = match end {
+        MixEnd::Intro => [&mut row.intro_end_ms, &mut row.drop_ms],
+        MixEnd::Outro => [&mut row.outro_start_ms, &mut row.last_drop_ms],
+    };
+    for cue in cues.into_iter().filter(|c| **c > 0) {
+        *cue = read.part_near(*cue).unwrap_or(*cue);
+    }
     let before = match end {
         MixEnd::Intro => &row.intro_beats,
         MixEnd::Outro => &row.outro_beats,
     };
-    let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
     let enough = read.beats.len() >= MIN_MODEL_BEATS;
     let miss = partial && enough && misses_phrase(end, before, &read.beats);
     let adopted = read.grid.filter(confident).and_then(|g| settle_bar(row, end, g))
@@ -249,6 +301,23 @@ pub fn carry(old: &TrackAnalysis, fresh: &mut TrackAnalysis) {
     }
     if fresh.outro_grid_source >= GRID_CHECKED && !old.outro_beats.is_empty() {
         fresh.outro_beats = old.outro_beats.clone();
+    }
+    if old.intro_grid_source >= GRID_CHECKED {
+        (fresh.intro_end_ms, fresh.drop_ms) = (old.intro_end_ms, old.drop_ms);
+    }
+    if old.outro_grid_source >= GRID_CHECKED {
+        (fresh.outro_start_ms, fresh.last_drop_ms) = (old.outro_start_ms, old.last_drop_ms);
+    }
+    // So are the parts it found, on the bars that are still there.
+    for (fresh, old, read) in [
+        (&mut fresh.intro_bars, &old.intro_bars, old.intro_grid_source >= GRID_CHECKED),
+        (&mut fresh.outro_bars, &old.outro_bars, old.outro_grid_source >= GRID_CHECKED),
+    ] {
+        for bar in fresh.iter_mut().filter(|_| read) {
+            if let Ok(i) = old.binary_search_by_key(&bar.start_ms, |b| b.start_ms) {
+                bar.change = old[i].change;
+            }
+        }
     }
 }
 
@@ -413,6 +482,7 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
         let near = super::neural::Tracked {
             beats: t.beats.iter().copied().filter(|b| near.contains(b)).collect(),
             downbeats: t.downbeats.iter().copied().filter(|b| near.contains(b)).collect(),
+            parts: Vec::new(),
         };
         super::neural::grid(&near, end == MixEnd::Outro, heard).map(|g| EndGrid {
             bpm: g.bpm,
@@ -426,8 +496,11 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
             span_ms: g.span_s.map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
         })
     };
-    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone() });
-    (EndRead { grid: fit(end), beats }, other)
+    // An ending is read back from its end: its first frame may lie some way into what was handed over.
+    let late = if end == MixEnd::Intro { 0.0 } else { (span - t.parts.len() as f64 / super::neural::FPS).max(0.0) };
+    let parts = Parts { from_ms: ((from_s + late) * 1000.0).round() as i64, sure: std::mem::take(&mut t.parts) };
+    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone(), parts: parts.clone() });
+    (EndRead { grid: fit(end), beats, parts }, other)
 }
 
 #[cfg(test)]
@@ -435,7 +508,7 @@ mod tests {
     use super::*;
 
     fn grid_only(grid: Option<EndGrid>) -> EndRead {
-        EndRead { grid, beats: Vec::new() }
+        EndRead { grid, ..EndRead::default() }
     }
 
     /// The model's beats replace an end's when it read enough of them, and a fresh classical measurement of the same
@@ -444,8 +517,8 @@ mod tests {
     fn the_models_beats_are_kept() {
         let beats: Vec<Beat> = (0..12).map(|i| Beat { at_ms: 1_000 + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
         let mut r = row();
-        merge(&mut r, MixEnd::Intro, &EndRead { grid: None, beats: beats.clone() });
-        merge(&mut r, MixEnd::Outro, &EndRead { grid: None, beats: beats[..4].to_vec() });
+        merge(&mut r, MixEnd::Intro, &EndRead { beats: beats.clone(), ..EndRead::default() });
+        merge(&mut r, MixEnd::Outro, &EndRead { beats: beats[..4].to_vec(), ..EndRead::default() });
         assert_eq!((&r.intro_beats, r.outro_beats.is_empty()), (&beats, true), "too few beats change nothing");
         let mut fresh = TrackAnalysis { intro_beats: vec![Beat::default()], ..row() };
         carry(&r, &mut fresh);
@@ -473,6 +546,29 @@ mod tests {
         (0..16).map(|i| Beat { at_ms: start + 500 * i, downbeat: i % 4 == 0, sure: true }).collect()
     }
 
+    /// Where the model heard a part begin is where the bars say the music changes, and only there. Beside its cut and past
+    /// it the bars keep what was measured, and a fresh measurement of the file keeps the model's.
+    #[test]
+    fn the_models_parts_are_the_bars_changes() {
+        let bars: Vec<_> = (0..20).map(|i| crate::types::BarProfile { start_ms: 1_000 + 2_000 * i, change: 0.5, ..Default::default() }).collect();
+        let mut r = TrackAnalysis { intro_bars: bars.clone(), outro_bars: bars.clone(), intro_end_ms: 13_000, drop_ms: 29_000, ..row() };
+        // From 3 s to 30 s: nothing but a part at 17 s, heard a frame late.
+        let mut parts = Parts { from_ms: 0, sure: vec![None; 1_500] };
+        parts.sure[150..].fill(Some(0.02));
+        parts.sure[851] = Some(0.9);
+        let beats = (0..60).map(|i| Beat { at_ms: 1_000 + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
+        merge(&mut r, MixEnd::Intro, &EndRead { parts, beats, ..EndRead::default() });
+        assert_eq!((r.intro_end_ms, r.drop_ms), (17_000, 29_000), "the intro ends with its part, and no part is near the drop");
+        let changes: Vec<f32> = r.intro_bars.iter().map(|b| b.change).collect();
+        assert_eq!(&changes[..3], &[0.5, 0.02, 0.02], "the first bar is beside the cut");
+        assert_eq!((changes[7], changes[8], changes[9]), (0.02, 0.9, 0.02));
+        assert_eq!(&changes[15..], &[0.5; 5], "not read");
+        assert_eq!(r.outro_bars, bars);
+        let mut fresh = TrackAnalysis { intro_bars: bars, ..row() };
+        carry(&r, &mut fresh);
+        assert_eq!((fresh.intro_end_ms, &fresh.intro_bars), (17_000, &r.intro_bars));
+    }
+
     #[test]
     fn a_shorter_read_can_find_a_new_beat_without_moving_the_mix() {
         let mut r = TrackAnalysis {
@@ -485,7 +581,7 @@ mod tests {
         beats[7].at_ms += 25;
         beats[7].sure = false;
         let mut grid = EndGrid { bpm: 120.01, offset_ms: 4., confidence: 0.96, stability: 0.95, beats_per_bar: 4, ..EndGrid::default() };
-        assert!(!merge(&mut r, MixEnd::Intro, &EndRead { grid: Some(grid), beats }));
+        assert!(!merge(&mut r, MixEnd::Intro, &EndRead { grid: Some(grid), beats, ..EndRead::default() }));
         assert_eq!((r.intro_bpm, r.intro_grid_source), (120., GRID_CHECKED));
         assert_eq!((r.intro_beats[3].at_ms, r.intro_beats[3].sure), (3_500, false));
         assert_eq!(r.intro_beats[6].at_ms, 5_029, "a distinct, clear attack");
@@ -504,7 +600,7 @@ mod tests {
             b.sure = !b.downbeat;
         }
         let grid = EndGrid { bpm: 120., offset_ms: 250., confidence: 0.95, stability: 0.96, beats_per_bar: 4, ..EndGrid::default() };
-        let mut read = EndRead { grid: Some(grid), beats: offbeats };
+        let mut read = EndRead { grid: Some(grid), beats: offbeats, ..EndRead::default() };
         assert!(!merge(&mut r, MixEnd::Intro, &read));
         assert_eq!(r.intro_beats, phrase(2_000));
         read.beats[4].sure = true;
@@ -515,7 +611,7 @@ mod tests {
     #[test]
     fn the_closing_breakdown_does_not_erase_a_measured_coda() {
         let mut r = TrackAnalysis { exit_ms: 190_000, outro_beats: phrase(190_000), ..row() };
-        let read = EndRead { grid: None, beats: phrase(182_000) };
+        let read = EndRead { beats: phrase(182_000), ..EndRead::default() };
         let mut quiet = r.clone();
         for b in &mut quiet.outro_beats {
             b.sure = false;
