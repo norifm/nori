@@ -1822,10 +1822,10 @@ impl Handle {
         if self.offline {
             return;
         }
-        let (search, client, out) = (self.search.clone(), self.client.clone(), self.out.clone());
+        let (search, client, out, tasks) = (self.search.clone(), self.client.clone(), self.out.clone(), self.tasks.clone());
         self.run(async move {
             let shown = out.clone();
-            if let Some(v) = search.more_each(client, kind, |v| shown(Said::Search(v))).await {
+            if let Some(v) = search.more_each(client, kind, |after| tasks.sleep(after), |v| shown(Said::Search(v))).await {
                 out(Said::Search(v));
             }
         });
@@ -1837,7 +1837,7 @@ impl Handle {
         if self.offline {
             return None;
         }
-        block_on(self.search.more_each(self.client.clone(), kind, |_| {}))
+        block_on(self.search.more_each(self.client.clone(), kind, |after| self.tasks.sleep(after), |_| {}))
     }
 
     /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;

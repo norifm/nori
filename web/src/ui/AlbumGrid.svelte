@@ -44,7 +44,10 @@
           return null;
         });
         if (gone || !next) return;
-        rest = [...rest, ...(next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)))];
+        const fresh = (next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
+        // A page of none but those seen: the server ignores the offset, and would send it without end.
+        if (next.albums?.length && !fresh.length) return;
+        rest = [...rest, ...fresh];
         more = next.more;
       }
     })();

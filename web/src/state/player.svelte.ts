@@ -345,6 +345,9 @@ class Player {
     await this.refresh();
   }
 
+  /** The song the worker last crashed on, and when (`performance.now()`). */
+  private crashed: { song?: string | null; at: number } = { at: -Infinity };
+
   /** Listens to the worker: the session's reports, what the sound card heard, a restart. */
   listen() {
     rpc.onPlayerUp(() => {
@@ -354,7 +357,11 @@ class Player {
     });
     rpc.onRestart(() => {
       // The player worker crashed and started again over the saved queue: it plays on if it played.
-      const [was, song, at] = [this.now?.state === "Playing", this.now?.id, this.position()];
+      // A song that crashed it moments ago too stays paused, or it would crash and start again without end.
+      const [song, at, now] = [this.now?.id, this.position(), performance.now()];
+      const again = !!song && song === this.crashed.song && now - this.crashed.at < 30_000;
+      const was = this.now?.state === "Playing" && !again;
+      this.crashed = { song, at: now };
       ui.say(W.restarted);
       facts.restartedAt = { song, ms: Math.round(at) };
       void (async () => {

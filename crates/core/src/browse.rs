@@ -555,6 +555,9 @@ impl Client {
                 _ => Vec::new(),
             };
             let last = (page.len() as u32) < GENRE_PAGE;
+            if !last && song_page_repeats(&songs, &page) {
+                return Ok(songs);
+            }
             songs.extend(page);
             if last {
                 return Ok(songs);
@@ -1508,6 +1511,14 @@ pub(crate) mod tests {
         assert_eq!(got.len(), GENRE_PAGE as usize + 3);
         let asked = fake.asked();
         assert!(asked.iter().any(|u| u.contains("offset=0")) && asked.iter().any(|u| u.contains(&format!("offset={GENRE_PAGE}"))), "{asked:?}");
+
+        // A server that answers every offset with its first page: read twice, listed once.
+        let (client, fake) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        fake.answer(&page(GENRE_PAGE));
+        fake.answer(&page(GENRE_PAGE));
+        fake.answer(&page(3));
+        assert_eq!(crate::client::tests::block(client.genre_songs("Jazz".into())).unwrap().len(), GENRE_PAGE as usize);
+        assert_eq!(fake.asked().len(), 2);
     }
 
     #[test]

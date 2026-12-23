@@ -204,6 +204,13 @@ pub fn album_page_repeats(listed: &[Album], page: &[Album]) -> bool {
     page.first().is_some_and(|first| listed.iter().any(|a| a.id == first.id))
 }
 
+/// Whether `page`, read after `listed`, brings no song that is not listed already: reading on would bring
+/// the same page without end, as after [`album_page_repeats`].
+pub fn song_page_repeats(listed: &[Song], page: &[Song]) -> bool {
+    let listed: std::collections::HashSet<_> = listed.iter().map(|s| (&s.source, &s.id)).collect();
+    !page.is_empty() && page.iter().all(|s| listed.contains(&(&s.source, &s.id)))
+}
+
 // ---- album orders -------------------------------------------------------------
 
 /// The album grid's orders: those `getAlbumList2` knows, and ByArtist drawn as a row per artist.
