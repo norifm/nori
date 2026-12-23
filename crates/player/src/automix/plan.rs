@@ -1305,7 +1305,31 @@ fn shared_s(landing: Landing, a: &TrackAnalysis, b: &TrackAnalysis, prof: &Profi
     if prof.lands_on_voice && a.vocals.is_empty() && b.vocals.is_empty() && matches!(landing, Landing::Drop | Landing::IntroEnd) { 2.0 } else { 0.0 }
 }
 
+/// A song counted in three as one counted in four: two of its bars are one of these, their six beats heard against four.
+/// The bars of the two songs then start together, which is what is heard. None without its beats.
+fn in_fours(x: &TrackAnalysis, outro: bool) -> Option<TrackAnalysis> {
+    let (beats, bars) = if outro { (&x.outro_beats, &x.outro_bars) } else { (&x.intro_beats, &x.intro_bars) };
+    let beats = super::curve::cleaned(beats);
+    // Of its bars every other starts one: those its phrases start on.
+    let phrases: Vec<i64> = phrase::starts(bars, !outro).into_iter().map(|i| bars[i].start_ms).collect();
+    let from = beats.iter().position(|b| b.downbeat)?;
+    let starts = |from: usize| beats[from..].iter().step_by(6).filter(|b| phrases.iter().any(|t| (t - b.at_ms).abs() <= FOURS_NEAR_MS)).count();
+    let from = if beats.len() > from + 3 && starts(from + 3) > starts(from) { from + 3 } else { from };
+    let four: Vec<crate::types::Beat> = (0..).map(|k| (k, from + 3 * k / 2)).take_while(|&(_, i)| i + 1 < beats.len()).map(|(k, i)| {
+        let (x, y) = (beats[i], beats[i + 1]);
+        if k % 2 == 0 { crate::types::Beat { downbeat: k % 4 == 0, ..x } } else { crate::types::Beat { at_ms: (x.at_ms + y.at_ms) / 2, downbeat: false, sure: x.sure && y.sure } }
+    }).collect();
+    let grid = TrackAnalysis { bpm: x.bpm * 4.0 / 6.0, beats_per_bar: 4, beat_offset_ms: four.first()?.at_ms as f64, downbeat_phase: 0, ..x.clone() };
+    Some(if outro { TrackAnalysis { outro_beats: four, ..grid } } else { TrackAnalysis { intro_beats: four, ..grid } })
+}
+
+/// How far a phrase of it starts from a beat it starts on, ms.
+const FOURS_NEAR_MS: i64 = 150;
+
 fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<Matched, String> {
+    let three = |x: &TrackAnalysis, other: &TrackAnalysis| room.loose && (bar_beats(x), bar_beats(other)) == (3, 4);
+    let (fa, fb) = (three(a, b).then(|| in_fours(a, true)).flatten(), three(b, a).then(|| in_fours(b, false)).flatten());
+    let (a, b) = (fa.as_ref().unwrap_or(a), fb.as_ref().unwrap_or(b));
     let matched = |song: &TrackAnalysis, cause: &str| {
         let mut m = beat_matched(a, song, room, s, cause, by_beats)?;
         let p = &mut m.plan;
@@ -1413,7 +1437,10 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             }
         }
     }
-    let slows = a.as_ref().and_then(|(a, _, curve)| curve.as_ref()?.slows_from(bar_beats(a) as usize));
+    let slowing = |by: f64| a.as_ref().and_then(|(a, _, curve)| curve.as_ref()?.slows_from(bar_beats(a) as usize, by));
+    let (slows, slows_far) = (slowing(super::curve::SLOWS_BY), slowing(super::curve::SLOWS_FAR));
+    // A machine does not slow: what is heard as slower beats past its last one is its echo.
+    let slows_far = slows_far.filter(|_| a.as_ref().is_some_and(|(a, ..)| a.stability < MACHINE_STABILITY));
     let room = Room { out_dur, in_dur, max_len, slows, loose: false, line: None };
     // An end gridded by its beats: a mix on it is locked to them or not made.
     let by_beats = a.as_ref().is_some_and(|x| x.1 == Gridded::Beats) || b.as_ref().is_some_and(|x| x.1 == Gridded::Beats);
@@ -1468,7 +1495,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     }
     // Nothing clean of four bars: the two on one beat even so, over both their voices and however far apart in tempo.
     if let Some((a, b)) = a.zip(b).filter(|_| s.style == MixStyle::Dj && s.beat_match) {
-        let loose = Room { loose: true, ..room };
+        let loose = Room { loose: true, slows: slows_far, ..room };
         let mix = |a: &TrackAnalysis, line: Option<i64>| {
             let loose = Room { line, ..loose };
             other_stretches(a, b, loose, s, short_cause, by_beats).or_else(|| {
@@ -2515,7 +2542,10 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         // before its music ends), or over bars with no beat: a grid carried over beats not measured drifts.
                         let out_silent = |g0: f64, g1: f64| ending.silence(g0, g1) >= g1 - g0 - 1.0 || fade_end.is_some_and(|f| g1 <= f);
                         let in_silent = |g0: f64, g1: f64| g1 <= b.silence_start_ms as f64 || (k.back && g0 >= b.intro_grid_from_ms as f64 - 0.5 * beat_n);
-                        if !(room.loose && counts_on(a, &a.outro_beats, out_beats, start, heard_end)) && !measured_or_beatless(&a.outro_bars, &a.outro_beats, out_beats, start, heard_end, bar, out_silent)
+                        // Into its closing breakdown the old song is let go, its beats with it: the last fill before it is
+                        // no beat to lock to.
+                        let beats_to = if room.loose && ending.breakdown { heard_end.min((ending.exit - 0.75 * bar).max(at - bar)) } else { heard_end };
+                        if !(room.loose && counts_on(a, &a.outro_beats, out_beats, start, beats_to)) && !measured_or_beatless(&a.outro_bars, &a.outro_beats, out_beats, start, beats_to, bar, out_silent)
                             || !(room.loose && counts_on(b, &b.intro_beats, in_beats, in_start, in_end)) && !measured_or_beatless(&b.intro_bars, &b.intro_beats, in_beats, if room.loose && in_start < first + bar_in { in_start.max(first + bar_in) } else { in_start }, in_end, bar_in, in_silent) {
                             continue;
                         }
@@ -7264,6 +7294,45 @@ mod tests {
                 assert!(last <= p.out_fade_start_ms as f64 + 1.0 || (p.out_fade_end_ms - p.out_fade_start_ms) <= MIN_FADE_MS && last <= p.out_fade_end_ms as f64 + 300.0, "its last word at {last:.0}: {p:?}");
             }
         }
+    }
+
+    /// Two bars of three go over one of four: a DJ has the bars of the two songs start together, whatever is counted in
+    /// them.
+    #[test]
+    fn a_song_in_three_is_mixed_over_one_in_four() {
+        // 160 beats a minute in three: a bar of four at 106.7 for every two of its bars.
+        let beat = 60_000.0 / 160.0;
+        let three = |from: f64, to: f64| -> Vec<crate::types::Beat> {
+            (0..).map(|k| (k, 120.0 + k as f64 * beat)).skip_while(|x| x.1 < from).take_while(|x| x.1 < to).map(|(k, t)| crate::types::Beat { at_ms: t.round() as i64, downbeat: k % 3 == 0, sure: true }).collect()
+        };
+        let waltz = TrackAnalysis { beats_per_bar: 3, outro_beats: three(178_000.0, 238_000.0), intro_beats: three(0.0, 60_000.0), ..track(160.0) };
+        let four = in_fours(&waltz, true).unwrap();
+        assert!((four.bpm - 160.0 * 4.0 / 6.0).abs() < 1e-9 && bar_beats(&four) == 4);
+        assert!(four.outro_beats.windows(2).all(|w| ((w[1].at_ms - w[0].at_ms) as f64 - 1.5 * beat).abs() <= 1.5));
+        assert!(four.outro_beats.iter().filter(|b| b.downbeat).all(|b| waltz.outro_beats.iter().any(|x| x.downbeat && x.at_ms == b.at_ms)), "its bars start on its own");
+        for (a, b) in [(waltz.clone(), track(104.0)), (track(104.0), waltz)] {
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched(), "{}", p.reason);
+            assert!(!plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).kind.beat_matched(), "a DJ's trick");
+        }
+    }
+
+    /// A band easing off by a few percent at its end is mixed over, its beats followed; one that slows for good is not.
+    #[test]
+    fn a_dj_mixes_over_a_band_easing_off() {
+        let slowing = |by: f64| {
+            let mut t = 178_000.0;
+            let beats: Vec<_> = (0..118).map(|k| {
+                t += 500.0 * (1.0 + by * ((k as f64 - 90.0) / 28.0).clamp(0.0, 1.0));
+                crate::types::Beat { at_ms: t.round() as i64, downbeat: k % 4 == 0, sure: true }
+            }).collect();
+            profiled(TrackAnalysis { outro_beats: beats, stability: 0.75, outro_stability: 0.75, silence_end_ms: 238_000, ..track(120.0) }, band)
+        };
+        let slows = |by: f64, least: f64| end_grid(&slowing(by), true).2.unwrap().slows_from(4, least).is_some();
+        assert!(slows(0.045, super::super::curve::SLOWS_BY) && !slows(0.045, super::super::curve::SLOWS_FAR) && slows(0.2, super::super::curve::SLOWS_FAR));
+        let b = profiled(track(122.0), band);
+        let p = plan(Some(&slowing(0.045)), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched(), "{}", p.reason);
     }
 
     /// Songs gridded by their beats are checked against them once they have met halfway, not refused before.

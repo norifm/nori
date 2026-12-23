@@ -43,7 +43,9 @@ const EVEN_SLACK_MS: f64 = 22.0;
 /// The fewest bars of one tempo worth mixing over in an end that does not keep to it throughout: an ending, an opening.
 const RUN_MIN_BARS: [usize; 2] = [8, 6];
 /// A song slows to its end when its last bar is this much slower than the bars before its last four.
-const SLOWS_BY: f64 = 0.03;
+pub(crate) const SLOWS_BY: f64 = 0.03;
+/// By which no beat can be set against it at all; less is a band easing off, whose beats can be followed.
+pub(crate) const SLOWS_FAR: f64 = 0.07;
 /// Where slowing starts: the first beat this much slower than before.
 const SLOWING: f64 = 0.01;
 
@@ -195,9 +197,9 @@ impl Curve {
         self.tempo_change(4 * meter) <= HOLD_TEMPO_CHANGE
     }
 
-    /// Where an ending starts to slow (a ritardando), ms on the curve: its last bar [`SLOWS_BY`] slower than the bars
+    /// Where an ending starts to slow (a ritardando), ms on the curve: its last bar `by` slower than the bars
     /// before its last four, from the first beat [`SLOWING`] slower than them.
-    pub fn slows_from(&self, meter: usize) -> Option<f64> {
+    pub fn slows_from(&self, meter: usize, by: f64) -> Option<f64> {
         let m = self.points.len() - 1;
         let (last, before) = (meter, 4 * meter);
         if m < before + 2 * meter {
@@ -207,7 +209,7 @@ impl Curve {
         base.sort_by(f64::total_cmp);
         let base = base[base.len() / 2];
         let end = (m - last..m).map(|k| self.ibi(k)).sum::<f64>() / last as f64;
-        if end < base * (1.0 + SLOWS_BY) {
+        if end < base * (1.0 + by) {
             return None;
         }
         let from = (0..m).rev().take_while(|&k| self.ibi(k) > base * (1.0 + SLOWING)).last()?;
@@ -630,9 +632,9 @@ mod tests {
             t += if k < 52 { 500.0 } else { 500.0 * (1.0 + 0.012 * (k - 51) as f64) };
         }
         let c = Curve::of(&beats(times.clone())).expect("a curve");
-        let from = c.slows_from(4).expect("it slows");
+        let from = c.slows_from(4, SLOWS_BY).expect("it slows");
         assert!((from - times[52]).abs() <= 1_000.0, "slows from {from:.0}, not {:.0}", times[52]);
         let steady = Curve::of(&beats((0..64).map(|k| 500.0 * k as f64))).expect("a curve");
-        assert_eq!(steady.slows_from(4), None);
+        assert_eq!(steady.slows_from(4, SLOWS_BY), None);
     }
 }
