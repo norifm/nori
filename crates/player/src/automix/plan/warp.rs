@@ -430,6 +430,37 @@ fn follow(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, pairs: &[Pai
     (!strays && locked(&warped, &all)).then_some(warped)
 }
 
+/// A plan whose outgoing song glides alone to meet the other: the incoming one follows that song's beats at the tempo
+/// they are played at from there on, each as heard, for a band drifts at any tempo. Err where they part even so.
+pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept, swap: f64) -> Result<(), String> {
+    if p.in_loop.is_some() {
+        return Err(DRIFT.into());
+    }
+    let Some(all) = paired(p, &beats.out, &beats.inc, swap)? else { return Ok(()) };
+    if all.len() < MIN_PAIRS {
+        return Err(DRIFT.into());
+    }
+    let attempt = |pairs: &[Pair]| -> Option<TransitionPlan> {
+        let heard = |x: &Pair| p.wall_of_out_song(x.at);
+        let start = p.in_start_ms as f64 + pairs[0].song - p.tempo_ratio * (heard(&pairs[0]) - p.in_delay_ms as f64).max(0.0);
+        if start < 0.0 || start - b.silence_start_ms as f64 > MAX_SKIP_MS as f64 {
+            return None;
+        }
+        let mut met = p.clone();
+        met.in_start_ms = start.round() as i64;
+        let shift = (met.in_start_ms - p.in_start_ms) as f64;
+        let on_clock: Vec<Pair> = pairs.iter().map(|x| Pair { at: heard(x), song: x.song - shift, ..*x }).collect();
+        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), FAR_TEMPO_LIMIT + SHARED_STRAIN);
+        (met.tempo_ramp_beats, met.tempo_ramp_ms) = (0, 0);
+        let strays = met.in_rates.iter().filter(|r| r.at_ms <= p.duration_ms as f64).any(|r| (r.speed / p.tempo_ratio - 1.0).abs() > SHARED_STRAIN);
+        let all: Vec<Pair> = all.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
+        (!strays && locked(&met, &all)).then_some(met)
+    };
+    let steer = steering(&all);
+    *p = attempt(&steer).or_else(|| attempt(&smooth(&steer))).ok_or(DRIFT)?;
+    Ok(())
+}
+
 /// How far a warped plan's tempos stray from the speeds they start at, percent at most; 0 unwarped.
 pub(super) fn strain_pct(p: &TransitionPlan) -> f64 {
     let first = p.tempo_ratio.max(1e-9);

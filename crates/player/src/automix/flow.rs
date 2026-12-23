@@ -18,6 +18,9 @@ const KEYS_FAR: i32 = 4;
 /// How much the tempos count in [`Ends::carries`]; the keys count for the rest.
 const TEMPO_SHARE: f64 = 0.5;
 
+/// A tempo gap this wide counts in full; the wider ones a DJ still crosses, less gladly.
+const EASY_GAP: f64 = 0.22;
+
 /// The ends of a song, as far as mixing them on the beat goes: each gridded, when it is steady near enough to the
 /// song's first or last music.
 #[derive(Clone, Debug)]
@@ -51,7 +54,7 @@ impl Ends {
             Some(_) => 1.0,
             None => notes().unwrap_or(0.5),
         };
-        (gap <= reach && (bars.0 == bars.1 || matches!(bars, (2, 4) | (4, 2)))).then(|| 1.0 - TEMPO_SHARE * gap / reach - (1.0 - TEMPO_SHARE) * keys)
+        (gap <= reach && (bars.0 == bars.1 || matches!(bars, (2, 4) | (4, 2)))).then(|| (1.0 - TEMPO_SHARE * gap / reach.min(EASY_GAP) - (1.0 - TEMPO_SHARE) * keys).max(0.01))
     }
 }
 
