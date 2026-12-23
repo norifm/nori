@@ -29,6 +29,8 @@ mod silent;
 mod paced;
 #[path = "mp4.rs"]
 mod mp4;
+#[path = "surround.rs"]
+mod surround;
 #[cfg(feature = "core")]
 #[path = "core.rs"]
 mod core_pieces;
