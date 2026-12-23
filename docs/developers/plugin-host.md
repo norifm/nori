@@ -1,6 +1,8 @@
 # The plugin host
 
-`nori-plugins` installs and runs WebAssembly components on Android, desktop and terminal.
+`nori-plugins` installs and runs WebAssembly components on Android, desktop, terminal and iPhone. iOS runs
+no code compiled on the device, so the iPhone builds it with the `interpreted` feature: the same
+components, in Wasmtime's Pulley interpreter.
 The client provides the active profile's network transport, settings and a platform `Client`.
 The [web host](#the-web-host) has its own implementation. iPod doesn't load plugins.
 
