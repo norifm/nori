@@ -410,9 +410,18 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
     if m.out_loop.is_some_and(|l| l.rounds.is_none()) || m.echo.is_some() || m.reverb.is_some() || sings_before(b, m.in_start_ms as f64 + m.in_song_ms(at + beat)) {
         return false;
     }
+    // A machine's trick, for songs on a machine's beat: a jazz drummer chopped up is a fault.
+    let machine = |x: &TrackAnalysis| x.stability >= ROLL_STABILITY;
     // Two bars where the mix has them, not twice in a row; else one.
     let long = !again && at >= 24.0 * beat;
-    for beats in if long { [8.0, 4.0] } else { [4.0, 4.0] } {
+    let lengths: &[f64] = if !machine(a) {
+        &[]
+    } else if long {
+        &[8.0, 4.0]
+    } else {
+        &[4.0]
+    };
+    for &beats in lengths {
         let start = at - beats * beat;
         let song = m.out_start_ms as f64 + m.out_heard_ms(start);
         let clear = (0..beats as usize).step_by(2).all(|k| {
@@ -425,16 +434,29 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit {
             continue;
         }
-        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat });
+        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: false });
         // What it played on would come back under the drop.
         m.out_fade_end_ms = (m.out_fade_start_ms + ROLL_GONE_MS).min(m.duration_ms);
         m.low_pass = None;
         m.reason += if beats > 4.0 { ", a two-bar roll into the drop" } else { ", a roll into the drop" };
         return true;
     }
-    false
+    // The outgoing song sings to the last: the next one's own bar before its drop, a drum roll under the last words.
+    let start = at - 4.0 * beat;
+    let song = m.in_start_ms as f64 + m.in_song_ms(start);
+    let Some(hit) = attack(&b.intro_beats, song).filter(|_| machine(b) && start >= 4.0 * beat && start >= m.in_heard_ms() as f64 && m.in_loop.is_none()) else { return false };
+    let from = m.wall_of_in_song(hit - m.in_start_ms as f64) - ROLL_AHEAD_MS;
+    let clear = bar_at(&b.intro_bars, song + 0.5 * beat).is_some_and(|x| x.pulse >= KICK_PULSE && x.voice < 0.3 && x.level_db >= EFFECT_SOURCE_DB);
+    if !clear || (from + ROLL_AHEAD_MS - start).abs() > 35.0 {
+        return false;
+    }
+    m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, incoming: true });
+    m.reason += ", its own last bar rolling into the drop";
+    true
 }
 
+/// How steady a song's tempo is all through for its beat to be rolled.
+const ROLL_STABILITY: f32 = 0.85;
 /// How far ahead of its attack a rolled beat is taken, ms.
 const ROLL_AHEAD_MS: f64 = 6.0;
 /// How soon the outgoing song is gone after a roll, ms.
@@ -452,7 +474,7 @@ pub(super) fn hits(b: &TrackAnalysis, t: f64) -> bool {
 /// which would stutter, nor where its ending plays out anyway; gone as the next one starts to sing.
 pub(super) fn exit_echo(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
     let Some((beat, true)) = beat_of(a) else { return };
-    if m.echo.is_some() || m.reverb.is_some() || m.out_tail.is_some() || m.brake.is_some() || m.roll.is_some() || m.out_loop.is_some_and(|l| l.rounds.is_none()) {
+    if m.echo.is_some() || m.reverb.is_some() || m.out_tail.is_some() || m.brake.is_some() || m.roll.is_some_and(|r| !r.incoming) || m.out_loop.is_some_and(|l| l.rounds.is_none()) {
         return;
     }
     let beat = beat / m.out_ratio_at(m.out_fade_start_ms as f64).max(0.1);

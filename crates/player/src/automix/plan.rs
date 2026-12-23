@@ -1571,7 +1571,7 @@ fn faded_out(p: &TransitionPlan) -> (i64, f64) {
 /// in a matched key until the mix ends, could then not glide back to its own in time.
 fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &AutoMixSettings) {
     // A loop round to the mix's end leaves nothing of the song to play out; one released goes on to it.
-    if p.brake.is_some() || p.roll.is_some() || p.out_loop.is_some_and(|l| l.rounds.is_none()) || p.duration_ms <= 0 {
+    if p.brake.is_some() || p.roll.is_some_and(|r| !r.incoming) || p.out_loop.is_some_and(|l| l.rounds.is_none()) || p.duration_ms <= 0 {
         return;
     }
     let ending = Ending::of(a, room.out_dur);
@@ -2566,8 +2566,9 @@ fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSe
         return Err(format!("its singing would be stretched {pct:.1} %"));
     }
     let build = w.landing == Landing::Drop && !w.double && !w.runup_sung && p.high_pass.is_some_and(|h| h.end_ms == p.out_fade_start_ms);
-    if build && s.style == MixStyle::Dj && s.filter_effects && !moves::roll(&mut p, a, b, k.beat, s.previous == Some(TransitionKind::BeatMatched))
-        && !matches!(s.previous, Some(TransitionKind::BeatMatched | TransitionKind::EchoOut))
+    let drops = w.landing == Landing::Drop && !w.double && !w.runup_sung;
+    if (build || drops) && s.style == MixStyle::Dj && s.filter_effects && !moves::roll(&mut p, a, b, k.beat, s.previous == Some(TransitionKind::BeatMatched))
+        && build && !matches!(s.previous, Some(TransitionKind::BeatMatched | TransitionKind::EchoOut))
     {
         moves::drop_fill(&mut p, a, b, k.beat);
     }
@@ -3393,6 +3394,32 @@ mod tests {
         a.vocal_start_ms = a.vocal_end_ms - 30_000;
         assert!(build(&a, &dj()).roll.is_none());
         assert!(build(&a, &AutoMixSettings { max_transition_s: 40.0, ..Default::default() }).roll.is_none(), "not in the smooth style");
+    }
+
+    /// A song sung to its last word leaves nothing of its own to roll: the next one's last bar before its drop is rolled
+    /// under it, which takes nothing from the way it goes out.
+    #[test]
+    fn a_song_sung_to_the_end_drops_out_of_the_next_ones_roll() {
+        let beat = 60_000.0 / 128.0;
+        let a = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 239_000, ..track(128.0) }, band);
+        let mut b = profiled(TrackAnalysis { drop_ms: (120.0 + 64.0 * beat) as i64, ..track(128.0) }, band);
+        let build = |b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(&a), Some(b), 240_000, 240_000, s);
+        let plain = build(&b, &dj());
+        assert!(plain.roll.is_none(), "no beat heard to roll");
+        b.intro_beats = (0..=128).map(|k| crate::types::Beat {
+            at_ms: (120.0 + k as f64 * beat).round() as i64, downbeat: k % 4 == 0, sure: true,
+        }).collect();
+        let p = build(&b, &dj());
+        let roll = p.roll.expect(&p.reason);
+        assert!(roll.incoming && roll.end_ms == swap_at(&p) && ((roll.end_ms - roll.start_ms) as f64 - 4.0 * beat).abs() <= 8.0, "{roll:?}: {}", p.reason);
+        let from = p.in_start_ms as f64 + p.in_song_ms(roll.start_ms as f64) + 6.0;
+        assert!(b.intro_beats.iter().any(|x| (x.at_ms as f64 - from).abs() <= 1.0), "{from}: {p:?}");
+        assert_eq!((p.out_fade_start_ms, p.out_fade_end_ms, p.out_tail), (plain.out_fade_start_ms, plain.out_fade_end_ms, plain.out_tail), "goes out as it did");
+        // Neither a word of the next song nor a drummer's own time.
+        let sung = TrackAnalysis { vocal_start_ms: b.drop_ms - 3_000, vocal_end_ms: 200_000, ..b.clone() };
+        assert!(build(&sung, &dj()).roll.is_none(), "{}", build(&sung, &dj()).reason);
+        let loose = TrackAnalysis { intro_stability: 0.8, ..b.clone() };
+        assert!(build(&loose, &dj()).roll.is_none(), "{}", build(&loose, &dj()).reason);
     }
 
     #[test]

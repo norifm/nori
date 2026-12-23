@@ -572,7 +572,7 @@ pub struct Brake {
     pub len_ms: i64,
 }
 
-/// Relative. A beat of the outgoing track chopped up into a drop: from `start_ms` its next beat, `beat_ms` long, goes
+/// Relative. A beat of one track chopped up into a drop: from `start_ms` its next beat, `beat_ms` long, goes
 /// round until `end_ms`, the slice of it that is played halving as the drop comes nearer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -580,6 +580,8 @@ pub struct Roll {
     pub start_ms: i64,
     pub end_ms: i64,
     pub beat_ms: f64,
+    /// Of the incoming track, the last bar of its own opening; else of the outgoing one.
+    pub incoming: bool,
 }
 
 /// A brake's read falls as `(1 - t)^(BRAKE_POWER - 1)`: it reaches `len / BRAKE_POWER` of the song.
