@@ -1249,6 +1249,10 @@ pub(super) fn loud_to(a: &TrackAnalysis, under: f32) -> Option<i64> {
     Some(at)
 }
 
+/// The longest coda with a voice in it a DJ goes over, and how far under its song it is.
+const MURMUR_MS: i64 = 20_000;
+const MURMUR_DB: f32 = 7.0;
+
 /// Where a recorded fade-out stops holding up the next song, ms, in `style`, and where it is [`SUNK_DB`] down.
 pub(super) fn fades_from(a: &TrackAnalysis, style: crate::types::MixStyle) -> Option<(i64, i64)> {
     let deep = sinks_at(a, SUNK_DB);
@@ -1256,7 +1260,9 @@ pub(super) fn fades_from(a: &TrackAnalysis, style: crate::types::MixStyle) -> Op
         // A last chord dying, too, and a quiet coda nobody sings in. Known words over them are heard.
         loud_to(a, DJ_SUNK_DB).map(|at| at.max(a.stop_ms)).filter(|&at| {
             let left = a.silence_end_ms - at;
-            a.vocals.iter().all(|v| v.start_ms < at) && (left <= DYING_MS || left <= DJ_CODA_MS && !sings_after(a, at as f64))
+            // Someone humming on over a band that has gone is heard under the next song, not waited for.
+            let murmurs = || left <= MURMUR_MS && Levels::outro(a).and_then(|tail| tail.db(at, left / STEP)).is_some_and(|db| db <= a.lufs - MURMUR_DB);
+            a.vocals.iter().all(|v| v.start_ms < at) && (left <= DYING_MS || left <= DJ_CODA_MS && !sings_after(a, at as f64) || murmurs())
         })
     })).flatten();
     let from = early.or(deep)?;

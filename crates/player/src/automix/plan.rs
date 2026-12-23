@@ -7172,7 +7172,16 @@ mod tests {
         chord.levels[270..].fill(70);
         let a = TrackAnalysis { tail: Some(chord), vocals: vec![crate::types::VocalSpan { start_ms: 236_000, end_ms: 237_000 }], ..a };
         assert_eq!(bridge::fades_from(&a, MixStyle::Dj), None);
-        assert!(bridge::fades_from(&TrackAnalysis { vocals: Vec::new(), ..a }, MixStyle::Dj).is_some());
+        assert!(bridge::fades_from(&TrackAnalysis { vocals: Vec::new(), ..a.clone() }, MixStyle::Dj).is_some());
+        // Someone humming on for 13 seconds after the band has gone is mixed over, not a last verse for half a minute,
+        // nor one nearly as loud as the song.
+        let hums = |from: usize, level: u8| {
+            let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+            tail.levels[from..].fill(level);
+            bridge::fades_from(&TrackAnalysis { tail: Some(tail), vocals: Vec::new(), ..a.clone() }, MixStyle::Dj)
+        };
+        assert!(hums(236, 42).is_some_and(|(from, _)| (225_000..=228_000).contains(&from)), "{:?}", hums(236, 42));
+        assert_eq!((hums(150, 42), hums(236, 32)), (None, None));
     }
 
     #[test]
