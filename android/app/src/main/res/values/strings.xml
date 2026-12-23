@@ -462,7 +462,7 @@
     <string name="settings_sync">Use a sync server</string>
     <string name="settings_hint_sync">Pairing, profile sync between your devices</string>
     <string name="settings_sync_server">Sync server address</string>
-    <string name="settings_hint_sync_server">Self-hosted sync server, custom server</string>
+    <string name="settings_hint_sync_server">Self-hosted sync server, custom server, auth key</string>
     <!-- Settings > Plugins: one switch over every plugin. -->
     <string name="settings_headphone_sound">Headphone sound</string>
     <string name="settings_headphone_natural">Natural</string>

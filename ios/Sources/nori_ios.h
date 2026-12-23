@@ -196,6 +196,8 @@ void nori_ios_sync_keep_copy(int32_t on);
 void nori_ios_sync_on(int32_t on);
 /// The sync server's address; blank for nori's own.
 void nori_ios_sync_server(const char *address);
+/// That server's auth key, as typed; blank forgets it. 0 when it is no whole key, and then nothing changed.
+int32_t nori_ios_sync_auth_key(const char *key);
 /// Makes saved profiles a and b one on every device; the one in use stays.
 void nori_ios_sync_merge(const char *a, const char *b);
 /// Saved profiles a and b are not one.

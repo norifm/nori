@@ -9,7 +9,8 @@
 // browser opens the profile that came. Your devices lists the terminal online. Then the other way round:
 // a new terminal shows its code, the browser pastes it and confirms, and the terminal gets the profile.
 // The browser's Sync this profile asks before it stops, and Reset pairing leaves the group. With SHOTS_DIR,
-// the sheet and Your devices are saved in Day and Night.
+// the sheet and Your devices are saved in Day and Night. NORI_CHECK_PRIVATE names a sync server with an auth
+// key, as "ADDRESS KEY": a new browser gets a terminal's profile with them alone, the terminal gone.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -378,6 +379,44 @@ try {
   check(await until(() => document.querySelector("#not-paired"), undefined, 60000), "still unpaired after a reload");
   await sleep(2000);
   check(!(await page.$("#unpaired-notice")) && (await sync()).unpairedBy === null, "closed, it stays closed after a reload");
+
+  const [address, key] = (process.env.NORI_CHECK_PRIVATE ?? "").split(" ");
+  if (key) {
+    const cabin = new Terminal("Cabin");
+    terminals.push(cabin);
+    await cabin.ask(`server ${address}`);
+    await cabin.ask(`add Home ${url.replace(/\/$/, "")} admin admin`);
+    await cabin.ask(`auth-key ${key}`);
+    check(await cabin.until("state", /Connected/), "a terminal starts a group on a server with an auth key");
+    cabin.quit();
+    await new Promise((gone) => cabin.proc.once("exit", gone));
+    const fresh = await (await browser.createBrowserContext()).newPage();
+    await fresh.setViewport({ width: 1280, height: 900 });
+    fresh.on("pageerror", (e) => failures.push(String(e)));
+    await fresh.goto(url, { waitUntil: "load" });
+    await fresh.waitForSelector("#welcome", { timeout: 60000 });
+    const there = (f, arg, timeout = 30000) => fresh.waitForFunction(f, { timeout, polling: 250 }, arg).then(() => true, () => false);
+    const keep = async (name) => shots && (await fresh.screenshot({ path: join(shots, `${name}.png`) }));
+    const type = async (field, text) => {
+      await fresh.click(field, { clickCount: 3 });
+      await fresh.type(field, text);
+      await fresh.keyboard.press("Enter");
+    };
+    await fresh.evaluate((s) => window.ask("sync_server", s), server);
+    await fresh.click("#welcome-pair");
+    check(await there(() => document.querySelector("#pair-short") && document.querySelector("#sync-address")), "the pairing sheet has the sync server under its code");
+    await type("#sync-address", address);
+    check(await there(() => document.querySelector("#pair-sheet")?.textContent.includes("The sync server is private.")), "without the key it says the server is private");
+    await type("#sync-auth-key", key.slice(0, -1));
+    check(await there(() => document.querySelector("#sync-auth-key-wrong")), "a mistyped key says so");
+    await keep("auth-key-wrong");
+    await type("#sync-auth-key", key.toLowerCase());
+    check(await there(() => window.nori.page === "home", undefined, 60000), "with the key alone the browser opens the terminal's profile");
+    check(await there(() => !document.querySelector("#pair-sheet")), "and the sheet closes");
+    await fresh.evaluate(() => (location.hash = "#/devices"));
+    check(await there((k) => document.querySelector("#sync-auth-key")?.value === k, key), "Your devices shows the key");
+    await keep("auth-key-devices");
+  }
 } catch (e) {
   check(false, `the check ran to its end (${e.message})`);
 } finally {

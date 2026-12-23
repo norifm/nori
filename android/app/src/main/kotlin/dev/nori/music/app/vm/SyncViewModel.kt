@@ -37,8 +37,12 @@ data class SyncView(
     val on: Boolean = true,
     /** The `syncServer` setting; empty for nori's own. */
     val server: String = "",
+    /** The auth key this phone holds for that server; empty when none. */
+    val authKey: String = "",
     val groupOrigin: String? = null,
     val state: SyncState = SyncState.Idle,
+    /** The core has this phone in a group, while sync runs. */
+    val inGroup: Boolean = false,
     val pairing: PairingView = PairingView.Idle,
     /** The group's other devices, in the core's order: those in the room first, then the most recently seen. */
     val devices: List<Seen> = emptyList(),
@@ -52,8 +56,7 @@ data class SyncView(
     /** Install is under way. */
     val installing: Boolean = false,
 ) {
-    /** In a group, as far as this device can tell: sync runs only for a group (or a pairing), and only while on. */
-    val paired: Boolean get() = on && state != SyncState.Idle
+    val paired: Boolean get() = on && inGroup
 }
 
 /** Which side of a pairing this device is on: the new device showing its code, or the one taking another's. */
@@ -170,7 +173,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
             val p = nori.settings.value
             val next = sync.call { s ->
                 SyncView(
-                    read = true, on = p.sync, server = p.syncServer.orEmpty(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
+                    read = true, on = p.sync, server = p.syncServer.orEmpty(), authKey = s.authKey(), inGroup = s.inGroup(), groupOrigin = s.groupOrigin(), state = s.state(), pairing = s.pairing(), devices = dev.nori.music.ffi.groupDevices(s.devices(), dev.nori.music.ffi.RemoteMe(name, kind), kindWords()),
                     keepsCopy = s.keepsCopy(), offers = s.offers(), synced = p.servers.map { it.id }.filter(s::synced).toSet(),
                     needed = s.neededPlugins(), installing = _view.value.installing,
                 )
@@ -242,12 +245,22 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
         sync.settingsChanged()
     }
 
-    /** The `syncServer` setting: blank for nori's own. */
-    fun setServer(address: String) {
+    private val _wrongKey = MutableStateFlow<String?>(null)
+
+    /** The auth key last given that is none, as typed. */
+    val wrongKey: StateFlow<String?> = _wrongKey.asStateFlow()
+
+    /** The `syncServer` setting, blank for nori's own, and [key], the auth key typed for that server; null when it was not edited. */
+    fun setServer(address: String, key: String?) {
         val kept = address.trim().ifEmpty { null }
-        if (kept == nori.settings.value.syncServer) return
-        nori.settings.update { it.copy(syncServer = kept) }
-        sync.settingsChanged()
+        if (kept != nori.settings.value.syncServer) {
+            nori.settings.update { it.copy(syncServer = kept) }
+            sync.settingsChanged()
+        }
+        if (key != null) sync.post { s ->
+            _wrongKey.value = key.takeIf { !s.setAuthKey(it, name) }
+            read()
+        }
     }
 
     fun keepCopy(on: Boolean) = act { it.keepCopy(on) }

@@ -12,6 +12,8 @@ export type SyncView = {
   paired: boolean;
   on: boolean;
   server: string;
+  /** The auth key this browser holds for that server; empty when none. */
+  authKey: string;
   /** The side a pairing screen opens on (the core's `pair_side`). */
   opens: "Show" | "Take";
   /** This browser has profiles to give. */
@@ -73,6 +75,13 @@ class Sync {
   /** The sync server's address; blank for nori's own. */
   server(address: string) {
     return this.act("sync_server", address);
+  }
+
+  /** The auth key of the sync server named, blank to let go of it; false when `key` is none. */
+  async authKey(key: string) {
+    const taken = await ask<boolean>("sync_auth_key", key);
+    await this.read();
+    return taken;
   }
 
   /** Listens to sync: `profilesChanged` runs when sync changed the profile open, or the list. */

@@ -42,7 +42,7 @@ impl Sockets for Recorded {
 
 fn link() -> (Link, Arc<Recorded>) {
     let sockets = Arc::new(Recorded::default());
-    (Link::new("https://sync.example".into(), sockets.clone(), Arc::new(AtomicU64::new(0)), 0, UNIX), sockets)
+    (Link::new("https://sync.example".into(), None, sockets.clone(), Arc::new(AtomicU64::new(0)), 0, UNIX), sockets)
 }
 
 fn welcome(you: u16, members: Vec<u16>) -> Vec<u8> {
@@ -563,4 +563,26 @@ fn edit_probes_adapt_to_slow_routes_and_only_the_first_retry_is_fast() {
     link.tick();
     link.ended(opened(&sockets.take()), Ended::Dropped);
     assert!(link.due_at().unwrap() >= retry + S);
+}
+
+#[test]
+fn a_private_server_stops_a_group_without_its_key_and_lets_a_jam_s_guest_wait_for_the_host() {
+    let sockets = Arc::new(Recorded::default());
+    let link = Link::new("https://sync.example".into(), Some("in".into()), sockets.clone(), Arc::new(AtomicU64::new(0)), 0, UNIX);
+    let refused = Ended::Closed { code: Code::AuthRequired.number() };
+    for (kind, stops) in [(RoomKind::Group, true), (RoomKind::Meeting, true), (RoomKind::Jam, false)] {
+        let room = RoomName::random();
+        link.join(&room, kind);
+        let asked = sockets.take();
+        assert!(matches!(&asked[..], [Asked::Open(_, url)] if url.ends_with("&auth=in")), "{asked:?}");
+        link.ended(opened(&asked), refused.clone());
+        match link.room(&room) {
+            Some(RoomState::Stopped(Refusal::AuthKey)) => assert!(stops),
+            Some(RoomState::Waiting { until, refused: None }) => assert!(!stops && until <= 10 * S),
+            other => panic!("{kind:?}: {other:?}"),
+        }
+        assert_eq!(link.heard().len(), usize::from(stops), "a guest is told nothing: the host may come");
+        link.leave(&room);
+        sockets.take();
+    }
 }

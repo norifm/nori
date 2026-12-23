@@ -63,8 +63,8 @@ class SyncScreensTest {
     @Test fun `only a device in no group shows its code at once`() {
         val alone = SyncView(read = true, on = true, state = SyncState.Idle)
         assertTrue(showsCodeAtOnce(alone))
-        assertFalse("paired", showsCodeAtOnce(alone.copy(state = SyncState.Connected)))
-        assertFalse("paired and offline", showsCodeAtOnce(alone.copy(state = SyncState.Offline(0))))
+        assertFalse("paired", showsCodeAtOnce(alone.copy(inGroup = true)))
+        assertTrue("finding its group by an auth key", showsCodeAtOnce(alone.copy(state = SyncState.Offline(0))))
         // Off, the core cannot tell whether this device is paired, and pairing is refused anyway.
         assertFalse("sync off", showsCodeAtOnce(alone.copy(on = false)))
         assertTrue(takesCode(profiles = 1))
@@ -72,10 +72,10 @@ class SyncScreensTest {
     }
 
     @Test fun `only a profile that syncs asks about the other devices`() {
-        val paired = SyncView(state = SyncState.Connected, synced = setOf("a"))
+        val paired = SyncView(state = SyncState.Connected, inGroup = true, synced = setOf("a"))
         assertTrue(syncOffAsks("a", paired))
         assertFalse(syncOffAsks("b", paired))
-        assertFalse("not paired", syncOffAsks("a", paired.copy(state = SyncState.Idle)))
+        assertFalse("not paired", syncOffAsks("a", paired.copy(inGroup = false)))
         // Offline is still paired: the profile syncs once the connection is back.
         assertTrue(syncOffAsks("a", paired.copy(state = SyncState.Offline(0))))
     }

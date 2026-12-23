@@ -11,6 +11,7 @@
   import { W } from "../words";
   import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
+  import SyncServer from "./SyncServer.svelte";
   import wordmark from "../../../docs/brand/nori-wordmark.svg?raw";
 
   let { launch, pasteJam }: { launch?: (to: "jam" | "source") => void; pasteJam?: (link: string) => void } = $props();
@@ -33,6 +34,8 @@
   let link = $state("");
   let keep = $state(true);
   let copy = $state<"ready" | "copied" | "manual">("ready");
+  /** The sync server's fields are shown: this browser may join by its owner's server alone. */
+  let own = $state(false);
   let dialog = $state<HTMLDialogElement>();
   $effect(() => {
     dialog?.showModal();
@@ -194,6 +197,10 @@
             <button class="pill" id="new-code" onclick={() => ((shown = null), (shownShort = null), void sync.act("sync_code"))}><Icon name="refresh" />{W.syncNewCode}</button>
           {:else}
             <p class="sub">{W.syncStarting}</p>
+          {/if}
+          {#if v && !v.paired}
+            {#if own || v.server}<SyncServer />
+            {:else}<button class="text-action" id="own-server" onclick={() => (own = true)}>{W.syncOwnServer}</button>{/if}
           {/if}
         {:else}
           <form class="form" onsubmit={take}>

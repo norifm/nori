@@ -1256,6 +1256,7 @@
     <string name="sync_reset_text">Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.</string>
     <string name="sync_remove_title">Odłączyć urządzenie %1$s?</string>
     <string name="sync_remove_note">Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, zmień te hasła.</string>
+    <string name="sync_remove_note_auth_key">Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, najpierw ustaw na serwerze synchronizacji nowy klucz dostępu, a potem zmień te hasła.</string>
     <string name="sync_remove_failed">Nie udało się odłączyć urządzenia. Sprawdź połączenie i zaktualizuj nori na pozostałych urządzeniach. Jeśli masz własny serwer synchronizacji, też go zaktualizuj.</string>
     <string name="sync_reset_confirm">Odłącz</string>
     <string name="sync_online">Online</string>
@@ -1264,6 +1265,10 @@
     <string name="sync_section_devices">Urządzenia</string>
     <string name="sync_section_server">Serwer synchronizacji</string>
     <string name="sync_server_placeholder">Od nori</string>
+    <string name="sync_server_own">Użyj własnego serwera synchronizacji</string>
+    <string name="sync_auth_key">Klucz dostępu</string>
+    <string name="sync_auth_key_placeholder">Jeśli Twój serwer go ma</string>
+    <string name="sync_auth_key_wrong">To nie jest cały klucz dostępu. Sprawdź, czy nie ma literówek.</string>
     <string name="sync_keep_copy">Przechowuj zaszyfrowaną kopię</string>
     <string name="sync_keep_copy_detail">Mogą ją odczytać tylko twoje urządzenia</string>
     <string name="sync_section_install">Wtyczki potrzebne twoim profilom</string>
@@ -1279,6 +1284,7 @@
     <string name="sync_refused_secret">Serwer synchronizacji nie przyjął zaszyfrowanej kopii.</string>
     <string name="sync_refused_unavailable">Serwer synchronizacji teraz nie działa.</string>
     <string name="sync_refused_invalid">Serwer synchronizacji nie odczytał danych z nori. Uruchom nori ponownie, aby wznowić synchronizację.</string>
+    <string name="sync_refused_auth_key">Serwer synchronizacji jest prywatny. Sprawdź jego klucz dostępu.</string>
     <string name="sync_new_device">Sparowano nowe urządzenie: %1$s</string>
     <string name="sync_device_left">%1$s przestało synchronizować się z tym urządzeniem.</string>
     <string name="sync_unpaired">%1$s odłączyło to urządzenie.</string>

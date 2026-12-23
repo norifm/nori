@@ -1508,12 +1508,17 @@ class Say(private val r: Resources) {
     val syncReset: String get() = r.getString(R.string.sync_reset)
     val syncResetTitle: String get() = r.getString(R.string.sync_reset_title)
     fun syncRemoveTitle(name: String): String = r.getString(R.string.sync_remove_title, name)
-    val syncRemoveNote: String get() = r.getString(R.string.sync_remove_note)
+    /** With an auth key held ([authKey]), a lost device could still get in with it. */
+    fun syncRemoveNote(authKey: Boolean): String = r.getString(if (authKey) R.string.sync_remove_note_auth_key else R.string.sync_remove_note)
     val syncRemoveFailed: String get() = r.getString(R.string.sync_remove_failed)
     val syncResetConfirm: String get() = r.getString(R.string.sync_reset_confirm)
     val syncSectionDevices: String get() = r.getString(R.string.sync_section_devices)
     val syncSectionServer: String get() = r.getString(R.string.sync_section_server)
     val syncServerPlaceholder: String get() = r.getString(R.string.sync_server_placeholder)
+    val syncServerOwn: String get() = r.getString(R.string.sync_server_own)
+    val syncAuthKey: String get() = r.getString(R.string.sync_auth_key)
+    val syncAuthKeyPlaceholder: String get() = r.getString(R.string.sync_auth_key_placeholder)
+    val syncAuthKeyWrong: String get() = r.getString(R.string.sync_auth_key_wrong)
     val syncKeepCopy: String get() = r.getString(R.string.sync_keep_copy)
     val syncKeepCopyDetail: String get() = r.getString(R.string.sync_keep_copy_detail)
     val syncSectionInstall: String get() = r.getString(R.string.sync_section_install)
@@ -1594,6 +1599,7 @@ class Say(private val r: Resources) {
             dev.nori.music.ffi.sync.Refusal.WRONG_SECRET -> R.string.sync_refused_secret
             dev.nori.music.ffi.sync.Refusal.UNAVAILABLE -> R.string.sync_refused_unavailable
             dev.nori.music.ffi.sync.Refusal.INVALID -> R.string.sync_refused_invalid
+            dev.nori.music.ffi.sync.Refusal.AUTH_KEY -> R.string.sync_refused_auth_key
         },
     )
 

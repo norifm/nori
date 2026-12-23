@@ -983,6 +983,13 @@ export struct PairWords {
     join: string,
     keep-title: string,
     keep-line: string,
+    // The user's own sync server: its address and auth key.
+    own-server: string,
+    address: string,
+    address-placeholder: string,
+    auth-key: string,
+    auth-key-placeholder: string,
+    save: string,
 }
 
 // A device nearby waiting to be paired: its name and `Glyphs.device`'s kind.
@@ -1017,6 +1024,14 @@ export global PairSheet {
     // Devices nearby waiting to be paired.
     in property <[WaitingDevice]> nearby;
     in-out property <string> pasted;
+    // A computer in no group may join by its owner's sync server alone: offered under its code, then asked for.
+    in property <bool> own-offered;
+    in-out property <bool> own;
+    in-out property <string> own-address;
+    in-out property <string> own-key;
+    in property <string> own-error;
+    callback own-opened();
+    callback own-typed(string, string);
     callback role-chosen(int);
     callback copy();
     callback take(string);
@@ -21263,7 +21278,63 @@ export component AppWindow inherits Window {
 
         // Pair a device, with the sync server: this computer's code to show, or another device's to paste,
         // then the confirmation and what pairing came to (PairSheet, pairing.rs).
-        if PairSheet.open: Dialog {
+        if PairSheet.open && PairSheet.own && PairSheet.stage != 3 && PairSheet.stage != 6: Dialog {
+            title: PairSheet.words.own-server;
+            sheet-width: 420px;
+            dismissed => { PairSheet.own = false; }
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: PairSheet.words.address;
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+                Field {
+                    height: 34px;
+                    border-radius: 8px;
+                    clip: true;
+                    placeholder: PairSheet.words.address-placeholder;
+                    text <=> PairSheet.own-address;
+                    init => { self.take-focus(); }
+                    accepted => { PairSheet.own-typed(PairSheet.own-address, PairSheet.own-key); }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: PairSheet.words.auth-key;
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+                Field {
+                    height: 34px;
+                    border-radius: 8px;
+                    clip: true;
+                    placeholder: PairSheet.words.auth-key-placeholder;
+                    text <=> PairSheet.own-key;
+                    accepted => { PairSheet.own-typed(PairSheet.own-address, PairSheet.own-key); }
+                }
+                if PairSheet.own-error != "": Wrapped {
+                    text: PairSheet.own-error;
+                    color: Theme.danger;
+                    font-size: 12px;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SmallButton {
+                    y: (parent.height - self.height) / 2;
+                    text: PairSheet.words.cancel;
+                    clicked => { PairSheet.own = false; }
+                }
+                Capsule {
+                    text: PairSheet.words.save;
+                    clicked => { PairSheet.own-typed(PairSheet.own-address, PairSheet.own-key); }
+                }
+            }
+        }
+        if PairSheet.open && (!PairSheet.own || PairSheet.stage == 3 || PairSheet.stage == 6): Dialog {
             title: PairSheet.stage == 3 || PairSheet.stage == 6 ? PairSheet.question : PairSheet.words.title;
             sheet-width: 420px;
             dismissed => { PairSheet.close(); }
@@ -21361,6 +21432,16 @@ export component AppWindow inherits Window {
                 text: PairSheet.short != "" ? PairSheet.words.valid-typed : PairSheet.words.valid;
                 color: Theme.dim;
                 font-size: 12px;
+            }
+            if PairSheet.own-offered && PairSheet.role == 0 && (PairSheet.stage < 2 || PairSheet.stage == 5): Rectangle {
+                height: 28px;
+                TextButton {
+                    // Its words start at the sheet's edge; the wash under them reaches past it.
+                    x: -10px;
+                    text: PairSheet.words.own-server;
+                    ink: Theme.dim;
+                    clicked => { PairSheet.own-opened(); }
+                }
             }
             // Another device's code, pasted; under it the devices nearby waiting to be paired.
             if PairSheet.stage == 2: Field {

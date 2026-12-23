@@ -4,11 +4,14 @@
 //! lock; a device of the group seals the key to it (pairing.rs). The devices then tell each other their
 //! profiles, sealed with the key, through the group's room (session.rs), and merge them (book.rs). The
 //! server is a [`Relay`] (room.rs): a real one is a [`Link`] over the platform's WebSockets (link.rs,
-//! wire.rs). [`Syncing`] runs a device's life with it (syncing.rs, presence.rs). No I/O here, and nothing
-//! at all until a device pairs.
+//! wire.rs). [`Syncing`] runs a device's life with it (syncing.rs, presence.rs). On a server with an auth
+//! key, a device finds its group by the key alone (home.rs). No I/O here, and nothing at all until a device
+//! pairs or is given such a key.
 
+mod auth;
 mod book;
 mod group;
+mod home;
 mod jam;
 #[cfg(any(test, feature = "testing"))]
 pub mod hub;

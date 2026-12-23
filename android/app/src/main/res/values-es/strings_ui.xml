@@ -1212,6 +1212,7 @@
     <string name="sync_reset_text">Tus otros dispositivos conservan sus datos y dejan de sincronizarse con este.</string>
     <string name="sync_remove_title">¿Desvincular %1$s?</string>
     <string name="sync_remove_note">Deja de sincronizarse y conserva los inicios de sesión que tiene. Si perdiste el dispositivo, cambia esas contraseñas.</string>
+    <string name="sync_remove_note_auth_key">Deja de sincronizarse y conserva los inicios de sesión que tiene. Si perdiste el dispositivo, pon primero una clave de acceso nueva en tu servidor de sincronización y luego cambia esas contraseñas.</string>
     <string name="sync_remove_failed">No se pudo desvincular. Comprueba tu conexión y actualiza nori en tus otros dispositivos. Si usas tu propio servidor de sincronización, actualízalo también.</string>
     <string name="sync_reset_confirm">Desvincular</string>
     <string name="sync_online">En línea</string>
@@ -1220,6 +1221,10 @@
     <string name="sync_section_devices">Dispositivos</string>
     <string name="sync_section_server">Servidor de sincronización</string>
     <string name="sync_server_placeholder">De nori</string>
+    <string name="sync_server_own">Usar tu propio servidor de sincronización</string>
+    <string name="sync_auth_key">Clave de acceso</string>
+    <string name="sync_auth_key_placeholder">Si tu servidor tiene una</string>
+    <string name="sync_auth_key_wrong">La clave de acceso no está completa. Comprueba si hay errores.</string>
     <string name="sync_keep_copy">Guardar una copia cifrada</string>
     <string name="sync_keep_copy_detail">Solo tus dispositivos pueden leerla</string>
     <string name="sync_section_install">Complementos que necesitan tus perfiles</string>
@@ -1235,6 +1240,7 @@
     <string name="sync_refused_secret">El servidor de sincronización no aceptó la copia cifrada.</string>
     <string name="sync_refused_unavailable">El servidor de sincronización no funciona ahora mismo.</string>
     <string name="sync_refused_invalid">El servidor de sincronización no pudo leer lo que envió nori. Reinicia nori para volver a sincronizar.</string>
+    <string name="sync_refused_auth_key">El servidor de sincronización es privado. Comprueba su clave de acceso.</string>
     <string name="sync_new_device">Nuevo dispositivo vinculado: %1$s</string>
     <string name="sync_device_left">%1$s dejó de sincronizarse con este dispositivo.</string>
     <string name="sync_unpaired">%1$s desvinculó este dispositivo.</string>

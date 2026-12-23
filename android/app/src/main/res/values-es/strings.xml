@@ -404,7 +404,7 @@
     <string name="settings_sync">Usar un servidor de sincronización</string>
     <string name="settings_hint_sync">Vinculación y sincronización de perfiles entre tus dispositivos</string>
     <string name="settings_sync_server">Dirección del servidor de sincronización</string>
-    <string name="settings_hint_sync_server">Servidor de sincronización propio, servidor personalizado</string>
+    <string name="settings_hint_sync_server">Servidor de sincronización propio, servidor personalizado, clave de acceso</string>
     <string name="settings_headphone_sound">Sonido en auriculares</string>
     <string name="settings_headphone_natural">Natural</string>
     <string name="settings_headphone_wide">Amplio</string>

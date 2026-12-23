@@ -30,7 +30,7 @@ use crate::pairing::PairingRefused;
 use crate::room::{Asked, Heard, Member, Refusal, Relay, RoomKind, To};
 
 /// What a short code is written in: digits and capitals without the look-alikes 0, O, 1, I and L.
-const ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+pub(crate) const ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 /// The characters that name the room: 31⁴, close to a million rooms, so two codes shown at once on one
 /// server rarely meet.
 const PUBLIC: usize = 4;

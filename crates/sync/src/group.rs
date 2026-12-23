@@ -9,6 +9,7 @@ use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 
 use crate::book::Book;
+use crate::home::AtHome;
 use crate::keys::{b64, random, GroupKey};
 use crate::profile::Stamp;
 
@@ -111,6 +112,18 @@ impl Group {
         true
     }
 
+    /// No group: nothing of the former one opens or proves anything here anymore.
+    pub(crate) fn alone(&mut self) {
+        self.key = GroupKey::new();
+        self.seed = GroupKey::new();
+        self.keep.on = false;
+        self.keep.replaces = None;
+        self.pins.clear();
+        self.departed.clear();
+        self.seen.clear();
+        self.unpaired_by = None;
+    }
+
     /// `device` was seen now as `name`, a `kind` of device.
     pub(crate) fn saw(&mut self, device: &str, name: &str, kind: DeviceKind, now_ms: i64) {
         match self.seen.iter_mut().find(|s| s.device == device) {
@@ -143,9 +156,16 @@ pub(crate) struct Kept {
     /// the connection between toggles, any one of these may be the last one delivered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_off: Vec<[u8; 32]>,
+    /// The home room of a private server this device looked in, or that its pairing settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<AtHome>,
 }
 
 impl Kept {
+    pub(crate) fn new(group: Group, book: Book) -> Kept {
+        Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new(), home: None }
+    }
+
     /// The group kept in `settings`' database; None on a device that never paired.
     pub(crate) fn load(settings: &Settings) -> Option<Kept> {
         let mut kept: Kept = serde_json::from_str(&settings.app_value(KEPT)?).ok()?;

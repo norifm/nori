@@ -1036,6 +1036,8 @@ export const W = localized({
   syncResetConfirm: "Unpair",
   syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
   syncRemoveNote: "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.",
+  /** With an auth key, which a lost device could still get in with. */
+  syncRemoveNoteAuthKey: "It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.",
   syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
@@ -1051,6 +1053,10 @@ export const W = localized({
   syncOn: "Use a sync server",
   syncServer: "Sync server address",
   syncServerOwn: "nori’s own",
+  syncOwnServer: "Use your own sync server",
+  syncAuthKey: "Auth key",
+  syncAuthKeyPlaceholder: "If your server has one",
+  syncAuthKeyWrong: "This isn’t a whole auth key. Check it for typos.",
   syncKeepCopy: "Keep an encrypted copy",
   syncKeepCopyDetail: "Only your devices can read it",
   /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
@@ -1073,6 +1079,7 @@ export const W = localized({
     WrongSecret: "The sync server didn’t take the encrypted copy.",
     Unavailable: "The sync server isn’t working right now.",
     Invalid: "The sync server couldn’t read what nori sent. Restart nori to sync again.",
+    AuthKey: "The sync server is private. Check its auth key.",
   } as Record<string, string>,
   /** What happened in the group, by the core's `SyncEvent`. */
   syncEvent: (e: SyncEventSaid) => {

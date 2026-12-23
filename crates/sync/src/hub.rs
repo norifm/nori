@@ -97,6 +97,8 @@ struct State {
     /// Which messages the server loses, by their payload.
     losing: Option<Box<Lost>>,
     misrouting: Option<Box<Misroute>>,
+    /// What a private server lets a connection in with.
+    access: Option<String>,
     /// The devices whose sockets hand on what they hear by themselves.
     running: Vec<Weak<HubSockets>>,
 }
@@ -213,6 +215,19 @@ impl Hub {
     /// A limit reached for kept copies: while on, each request for one is refused and rooms go on.
     pub fn busy(&self, on: bool) {
         self.0.lock().unwrap().busy = on;
+    }
+
+    /// The server is private from now on: only devices that hold `auth_key` get in.
+    pub fn private(&self, auth_key: &str) {
+        self.0.lock().unwrap().access = Some(crate::keys::AuthKey::parse(auth_key).expect("an auth key").access());
+    }
+
+    /// Whether the server lets a connection with `query` into `room`: a private one lets a jam's guests in
+    /// without its key.
+    fn lets_in(&self, room: &RoomName, kind: RoomKind, query: &str) -> bool {
+        let s = self.0.lock().unwrap();
+        let jam = kind == RoomKind::Jam && s.rooms.get(room).is_some_and(|r| r.kind == RoomKind::Jam && !r.members.is_empty());
+        jam || s.access.as_ref().is_none_or(|a| query.split('&').any(|part| part.strip_prefix("auth=") == Some(a)))
     }
 
     /// The kept copy of `room`, as stored.
@@ -405,6 +420,8 @@ struct Runs {
 /// [`HubSockets::deliver`].
 pub struct HubSockets {
     hub: Hub,
+    /// Servers at other addresses.
+    elsewhere: Mutex<Vec<(String, Hub)>>,
     sockets: Mutex<HashMap<SocketId, Socket>>,
     /// Sockets that ended on the server's side or the network's, to be told.
     ended: Mutex<Vec<(SocketId, Ended)>>,
@@ -438,11 +455,16 @@ impl HubSockets {
     /// Sockets to `hub`; with `runs`, delivering by themselves on it once [`HubSockets::tell`] names
     /// their sync.
     pub fn new(hub: &Hub, runs: Option<Arc<dyn Tasks>>) -> Arc<HubSockets> {
-        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), blackhole: AtomicBool::new(false), asleep: AtomicBool::new(false), lag: Mutex::new(None), on_the_way: Mutex::default(), me: me.clone() });
+        let net = Arc::new_cyclic(|me| HubSockets { hub: hub.clone(), elsewhere: Mutex::default(), sockets: Mutex::default(), ended: Mutex::default(), opened: AtomicUsize::new(0), pings: AtomicUsize::new(0), sent: AtomicUsize::new(0), runs: runs.map(|tasks| Runs { tasks, to: Mutex::new(Weak::new()) }), pending: AtomicBool::new(false), blackhole: AtomicBool::new(false), asleep: AtomicBool::new(false), lag: Mutex::new(None), on_the_way: Mutex::default(), me: me.clone() });
         if net.runs.is_some() {
             hub.0.lock().unwrap().running.push(Arc::downgrade(&net));
         }
         net
+    }
+
+    /// The server at `address` (host and port) is `hub`.
+    pub fn elsewhere(&self, address: &str, hub: &Hub) {
+        self.elsewhere.lock().unwrap().push((address.into(), hub.clone()));
     }
 
     /// The sync these sockets deliver to by themselves.
@@ -610,6 +632,7 @@ fn refused(reason: Refusal) -> Code {
         Refusal::WrongSecret => Code::WrongSecret,
         Refusal::Unavailable => Code::Unavailable,
         Refusal::Invalid => Code::BadRequest,
+        Refusal::AuthKey => Code::AuthRequired,
     }
 }
 
@@ -623,8 +646,13 @@ impl Sockets for HubSockets {
             _ => RoomKind::Group,
         };
         let room = RoomName::parse(path).expect("a room's name");
-        let link = self.hub.link();
-        link.join(&room, kind);
+        let hub = self.elsewhere.lock().unwrap().iter().find(|(address, _)| url.contains(&format!("//{address}/"))).map_or_else(|| self.hub.clone(), |(_, hub)| hub.clone());
+        let link = hub.link();
+        if hub.lets_in(&room, kind, query) {
+            link.join(&room, kind);
+        } else {
+            hub.0.lock().unwrap().refuse(link.link, &room, Asked::Join, Refusal::AuthKey);
+        }
         self.sockets.lock().unwrap().insert(id, Socket { link, room, times: VecDeque::new(), pong: false });
         self.hub.stir();
     }

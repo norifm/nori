@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::book::{Changes, Notice, MergeOffer};
 use crate::group::{Group, KeepCopy, Kept, ResetNotice, Seen};
+use crate::home::AtHome;
 use crate::keys::{b64, random, sha256, GroupKey, RoomName, Sealed};
 use crate::profile::{Here, NeededPlugin, Plays, SignInCheck};
 use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKind, To, DIRECT, PAYLOAD_MOST};
@@ -171,6 +172,40 @@ struct Copy {
     keep: KeepCopy,
 }
 
+/// What a group's kept copy tells a device that joins by the group's key alone (home.rs).
+pub(crate) struct Copied {
+    pub profiles: Changes,
+    pub keep: KeepCopy,
+    /// The group's devices: their public keys, and what a list shows of them.
+    pub pins: BTreeMap<String, String>,
+    pub seen: Vec<Seen>,
+    pub departed: BTreeSet<String>,
+}
+
+impl Default for Copied {
+    /// No copy: the group's own choice comes with its first word, and any of it is newer than this.
+    fn default() -> Copied {
+        let keep = KeepCopy { on: true, stamp: Default::default(), replaces: None };
+        Copied { profiles: Changes::default(), keep, pins: BTreeMap::new(), seen: Vec::new(), departed: BTreeSet::new() }
+    }
+}
+
+/// Reads `blob`, the kept copy of the group with `key`; an error when only a newer nori reads it.
+pub(crate) fn read_copy(key: &GroupKey, blob: &[u8], now_ms: i64) -> Result<Copied, ()> {
+    let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| serde_json::from_slice(&p).ok()).filter(|c: &Copy| c.read_by <= VERSION).ok_or(())?;
+    let mut copied = Copied { profiles: copy.changes, keep: copy.keep, ..Copied::default() };
+    for (device, contact) in copy.contacts {
+        let Some((name, public)) = contact else {
+            copied.departed.insert(device);
+            continue;
+        };
+        let kind = copy.kinds.get(&device).copied().unwrap_or_default();
+        copied.seen.push(Seen { device: device.clone(), name, kind, last_ms: now_ms, online: false });
+        copied.pins.insert(device, public);
+    }
+    Ok(copied)
+}
+
 /// What a client shows of what happened in the group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -318,6 +353,8 @@ pub struct Session {
     on_server: OnServer,
     /// A removal awaiting the relay’s single committed handoff for this connection.
     removing: Option<String>,
+    /// The group went on to a new key without this device, which nobody unpaired: they had not met yet.
+    left_out: bool,
     /// The kept copy was last too large to save.
     too_large: bool,
     /// When a kept copy the server refused is read and saved again (Unix ms), and how often it was
@@ -388,6 +425,7 @@ impl Session {
             open: None,
             playing_at: Cell::new(None),
             on_server: OnServer::Unknown,
+            left_out: false,
             too_large: false,
             copy_again: (None, 0),
             parts: BTreeMap::new(),
@@ -559,6 +597,59 @@ impl Session {
         if self.kept.group.unpaired_by.take().is_some() {
             self.save();
         }
+    }
+
+    /// The device is in no group anymore: its devices went on without it.
+    pub(crate) fn unpaired(&self) -> bool {
+        self.kept.unpaired
+    }
+
+    /// Whether that was no device's wish ([`Session::unpaired`]).
+    pub(crate) fn left_out(&self) -> bool {
+        self.left_out
+    }
+
+    /// The home room this device is done with, if any (home.rs).
+    pub(crate) fn home(&self) -> Option<&AtHome> {
+        self.kept.home.as_ref()
+    }
+
+    /// This device is done with home room `room`: its group is named there, or it stays in its group anyway.
+    pub(crate) fn settled(&mut self, room: &RoomName, now_ms: i64) {
+        self.kept.home = Some(AtHome::new(room, &self.room(), now_ms));
+        self.save();
+    }
+
+    /// The group meets on `server` from now on. The client connects the session there.
+    pub(crate) fn moved(&mut self, server: String) {
+        self.kept.group.server = server;
+        // An off marker on the server it leaves says nothing there.
+        self.kept.group.keep.replaces = None;
+        self.elsewhere_now();
+        self.save();
+    }
+
+    /// Nothing heard from the group's room before counts in the one the device joins next.
+    fn elsewhere_now(&mut self) {
+        self.kept.observed_off = None;
+        self.kept.prior_off.clear();
+        self.removing = None;
+        self.peers.clear();
+        self.parts.clear();
+        self.members.clear();
+        self.playing_at.set(None);
+        self.on_server = OnServer::Unknown;
+        self.too_large = false;
+    }
+
+    /// Leaves the group for none, telling its devices: only the profiles stay here.
+    pub(crate) fn leave_for_good(self, relay: &dyn Relay) {
+        let store = self.store.clone();
+        let mut kept = self.leave(relay);
+        kept.unpaired = true;
+        kept.home = None;
+        kept.group.alone();
+        kept.save(&store);
     }
 
     pub fn reset_notice(&self) -> ResetNotice {
@@ -1285,6 +1376,7 @@ impl Session {
         self.kept.group.pins.clear();
         self.kept.group.seen.clear();
         self.kept.group.unpaired_by = None;
+        self.kept.home = None;
         self.peers.clear();
         self.parts.clear();
         self.on_server = OnServer::Unknown;

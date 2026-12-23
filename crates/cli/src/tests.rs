@@ -6635,7 +6635,7 @@ fn screens_in_spanish() {
         use nori_core::sync::{PairingRefused as P, PairingView as V, Refusal as R, SyncEvent as E, SyncState as S};
         let words = || vec!["Ana".to_string(), "Lux".into(), "Lumen".into()];
         let group = || crate::pairing::SyncShown { name: "Mine".into(), devices: vec![seen("Ana", 0, true), seen("Lux", 5, false), seen("Kept", 180, false), seen("bob", 9_000, false)], needed: vec![("Lumen".into(), true)], ..grouped() };
-        let states = [S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting, S::Stopped { refused: R::Version }, S::Stopped { refused: R::Invalid }, S::Refused { refused: R::DailyWall, retry_ms: 0 }];
+        let states = [S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting, S::Stopped { refused: R::Version }, S::Stopped { refused: R::Invalid }, S::Stopped { refused: R::AuthKey }, S::Refused { refused: R::DailyWall, retry_ms: 0 }];
         for (i, state) in states.into_iter().enumerate() {
             let prefs = StoredPrefs { servers: vec![profile("a", "Mine")], active_server_id: "a".into(), ..StoredPrefs::default() };
             let mut a = syncing_app(prefs, crate::pairing::SyncShown { state, paired: i > 0, ..group() });
@@ -6643,6 +6643,14 @@ fn screens_in_spanish() {
             key(&mut a, KeyCode::Enter);
             look(&mut a, &format!("your-devices-{i}"));
         }
+        // The user's own sync server, its auth key asked for from the pairing sheet and from Settings.
+        let own = StoredPrefs { sync_server: Some("https://a.example".into()), servers: vec![profile("a", "Mine")], active_server_id: "a".into(), ..StoredPrefs::default() };
+        let mut a = syncing_app(own, group());
+        select_row(&mut a, |r| matches!(r, Row::Link { title, .. } if title == crate::text::your_devices()));
+        key(&mut a, KeyCode::Enter);
+        look(&mut a, "your-devices-own-server");
+        a.overlay = Some(Overlay::auth_key(String::new(), false));
+        look(&mut a, "auth-key");
         let confirmation = |profiles, leaves| V::Confirm { confirmation: nori_core::sync::Confirmation { name: "Ana".into(), profiles, leaves, words: words(), asks_keep_copy: true } };
         let views = [
             V::Starting, V::Code { link: "nori".into(), short: Some("K7M-2QX-9HD".into()) }, V::Code { link: "nori".into(), short: None },
@@ -6777,6 +6785,23 @@ fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
     chars(&mut a, "https://sync.example");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::Server("https://sync.example".into()))));
+    assert!(!draw(&mut a, 100, 40).contains("Auth key"), "nori's own server has none");
+
+    // On a server of the user's own, its auth key: the one held, to edit.
+    let held = "34567-89ABC-DEFGH-JKMNP-QRSTH";
+    let own = StoredPrefs { sync_server: Some("https://sync.example".into()), servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let mut a = syncing_app(own, crate::pairing::SyncShown { auth_key: held.into(), ..grouped() });
+    let s = your_devices(&mut a);
+    dump("your-devices-auth-key", &s);
+    assert!(s.contains("Auth key") && s.contains(held), "{s}");
+    select_row(&mut a, |r| matches!(r, Row::Text { target: Target::AuthKey { .. }, .. }));
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Backspace);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Sync(SyncCmd::AuthKey { typed: held[..held.len() - 1].into(), pairing: false })));
+    select_row(&mut a, |r| matches!(r, Row::Action { title, .. } if title == "iPod"));
+    key(&mut a, KeyCode::Enter);
+    assert!(draw(&mut a, 100, 40).contains("a new auth key"), "a lost device still knows this one");
 
     let off = StoredPrefs { sync: false, servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
     let mut a = syncing_app(off, crate::pairing::SyncShown::default());
@@ -6893,6 +6918,36 @@ fn the_pair_sheet_shows_this_computers_code() {
     a.sync_shown(crate::pairing::SyncShown { pairing: nori_core::sync::PairingView::Paired, paired: true, ..Default::default() });
     assert!(a.overlay.is_none());
     assert_eq!(a.note.as_ref().map(|n| n.0.as_str()), Some(crate::text::paired()));
+}
+
+/// A computer in no group may join by its owner's sync server alone: from its code, the address and then the
+/// auth key are asked for, and the sheet comes back to wait; nori's own server has no key to ask for.
+#[test]
+fn the_pair_sheet_asks_for_the_users_own_sync_server() {
+    let mut a = pair_open(crate::pairing::SyncShown { pairing: code_view(), ..Default::default() }, Vec::new());
+    let s = draw(&mut a, 100, 44);
+    dump("pair-own-server", &s);
+    assert!(s.contains(crate::text::pair_own_server_key()), "{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char('s'));
+    chars(&mut a, "sync.example");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(&a.overlay, Some(Overlay::Input { title, .. }) if title == "Auth key"));
+    assert!(a.cmds.is_empty(), "both at once, once both are typed: {:?}", a.cmds);
+    chars(&mut a, "34567 89abc");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.starts_with(&[Cmd::Sync(SyncCmd::Server("sync.example".into())), Cmd::Sync(SyncCmd::AuthKey { typed: "34567 89abc".into(), pairing: true })]), "{:?}", a.cmds);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { .. })), "back on its code");
+    key(&mut a, KeyCode::Char('s'));
+    key(&mut a, KeyCode::Esc);
+    assert!(matches!(a.overlay, Some(Overlay::Pair { .. })), "Escape goes back to it too");
+    key(&mut a, KeyCode::Char('s'));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.starts_with(&[Cmd::Sync(SyncCmd::Server(String::new()))]) && matches!(a.overlay, Some(Overlay::Pair { .. })), "{:?}", a.cmds);
+    a.sync_shown(grouped());
+    key(&mut a, KeyCode::Char('s'));
+    assert!(matches!(a.overlay, Some(Overlay::Pair { .. })), "a computer in a group has its server");
 }
 
 /// The device with the profiles' side: the devices waiting nearby, picked with the arrows, and a pasted

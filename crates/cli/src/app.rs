@@ -365,6 +365,9 @@ pub enum SyncCmd {
     Profile { id: String, on: bool, elsewhere: bool },
     /// The sync server's address; blank for nori's own.
     Server(String),
+    /// The auth key of that server, as typed: a mistyped one is asked again, going back to the pairing sheet
+    /// from there.
+    AuthKey { typed: String, pairing: bool },
     /// The plugins synced profiles need, each from its repo.
     InstallNeeded,
     /// The side of synced profile `.0` that a conflict or a removal set aside, in place of what is here.
@@ -492,6 +495,7 @@ impl Cmd {
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
             Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
+            Cmd::Sync(SyncCmd::AuthKey { .. }) => "sync auth key".into(),
             Cmd::Sync(c) => format!("sync {c:?}"),
             Cmd::RemoveProfile(_) => "remove a profile".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
@@ -2451,6 +2455,11 @@ pub enum Target {
     SupportMonthly,
     /// The sync server's address, as set now (empty for nori's own).
     SyncServer(String),
+    /// That server's auth key, as held now (empty for none); `pairing`, asked for from the pairing sheet.
+    AuthKey { held: String, pairing: bool },
+    /// The user's own sync server from the pairing sheet: its address, then its auth key.
+    OwnServer,
+    OwnServerKey(String),
     /// A line of the device's equalizer's picker (crate::onboard::menu).
     OnboardEq,
     /// Metadata filter category picker for list `of`.
@@ -2465,6 +2474,13 @@ pub enum Target {
 pub struct FilterOf {
     pub albums: bool,
     pub page: bool,
+}
+
+impl Overlay {
+    /// The field for the sync server's auth key; `pairing`, over the pairing sheet, which it goes back to.
+    pub(crate) fn auth_key(text: String, pairing: bool) -> Overlay {
+        Overlay::Input { title: crate::text::auth_key().into(), text: text.clone(), secret: false, target: Target::AuthKey { held: text, pairing } }
+    }
 }
 
 /// The visible entries of an `Overlay::Picker`, narrowed when a long list has a query.
@@ -2546,8 +2562,9 @@ impl Target {
             Target::ScrobblerKind(_) => None,
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
             Target::SyncServer(_) => Some(Cmd::Sync(SyncCmd::Server(value))),
+            Target::AuthKey { pairing, .. } => Some(Cmd::Sync(SyncCmd::AuthKey { typed: value, pairing })),
             // The Support page and library filters keep these themselves.
-            Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
+            Target::OwnServer | Target::OwnServerKey(_) | Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
             Target::Level(l) => value.parse().ok().map(|v| Cmd::Level(l, v)),
             Target::Plugin { plugin, row, kind, .. } => {
                 use nori_plugins::{RowKind, Value};
@@ -5250,7 +5267,7 @@ impl App {
         match self.setup.as_ref().map(|s| s.step()) {
             Some(SetupStep::Look) => crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now()),
             Some(SetupStep::Online) => crate::settings_view::setup_online(&self.prefs, &self.settings.own, self.rules.clone(), crate::art::Day::now()),
-            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs),
+            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs, &self.settings.own.sync),
             _ => Vec::new(),
         }
     }
@@ -5836,10 +5853,37 @@ impl App {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });
                         }
+                        Target::OwnServer if !typed.trim().is_empty() => {
+                            let key = self.settings.own.sync.auth_key.clone();
+                            self.overlay = Some(Overlay::Input { title: crate::text::auth_key().into(), text: key, secret: false, target: Target::OwnServerKey(typed) });
+                        }
+                        // No address: nori's own server, which has no key.
+                        Target::OwnServer => {
+                            self.cmds.push(Cmd::Sync(SyncCmd::Server(typed)));
+                            self.pair_open();
+                        }
+                        Target::OwnServerKey(address) => {
+                            self.cmds.push(Cmd::Sync(SyncCmd::Server(address)));
+                            self.cmds.push(Cmd::Sync(SyncCmd::AuthKey { typed, pairing: true }));
+                            self.pair_open();
+                        }
+                        Target::AuthKey { pairing, .. } => {
+                            self.cmds.push(Cmd::Sync(SyncCmd::AuthKey { typed, pairing }));
+                            if pairing {
+                                self.pair_open();
+                            }
+                        }
                         t => self.cmds.extend(t.cmd(typed)),
                     }
                 }
-                KeyCode::Esc => self.overlay = None,
+                KeyCode::Esc => {
+                    let back = matches!(target, Target::OwnServer | Target::OwnServerKey(_) | Target::AuthKey { pairing: true, .. });
+                    self.overlay = None;
+                    if back {
+                        self.pair_open();
+                    }
+                }
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
                 KeyCode::Backspace => {
                     text.pop();
                 }
@@ -7834,7 +7878,8 @@ impl App {
     }
 
     /// A key on the Pair a device sheet: on the question, enter pairs and space switches the copy; on this
-    /// computer's code, y copies its link and enter makes a new one once it stopped; while taking a code,
+    /// computer's code, y copies its link, enter makes a new one once it stopped and, in no group, s asks for the
+    /// user's own sync server; while taking a code,
     /// typing fills the link, ↑ ↓ pick a device waiting nearby and enter pairs; tab changes sides.
     fn pair_key(&mut self, k: KeyEvent) {
         use crate::pairing::{stage, Stage};
@@ -7858,6 +7903,10 @@ impl App {
             }
             (Stage::Code { link, .. }, KeyCode::Char('y')) => {
                 self.cmds.push(Cmd::CopyLink(link));
+            }
+            (Stage::Code { .. } | Stage::Stopped(_) | Stage::Waiting, KeyCode::Char('s')) if *role == Role::Show && !sync.paired => {
+                let address = self.prefs.sync_server.clone().unwrap_or_default();
+                self.overlay = Some(Overlay::Input { title: crate::text::sync_address().into(), text: address, secret: false, target: Target::OwnServer });
             }
             (Stage::Stopped(_), KeyCode::Enter) => {
                 *shown = None;

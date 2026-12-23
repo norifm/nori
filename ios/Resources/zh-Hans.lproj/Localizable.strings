@@ -89,6 +89,7 @@
 "At most %@" = "最多 %@";
 "Audio channel" = "声道";
 "Australian Dollar" = "澳元";
+"Auth key" = "访问密钥";
 "AutoEQ curves" = "AutoEQ 曲线";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ 没有该耳机的曲线，今后将不再列出。";
 "Automatic" = "自动";
@@ -260,6 +261,7 @@
 "Icon" = "图标";
 "Id" = "ID";
 "Idle" = "空闲";
+"If your server has one" = "如果你的服务器设有密钥";
 "Import" = "导入";
 "Import from Spotify" = "从 Spotify 导入";
 "Import playlist" = "导入歌单";
@@ -270,6 +272,7 @@
 "Instant mix" = "即时合辑";
 "Invite link" = "邀请链接";
 "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords." = "这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请更改这些密码。";
+"It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords." = "这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请先为同步服务器更换访问密钥，再更改这些密码。";
 "Its downloads stay on this iPod until you add it again." = "其下载会保留在此 iPod 上，直到你再次添加。";
 "Its link no longer shows this playlist" = "其链接已不再显示此歌单";
 "Its password" = "证书密码";
@@ -632,6 +635,7 @@
 "The sync server couldn’t read what nori sent. Restart nori to sync again." = "同步服务器无法读取 nori 发送的内容。请重新启动 nori 以恢复同步。";
 "The sync server didn’t take the encrypted copy." = "同步服务器未接受加密副本。";
 "The sync server is busy." = "同步服务器繁忙。";
+"The sync server is private. Check its auth key." = "同步服务器是私有的。请检查访问密钥。";
 "The sync server isn’t working right now." = "同步服务器暂时不可用。";
 "The sync server needs another version of nori. Update nori." = "同步服务器需要其他版本的 nori。请更新 nori。";
 "The sync server reached its daily limit." = "同步服务器已达每日限额。";
@@ -657,6 +661,7 @@
 "This iPod isn’t paired with another." = "此 iPod 尚未与其他设备配对。";
 "This isn’t a .p12 certificate with its key." = "这不是包含密钥的 .p12 证书。";
 "This isn’t a nori pairing code." = "这不是 nori 配对码。";
+"This isn’t a whole auth key. Check it for typos." = "访问密钥不完整。请检查是否有输入错误。";
 "This playlist changed. Reopen it and try again." = "歌单已更改。请重新打开歌单后再试。";
 "This playlist is read-only for your account." = "此歌单对你的账户只读。";
 "This profile" = "此档案";
@@ -698,6 +703,7 @@
 "Use a sync server" = "使用同步服务器";
 "Use the other" = "使用另一个版本";
 "Use this address on all devices?" = "在所有设备上使用此地址？";
+"Use your own sync server" = "使用自己的同步服务器";
 "Used when the first one doesn’t respond." = "主地址无响应时使用。";
 "User" = "用户名";
 "User (optional)" = "用户名（可选）";

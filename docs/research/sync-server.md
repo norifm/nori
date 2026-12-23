@@ -42,6 +42,7 @@ profile sync between them.
 |---|---|
 | Who runs it | nori runs one public server, the default, which settings can turn off or replace |
 | Where a custom one runs | Cloudflare, or one container on the user's machine |
+| Who may use a custom one | Anyone who knows its address, unless its owner gave it an **auth key**. The key then also joins the owner's devices without a code (2026-12-23) |
 | What "my devices" means | Devices paired on purpose, by code or picked from the nearby list. No automatic discovery by account |
 | How a pairing is confirmed | On both devices, with three music words made from both devices' keys |
 | What pairing covers | Every profile |

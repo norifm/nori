@@ -15,6 +15,8 @@ struct SyncView {
     var paired: Bool { d["paired"] as? Bool ?? false }
     var on: Bool { d["on"] as? Bool ?? true }
     var server: String { d["server"] as? String ?? "" }
+    /// The auth key held for that server; empty when none.
+    var authKey: String { d["authKey"] as? String ?? "" }
     var gives: Bool { d["gives"] as? Bool ?? false }
     var opensShowing: Bool { (d["opens"] as? String ?? "Show") == "Show" }
     var keepsCopy: Bool { d["keepsCopy"] as? Bool ?? false }
@@ -52,8 +54,9 @@ struct SyncView {
     var starting: Bool { pairing as? String == "Starting" }
 }
 
-/// Use a sync server and its address, asked for in a field; paired, the kept copy's switch. Your devices has
-/// it, and the first run's last page.
+/// Use a sync server and its address, asked for in a field; on one of the user's own, its auth key; paired, the
+/// kept copy's switch. Your devices has it, the first run's last page, and a pairing screen in no group, which
+/// such a server alone may let in.
 func syncServerCard(_ v: SyncView, from host: UIViewController, changed: @escaping () -> Void) -> GroupCard {
     let on = UISwitch()
     on.isOn = v.on
@@ -62,7 +65,7 @@ func syncServerCard(_ v: SyncView, from host: UIViewController, changed: @escapi
         nori_ios_sync_on(on.isOn ? 1 : 0)
         changed()
     }
-    var rows: [UIView] = [GroupRow(Say.syncOn, subtitle: v.paired && v.on ? v.state : nil, trailing: on)]
+    var rows: [UIView] = [GroupRow(Say.syncOn, subtitle: v.on && !v.state.isEmpty ? v.state : nil, trailing: on)]
     let address = GroupRow(Say.syncServer, value: v.server.isEmpty ? Say.syncServerOwn : v.server, chevron: true) { [weak host] in
         let ask = UIAlertController(title: Say.syncServer, message: nil, preferredStyle: .alert)
         ask.view.tintColor = .black
@@ -83,6 +86,11 @@ func syncServerCard(_ v: SyncView, from host: UIViewController, changed: @escapi
     address.isEnabled = v.on
     address.alpha = v.on ? 1 : 0.4
     rows.append(address)
+    if v.on && !v.server.isEmpty {
+        rows.append(GroupRow(Say.syncAuthKey, value: v.authKey.isEmpty ? Say.syncAuthKeyPlaceholder : v.authKey, chevron: true) { [weak host] in
+            if let host { askAuthKey(v.authKey, from: host, changed: changed) }
+        })
+    }
     if v.paired && v.on {
         let keep = UISwitch()
         keep.isOn = v.keepsCopy
@@ -94,6 +102,31 @@ func syncServerCard(_ v: SyncView, from host: UIViewController, changed: @escapi
         rows.append(GroupRow(Say.syncKeepCopy, subtitle: Say.syncKeepCopyDetail, trailing: keep))
     }
     return GroupCard(rows)
+}
+
+/// The sync server's auth key, asked for in a field over `text`; a mistyped one is asked again, saying so.
+private func askAuthKey(_ text: String, wrong: Bool = false, from host: UIViewController, changed: @escaping () -> Void) {
+    let ask = UIAlertController(title: Say.syncAuthKey, message: wrong ? Say.syncAuthKeyWrong : nil, preferredStyle: .alert)
+    ask.view.tintColor = .black
+    ask.addTextField { field in
+        field.text = text
+        field.placeholder = Say.syncAuthKeyPlaceholder
+        field.keyboardType = .asciiCapable
+        field.autocapitalizationType = .allCharacters
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.clearButtonMode = .whileEditing
+    }
+    ask.addAction(UIAlertAction(title: Say.cancel, style: .cancel))
+    ask.addAction(UIAlertAction(title: Say.save, style: .default) { [weak host] _ in
+        let typed = ask.textFields?.first?.text ?? ""
+        if typed.withCString({ nori_ios_sync_auth_key($0) }) == 0, let host {
+            askAuthKey(typed, wrong: true, from: host, changed: changed)
+        } else {
+            changed()
+        }
+    })
+    host.present(ask, animated: true)
 }
 
 /// Your devices, as Android's: this iPod and its group's others with when each was last seen, Pair a device,
@@ -153,7 +186,7 @@ final class YourDevicesPage: CardsPage {
     }
 
     private func unpair(_ id: String, name: String) {
-        let sheet = Sheet(Say.syncRemoveTitle(name), Say.syncRemoveNote)
+        let sheet = Sheet(Say.syncRemoveTitle(name), SyncView.read().authKey.isEmpty ? Say.syncRemoveNote : Say.syncRemoveNoteAuthKey)
         sheet.add(Say.syncResetConfirm, destructive: true) { [weak self] in
             if id.withCString({ nori_ios_sync_remove_device($0) }) == 0 { Toast.show(Say.syncRemoveFailed) }
             self?.lay()
@@ -194,6 +227,8 @@ final class PairPage: CardsPage {
     private var shown: String?
     private var shownShort: String?
     private var opened = false
+    /// The sync server's card is open under the code.
+    private var own = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -264,6 +299,7 @@ final class PairPage: CardsPage {
                 views.append(sides)
             }
             views += showing ? code(v) : taking(v)
+            if showing && !v.paired { views += ownServer(v) }
         }
         set(views)
     }
@@ -305,6 +341,17 @@ final class PairPage: CardsPage {
         }
         views.append(inset(copy))
         return views
+    }
+
+    /// Under the code of an iPod in no group: its owner's sync server, whose auth key alone lets it in.
+    private func ownServer(_ v: SyncView) -> [UIView] {
+        if own || !v.server.isEmpty {
+            return [GroupLabel(Say.syncSectionServer), syncServerCard(v, from: self) { [weak self] in self?.lay() }]
+        }
+        return [GroupCard([GroupRow(Say.syncServerOwnUse, chevron: true) { [weak self] in
+            self?.own = true
+            self?.lay()
+        }])]
     }
 
     /// Another device's code: those waiting nearby, then a typed code or a pasted link; why the last one was

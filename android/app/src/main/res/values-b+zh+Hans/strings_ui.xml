@@ -1190,6 +1190,7 @@
     <string name="sync_reset_text">你的其他设备将保留数据并停止与本设备同步。</string>
     <string name="sync_remove_title">要取消与 %1$s 的配对吗？</string>
     <string name="sync_remove_note">这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请更改这些密码。</string>
+    <string name="sync_remove_note_auth_key">这台设备将停止同步，并保留已有的登录信息。如果设备已丢失，请先为同步服务器更换访问密钥，再更改这些密码。</string>
     <string name="sync_remove_failed">无法取消配对。请检查网络连接，并更新其他设备上的 nori。如果你自建了同步服务器，也请更新它。</string>
     <string name="sync_reset_confirm">取消配对</string>
     <string name="sync_online">在线</string>
@@ -1198,6 +1199,10 @@
     <string name="sync_section_devices">设备</string>
     <string name="sync_section_server">同步服务器</string>
     <string name="sync_server_placeholder">nori 官方</string>
+    <string name="sync_server_own">使用自己的同步服务器</string>
+    <string name="sync_auth_key">访问密钥</string>
+    <string name="sync_auth_key_placeholder">如果你的服务器设有密钥</string>
+    <string name="sync_auth_key_wrong">访问密钥不完整。请检查是否有输入错误。</string>
     <string name="sync_keep_copy">保留加密副本</string>
     <string name="sync_keep_copy_detail">只有你的设备才能读取</string>
     <string name="sync_section_install">档案需要的插件</string>
@@ -1213,6 +1218,7 @@
     <string name="sync_refused_secret">同步服务器未接受加密副本。</string>
     <string name="sync_refused_unavailable">同步服务器暂时不可用。</string>
     <string name="sync_refused_invalid">同步服务器无法读取 nori 发送的内容。请重新启动 nori 以恢复同步。</string>
+    <string name="sync_refused_auth_key">同步服务器是私有的。请检查访问密钥。</string>
     <string name="sync_new_device">已配对新设备：%1$s</string>
     <string name="sync_device_left">%1$s 已停止与本设备同步。</string>
     <string name="sync_unpaired">%1$s 已取消与本设备的配对。</string>
