@@ -23,9 +23,8 @@ echo '69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d  crates/p
 
 ## Check the second pass
 
-Android includes the second pass by default. To include it in the terminal client, build
-with `cargo build -p nori-cli --features neural-beats`. Both use the checked-in
-weights. They work offline, including the first time someone turns on AutoMix.
+Every client but the web reads a song's ends with it. The weights are checked in, so it works
+offline, including the first time someone turns on AutoMix.
 
 The [end reader](../src/automix/neural/rhythm.rs) follows the beats and bars of up to
 58 seconds at each end of a song with Nori's own rhythm model. The

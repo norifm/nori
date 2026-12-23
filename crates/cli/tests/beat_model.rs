@@ -1,5 +1,4 @@
-//! The terminal's optional model can run before a profile or server exists.
-#![cfg(feature = "neural-beats")]
+//! The terminal's rhythm model can run before a profile or server exists.
 
 use nori_player::automix::neural::RhythmModel;
 

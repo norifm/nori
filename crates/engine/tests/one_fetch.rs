@@ -185,7 +185,9 @@ fn one_fetch_per_song() {
     }
     // s3-s5 were measured as they arrived; only s1 and s2 may have been read back from disk.
     assert!(rig.analyses.measured_as_they_came() >= 3, "{} measured as they came: {:?}", rig.analyses.measured_as_they_came(), rig.net.requests.lock());
-    assert!(rig.measurer.decoded() <= 2, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
+    // With the rhythm model in the build, once more for the ends of each song whose turn comes.
+    let again = if nori_player::automix::beats::AVAILABLE { 5 } else { 2 };
+    assert!(rig.measurer.decoded() <= again, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
     let asked: Vec<String> = rig.net.requests.lock().iter().map(|(id, _)| id.clone()).collect();
     for id in ["s3", "s4", "s5"] {
         assert_eq!(asked.iter().filter(|a| *a == id).count(), 1, "{id} in one request, one burst: {asked:?}");

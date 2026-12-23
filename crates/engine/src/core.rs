@@ -946,7 +946,7 @@ impl Shelf for StoreShelf {
 /// while there is news.
 ///
 /// With AutoMix on (and the `neural-beats` feature), the same decode keeps the ends of the
-/// current and next song for Beat This!'s intro and outro grids; the model loads when needed and is
+/// current and next song for the rhythm model's intro and outro grids; the model loads when needed and is
 /// dropped with the thread.
 pub struct Measurer {
     /// The profile to store into, asked per look (a profile switch replaces it).

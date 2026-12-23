@@ -17,7 +17,6 @@
   webkitgtk_4_1,
   xdg-utils,
   withSignInWindow ? true,
-  withNeuralBeats ? false,
   withSupport ? true,
   supportUrl ? null,
   stripeKey ? null,
@@ -37,7 +36,6 @@ rustPlatform.buildRustPackage {
     client
   ];
   buildNoDefaultFeatures = !withSignInWindow;
-  buildFeatures = lib.optionals withNeuralBeats [ "neural-beats" ];
 
   nativeBuildInputs = [
     pkg-config

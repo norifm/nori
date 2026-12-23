@@ -25,8 +25,8 @@ pub enum CreditClient {
 use CreditClient::{Android as A, Desktop as D, Ipod as I, Terminal as T, Web as W};
 
 const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// Android by default and the terminal when built with `neural-beats`.
-const BEAT_MODEL: &[CreditClient] = if nori_player::automix::beats::AVAILABLE { &[A, T] } else { &[] };
+/// The clients that ship Nori's rhythm model: all but the web.
+const BEAT_MODEL: &[CreditClient] = &[A, D, T, I];
 /// The clients with a plugin host, backups and a camera's QR codes: all but the web and the iPod.
 const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T];
 /// The clients with a window: all but the terminal, which draws in its own font.

@@ -232,7 +232,6 @@ opens in place of your own (`nori_host::jam_joined`), and it follows `ProfileRul
 
 - **Plugins.** The library builds `nori-core` and `nori-host` without default features, so it has no
   plugin host. It plays local files and Subsonic streams. YouTube Music and SoundCloud require plugins.
-- **Better beat detection.** The `neural-beats` feature is not built for this device.
 - **Hosting a jam.** The iPod can only join one.
 - **Background downloads.** Nothing downloads while the app is suspended. There is no `NSURLSession`
   background session.

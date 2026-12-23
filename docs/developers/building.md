@@ -789,7 +789,7 @@ The repository exposes a Nix flake at `flake.nix` backed by derivations in `pack
   shared Linux desktop metadata from `packaging/linux/`, and wraps it with `wrapGAppsHook3` (WebKitGTK TLS via
   `glib-networking`), GPU/windowing libraries, `libpulseaudio`, and `xdg-utils`.
 - `packages.<system>.nori-cli`: builds `nori-cli` from source; supports `.override { withSignInWindow = false; }`
-  for headless installs without WebKitGTK/GTK, and `.override { withNeuralBeats = true; }` for the beat model.
+  for headless installs without WebKitGTK/GTK.
 - `overlays.default`: adds `nori-desktop`, `nori-cli`, and `nori` to `pkgs`.
 - `devShells.<system>.default`: provides the Rust toolchain and Linux desktop libraries for local builds. Its
   sccache is 0.21, since nixpkgs' 0.19 can't cache the workspace crates, and on Linux it links with lld, as

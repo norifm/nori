@@ -102,6 +102,11 @@ impl Rig {
             let mut a = nori_player::automix::analysis::Analyzer::new(44_100, self.secs[k] as u64 * 1000);
             a.feed_interleaved(&tone(self.secs[k], k as u32), 2, |v: i16| v as f32 / 32768.0);
             assert!(self.core.analysis_finish(&ItemKey::own(*id), a).unwrap().is_some(), "{id} is measured");
+            // With the rhythm model in the build a plan waits for its word on both ends.
+            use nori_core::automix::beats::{EndRead, MixEnd};
+            for end in [MixEnd::Intro, MixEnd::Outro] {
+                self.core.analysis_neural_store(&ItemKey::own(*id), end, &EndRead::default()).unwrap();
+            }
         }
         self
     }
