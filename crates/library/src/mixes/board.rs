@@ -82,14 +82,15 @@ pub fn mix_tile_colours(id: String) -> Vec<u32> {
     vec![seed, deep, with_alpha(deep, 0.0), with_alpha(deep, 0.72), with_alpha(deep, 0.94)]
 }
 
-/// A mix card's colours on Home: for favourites, the season's opposite appearance (`light` on a dark
-/// theme, `dark` on a light one) so its paper, ink and seal accent stay season-based while standing out
-/// from the page; for every other mix, the season's paper dyed with the tile's deeper colour as a
-/// cover's page is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
+/// A mix card's colours on Home: for favourites, the season's own raised container plate
+/// ([`nori_look::theme::roles`]'s `container`) with the worn appearance's ink and seal accent, matching the
+/// Continue card; for every other mix, the season's paper dyed with the tile's deeper colour as a cover's
+/// page is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn mix_card_colours(id: String, light: Palette, dark: Palette, dark_theme: bool) -> Palette {
     if id == FAVOURITES_MIX {
-        if dark_theme { light } else { dark }
+        let season = if dark_theme { dark } else { light };
+        Palette { page: nori_look::theme::roles(season).container, ..season }
     } else {
         Dye::new(deep_of(&id), light, dark, dark_theme).palette()
     }
@@ -282,9 +283,10 @@ mod tests {
     }
 
     #[test]
-    fn favourites_card_wears_opposite_season_palette() {
+    fn favourites_card_wears_season_container_plate() {
         use nori_look::color::luminance;
-        use nori_look::theme::{palette, SEASONS};
+        use nori_look::dress::{self, Scheme};
+        use nori_look::theme::{palette, roles, SEASONS};
         let contrast = |a: u32, b: u32| {
             let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
             x.max(y) / x.min(y)
@@ -292,23 +294,21 @@ mod tests {
         let mut day_accents = Vec::new();
         let mut night_accents = Vec::new();
         for season in SEASONS {
-            for amoled in [false, true] {
+            for (dark_theme, amoled, mode) in [(false, false, "day"), (true, false, "night"), (true, true, "midnight")] {
                 let light = palette(Some(season), 1, 1, false, false, amoled);
                 let dark = palette(Some(season), 1, 1, false, true, amoled);
-                let on_day = mix_card_colours(FAVOURITES_MIX.into(), light, dark, false);
-                assert_eq!(on_day, dark, "{season:?} day card uses season night palette");
-                assert!(contrast(on_day.ink, on_day.page) >= 7.0, "{season:?} day card ink reads");
-                assert!(contrast(on_day.accent, on_day.page) >= 3.0, "{season:?} day card seal reads");
-                assert!(contrast(on_day.page, light.page) >= 10.0, "{season:?} day card stands out from page");
-
-                let on_night = mix_card_colours(FAVOURITES_MIX.into(), light, dark, true);
-                assert_eq!(on_night, light, "{season:?} night/midnight card uses season day palette");
-                assert!(contrast(on_night.ink, on_night.page) >= 7.0, "{season:?} night card ink reads");
-                assert!(contrast(on_night.accent, on_night.page) >= 3.0, "{season:?} night card seal reads");
-                assert!(contrast(on_night.page, dark.page) >= 10.0, "{season:?} night card stands out from page");
-                if !amoled {
-                    day_accents.push(on_day.accent);
-                    night_accents.push(on_night.accent);
+                let worn = if dark_theme { dark } else { light };
+                let card = mix_card_colours(FAVOURITES_MIX.into(), light, dark, dark_theme);
+                let plate = dress::plain(&Scheme::from(roles(worn)))[dress::SURFACE_CONTAINER];
+                assert_eq!(card.page, plate, "{season:?} {mode} card matches container plate");
+                assert_eq!((card.ink, card.accent), (worn.ink, worn.accent), "{season:?} {mode} card keeps worn ink and seal accent");
+                assert_ne!(card.page, worn.page, "{season:?} {mode} card differs from page");
+                assert!(contrast(card.ink, card.page) >= 7.0, "{season:?} {mode} card ink reads");
+                assert!(contrast(card.accent, card.page) >= 3.0, "{season:?} {mode} card seal reads");
+                if !dark_theme {
+                    day_accents.push(card.accent);
+                } else if !amoled {
+                    night_accents.push(card.accent);
                 }
             }
         }
