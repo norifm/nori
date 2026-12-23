@@ -328,15 +328,7 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
     let unspanned = |x: TrackAnalysis| if outro { TrackAnalysis { outro_grid_from_ms: 0, outro_grid_to_ms: 0, ..x } } else { TrackAnalysis { intro_grid_from_ms: 0, intro_grid_to_ms: 0, ..x } };
     let bars = super::end_meter(a, meter) as usize;
     let curve = Curve::of(beats);
-    let from_curve = |c: &Curve| {
-        let (bpm, at, phase) = c.grid(!outro, CURVE_GRID_BARS * bars, bars);
-        let mut span = (c.points[0].heard_ms.round() as i64, c.points[c.points.len() - 1].heard_ms.round() as i64);
-        if !outro && counts_back(a, span.0, 60_000.0 / bpm) {
-            span.0 = a.silence_start_ms.max(1);
-        }
-        let w = with_grid(a, bpm, confidence.max(MIN_BPM_CONFIDENCE), at, stability.max(MIN_STABILITY), phase, bars as i32)?;
-        Some(if outro { TrackAnalysis { outro_grid_from_ms: span.0, outro_grid_to_ms: span.1, ..w } } else { TrackAnalysis { intro_grid_from_ms: span.0, intro_grid_to_ms: span.1, ..w } })
-    };
+    let from_curve = |c: &Curve| curve_grid(a, outro, c, confidence, stability, bars);
     let mut measured = with_grid(a, bpm, confidence, offset, stability, phase, meter);
     let models = source >= super::beats::GRID_CHECKED;
     if let Some(m) = measured.take_if(|m| grid_ok(m)) {
@@ -361,6 +353,54 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
     };
     (end, by, curve)
 }
+
+/// `a` gridded at one end by the beats of `c`, over the stretch they span.
+fn curve_grid(a: &TrackAnalysis, outro: bool, c: &Curve, confidence: f32, stability: f32, bars: usize) -> Option<TrackAnalysis> {
+    let (bpm, at, phase) = c.grid(!outro, CURVE_GRID_BARS * bars, bars);
+    let mut span = (c.points[0].heard_ms.round() as i64, c.points[c.points.len() - 1].heard_ms.round() as i64);
+    if !outro && counts_back(a, span.0, 60_000.0 / bpm) {
+        span.0 = a.silence_start_ms.max(1);
+    }
+    let w = with_grid(a, bpm, confidence.max(MIN_BPM_CONFIDENCE), at, stability.max(MIN_STABILITY), phase, bars as i32)?;
+    Some(if outro { TrackAnalysis { outro_grid_from_ms: span.0, outro_grid_to_ms: span.1, ..w } } else { TrackAnalysis { intro_grid_from_ms: span.0, intro_grid_to_ms: span.1, ..w } })
+}
+
+/// The other stretches an end of `a` can be mixed on, each gridded by its own beats alone: a band that drifts, a tracker
+/// that slips half a beat or a bar without a beat breaks an end in two, and the mix may want either. None where one
+/// grid holds all through.
+fn other_grids(a: &TrackAnalysis, outro: bool) -> Vec<TrackAnalysis> {
+    let (beats, meter, from, to) = if outro {
+        (&a.outro_beats, a.outro_beats_per_bar, a.outro_grid_from_ms, a.outro_grid_to_ms)
+    } else {
+        (&a.intro_beats, a.intro_beats_per_bar, a.intro_grid_from_ms, a.intro_grid_to_ms)
+    };
+    if grid_ok(a) && (from, to) == (0, 0) {
+        return Vec::new();
+    }
+    let bars = super::end_meter(a, meter) as usize;
+    let mut found = Vec::new();
+    for piece in super::curve::pieces(beats) {
+        let Some(curve) = Curve::of(piece) else { continue };
+        for c in curve.held_runs(!outro, bars) {
+            let (first, last) = (c.points[0].heard_ms, c.points[c.points.len() - 1].heard_ms);
+            // Most of it the grid already in use.
+            if grid_ok(a) && last.min(to as f64) - first.max(from as f64) > 0.8 * (last - first) {
+                continue;
+            }
+            let own: Vec<crate::types::Beat> = beats.iter().filter(|b| (first..=last).contains(&(b.at_ms as f64))).copied().collect();
+            let unspanned = TrackAnalysis { bpm_confidence: 0.0, ..a.clone() };
+            found.extend(curve_grid(&unspanned, outro, &c, MIN_BPM_CONFIDENCE, MIN_STABILITY, bars).map(|g| if outro { TrackAnalysis { outro_beats: own, ..g } } else { TrackAnalysis { intro_beats: own, ..g } }));
+        }
+    }
+    if outro {
+        found.reverse();
+    }
+    found.truncate(OTHER_GRIDS);
+    found
+}
+
+/// Other stretches tried at each end, those nearest the mix first.
+const OTHER_GRIDS: usize = 3;
 
 /// Whether the beat that starts at `from` ms, one every `beat` ms, counts back through what comes before it: music with
 /// no beat to follow, a synth or a riff before the drums, what few beats were heard in it falling on the count.
@@ -1108,6 +1148,56 @@ struct Matched {
     plan: TransitionPlan,
 }
 
+impl Matched {
+    /// What a listener would miss in it, so that a move without the beat may be better.
+    fn fault(&self, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<String> {
+        let p = &self.plan;
+        let cut = sung_cut_s(p, a);
+        let overlap = (moves::lead_overlap(p, a, b) - self.shared_s).max(0.0);
+        let sunk = bridge::sag(p, a, b).unwrap_or(0.0);
+        if cut > 0.0 {
+            Some(format!("beat match loses {cut:.1} s of singing"))
+        } else if overlap > 0.0 {
+            Some(format!("beat match overlaps {overlap:.1} s of lead vocals"))
+        } else if sunk > SAG_MOST {
+            Some(format!("beat match sinks {sunk:.0} dB s under the songs"))
+        } else {
+            (!b.vocals.is_empty() && p.in_start_ms > b.vocal_start_ms).then(|| "beat match skips the first word".into())
+        }
+    }
+
+    fn finished(self, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> TransitionPlan {
+        let mut p = self.plan;
+        finish_mix(&mut p, a, b, room, s);
+        soften(&mut p);
+        p.takeover_ms = bridge::takeover(&p, a, b);
+        p
+    }
+}
+
+/// The best mix on the beat over the other stretches of either end ([`other_grids`]), finished, when it is better than
+/// the one over the grids in use and nothing would be missed in it.
+fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Option<Matched> {
+    let (outs, incs) = (other_grids(a, true), other_grids(b, false));
+    if outs.is_empty() && incs.is_empty() {
+        return None;
+    }
+    let mut best: Option<Matched> = None;
+    for (i, x) in core::iter::once(a).chain(&outs).enumerate() {
+        for (j, y) in core::iter::once(b).chain(&incs).enumerate() {
+            if !grid_ok(x) || !grid_ok(y) {
+                continue;
+            }
+            let Ok(m) = matched_pair(x, y, room, s, short_cause, by_beats || i + j > 0) else { continue };
+            if m.fault(x, y).is_some() || best.as_ref().is_some_and(|b| b.worth >= m.worth) {
+                continue;
+            }
+            best = Some(Matched { worth: m.worth, shared_s: m.shared_s, plan: m.finished(x, y, room, s) });
+        }
+    }
+    best
+}
+
 /// Whether a DJ cues the incoming song in at `t` (ms), past [`MAX_SKIP_MS`] of it: what goes unheard is the quiet opening
 /// of a song made for it, on a machine's beat or with a drop to come (a guitar that opens a ballad is the song),
 /// with a sample or two of a voice at most, and not more than [`CUED_PAST_MS`] or a quarter of the song.
@@ -1294,6 +1384,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     if let (Some(a), Some(b)) = (a, b) {
         if !s.beat_match {
             why_not = "beat matching off".into();
+        } else if let Some(m) = other_stretches(a, b, room, s, short_cause, by_beats) {
+            *worth = Some(m.worth);
+            return m.plan;
         } else if !grid_ok(a) || !grid_ok(b) {
             why_not = format!(
                 "no reliable beat grid (out {:.0} BPM conf {:.2} stab {:.2}, in {:.0} BPM conf {:.2} stab {:.2}; needs conf ≥ {:.1}, stab ≥ {:.1})",
@@ -1302,27 +1395,13 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             );
         } else {
             match matched_pair(a, b, room, s, short_cause, by_beats) {
-                Ok(Matched { worth: net, shared_s, plan: mut p }) => {
-                    *worth = Some(net);
-                    let cut = sung_cut_s(&p, a);
-                    let overlap = (moves::lead_overlap(&p, a, b) - shared_s).max(0.0);
-                    let sunk = bridge::sag(&p, a, b).unwrap_or(0.0);
-                    if cut <= 0.0 && overlap <= 0.0 && sunk <= SAG_MOST && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
-                        finish_mix(&mut p, a, b, room, s);
-                        soften(&mut p);
-                        p.takeover_ms = bridge::takeover(&p, a, b);
-                        return p;
+                Ok(m) => {
+                    *worth = Some(m.worth);
+                    match m.fault(a, b) {
+                        None => return m.finished(a, b, room, s),
+                        Some(why) => why_not = why,
                     }
-                    why_not = if cut > 0.0 {
-                        format!("beat match loses {cut:.1} s of singing")
-                    } else if overlap > 0.0 {
-                        format!("beat match overlaps {overlap:.1} s of lead vocals")
-                    } else if sunk > SAG_MOST {
-                        format!("beat match sinks {sunk:.0} dB s under the songs")
-                    } else {
-                        "beat match skips the first word".into()
-                    };
-                    locked = Some(p);
+                    locked = Some(m.plan);
                 }
                 Err(e) => why_not = e,
             }
@@ -3367,6 +3446,26 @@ mod tests {
         }
     }
 
+    /// A tracker that slips half a beat for a stretch, or a band that plays on at another tempo, breaks an end in two:
+    /// the mix takes the stretch it wants, not the longest.
+    #[test]
+    fn a_mix_takes_the_steady_stretch_it_needs() {
+        let beat = 500.0;
+        let a = TrackAnalysis { outro_beats: beats_at(180_120.0, 240_000.0, |_| 0.0), ..track(120.0) };
+        // The opening it would come in on is steady for 24 bars, then the count slips and runs on for longer.
+        let at = |k: usize| 120.0 + beat * (k as f64 + if k >= 96 { 0.5 } else { 0.0 });
+        let beats: Vec<crate::types::Beat> = (0..240).map(|k| crate::types::Beat { at_ms: at(k).round() as i64, downbeat: k % 4 == 0, sure: true }).collect();
+        let b = TrackAnalysis { intro_beats: beats, intro_grid_from_ms: at(96) as i64, intro_grid_to_ms: at(239) as i64, intro_beat_offset_ms: at(96), ..track(120.0) };
+        let found = other_grids(&at_start(&b).0, false);
+        assert_eq!(found.len(), 1, "the one before the slip");
+        assert!(grid_ok(&found[0]) && found[0].intro_grid_to_ms <= at(95) as i64 + 1 && found[0].intro_beats.len() == 96, "{:?}", found[0].intro_beats.len());
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched(), "{}", p.reason);
+        assert!(p.in_start_ms < 10_000, "comes in on its opening: {} {}", p.in_start_ms, p.reason);
+        // One grid all through leaves nothing else to try.
+        assert!(other_grids(&at_start(&track(120.0)).0, false).is_empty());
+    }
+
     #[test]
     fn the_roll_ends_on_the_drop_and_leaves_the_singer_alone() {
         let beat = 60_000.0 / 128.0;
@@ -4610,7 +4709,7 @@ mod tests {
                 TrackAnalysis { vocal_start_ms: 3_000, ..b.clone() },
                 TrackAnalysis { drop_runup_tonal_db: 0.0, ..b.clone() },
                 TrackAnalysis { intro_beats: Vec::new(), ..b.clone() },
-                loose(b.clone()),
+                loose(TrackAnalysis { intro_beats: beats_at(0.0, 4_200.0, |_| 0.0), ..b.clone() }),
             ] {
                 assert!(!mix(&unsafe_intro, &s).sounds_same(&p));
             }

@@ -678,6 +678,35 @@ fn one_count(beats: Vec<f64>, downbeats: Vec<f64>, end: MixEnd) -> (Vec<f64>, Ve
     (out.iter().map(|b| b.0).collect(), out.iter().filter(|b| b.1).map(|b| b.0).collect())
 }
 
+/// The model may count a stretch of a song in four in halves: each two bars of two in a row there are one of four, in
+/// step with the fours around them, the longer run of those where the two sides differ. A bar of two by itself is the
+/// song's own.
+#[cfg(any(test, feature = "neural-beats"))]
+pub(super) fn whole_bars(beats: &[f64], mut downbeats: Vec<f64>) -> Vec<f64> {
+    let at: Vec<usize> = downbeats.iter().filter_map(|d| beats.iter().position(|b| (b - d).abs() < 1e-6)).collect();
+    let long: Vec<usize> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    let count = |n: usize| long.iter().filter(|&&x| x == n).count();
+    if at.len() != downbeats.len() || count(4) < 2 || count(4) + count(2) < 3 * (long.len() - count(4) - count(2)) {
+        return downbeats;
+    }
+    // How many fours run on from here, one way or the other.
+    let after = |i: usize| long[i..].iter().take_while(|&&x| x == 4).count();
+    let before = |i: usize| long[..i].iter().rev().take_while(|&&x| x == 4).count();
+    let mut gone = vec![false; at.len()];
+    let mut i = 0;
+    while i < long.len() {
+        let run = long[i..].iter().take_while(|&&x| x == 2).count();
+        if run >= 2 {
+            let odd = run % 2 == 1 && after(i + run) > before(i);
+            (i + 1 + usize::from(odd)..i + run).step_by(2).for_each(|k| gone[k] = true);
+        }
+        i += run.max(1);
+    }
+    let mut gone = gone.into_iter();
+    downbeats.retain(|_| !gone.next().unwrap_or(false));
+    downbeats
+}
+
 /// Beats a count is told from.
 #[cfg(any(test, feature = "neural-beats"))]
 const COUNT_BEATS: usize = 8;
@@ -687,6 +716,7 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
     let (mut t, whole) = model.track_end(x, rate, end);
     (t.beats, t.downbeats) = back_on_the_beat(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats));
     (t.beats, t.downbeats) = one_count(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats), end);
+    t.downbeats = whole_bars(&t.beats, std::mem::take(&mut t.downbeats));
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
@@ -843,6 +873,34 @@ mod tests {
         // A tempo that only drifts is left alone.
         let drifts: Vec<f64> = (0..60).scan(0.0, |t, i| { *t += 0.5 + i as f64 * 0.002; Some(*t) }).collect();
         assert_eq!(one_count(drifts.clone(), vec![drifts[0]], MixEnd::Intro), (drifts.clone(), vec![drifts[0]]));
+    }
+
+    #[test]
+    fn a_stretch_counted_in_halves_is_joined_to_the_fours_around_it() {
+        let beats: Vec<f64> = (0..200).map(|i| 0.5 * i as f64).collect();
+        let bars = |lengths: &[usize]| {
+            let mut at = 1;
+            let mut out = vec![0.5];
+            for n in lengths {
+                at += n;
+                out.push(0.5 * at as f64);
+            }
+            out
+        };
+        for (heard, own) in [
+            (vec![4, 4, 2, 2, 2, 2, 4, 4], vec![4, 4, 4, 4, 4, 4]),
+            // An odd one out goes where fewer fours follow.
+            (vec![4, 4, 4, 2, 2, 2, 4], vec![4, 4, 4, 4, 2, 4]),
+            (vec![4, 2, 2, 2, 4, 4, 4], vec![4, 2, 4, 4, 4, 4]),
+            (vec![2, 2, 2, 2, 4, 4], vec![4, 4, 4, 4]),
+            // Its own bar of two, a song in two and one in three stay.
+            (vec![4, 4, 2, 4, 4, 4, 2, 4], vec![4, 4, 2, 4, 4, 4, 2, 4]),
+            (vec![2; 12], vec![2; 12]),
+            (vec![3, 3, 3, 2, 2, 3, 4, 4], vec![3, 3, 3, 2, 2, 3, 4, 4]),
+        ] {
+            assert_eq!(whole_bars(&beats, bars(&heard)), bars(&own), "{heard:?}");
+        }
+        assert_eq!(whole_bars(&beats, Vec::new()), Vec::<f64>::new());
     }
 
     #[test]

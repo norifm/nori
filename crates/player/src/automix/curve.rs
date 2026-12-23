@@ -128,16 +128,21 @@ impl Curve {
     /// the song (`first`, its opening), drawn anew. A band stopping, slowing or losing the beat for a bar somewhere in
     /// its last minute says nothing of the bars around it.
     pub fn held(&self, first: bool, meter: usize) -> Option<Curve> {
-        if self.holds(meter) {
-            return Some(self.clone());
-        }
-        let run = |(from, to): (usize, usize)| {
+        let mut runs = self.held_runs(first, meter);
+        if first { runs.next() } else { runs.last() }
+    }
+
+    /// Every run of them the next song can follow, in order: see [`Curve::held`].
+    pub fn held_runs(&self, first: bool, meter: usize) -> impl Iterator<Item = Curve> + '_ {
+        let whole = self.holds(meter);
+        let runs = if whole { Vec::new() } else { self.runs(meter) };
+        let run = move |(from, to): (usize, usize)| {
             let mut points = self.points[from..=to].to_vec();
             smooth(&mut points);
             Some(Curve { points }).filter(|c| c.holds(meter))
         };
-        let mut runs = self.runs(meter).into_iter().filter(|(from, to)| to - from >= RUN_MIN_BARS[usize::from(first)] * meter);
-        if first { runs.find_map(run) } else { runs.rev().find_map(run) }
+        let long = move |r: &(usize, usize)| r.1 - r.0 >= RUN_MIN_BARS[usize::from(first)] * meter;
+        whole.then(|| self.clone()).into_iter().chain(runs.into_iter().filter(long).filter_map(run))
     }
 
     /// The longest runs of beats, first to last, over which the tempo changes by [`HOLD_TEMPO_CHANGE`] at most within
@@ -201,6 +206,21 @@ pub(crate) fn cleaned(beats: &[Beat]) -> Vec<Beat> {
     }
     clean(beats).iter().map(|p| Beat { at_ms: p.heard_ms.round() as i64, downbeat: p.downbeat, sure: p.sure && !p.filled }).collect()
 }
+
+/// `beats` parted where the tracker lost the count: at a gap that is no whole number of the beats around it.
+pub(crate) fn pieces(beats: &[Beat]) -> impl Iterator<Item = &[Beat]> {
+    let t: Vec<f64> = beats.iter().map(|b| b.at_ms as f64).collect();
+    let period = periods(&t);
+    let mut i = 0;
+    beats.chunk_by(move |a, b| {
+        i += 1;
+        let gap = (b.at_ms - a.at_ms) as f64 / period[i].max(1.0);
+        gap < 2.5 && (gap - gap.round()).abs() <= SLIP
+    })
+}
+
+/// How far off a whole number of beats a gap parts them.
+const SLIP: f64 = 0.3;
 
 /// The longest run of `beats` with no gap past [`RUN_GAP`] of their median gap, nor under [`RUN_EARLY`] of it: where
 /// they were measured beat by beat, not a stray beat a stretch of unbeaten music away from the rest, nor a tracker
