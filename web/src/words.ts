@@ -74,9 +74,9 @@ function playbackFailed(error: unknown): string {
 function jamFailed(error: unknown, joining: boolean): string {
   const e = failure(error);
   switch (e.kind) {
-    case "browserLan": return t("Local network Jams require the nori app.");
-    case "invalidInvite": return t("That’s not a Jam invite. Paste the whole link the host sent you.");
-    case "noSyncServer": return t("Jams need a sync server. Turn on “Use a sync server” in Settings.");
+    case "browserLan": return t("Open this Jam in the nori app");
+    case "invalidInvite": return t("Not a Jam invite");
+    case "noSyncServer": return t("To start a Jam, turn on “Use a sync server”.");
     case "remoteOff": return t("Turn on remote control and Jams in Settings.");
     default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the Jam."));
   }
@@ -133,7 +133,7 @@ export const W = localized({
   local: "Local files",
   libraryElsewhere: "On another device",
   loadPairedLibrary: "Load the player to browse music on your other device.",
-  waitingForFiles: "These files are on another device. Open this profile there, and keep sync and remote control on for both devices.",
+  waitingForFiles: "These files are on another device. Open nori there.",
   /** Under a profile no one signs in to (the desktop's `no_user`). */
   noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
   localAbout: "Music in a folder on this computer",
@@ -499,7 +499,7 @@ export const W = localized({
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   profilesUnsaved: "Could not save the profiles.",
-  removeProfileEverywhere: "It’s removed from all your devices, with what nori keeps for it.",
+  removeProfileEverywhere: "It’s removed from all your devices.",
   /** A plugin's profile, synced to a browser, which runs no plugins. */
   profileUnavailable: "Unavailable: its plugin can’t run here",
   scrobbling: "Scrobbling",
@@ -901,7 +901,7 @@ export const W = localized({
   jamStart: "Start a Jam",
   jamJoin: "Join a Jam…",
   jamJoinTitle: "Join a Jam",
-  jamJoinLead: "Paste the invite link someone sent you. You can ask for songs, and see what plays and who added it.",
+  jamJoinLead: "Paste the invite link",
   jamJoinField: "https://…/jam#…",
   join: "Join",
   joining: "Joining…",
@@ -910,20 +910,20 @@ export const W = localized({
   jamLink: "Invite link",
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
-  jamHostOff: "The host isn’t letting guests listen along right now. You can still ask for songs.",
-  jamRefused: "The host’s songs don’t play on this device: it’s on another network. You can still ask for songs.",
+  jamHostOff: "The host turned off listening along",
+  jamRefused: "You can only listen on the host’s network",
   jamRequests: "Requests",
   jamAskedBy: (who: string) => tf("Asked by %1$s", who),
   jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
   jamEnd: "End the Jam",
   jamLeave: "Leave the Jam",
-  jamUnavailable: "This library can’t share audio with Jam guests.",
+  jamUnavailable: "This library can’t play for guests",
   jamWhoJoins: "Who can join",
   jamAnyone: "Anyone with the link",
   jamAskFirst: "Ask me first",
-  jamStreams: "Guests stream from your server, at original quality, through a link that works while the Jam runs.",
-  jamHomeOnly: (address: string) => tf("This invite only works on your home network (%1$s). Set a public address in the server settings for guests elsewhere.", address),
+  jamStreams: "Guests stream from your server",
+  jamHomeOnly: (address: string) => tf("Works only on your home network (%1$s)", address),
   jamKnocking: (name: string) => tf("%1$s wants to join", name),
   jamLetIn: "Let in",
   jamCall: (c: JamCall) => (c.kind === "Knock" ? tf("%1$s wants to join", c.name) : tf("%1$s asked for “%2$s”", c.name, c.title)),
@@ -932,17 +932,17 @@ export const W = localized({
   jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
     switch (n.kind) {
       case "Waiting": return t("Waiting for the host to let you in");
-      case "HostGone": return t("The host is gone. The Jam ends in 5 minutes unless they come back.");
+      case "HostGone": return t("The host left. The Jam ends in 5 minutes.");
       case "Paused": return tf("Paused by %1$s", n.host ?? "");
-      case "NeedsPlugin": return tf("To listen along away from the host’s network, install %1$s from your plugin repositories.", n.plugin ?? "");
-      case "RequestsOnly": return t("Guests can only ask for songs: this library’s songs don’t play on their devices.");
+      case "NeedsPlugin": return tf("Install %1$s to listen from another network", n.plugin ?? "");
+      case "RequestsOnly": return t("Guests can request songs, but not listen");
       case "Unreachable":
         switch (n.why) {
-          case "HomeOnly": return t("Guests can’t reach your server: it works only on your home network. They can still ask for songs.");
-          case "SharingOff": return t("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.");
-          case "SameNetworkOnly": return t("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.");
-          case "NoPlugin": return t("A guest doesn’t have this library’s plugin. They can still ask for songs.");
-          default: return t("Your server didn’t answer a guest. Guests can still ask for songs.");
+          case "HomeOnly": return t("Guests can only listen on your home network");
+          case "SharingOff": return t("Turn on sharing in Navidrome so guests can listen");
+          case "SameNetworkOnly": return t("Guests can only listen on your network");
+          case "NoPlugin": return t("A guest needs this library’s plugin to listen");
+          default: return t("Your server didn’t answer a guest");
         }
       default: return "";
     }
@@ -952,7 +952,7 @@ export const W = localized({
   jamEnded: "This Jam has ended",
   jamInvite: "Invite",
   jamInviteTitle: "Invite to your Jam",
-  jamInviteHint: "Others join by scanning this code with nori, or by opening the link.",
+  jamInviteHint: "Scan with nori or open the link",
   copyLink: "Copy link",
   share: "Share",
   shareLasts: "Link works for",
@@ -999,7 +999,7 @@ export const W = localized({
     unknown: "That is no longer there.",
     tooMany: "Too many songs waiting.",
     otherSource: "That device plays from another source.",
-    deviceFiles: "To play these files, connect both devices to the same network and open the shared library.",
+    deviceFiles: "Connect both devices to the same network",
   } as Record<string, string>,
   devicesNone: "No other device of yours is on.",
   devicesOff: "Remote control is off in Settings.",
@@ -1025,20 +1025,20 @@ export const W = localized({
   /** Settings' line to Your devices: whether this device is paired, and with how many. */
   yourDevicesCount: (paired: boolean, others: number) => (paired ? tp("sync_devices", others + 1, "%d device", "%d devices") : t("Not paired")),
   syncThisDevice: "This device",
-  syncNotPaired: "This device isn’t paired with another.",
-  syncMoved: "Jams and device sync have changed",
-  syncMovedPair: "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.",
-  syncMovedGroup: "Your devices stay paired. Update nori on each one. If you run your own sync server, update it too.",
+  syncNotPaired: "Share profiles and control playback",
+  syncMoved: "Pair your devices",
+  syncMovedPair: "Your devices now need to be paired once",
+  later: "Later",
   syncPair: "Pair a device",
   syncReset: "Unpair this device",
   syncResetTitle: "Unpair this device?",
-  syncResetText: "Your other devices keep their data and stop syncing with this one.",
+  syncResetText: "It stops syncing. Nothing is deleted.",
   syncResetConfirm: "Unpair",
   syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
-  syncRemoveNote: "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.",
+  syncRemoveNote: "It keeps your sign-ins. If it’s lost, change your passwords.",
   /** With an auth key, which a lost device could still get in with. */
-  syncRemoveNoteAuthKey: "It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.",
-  syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.",
+  syncRemoveNoteAuthKey: "It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.",
+  syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori.",
   syncSeen: (lastMs: number, online: boolean, now: number) => {
     if (online) return t("Online");
     const m = Math.floor(Math.max(0, now - lastMs) / 60000);
@@ -1052,11 +1052,15 @@ export const W = localized({
   syncSectionServer: "Sync server",
   syncOn: "Use a sync server",
   syncServer: "Sync server address",
-  syncServerOwn: "nori’s own",
+  syncServerNori: "nori’s server",
+  syncServerNoriDetail: "End-to-end encrypted",
+  syncServerMine: "Your own server",
+  syncServerFixed: "Unpair to use another server",
+  syncServerBad: "Not a server address",
   syncOwnServer: "Use your own sync server",
   syncAuthKey: "Auth key",
   syncAuthKeyPlaceholder: "If your server has one",
-  syncAuthKeyWrong: "This isn’t a whole auth key. Check it for typos.",
+  syncAuthKeyWrong: "Not a valid auth key",
   syncKeepCopy: "Keep an encrypted copy",
   syncKeepCopyDetail: "Only your devices can read it",
   /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
@@ -1066,7 +1070,7 @@ export const W = localized({
       case "Connecting": return t("Connecting");
       case "Connected": return t("Connected");
       case "Offline": return t("Offline");
-      case "Resting": return t("Paused while nori is in the background");
+      case "Resting": return t("Paused in the background");
       case "Refused": return `${W.syncRefused[refused ?? ""] ?? ""} ${tf("Trying again at %1$s.", at)}`;
       case "Stopped": return W.syncRefused[refused ?? ""] ?? "";
       default: return "";
@@ -1075,11 +1079,11 @@ export const W = localized({
   syncRefused: {
     Limit: "The sync server is busy.",
     DailyWall: "The sync server reached its daily limit.",
-    Version: "The sync server needs another version of nori. Update nori.",
-    WrongSecret: "The sync server didn’t take the encrypted copy.",
-    Unavailable: "The sync server isn’t working right now.",
-    Invalid: "The sync server couldn’t read what nori sent. Restart nori to sync again.",
-    AuthKey: "The sync server is private. Check its auth key.",
+    Version: "Update nori to use this sync server.",
+    WrongSecret: "Couldn’t save the encrypted copy.",
+    Unavailable: "The sync server is down.",
+    Invalid: "Sync failed. Restart nori.",
+    AuthKey: "Check the sync server’s auth key.",
   } as Record<string, string>,
   /** What happened in the group, by the core's `SyncEvent`. */
   syncEvent: (e: SyncEventSaid) => {
@@ -1087,13 +1091,13 @@ export const W = localized({
       case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
       case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
       case "Unpaired": return tf("%1$s unpaired this device.", e.name ?? "");
-      case "UpdateThis": return t("Another device runs a newer nori. Update nori to keep syncing.");
-      case "UpdateOther": return tf("%1$s needs a newer nori to keep syncing.", e.name ?? "");
+      case "UpdateThis": return t("Update nori to keep syncing.");
+      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", e.name ?? "");
       case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
       case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile ?? "", e.other ?? "", e.kept ?? "");
       case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile ?? "", e.removed ?? "", e.changed ?? "");
       case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile ?? "");
-      case "CopyTooLarge": return t("Your profiles are too large to keep a copy on the sync server.");
+      case "CopyTooLarge": return t("Your profiles are too large for the encrypted copy.");
       default: return "";
     }
   },
@@ -1103,12 +1107,12 @@ export const W = localized({
   syncShowCode: "Show this device’s code",
   syncTypeCode: "Type or paste a code",
   syncLink: "Code or link",
-  syncCodeLasts: "The code works for five minutes.",
-  syncCodeType: "Scan or type this code on your other device. It works for five minutes.",
+  syncCodeLasts: "Works for 5 minutes",
+  syncCodeType: "Scan or type this on your other device",
   syncNewCode: "New code",
   syncStarting: "Reaching the sync server…",
   syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
-  syncConfirmWords: "Check that the other screen shows the same three words.",
+  syncConfirmWords: "Same words on the other screen?",
   syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
   syncJoinAction: "Join",
   syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
@@ -1118,27 +1122,27 @@ export const W = localized({
   pairingRefused: (reason: string, showing: boolean, server?: string) => {
     switch (reason) {
       case "NotACode": return t("This isn’t a nori pairing code.");
-      case "Newer": return t("This code comes from a newer nori. Update nori to pair.");
-      case "Older": return t("This code comes from an older nori. Update nori on the other device.");
-      case "Expired": return showing ? t("This code ran out.") : t("This code ran out. Make a new one on the other device.");
-      case "AlreadyPaired": return t("That device is already paired with this one.");
-      case "Gone": return t("This code was used, or the other device stopped pairing.");
-      case "Tampered": return t("A device tried this code, but it didn’t match. Still waiting.");
-      case "Spent": return t("This code was already used to pair a device.");
+      case "Newer": return t("Update nori to pair.");
+      case "Older": return t("Update nori on the other device.");
+      case "Expired": return showing ? t("This code expired.") : t("This code expired. Make a new one.");
+      case "AlreadyPaired": return t("Already paired.");
+      case "Gone": return t("This code no longer works.");
+      case "Tampered": return t("That didn’t match. Still waiting.");
+      case "Spent": return t("This code was already used.");
       case "Server": return W.syncRefused[server ?? ""] ?? "";
       case "SyncOff": return t("To pair, turn on “Use a sync server”.");
-      case "NoDevice": return tf("No device shows this code on %1$s. Both devices need the same sync server.", server ?? "");
-      case "WrongCode": return t("That code didn’t match. The other device now shows a new one.");
+      case "NoDevice": return tf("Not found on %1$s. Use the same server on both.", server ?? "");
+      case "WrongCode": return t("Wrong code. Try the new one.");
       default: return "";
     }
   },
   syncProfile: "Sync this profile",
   syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", name),
-  syncProfileOffText: "Your other devices can keep it, or remove it too.",
+  syncProfileOffText: "Keep it on your other devices?",
   syncProfileOffRemove: "Remove there",
   syncProfileOffKeep: "Keep there",
   syncAddressTitle: "Use this address on all devices?",
-  syncAddressText: "Your other devices can also keep the address they have.",
+  syncAddressText: "Otherwise they keep their own.",
   syncAddressAll: "All devices",
   syncAddressHere: "This device only",
   syncMergeTitle: "The same account?",

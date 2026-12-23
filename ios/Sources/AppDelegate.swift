@@ -72,8 +72,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 return
             }
             Core.tookOpen()
+            self.askToPair()
         }
         return true
+    }
+
+    /// Once after the update that made devices pair: its page, over the app. Alerts come first; the page then
+    /// waits for the next launch.
+    private func askToPair() {
+        guard nori_ios_moved_notice() != 0 else { return }
+        DispatchQueue.main.async {
+            guard let shell = self.window?.rootViewController as? ShellController, shell.presentedViewController == nil else { return }
+            let page = UpgradePage()
+            page.pairs = { [weak shell] in shell?.current.pushViewController(PairPage(), animated: true) }
+            let nav = NavController(rootViewController: page)
+            nav.modalPresentationStyle = .fullScreen
+            shell.present(nav, animated: !Motion.plain)
+        }
     }
 
     /// The repair's alert while it shows, to say again over a shell `restyle` puts in its place.

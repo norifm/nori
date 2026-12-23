@@ -52,6 +52,15 @@ const FLAGS: i32 = 24;
 const PAGE: i32 = 25;
 /// A fact: its title over its line, a word at its end (`button`), pressed where it has a name.
 const FACT: i32 = 26;
+/// Room between two plates of one group.
+const SPACE: i32 = 29;
+/// One of a few that need a line each: its name over what it means, checked while it is the one (`on`).
+const PICK: i32 = 30;
+/// A value typed in its row: the text in `detail`, its example in `button`, and what is wrong with it in
+/// `line`. With `on` it takes the keys as it comes.
+const INPUT: i32 = 31;
+/// The page's main button, under a line (`detail`) saying what it is for.
+const MAIN: i32 = 32;
 /// A Home row shown: its switch, dragged to another place.
 pub(crate) const HOME_ROW: i32 = 28;
 
@@ -133,8 +142,8 @@ pub struct Facts {
 pub struct SyncFacts {
     pub paired: bool,
     pub state: nori_core::sync::SyncState,
-    /// The auth key held for the sync server the settings name; empty when none.
-    pub auth_key: String,
+    /// The sync server, as its rows edit it.
+    pub server: crate::pairing::ServerDraft,
     /// The group's other devices.
     pub devices: Vec<nori_core::sync::Seen>,
     pub keeps_copy: bool,
@@ -152,13 +161,11 @@ pub struct SyncFacts {
     /// Unix ms, and the local time's offset from UTC in seconds, for when devices were seen.
     pub now_ms: i64,
     pub offset_s: i64,
-    /// The notice after the update that left octo-fiesta's relay, shown this run.
-    pub moved: Option<nori_core::moved::MovedNotice>,
 }
 
 impl Default for SyncFacts {
     fn default() -> SyncFacts {
-        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, auth_key: String::new(), devices: Vec::new(), keeps_copy: false, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0, moved: None }
+        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, server: Default::default(), devices: Vec::new(), keeps_copy: true, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0 }
     }
 }
 
@@ -203,16 +210,19 @@ const CHECK_UPDATE: &str = "check-update";
 const YOUR_DEVICES: &str = "your-devices";
 const PAIR_DEVICE: &str = "sync-pair";
 const RESET_PAIRING: &str = "sync-reset";
-const SYNC_ADDRESS: &str = "sync-address";
-const SYNC_AUTH_KEY: &str = "sync-auth-key";
+/// nori's sync server and the user's own, one of them picked.
+const SERVER_NORI: &str = "sync-server-nori";
+const SERVER_OWN: &str = "sync-server-own";
+/// The fields of the user's own server: what is typed goes by these names once it is done, and with
+/// [`TYPING`] after them on every key.
+pub const SYNC_ADDRESS: &str = "sync-address";
+pub const SYNC_AUTH_KEY: &str = "sync-auth-key";
+pub const TYPING: &str = ":typing";
 const INSTALL_NEEDED: &str = "sync-install";
 /// Your devices' kept copy switch.
 pub const KEEP_COPY: &str = "sync-keep-copy";
-/// The ask sheet's names: Reset pairing confirmed, the sync server's address and auth key typed, Sync this profile
-/// off for profile `<id>` with it removed from the other devices or kept there.
+/// The ask sheet's names: Reset pairing confirmed, Sync this profile off for profile `<id>` with it removed from the other devices or kept there.
 pub const RESET_CONFIRMED: &str = "sync-reset-confirmed";
-pub const SYNC_SERVER_TYPED: &str = "sync-server";
-pub const SYNC_AUTH_KEY_TYPED: &str = "sync-auth-key-typed";
 pub const SYNC_OFF_THERE: &str = "sync-off-there:";
 pub const SYNC_OFF_HERE: &str = "sync-off-here:";
 /// Who uses the address the open form gives a synced profile.
@@ -275,9 +285,8 @@ pub enum Act {
     /// Asks before Reset pairing.
     ResetPairing,
     RemoveDevice(String),
-    /// Asks for the sync server's address.
-    SyncAddress,
-    SyncAuthKey,
+    /// Picks the user's own sync server, or nori's.
+    SyncServer { own: bool },
     /// Installs the plugins synced profiles need.
     InstallNeeded,
     /// Merges the second profile into the first, on every device.
@@ -347,8 +356,8 @@ impl Act {
             YOUR_DEVICES => Some(Act::YourDevices),
             PAIR_DEVICE => Some(Act::PairDevice),
             RESET_PAIRING => Some(Act::ResetPairing),
-            SYNC_ADDRESS => Some(Act::SyncAddress),
-            SYNC_AUTH_KEY => Some(Act::SyncAuthKey),
+            SERVER_NORI => Some(Act::SyncServer { own: false }),
+            SERVER_OWN => Some(Act::SyncServer { own: true }),
             INSTALL_NEEDED => Some(Act::InstallNeeded),
             _ => CHORES.into_iter().find(|c| chore_name(*c) == name).map(Act::Chore),
         }
@@ -992,16 +1001,12 @@ fn device_mark(kind: nori_core::remote::wire::DeviceKind) -> MarkGlyph {
     }
 }
 
-/// Settings › Your devices: this computer and the group's others with when each was last seen, Pair a
-/// device and Reset pairing, the plugins synced profiles need with Install, then the sync server and the
-/// kept copy.
+/// Settings › Your devices. In no group: what pairing is for over Pair a device. In one: this computer and the
+/// others with when each was last seen, Pair a device and Reset pairing, and the plugins synced profiles need
+/// with Install. Then the sync server.
 pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     let s = &f.sync;
     let mut devices = Vec::new();
-    if let Some(n) = s.moved {
-        let (pair, relay) = words::moved_notice(n);
-        devices.push(info(pair, relay.to_string()));
-    }
     if s.paired {
         let state = words::sync_state(s.state, s.offset_s);
         devices.push(Row { glyph: MarkGlyph::Computer, ..info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")) });
@@ -1015,44 +1020,77 @@ pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<Se
             glyph: device_mark(d.kind),
             ..Default::default()
         }));
+        devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, glyph: MarkGlyph::Plus, ..Default::default() });
+        if !s.devices.is_empty() {
+            devices.push(space());
+            devices.push(Row { kind: BUTTON, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), enabled: true, glyph: MarkGlyph::LogOut, ..Default::default() });
+        }
     } else {
-        devices.push(info(if s.not_restored { words::pairing_not_restored() } else { words::not_paired() }, String::new()));
-    }
-    devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, glyph: MarkGlyph::Plus, ..Default::default() });
-    if s.paired && !s.devices.is_empty() {
-        devices.push(Row { kind: BUTTON, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), enabled: true, glyph: MarkGlyph::LogOut, ..Default::default() });
+        let why = if s.not_restored { words::pairing_not_restored() } else { words::not_paired() };
+        devices.push(Row { kind: MAIN, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), detail: why.into(), enabled: p.sync, ..Default::default() });
     }
     let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::installed_from_file().into() } else { String::new() })).collect();
     if s.needed.iter().any(|(_, from_file)| !from_file) {
         needed.push(Row { kind: BUTTON, name: INSTALL_NEEDED.into(), title: words::install().into(), enabled: !s.installing, ..Default::default() });
     }
-    let mut server = sync_server_rows(p, s);
-    if p.sync && s.paired {
-        server.push(Row { kind: TOGGLE, name: KEEP_COPY.into(), title: words::keep_copy().into(), detail: words::keep_copy_detail().into(), on: s.keeps_copy, enabled: true, ..Default::default() });
-    }
-    let groups = [(words::devices_section(), devices), (words::plugins_needed(), needed), (words::sync_server_section(), server)];
+    let devices_title = if s.paired { words::devices_section() } else { "" };
+    let groups = [(devices_title, devices), (words::plugins_needed(), needed), (words::sync_server_section(), sync_rows(p, s))];
     model(groups.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| (title.to_string(), rows)).collect(), p, f, today)
 }
 
-/// Use a sync server, and while it is on the server's address and, on one of the user's own, its auth key. In
-/// no group, the switch says how finding one by the key goes.
-fn sync_server_rows(p: &StoredPrefs, s: &SyncFacts) -> Vec<Row> {
+fn space() -> Row {
+    Row { kind: SPACE, ..Default::default() }
+}
+
+/// Use a sync server, and while it is on [`server_rows`]. In no group, the switch says how finding one by the
+/// auth key goes.
+fn sync_rows(p: &StoredPrefs, s: &SyncFacts) -> Vec<Row> {
     let state = if p.sync && !s.paired { words::sync_state(s.state, s.offset_s) } else { String::new() };
     let mut rows = vec![Row { kind: TOGGLE, name: "sync".into(), title: words::use_sync_server().into(), detail: state, on: p.sync, enabled: true, ..Default::default() }];
     if p.sync {
-        let address = p.sync_server.clone().unwrap_or_else(|| words::noris_own().into());
-        rows.push(Row { kind: ACTION, name: SYNC_ADDRESS.into(), title: words::sync_address().into(), detail: address, button: tr("Change").into(), enabled: true, ..Default::default() });
-        if p.sync_server.is_some() {
-            let key = if s.auth_key.is_empty() { words::auth_key_placeholder().to_string() } else { s.auth_key.clone() };
-            rows.push(Row { kind: ACTION, name: SYNC_AUTH_KEY.into(), title: words::auth_key().into(), detail: key, button: tr("Change").into(), enabled: true, ..Default::default() });
-        }
+        rows.push(space());
+        rows.extend(server_rows(s));
     }
     rows
 }
 
-/// The first run's pairing page: the sync server's switch, address and auth key, under Advanced.
+/// nori's sync server or the user's own, whose address and auth key open under it, and the encrypted copy
+/// kept there. Once other devices meet on a server, it alone is shown.
+fn server_rows(s: &SyncFacts) -> Vec<Row> {
+    let d = &s.server;
+    let pick = |own: bool, detail: &str| {
+        let (name, title) = if own { (SERVER_OWN, words::server_own()) } else { (SERVER_NORI, words::server_nori()) };
+        Row { kind: PICK, name: name.into(), title: title.into(), detail: detail.into(), on: d.own == own, enabled: !d.fixed, ..Default::default() }
+    };
+    let input = |name: &str, title: &str, typed: &str, example: &str, wrong: Option<&str>| {
+        Row { kind: INPUT, name: name.into(), title: title.into(), detail: typed.into(), button: example.into(), line: wrong.unwrap_or_default().into(), enabled: true, ..Default::default() }
+    };
+    let mut rows = Vec::new();
+    if !d.fixed || !d.own {
+        rows.push(pick(false, words::server_nori_detail()));
+    }
+    if !d.fixed || d.own {
+        rows.push(pick(true, if d.fixed { &d.address } else { "" }));
+    }
+    if d.own {
+        if !d.fixed {
+            rows.push(Row { on: d.address.is_empty(), ..input(SYNC_ADDRESS, words::sync_address(), &d.address, words::SERVER_EXAMPLE, d.no_address.then_some(words::server_bad())) });
+        }
+        rows.push(input(SYNC_AUTH_KEY, words::auth_key(), &d.key, words::auth_key_placeholder(), d.no_key.then_some(words::auth_key_wrong())));
+    }
+    rows.push(if d.fixed { note(words::server_fixed()) } else { space() });
+    rows.push(Row { kind: TOGGLE, name: KEEP_COPY.into(), title: words::keep_copy().into(), detail: words::keep_copy_detail().into(), on: s.keeps_copy, enabled: true, ..Default::default() });
+    rows
+}
+
+/// The first run's pairing page: the sync server as Your devices has it.
 pub fn setup_pair_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
-    model(vec![(words::advanced().to_string(), sync_server_rows(p, &f.sync))], p, f, today)
+    model(vec![(String::new(), sync_rows(p, &f.sync))], p, f, today)
+}
+
+/// The dialog after the update that made devices pair: which sync server, and the copy there.
+pub fn upgrade_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+    model(vec![(String::new(), server_rows(&f.sync))], p, f, today)
 }
 
 /// The ask sheet's name for removing profile `id`, once confirmed.
@@ -1280,7 +1318,7 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
             // Your devices holds pairing and the sync server behind its one row.
-            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail, search_hint(&r.name)]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::sync_address(), words::auth_key(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail, search_hint(&r.name)]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::server_own(), words::sync_address(), words::auth_key(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
                 let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
                     equalizer_shortcuts(&find)
@@ -1372,12 +1410,13 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
     let mut out = Vec::new();
     for (title, rows) in groups {
         let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
-        if !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
+        // A page starts with no room for a heading it doesn't have.
+        if !(title.is_empty() && out.is_empty()) && !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
             out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
         }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.
-        let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE)).collect();
+        let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE | SPACE | MAIN)).collect();
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
             let v = match Target::of(&r.name) {
@@ -2791,7 +2830,7 @@ mod tests {
         assert_eq!(drawn("autoFillRemote"), (TOGGLE, true, false));
         assert_eq!(drawn("replayGain"), (SEGMENTS, false, true));
         assert_eq!(drawn("loudnessLevel"), (SEGMENTS, true, false), "leveling off: its level stays, chips in a step");
-        let model = lines(vec![(String::new(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
+        let model = lines(vec![("Up next".into(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
         assert_eq!((model[1].nested, model[1].chosen), (true, 0), "the value kept while it can't act: Similar music");
     }
 
@@ -2816,45 +2855,48 @@ mod tests {
         your_devices_rows(p, &f, OCTOBER).iter().map(|r| (r.kind, r.title.to_string(), r.detail.to_string(), r.on, r.enabled)).collect()
     }
 
-    /// Your devices, not paired: one plain line and Pair a device; after a restore, that pairing wasn't
-    /// restored. Paired: this computer and the group's others, Reset pairing and the kept copy.
+    /// Your devices, not paired: Pair a device under what it is for; after a restore, that pairing wasn't
+    /// restored. Paired: this computer and the group's others, and Reset pairing. The sync server under them,
+    /// with the copy kept there to turn off before any pairing.
     #[test]
-    fn your_devices_lists_the_group_or_says_this_computer_is_alone() {
+    fn your_devices_lists_the_group_or_offers_to_pair() {
+        use crate::pairing::ServerDraft;
         let on = StoredPrefs { sync: true, ..Default::default() };
-        let titles = |rows: &[(i32, String, String, bool, bool)]| rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>();
+        let titles = |rows: &[(i32, String, String, bool, bool)]| rows.iter().filter(|r| r.0 != SPACE).map(|r| r.1.clone()).collect::<Vec<_>>();
+        let row = |rows: &[(i32, String, String, bool, bool)], title: &str| rows.iter().find(|r| r.1 == title).unwrap_or_else(|| panic!("{title} is drawn")).clone();
         let alone = devices_page(&on, SyncFacts { name: "Desk".into(), now_ms: NOW, ..Default::default() });
-        assert_eq!(titles(&alone), ["DEVICES", "This computer isn’t paired with another.", "Pair a device", "SYNC SERVER", "Use a sync server", "Sync server address"]);
-        assert_eq!(alone[5].2, "nori’s own", "an empty address is nori’s own server");
+        assert_eq!(titles(&alone), ["Pair a device", "SYNC SERVER", "Use a sync server", "nori’s server", "Your own server", "Keep an encrypted copy"]);
+        assert_eq!(alone[0], (MAIN, "Pair a device".into(), words::not_paired().into(), false, true));
+        assert!(row(&alone, "nori’s server").3 && !row(&alone, "Your own server").3 && row(&alone, "Keep an encrypted copy").3);
         let restored = devices_page(&on, SyncFacts { not_restored: true, ..Default::default() });
-        assert_eq!(restored[1].1, "Pairing wasn’t restored.");
-        let moved = devices_page(&on, SyncFacts { moved: Some(nori_core::moved::MovedNotice::PairByCode), ..Default::default() });
-        assert_eq!(
-            (moved[1].1.as_str(), moved[1].2.as_str(), moved[2].1.as_str()),
-            ("Jams and device sync have changed", "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices.", "This computer isn’t paired with another."),
-            "the notice after the update leads, with instructions underneath"
-        );
+        assert_eq!(restored[0].2, "Pairing wasn’t restored.");
+        let own = ServerDraft { own: true, address: "https://sync.example".into(), ..Default::default() };
+        let mine = devices_page(&on, SyncFacts { server: own.clone(), ..Default::default() });
+        assert_eq!(titles(&mine)[3..], ["nori’s server", "Your own server", "Sync server address", "Auth key", "Keep an encrypted copy"]);
+        assert_eq!((row(&mine, "Sync server address").2.as_str(), row(&mine, "Your own server").3), ("https://sync.example", true));
         let group = SyncFacts {
             paired: true,
             state: nori_core::sync::SyncState::Connected,
             devices: vec![seen("Pixel 8", 0, true), seen("iPod", 3 * 3_600_000, false)],
-            keeps_copy: true,
+            server: ServerDraft { fixed: true, ..own.clone() },
+            keeps_copy: false,
             name: "Desk".into(),
             now_ms: NOW,
             ..Default::default()
         };
-        let mine = StoredPrefs { sync_server: Some("https://sync.example".into()), ..on.clone() };
-        let paired = devices_page(&mine, group.clone());
+        let paired = devices_page(&on, group.clone());
         let lines: Vec<(String, String)> = paired.iter().map(|r| (r.1.clone(), r.2.clone())).collect();
         assert_eq!(lines[1..4], [("Desk".into(), "This computer · Connected".into()), ("Pixel 8".into(), "Online".into()), ("iPod".into(), "Seen 3 hours ago".into())]);
-        assert_eq!(titles(&paired)[4..], ["Pair a device", "Unpair this device", "SYNC SERVER", "Use a sync server", "Sync server address", "Auth key", "Keep an encrypted copy"]);
-        assert_eq!((paired[8].2.as_str(), paired[9].2.as_str()), ("https://sync.example", "If your server has one"));
-        assert!(paired[10].3, "the kept copy's switch says whether the group keeps one");
-        let looking = SyncFacts { auth_key: "34567-89ABC-DEFGH-JKMNP-QRSTH".into(), state: nori_core::sync::SyncState::Stopped { refused: nori_core::sync::Refusal::AuthKey }, ..Default::default() };
-        let refused = devices_page(&mine, looking);
-        assert_eq!((refused[4].2.as_str(), refused[6].2.as_str()), ("The sync server is private. Check its auth key.", "34567-89ABC-DEFGH-JKMNP-QRSTH"), "in no group, the switch says what the key came to");
+        assert_eq!(titles(&paired)[4..], ["Pair a device", "Unpair this device", "SYNC SERVER", "Use a sync server", "Your own server", "Auth key", words::server_fixed(), "Keep an encrypted copy"], "the devices meet there: no other is offered");
+        assert_eq!(row(&paired, "Your own server").2, "https://sync.example");
+        assert!(!row(&paired, "Keep an encrypted copy").3, "the switch says whether the group keeps one");
+        let nori = devices_page(&on, SyncFacts { server: ServerDraft { fixed: true, ..Default::default() }, ..group.clone() });
+        assert_eq!(titles(&nori)[7..], ["Use a sync server", "nori’s server", words::server_fixed(), "Keep an encrypted copy"][..]);
+        let looking = SyncFacts { server: own, state: nori_core::sync::SyncState::Stopped { refused: nori_core::sync::Refusal::AuthKey }, ..Default::default() };
+        assert_eq!(row(&devices_page(&on, looking), "Use a sync server").2, "Check the sync server’s auth key.", "in no group, the switch says what the key came to");
         let off = devices_page(&StoredPrefs { sync: false, ..Default::default() }, SyncFacts { state: nori_core::sync::SyncState::Idle, ..group });
         assert_eq!(off[1].2, "This computer");
-        assert!(!off.iter().find(|r| r.1 == "Pair a device").unwrap().4, "nothing pairs with the sync server off");
+        assert!(!row(&off, "Pair a device").4, "nothing pairs with the sync server off");
         assert_eq!(titles(&off)[6..], ["SYNC SERVER", "Use a sync server"], "nor has it an address or a copy");
     }
 

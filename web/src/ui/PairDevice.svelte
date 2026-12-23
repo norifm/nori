@@ -5,6 +5,7 @@
   // sign-ins, the three words, the group it leaves and, at a first pairing, the encrypted copy; the new
   // device is asked to join that device's group, with the same words. A browser has
   // no local network, so no device waiting nearby is listed. Closing stops a pairing that did not finish.
+  import { untrack } from "svelte";
   import { ask } from "../rpc";
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
@@ -46,6 +47,12 @@
   /** The short code to type, shown with it; a new one comes after every attempt. */
   let shownShort = $state<string | null>(null);
   let qr = $state<{ size: number; dark: string } | null>(null);
+
+  // What this browser keeps is the answer each confirmation starts from.
+  const asks = $derived(v?.pairing === "Confirm");
+  $effect(() => {
+    if (asks) keep = untrack(() => sync.view?.keepsCopy ?? true);
+  });
 
   /** Opens on the side the core says, taking up a pairing under way. */
   async function open() {
@@ -199,7 +206,7 @@
             <p class="sub">{W.syncStarting}</p>
           {/if}
           {#if v && !v.paired}
-            {#if own || v.server}<SyncServer />
+            {#if own || v.ownServer}<SyncServer />
             {:else}<button class="text-action" id="own-server" onclick={() => (own = true)}>{W.syncOwnServer}</button>{/if}
           {/if}
         {:else}

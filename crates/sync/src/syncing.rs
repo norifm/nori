@@ -163,6 +163,25 @@ pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>) -> (StoredP
     (after, ProfilesSynced { removed, active })
 }
 
+/// Whether what was typed for the user's own sync server reads: its address, and its auth key. What doesn't
+/// changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ServerTyped {
+    pub address: bool,
+    pub key: bool,
+}
+
+/// The sync server a screen shows this device on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ServerInUse {
+    /// The address of a server of the user's own; None for nori's.
+    pub own: Option<String>,
+    /// The group's other devices meet there: it stays until this one is unpaired.
+    pub fixed: bool,
+}
+
 /// Where this device's sync stands, for a client to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -1095,7 +1114,7 @@ impl Syncing {
                     running.paired = Some(p);
                 }
                 None => {
-                    let made = alone(key, look.server, auth::name(&self.settings), true, &self.settings, Profiles::Stored(&self.settings), &here, unix_ms);
+                    let made = alone(key, look.server, auth::name(&self.settings), self.wants_copy(), &self.settings, Profiles::Stored(&self.settings), &here, unix_ms);
                     let Some((kept, out)) = made else { return };
                     let mut session = Session::with(kept, self.settings.clone(), false);
                     session.settled(&room, unix_ms);
@@ -1272,7 +1291,8 @@ impl Syncing {
             return;
         }
         let new = admitting.name().to_string();
-        admitting.auth = auth::key(&self.settings, running.paired.as_ref().map_or(admitting.server(), |p| p.session.server()));
+        let server = running.paired.as_ref().map_or_else(|| admitting.group_server(&self.settings), |p| p.session.server().to_string());
+        admitting.auth = auth::key(&self.settings, &server);
         let direct = Direct::new(None);
         let relay: &dyn Relay = match via {
             Via::Server(link) => link,
@@ -1414,6 +1434,7 @@ impl Syncing {
                 }
                 _ => {}
             }
+            s.follow_server(inner, now);
             s.look_home(inner, now);
         });
         // A code shown here waits on the server the settings name.
@@ -1526,13 +1547,56 @@ impl Syncing {
         Some(crate::wire::server_url(paired.session.server())?.origin().ascii_serialization())
     }
 
-    /// Whether the group keeps an encrypted copy on the server.
-    pub fn keeps_copy(&self) -> bool {
-        self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).is_some_and(|p| p.session.keeps_copy())
+    /// The sync server a screen shows this device on: the group's while it has other devices, else the one
+    /// the settings name for the next pairing.
+    pub fn server_in_use(&self) -> ServerInUse {
+        let group = self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.session.alone()).map(|p| p.session.server().to_string());
+        let fixed = group.is_some();
+        ServerInUse { own: Some(group.unwrap_or_else(|| self.pairing_server())).filter(|s| !auth::same_server(s, crate::NORI_SERVER)), fixed }
     }
 
-    /// Turns the group's kept copy on or off; off deletes it from the server.
+    /// Uses the sync server at `address`, as typed (`https://` may be left out), from now on; blank for
+    /// nori's. False when it is no address a sync server can have: nothing changes.
+    pub fn use_server(&self, address: String) -> bool {
+        let address = address.trim();
+        let kept = match address {
+            "" => None,
+            typed => match crate::wire::typed_server(typed) {
+                Some(server) => Some(server),
+                None => return false,
+            },
+        };
+        if self.settings.with_prefs(|p| p.sync_server != kept).unwrap_or(false) {
+            self.settings.change(|p| nori_settings::settings::StoredPrefs { sync_server: kept, ..p.clone() });
+            self.settings_changed();
+        }
+        true
+    }
+
+    /// Uses the user's own sync server at `address` with its auth key `key`, both as typed on this device,
+    /// `name`. An empty key lets go of the one held, except for a server just named: its own is found again.
+    pub fn use_own_server(&self, address: String, key: String, name: String) -> ServerTyped {
+        let before = self.pairing_server();
+        if address.trim().is_empty() || !self.use_server(address) {
+            return ServerTyped { address: false, key: true };
+        }
+        let new = !auth::same_server(&before, &self.pairing_server());
+        ServerTyped { address: true, key: new && key.trim().is_empty() || self.set_auth_key(key, name) }
+    }
+
+    /// Whether an encrypted copy of the profiles is kept on the server: by the group, or in no group by the
+    /// one this device would start.
+    pub fn keeps_copy(&self) -> bool {
+        let group = self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).map(|p| p.session.keeps_copy());
+        group.unwrap_or_else(|| self.wants_copy())
+    }
+
+    /// Turns the kept copy on or off, for the group and for one this device starts later; off deletes it
+    /// from the server.
     pub fn keep_copy(&self, on: bool) {
+        if self.wants_copy() != on {
+            self.settings.change(|p| nori_settings::settings::StoredPrefs { sync_keep_copy: on, ..p.clone() });
+        }
         let mut tells = Vec::new();
         self.with(|_, inner, _| {
             if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
@@ -1860,6 +1924,9 @@ impl Syncing {
 
     /// The prompt captured by a UI callback must still be the one on screen.
     pub fn pair_confirm_displayed(&self, displayed: Confirmation, keep_copy: bool) {
+        if displayed.asks_keep_copy && self.wants_copy() != keep_copy {
+            self.settings.change(|p| nori_settings::settings::StoredPrefs { sync_keep_copy: keep_copy, ..p.clone() });
+        }
         let mut tells = Vec::new();
         self.with(|s, inner, now| {
             let Inner { presence, running, pairing, .. } = inner;
@@ -1976,6 +2043,22 @@ impl Syncing {
 impl Syncing {
     /// The sync server a pairing meets on: the one the settings name, which a typed code is looked for
     /// on and a shown code waits on.
+    fn wants_copy(&self) -> bool {
+        self.settings.with_prefs(|p| p.sync_keep_copy).unwrap_or(true)
+    }
+
+    /// A group of this device alone goes to the server the settings name: nobody is left behind, and the
+    /// next device paired meets it there.
+    fn follow_server(&self, inner: &mut Inner, now: i64) {
+        let Inner { presence, running, .. } = inner;
+        let Some(running) = running.as_mut().filter(|r| r.pair.is_none()) else { return };
+        let server = self.pairing_server();
+        let Some(mut p) = running.paired.take_if(|p| p.session.alone() && !auth::same_server(p.session.server(), &server)) else { return };
+        p.session.moved_alone(&p.link, server);
+        p.link.leave_all();
+        running.paired = Some(self.paired(p.session, running, presence, now, GroupStart::JustPaired));
+    }
+
     fn pairing_server(&self) -> String {
         self.settings.with_prefs(|p| p.sync_server.clone()).flatten().unwrap_or_else(|| crate::NORI_SERVER.into())
     }

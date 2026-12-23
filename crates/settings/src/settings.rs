@@ -1086,6 +1086,10 @@ pub struct StoredPrefs {
     /// The sync server's address; None for nori's own.
     #[setting("syncServer", SYNC_SERVER, default = None, hidden)]
     pub sync_server: Option<String>,
+    /// A group this device starts keeps an encrypted copy of its profiles on the sync server. In a group,
+    /// the group's own choice counts (`nori_sync::Syncing::keeps_copy`).
+    #[setting("syncKeepCopy", FLAG, default = true, hidden)]
+    pub sync_keep_copy: bool,
     /// The share sheet's "Open in nori": the link it makes opens the item in nori (`nori_core::share`).
     /// Set in the sheet, so it has no row in Settings.
     #[setting("shareInNori", FLAG, default = true, hidden)]

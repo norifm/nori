@@ -1,26 +1,18 @@
-//! One-time guidance for devices that used Jams or paired before sync protocol v2.
+//! The one notice after the update that made devices pair: before it, devices signed in to one server found
+//! each other by themselves.
 
 use crate::client::Client;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum MovedNotice {
-    /// A legacy LAN pairing needs a new code. Jam guests only need a fresh invitation.
-    PairByCode,
-    /// Existing sync groups keep their keys across the protocol upgrade.
-    AlreadyPaired,
-}
-
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
-    /// Decide locally. Probing the old relay with a leave request can end a guest's session.
-    pub fn moved_notice(&self) -> Option<MovedNotice> {
+    /// Whether to ask the user, once the app is open, to pair their devices. Decided locally: probing the
+    /// old relay with a leave request can end a guest's session. A device already paired owes nothing.
+    pub fn moved_notice(&self) -> bool {
         let settings = self.settings();
-        settings.moved_notice_due().then(|| {
-            if nori_sync::paired(settings) { MovedNotice::AlreadyPaired } else { MovedNotice::PairByCode }
-        })
+        settings.moved_notice_due() && !nori_sync::paired(settings)
     }
 
+    /// The user answered the notice, either way: it does not come back.
     pub fn moved_notice_seen(&self) {
         self.settings().moved_notice_seen();
     }

@@ -123,6 +123,7 @@ fn sample() -> StoredPrefs {
         remote_control: false,
         sync: false,
         sync_server: Some("https://sync.example.com".into()),
+        sync_keep_copy: false,
         share_in_nori: false,
         local_api: true,
         cast_devices: false,

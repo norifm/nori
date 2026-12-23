@@ -110,20 +110,28 @@ fn migrate_profiles(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Set once, before retiring the old LAN keys. The remote control switch was on by
-/// default and opening the pairing screen alone could create a LAN secret.
+/// Set once, before retiring the old LAN keys.
 const MOVED_NOTICE: &str = "syncV2Notice";
 
-fn migrate_pairings(c: &mut Connection) -> rusqlite::Result<()> {
+/// Whether these settings could reach other devices without pairing: signed in to the same server, they
+/// found each other while remote control was on, and left no other trace. It was on by default, so this
+/// also counts those who never used it.
+fn found_devices_by_account(p: &StoredPrefs) -> bool {
+    p.remote_control && p.servers.iter().any(|s| s.kind == crate::settings::ServerKind::Subsonic)
+}
+
+/// Decides who is told that devices now pair (`by_account`: [`found_devices_by_account`]). Opening the old
+/// pairing screen alone could create a LAN secret, so that says nothing.
+fn migrate_pairings(c: &mut Connection, by_account: bool) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     tx.execute(
         "INSERT OR IGNORE INTO app_kv(key, value)
-         SELECT ?1, CASE WHEN EXISTS (
+         SELECT ?1, CASE WHEN ?2 OR EXISTS (
              SELECT 1 FROM app_kv WHERE
-               (key IN ('remoteHostedInvites', 'host.beforeJam', 'syncGroup') AND value <> '')
+               (key IN ('remoteHostedInvites', 'host.beforeJam') AND value <> '')
                OR (key = 'remotePaired' AND value LIKE '[{%')
          ) THEN 'due' ELSE 'seen' END",
-        [MOVED_NOTICE],
+        params![MOVED_NOTICE, by_account],
     )?;
     tx.execute("DELETE FROM app_kv WHERE key IN ('remotePaired', 'remoteLanSecret', 'movedNotice')", [])?;
     tx.commit()
@@ -207,7 +215,7 @@ impl SettingsStore {
         if legacy {
             migrate_profiles(&c)?;
         }
-        migrate_pairings(&mut c)?;
+        migrate_pairings(&mut c, found_devices_by_account(&prefs))?;
         Ok(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked: asked.into(), at, files, writer, written: Arc::new(Mutex::new(prefs.clone())), prefs, writes: Arc::new(AtomicU64::new(0)) })
     }
 
@@ -709,12 +717,12 @@ impl Settings {
         self.set_app_value(key, Some(value));
     }
 
-    /// Your devices owes this device its one notice after the update that left octo-fiesta's relay.
+    /// This device is owed its one notice after the update that made devices pair.
     pub fn moved_notice_due(&self) -> bool {
         self.app_value(MOVED_NOTICE).as_deref() == Some("due")
     }
 
-    /// The notice after the update was shown.
+    /// The user answered that notice.
     pub fn moved_notice_seen(&self) {
         self.keep_app_value(MOVED_NOTICE, "seen".into());
     }
@@ -1169,20 +1177,28 @@ mod tests {
     }
 
     #[test]
-    fn only_a_previous_jam_or_pairing_gets_the_upgrade_notice_once() {
-        for (key, value, due) in [
-            ("remoteLanSecret", "opened", false),
-            ("remotePaired", "[]", false),
-            ("remotePaired", r#"[{"id":"desk"}]"#, true),
-            ("remoteHostedInvites", "invite", true),
-            ("host.beforeJam", "home", true),
-            ("syncGroup", "paired", true),
+    fn who_used_the_old_sync_gets_the_upgrade_notice_once() {
+        let server = |kind| StoredPrefs { servers: vec![SavedServer { id: "home".into(), kind, url: "https://music.example".into(), ..SavedServer::default() }], ..StoredPrefs::default() };
+        let subsonic = || server(crate::settings::ServerKind::Subsonic);
+        let none = StoredPrefs::default;
+        for (prefs, key, value, due) in [
+            (none(), "remoteLanSecret", "opened", false),
+            (none(), "remotePaired", "[]", false),
+            (none(), "remotePaired", r#"[{"id":"desk"}]"#, true),
+            (none(), "remoteHostedInvites", "invite", true),
+            (none(), "host.beforeJam", "home", true),
+            // Devices signed in to one server found each other without pairing.
+            (subsonic(), "unrelated", "x", true),
+            (StoredPrefs { remote_control: false, ..subsonic() }, "unrelated", "x", false),
+            (server(crate::settings::ServerKind::Local), "unrelated", "x", false),
         ] {
             let dir = nori_testdir::TempDir::new("settings-moved-notice");
             let path = dir.join("nori.db").display().to_string();
             let fresh = Settings::new();
             fresh.open(&path).unwrap();
-            assert!(!fresh.moved_notice_due());
+            assert!(!fresh.moved_notice_due(), "a new install used nothing before");
+            fresh.put(prefs);
+            fresh.writer.flush();
             let db = fresh.app_db().unwrap();
             db.lock().execute("DELETE FROM app_kv WHERE key=?1", [MOVED_NOTICE]).unwrap();
             db.lock().execute("INSERT INTO app_kv(key, value) VALUES(?1, ?2)", [key, value]).unwrap();

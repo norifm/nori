@@ -2000,3 +2000,78 @@ fn an_idle_receiver_checks_its_old_socket_when_the_network_changes() {
     assert_eq!(phone.names(), ["Away"]);
     assert_eq!(phone.net.open_sockets(), 1);
 }
+
+#[test]
+fn a_server_picked_before_pairing_is_the_groups_and_stays_while_it_has_devices() {
+    const OWN: &str = "https://sync.example";
+    let hub = Hub::new(NOW);
+    let (old, new) = (Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]), Device::new(&hub, Reach::Computer, vec![]));
+    assert_eq!(old.syncing.server_in_use(), ServerInUse { own: None, fixed: false }, "nori's to begin with");
+    assert!(!old.syncing.use_server("my server".into()));
+    assert_eq!(old.syncing.server_in_use().own, None, "no address changes nothing");
+    for d in [&old, &new] {
+        assert!(d.syncing.use_server("sync.example".into()));
+    }
+    assert_eq!(new.syncing.server_in_use(), ServerInUse { own: Some(OWN.into()), fixed: false });
+    pair(&old, &new);
+    let there = ServerInUse { own: Some(OWN.into()), fixed: true };
+    assert_eq!((old.syncing.server_in_use(), new.syncing.server_in_use()), (there.clone(), there.clone()));
+    assert!(old.syncing.use_server(String::new()));
+    settle(&[&old, &new]);
+    assert_eq!((old.syncing.server_in_use(), old.syncing.devices().len()), (there, 1), "the group stays where its devices are");
+}
+
+#[test]
+fn a_device_left_alone_takes_its_group_to_the_server_picked() {
+    let hub = Hub::new(NOW);
+    let (old, new) = (Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]), Device::new(&hub, Reach::Computer, vec![]));
+    pair(&old, &new);
+    let room = |d: &Device| d.syncing.inner().running.as_ref().unwrap().paired.as_ref().map(|p| (p.session.server().to_string(), p.session.room()));
+    old.syncing.reset();
+    settle(&[&old, &new]);
+    let (server, alone) = room(&old).unwrap();
+    assert_eq!(server, crate::NORI_SERVER);
+    assert!(hub.copy(&alone).is_some(), "its copy is kept there");
+    assert!(old.syncing.use_server("https://sync.example".into()));
+    settle(&[&old, &new]);
+    let (server, now) = room(&old).unwrap();
+    assert_eq!(server, "https://sync.example");
+    assert!(now != alone && hub.copy(&alone).is_none(), "nothing stays on the server it left");
+    assert!(hub.copy(&now).is_some() && old.syncing.keeps_copy());
+    assert!(new.syncing.use_server("https://sync.example".into()));
+    old.told.events.lock().unwrap().clear();
+    pair(&old, &new);
+    assert_eq!((old.syncing.server_in_use().own.as_deref(), old.syncing.devices().len()), (Some("https://sync.example"), 1));
+}
+
+#[test]
+fn the_copy_turned_off_before_pairing_is_never_made() {
+    let hub = Hub::new(NOW);
+    let old = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    assert!(old.syncing.keeps_copy(), "on unless turned off");
+    old.syncing.keep_copy(false);
+    assert!(!old.syncing.keeps_copy());
+    let new = Device::new(&hub, Reach::Computer, vec![]);
+    new.syncing.pair_show("MacBook".into());
+    settle(&[&old, &new]);
+    let PairingView::Code { link, .. } = new.syncing.pairing() else { panic!("a code") };
+    assert_eq!(old.syncing.pair_take(link, Came::Camera, "Pixel".into()), None);
+    settle(&[&old, &new]);
+    confirm_both(&old, &new, old.syncing.keeps_copy());
+    let room = old.syncing.inner().running.as_ref().unwrap().paired.as_ref().unwrap().session.room();
+    assert!(hub.copy(&room).is_none() && !new.syncing.keeps_copy());
+}
+
+#[test]
+fn a_new_device_follows_the_server_picked_on_the_one_that_lets_it_in() {
+    const OWN: &str = "https://sync.example";
+    let hub = Hub::new(NOW);
+    let (old, new) = (Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]), Device::new(&hub, Reach::Computer, vec![]));
+    assert!(old.syncing.use_server(OWN.into()));
+    assert_eq!(new.syncing.server_in_use().own, None, "fresh, its code names nori's");
+    pair(&old, &new);
+    for d in [&old, &new] {
+        assert_eq!(d.syncing.server_in_use(), ServerInUse { own: Some(OWN.into()), fixed: true });
+        assert_eq!(d.settings.current().unwrap().sync_server.as_deref(), Some(OWN), "and for a pairing after this one");
+    }
+}

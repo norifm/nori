@@ -392,17 +392,6 @@ final class Core {
     private(set) var jam: Jam?
     /// A link opened before a session was: taken once one is.
     var linkWaiting: String?
-    /// Upgrade notice. 0 none, 1 legacy devices, 2 an existing sync group.
-    private(set) var moved = 0
-    private var movedAsked = false
-
-    /// Asks once a run whether Your devices owes the notice after the update.
-    func askMoved() {
-        guard !movedAsked else { return }
-        movedAsked = true
-        nori_ios_moved_notice()
-    }
-
     /// Whether the song is one this guest asked for and the host has yet to take.
     func isAsked(_ item: Item) -> Bool { item.kind == "song" && jam?.asked.contains(item.id) == true }
 
@@ -623,9 +612,6 @@ final class Core {
             switchProfile(count == 0 ? Say.jamLeft : Say.jamEnded(text))
         case NORI_REPORT_SYNC where flag == NORI_SYNC_PROFILES && count != 0:
             switchProfile(nil)
-            NotificationCenter.default.post(name: .noriSync, object: nil)
-        case NORI_REPORT_SYNC where flag == NORI_SYNC_MOVED:
-            moved = Int(count)
             NotificationCenter.default.post(name: .noriSync, object: nil)
         case NORI_REPORT_SYNC where flag == NORI_SYNC_EVENT:
             let e = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]

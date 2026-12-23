@@ -2473,7 +2473,7 @@ pub fn device_line(d: &RemoteDevice) -> String {
         Some(Refusal::Unknown) => tr("That is no longer there."),
         Some(Refusal::TooMany) => tr("Too many songs waiting."),
         Some(Refusal::OtherSource) => tr("That device plays from another source."),
-        Some(Refusal::DeviceFiles) => tr("To play these files, connect both devices to the same network and open the shared library."),
+        Some(Refusal::DeviceFiles) => tr("Connect both devices to the same network"),
         None => "",
     };
     if !refused.is_empty() {
@@ -2506,24 +2506,24 @@ pub fn jams_off() -> &'static str {
     tr("Turn on Jams in Settings → Devices.")
 }
 pub fn jam_unsupported() -> &'static str {
-    tr("This library can’t share audio with Jam guests.")
+    tr("This library can’t play for guests")
 }
 pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
     use nori_core::remote::JamError;
     let action = if hosting { tr("start") } else { tr("join") };
     let help = match e {
-        JamError::NoSyncServer => return tr("Jams need a sync server. Turn on “Use a sync server” in Settings.").into(),
-        JamError::InvalidInvite => return tr("That’s not a Jam invite. Paste the whole link the host sent you.").into(),
+        JamError::NoSyncServer => return tr("To start a Jam, turn on “Use a sync server”.").into(),
+        JamError::InvalidInvite => return tr("Not a Jam invite").into(),
         JamError::BrowserLan => tr("Use the nori app on the host’s local network.").into(),
         JamError::Local { reason } => tr("{value}. Check your local network and try again.").replace("{value}", reason.trim_end_matches('.')),
         JamError::Request { error } => match error {
             NetError::Transport { kind: FailureKind::Timeout, .. } => tr("The request timed out. Check the connection and try again.").into(),
             NetError::Transport { kind: FailureKind::Tls, .. } => tr("The server's certificate was not accepted. Check the server address and certificate.").into(),
             NetError::Transport { .. } if hosting => tr("Could not reach the server. Check your connection and server address.").into(),
-            NetError::Transport { .. } => tr("Could not reach the host. Check your connection and ask the host if the Jam is still open.").into(),
+            NetError::Transport { .. } => tr("Couldn’t reach the host").into(),
             NetError::Http { status: 401 | 403 } if hosting => tr("The server denied access. Check your server sign-in.").into(),
             NetError::Http { status: 401 | 403 } if !hosting => tr("The host refused the invite. Ask for a fresh link.").into(),
-            NetError::Http { status: 404 } if !hosting => tr("The host could not find the Jam. Ask for a fresh link.").into(),
+            NetError::Http { status: 404 } if !hosting => tr("Jam not found. Ask for a new link.").into(),
             NetError::Http { status } => tr("The request failed (HTTP {status}). Try again later.").replace("{status}", &status.to_string()),
             _ => tr("The request failed. Check the connection and try again.").into(),
         },
@@ -2567,7 +2567,7 @@ pub fn joining() -> &'static str {
     tr("Joining…")
 }
 pub fn not_an_invite() -> &'static str {
-    tr("That’s not a Jam invite. Paste the whole link the host sent you.")
+    tr("Not a Jam invite")
 }
 pub fn jam_leave() -> &'static str {
     tr("Leave the Jam")
@@ -2621,7 +2621,7 @@ pub fn jam_paused_here() -> &'static str {
 pub fn jam_join_failed(e: &nori_host::JoinError) -> String {
     match e {
         nori_host::JoinError::Own => tr("That’s your own Jam").into(),
-        nori_host::JoinError::Ended => tr("This Jam has ended. Ask the host for a new invite.").into(),
+        nori_host::JoinError::Ended => tr("This Jam has ended").into(),
         nori_host::JoinError::Failed(e) => jam_failed(e, false),
     }
 }
@@ -2645,8 +2645,8 @@ pub fn jam_waiting(host: &str) -> String {
 pub fn jam_along(l: Listening) -> &'static str {
     match l {
         Listening::Watching | Listening::Playing => "",
-        Listening::HostOff => tr("The host isn’t letting guests listen along right now. You can still ask for songs."),
-        Listening::Refused => tr("The host’s songs don’t play on this device: it’s on another network. You can still ask for songs."),
+        Listening::HostOff => tr("The host turned off listening along"),
+        Listening::Refused => tr("You can only listen on the host’s network"),
     }
 }
 
@@ -2728,25 +2728,25 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
     use nori_core::remote::{wire::Unreachable, JamNote};
     match note {
         JamNote::Waiting => tr("Waiting for the host to let you in").into(),
-        JamNote::HostGone => tr("The host is gone. The Jam ends in 5 minutes unless they come back.").into(),
+        JamNote::HostGone => tr("The host left. The Jam ends in 5 minutes.").into(),
         JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", host),
-        JamNote::RequestsOnly => tr("Guests can only ask for songs: this library’s songs don’t play on their devices.").into(),
-        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can’t reach your server: it works only on your home network. They can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Guests can’t play your songs: turn on sharing in Navidrome. They can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn’t answer a guest. Guests can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Only guests on your network can listen: these songs play through this device. Others can still ask for songs.").into(),
-        JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest doesn’t have this library’s plugin. They can still ask for songs.").into(),
-        JamNote::NeedsPlugin { plugin } => tr("To listen along away from the host’s network, install {plugin} from your plugin repositories.").replace("{plugin}", plugin),
+        JamNote::RequestsOnly => tr("Guests can request songs, but not listen").into(),
+        JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can only listen on your home network").into(),
+        JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Turn on sharing in Navidrome so guests can listen").into(),
+        JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn’t answer a guest").into(),
+        JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Guests can only listen on your network").into(),
+        JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest needs this library’s plugin to listen").into(),
+        JamNote::NeedsPlugin { plugin } => tr("Install {plugin} to listen from another network").replace("{plugin}", plugin),
     }
 }
 
-/// The upgrade notice for a device that used Jams or paired before sync v2.
-pub fn moved_notice(n: nori_core::moved::MovedNotice) -> (&'static str, &'static str) {
-    let detail = match n {
-        nori_core::moved::MovedNotice::PairByCode => tr("Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices."),
-        nori_core::moved::MovedNotice::AlreadyPaired => tr("Your devices stay paired. Update nori on each one. If you run your own sync server, update it too."),
-    };
-    (tr("Jams and device sync have changed"), detail)
+/// The page after the update that made devices pair: its title and why.
+pub fn moved_notice() -> (&'static str, &'static str) {
+    (tr("Pair your devices"), tr("Your devices now need to be paired once"))
+}
+
+pub fn later() -> &'static str {
+    tr("Later")
 }
 
 // Pairing and profile sync (Settings › Your devices, the Pair a device sheet), in Android's words
@@ -2776,16 +2776,16 @@ pub fn unpair_device(name: &str) -> String {
 }
 
 pub fn unpair_note() -> &'static str {
-    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.")
+    tr("It keeps your sign-ins. If it’s lost, change your passwords.")
 }
 
 /// [`unpair_note`] with an auth key, which a lost device could still get in with.
 pub fn unpair_note_auth_key() -> &'static str {
-    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.")
+    tr("It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.")
 }
 
 pub fn unpair_failed() -> &'static str {
-    tr("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.")
+    tr("Couldn’t unpair. Check your connection and update nori.")
 }
 
 pub fn devices_section() -> &'static str {
@@ -2804,8 +2804,24 @@ pub fn sync_address() -> &'static str {
     tr("Sync server address")
 }
 
-pub fn noris_own() -> &'static str {
-    tr("nori’s own")
+pub fn server_nori() -> &'static str {
+    tr("nori’s server")
+}
+
+pub fn server_nori_detail() -> &'static str {
+    tr("End-to-end encrypted")
+}
+
+pub fn server_own() -> &'static str {
+    tr("Your own server")
+}
+
+pub fn server_fixed() -> &'static str {
+    tr("Unpair to use another server")
+}
+
+pub fn server_bad() -> &'static str {
+    tr("Not a server address")
 }
 
 pub fn auth_key() -> &'static str {
@@ -2817,7 +2833,7 @@ pub fn auth_key_placeholder() -> &'static str {
 }
 
 pub fn auth_key_wrong() -> &'static str {
-    tr("This isn’t a whole auth key. Check it for typos.")
+    tr("Not a valid auth key")
 }
 
 pub fn keep_copy() -> &'static str {
@@ -2829,7 +2845,7 @@ pub fn keep_copy_detail() -> &'static str {
 }
 
 pub fn not_paired() -> &'static str {
-    tr("This computer isn’t paired with another.")
+    tr("Share profiles and control playback")
 }
 
 pub fn pairing_not_restored() -> &'static str {
@@ -2861,7 +2877,7 @@ pub fn keep_there() -> &'static str {
 }
 
 pub fn removed_everywhere() -> &'static str {
-    tr("It’s removed from all your devices, with what nori keeps for it.")
+    tr("It’s removed from all your devices.")
 }
 
 pub fn plugins_needed() -> &'static str {
@@ -2885,12 +2901,12 @@ pub fn paste_link() -> &'static str {
 }
 
 pub fn code_valid() -> &'static str {
-    tr("The code works for five minutes.")
+    tr("Works for 5 minutes")
 }
 
 /// Under the code to type, when one shows.
 pub fn code_type() -> &'static str {
-    tr("Scan or type this code on your other device. It works for five minutes.")
+    tr("Scan or type this on your other device")
 }
 
 pub fn pairing_link() -> &'static str {
@@ -2902,7 +2918,7 @@ pub fn waiting_nearby() -> &'static str {
 }
 
 pub fn check_words() -> &'static str {
-    tr("Check that the other screen shows the same three words.")
+    tr("Same words on the other screen?")
 }
 
 /// The new device's question: whether to join the group of `name`, the device that took its code.
@@ -2997,18 +3013,18 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     use nori_core::sync::PairingRefused as R;
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
-        R::Newer => tr("This code comes from a newer nori. Update nori to pair.").into(),
-        R::Older => tr("This code comes from an older nori. Update nori on the other device.").into(),
-        R::Expired if showing => tr("This code ran out.").into(),
-        R::Expired => tr("This code ran out. Make a new one on the other device.").into(),
-        R::AlreadyPaired => tr("That device is already paired with this one.").into(),
-        R::Gone => tr("This code was used, or the other device stopped pairing.").into(),
-        R::Tampered => tr("A device tried this code, but it didn’t match. Still waiting.").into(),
-        R::Spent => tr("This code was already used to pair a device.").into(),
+        R::Newer => tr("Update nori to pair.").into(),
+        R::Older => tr("Update nori on the other device.").into(),
+        R::Expired if showing => tr("This code expired.").into(),
+        R::Expired => tr("This code expired. Make a new one.").into(),
+        R::AlreadyPaired => tr("Already paired.").into(),
+        R::Gone => tr("This code no longer works.").into(),
+        R::Tampered => tr("That didn’t match. Still waiting.").into(),
+        R::Spent => tr("This code was already used.").into(),
         R::Server { reason } => sync_refused(*reason),
         R::SyncOff => tr("To pair, turn on “Use a sync server”.").into(),
-        R::NoDevice { server } => tr("No device shows this code on %1$s. Both devices need the same sync server.").replace("%1$s", server),
-        R::WrongCode => tr("That code didn’t match. The other device now shows a new one.").into(),
+        R::NoDevice { server } => tr("Not found on %1$s. Use the same server on both.").replace("%1$s", server),
+        R::WrongCode => tr("Wrong code. Try the new one.").into(),
     }
 }
 
@@ -3024,11 +3040,11 @@ pub fn sync_refused(r: nori_core::sync::Refusal) -> String {
     match r {
         R::Limit => tr("The sync server is busy."),
         R::DailyWall => tr("The sync server reached its daily limit."),
-        R::Version => tr("The sync server needs another version of nori. Update nori."),
-        R::WrongSecret => tr("The sync server didn’t take the encrypted copy."),
-        R::Unavailable => tr("The sync server isn’t working right now."),
-        R::Invalid => tr("The sync server couldn’t read what nori sent. Restart nori to sync again."),
-        R::AuthKey => tr("The sync server is private. Check its auth key."),
+        R::Version => tr("Update nori to use this sync server."),
+        R::WrongSecret => tr("Couldn’t save the encrypted copy."),
+        R::Unavailable => tr("The sync server is down."),
+        R::Invalid => tr("Sync failed. Restart nori."),
+        R::AuthKey => tr("Check the sync server’s auth key."),
     }
     .into()
 }
@@ -3043,7 +3059,7 @@ pub fn sync_state(state: nori_core::sync::SyncState, offset_s: i64) -> String {
         S::Offline { .. } => tr("Offline").into(),
         S::Refused { refused: r, retry_ms } => format!("{} {}", sync_refused(r), tr("Trying again at %1$s.").replace("%1$s", &time_of_day(retry_ms, offset_s))),
         S::Stopped { refused: r } => sync_refused(r),
-        S::Resting => tr("Paused while nori is in the background").into(),
+        S::Resting => tr("Paused in the background").into(),
     }
 }
 
@@ -3077,13 +3093,13 @@ pub fn sync_event(e: &nori_core::sync::SyncEvent) -> String {
         E::NewDevice { name } => tr("New device paired: %1$s").replace("%1$s", name),
         E::DeviceLeft { name } => tr("%1$s stopped syncing with this computer.").replace("%1$s", name),
         E::Unpaired { name } => tr("%1$s unpaired this computer.").replace("%1$s", name),
-        E::UpdateThis => tr("Another device runs a newer nori. Update nori to keep syncing.").into(),
-        E::UpdateOther { name } => tr("%1$s needs a newer nori to keep syncing.").replace("%1$s", name),
+        E::UpdateThis => tr("Update nori to keep syncing.").into(),
+        E::UpdateOther { name } => tr("Update nori on %1$s to keep syncing.").replace("%1$s", name),
         E::Refused { reason } => sync_refused(*reason),
         E::Conflict { profile, kept, other, .. } => format!("{} (O: {})", tr("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.").replace("%3$s", kept).replace("%2$s", other).replace("%1$s", profile), tr("Use the other").to_lowercase()),
         E::RemovedWhileChanged { profile, removed, changed, .. } => format!("{} (O: {})", tr("“%1$s” was removed on %2$s while %3$s changed it.").replace("%3$s", changed).replace("%2$s", removed).replace("%1$s", profile), tr("Restore").to_lowercase()),
         E::CertificateDropped { profile } => tr("“%1$s” moved to another server. Choose its certificate again.").replace("%1$s", profile),
-        E::CopyTooLarge => tr("Your profiles are too large to keep a copy on the sync server.").into(),
+        E::CopyTooLarge => tr("Your profiles are too large for the encrypted copy.").into(),
     }
 }
 
@@ -3128,18 +3144,18 @@ pub fn queued(next: bool, n: u64) -> String {
 
 /// Reset pairing's confirmation: its title and what it says.
 pub fn reset_pairing() -> (&'static str, Vec<String>) {
-    (tr("Unpair this device?"), vec![tr("Your other devices keep their data and stop syncing with this one.").to_string()])
+    (tr("Unpair this device?"), vec![tr("It stops syncing. Nothing is deleted.").to_string()])
 }
 
 /// Asks before Sync this profile goes off on a profile that syncs.
 pub fn stop_syncing(name: &str) -> (String, &'static str) {
-    (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Your other devices can keep it, or remove it too."))
+    (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Keep it on your other devices?"))
 }
 
 /// Asks which devices use another address given to a profile that syncs: the question, its line, then all
 /// devices and this one only.
 pub fn address_asked() -> (&'static str, &'static str, &'static str, &'static str) {
-    (tr("Use this address on all devices?"), tr("Your other devices can also keep the address they have."), tr("All devices"), tr("This device only"))
+    (tr("Use this address on all devices?"), tr("Otherwise they keep their own."), tr("All devices"), tr("This device only"))
 }
 
 /// `n` songs being downloaded (Android's words).
@@ -3185,18 +3201,18 @@ mod tests {
             (S::Offline { retry_ms: in_min(5) }, "Offline"),
             (S::Refused { refused: R::Limit, retry_ms: in_min(1) }, "The sync server is busy. Trying again at 14:01."),
             (S::Refused { refused: R::DailyWall, retry_ms: in_min(11 * 60 + 12) }, "The sync server reached its daily limit. Trying again at 01:12."),
-            (S::Stopped { refused: R::Version }, "The sync server needs another version of nori. Update nori."),
-            (S::Resting, "Paused while nori is in the background"),
+            (S::Stopped { refused: R::Version }, "Update nori to use this sync server."),
+            (S::Resting, "Paused in the background"),
         ] {
             assert_eq!(sync_state(state, CET), words, "{state:?}");
         }
         for (reason, showing, words) in [
-            (P::Expired, true, "This code ran out."),
-            (P::Expired, false, "This code ran out. Make a new one on the other device."),
+            (P::Expired, true, "This code expired."),
+            (P::Expired, false, "This code expired. Make a new one."),
             (P::Server { reason: R::DailyWall }, false, "The sync server reached its daily limit."),
             (P::SyncOff, true, "To pair, turn on “Use a sync server”."),
-            (P::NoDevice { server: "https://sync.example".into() }, false, "No device shows this code on https://sync.example. Both devices need the same sync server."),
-            (P::WrongCode, false, "That code didn’t match. The other device now shows a new one."),
+            (P::NoDevice { server: "https://sync.example".into() }, false, "Not found on https://sync.example. Use the same server on both."),
+            (P::WrongCode, false, "Wrong code. Try the new one."),
         ] {
             assert_eq!(pairing_refused(&reason, showing), words, "{reason:?}");
         }

@@ -152,8 +152,8 @@ pub enum Msg {
     Cast,
     /// The jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
-    /// The notice Your devices owes after the update, if any (`Client::moved_notice`).
-    Moved(Option<nori_core::moved::MovedNotice>),
+    /// This computer is to be asked, once after the update that made devices pair (`Client::moved_notice`).
+    Moved,
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
@@ -504,16 +504,13 @@ impl Session {
         self.host.remote()
     }
 
-    /// Asks whether Your devices owes the notice after the update; [`Msg::Moved`] says, and it counts as
-    /// shown.
+    /// Asks whether the notice after the update that made devices pair is owed; [`Msg::Moved`] says it is.
     pub fn moved_notice(&self) {
         let (client, send) = (self.client.clone(), self.sender());
         nori_host::spawn("nori-moved", move || {
-            let notice = client.moved_notice();
-            if notice.is_some() {
-                client.moved_notice_seen();
+            if client.moved_notice() {
+                send(Msg::Moved);
             }
-            send(Msg::Moved(notice))
         });
     }
 

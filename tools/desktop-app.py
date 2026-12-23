@@ -8,14 +8,14 @@ import socket
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--socket", default=os.environ.get("NORI_DESKTOP_SOCKET"))
 parser.add_argument("command", choices=["state", "open", "do", "panel", "play_album", "find", "new_playlist", "tab", "shot", "profiles", "login", "setup_answer", "setup_back", "appearance", "language", "click", "welcome_pick", "welcome_continue", "sync",
-                                        "devices_page", "pair_open", "pair_role", "pair_paste", "pair_confirm", "pair_close", "setting_toggle", "setting_action", "ask_text", "ask_answer"])
+                                        "devices_page", "pair_open", "pair_role", "pair_paste", "pair_confirm", "pair_close", "setting_toggle", "setting_action", "setting_typed", "upgrade", "ask_text", "ask_answer"])
 parser.add_argument("arg", nargs="*")
 args = parser.parse_args()
 if not args.socket:
     parser.error("set NORI_DESKTOP_SOCKET or pass --socket")
 bare = ("state", "profiles", "setup_back", "welcome_continue", "devices_page", "pair_open", "pair_close")
 # Those answered yes or no.
-flags = ("pair_confirm", "ask_answer")
+flags = ("pair_confirm", "ask_answer", "upgrade")
 if args.command == "sync":
     # sync state|code|take <link>|confirm [keep]|join|cancel|reset
     if not args.arg or args.arg[0] not in ("state", "code", "take", "confirm", "join", "cancel", "reset"):
@@ -27,6 +27,10 @@ if args.command == "sync":
     elif do == "confirm":
         ask["arg"] = rest == ["keep"]
     request = {"sync": ask}
+elif args.command == "setting_typed":
+    if len(args.arg) != 2:
+        parser.error("setting_typed takes a name and the text")
+    request = {"command": "setting_typed", "arg": args.arg}
 elif args.command == "setting_toggle":
     if len(args.arg) != 2:
         parser.error("setting_toggle takes a name and on or off")

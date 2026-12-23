@@ -71,6 +71,10 @@ enum Command {
     /// Presses a settings row's switch, button or link by its name (`sync`, `sync-reset`, `your-devices`).
     SettingToggle(String, bool),
     SettingAction(String),
+    /// Types this in a settings row's field and presses Enter.
+    SettingTyped(String, String),
+    /// Presses Pair a device in the dialog after the update; false presses Later.
+    Upgrade(bool),
     /// Types this in the ask sheet's field.
     AskText(String),
     /// Presses the ask sheet's button, or its other answer.
@@ -164,6 +168,7 @@ struct State {
     welcome_signing: bool,
     /// Your devices is open; the Pair a device sheet and what it shows.
     devices_page: bool,
+    upgrade_open: bool,
     pair_open: bool,
     pair_stage: i32,
     pair_line: String,
@@ -254,6 +259,9 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         Command::PairClose => ui.global::<crate::PairSheet>().invoke_close(),
         Command::SettingToggle(name, on) => ui.invoke_setting_toggled(name.into(), on),
         Command::SettingAction(name) => ui.invoke_setting_action(name.into()),
+        Command::SettingTyped(name, text) => ui.invoke_setting_typed(name.into(), text.into()),
+        Command::Upgrade(true) => ui.global::<crate::YourDevices>().invoke_upgrade_pair(),
+        Command::Upgrade(false) => ui.global::<crate::YourDevices>().invoke_upgrade_later(),
         Command::AskText(text) => ui.set_ask_text(text.into()),
         Command::AskAnswer(main) => {
             ui.set_ask_open(false);
@@ -287,6 +295,7 @@ fn dispatch(ui: &AppWindow, command: Command) -> State {
         setup: if ui.get_setup_open() { ui.get_setup_at() } else { -1 },
         welcome_signing: ui.get_welcome_signing(),
         devices_page: ui.global::<crate::YourDevices>().get_open(),
+        upgrade_open: ui.global::<crate::YourDevices>().get_upgrade_open(),
         pair_open: ui.global::<crate::PairSheet>().get_open(),
         pair_stage: ui.global::<crate::PairSheet>().get_stage(),
         pair_line: ui.global::<crate::PairSheet>().get_line().into(),

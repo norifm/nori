@@ -412,3 +412,21 @@ fn what_only_a_newer_nori_reads_is_said_once_and_asked_for_seldom() {
     assert_eq!(*pixel.told.events.lock().unwrap(), [SyncEvent::UpdateThis]);
     assert_eq!((pixel.paired(), pixel.net.opened.load(Ordering::Relaxed)), (false, 4));
 }
+
+#[test]
+fn a_server_and_its_key_are_typed_together() {
+    let hub = private();
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let typed = |address: &str, key: &str| {
+        let t = pixel.syncing.use_own_server(address.into(), key.into(), "Pixel".into());
+        (t.address, t.key)
+    };
+    assert_eq!(typed("", KEY), (false, true), "a server with no address is none");
+    assert_eq!((typed("my server", KEY), pixel.syncing.server_in_use().own), ((false, true), None));
+    assert_eq!(typed("mine.example", "34567"), (true, false), "a key cut short stays to be corrected");
+    assert_eq!((pixel.syncing.server_in_use().own.as_deref(), pixel.syncing.auth_key().as_str()), (Some(MINE), ""));
+    assert_eq!((typed(MINE, KEY), pixel.syncing.auth_key().as_str()), ((true, true), KEY));
+    assert!(pixel.syncing.use_server(String::new()));
+    assert_eq!((typed(MINE, ""), pixel.syncing.auth_key().as_str()), ((true, true), KEY), "back on it, its key is still held");
+    assert_eq!((typed(MINE, ""), pixel.syncing.auth_key().as_str()), ((true, true), ""), "emptied, it is let go");
+}

@@ -11,8 +11,11 @@ import { ui } from "./ui.svelte";
 export type SyncView = {
   paired: boolean;
   on: boolean;
-  server: string;
-  /** The auth key this browser holds for that server; empty when none. */
+  /** The user's own sync server in use; null for nori's. */
+  ownServer: string | null;
+  /** The group's other devices meet on that server: it stays until this browser is unpaired. */
+  serverFixed: boolean;
+  /** The auth key this browser holds for the server the settings name; empty when none. */
   authKey: string;
   /** The side a pairing screen opens on (the core's `pair_side`). */
   opens: "Show" | "Take";
@@ -42,7 +45,56 @@ export type SyncView = {
   unpairedBy: string | null;
 };
 
+/**
+ * The sync server as the screens edit it: which is picked, and the address and auth key typed for the user's
+ * own. Nothing counts until `keep` takes it, so a server picked with no address yet is nobody's.
+ */
+class ServerDraft {
+  own = $state(false);
+  address = $state("");
+  key = $state("");
+  /** What was typed reads as no address, or as no whole auth key. */
+  noAddress = $state(false);
+  noKey = $state(false);
+  #used: { own: string | null; key: string } = { own: null, key: "" };
+
+  /** Takes up the server in use and its auth key once they change. A key being typed stays, as one that doesn't
+   * read does when the server typed with it was taken. */
+  follow(v: SyncView) {
+    if (v.ownServer === this.#used.own && v.authKey === this.#used.key) return;
+    if (this.key.trim() === this.#used.key) this.key = v.authKey;
+    this.#used = { own: v.ownServer, key: v.authKey };
+    this.own = v.ownServer !== null;
+    // An address typed before stays, to go back to.
+    if (v.ownServer !== null) this.address = v.ownServer;
+  }
+
+  /** Picks the user's own server or nori's. Their own counts once its address is in. */
+  async pick(own: boolean) {
+    this.own = own;
+    this.noAddress = this.noKey = false;
+    if (!own || this.address.trim()) await this.keep();
+  }
+
+  /** Uses what it says from now on; false when that is no server, which the fields then say. */
+  async keep(): Promise<boolean> {
+    const { own, key } = this.#used;
+    const same = this.own === (own !== null) && (!this.own || (this.address.trim() === own && this.key.trim() === key));
+    if (same) return true;
+    const typed = this.own ? (JSON.parse(await ask<string>("sync_own_server", this.address, this.key)) as { address: boolean; key: boolean }) : { address: await ask<boolean>("sync_server", ""), key: true };
+    await sync.read();
+    this.noAddress = !typed.address;
+    this.noKey = !typed.key;
+    // A key taken shows as it is written, however it was typed.
+    if (typed.address && typed.key) this.key = this.#used.key;
+    return typed.address && typed.key;
+  }
+}
+
 class Sync {
+  server = new ServerDraft();
+  /** The app is to ask, once after the update that made devices pair, to pair this browser. */
+  moved = $state(false);
   view = $state.raw<SyncView | null>(null);
   /** The Pair a device sheet is open. */
   pairing = $state(false);
@@ -52,6 +104,7 @@ class Sync {
   async read() {
     const v = JSON.parse(await ask<string>("sync_state", JSON.stringify(W.kinds))) as SyncView;
     this.view = v;
+    this.server.follow(v);
     facts.sync = v;
     return v;
   }
@@ -72,16 +125,15 @@ class Sync {
     return this.act("sync_on", on);
   }
 
-  /** The sync server's address; blank for nori's own. */
-  server(address: string) {
-    return this.act("sync_server", address);
+  /** Asks whether the notice after the update that made devices pair is owed. */
+  async askMoved() {
+    this.moved = await ask<boolean>("moved_notice");
   }
 
-  /** The auth key of the sync server named, blank to let go of it; false when `key` is none. */
-  async authKey(key: string) {
-    const taken = await ask<boolean>("sync_auth_key", key);
-    await this.read();
-    return taken;
+  /** The user answered that notice, either way: it does not come back. */
+  movedSeen() {
+    this.moved = false;
+    return ask("moved_notice_seen");
   }
 
   /** Listens to sync: `profilesChanged` runs when sync changed the profile open, or the list. */

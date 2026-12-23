@@ -1,7 +1,7 @@
 <script lang="ts">
   // Your devices, as Android's: this browser and its group's others with when each was last seen, Pair a
-  // device, the sync server's switch and address, the kept copy, and Reset pairing, asked first. Not paired,
-  // one line says so over Pair a device. A browser runs no plugins, so it lists none that profiles need.
+  // device, the sync server and the copy kept there, and Reset pairing, asked first. Not paired, one line
+  // says what pairing is for over Pair a device. A browser runs no plugins, so it lists none that profiles need.
   import { ask } from "../rpc";
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
@@ -13,10 +13,12 @@
 
   void sync.read();
   const v = $derived(sync.view);
-  // The notice after the update that left octo-fiesta's relay, once.
-  let moved = $state<string | null>(null);
-  void ask<string | null>("moved_notice").then((n) => (moved = n));
   const now = $derived.by(() => (void v, Date.now()));
+
+  /** Pair a device, once the server picked is one. */
+  async function pair() {
+    sync.pairing = await sync.server.keep();
+  }
 
   /** Reset pairing, asked first. */
   async function askReset() {
@@ -33,17 +35,9 @@
 
 <Page title={W.yourDevices} back narrow ready={!!v}>
   {#if v}
-    {#if moved}
-      <div class="group moved" id="moved-notice">
-        <div class="group-row">
-          <span class="words"><span>{W.syncMoved}</span><span class="sub">{moved === "AlreadyPaired" ? W.syncMovedGroup : W.syncMovedPair}</span></span>
-          <button class="glyph" aria-label={W.close} title={W.close} onclick={() => (moved = null)}><Icon name="xmark" /></button>
-        </div>
-      </div>
-    {/if}
     {#if !v.paired}
       <p class="alone" id="not-paired">{W.syncNotPaired}</p>
-      <button class="pill" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" />{W.syncPair}</button>
+      <button class="pill" id="pair-device" disabled={!v.on} onclick={() => void pair()}><Icon name="plus" />{W.syncPair}</button>
     {:else}
       <div class="group-label">{W.syncSectionDevices}</div>
       <div class="group" id="your-devices">
@@ -77,8 +71,5 @@
   }
   .reset {
     margin-top: 8px;
-  }
-  .moved {
-    margin-bottom: 8px;
   }
 </style>

@@ -217,13 +217,14 @@ impl Nori {
         nori_core::remote::qr_code(text).map_or_else(|| "null".into(), |q| json!({ "size": q.size, "dark": q.dark.iter().map(|&d| if d { '1' } else { '0' }).collect::<String>() }).to_string())
     }
 
-    /// The notice Your devices owes after the update that left octo-fiesta's relay: "PairByCode",
-    /// "AlreadyPaired", or null; asking counts as showing it.
-    pub fn moved_notice(&self) -> Option<String> {
-        let client = self.client()?;
-        let notice = client.moved_notice()?;
-        client.moved_notice_seen();
-        Some(format!("{notice:?}"))
+    /// Whether to ask the user, once after the update that made devices pair, to pair this browser.
+    pub fn moved_notice(&self) -> bool {
+        self.client().is_some_and(|client| client.moved_notice())
+    }
+
+    /// The user answered that notice.
+    pub fn moved_notice_seen(&self) {
+        self.app.settings.moved_notice_seen();
     }
 
     /// Use a sync server on or off: off, nothing connects.
@@ -247,17 +248,15 @@ impl Nori {
         }
     }
 
-    /// The sync server's address; blank for nori's own.
-    pub fn sync_server(&self, address: String) {
-        let kept = Some(address.trim().to_string()).filter(|a| !a.is_empty());
-        self.app.settings.change(|p| nori_core::settings::StoredPrefs { sync_server: kept.clone(), ..p.clone() });
-        self.sync.settings_changed();
+    /// The sync server's address; blank for nori's. False when it is no address.
+    pub fn sync_server(&self, address: String) -> bool {
+        self.sync.use_server(address)
     }
 
-    /// The auth key typed for the sync server the settings name, blank to let go of it; false when it is no
-    /// auth key.
-    pub fn sync_auth_key(&self, key: String) -> bool {
-        self.sync.set_auth_key(key, device_name())
+    /// The user's own sync server and its auth key as typed: `{ address, key }`, whether each reads.
+    pub fn sync_own_server(&self, address: String, key: String) -> String {
+        let typed = self.sync.use_own_server(address, key, device_name());
+        json!({ "address": typed.address, "key": typed.key }).to_string()
     }
 
     /// Shows a code to pair this browser into a group; `sync_state` then holds it.
