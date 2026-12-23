@@ -266,6 +266,8 @@ impl<'s> OggReader<'s> {
                 Some(packet) => {
                     // Skip packets not belonging to the stream being seeked.
                     if packet.track_id != serial {
+                        // NORI: consumed, or the same packet is looked at without end.
+                        self.discard_logical_packet();
                         continue;
                     }
 

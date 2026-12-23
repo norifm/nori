@@ -129,6 +129,11 @@ impl Plugins {
 
     /// Hands `event` to plugin `id`'s hooks, starting its instance if it has none.
     pub(crate) fn tell_one(&self, id: &str, event: Event) {
+        self.tell_one_holding(id, event, ());
+    }
+
+    /// [`Plugins::tell_one`], with `held` kept until the plugin's hook returned, or never ran.
+    pub(crate) fn tell_one_holding(&self, id: &str, event: Event, held: impl Send + 'static) {
         if crate::casters::builtin(id) {
             if let Some(me) = self.me.upgrade() {
                 self.casters.tell(&me, id, crate::casters::Job::Event(event));
@@ -139,7 +144,10 @@ impl Plugins {
             return;
         }
         if let Some(w) = self.worker(id) {
-            w.post(move |s, p| p.nori_plugin_hooks().call_on(s, &event));
+            w.post(move |s, p| {
+                let _held = held;
+                p.nori_plugin_hooks().call_on(s, &event)
+            });
         }
     }
 

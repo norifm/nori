@@ -304,11 +304,35 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     Ok(stream)
 }
 
+/// Errors in a row, with no audio pulled between them, after which the stream counts as stopped: cpal's ALSA
+/// thread tries a device that keeps failing again at once, without end.
+const MOST_ERRORS: u32 = 50;
+
+/// Errors since audio was last pulled.
+#[derive(Default)]
+struct Errors {
+    pulls: u64,
+    count: u32,
+}
+
+impl Errors {
+    /// Counts one, the stream having pulled `pulls` times ([`Heard::pulls`]).
+    fn another(&mut self, pulls: u64) -> u32 {
+        self.count = if self.pulls == pulls { self.count.saturating_add(1) } else { 1 };
+        self.pulls = pulls;
+        self.count
+    }
+}
+
 /// The caller handles device changes and priority warnings. The remaining WASAPI errors
-/// stop playback. Other backends also send notices that leave the stream running.
-fn stream_failed(wasapi: bool, kind: ErrorKind, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
+/// stop playback. Other backends also send notices that leave the stream running, unless one is the
+/// `in_a_row`th with no audio between: then it is the last said, and the stream is stopped.
+fn stream_failed(wasapi: bool, kind: ErrorKind, in_a_row: u32, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
+    if in_a_row > MOST_ERRORS {
+        return;
+    }
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("nori: the output stream failed: {detail}\n"));
-    if wasapi || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
+    if wasapi || in_a_row == MOST_ERRORS || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
         *failed.lock() = Some(detail);
         wake();
     }
@@ -329,7 +353,7 @@ impl CpalOutput {
         let diagnostics = opened.diagnostics.clone();
         // Only follows the default device; a named device stays put.
         let watch = self.watch.clone().filter(|_| self.wanted.is_none());
-        let (failed, stopped) = (self.failed.clone(), feed.clone());
+        let (failed, stopped, pulls, mut errors) = (self.failed.clone(), feed.clone(), self.heard.clone(), Errors::default());
         let on_error = move |e: cpal::Error| match e.kind() {
             #[cfg(windows)]
             _ if diagnostics.priority_warning(&e) => {}
@@ -338,7 +362,7 @@ impl CpalOutput {
                     w(d);
                 }
             }
-            kind => stream_failed(cfg!(target_os = "windows"), kind, e.to_string(), &failed, || stopped.lock().wake_engine()),
+            kind => stream_failed(cfg!(target_os = "windows"), kind, errors.another(pulls.pulls()), e.to_string(), &failed, || stopped.lock().wake_engine()),
         };
         let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
         match opened.format {
@@ -548,8 +572,22 @@ mod tests {
             (true, ErrorKind::DeviceBusy, true),
         ] {
             let mut woke = false;
-            stream_failed(wasapi, kind, "gone".into(), &failed, || woke = true);
+            stream_failed(wasapi, kind, 1, "gone".into(), &failed, || woke = true);
             assert_eq!((failed.lock().take().is_some(), woke), (stops, stops), "{kind:?}, WASAPI: {wasapi}");
         }
+    }
+
+    /// Underruns with music between them never stop it, however many.
+    #[test]
+    fn a_stream_that_only_fails_stops() {
+        let failed = Mutex::new(None);
+        let mut errors = Errors::default();
+        let mut woken = 0;
+        let mut fails = |pulls: u64| stream_failed(false, ErrorKind::Xrun, errors.another(pulls), "underrun".into(), &failed, || woken += 1);
+        (1..200).for_each(&mut fails);
+        assert!(failed.lock().is_none());
+        (0..200).for_each(|_| fails(300));
+        assert!(failed.lock().is_some());
+        assert_eq!(woken, 1, "said once");
     }
 }

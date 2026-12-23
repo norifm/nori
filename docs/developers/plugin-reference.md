@@ -542,6 +542,7 @@ The AutoMix tunables replace what the user's AutoMix style sets.
 | USB reports sent, at most one per | 5 ms |
 | Frames in a sound stage's block | 8192 |
 | Songs in one `session.queue` call | 500 |
+| A repeating timer, at most once per | 20 ms |
 | Timers without an active session, at most once per | 15 minutes |
 | An icon | 256 KiB |
 

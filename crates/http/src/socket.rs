@@ -406,8 +406,8 @@ impl Reader {
         }
         let mut c = lock(tls);
         let mut came = &chunk[..n];
-        while !came.is_empty() {
-            c.read_tls(&mut came)?;
+        // Once the peer has said goodbye, TLS takes nothing of what follows.
+        while !came.is_empty() && c.read_tls(&mut came)? > 0 {
             c.process_new_packets().map_err(io::Error::other)?;
         }
         let mut plain = [0; 16 << 10];
@@ -556,6 +556,49 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TLS takes nothing after the server's goodbye: more bytes behind it end the socket, not its thread's
+    /// rest.
+    #[test]
+    fn bytes_after_the_server_s_goodbye_end_the_socket() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        let ring = || Arc::new(rustls::crypto::ring::default_provider());
+        let cert = CertificateDer::from(include_bytes!("../tests/data/proxy-cert.der").to_vec());
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../tests/data/proxy-key.der").to_vec()));
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.clone()).unwrap();
+        let server = rustls::ServerConfig::builder_with_provider(ring()).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap();
+        let client = ClientConfig::builder_with_provider(ring()).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut tls = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+            while tls.is_handshaking() {
+                tls.complete_io(&mut c).unwrap();
+            }
+            tls.send_close_notify();
+            let mut last = Vec::new();
+            while tls.wants_write() {
+                tls.write_tls(&mut last).unwrap();
+            }
+            last.extend([0; 12 << 10]);
+            c.write_all(&last).unwrap();
+            // Open until the client leaves: only the goodbye ends it.
+            while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+        });
+        let mut tls = ClientConnection::new(Arc::new(client), ServerName::try_from("127.0.0.1").unwrap()).unwrap();
+        while tls.is_handshaking() {
+            tls.complete_io(&mut stream).unwrap();
+        }
+        let mut reader = Reader::Tls(Arc::new(Mutex::new(tls)), stream);
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(true) = reader.read_into(&mut Vec::new()) {}
+            ended.send(())
+        });
+        assert_eq!(end.recv_timeout(nori_testdir::STUCK), Ok(()));
+    }
 
     #[test]
     fn a_handshake_is_accepted_by_the_key_rfc_6455_gives() {

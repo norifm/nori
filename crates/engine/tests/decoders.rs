@@ -196,6 +196,27 @@ fn assert_lossless(name: &str, file: Vec<u8>, extension: &str, pcm: &[i32], chan
     assert_eq!((out.len(), wrong), (pcm.len(), None), "{name}");
 }
 
+/// An Ogg file can carry more streams than the one played, their packets among its own: a seek passes them.
+#[test]
+fn a_seek_passes_the_other_streams() {
+    use symphonia::core::formats::{SeekMode, SeekTo};
+    let two = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=20"];
+    let Some(file) = crate::common::ffmpeg_cached("ogg", &two, None, &["-map", "0:a", "-map", "1:a", "-c:a", "libopus", "-b:a", "96k"]) else { return };
+    let (landed, landing) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(file)), MediaSourceStreamOptions::default());
+        let mut reader = symphonia::default::get_probe().probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default()).unwrap();
+        let tracks: Vec<u32> = reader.tracks().iter().map(|t| t.id).collect();
+        let id = reader.default_track(TrackType::Audio).unwrap().id;
+        let to = SeekTo::Timestamp { ts: (10 * 48_000).into(), track_id: id };
+        let at = reader.seek(SeekMode::Accurate, to).unwrap().actual_ts;
+        let _ = landed.send((tracks.len(), at.get()));
+    });
+    let (tracks, at) = landing.recv_timeout(nori_testdir::STUCK).expect("the seek ends");
+    assert_eq!(tracks, 2);
+    assert!((9 * 48_000..=10 * 48_000 + 960).contains(&at), "{at}");
+}
+
 #[test]
 fn flac_decodes_to_what_was_encoded() {
     if !ffmpeg() {

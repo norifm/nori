@@ -51,6 +51,7 @@ pub fn action(id: &str) -> bool {
         "every-second" => timers::start(1, 1000, true, When::Always),
         "visible" => timers::start(2, 1000, true, When::WhileVisible),
         "once" => timers::start(3, 500, false, When::Always),
+        "fast" => timers::start(4, 1, true, When::WhileVisible),
         "stop" => timers::stop(1),
         "cache" => {
             let put = cache::put("k", b"kept").map_err(|e| kind(&e));

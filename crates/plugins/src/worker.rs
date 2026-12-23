@@ -184,10 +184,12 @@ impl Worker {
                     Ok(Running { store, plugin })
                 };
                 let mut running: Option<Running> = None;
+                let mut starts = Starts::default();
                 for job in rx {
                     mark.calling(|| {
-                        if running.is_none() {
+                        if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
+                            starts.tried(running.is_some(), Instant::now());
                             let open = told.lock().expect("not poisoned").clone();
                             if let Some(open) = open {
                                 open.open(&mut running);
@@ -320,6 +322,28 @@ impl Worker {
     }
 }
 
+/// When a plugin that can't start is tried again. Every call asks for it, and each try can compile it on all
+/// cores: after five in a row that failed the calls go unanswered at once for a second, then for twice as
+/// long each time, up to [`START_WAIT_MOST`].
+#[derive(Default)]
+struct Starts {
+    failed: u32,
+    next: Option<Instant>,
+}
+
+const START_WAIT_MOST: Duration = Duration::from_secs(60);
+
+impl Starts {
+    fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    fn tried(&mut self, started: bool, now: Instant) {
+        self.failed = if started { 0 } else { self.failed.saturating_add(1) };
+        self.next = (self.failed > 4).then(|| now + Duration::from_secs(1 << (self.failed - 5).min(6)).min(START_WAIT_MOST));
+    }
+}
+
 /// The plugin at `dir` compiled and linked, and the install it was compiled from, while its package is still
 /// the one `manifest` was read from: one installed since (a worker outlives its stop while a caller holds it)
 /// never runs with this manifest's reach.
@@ -385,5 +409,29 @@ fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &E
             *running = None;
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_that_cant_start_is_tried_ever_more_rarely() {
+        let mut now = Instant::now();
+        let mut starts = Starts::default();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            assert!(starts.due(now));
+            starts.tried(false, now);
+            let wait = starts.next.map_or(Duration::ZERO, |next| next - now);
+            assert_eq!(starts.due(now), wait.is_zero());
+            waits.push(wait.as_secs());
+            now += wait;
+        }
+        assert_eq!(waits, [0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 60, 60]);
+        starts.tried(true, now);
+        starts.tried(false, now);
+        assert!(starts.due(now), "one that started before is tried again at once");
     }
 }

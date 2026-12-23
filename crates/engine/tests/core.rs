@@ -435,9 +435,17 @@ fn downloads_take_up_rightly(core: &Arc<Core>, client: &Arc<Client>, store: &Arc
     assert_eq!(download_phase("s-1".into()), Some(DownloadPhase::Failed));
     let asked = net.requests.lock().iter().filter(|(u, _)| u.contains("id=s-1&")).count();
     assert_eq!(asked, 4, "one that brought bytes, three that did not");
+    // Nor does one that gets further than the last but not than the furthest count as getting on.
+    core.download_settle(vec![ItemKey::own("n-1"), ItemKey::own("s-1")], vec![false, false]).unwrap();
+    queue("z-1");
+    net.answer(&[Answer::FromStartBreaksAt(3 * fifth), Answer::FromStartBreaksAt(fifth), Answer::FromStartBreaksAt(2 * fifth), Answer::FromStartBreaksAt(3 * fifth), Answer::FromStartBreaksAt(fifth), Answer::FromStartBreaksAt(2 * fifth)]);
+    d.start(1);
+    d.wait();
+    assert_eq!(download_phase("z-1".into()), Some(DownloadPhase::Failed));
+    assert_eq!(net.requests.lock().iter().filter(|(u, _)| u.contains("id=z-1&")).count(), 4);
 
     // The refusals remain attached to their own songs after the batch advances.
-    core.download_settle(vec![ItemKey::own("n-1"), ItemKey::own("s-1")], vec![false, false]).unwrap();
+    core.download_settle(vec![ItemKey::own("z-1")], vec![false]).unwrap();
     for (status, expected) in [(401, DownloadFailure::Authentication), (403, DownloadFailure::Forbidden), (404, DownloadFailure::NotFound), (504, DownloadFailure::Timeout)] {
         let id = format!("http-{status}");
         queue(&id);

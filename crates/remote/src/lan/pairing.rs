@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::door::{read_request, WAKE_WAIT};
+use super::door::{read_request, ACCEPT_PAUSE, WAKE_WAIT};
 
 /// What the door answers pairing's messages with.
 pub type Answerer = Box<dyn Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>> + Send + Sync>;
@@ -53,7 +53,10 @@ impl PairingDoor {
                 if s.closed.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(conn) = conn else { continue };
+                let Ok(conn) = conn else {
+                    std::thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                };
                 if s.live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                     s.live.fetch_sub(1, Ordering::AcqRel);
                     continue;

@@ -226,7 +226,8 @@ interface timers {
         while-visible,
     }
 
-    /// Wakes the plugin's `timer` hook with `id` after `ms`, and every `ms` after when `repeat`.
+    /// Wakes the plugin's `timer` hook with `id` after `ms`, and every `ms` after when `repeat` (no
+    /// more often than every 20 ms). A hook still busy when the timer is due again misses that wake.
     start: func(id: u32, ms: u32, repeat: bool, when: when);
     stop: func(id: u32);
 }

@@ -832,7 +832,8 @@ impl Read for CancellableBody {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let (inner, request) = (&mut self.inner, &self.request);
         match request.during(|| inner.read(buf)) {
-            Ok(0) | Err(_) if request.cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
+            // Not `Interrupted`: `read_to_end` and `io::copy` would read again without end.
+            Ok(0) | Err(_) if request.cancel.cancelled() => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled")),
             read => read,
         }
     }
@@ -964,6 +965,52 @@ mod tests {
         given_up.send(()).unwrap();
         let end = end.recv_timeout(STUCK).expect("the request ends");
         assert!(matches!(end, Err(TransportError::Failed { kind: FailureKind::Interrupted, .. })), "{end:?}");
+    }
+
+    /// A body called off ends whoever reads it whole: `read_to_end` takes an interrupted read for one to
+    /// try again, without end.
+    #[test]
+    fn a_body_called_off_ends_a_read_to_its_end() {
+        use nori_engine::{Loader, Waits};
+        use nori_testdir::STUCK;
+        use std::sync::mpsc::{channel, Sender};
+
+        /// Reads each body whole as it opens, as a song's playlist is read: says when it begins and how it ends.
+        struct Whole(Arc<Http>, Mutex<Sender<Result<usize, io::ErrorKind>>>);
+
+        impl ByteSource for Whole {
+            fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
+                self.0.open(url, from)
+            }
+
+            fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+                let mut body = self.0.open_cancellable(url, key, from, cancel)?;
+                let first = body.reader.read_exact(&mut [0; 5]).map(|()| 5);
+                let say = |read: io::Result<usize>| {
+                    let _ = lock(&self.1).send(read.map_err(|e| e.kind()));
+                };
+                say(first);
+                say(body.reader.read_to_end(&mut Vec::new()));
+                Err(OpenError::PastEnd { len: None })
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            head(&mut c);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nmusic");
+            while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+        });
+        let (say, said) = channel();
+        let source: Arc<dyn ByteSource> = Arc::new(Whole(Http::new(), Mutex::new(say)));
+        let mut waits = Waits::default();
+        waits.stall_ms = 10 * STUCK.as_millis() as u64;
+        let loader = Loader::start_within(&Arc::default(), source, url, [1_000, 4_000, 0, 0, 1 << 30], Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full, false);
+        assert_eq!(said.recv_timeout(STUCK), Ok(Ok(5)));
+        drop(loader);
+        assert_eq!(said.recv_timeout(STUCK), Ok(Err(io::ErrorKind::ConnectionAborted)));
     }
 
     /// A song let go while its request waits on a server that sends nothing more: letting go hangs up

@@ -17,6 +17,9 @@ const HEAD_MOST: u64 = 16 << 10;
 const BODY_MOST: usize = 1 << 20;
 /// How long a closing door waits to reach its own port, which wakes its accepting thread.
 const WAKE_WAIT: Duration = Duration::from_secs(1);
+/// How long the door waits after an accept that failed (the process is out of descriptors): accepting
+/// again at once would fail the same way.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 pub(crate) struct Request {
     pub method: String,
@@ -84,7 +87,10 @@ impl Door {
                 if shut.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(conn) = conn else { continue };
+                let Ok(conn) = conn else {
+                    std::thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                };
                 if live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                     live.fetch_sub(1, Ordering::AcqRel);
                     continue;
