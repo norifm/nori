@@ -46,6 +46,73 @@ fn read_input(tx: Sender<Msg>) {
     });
 }
 
+/// Closes nori when its terminal goes and no signal ended it (`nohup`, a shell that ignores SIGHUP).
+/// crossterm reads a terminal that is gone without end, so [`read_input`] would never say so and would keep
+/// a core busy. The thread sleeps in `poll` for as long as the terminal is there.
+#[cfg(unix)]
+fn watch_terminal(tx: Sender<Msg>) {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    // Input that is no terminal has crossterm read /dev/tty.
+    let tty = match std::io::stdin().is_terminal() {
+        true => None,
+        false => match std::fs::File::open("/dev/tty") {
+            Ok(tty) => Some(tty),
+            Err(_) => return,
+        },
+    };
+    let _ = std::thread::Builder::new().name("nori-tty".into()).spawn(move || {
+        if hung_up(tty.as_ref().map_or(0, |t| t.as_raw_fd())) {
+            let _ = tx.send(Msg::HungUp);
+        }
+    });
+}
+
+/// Waits until terminal `fd` is gone; false when it can't be waited on.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn hung_up(fd: std::os::fd::RawFd) -> bool {
+    loop {
+        // No events asked for: only those always told, a hang-up and an error, end the wait.
+        let mut waited = libc::pollfd { fd, events: 0, revents: 0 };
+        // SAFETY: one valid pollfd for the call.
+        let n = unsafe { libc::poll(&mut waited, 1, -1) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return n > 0 && waited.revents & libc::POLLNVAL == 0 && waited.revents & (libc::POLLHUP | libc::POLLERR) != 0;
+    }
+}
+
+/// Waits until terminal `fd` is gone; false when it can't be waited on (/dev/tty). Its `poll` tells of a
+/// hang-up only to one that also waits for input, which would be told of every key without end.
+#[cfg(target_vendor = "apple")]
+fn hung_up(fd: std::os::fd::RawFd) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: a new descriptor, owned here, or -1.
+    let queue = match unsafe { libc::kqueue() } {
+        -1 => return false,
+        queue => unsafe { OwnedFd::from_raw_fd(queue) },
+    };
+    // Told once of each input that comes (`EV_CLEAR`), which it passes over.
+    let mut event = libc::kevent { ident: fd as usize, filter: libc::EVFILT_READ, flags: libc::EV_ADD | libc::EV_CLEAR, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+    // SAFETY: one valid event for each call.
+    if unsafe { libc::kevent(queue.as_raw_fd(), &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        return false;
+    }
+    loop {
+        let n = unsafe { libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, std::ptr::null()) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if n < 1 || event.flags & libc::EV_ERROR != 0 {
+            return false;
+        }
+        if event.flags & libc::EV_EOF != 0 {
+            return true;
+        }
+    }
+}
+
 /// Drops terminal query replies that arrive after the query timed out (common over ssh). crossterm reads
 /// them (APC `ESC _ … ESC \`, DCS `ESC P … ESC \`, OSC `ESC ] … BEL`) as alt+_ followed by keys that
 /// would trigger bindings. A reply is dropped from its opener to its terminator, 300 ms, or 512 keys.
@@ -248,6 +315,8 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     }
     let (tx, rx) = channel();
     read_input(tx.clone());
+    #[cfg(unix)]
+    watch_terminal(tx.clone());
     let mut app = App::new(root.app.clone());
     app.colors = Colors::detect(|k| std::env::var(k).ok());
     app.paint = o.paint.unwrap_or_else(|| own::flag(&root.app.settings, own::PAINT, true));
@@ -2054,6 +2123,26 @@ impl nori_core::providers::code::CodeHeard for Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not told while its other end is there, typed into or not; told once that closes.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_gone_is_told() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let (mut ours, mut theirs) = (0, 0);
+        // SAFETY: openpty fills in the two descriptors, owned below; the rest is optional.
+        let (ours, theirs) = unsafe {
+            assert_eq!(libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
+            (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || tx.send(hung_up(theirs.as_raw_fd())));
+        let mut ours = std::fs::File::from(ours);
+        std::io::Write::write_all(&mut ours, b"q\n").unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_millis(200)), Err(RecvTimeoutError::Timeout), "still there");
+        drop(ours);
+        assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(true));
+    }
     use crate::tests::{draw, dump, key};
     use nori_core::settings::ServerKind;
     use ratatui::crossterm::event::KeyCode;

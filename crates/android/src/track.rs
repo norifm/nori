@@ -481,7 +481,13 @@ pub(crate) struct Writer<R: Ring> {
     starved_ms: u64,
     /// What a shallow track needs on this output; kept while deep.
     needs: Needs,
+    /// Tracks opened in place of a dead one since a write was last taken.
+    reopens: u32,
 }
+
+/// Tracks that open and take nothing before the output counts as failed: one is opened each
+/// [`FILL_TICK_MS`], so a sound server has over a second to come back.
+const MOST_REOPENS: u32 = 100;
 
 impl<R: Ring> Writer<R> {
     #[allow(clippy::too_many_arguments)]
@@ -517,6 +523,7 @@ impl<R: Ring> Writer<R> {
             settle: None,
             starved_ms: FILL_TICK_MS,
             needs: Needs::default(),
+            reopens: 0,
         }
     }
 
@@ -963,6 +970,9 @@ impl<R: Ring> Writer<R> {
             Ok(n) => n.min(len),
             Err(code) => return Some(self.reopen(now_ns, code)),
         };
+        if taken > 0 {
+            self.reopens = 0;
+        }
         let fb = self.frame_bytes();
         self.clock.update(|c| c.given += (taken / fb) as u64);
         self.bytes.fetch_add(taken as u64, Ordering::Relaxed);
@@ -997,7 +1007,11 @@ impl<R: Ring> Writer<R> {
         log(&format!("the AudioTrack failed a write ({code}): opening another"));
         self.release();
         self.ring.rewind(self.clock.latency_frames(now_ns));
-        let opened = open_fitting(&mut **self.opener.lock(), self.format, self.float, self.asked);
+        self.reopens += 1;
+        let opened = match self.reopens > MOST_REOPENS {
+            true => Err(format!("{MOST_REOPENS} tracks in a row took nothing, the last with {code}")),
+            false => open_fitting(&mut **self.opener.lock(), self.format, self.float, self.asked),
+        };
         match opened {
             Ok(o) => {
                 self.sink = o.sink;
@@ -1363,6 +1377,8 @@ mod tests {
         /// Tracks opened in place of a dead one, and whether another may be.
         reopened: u32,
         refuse_open: bool,
+        /// The tracks opened in its place are dead too.
+        stays_dead: bool,
         /// Every frame written and not yet played, as the ring numbered it, while `record` is on; frames
         /// played out of their order, and the longest silence heard once music had started.
         record: bool,
@@ -1811,7 +1827,7 @@ mod tests {
                 return Err("no sound server".into());
             }
             let starts_full = t.starts_full;
-            *t = Track { capacity: frames, size: frames, starts_full, volume: 1.0, reopened: t.reopened + 1, underruns: t.underruns, record: t.record, latency: t.latency, route: t.route, threshold: t.threshold, defers: t.defers, filling_up: true, ..Track::default() };
+            *t = Track { capacity: frames, size: frames, starts_full, volume: 1.0, reopened: t.reopened + 1, dead: t.stays_dead, stays_dead: t.stays_dead, underruns: t.underruns, record: t.record, latency: t.latency, route: t.route, threshold: t.threshold, defers: t.defers, filling_up: true, ..Track::default() };
             let sink = FakeSink { track: self.track.clone(), staging: vec![0.0; CHUNK_BYTES / 4], float, now: self.now.clone() };
             Ok(Opened { sink: Box::new(sink), frames, starts_full })
         }
@@ -2145,6 +2161,18 @@ mod tests {
         assert!(s.failure.lock().is_some(), "the failure is kept for the engine");
         assert_eq!(s.ring.lock().engine_woken, 1, "and the engine woken to hear it");
         assert_eq!(s.next, None, "the writer sleeps until it is let go");
+
+        // Tracks that open but take nothing fail it too, in the end.
+        let mut s = Sim::new(600, false, false);
+        s.play();
+        s.run(15_000);
+        {
+            let mut t = s.track.lock();
+            (t.dead, t.stays_dead) = (true, true);
+        }
+        s.run(15_000);
+        assert!(s.failure.lock().is_some(), "the failure is kept for the engine");
+        assert_eq!((s.track.lock().reopened, s.next), (MOST_REOPENS, None), "and nothing more is opened");
 
         // Dead shallow track reopens shallow.
         let mut s = Sim::new(600, false, false);

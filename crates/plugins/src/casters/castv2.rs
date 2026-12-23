@@ -195,8 +195,8 @@ fn read(mut socket: TcpStream, tls: Arc<Mutex<ClientConnection>>, serial: u64, t
         let mut conn = tls.lock().expect("not poisoned");
         let mut fed = &raw[..n];
         let taken: Result<(), String> = (|| {
-            while !fed.is_empty() {
-                conn.read_tls(&mut fed).map_err(|e| e.to_string())?;
+            // Once the device has said goodbye, TLS takes nothing of what follows.
+            while !fed.is_empty() && conn.read_tls(&mut fed).map_err(|e| e.to_string())? > 0 {
                 conn.process_new_packets().map_err(|e| e.to_string())?;
             }
             loop {
@@ -250,6 +250,38 @@ mod tests {
         let mut buffer = wire.clone();
         assert_eq!(messages(&mut buffer), Ok(vec![m]));
         assert!(buffer.is_empty());
+    }
+
+    /// TLS takes nothing after the device's goodbye: more bytes behind it close the connection, not its
+    /// reader's rest.
+    #[test]
+    fn bytes_after_the_device_s_goodbye_close_the_connection() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../../tests/data/tls-key.der").to_vec()));
+        let cert = CertificateDer::from(include_bytes!("../../tests/data/tls-cert.der").to_vec());
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut tls = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            while tls.is_handshaking() {
+                tls.complete_io(&mut c).unwrap();
+            }
+            tls.send_close_notify();
+            let mut last = Vec::new();
+            while tls.wants_write() {
+                tls.write_tls(&mut last).unwrap();
+            }
+            last.extend([0; 12 << 10]);
+            c.write_all(&last).unwrap();
+            // Open until nori leaves: only the goodbye ends it.
+            while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+        });
+        let (to, heard) = std::sync::mpsc::channel();
+        let _link = Link::open(at, 7, to).unwrap();
+        assert!(matches!(heard.recv_timeout(nori_testdir::STUCK), Ok(Job::Closed(7))));
     }
 
     /// The bytes of a known message, as Google's protobuf writes them.

@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use nori_tasks::Notify;
@@ -23,6 +23,10 @@ use crate::Plugins;
 
 /// The most often a plugin's timers fire without an active session.
 const SCHEDULE_PERIOD: Duration = Duration::from_secs(15 * 60);
+
+/// The most often a repeating timer fires, whatever it asks: a period of 1 ms would hardly let the machine
+/// sleep.
+const LEAST_PERIOD: Duration = Duration::from_millis(20);
 
 /// What makes a plugin's session active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,7 +160,9 @@ impl Plugins {
         self.gate.changed.notify();
         self.watch_screen();
         let (tasks, gate, me) = (self.tasks(), self.gate.clone(), self.me.clone());
-        let period = Duration::from_millis(ms.max(1) as u64);
+        let period = Duration::from_millis(ms.max(1) as u64).max(if repeat { LEAST_PERIOD } else { Duration::ZERO });
+        // Also held by a firing the plugin has yet to hear.
+        let unheard = Arc::new(());
         let task = async move {
             let mut left = period;
             loop {
@@ -181,7 +187,11 @@ impl Plugins {
                 if alone {
                     p.timers.scheduled.lock().expect("not poisoned").insert(key.0.clone(), tasks.now_us());
                 }
-                p.tell_one(&key.0, Event::Timer(key.1));
+                // One firing waits for the plugin at a time: a plugin slower than its timer hears it as
+                // often as it can, not every firing since.
+                if Arc::strong_count(&unheard) == 1 {
+                    p.tell_one_holding(&key.0, Event::Timer(key.1), unheard.clone());
+                }
                 if !repeat {
                     p.timers.running.lock().expect("not poisoned").remove(&key);
                     p.watch_screen();

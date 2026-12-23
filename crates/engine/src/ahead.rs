@@ -224,7 +224,10 @@ impl Ahead {
             if let Some(r) = plan.run.as_mut() {
                 r.fetching = None;
             }
-            plan.tried.insert(song.key);
+            // One called off, then asked for again as it ended, is fetched on.
+            if !request.cancelled() || request.timed_out() {
+                plan.tried.insert(song.key);
+            }
             self.cv.notify_all();
         }
     }
@@ -292,11 +295,12 @@ impl Ahead {
                             t.take(&chunk[..n]);
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // First: a request called off stays so, though its song is asked for again.
                     Err(_) if request.cancelled() && !request.timed_out() => {
                         entry.leave();
                         return;
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break true,
                 }
             };
@@ -481,6 +485,55 @@ mod tests {
         s.wait_ahead();
         assert!(s.peek("a:0").is_none(), "not whole here");
         assert!(net.from.lock().iter().all(|&f| f == 0), "{:?}", net.from.lock());
+    }
+
+    /// A song let go and asked for again while its request, called off, has yet to end: that request is
+    /// over, whatever its reads say, and a new one goes on from where it got to.
+    #[test]
+    fn a_song_asked_for_again_as_its_request_ends_is_fetched_on() {
+        /// [`Net`], whose reads of a request called off say they were interrupted.
+        struct Interrupted(Arc<Net>);
+
+        struct CalledOff(Box<dyn Read + Send>, Cancel);
+
+        impl Read for CalledOff {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                if self.1.cancelled() { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(n) }
+            }
+        }
+
+        impl ByteSource for Interrupted {
+            fn open(&self, url: &str, from: u64) -> Result<Body, crate::source::OpenError> {
+                self.0.open(url, from)
+            }
+
+            fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, crate::source::OpenError> {
+                let mut body = self.0.open_cancellable(url, key, from, cancel)?;
+                body.reader = Box::new(CalledOff(body.reader, cancel.clone()));
+                Ok(body)
+            }
+        }
+
+        let (_dir, s) = store("again");
+        let net = Arc::new(Net::default());
+        let bytes = Arc::new(Interrupted(net.clone()));
+        let (go, wait) = channel();
+        *net.held.lock() = Some(("http://m/a".into(), wait));
+        s.fetch_ahead(bytes.clone(), songs(&["a"]), None);
+        wait_held(&net);
+        s.fetch_ahead(bytes.clone(), Vec::new(), None);
+        s.fetch_ahead(bytes, songs(&["a"]), None);
+        go.send(()).unwrap();
+        let (done, finished) = channel();
+        let ahead = s.clone();
+        std::thread::spawn(move || {
+            ahead.wait_ahead();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(STUCK).expect("the fetch ends");
+        assert_eq!(std::fs::metadata(s.peek("a:0").expect("whole")).unwrap().len(), LEN as u64);
+        assert_eq!(*net.from.lock(), [0, CHUNK as u64], "taken up where it was called off");
     }
 
     #[test]

@@ -882,8 +882,11 @@ impl Downloader {
         let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
         let mut taker = if size()? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
         let mut idle = 0;
+        // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
+        let mut furthest = 0;
         loop {
             let have = size()?;
+            furthest = have.max(furthest);
             let body = match self.bytes.open(&url, have) {
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
@@ -936,8 +939,9 @@ impl Downloader {
                 }
                 return kept.map(|()| writing);
             }
-            // Progress is past what was on disk: a connection that starts over must get further.
-            idle = if at > have { 0 } else { idle + 1 };
+            // Progress is past every connection before it: one that starts over must get further.
+            idle = if at > furthest { 0 } else { idle + 1 };
+            furthest = furthest.max(at);
             if idle >= DOWNLOAD_TRIES {
                 return Err(match read_error {
                     Some(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => (Failure::Timeout, "The download timed out".into()),

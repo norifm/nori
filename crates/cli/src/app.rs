@@ -3735,6 +3735,7 @@ impl App {
 
     fn take(&mut self, msg: Msg) {
         match msg {
+            Msg::HungUp => self.quit = true,
             Msg::Key(k) => self.key(k),
             Msg::Mouse(m, at) => self.mouse_event(m, at),
             Msg::Paste(text) => self.paste(&text),

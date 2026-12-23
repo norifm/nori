@@ -274,7 +274,7 @@ pub(super) const WAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// How long the door waits, on its tasks' clock, after an accept that failed without taking a connection
 /// (the process is out of descriptors): accepting again at once would fail the same way.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+pub(super) const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Serves each accepted connection on a thread of its own, until the door closes.
 fn accept_each(s: &Arc<Shared>, accepted: impl Iterator<Item = std::io::Result<TcpStream>>) {
@@ -604,10 +604,11 @@ fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, sinc
     if i.seq > since || s.closed.load(Ordering::Acquire) {
         return Some(());
     }
+    // Out of descriptors: hung up on, so the controller waits before it asks again.
+    let (bell, ear) = alarm().ok()?;
     if let Some(dev) = &dev {
         *i.holding.entry(dev.clone()).or_default() += 1;
     }
-    let Ok((bell, ear)) = alarm() else { return Some(()) };
     let hold = i.holds_opened;
     i.holds_opened += 1;
     i.holds.insert(hold, (bell, s.tasks.waiting()));

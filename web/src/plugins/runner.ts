@@ -145,6 +145,8 @@ function imports(start: Start) {
     "nori:plugin/timers": {
       start: (id: number, ms: number, repeat: boolean) => {
         clearTimeout(timers.get(id));
+        // As the other clients: a repeating timer fires every 20 ms at most.
+        if (repeat) ms = Math.max(ms, 20);
         const fire = () => {
           if (repeat) timers.set(id, setTimeout(fire, ms));
           exportsOf?.hooks.on({ tag: "timer", val: id });

@@ -545,6 +545,11 @@ impl Heard {
         self.seq.store(seq + 2, Ordering::Release);
     }
 
+    /// Moves with every pull, silent ones too.
+    pub fn pulls(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+
     fn last(&self) -> Last {
         loop {
             let seq = self.seq.load(Ordering::Acquire);
@@ -1493,6 +1498,12 @@ impl Drop for RingTrack {
     fn drop(&mut self) {
         self.output.close();
     }
+}
+
+/// An empty ring's feed, for a test of an output.
+#[cfg(test)]
+pub(crate) fn testing_feed(format: OutputFormat) -> Feed {
+    Feed::new(Arc::new(Ring::new(format, std::thread::current(), 0)))
 }
 
 #[cfg(test)]
