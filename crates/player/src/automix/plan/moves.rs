@@ -397,6 +397,49 @@ pub(super) fn drop_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
     m.reason += ", eighth-note fill before the drop";
 }
 
+/// The way out of a mix on the beat: the last beat the old song plays before its fader falls is thrown into quiet
+/// repeats on the beat, in the middle band, so it trails off over the next song instead of ending. Not over a sung beat,
+/// which would stutter, nor where its ending plays out anyway; gone as the next one starts to sing.
+pub(super) fn exit_echo(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
+    let Some((beat, true)) = beat_of(a) else { return };
+    if m.echo.is_some() || m.reverb.is_some() || m.out_tail.is_some() || m.brake.is_some() || m.out_loop.is_some_and(|l| l.rounds.is_none()) {
+        return;
+    }
+    let beat = beat / m.out_ratio_at(m.out_fade_start_ms as f64).max(0.1);
+    let bar = bar_beats(a) as f64 * beat;
+    let (falls, gone) = (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64);
+    let hit = m.out_start_ms as f64 + m.out_heard_ms(falls - beat);
+    if falls < beat || gone - falls > EXIT_ECHO_FADE_BARS * bar || (hit as i64) < vocal_release(a)
+        || !bar_at(&a.outro_bars, hit).is_some_and(|x| kick(x) && x.voice < 0.5 && x.level_db >= EFFECT_SOURCE_DB)
+    {
+        return;
+    }
+    // It rings a bar, or as long as the mix may last, and is let down over a beat; quieter and half as long where the
+    // next one sings.
+    let sings = if b.vocal_end_ms > 0 { m.wall_of_in_song((b.vocal_start_ms - m.in_start_ms) as f64) } else { f64::MAX };
+    let under = sings < gone + bar;
+    let down = (gone + if under { bar / 2.0 } else { bar }).min((room.max_len + m.in_delay_ms) as f64 - beat);
+    if down < gone + beat {
+        return;
+    }
+    let ms = |x: f64| x.round() as i64;
+    m.echo = Some(Echo {
+        delay_ms: ms(echo_delay(beat)),
+        feedback: 0.5,
+        wet_db: if under { EXIT_ECHO_DB - 4.0 } else { EXIT_ECHO_DB },
+        send: Some(Window { start_ms: ms(falls - beat) - 25, end_ms: ms(falls) }),
+        // Of keys that clash only its drums' highs ring on.
+        band: Some(Band { low_hz: if camelot_dist(a, b).is_some_and(|d| d > 1) { 2_000.0 } else { 350.0 }, high_hz: 5_000.0 }),
+        duck: Some(Duck { at_ms: ms(down), len_ms: ms(beat), db: -60.0 }),
+    });
+    m.lengthen(ms(down + beat));
+    m.reason += ", its last beat echoing out";
+}
+
+/// How loud the repeats start, and the longest fall they are for: a longer one trails off by itself.
+const EXIT_ECHO_DB: f32 = -7.0;
+const EXIT_ECHO_FADE_BARS: f64 = 1.5;
+
 /// Echo out (automix-software.md B10): on a downbeat after the last line, the outgoing song's lows go, its last beat
 /// rings on in band-limited repeats a rising high-pass thins, and it falls (over a beat on a trusted grid, a bar on
 /// its tempo alone); the incoming music starts on that downbeat, rising as it falls, the repeats ringing over its first

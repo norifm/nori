@@ -1120,6 +1120,9 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
         finish_line(p, a, b, room);
         play_out(p, a, Some(b), room, s);
         voice_faders(p, a, b, s);
+        if s.style == MixStyle::Dj && s.filter_effects {
+            moves::exit_echo(p, a, b, room);
+        }
         Ok(m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
@@ -6800,6 +6803,29 @@ mod tests {
         for (b, s) in [(&sung, short.clone()), (&quiet_opening(30), short.clone()), (&far, AutoMixSettings::default())] {
             let p = plan(Some(&a), Some(b), 240_000, 240_000, &s);
             assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS, "{}", p.reason);
+        }
+    }
+
+    #[test]
+    fn a_dj_throws_the_last_beat_into_an_echo() {
+        // A short mix, the old song gone within a bar.
+        let short = AutoMixSettings { max_transition_s: 14.0, ..dj() };
+        let b = quiet_opening(8);
+        let mut a = track(128.0);
+        let bar = bar_ms(&a);
+        a.outro_bars = (0..32).rev().map(|i| crate::types::BarProfile {
+            start_ms: (120.0 + ((238_500.0 - 120.0) / bar).floor() * bar - (i + 1) as f64 * bar).round() as i64, pulse: 1.0, ..Default::default()
+        }).collect();
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &short);
+        let e = p.echo.expect(&p.reason);
+        let (send, duck) = (e.send.unwrap(), e.duck.unwrap());
+        // Sent up to where the fader falls, and silent before the mix is over.
+        assert!((send.end_ms - p.out_fade_start_ms).abs() <= 1 && duck.at_ms > p.out_fade_end_ms && duck.at_ms + duck.len_ms <= p.duration_ms, "{p:?}");
+        // Not its words, and not in the smooth style.
+        let sung = TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_400, outro_bars: a.outro_bars.iter().map(|x| crate::types::BarProfile { voice: 1.0, ..*x }).collect(), ..a.clone() };
+        for (a, s) in [(&sung, short.clone()), (&a, AutoMixSettings::default())] {
+            let p = plan(Some(a), Some(&b), 240_000, 240_000, &s);
+            assert!(!p.reason.contains("echoing out"), "{}", p.reason);
         }
     }
 
