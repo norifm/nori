@@ -232,6 +232,9 @@ fn transition_effects() {
     t.in_high_pass = Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 });
     t.in_low_pass = Some(Sweep { start_ms: 1_000, end_ms: 3_000, from_hz: 300.0, to_hz: 18_000.0 });
     t.mid_dip = Some(MidDip { window: w(1_000, 7_000), db: -6.0, hz: 1_000.0, outgoing: true, incoming: true });
+    let hand = |start_ms, end_ms| Some(crate::types::BandMove { window: w(start_ms, end_ms), db: -48.0 });
+    t.out_eq = Some(crate::types::DeckEq { low: hand(5_000, 5_500), mid: hand(3_000, 5_000), high: hand(1_000, 3_000) });
+    t.in_eq = t.out_eq;
     let duck = Some(Duck { at_ms: 6_000, len_ms: 500, db: -12.0 });
     t.echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 5_000)), band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck });
     t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), fill_break: true, low_cut_hz: 250.0 });

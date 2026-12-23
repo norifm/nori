@@ -106,6 +106,7 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
         (t.out_fade_start_ms, t.out_fade_end_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (0, 0, 0, 0);
         (t.bass_swap, t.low_pass, t.high_pass, t.echo) = (None, None, None, None);
         (t.in_low_pass, t.in_high_pass, t.mid_dip, t.reverb) = (None, None, None, None);
+        (t.out_eq, t.in_eq) = (None, None);
         return Some(t);
     }
     let d = if p.kind == Proposed::Cut { CUT_MS } else { p.duration_ms };

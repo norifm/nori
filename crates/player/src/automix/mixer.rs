@@ -1,6 +1,6 @@
 //! The transition mixer: the outgoing track's tail and the incoming track's start (already time-stretched) in,
 //! one stream out, mixed as a `TransitionPlan` says: gain curves and loudness trim, bass swap with cascaded
-//! low shelves, low- and high-pass sweeps on either deck, a mid dip, vocal
+//! low shelves, a three-band equalizer and low- and high-pass sweeps on either deck, a mid dip, vocal
 //! duck on the incoming deck, and post-fader echo and reverb.
 //!
 //! The mixer passes through samples past the overlap. The engine takes
@@ -10,7 +10,7 @@
 use super::drums::DrumHold;
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
-use crate::types::{FadeCurve, Opening, TransitionPlan, BRAKE_POWER};
+use crate::types::{DeckEq, FadeCurve, Opening, TransitionPlan, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
 use std::f64::consts::PI;
 
 const MAX_CHANNELS: usize = 8;
@@ -627,6 +627,74 @@ impl SweepFilter {
     }
 }
 
+/// A deck's three-band equalizer: the mids set the level of the whole deck, and a shelf at either end, of two sections
+/// each, takes the lows and the highs from there to their own.
+struct Equalizer {
+    /// When each band moves, and how much of it is left at its lowest: low, mid and high.
+    bands: [Option<(Span, f64)>; 3],
+    incoming: bool,
+    /// [low or high][section][channel].
+    state: [[[[f64; 2]; MAX_CHANNELS]; 2]; 2],
+}
+
+/// The most a band is cut, dB. A cut of the mids alone is bounded by its neighbors' skirts.
+const EQ_KILL_DB: [f64; 3] = [SWAP_KILL_DB, -30.0, SWAP_KILL_DB];
+
+/// An equalizer's setting at one frame, each shelf one of its two sections.
+#[derive(Clone, Copy, Debug)]
+struct Knobs {
+    mid: f64,
+    low: Coef,
+    high: Coef,
+}
+
+impl Default for Knobs {
+    fn default() -> Self {
+        let flat = Coef { b0: 1.0, ..Coef::default() };
+        Knobs { mid: 1.0, low: flat, high: flat }
+    }
+}
+
+impl Equalizer {
+    fn new(eq: DeckEq, incoming: bool, span: impl Fn(crate::types::Window) -> Span) -> Option<Self> {
+        let [low, mid, high] = eq.bands();
+        let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
+        let bands = [band(low, EQ_KILL_DB[0]), band(mid, EQ_KILL_DB[1]), band(high, EQ_KILL_DB[2])];
+        bands.iter().any(Option::is_some).then_some(Equalizer { bands, incoming, state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2] })
+    }
+
+    fn knobs(&self, rate: f64, p: u64) -> Knobs {
+        // Quarter sines: a band handed from one deck to the other over one window keeps its power.
+        let [low, mid, high] = self.bands.map(|b| b.map_or(1.0, |(span, floor)| {
+            let x = span.progress(p);
+            1.0 - (1.0 - floor) * (1.0 - (if self.incoming { x } else { 1.0 - x } * PI / 2.0).sin())
+        }));
+        // A shelf's middle moves away from the band it leaves alone as it cuts deeper, as in `swap_section`.
+        let section = |gain: f64| (gain.sqrt(), gain.sqrt().cbrt());
+        let ((low, down), (high, up)) = (section(low / mid), section(high / mid));
+        Knobs {
+            mid,
+            low: Shelf::at(rate, EQ_LOW_HZ as f64 * down).low(low),
+            high: Shelf::at(rate, EQ_HIGH_HZ as f64 / up).high(high),
+        }
+    }
+
+    #[inline]
+    fn apply(&mut self, k: &Knobs, x: &mut [f64]) {
+        let [low, high] = &mut self.state;
+        for (c, x) in x.iter_mut().enumerate() {
+            *x = k.high.run2(high, c, k.low.run2(low, c, *x * k.mid));
+        }
+    }
+}
+
+impl Knobs {
+    #[inline]
+    fn lerp(&self, to: &Knobs, t: f64) -> Knobs {
+        Knobs { mid: self.mid + (to.mid - self.mid) * t, low: self.low.lerp(&to.low, t), high: self.high.lerp(&to.high, t) }
+    }
+}
+
 /// A peaking cut on either deck: a band-pass subtracted, `depth` of it in the window's middle, none at its ends.
 struct MidDip {
     span: Span,
@@ -1047,6 +1115,8 @@ struct Fades {
     duck: f64,
     /// How much of the mid band is dipped.
     dip: f64,
+    /// The outgoing and the incoming deck's equalizers.
+    knobs: [Knobs; 2],
     /// How much of the outgoing deck goes into the echo, and how much of its repeats is heard.
     echo_send: f64,
     echo: f64,
@@ -1120,6 +1190,8 @@ pub struct Mixer {
     mid_dip: Option<MidDip>,
     /// [deck][channel].
     dip_state: [[[f64; 2]; MAX_CHANNELS]; 2],
+    /// Outgoing and incoming.
+    eq: [Option<Equalizer>; 2],
     send_ramp: u64,
     return_duck: Option<ReturnDuck>,
     echo: Option<EchoFx>,
@@ -1176,6 +1248,7 @@ impl Mixer {
             duck_state: [[0.0; 2]; MAX_CHANNELS],
             mid_dip: None,
             dip_state: [[[0.0; 2]; MAX_CHANNELS]; 2],
+            eq: [None, None],
             send_ramp: 1,
             return_duck: None,
             echo: None,
@@ -1344,7 +1417,13 @@ impl Mixer {
             coef: Coef::band_pass(rate, d.hz as f64, VOX_Q),
             decks: [d.outgoing, d.incoming],
         });
-        let processed = [&self.high_pass, &self.low_pass, &self.in_high_pass, &self.in_low_pass].iter().any(|f| f.is_some()) || self.highs_in.is_some() || self.duck.is_some() || self.mid_dip.is_some();
+        // The incoming song plays on dry, so its bands are back in time for the shelves to settle.
+        let back = |w: crate::types::Window| {
+            let (s, by) = (window(w.start_ms, w.end_ms), len.saturating_sub(entry));
+            Span { start: s.start.min(by), end: s.end.min(by) }
+        };
+        self.eq = [p.out_eq.and_then(|e| Equalizer::new(e, false, |w| window(w.start_ms, w.end_ms))), p.in_eq.and_then(|e| Equalizer::new(e, true, back))];
+        let processed = [&self.high_pass, &self.low_pass, &self.in_high_pass, &self.in_low_pass].iter().any(|f| f.is_some()) || self.highs_in.is_some() || self.duck.is_some() || self.mid_dip.is_some() || self.eq.iter().any(Option::is_some);
         self.meter = processed.then(|| Meter::new(rate, p.bass_swap.map(|_| cut)));
         self.send_ramp = frames(SEND_RAMP_MS).max(1);
         self.echo = p.echo.and_then(|e| {
@@ -1867,6 +1946,7 @@ impl Mixer {
             highs_in: self.highs_in.map_or_else(Coef::default, |(span, floor)| self.highs_shelf.high(floor + (1.0 - floor) * raised_cos(span.progress(p)))),
             duck,
             dip,
+            knobs: [0, 1].map(|deck| self.eq[deck].as_ref().map_or_else(Knobs::default, |e| e.knobs(self.rate, p))),
             echo_send,
             echo,
             verb_send,
@@ -1894,7 +1974,8 @@ impl Mixer {
             o.start, o.start + 1, o.end, i.start, i.start + 1, i.end, self.trim_span.start, ride.start, ride.end, approach.start, approach.end,
             s.start, s.end, d.start, d.end, h.start, h.end, m.start, m.end, et.start, et.end, ed.start, ed.end, rt.start, rt.end,
         ];
-        let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
+        let bands = self.eq.iter().flatten().flat_map(|e| e.bands.iter().flatten()).flat_map(|(s, _)| [s.start, s.end]);
+        let end = bends.into_iter().chain(ramps(es)).chain(ramps(rs)).chain(bands).filter(|&b| b > p).fold((p + FADE_RUN).min(self.len), u64::min);
         // Interpolate to the latest measurement over one run. Stepping straight
         // to it at a run boundary can click on a sharp attack.
         let last = self.fades;
@@ -1977,6 +2058,11 @@ impl Mixer {
                         }
                     }
                 }
+            }
+        }
+        for (deck, x) in [&mut *o, &mut *i].into_iter().enumerate() {
+            if let Some(eq) = &mut self.eq[deck] {
+                eq.apply(&self.fades.from.knobs[deck].lerp(&self.fades.to.knobs[deck], t), &mut x[..ch]);
             }
         }
         if let Some(m) = self.meter.as_mut() {
@@ -2110,6 +2196,8 @@ mod tests {
             in_low_pass: None,
             in_high_pass: None,
             mid_dip: None,
+            out_eq: None,
+            in_eq: None,
             reverb: None,
             in_delay_ms: 0,
             out_glide: None,
@@ -2345,6 +2433,9 @@ mod tests {
         sweeps.low_pass = Some(Sweep { start_ms: 120, end_ms: 480, from_hz: 18000.0, to_hz: 300.0 });
         sweeps.high_pass = Some(Sweep { start_ms: 60, end_ms: 300, from_hz: 30.0, to_hz: 900.0 });
         sweeps.highs_in = Some(crate::types::HighsIn { at_ms: 200, len_ms: 150, db: -15.0, hz: 3000.0 });
+        let hand = |start_ms, end_ms| Some(crate::types::BandMove { window: Window { start_ms, end_ms }, db: -40.0 });
+        sweeps.out_eq = Some(crate::types::DeckEq { low: hand(100, 130), mid: hand(200, 450), high: None });
+        sweeps.in_eq = Some(crate::types::DeckEq { low: hand(100, 300), mid: None, high: hand(200, 600) });
         plans.push(sweeps);
         for matched in [false, true] {
             let mut swap = p.clone();
@@ -3108,6 +3199,60 @@ mod tests {
             assert!((db(22800, 25200) - dipped).abs() < 0.3, "{outgoing} {incoming}: {:.2} dB in the middle", db(22800, 25200));
             assert!(db(0, 240).abs() < 0.2 && db(47760, 48000).abs() < 0.2, "{outgoing} {incoming}: none at the ends");
         }
+    }
+
+    /// Each knob turns its own band of its own deck, and leaves the other bands and the other song alone.
+    #[test]
+    fn a_band_is_cut_on_one_deck_alone() {
+        use crate::types::{BandMove, DeckEq};
+        let cut = Some(BandMove { window: Window { start_ms: 200, end_ms: 400 }, db: -60.0 });
+        let quiet = vec![0.0; 48000];
+        for (band, eq) in [DeckEq { low: cut, ..Default::default() }, DeckEq { mid: cut, ..Default::default() }, DeckEq { high: cut, ..Default::default() }].into_iter().enumerate() {
+            for (n, hz) in [50.0, 750.0, 11_000.0].into_iter().enumerate() {
+                let tone = sine(hz, 48000);
+                for (incoming, on_incoming) in [(false, false), (true, true), (false, true), (true, false)] {
+                    // Only the deck that plays has its fader up.
+                    let mut p = outgoing_only(1000);
+                    if incoming {
+                        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 0, 0, 0);
+                    }
+                    if on_incoming { p.in_eq = Some(eq) } else { p.out_eq = Some(eq) }
+                    let y = if incoming { mix(&p, &quiet, &tone) } else { mix(&p, &tone, &quiet) };
+                    let db = |from: usize, to: usize| 20.0 * (rms(&y[from * 48..to * 48]) / rms(&tone)).log10();
+                    let (turned, open) = if incoming { (db(100, 200), db(450, 990)) } else { (db(450, 990), db(0, 190)) };
+                    let at = format!("knob {band}, {hz} Hz, plays incoming {incoming}, turned on incoming {on_incoming}: {turned:.1} dB, open {open:.2} dB");
+                    assert!(open.abs() < 0.1, "{at}");
+                    if incoming != on_incoming {
+                        assert!(turned.abs() < 0.1, "{at}");
+                    } else if n == band {
+                        assert!(turned < -20.0, "{at}");
+                    } else {
+                        assert!(turned > -1.5, "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A band handed over in one window holds its level, and the incoming song leaves the mix as it is on its own.
+    #[test]
+    fn three_bands_change_hands_one_after_the_other() {
+        use crate::types::{BandMove, DeckEq};
+        let hand = |start_ms, end_ms| Some(BandMove { window: Window { start_ms, end_ms }, db: -60.0 });
+        let eq = Some(DeckEq { high: hand(500, 1500), mid: hand(1500, 2500), low: hand(2500, 3000) });
+        let mut p = plan();
+        p.duration_ms = 4000;
+        (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (3000, 3999, 0, 1);
+        (p.out_eq, p.in_eq) = (eq, eq);
+        let a = noise(4 * 48000);
+        let b: Vec<f32> = noise(5 * 48000)[48000..].to_vec();
+        let y = mix(&p, &a, &b);
+        let level = |ms: usize| 20.0 * (rms(&y[ms * 48..(ms + 250) * 48]) / rms(&a)).log10();
+        for ms in (0..3750).step_by(250) {
+            assert!(level(ms).abs() < 1.5, "{:.2} dB at {ms} ms", level(ms));
+        }
+        let end = 3995 * 48;
+        assert!(y[end..].iter().zip(&b[end..]).all(|(y, b)| (y - b).abs() < 0.01), "a step where the mix ends");
     }
 
     /// A sweep's, the mid dip's or a send's window that starts before the mix starts at its first frame and keeps its

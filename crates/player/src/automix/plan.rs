@@ -29,7 +29,7 @@ use super::structure::{key_distance, transposed_key};
 use super::curve::{cleaned, steady_run, Curve};
 use super::phrase;
 use super::tempo::{fold, match_ratio};
-use crate::types::{AutoMixSettings, BassSwap, Bend, Echo, FadeCurve, Glide, HighsIn, InLoop, KeyShift, MixStyle, OutLoop, Sweep, Tail, TrackAnalysis, TransitionKind, TransitionPlan, VocalDuck};
+use crate::types::{AutoMixSettings, BandMove, BassSwap, Bend, DeckEq, Echo, FadeCurve, Glide, HighsIn, InLoop, KeyShift, MixStyle, OutLoop, Sweep, Tail, TrackAnalysis, TransitionKind, TransitionPlan, VocalDuck};
 
 pub(crate) const MAX_SKIP_MS: i64 = 15_000;
 /// The outgoing music a double drop may leave unplayed: the outro after its last drop.
@@ -92,6 +92,8 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         in_low_pass: None,
         in_high_pass: None,
         mid_dip: None,
+        out_eq: None,
+        in_eq: None,
         reverb: None,
         in_delay_ms: 0,
         out_glide: None,
@@ -2191,6 +2193,10 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
         at(&mut sw.start_ms);
         at(&mut sw.end_ms);
     }
+    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut) {
+        at(&mut w.start_ms);
+        at(&mut w.end_ms);
+    }
     if let Some(d) = p.vocal_duck.as_mut() {
         at(&mut d.until_ms);
         len(&mut d.release_ms);
@@ -2317,10 +2323,26 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
         p.low_pass = Some(Sweep { start_ms: bass, end_ms: swap, from_hz: SWEEP_FROM_HZ, to_hz: LAYER_VOICE_TO_HZ });
     }
     // The build into the drop: the outgoing song thins out over the bars before it.
-    let riser = s.filter_effects && k.profile.riser && p.high_pass.is_none() && matches!(w.landing, Landing::Drop | Landing::IntroEnd) && w.runup_bars >= 2 * RISER_BARS;
+    // Over a voice it would thin the singer, so the outgoing bass drops out for the last bar instead.
+    let builds = s.filter_effects && k.profile.riser && p.high_pass.is_none() && matches!(w.landing, Landing::Drop | Landing::IntroEnd) && w.runup_bars >= 2 * RISER_BARS;
+    let before = |bars: i64| swap - (bars as f64 * k.bar).round() as i64;
+    let sung = sings_after(a, w.out_at(before(RISER_BARS) as f64));
+    let riser = builds && !sung;
     if riser {
-        let from = swap - (RISER_BARS as f64 * k.bar).round() as i64;
-        p.high_pass = Some(Sweep { start_ms: from.max(0), end_ms: swap, from_hz: RISER_FROM_HZ, to_hz: RISER_TO_HZ });
+        p.high_pass = Some(Sweep { start_ms: before(RISER_BARS).max(0), end_ms: swap, from_hz: RISER_FROM_HZ, to_hz: RISER_TO_HZ });
+    }
+    let bass_out = builds && sung && s.bass_swap && moves::bar_at(&a.outro_bars, w.out_at(before(1) as f64)).is_some_and(moves::kick);
+    if bass_out {
+        let at = before(1);
+        let fall = (beat_ms / 4).clamp(40, 150);
+        p.out_eq.get_or_insert_default().low = Some(BandMove { window: crate::types::Window { start_ms: at - fall, end_ms: at }, db: BASS_OUT_DB });
+    }
+    // One set of cymbals at a time: as the incoming song's come in first, the outgoing song's make room for them.
+    let hats = layers && p.kind == TransitionKind::BeatMatched && w.landing != Landing::Drop && w.runup_bars >= HIGHS_IN_MIN_BARS
+        && (w.runup_bars / 2..w.runup_bars).all(|i| incoming_bar(b, w, k, i).is_some_and(|x| x.pulse >= HATS_PULSE));
+    if hats {
+        let at = |share: f64| (w.runup_bars as f64 * share * k.bar).round() as i64;
+        p.out_eq.get_or_insert_default().high = Some(BandMove { window: crate::types::Window { start_ms: at(0.25), end_ms: at(0.5) }, db: HATS_OUT_DB });
     }
     p.out_loop = w.out_loop();
     p.in_loop = w.in_loop.map(|(l, n)| InLoop { ms: (l as f64 * k.bar).round() as i64, repeats: n as i32 });
@@ -2349,6 +2371,12 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     }
     if riser {
         bits.push("a riser into it".to_string());
+    }
+    if bass_out {
+        bits.push("the bass out for a bar before it".to_string());
+    }
+    if hats {
+        bits.push("one song's cymbals at a time".to_string());
     }
     if p.kind == TransitionKind::LayeredMix {
         bits.push("layered: bass first, then the instruments, the voices last".to_string());
@@ -2406,14 +2434,16 @@ const HIGHS_IN_MIN_BARS: i64 = 4;
 const HIGHS_IN_DB: f32 = -15.0;
 const HIGHS_IN_HZ: f32 = 3_000.0;
 
+/// The incoming bar heard in bar `i` of the run-up, its loop counted as it plays.
+fn incoming_bar<'a>(b: &'a TrackAnalysis, w: &Window, k: &Lock, i: i64) -> Option<&'a crate::types::BarProfile> {
+    let bar = w.in_loop.map_or(i, |(len, repeats)| if i < len * repeats { i % len } else { i - len * repeats });
+    moves::bar_at(&b.intro_bars, w.in_start + (bar as f64 + 0.5) * k.bar * k.ratio)
+}
+
 /// Place the bass change on a downbeat that has a kick and keeps it. Count the bars the loop
 /// actually plays. If the kick starts there, hold the old bass until just before that attack.
 fn layer_bass(b: &TrackAnalysis, w: &Window, k: &Lock) -> Option<(i64, i64)> {
-    let kicks = |i: i64| {
-        let bar = w.in_loop.map_or(i, |(len, repeats)| if i < len * repeats { i % len } else { i - len * repeats });
-        let at = w.in_start + (bar as f64 + 0.5) * k.bar * k.ratio;
-        moves::bar_at(&b.intro_bars, at).is_some_and(moves::kick)
-    };
+    let kicks = |i: i64| incoming_bar(b, w, k, i).is_some_and(moves::kick);
     let mut count = 0;
     let mut found = None;
     for i in (w.runup_bars / 4..w.runup_bars).rev() {
@@ -2444,6 +2474,11 @@ const LAYER_VOICE_TO_HZ: f32 = 4_000.0;
 const RISER_BARS: i64 = 2;
 const RISER_FROM_HZ: f32 = 40.0;
 const RISER_TO_HZ: f32 = 900.0;
+/// The outgoing bass out before a drop, dB.
+const BASS_OUT_DB: f32 = -48.0;
+/// The outgoing highs once the incoming song's drums carry them, dB. The incoming bars have to pulse this much.
+const HATS_OUT_DB: f32 = -14.0;
+const HATS_PULSE: f32 = 0.5;
 
 /// Bars of tempo glide at the end of a DJ mix, at most and at least.
 const BEND_BARS: f64 = 8.0;
@@ -2506,6 +2541,9 @@ fn bend(p: &mut TransitionPlan, k: &Lock, from: f64) {
     }
     for sw in [p.low_pass.as_mut(), p.high_pass.as_mut(), p.in_low_pass.as_mut(), p.in_high_pass.as_mut()].into_iter().flatten() {
         (sw.start_ms, sw.end_ms) = (at(sw.start_ms), at(sw.end_ms));
+    }
+    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut) {
+        (w.start_ms, w.end_ms) = (at(w.start_ms), at(w.end_ms));
     }
     if let Some(d) = p.vocal_duck.as_mut() {
         let until = at(d.until_ms);
@@ -2803,6 +2841,42 @@ mod tests {
         assert_eq!(smooth.high_pass, None, "{}", smooth.reason);
         let off = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: false, ..dj() });
         assert_eq!(off.high_pass, None, "filters off: {}", off.reason);
+    }
+
+    /// Over a voice the build is the bass out for a bar, and all of the voice stays.
+    #[test]
+    fn a_sung_build_drops_the_bass_not_the_voice() {
+        let bar = 4.0 * 60_000.0 / 128.0;
+        let b = TrackAnalysis { drop_ms: (120.0 + 16.0 * bar) as i64, ..track(128.0) };
+        let sung = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 239_000, ..track(128.0) }, band);
+        let p = plan(Some(&sung), Some(&b), 240_000, 240_000, &dj());
+        assert_eq!(p.kind, TransitionKind::BeatMatched, "{}", p.reason);
+        assert_eq!(p.high_pass, None, "{}", p.reason);
+        let low = p.out_eq.expect(&p.reason).low.expect(&p.reason);
+        let swap = swap_at(&p);
+        let out = (p.out_song_ms(swap as f64) - p.out_song_ms(low.window.end_ms as f64)) / bar;
+        assert!((out - 1.0).abs() < 0.01 && low.window.end_ms - low.window.start_ms <= 150, "{out} bars without it: {p:?}");
+        let quiet = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 239_000, ..track(128.0) }, |i| BarProfile { low_db: -30.0, ..band(i) });
+        let p = plan(Some(&quiet), Some(&b), 240_000, 240_000, &dj());
+        assert_eq!(p.out_eq, None, "no bass to take out: {}", p.reason);
+    }
+
+    /// In a long blend the outgoing cymbals make room once the incoming song's drums carry them; under an opening
+    /// without drums they stay.
+    #[test]
+    fn a_long_blend_has_one_songs_cymbals() {
+        let (a, b) = (profiled(track(128.0), band), profiled(track(128.0), band));
+        // A layered mix the time before: this one is the plain blend.
+        let dj = || AutoMixSettings { previous: Some(TransitionKind::LayeredMix), ..dj() };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert_eq!(p.kind, TransitionKind::BeatMatched, "{}", p.reason);
+        let (high, swap) = (p.out_eq.expect(&p.reason).high.expect(&p.reason), swap_at(&p));
+        assert!((high.window.end_ms - swap / 2).abs() <= 2 && (high.window.start_ms - swap / 4).abs() <= 2, "{p:?}");
+        let pads = profiled(track(128.0), |i| BarProfile { pulse: 0.1, ..band(i) });
+        for (b, s) in [(&pads, dj()), (&b, AutoMixSettings::default()), (&b, AutoMixSettings { filter_effects: false, ..dj() })] {
+            let p = plan(Some(&a), Some(b), 240_000, 240_000, &s);
+            assert_eq!(p.out_eq, None, "{:?}: {}", s.style, p.reason);
+        }
     }
 
     #[test]

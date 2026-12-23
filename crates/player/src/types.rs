@@ -452,6 +452,44 @@ pub struct MidDip {
     pub incoming: bool,
 }
 
+/// Relative. One knob of a deck's equalizer turned between the two times and left there. On the outgoing deck the band
+/// goes from untouched to `db`. On the incoming deck it comes back from `db`, which it was held at until then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BandMove {
+    pub window: Window,
+    pub db: f32,
+}
+
+/// The three-band equalizer of one deck, each band on its own clock and apart from the other deck's: the lows below
+/// [`EQ_LOW_HZ`], the highs above [`EQ_HIGH_HZ`] and what lies between. The incoming song plays on untouched after
+/// the overlap, so its bands are back by then.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DeckEq {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub low: Option<BandMove>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mid: Option<BandMove>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub high: Option<BandMove>,
+}
+
+/// Where a DJ mixer's low and high knobs take over from its mid knob.
+pub const EQ_LOW_HZ: f32 = 180.0;
+pub const EQ_HIGH_HZ: f32 = 3_000.0;
+
+impl DeckEq {
+    pub fn bands(&self) -> [Option<BandMove>; 3] {
+        [self.low, self.mid, self.high]
+    }
+
+    /// The windows of the bands that move.
+    pub fn windows_mut(&mut self) -> impl Iterator<Item = &mut Window> {
+        [&mut self.low, &mut self.mid, &mut self.high].into_iter().flatten().map(|b| &mut b.window)
+    }
+}
+
 /// Relative. A reverb on the outgoing deck: what goes through its fader in `send` rings on for `decay_s` (to 60 dB
 /// down) at `wet_db`, its lows below `low_cut_hz` taken out.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -734,6 +772,11 @@ pub struct TransitionPlan {
     pub in_high_pass: Option<Sweep>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub mid_dip: Option<MidDip>,
+    /// The outgoing deck's bands taken out one by one, and the incoming deck's brought in.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub out_eq: Option<DeckEq>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub in_eq: Option<DeckEq>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub reverb: Option<Reverb>,
     /// The incoming track starts this far into the transition, ms; silence on its deck before.
@@ -814,7 +857,8 @@ impl TransitionPlan {
             self.reverb.as_mut().map(|r| &mut r.send),
             self.echo.as_mut().and_then(|e| e.send.as_mut()),
         ];
-        for w in windows.into_iter().flatten() {
+        let bands = [self.out_eq.as_mut(), self.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut);
+        for w in windows.into_iter().flatten().chain(bands) {
             at(&mut w.start_ms);
             at(&mut w.end_ms);
         }
@@ -892,6 +936,8 @@ impl TransitionPlan {
             in_low_pass,
             in_high_pass,
             mid_dip,
+            out_eq,
+            in_eq,
             reverb,
             in_delay_ms,
             out_glide,
@@ -908,6 +954,7 @@ impl TransitionPlan {
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
             && (*in_loop, *bend, *highs_in, *drums_in) == (o.in_loop, o.bend, o.highs_in, o.drums_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
+            && (*out_eq, *in_eq) == (o.out_eq, o.in_eq)
             && (*in_delay_ms, *out_glide, *brake, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.in_key)
             && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)
     }
