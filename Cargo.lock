@@ -9653,6 +9653,7 @@ dependencies = [
  "itertools 0.14.0",
  "log",
  "object",
+ "pulley-interpreter",
  "smallvec",
  "target-lexicon 0.13.6",
  "wasmparser 0.264.0",

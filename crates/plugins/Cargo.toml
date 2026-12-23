@@ -23,6 +23,9 @@ path = "tests/host.rs"
 # The test plugin, built for other crates' tests (testing.rs).
 testing = []
 # The uniffi exports the Android app's Kotlin bindings are generated from (view.rs).
+# Plugins run in Wasmtime's Pulley interpreter instead of as native code: iOS runs no code made on the device
+# (docs/developers/iphone.md).
+interpreted = ["wasmtime/pulley"]
 ffi = ["dep:uniffi", "nori-devices/ffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
 
 [dependencies]

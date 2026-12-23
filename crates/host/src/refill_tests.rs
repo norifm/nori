@@ -491,6 +491,16 @@ fn a_big_download_waits_for_the_users_yes() {
     assert_eq!(pending(), 201);
 }
 
+/// Mobile data is asked about whatever is downloaded over it, a big download saying its size too.
+#[test]
+fn mobile_data_is_asked_about_before_a_download() {
+    let big = nori_core::transfers::DownloadAsk { songs: 300, bytes: 1, free_bytes: None, fits: true };
+    assert!(download_question(None, false).is_none());
+    assert!(matches!(download_question(Some(big.clone()), false), Some(Said::DownloadAsk(_))));
+    assert!(matches!(download_question(None, true), Some(Said::DownloadMobile(None))));
+    assert!(matches!(download_question(Some(big), true), Some(Said::DownloadMobile(Some(_)))));
+}
+
 /// Stop takes the songs it names out of the queue and Stop all every one left.
 #[test]
 fn stopped_downloads_leave_the_queue() {

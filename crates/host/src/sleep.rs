@@ -35,6 +35,14 @@ impl Handle {
         self.core.session.sleep()
     }
 
+    /// How long until a timer set for a time is due, ms.
+    pub fn sleep_left(&self) -> Option<i64> {
+        match self.sleep() {
+            Sleep::At { at_ms } => Some((at_ms - now_ms()).max(0)),
+            _ => None,
+        }
+    }
+
     /// The music stopped by itself: a timer for that song's end is over.
     pub(crate) fn sleep_heard(&self, e: &Event) {
         if matches!(e, Event::Stopped { .. }) && !self.engine.superseded(e) {

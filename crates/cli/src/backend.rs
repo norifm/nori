@@ -658,6 +658,8 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        // No computer says its network is metered.
+        Said::DownloadMobile(_) => return None,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
             UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),

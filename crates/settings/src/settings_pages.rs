@@ -9,7 +9,10 @@ use crate::settings_model::{value_of, SettingSpec, SettingsState};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SettingsClient {
+    /// Android.
     Phone,
+    /// The iPhone: a phone's pages without what iOS gives no app (docs/developers/iphone.md).
+    Iphone,
     Desktop,
     Terminal,
     /// A browser: the settings its session and engine apply there.
@@ -237,7 +240,7 @@ pub struct PageFacts {
 /// The pages `client` has, in the order the root lists them; those the profile opens.
 pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage> {
     let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::SetupOnline) && match client {
-        SettingsClient::Phone => true,
+        SettingsClient::Phone | SettingsClient::Iphone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
         SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Devices | SettingsPage::Data | SettingsPage::About),
     };
@@ -304,12 +307,23 @@ impl Page<'_> {
     }
 
     fn phone(&self) -> bool {
+        matches!(self.client, SettingsClient::Phone | SettingsClient::Iphone)
+    }
+
+    /// Android alone: a chosen USB output mode, offload, the system's effects panel, playing as a Bluetooth
+    /// device connects and a download folder of the user's choice.
+    fn android(&self) -> bool {
         self.client == SettingsClient::Phone
     }
 
-    /// Phone and desktop: the clients with a window of their own.
+    /// Phones and desktop: the clients with a window of their own.
     fn windowed(&self) -> bool {
-        matches!(self.client, SettingsClient::Phone | SettingsClient::Desktop)
+        self.phone() || self.client == SettingsClient::Desktop
+    }
+
+    /// Whether a Bluetooth device connecting can start playback: iOS wakes no app for one.
+    fn plays_on_bluetooth(&self) -> bool {
+        !self.web() && self.client != SettingsClient::Iphone
     }
 
     /// A browser: no files of its own (no downloads, stream cache or measuring from disk) and no
@@ -387,7 +401,7 @@ impl Page<'_> {
             queue.push(self.setting("bridgeOffline"));
         }
         let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
-        if !self.web() && !self.f.parts.contains(&SettingsPart::Devices) {
+        if self.plays_on_bluetooth() && !self.f.parts.contains(&SettingsPart::Devices) {
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
         sections
@@ -408,7 +422,7 @@ impl Page<'_> {
         if self.windowed() {
             eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload")]);
         }
-        if self.phone() {
+        if self.android() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
         }
         let mut effects = vec![self.chips("headphoneSound"), self.chips("compressor")];
@@ -416,7 +430,7 @@ impl Page<'_> {
             effects.push(row(RowItem::CompressionMeter).under().enabled(p.compressor.is_some()));
         }
         let mut output = vec![self.setting("hiRes"), self.setting("maxRate")];
-        if self.phone() {
+        if self.android() {
             output.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
         }
         if self.windowed() {
@@ -450,6 +464,9 @@ impl Page<'_> {
             // Only on a car's own screen, the only place it changes anything.
             if self.f.car {
                 screen.push(self.chips("controlsSide"));
+            }
+            if self.client == SettingsClient::Iphone {
+                screen.push(self.setting("liveActivity"));
             }
             let protection = vec![
                 self.setting("burnInProtection"),
@@ -536,12 +553,15 @@ impl Page<'_> {
         let mut groups = vec![(SectionId::Devices, devices)];
         // Casting runs over the plugin host's LAN, which a browser doesn't have.
         if !self.web() {
-            groups.push((SectionId::Output, vec![
+            let mut output = vec![
                 self.setting("castDevices"),
                 self.setting("castOriginal").under().enabled(self.p.cast_devices),
                 self.setting("castVolumeStep").under().enabled(self.p.cast_devices),
-                self.setting("playOnBluetooth"),
-            ]));
+            ];
+            if self.plays_on_bluetooth() {
+                output.push(self.setting("playOnBluetooth"));
+            }
+            groups.push((SectionId::Output, output));
         }
         groups
     }
@@ -567,6 +587,9 @@ impl Page<'_> {
         buffering.push(self.setting("cacheMb"));
         // The songs it queues are the offline index's: off while that is empty, where the clients say to fill it.
         let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
+        if self.client == SettingsClient::Iphone {
+            downloads.retain(|r| r.item != RowItem::Action { action: SettingsAction::DownloadFolder });
+        }
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
@@ -705,8 +728,9 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
-        // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's.
-        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi"];
+        // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's; the
+        // Live Activity is the iPhone's.
+        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi", "liveActivity"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -788,6 +812,22 @@ mod tests {
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             let [a, b] = switched.each_ref().map(|p| every_row(client, p, &facts()).into_iter().map(|r| (std::mem::discriminant(&r.item), r.shown, r.depth)).collect::<Vec<_>>());
             assert_eq!(a, b, "{client:?}: the same rows in the same places");
+        }
+    }
+
+    /// The iPhone has every row Android has but those iOS gives no app.
+    #[test]
+    fn an_iphone_offers_a_phones_rows_but_what_ios_withholds() {
+        let (p, f) = (StoredPrefs::default(), facts());
+        let phone = names(&every_row(SettingsClient::Phone, &p, &f), false);
+        let iphone = names(&every_row(SettingsClient::Iphone, &p, &f), false);
+        let gone: Vec<&String> = phone.iter().filter(|n| !iphone.contains(n)).collect();
+        assert_eq!(gone, ["bitPerfect", "offload", "playOnBluetooth"]);
+        let own: Vec<&String> = iphone.iter().filter(|n| !phone.contains(n)).collect();
+        assert_eq!(own, ["liveActivity"], "iOS's own, and nothing else Android lacks");
+        let has = |c, item: &RowItem| every_row(c, &p, &f).iter().any(|r| r.item == *item);
+        for item in [RowItem::Link { to: SettingsLink::SystemEffects }, RowItem::Action { action: SettingsAction::DownloadFolder }, RowItem::Note { note: SettingsNote::Dac }] {
+            assert!(has(SettingsClient::Phone, &item) && !has(SettingsClient::Iphone, &item), "{item:?}");
         }
     }
 
