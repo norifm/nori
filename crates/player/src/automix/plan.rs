@@ -845,7 +845,7 @@ const FADE_SWAP_MIN_MS: i64 = 2_000;
 const FADE_SWAP_MS: (i64, i64) = (500, 2_000);
 
 /// A bar of `a`, ms; two seconds without a tempo.
-fn bar_ms(a: &TrackAnalysis) -> f64 {
+pub(super) fn bar_ms(a: &TrackAnalysis) -> f64 {
     if a.bpm > 0.0 && a.bpm.is_finite() { 60_000.0 / a.bpm * bar_beats(a) as f64 } else { 2_000.0 }
 }
 
@@ -1043,7 +1043,7 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
 }
 
 /// Camelot distance when both keys are trusted.
-fn camelot_dist(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
+pub(super) fn camelot_dist(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
     (a.key_confidence >= KEY_MIN_CONFIDENCE && b.key_confidence >= KEY_MIN_CONFIDENCE).then(|| key_distance(a.key, b.key)).flatten()
 }
 
@@ -2072,6 +2072,12 @@ fn tempo_limit(s: &AutoMixSettings) -> f64 {
         return 0.0;
     }
     pct.clamp(0.0, if s.keep_pitch { 12.0 } else { VARISPEED_MAX_PCT }) / 100.0
+}
+
+/// The widest tempo gap (a share) two songs are mixed on the beat over, met halfway past [`tempo_limit`].
+pub(super) fn tempo_reach(s: &AutoMixSettings) -> f64 {
+    let limit = tempo_limit(s);
+    if s.keep_pitch { limit.max((2.0 * limit).min(SPLIT_MAX_PCT / 100.0)) } else { limit }
 }
 
 /// Closest common tempo to the geometric mean within both decks' limits.

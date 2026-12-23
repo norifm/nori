@@ -552,6 +552,7 @@ class PlaybackService : MediaLibraryService() {
             scheduleSave(steps.saveAfterMs)
             scope.launch(Dispatchers.IO) { runCatching { nori.client.lyricsPrefetch() } }
             if (steps.fill) fetchFill()
+            if (steps.arrange) arrange()
             offlineBridge?.onSong(steps.bridge)
             announce()
             // The songs after the next are fetched ahead by the engine as the song starts, in the same wake of
@@ -942,6 +943,7 @@ class PlaybackService : MediaLibraryService() {
             super.setMediaItems(mediaItems, c.at?.toInt() ?: 0, if (startIndex == C.INDEX_UNSET) C.TIME_UNSET else startPositionMs)
             onQueueSet?.invoke()
             if (c.follows) follow()
+            if (c.shuffled) arrange()
         }
         /**
          * A queue handed over from another device: its songs, place, play order, shuffle and repeat, as
@@ -1014,6 +1016,7 @@ class PlaybackService : MediaLibraryService() {
         override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
             nori.session.playlistShuffle(shuffleModeEnabled)
             super.setShuffleModeEnabled(shuffleModeEnabled)
+            if (shuffleModeEnabled) arrange()
         }
         override fun setRepeatMode(repeatMode: Int) {
             nori.session.playlistRepeat(repeatMode.toUByte())
@@ -1101,6 +1104,11 @@ class PlaybackService : MediaLibraryService() {
             applyEdit(followed.edit)
             if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
         }
+    }
+
+    /** The next songs of a shuffled queue put in an order that mixes, with AutoMix on (the core's `playlist_arrange`). */
+    private fun arrange() = scope.launch {
+        if (withContext(Dispatchers.Default) { nori.session.playlistArrange() }) player.playOrderChanged()
     }
 
     /** The queue played out: a plugin may say what plays now (the core's `Client::queue_ended`). */

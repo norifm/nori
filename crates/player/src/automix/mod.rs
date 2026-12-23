@@ -14,6 +14,7 @@ pub mod beats;
 mod curve;
 mod detection;
 mod drums;
+pub mod flow;
 pub mod loudness;
 mod mel;
 pub mod mixer;

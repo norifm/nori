@@ -1,0 +1,129 @@
+//! What a shuffled queue plays next when AutoMix is on: of the next few songs, one that mixes with the song before it
+//! on the beat. Two songs drawn at random rarely do (one pair in six over a mixed library: their tempos are too far
+//! apart), and no transition makes up for that. Looking [`LOOK`] songs ahead finds one for about half of them.
+
+use super::plan::{at_end, at_start, bar_beats, bar_ms, camelot_dist, grid_ok, tempo_reach, MAX_SKIP_MS};
+use super::tempo::match_ratio;
+use crate::types::{AutoMixSettings, TrackAnalysis};
+
+/// The songs looked through for each next one. None is passed over more often than this.
+pub const LOOK: usize = 10;
+/// The likeliest of them tried in full, at most.
+const TRIED: usize = 3;
+/// The shortest steady run a mix is laid over, bars.
+const STEADY_BARS: f64 = 4.0;
+/// Keys this far apart on the Camelot wheel are as bad as any.
+const KEYS_FAR: i32 = 4;
+/// How much the tempos count in [`Ends::carries`]; the keys count for the rest.
+const TEMPO_SHARE: f64 = 0.7;
+
+/// The ends of a song, as far as mixing them on the beat goes: each gridded, when it is steady near enough to the
+/// song's first or last music.
+#[derive(Clone, Debug)]
+pub struct Ends {
+    start: Option<TrackAnalysis>,
+    end: Option<TrackAnalysis>,
+}
+
+impl Ends {
+    pub fn of(a: &TrackAnalysis) -> Ends {
+        let bare = |x: TrackAnalysis| TrackAnalysis { intro_bars: Vec::new(), outro_bars: Vec::new(), intro_beats: Vec::new(), outro_beats: Vec::new(), ..x };
+        let steady = |x: &TrackAnalysis, from: i64, to: i64| grid_ok(x) && (to <= 0 || (to - from) as f64 >= STEADY_BARS * bar_ms(x));
+        let start = at_start(a).0;
+        let end = at_end(a).0;
+        Ends {
+            start: (steady(&start, start.intro_grid_from_ms, start.intro_grid_to_ms) && start.intro_grid_from_ms - start.silence_start_ms <= MAX_SKIP_MS).then(|| bare(start)),
+            end: (steady(&end, end.outro_grid_from_ms, end.outro_grid_to_ms) && (end.outro_grid_to_ms <= 0 || end.silence_end_ms - end.outro_grid_to_ms <= MAX_SKIP_MS)).then(|| bare(end)),
+        }
+    }
+
+    /// How likely `next` mixes in over this song's end on the beat, 0 to 1: the closer their tempos and keys the
+    /// likelier; None where it cannot.
+    pub fn carries(&self, next: &Ends, s: &AutoMixSettings) -> Option<f64> {
+        let (a, b) = (self.end.as_ref()?, next.start.as_ref()?);
+        let (gap, reach) = ((match_ratio(a.bpm, b.bpm) - 1.0).abs(), tempo_reach(s));
+        let bars = (bar_beats(a), bar_beats(b));
+        let keys = camelot_dist(a, b).map_or(0.5, |d| f64::from(d.min(KEYS_FAR)) / f64::from(KEYS_FAR));
+        (gap <= reach && (bars.0 == bars.1 || matches!(bars, (2, 4) | (4, 2)))).then(|| 1.0 - TEMPO_SHARE * gap / reach - (1.0 - TEMPO_SHARE) * keys)
+    }
+}
+
+/// A song waiting its turn.
+#[derive(Clone, Copy, Debug)]
+pub struct Waiting<'a> {
+    /// None for a song not analysed.
+    pub ends: Option<&'a Ends>,
+    /// How often another song went before it.
+    pub passed: usize,
+    /// It may go before the songs ahead of it.
+    pub free: bool,
+}
+
+/// Which of `near`, the next songs in their shuffled order, plays after the song ending in `end`: the likeliest to mix
+/// on the beat for which `mixes` says it does, else the first in turn. A song that has waited long enough goes first.
+pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, mut mixes: impl FnMut(usize) -> bool) -> usize {
+    if near.first().is_none_or(|w| w.passed >= LOOK) {
+        return 0;
+    }
+    let mut fits: Vec<(usize, f64)> = near.iter().enumerate().filter(|(i, w)| *i == 0 || w.free).filter_map(|(i, w)| Some((i, end.carries(w.ends?, s)?))).collect();
+    fits.sort_by(|a, b| b.1.total_cmp(&a.1));
+    fits.iter().take(TRIED).map(|f| f.0).find(|&i| mixes(i)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(bpm: f64, key: i32) -> Ends {
+        Ends::of(&TrackAnalysis {
+            duration_ms: 200_000, silence_end_ms: 200_000, bpm, bpm_confidence: 0.9, stability: 0.9, beats_per_bar: 4, key, key_confidence: 0.9, ..Default::default()
+        })
+    }
+
+    fn waiting<'a>(songs: &'a [Ends]) -> Vec<Waiting<'a>> {
+        songs.iter().map(|e| Waiting { ends: Some(e), passed: 0, free: true }).collect()
+    }
+
+    #[test]
+    fn the_likeliest_song_that_mixes_goes_first() {
+        let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
+        let songs = [song(90.0, 1), song(128.0, 1), song(62.0, 1), song(125.0, 1)];
+        let near = waiting(&songs);
+        let mut asked = Vec::new();
+        assert_eq!(next(&out, &near, &s, |i| { asked.push(i); true }), 2, "half the tempo is the same beat");
+        assert_eq!(asked, [2], "one plan was enough");
+        assert_eq!(next(&out, &near, &s, |i| i == 1), 1, "the closer ones do not mix after all");
+        assert_eq!(next(&out, &near, &s, |_| false), 0, "none does: the shuffled order stands");
+        assert!(out.carries(&songs[0], &s).is_none(), "90 against 124 is out of reach");
+    }
+
+    #[test]
+    fn songs_keep_their_turn_without_a_better_one() {
+        let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
+        let songs = [song(90.0, 1), song(124.0, 1)];
+        let mut near = waiting(&songs);
+        near[0].passed = LOOK;
+        assert_eq!(next(&out, &near, &s, |_| true), 0, "passed over often enough");
+        near[0].passed = 0;
+        near[1].free = false;
+        assert_eq!(next(&out, &near, &s, |_| true), 0, "not to be moved ahead");
+        near[1] = Waiting { ends: None, passed: 0, free: true };
+        assert_eq!(next(&out, &near, &s, |_| true), 0, "not analysed");
+        assert_eq!(next(&out, &[], &s, |_| true), 0);
+        // A song whose beat was not found mixes with none.
+        assert_eq!(next(&Ends::of(&TrackAnalysis::default()), &waiting(&songs), &s, |_| true), 0);
+    }
+
+    #[test]
+    fn a_beat_that_ends_long_before_the_song_carries_nothing() {
+        let a = TrackAnalysis {
+            duration_ms: 200_000, silence_end_ms: 200_000, bpm: 120.0, bpm_confidence: 0.9, stability: 0.9, beats_per_bar: 4,
+            outro_bpm: 120.0, outro_bpm_confidence: 0.9, outro_stability: 0.9, outro_grid_from_ms: 120_000, outro_grid_to_ms: 170_000,
+            ..Default::default()
+        };
+        let next = song(120.0, 1);
+        assert!(Ends::of(&a).carries(&next, &AutoMixSettings::default()).is_none(), "30 s of the song would go unheard");
+        let nearer = TrackAnalysis { outro_grid_to_ms: 190_000, ..a };
+        assert!(Ends::of(&nearer).carries(&next, &AutoMixSettings::default()).is_some());
+    }
+}

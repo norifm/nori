@@ -180,6 +180,39 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
     s.close();
 }
 
+/// With AutoMix on, a shuffled queue is put in an order that mixes, whether it starts shuffled or shuffle comes on
+/// while it plays; without, the shuffled order stands.
+#[test]
+fn a_shuffled_queue_is_arranged_for_automix() {
+    let dir = nori_testdir::TempDir::new("host-arrange");
+    let (url, _asked) = holding_server();
+    let s = session_of_songs(&dir, &url, &Card::new(), Virtual::default()).0;
+    let songs: Vec<Song> = (0..5).flat_map(|i| [("fast", 120.0), ("slow", 90.0)].map(|(kind, bpm)| {
+        let song = Song { id: format!("{kind}{i}"), duration: 200, ..Default::default() };
+        let rows = s.core.session.db.rows(&None).expect("the profile's rows");
+        nori_core::automix::store::put(&rows.lock(), &nori_core::TrackAnalysis {
+            song_id: song.id.clone(), analysis_version: nori_core::automix::ANALYSIS_VERSION, duration_ms: 200_000, silence_end_ms: 200_000,
+            bpm, bpm_confidence: 0.9, stability: 0.95, beats_per_bar: 4, ..Default::default()
+        }).unwrap();
+        song
+    })).collect();
+    // How often the tempo changes from one song to the next.
+    let changes = || {
+        caught_up(&s);
+        let kinds: Vec<String> = s.core.session.playlist(|p| p.upcoming().map(|i| p.ids()[i].id[..4].to_string()).collect());
+        assert_eq!(kinds.len(), songs.len());
+        kinds.windows(2).filter(|w| w[0] != w[1]).count()
+    };
+    s.setting("autoMix", "smooth").expect("a setting");
+    s.play(songs.clone(), 0, true, None);
+    assert_eq!(changes(), 1, "all of one tempo, then all of the other");
+    s.play(songs.clone(), 0, false, None);
+    assert_eq!(changes(), 9, "a list in its own order");
+    s.shuffle(true);
+    assert_eq!(changes(), 1);
+    s.close();
+}
+
 /// A queue left shuffled and repeating comes back so after a restart: same play order, same song, repeat
 /// on, the song added by hand still marked so.
 #[test]

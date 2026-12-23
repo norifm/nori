@@ -41,6 +41,27 @@ pub struct TransitionPrefs {
     pub style: MixStyle,
 }
 
+impl TransitionPrefs {
+    /// The planner's settings by the user's, for songs of which nothing is known.
+    pub fn mix(&self) -> AutoMixSettings {
+        let m = self.auto_mix;
+        AutoMixSettings {
+            max_transition_s: (if m { self.auto_mix_max_s } else { self.crossfade_s }) as f32,
+            beat_match: m && self.beat_match,
+            max_tempo_change_pct: self.max_tempo_change_pct,
+            bass_swap: m && self.bass_swap,
+            filter_effects: m && self.filter_effects,
+            keep_pitch: self.keep_pitch,
+            gapless: false,
+            match_loudness: m && !self.replay_gain,
+            out_tag_bpm: 0.0,
+            in_tag_bpm: 0.0,
+            style: self.style,
+            previous: None,
+        }
+    }
+}
+
 /// `b` plays right after `a` on their album however they were queued: same album, not shuffled, and not
 /// going back ([`goes_back`]). Such songs are never mixed.
 ///
@@ -127,22 +148,8 @@ pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong
     if o.duration_ms <= 0 || n.duration_ms <= 0 {
         return Err(Skip::Durations(o.duration_ms, n.duration_ms));
     }
-    let m = prefs.auto_mix;
     let on_album = follows_on_album(o, n, shuffling);
-    let settings = AutoMixSettings {
-        max_transition_s: (if m { prefs.auto_mix_max_s } else { prefs.crossfade_s }) as f32,
-        beat_match: m && prefs.beat_match,
-        max_tempo_change_pct: prefs.max_tempo_change_pct,
-        bass_swap: m && prefs.bass_swap,
-        filter_effects: m && prefs.filter_effects,
-        keep_pitch: prefs.keep_pitch,
-        gapless: prefs.keep_albums && on_album,
-        match_loudness: m && !prefs.replay_gain,
-        out_tag_bpm: o.tag_bpm,
-        in_tag_bpm: n.tag_bpm,
-        style: prefs.style,
-        previous: None,
-    };
+    let settings = AutoMixSettings { gapless: prefs.keep_albums && on_album, out_tag_bpm: o.tag_bpm, in_tag_bpm: n.tag_bpm, ..prefs.mix() };
     Ok(Pick { out, next, settings, on_album })
 }
 

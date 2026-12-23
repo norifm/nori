@@ -14,6 +14,7 @@ pub mod actions;
 pub mod autofill;
 pub mod bridge;
 pub mod deciders;
+mod flow;
 pub mod follow;
 pub mod heard;
 pub mod playlist;

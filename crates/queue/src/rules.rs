@@ -136,6 +136,7 @@ impl Session {
         SongSteps {
             save_after_ms: queue_keep(QueueMoment::Song).save_after_ms,
             fill: self.autofill_start(),
+            arrange: self.arranges(),
             bridge: bridge_step(on, bridging, parked, left),
             precache_after_ms: t::PRECACHE_AFTER_MS,
             pause_at_end: self.sleep_song_changed(),
@@ -279,6 +280,8 @@ pub struct SongSteps {
     pub save_after_ms: i64,
     /// Fetch songs for the queue's end now (`Client::autofill`, then `autofill_arrived`).
     pub fill: bool,
+    /// Songs ahead in a shuffled queue wait to be arranged (`Session::arrange`), off the platform's own thread.
+    pub arrange: bool,
     pub bridge: BridgeStep,
     /// Prefetch upcoming songs after this delay (`Client::precache_targets`); nori-engine clients skip it.
     pub precache_after_ms: i64,

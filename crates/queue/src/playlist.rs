@@ -28,6 +28,8 @@ pub(crate) struct Queue {
     pub(crate) follows: Option<crate::follow::Follow>,
     /// The pages shown before all their songs came, and how far.
     pub(crate) pages: crate::follow::Pages,
+    /// How far the shuffled songs are arranged (`flow.rs`).
+    pub(crate) flow: crate::flow::Flow,
 }
 
 impl Queue {
@@ -37,6 +39,7 @@ impl Queue {
         self.origin_gen = self.origin_gen.wrapping_add(1);
         self.follows = self.pages.follow(origin.as_ref(), given, self.origin_gen);
         self.origin = origin;
+        self.flow = Default::default();
     }
 
     pub(crate) fn change(&self, at: Option<usize>) -> QueueChange {
@@ -179,10 +182,15 @@ impl Session {
         self.queue.lock().origin.as_ref() == Some(page.origin_ref())
     }
 
-    /// A queue that may have started shuffling, landed at `at`: a plugin may order it instead.
-    fn shuffled(&self, at: Option<usize>) -> QueueChange {
-        self.decide_shuffle();
-        self.queue.lock().change(at)
+    /// A queue that may have started shuffling, landed at `at`: a plugin may order it instead. `fresh`: into an
+    /// order drawn now, not one it had before.
+    fn shuffled(&self, at: Option<usize>, fresh: bool) -> QueueChange {
+        let theirs = self.decide_shuffle();
+        let mut q = self.queue.lock();
+        if fresh || theirs {
+            q.flow = crate::flow::Flow::fresh(&q.list, theirs);
+        }
+        q.change(at)
     }
 
     fn edit(&self, f: impl FnOnce(&mut Playlist) -> Option<usize>) -> QueueChange {
@@ -387,7 +395,7 @@ impl Session {
         q.set_origin(origin, ids.len());
         let at = q.list.set(ids, start.map(|s| s as usize), shuffle, seed());
         drop(q);
-        self.shuffled(at)
+        self.shuffled(at, shuffle)
     }
 
     /// Sets a queue shuffled into `order` (list indexes: a weighted shuffle, or a saved queue's), from list
@@ -397,10 +405,11 @@ impl Session {
     pub fn set_shuffled(&self, ids: Vec<ItemKey>, order: Vec<u32>, start: Option<u32>, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
         q.set_origin(origin, ids.len());
+        let fresh = start.is_none();
         let start = start.or(order.first().copied()).map_or(0, |i| i as usize);
         let at = q.list.set_in_order(ids, start, order.into_iter().map(|i| i as usize).collect(), seed());
         drop(q);
-        self.shuffled(at)
+        self.shuffled(at, fresh)
     }
 
     /// A queue handed over from another device: from list index `index`, under `shuffle` in `order`
@@ -460,8 +469,13 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_move"))]
     pub fn move_range(&self, from: u32, to: u32, new_index: u32) -> bool {
         let mut q = self.queue.lock();
-        let before = q.list.list_rev();
+        let (before, last) = (q.list.list_rev(), q.flow.last(&q.list));
+        let moved = q.list.seqs().get(from as usize).copied();
         q.list.move_range(from as usize, to as usize, new_index as usize);
+        let q = &mut *q;
+        if let Some(moved) = moved {
+            q.flow.moved(&q.list, last, moved);
+        }
         q.list.list_rev() != before
     }
 
@@ -471,7 +485,7 @@ impl Session {
             p.set_shuffle(on, seed());
             p.current()
         });
-        self.shuffled(at.at.map(|a| a as usize))
+        self.shuffled(at.at.map(|a| a as usize), on)
     }
 
     /// Marks each song of the queue with how it came in (`hands`, one per song): a saved queue's marks

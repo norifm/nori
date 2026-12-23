@@ -1977,6 +1977,9 @@ impl Handle {
         if steps.fill {
             self.refill();
         }
+        if steps.arrange {
+            self.arrange();
+        }
         if matches!(steps.bridge, BridgeStep::Bridging | BridgeStep::Parked | BridgeStep::Left) {
             // Each asks whether the server answers. Bridging: the bridge's songs ahead go. Parked: back
             // to the parked song, else bridged further. Left: the bridge's songs go.
@@ -2248,6 +2251,9 @@ impl Handle {
         self.core.session.show_shuffle(on);
         self.core.session.shuffle(on);
         self.edited();
+        if on {
+            self.arrange();
+        }
     }
 
     pub(crate) fn repeat_here(&self, mode: u8) {
@@ -2328,6 +2334,19 @@ impl Handle {
         if change.follows {
             self.follow();
         }
+        if change.shuffled {
+            self.arrange();
+        }
+    }
+
+    /// Arranges the next songs of a shuffled queue for AutoMix (`Session::arrange`), away from the thread asking.
+    fn arrange(&self) {
+        let me = self.clone();
+        self.run(async move {
+            if me.core.session.arrange() {
+                me.edited();
+            }
+        });
     }
 
     /// The rest of the songs of the page the queue was started from, once they come, join it

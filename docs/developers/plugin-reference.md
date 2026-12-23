@@ -254,7 +254,7 @@ nori passes the previous result to the next plugin.
 
 | Decider | When nori asks | Budget | What nori checks |
 |---|---:|---:|---|
-| `shuffle` | Shuffle turned on, or a queue set shuffled | 50 ms | Every index once, starting with the song playing |
+| `shuffle` | Shuffle turned on, or a queue set shuffled | 50 ms | Every index once, starting with the song playing. AutoMix leaves your order as it is. |
 | `autofill` | After nori's own refill | Work only | Each id is a song, not queued, and a provider song only where allowed |
 | `queue-ended` | The queue played out | Work only | As for `autofill` |
 | `leveling` | Once per song and gain, while volume leveling is on | 250 ms | A finite gain from -60 dB to nori's boost ceiling |

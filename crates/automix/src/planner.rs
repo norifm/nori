@@ -9,11 +9,11 @@ use std::sync::{Arc, OnceLock};
 use nori_model::{alog, ItemKey};
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{needs_end, MixEnd};
-use nori_player::automix::ANALYSIS_VERSION;
+use nori_player::automix::{flow, ANALYSIS_VERSION};
 use nori_player::engine::Plan;
 use nori_player::transitions::{engine_plan, pick, whole_song, Skip, TransitionPrefs, WindowSong};
 pub use nori_player::types::TransitionKind;
-use nori_player::types::{TrackAnalysis, TransitionPlan};
+use nori_player::types::{AutoMixSettings, TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;
 
 use super::mixing::{adopt, refined, Mixing};
@@ -141,6 +141,12 @@ pub struct Planner {
     pub changed: nori_tasks::Notify,
     /// Where plugins answer for AutoMix; None with none that does.
     mixing: Mutex<Option<Arc<dyn Mixing>>>,
+}
+
+/// An analysed song, for arranging a shuffled queue.
+pub struct Heard {
+    track: TrackAnalysis,
+    pub ends: flow::Ends,
 }
 
 /// What is told of each plan made (a jam host's guests play its transitions).
@@ -314,6 +320,25 @@ impl Planner {
         let db = self.db.rows(&id.source)?;
         let c = db.lock();
         get_with_lyrics(&c, &id.id).ok().flatten()
+    }
+
+    /// The settings a shuffled queue is arranged by ([`flow`]); None while songs are not mixed on the beat.
+    pub fn flows(&self) -> Option<AutoMixSettings> {
+        let prefs = (self.read_settings)()?;
+        (prefs.auto_mix && prefs.beat_match && !self.transitions_off()).then(|| prefs.mix())
+    }
+
+    /// Song `id` as [`Planner::flows_into`] takes it; None while it is not analysed.
+    pub fn heard(&self, id: &ItemKey) -> Option<Heard> {
+        let track = self.analysis(id)?;
+        Some(Heard { ends: flow::Ends::of(&track), track })
+    }
+
+    /// Whether `next` mixes in over the end of `song` on the beat, by the plan made for the two.
+    pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> bool {
+        let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
+        let plan = nori_player::automix::plan::plan(Some(&song.1.track), Some(&next.1.track), song.0.duration_ms, next.0.duration_ms, &s);
+        !song.0.radio && !next.0.radio && plan.kind.beat_matched()
     }
 
     /// Window songs the queue knows no length of (a YouTube feed's) take the length their analysis
