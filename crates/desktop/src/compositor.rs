@@ -352,7 +352,7 @@ enum SystemClipboard {
 #[cfg(target_os = "linux")]
 struct WaylandClipboard {
     asks: std::sync::mpsc::Sender<ClipboardAsk>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 #[cfg(target_os = "linux")]
@@ -379,7 +379,7 @@ impl WaylandClipboard {
                 }
             }
         })?;
-        Ok(Self { asks, thread: Some(thread) })
+        Ok(Self { asks, thread })
     }
 
     fn load(&self) -> Result<String, String> {
@@ -389,19 +389,18 @@ impl WaylandClipboard {
     }
 }
 
-/// The clipboard ends before the event loop closes the connection it speaks on: its thread is waited for,
-/// but not one still waiting for a hung app.
 #[cfg(target_os = "linux")]
-impl Drop for WaylandClipboard {
-    fn drop(&mut self) {
-        drop(std::mem::replace(&mut self.asks, std::sync::mpsc::channel().0));
-        let until = Instant::now() + Self::WAIT;
-        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < until {
+impl SystemClipboard {
+    /// Ends the clipboard, before the event loop closes the connection it speaks on; false when a paste
+    /// still waits for a hung app, and with it the connection in use.
+    fn end(self) -> bool {
+        let Self::Wayland(WaylandClipboard { asks, thread }) = self else { return true };
+        drop(asks);
+        let until = Instant::now() + WaylandClipboard::WAIT;
+        while !thread.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));
         }
-        if let Some(t) = self.thread.take().filter(|t| t.is_finished()) {
-            let _ = t.join();
-        }
+        thread.is_finished()
     }
 }
 
@@ -2051,12 +2050,22 @@ impl ApplicationHandler<Wake> for Runner {
         nori_host::desktop::watch::ending();
         // Steps still running (a moving cover playing) end with the app: no crash of theirs.
         nori_core::recovery::ended();
-        self.shared.clipboard.borrow_mut().take();
+        let clipboard = self.shared.clipboard.borrow_mut().take();
+        #[cfg(target_os = "linux")]
+        let ended = clipboard.is_none_or(SystemClipboard::end);
+        #[cfg(not(target_os = "linux"))]
+        drop(clipboard);
         #[cfg(target_os = "linux")]
         self.wayland.take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();
+        }
+        // The loop closes the connection next, which that clipboard still reads: everything is kept, so it
+        // ends here instead.
+        #[cfg(target_os = "linux")]
+        if !ended {
+            std::process::exit(0);
         }
     }
 

@@ -236,6 +236,10 @@ async function replace(b: Build, answered: boolean) {
   }
   player = b.kind === "player";
   enter(b.kind);
+  if (crashedMeanwhile) {
+    crashedMeanwhile = false;
+    if (!restart) restarted.forEach((f) => f());
+  }
   if (player) {
     up.forEach((f) => f());
     // Here, not before: this worker stays, where a call on the core's would hold up the move or be cut.
@@ -244,10 +248,12 @@ async function replace(b: Build, answered: boolean) {
 }
 
 let restart: Promise<void> | undefined;
+/** A worker crashed while another was taking its place: said once that one is up. */
+let crashedMeanwhile = false;
 
 /** The worker `w` crashed (a panic in Rust aborts its module): another starts over the saved session. */
 function crashed(w: Worker, why: string) {
-  if (w !== worker || restart) return;
+  if (w !== worker) return;
   facts.crashes = ((facts.crashes as number) ?? 0) + 1;
   facts.crashed = why;
   // The page open: its kind and the opaque id of what it shows; not a search's typed words.
@@ -255,6 +261,13 @@ function crashed(w: Worker, why: string) {
   const page = !top ? "home" : top === "search" || !arg ? top : `${top} ${arg}`;
   lastCrash = `${panicked ? `${panicked}\n\n${why}` : why}\n\n## Page open\n${page}`;
   panicked = "";
+  // Its module is gone: nothing it was asked is answered any more. A change of workers under way waits for
+  // those answers, and goes on with a new worker without them.
+  dropWaiting(() => new Error("the worker stopped"));
+  if (restart || phase === "switching" || phase === "restarting") {
+    crashedMeanwhile = true;
+    return;
+  }
   restart = replace(build, false)
     .then(() => restarted.forEach((f) => f()))
     .catch((e) => console.error("Could not restart the worker", e))
@@ -318,12 +331,12 @@ export function onMovedAway(f: () => void) {
 /** Holds the databases for this tab until another asks for them (`take`); false, at once, when another
  * tab holds them. Asked and taken in one step, so two tabs opening together never both think them free. */
 function hold(): Promise<boolean> {
-  return new Promise((held) => {
-    void navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
+  return new Promise((held, failed) => {
+    navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
       held(lock !== null);
       if (lock === null) return;
       return new Promise<void>((r) => (release = r));
-    });
+    }).catch(failed);
   });
 }
 

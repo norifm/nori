@@ -597,7 +597,7 @@ impl Stream {
         let codec = Codec::of(params.codec);
         let rate = match codec {
             Some(Codec::Opus) => OPUS_RATE,
-            _ => params.sample_rate.ok_or("The audio track has no sample rate")?,
+            _ => params.sample_rate.filter(|r| *r > 0).ok_or("The audio track has no sample rate")?,
         };
         let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
         let delay_known = track.delay.is_some();

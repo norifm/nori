@@ -180,7 +180,7 @@ fn query_picker() -> (Picker, bool) {
         let _ = event::read();
     }
     let by = if kept_by_tmux { " (by tmux)" } else { "" };
-    eprintln!("nori: pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
+    crate::term::debug!("pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
     (picker, kept_by_tmux)
 }
 
@@ -368,7 +368,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.repair = r.root.app.settings.repair();
     let result = r.run(&mut app, &mut terminal, rx);
     if let Some(s) = r.session.take() {
-        eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);
+        crate::term::debug!("output underruns this run: {}", s.engine.status().underruns);
         s.close();
     }
     r.sync.shutdown();

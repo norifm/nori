@@ -1317,7 +1317,7 @@ fn cover(f: &mut Frame, area: Rect, art: Option<&mut Art>, key: Option<&str>) {
     // Encoded for this area now: this frame transmits it.
     if let Some(rect) = encode {
         match p.last_encoding_result() {
-            Some(Err(e)) => eprintln!("nori: cover {} would not encode for {}x{} cells: {e}", key.unwrap_or_default(), rect.width, rect.height),
+            Some(Err(e)) => crate::term::debug!("cover {} would not encode for {}x{} cells: {e}", key.unwrap_or_default(), rect.width, rect.height),
             _ => crate::term::debug!("cover {} encoded for {}x{} cells at {},{}: sent with this frame", key.unwrap_or_default(), rect.width, rect.height, area.x, area.y),
         }
     }
