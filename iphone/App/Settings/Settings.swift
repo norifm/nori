@@ -294,7 +294,7 @@ struct SettingRow: View {
             default: button(title, updates.line, L("Check"), wrong: { if case .failed = updates.state { return true } else { return false } }()) { updates.check(asked: true) }
             }
         case "MakeBackup": button(title, Backups.shared.made.isEmpty ? SettingWords.backUpDetail : Backups.shared.made, Say.save, wrong: Backups.shared.wrong == .make) { Backups.shared.asked = .make }.disabled(Backups.shared.busy)
-        case "RestoreBackup": 
+        case "RestoreBackup":
             let b = Backups.shared
             // After a restore that left the pairing behind, the row offers pairing again.
             button(title, b.restored.isEmpty ? SettingWords.restoreDetail : b.restored, b.unpaired ? Say.syncPair : L("Open"), wrong: { if case .restore = b.wrong { return true } else { return false } }()) {
