@@ -26,6 +26,7 @@ use nori_tasks::Tasks;
 use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
+use nori_core::automix::beats::{EndRead, MixEnd};
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
 use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
 use nori_look::cover::CoverColours;
@@ -145,17 +146,27 @@ pub struct Driven {
     engine: nori_engine::Driven<CoreLibrary, CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
     player: Arc<Engine>,
     analyses: Arc<Analyses>,
-    /// Songs measured as they arrived, as last seen: a new one replans the transition.
+    /// Analyses stored as songs came ([`Analyses::news`]), as last seen: a new one replans the transition.
     measured: u64,
 }
 
 impl Driven {
+    /// Has `reader` read the ends of the songs measured as they come ([`Analyses::read_ends_by`]).
+    pub fn read_ends_by(&self, reader: nori_engine::core::EndsReader) {
+        self.analyses.read_ends_by(reader);
+    }
+
+    /// What the reader found ([`Analyses::end_read`]).
+    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: &EndRead) {
+        self.analyses.end_read(id, end, read);
+    }
+
     /// [`nori_engine::Driven::turn`], then a slice of measuring if one is due: ms until the next turn is
     /// due (`None`: when woken), or `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {
         let next = self.engine.turn()?;
         let measuring = self.analyses.turn();
-        let measured = self.analyses.measured_as_they_came();
+        let measured = self.analyses.news();
         if measured != self.measured {
             self.measured = measured;
             self.player.replan();

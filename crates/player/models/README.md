@@ -23,8 +23,9 @@ echo '69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d  crates/p
 
 ## Check the second pass
 
-Every client but the web reads a song's ends with it. The weights are checked in, so it works
-offline, including the first time someone turns on AutoMix.
+Every client reads a song's ends with it. The weights are checked in, so it works offline, including
+the first time someone turns on AutoMix. The web keeps it out of the player: [nori-web-rhythm](../../web-rhythm)
+is a module of its own that a worker of its own fetches with the first song AutoMix wants read.
 
 The [end reader](../src/automix/neural/rhythm.rs) follows the beats and bars of up to
 58 seconds at each end of a song with Nori's own rhythm model. The

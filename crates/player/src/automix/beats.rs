@@ -33,6 +33,7 @@ pub enum MixEnd {
 
 /// One end's grid as the model found it, in track time.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EndGrid {
     pub bpm: f64,
     pub offset_ms: f64,
@@ -96,6 +97,7 @@ pub(crate) fn settle_bar(row: &TrackAnalysis, end: MixEnd, g: EndGrid) -> Option
 
 /// What the model reads at one end: its grid, when it fits one, and its beats, each on the attack heard.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EndRead {
     pub grid: Option<EndGrid>,
     pub beats: Vec<Beat>,
@@ -107,6 +109,7 @@ pub struct EndRead {
 /// How sure the model is of one thing, 0..1, read every [`Parts::STEP_MS`] from `from_ms`: that a new part of the song
 /// begins, where a bar starts, or that someone sings.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Parts {
     pub from_ms: i64,
     pub sure: Vec<Option<f32>>,
@@ -462,6 +465,14 @@ pub fn window(row: &TrackAnalysis, end: MixEnd, have: (i64, i64)) -> Option<(i64
     (to - from >= MIN_WINDOW_MS).then_some((from, to))
 }
 
+/// One end of a song as the model reads it: mono samples from `from_ms` into the song.
+pub struct Cut {
+    pub end: MixEnd,
+    pub from_ms: i64,
+    pub rate: u32,
+    pub x: Vec<f32>,
+}
+
 /// The rate the model reads at, near which [`Ends`] keeps its samples.
 const MODEL_RATE: f64 = 22_050.0;
 
@@ -530,6 +541,20 @@ impl Ends {
         }
         let start_ms = ((self.total - kept as u64) * 1000 / self.rate.max(1) as u64) as i64;
         (&self.ring[..kept], start_ms)
+    }
+
+    /// The ends of `row`'s song the model has yet to look at, cut out for a reader that runs elsewhere ([`read`]).
+    pub fn cuts(&mut self, row: &TrackAnalysis) -> Vec<Cut> {
+        let rate = self.rate.max(1);
+        [MixEnd::Intro, MixEnd::Outro].into_iter().filter(|&end| needs_end(row, end)).filter_map(|end| {
+            let (x, start) = match end {
+                MixEnd::Intro => (self.head(), 0),
+                MixEnd::Outro => self.tail(),
+            };
+            let (from, to) = window(row, end, (start, start + x.len() as i64 * 1000 / rate as i64))?;
+            let at = |ms: i64| ((ms - start) * rate as i64 / 1000).clamp(0, x.len() as i64) as usize;
+            Some(Cut { end, from_ms: from, rate, x: x[at(from)..at(to)].to_vec() })
+        }).collect()
     }
 
     /// Read each end on demand. On short songs the two cuts can be
@@ -762,6 +787,27 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cuts for a reader elsewhere are the song's own samples from where they say they start.
+    #[test]
+    fn cuts_are_the_music_at_either_end() {
+        let rate = 22_050;
+        let mut ends = Ends::new(rate);
+        let song: Vec<f32> = (0..rate as usize * 90).map(|i| i as f32).collect();
+        ends.feed(&song, 1);
+        let row = TrackAnalysis { duration_ms: 90_000, silence_start_ms: 500, silence_end_ms: 88_000, ..TrackAnalysis::default() };
+        let cuts = ends.cuts(&row);
+        assert_eq!(cuts.len(), 2);
+        for cut in &cuts {
+            let first = cut.from_ms * rate as i64 / 1000;
+            assert!((cut.x[0] as i64 - first).abs() <= rate as i64 / 500, "{:?} from {} ms: sample {}", cut.end, cut.from_ms, cut.x[0]);
+            assert!(cut.x.len() >= 30 * rate as usize);
+        }
+        assert_eq!(cuts[0].from_ms, 500);
+        assert!(*cuts[1].x.last().unwrap() as i64 <= 88 * rate as i64 + 100);
+        let half = TrackAnalysis { intro_grid_source: GRID_CHECKED, ..row };
+        assert_eq!(ends.cuts(&half).len(), 1, "one end left to look at");
+    }
 
     fn grid_only(grid: Option<EndGrid>) -> EndRead {
         EndRead { grid, ..EndRead::default() }

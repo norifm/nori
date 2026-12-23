@@ -148,8 +148,9 @@ const KEPT_GRIDS: usize = 8;
 impl Nori {
     /// Opens the databases in the origin's private file system (OPFS, through SQLite's
     /// sync-access-handle pool, which needs a Dedicated Worker); in memory where it cannot. `tell` gets
-    /// the session's reports as JSON; `wake` schedules the engine's next turn.
-    pub async fn open(tell: js_sys::Function, wake: js_sys::Function) -> Result<Nori, JsValue> {
+    /// the session's reports as JSON; `wake` schedules the engine's next turn; `hear` is given the ends of songs for the
+    /// rhythm model, which answers with `end_read`.
+    pub async fn open(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function) -> Result<Nori, JsValue> {
         std::panic::set_hook(Box::new(said_panic));
         let kept = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&Default::default(), true).await;
         if let Ok(pool) = &kept {
@@ -171,10 +172,10 @@ impl Nori {
         .map_err(error)?;
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
-        let _ = (tell, wake);
+        let _ = (tell, wake, hear);
         Ok(Nori {
             #[cfg(feature = "engine")]
-            live: play::Live::new(tell, wake),
+            live: play::Live::new(tell, wake, hear),
             app,
             stored,
             search: nori_core::search::SearchSession::new(),

@@ -9,12 +9,13 @@ case "${1:-}" in
   clippy) shift; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
-    # CI's wasm clippy, both modules, with web/build.sh's clang for the wasm C parts.
+    # CI's wasm clippy, both modules and the rhythm model's, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"
     wasm_clang || exit 1
     for f in "" --no-default-features; do
       python3 "$here/with-resource.py" build cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings
-    done ;;
+    done
+    python3 "$here/with-resource.py" build cargo clippy --target wasm32-unknown-unknown -p nori-web-rhythm -- -D warnings ;;
   # The iPod's host, without the desktop parts a workspace build turns on.
   ipod) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --all-targets -- -D warnings ;;
   android) shift; exec python3 "$here/with-resource.py" build ./gradlew :app:assembleDebug "$@" ;;

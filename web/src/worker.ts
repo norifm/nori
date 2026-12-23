@@ -3,10 +3,11 @@
 // port. Which module it runs (core or player) is the page's choice, in the worker's URL.
 
 import { failure } from "./errors";
+import type { End } from "./rhythm";
 
 type Module = {
   default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>;
-  Nori: { open(tell: (said: string) => void, wake: () => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
+  Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
 };
 
 const scope = self as unknown as Worker;
@@ -32,6 +33,45 @@ function wake() {
     woken = false;
     pump();
   });
+}
+
+/** The rhythm model's worker, started with the first song AutoMix wants read and let go when it has been idle. */
+let listener: Worker | undefined;
+let reading = 0;
+let resting: number | undefined;
+/** It cannot run here: not asked again. */
+let deaf = false;
+/** How long it is kept with nothing to read, ms: the next song's ends come minutes later. */
+const REST = 30_000;
+
+function hear(end: End) {
+  if (deaf) return;
+  clearTimeout(resting);
+  if (!listener) {
+    listener = new Worker(new URL("./rhythm.ts", import.meta.url), { type: "module" });
+    listener.onmessage = (e: MessageEvent) => {
+      if (e.data.failed) return unheard(e.data.failed);
+      reading--;
+      nori!.end_read(e.data.key, e.data.intro, e.data.read);
+      if (reading === 0) resting = setTimeout(rest, REST) as unknown as number;
+      wake();
+    };
+    listener.onerror = (e) => unheard(e.message);
+  }
+  reading++;
+  listener.postMessage(end, [end.x.buffer]);
+}
+
+function rest() {
+  listener?.terminate();
+  listener = undefined;
+  reading = 0;
+}
+
+function unheard(why: string) {
+  console.warn(`the rhythm model does not run here: ${why}`);
+  deaf = true;
+  rest();
 }
 
 function tell(said: string) {
@@ -63,7 +103,7 @@ const ready = (async () => {
     got();
     return new Promise<void>(() => {});
   }));
-  nori = await m.Nori.open(tell, wake);
+  nori = await m.Nori.open(tell, wake, hear);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
   void forgetPictures();
 })();

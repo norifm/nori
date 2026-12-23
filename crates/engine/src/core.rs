@@ -1328,7 +1328,14 @@ pub struct Analyses {
     pub(crate) models: Models,
     /// Songs measured as they arrive on the caller's turns, where there are no threads ([`Analyses::turn`]).
     steps: Option<Steps>,
+    /// Who reads the ends of a song measured as it came, where the rhythm model runs outside this module.
+    reader: std::sync::OnceLock<EndsReader>,
+    /// Ends read so and stored.
+    read: AtomicU64,
 }
+
+/// Given the ends of a song the rhythm model is to read; it answers with [`Analyses::end_read`].
+pub type EndsReader = Box<dyn Fn(&ItemKey, Vec<beats::Cut>) + Send + Sync>;
 
 impl Analyses {
     /// Over the profile `client` gives at each use (a profile switch replaces it).
@@ -1337,7 +1344,7 @@ impl Analyses {
     }
 
     fn made(client: Box<dyn Fn() -> Option<Arc<Client>> + Send + Sync>, steps: Option<Steps>) -> Arc<Analyses> {
-        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps })
+        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), read: AtomicU64::new(0) })
     }
 
     /// Over `client` for good.
@@ -1354,6 +1361,24 @@ impl Analyses {
     /// Measures a slice of the songs arriving, if one is due ([`Steps::turn`]): ms until the next is.
     pub fn turn(&self) -> Option<i64> {
         self.steps.as_ref()?.turn()
+    }
+
+    /// Has `reader` read the ends of each song measured as it comes while AutoMix is on. Set once, before the first song.
+    pub fn read_ends_by(&self, reader: EndsReader) {
+        let _ = self.reader.set(reader);
+    }
+
+    /// What the reader ([`Analyses::read_ends_by`]) found at `end` of `id`.
+    pub fn end_read(&self, id: &ItemKey, end: MixEnd, read: &beats::EndRead) {
+        let Some(client) = self.client() else { return };
+        if client.core().analysis_neural_store(id, end, read).is_ok() {
+            self.read.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Grows with each analysis stored as a song came or by a reader elsewhere: a plan may have changed.
+    pub fn news(&self) -> u64 {
+        self.measured_as_they_came() + self.read.load(Ordering::Relaxed)
     }
 
     /// The client the analyses work through now, if any.
@@ -1414,7 +1439,8 @@ impl Analyses {
             return None;
         }
         let expected_ms = core.session.song(id).map_or(0, |s| s.duration as i64 * 1000);
-        let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, stream: None, cpu_from: None };
+        let ends = self.reader.get().is_some() && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false);
+        let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, stream: None, keeps_ends: ends, ends: None, cpu_from: None };
         let listening = match &self.steps {
             Some(steps) => Some(Listening::on_turns(hint.map(str::to_string), Box::new(heard), steps)),
             None => Listening::start(hint.map(str::to_string), wait, Box::new(heard)),
@@ -1440,6 +1466,9 @@ struct AsItComes {
     analyses: Arc<Analyses>,
     expected_ms: i64,
     stream: Option<nori_core::automix::store::AnalysisStream>,
+    /// Its ends are kept for a reader elsewhere ([`Analyses::read_ends_by`]).
+    keeps_ends: bool,
+    ends: Option<Ends>,
     /// The decoder thread's CPU time at the start, for the log.
     cpu_from: Option<u64>,
 }
@@ -1451,10 +1480,13 @@ impl Heard for AsItComes {
         }
         let expected = self.expected_ms.max(0) as u64;
         self.stream.get_or_insert_with(|| nori_core::automix::store::AnalysisStream::new(rate, channels, expected)).feed_f32(samples);
+        if self.keeps_ends {
+            self.ends.get_or_insert_with(|| Ends::new(rate)).feed(samples, channels);
+        }
     }
 
     fn done(self: Box<Self>, whole: bool) {
-        let AsItComes { id, core, analyses, expected_ms, stream, cpu_from } = *self;
+        let AsItComes { id, core, analyses, expected_ms, stream, ends, cpu_from, .. } = *self;
         let stored = match stream {
             Some(stream) if whole => {
                 let a = core.analysis_finish_whole(&id, stream, expected_ms).ok().flatten();
@@ -1466,6 +1498,9 @@ impl Heard for AsItComes {
                     Some(t) => format!("analysed {id} as it came: {:.2} bpm (conf {:.2}, stab {:.2}){cpu}", t.bpm, t.bpm_confidence, t.stability),
                     None => format!("analysed {id} as it came: not stored: not the whole song, or too short"),
                 });
+                if let Some(((row, mut ends), read)) = a.as_ref().zip(ends).zip(analyses.reader.get()) {
+                    read(&id, ends.cuts(row));
+                }
                 a.is_some()
             }
             Some(_) => {

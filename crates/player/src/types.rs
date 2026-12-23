@@ -554,6 +554,7 @@ pub struct Rate {
 /// One beat at an end of a song, ms from the file's start: whether a bar starts on it, and whether it sits on an
 /// attack heard in the audio (else where a tracker put it).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Beat {
     pub at_ms: i64,
     pub downbeat: bool,

@@ -52,7 +52,7 @@ Linked into the Rust core (crates/core and the crates under it; every client unl
   ed25519-dalek (a plugin package's signature, crates/plugin-index; not the iPod) — Copyright (c)
     2017-2019 isis agora lovecruft, BSD-3-Clause
   pulldown-cmark (a plugin's readme, crates/plugin-index; not the iPod) — Copyright 2015 Google Inc., MIT
-  Beat detection (not the web, MIT text in android/app/src/main/assets/licences/MIT.txt)
+  Beat detection (MIT text in android/app/src/main/assets/licences/MIT.txt)
     half — Kathryn Long and contributors, MIT or Apache-2.0
     matrixmultiply — Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss", Copyright (c) 2021
       DutchGhost [constparse.rs], MIT or Apache-2.0

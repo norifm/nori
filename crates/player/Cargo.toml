@@ -19,7 +19,7 @@ std = ["dep:nori-time", "dep:rustfft", "dep:nori-stretch", "dep:wide", "dep:symp
 rust-codecs = ["std", "dep:opus-rs", "symphonia/vorbis", "symphonia/alac"]
 # Synthetic tracks with a known tempo and structure, and the simulated player in `sim`, for tests.
 synth = ["std"]
-# Nori's rhythm model for the ends of a song and its bundled weights: every client but the web.
+# Nori's rhythm model for the ends of a song and its bundled weights. The web links them in a module of their own (crates/web-rhythm).
 neural-beats = ["std", "dep:matrixmultiply"]
 
 [dependencies]

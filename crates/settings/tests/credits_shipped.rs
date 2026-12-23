@@ -33,7 +33,11 @@ fn every_credited_crate_ships() {
     // Each tree resolved side by side: cargo spends its time reading the workspace for each one.
     let trees: Vec<_> = std::thread::scope(|s| {
         let reading: Vec<_> = BUILDS.map(|(_, package, target, features)| s.spawn(move || tree(package, target, features))).into();
-        reading.into_iter().map(|t| t.join().unwrap()).collect()
+        // The web's rhythm model is a module of its own beside the player.
+        let rhythm = tree("nori-web-rhythm", "wasm32-unknown-unknown", "");
+        let mut trees: Vec<_> = reading.into_iter().map(|t| t.join().unwrap()).collect();
+        trees[1].extend(rhythm);
+        trees
     });
     for ((client, package, _, _), tree) in BUILDS.into_iter().zip(trees) {
         let missing: Vec<String> = credited_crates(client)
