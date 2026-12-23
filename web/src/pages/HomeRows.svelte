@@ -24,7 +24,7 @@
   }
 </script>
 
-<Page title={W.homeRowsPage} back ready={!!page.data} error={page.error}>
+<Page title={W.homeRowsPage} back ready={!!page.data} error={page.error} again={page.again}>
   {#each page.data ?? [] as sec (sec.id)}
     {@const rows = sec.rows.filter((r) => r.shown)}
     <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>

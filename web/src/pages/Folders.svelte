@@ -2,7 +2,7 @@
   // Music folders as a two-pane file explorer on wide windows (collapsible directory tree on the left,
   // breadcrumbs, subfolders and songs on the right), and a drill-down list on phones. Folder-level
   // playback and queue actions live in the right-click / long-press context menu.
-  import { read } from "../rpc";
+  import { read, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { folderMark } from "../state/menus";
@@ -19,7 +19,7 @@
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  const page = reading("folders", () => ({ kind: "folders" }), (asked) => read<{ folders: Folder[] }>(asked).then((p) => p.folders ?? []));
+  const page = reading("folders", () => ({ kind: "folders" }), (asked, shown: (part: Folder[]) => void) => readShowing<{ folders: Folder[] }>(asked, (p) => shown(p.folders ?? [])).then((p) => p.folders ?? []));
   const ordered = (items: Folder[]) => reversed ? [...items].reverse() : items;
   const roots = $derived(ordered(page.data ?? []));
   let find = $state("");
@@ -255,7 +255,7 @@
   });
 </script>
 
-<Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error}>
+<Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error} again={page.again}>
   {#if !ui.wide || !roots.length || !treeNodes.length}{@render bar()}{/if}
   {#if page.data && !roots.length}
     <Empty icon="folder" title={W.none.Folders} line={W.noneYet} />

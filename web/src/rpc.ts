@@ -177,11 +177,19 @@ export async function read<T = Record<string, unknown>>(ask_: Record<string, unk
   return JSON.parse(await ask<string>("read", JSON.stringify(ask_)));
 }
 
-/** [`read`], telling `shown` a long playlist's first pages as they come before the whole (the worker's
- * `read_showing`). */
-export async function readShowing<T = Record<string, unknown>>(ask_: Record<string, unknown>, shown: (part: T) => void): Promise<T> {
+/** [`read`], telling `shown` each page as it comes: what is kept of it at once, a long playlist's first pages,
+ * then the server's (the worker's `read_showing`). */
+export function readShowing<T = Record<string, unknown>>(ask_: Record<string, unknown>, shown: (part: T) => void): Promise<T> {
+  return askShowing<T>("read_showing", [JSON.stringify(ask_)], shown);
+}
+
+/** The worker's `call` (one ending in `_showing`), its JSON read; `shown` hears each answer before the last. */
+export async function askShowing<T>(call: string, args: unknown[], shown: (part: T) => void): Promise<T> {
   await callable();
-  return JSON.parse(await send<string>("read_showing", [JSON.stringify(ask_)], [], (p) => shown(JSON.parse(p as string) as T)));
+  let last: T;
+  const answer = await send<string>(call, args, [], (p) => shown((last = JSON.parse(p as string) as T)));
+  // Empty: the last one shown is the answer.
+  return answer ? (JSON.parse(answer) as T) : last!;
 }
 
 /** The complete search view, with any earlier matches sent to the same caller. */
@@ -206,12 +214,19 @@ export async function handFolder(id: string, files: unknown[]) {
   await ask("local_files", id, files);
 }
 
+/** Longest a new worker waits for a moment the old one has nothing left to answer, ms. */
+const SETTLE_MS = 6000;
+
 /** Replaces the worker with one over `b` while calls wait: the old one answers what it was asked and
  * goes, the new one opens the profile signed in last. */
 async function replace(b: Build, answered: boolean) {
   while (phase === "booting" || phase === "switching" || phase === "restarting") await gate;
   if (phase === "failed") throw workerFailure;
   if (phase !== "core" && phase !== "player") return;
+  // Calls go on to the old worker until it has answered them all, or a slow server's answer would hold up
+  // every page and press made meanwhile; for a while, as calls may never stop coming.
+  if (answered) await Promise.race([settled(), new Promise((r) => setTimeout(r, SETTLE_MS))]);
+  if (phase !== "core" && phase !== "player") return replace(b, answered);
   enter(answered ? "switching" : "restarting");
   if (answered) await settled();
   else dropWaiting(() => new Error("the worker stopped"));

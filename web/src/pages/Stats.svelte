@@ -67,7 +67,7 @@
   const TICKS = [0, 6, 12, 18, 23];
 </script>
 
-<Page title={W.listening} back ready={!!page.data} error={page.error}>
+<Page title={W.listening} back ready={!!page.data} error={page.error} again={page.again}>
   {#if choices}
     <div class="choices-bar">
       <span class="sources" use:underline={shownSource}>

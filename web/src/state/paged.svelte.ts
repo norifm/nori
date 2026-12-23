@@ -41,6 +41,7 @@ export function paged<Ask, T, Next>(top: string, asks: () => Ask, page: (ask: As
     get error() {
       return first.error;
     },
+    again: first.again,
     /** Whether pages follow. */
     get more() {
       return (read?.next ?? null) !== null;

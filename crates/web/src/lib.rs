@@ -1044,8 +1044,8 @@ impl Nori {
         pages::read(&client, &ask).await
     }
 
-    /// [`Self::read`], calling `shown` with the JSON of a long playlist's first pages as they come
-    /// (`pages::read_showing`).
+    /// [`Self::read`], calling `shown` with the JSON of each page as it comes, what is kept of it first; empty
+    /// when the last of them is the answer (`pages::read_showing`).
     pub async fn read_showing(&self, ask: String, shown: js_sys::Function) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         pages::read_showing(&client, &ask, |json| {
@@ -1078,8 +1078,9 @@ impl Nori {
     /// narrowed by `filter_json`): `{ albums, more }`, or null when none is to be read (one on its way, or the
     /// last in). `first` reads the grid from its first page again. A page that failed is read again with the next call.
     /// `scope_json`: the genre or the decade a page's grid is locked to (`browse::scoped`).
+    /// What is kept of the page goes to `shown` first, as its JSON.
     #[allow(clippy::too_many_arguments, reason = "each part of the grid's ask, as the page passes it")]
-    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool, scope_json: Option<String>) -> Result<String, JsValue> {
+    pub async fn album_page_showing(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool, scope_json: Option<String>, shown: js_sys::Function) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let filter = library_filter(filter_json)?.unwrap_or_default();
         let filter = match library_filter(scope_json)? {
@@ -1100,7 +1101,10 @@ impl Nori {
                 None => return Ok("null".into()),
             }
         };
-        let read = pages::album_page(&client, sort, reversed, favorites, offset, filter).await;
+        let mut each = |v: &Value| {
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
+        };
+        let read = pages::album_page(&client, sort, reversed, favorites, offset, filter, &mut each).await;
         let mut grids = self.grids.borrow_mut();
         let pages = grids.iter_mut().find(|(l, _)| *l == list).map(|(_, p)| p);
         match read {
@@ -1638,12 +1642,16 @@ impl Nori {
         Value::from(out).to_string()
     }
 
-    /// Page `offset` of Home row `row`'s full view (`pages::home_row_page`), for a row the profile shows.
-    pub async fn home_row_page(&self, row: String, offset: u32) -> Result<String, JsValue> {
+    /// Page `offset` of Home row `row`'s full view (`pages::home_row_page`), for a row the profile shows; what
+    /// is kept of it goes to `shown` first.
+    pub async fn home_row_page_showing(&self, row: String, offset: u32, shown: js_sys::Function) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
         let prefs = self.app.settings.current().unwrap_or_default();
         let row = nori_core::browse::home_rows_shown(prefs.home_rows, self.rules().account).into_iter().find(|r| format!("{r:?}") == row).ok_or_else(|| error(format!("no home row {row}")))?;
-        pages::home_row_page(&client, row, offset).await.map(|v| v.to_string())
+        pages::home_row_page(&client, row, offset, |json| {
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&json));
+        })
+        .await
     }
 
     /// Home's "For you" (`pages::mixes`), on the season's paper for the date, zone and `system_dark` as

@@ -465,7 +465,7 @@ impl Handle {
 enum HomeCame {
     Feed(Result<Option<Vec<FeedShelf>>, NetError>),
     /// The shelf's place, and its page where it differs from the one kept.
-    Shelf(usize, Result<Option<Page>, NetError>),
+    Shelf(usize, Box<Result<Option<Page>, NetError>>),
 }
 
 /// [`Handle::read_home`] on the calling thread.
@@ -517,7 +517,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
         for (at, shelf) in shelves.iter().enumerate() {
             if let Some(read) = shelf_read(shelf) {
-                asks.push(Box::pin(async move { HomeCame::Shelf(at, client.read_refreshed(read).await) }));
+                asks.push(Box::pin(async move { HomeCame::Shelf(at, Box::new(client.read_refreshed(read).await)) }));
             }
         }
         // With nothing kept, a shelf that comes before the sources' Homes waits for them, as the page does.
@@ -551,7 +551,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
                     }
                 }
                 HomeCame::Shelf(at, answer) => {
-                    let (page, r) = match answer {
+                    let (page, r) = match *answer {
                         Ok(page) => (page, Ok(())),
                         Err(e) => (None, Err(e)),
                     };

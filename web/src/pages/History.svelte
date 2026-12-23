@@ -25,7 +25,7 @@
   }
 </script>
 
-<Page title={W.history} back sketch="Songs" ready={!!page.rows} error={page.error}>
+<Page title={W.history} back sketch="Songs" ready={!!page.rows} error={page.error} again={page.again}>
   {#snippet head()}
     <span class="actions">
       <a class="text-action" href={href("stats")}>{W.listeningStats}</a>

@@ -63,6 +63,8 @@
 
   /** Longest a start waits for a new build to arrive, ms: on a slow network the page starts as it is. */
   const UPDATE_WAIT_MS = 8000;
+  /** Longest a start waits to learn whether there is one, ms. */
+  const UPDATE_CHECK_MS = 1500;
 
   /** Whether `worker`, installing or waiting, is ready to take over within the wait. */
   function installed(worker: ServiceWorker): Promise<boolean> {
@@ -85,8 +87,9 @@
     const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => void console.warn("No service worker", e));
     if (!reg) return false;
     facts.serviceWorker = true;
-    // Offline the running build goes on.
-    await reg.update().catch(() => {});
+    // Offline the running build goes on, and on a network that drops the check: a build found later takes over
+    // at the next start.
+    if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), new Promise((r) => setTimeout(r, UPDATE_CHECK_MS))]);
     const next = reg.installing ?? reg.waiting;
     if (!next || !navigator.serviceWorker.controller || !(await installed(next))) return false;
     const taken = new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }));
@@ -442,7 +445,7 @@
   /** Whether `at` answers as a Subsonic server: any answer of its API, signed in or not. */
   async function isServer(at: string): Promise<boolean> {
     try {
-      const answer = await fetch(`${at}/rest/ping?f=json`);
+      const answer = await fetch(`${at}/rest/ping?f=json`, { signal: AbortSignal.timeout(5000) });
       return "subsonic-response" in ((await answer.json()) as object);
     } catch {
       return false;

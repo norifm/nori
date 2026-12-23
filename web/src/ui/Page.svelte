@@ -7,7 +7,7 @@
 <script lang="ts">
   // A page: its big title (with a way back where it is not a top page, and its own controls beside),
   // then what it shows. While it reads, its sketch stands in (bare lines for a page of words).
-  // If the read failed, it says why. `narrow`: on a wide window, the page stands in one column centered in
+  // If the read failed, it says why, and `again` reads it anew: on a press, and as the browser is back online. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
   import { tick, type Snippet } from "svelte";
@@ -26,7 +26,7 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel, error, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel, error, again, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; again?: () => void; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   const looksIn = $derived(findLabel ?? W.findIn(section ? W.librarySections[section] : title));
   const waiting = $derived(libraryPage || section ? remote.libraryWaits : null);
@@ -35,6 +35,12 @@
     // Albums starts its read inside the grid. While the owner is unavailable the grid
     // stays unmounted, but drawing this page must still let the player start.
     if (waiting) void shown();
+  });
+  $effect(() => {
+    if (!error || !again) return;
+    const back = again;
+    addEventListener("online", back);
+    return () => removeEventListener("online", back);
   });
   let connecting = $state(false);
   async function connect() {
@@ -159,11 +165,16 @@
         <a class="pill quiet" href="#/devices">{W.yourDevices}</a>
       {/if}
     </div>
-  {:else if !waiting && error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
+  {:else if !waiting && error}
+    <div class="empty" role="status">
+      {typeof error === "string" ? error : W.pageFailed(error)}
+      {#if again}<br /><button class="pill again" id="page-again" onclick={again}>{W.tryAgain}</button>{/if}
+    </div>
   {:else if !waiting && ready}{@render children()}{/if}
 {/snippet}
 
 <style>
+  .again { margin-top: 16px; }
   .library-wait { max-width: 46ch; margin-inline: auto; }
   .library-wait :is(a, button) { margin-top: 16px; }
 

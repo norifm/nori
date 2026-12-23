@@ -6,7 +6,8 @@
   // name or artist has it (the core's `filter_rows`). `head` goes above (a page's places and orders). `scope`:
   // the genre or the decade a page locks the grid to.
   import type { Snippet } from "svelte";
-  import { ask } from "../rpc";
+  import { untrack } from "svelte";
+  import { ask, askShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { itemHref, itemKey } from "../state/route.svelte";
@@ -24,15 +25,21 @@
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
   const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
-  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope))) as { albums?: Album[]; more: boolean } | null;
+  type GridPage = { albums?: Album[]; more?: boolean } | null;
+  const page = (first: boolean, shown: (part: GridPage) => void = () => {}) =>
+    askShowing<GridPage>("album_page_showing", [list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope)], shown);
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
-  const first = reading(top, () => top, () => page(true));
+  const first = reading(top, () => top, (_, shown: (part: GridPage) => void) => page(true, shown));
   /** The pages after the first. */
   let rest = $state.raw<Album[]>([]);
   $effect(() => {
     const p = first.data;
-    rest = [];
+    // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
+    // short would lose the place in it.
+    const before = untrack(() => rest.length);
+    let read: Album[] = [];
+    if (!p?.more) rest = read;
     let gone = false;
     void (async () => {
       // An album the server moved between two pages comes once.
@@ -47,8 +54,9 @@
         const fresh = (next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
         // A page of none but those seen: the server ignores the offset, and would send it without end.
         if (next.albums?.length && !fresh.length) return;
-        rest = [...rest, ...fresh];
+        read = [...read, ...fresh];
         more = next.more;
+        if (read.length >= before || !more) rest = read;
       }
     })();
     return () => {

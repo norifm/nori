@@ -1,7 +1,7 @@
 <script lang="ts">
   // One of Home's rows in full, as the core pages it (`home_row_page`): first what its shelf shows, in its
   // order, then a page after another once that is in (albums, or songs as a list); or its playlists, whole.
-  import { ask } from "../rpc";
+  import { askShowing } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { itemKey, route } from "../state/route.svelte";
   import type { Album, Playlist, Song } from "../state/types";
@@ -12,10 +12,10 @@
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  type RowPage = { albums?: Album[]; playlists?: Playlist[]; songs?: Song[]; more: boolean } | null;
+  type RowPage = { albums?: Album[]; playlists?: Playlist[]; songs?: Song[]; more?: boolean } | null;
   const name = $derived(route.arg);
-  const page = (offset: number) => ask<string>("home_row_page", route.arg, offset).then((p) => JSON.parse(p) as RowPage);
-  const first = reading("row", () => name, () => page(0));
+  const page = (offset: number, shown: (part: RowPage) => void = () => {}) => askShowing<RowPage>("home_row_page_showing", [route.arg, offset], shown);
+  const first = reading("row", () => name, (_, shown: (part: RowPage) => void) => page(0, shown));
   /** The pages after the first. */
   let rest = $state.raw<Album[]>([]);
   let restSongs = $state.raw<Song[]>([]);
@@ -53,7 +53,7 @@
   const songs = $derived([...(first.data?.songs ?? []), ...restSongs]);
 </script>
 
-<Page libraryPage title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error}>
+<Page libraryPage title={W.homeRows[name] ?? name} back sketch="Albums" ready={!!first.data || first.data === null} error={first.error} again={first.again}>
   {#if first.data?.playlists}<Cards playlists={first.data.playlists} />
   {:else if songs.length}<SongList {songs} />
   {:else if albums.length}<Cards {albums} />

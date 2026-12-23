@@ -19,7 +19,7 @@
   const songs = $derived(mix?.songs ?? []);
 </script>
 
-<Page back sketch="Mix" ready={page.data !== undefined} error={page.error}>
+<Page back sketch="Mix" ready={page.data !== undefined} error={page.error} again={page.again}>
   {#if mix}
     <Hero cover={mix.covers[0]} mosaic={mix.covers.length >= 4 ? mix.covers : undefined} title={W.mixNames[mix.name] ?? mix.name} fallback="sparks" item={itemMark("mix", id, { title: W.mixNames[mix.name] ?? mix.name, cover: mix.covers[0] }, { source: null })} label={songs.length ? W.listCaption(songs.length, mix.seconds) : ""} playable={songs.length > 0} page={{ kind: "Mix", id }} onplay={(s) => void player.play(songs, 0, s, "Mix", id)}>
       {#snippet actions()}

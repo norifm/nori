@@ -75,7 +75,7 @@
   }
 </script>
 
-<Page bind:find findLabel={W.findIn(W.songs)} section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error}>
+<Page bind:find findLabel={W.findIn(W.songs)} section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error} again={page.again}>
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />

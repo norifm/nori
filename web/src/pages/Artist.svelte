@@ -4,7 +4,7 @@
   // releases by kind as the core grouped them (`release_groups`), a shelf each; then the songs its provider
   // lists, and its about part (the core's `ArtistAbout`): the biography with where to read on, and the similar
   // artists at its foot. Its head shows at once from what the card that opened it knew (`known`).
-  import { ask, read } from "../rpc";
+  import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
   import { reading, sealed } from "../state/library.svelte";
@@ -29,15 +29,21 @@
   const artistKey = $derived(itemKey(id, { source }));
   /** The about part read last, by the artist it is of. */
   let aboutRead = $state.raw<About & { of: string }>();
+  type ArtistRead = { artist: Artist; picture?: string; albums: Album[]; songs: Song[]; few: number; groups: Group[]; releaseSongs: number | null; filling: boolean };
+  type Shown = ArtistRead & { tools: string[] };
   const page = reading(
     "artist",
     () => ({ id, source }),
-    async (asked) => {
-      const d = await read<{ artist: Artist; picture?: string; albums: Album[]; songs: Song[]; few: number; groups: Group[]; releaseSongs: number | null; filling: boolean }>({ kind: "artist", ...asked });
-      // After the page: a provider answers both from one read of the artist. A page without it is still the page.
+    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
+      const tools = async (d: ArtistRead) => ({ ...d, tools: JSON.parse(await ask<string>("page_actions", "Artist", d.songs.length, asked.id)) as string[] });
+      // With the page: a provider answers both from one read of the artist. A page without it is still the page.
       const of = itemKey(asked.id, asked);
-      void read<About>({ kind: "artistAbout", ...asked }).then((a) => of === artistKey && (aboutRead = { ...a, of }), () => {});
-      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Artist", d.songs.length, asked.id)) as string[] };
+      const about = (a: About) => of === artistKey && (aboutRead = { ...a, of });
+      void readShowing<About>({ kind: "artistAbout", ...asked }, about).then(about, () => {});
+      let whole = false;
+      const d = await tools(await readShowing<ArtistRead>({ kind: "artist", ...asked }, (part) => void tools(part).then((t) => !whole && shown(t))));
+      whole = true;
+      return d;
     },
   );
   const data = $derived(page.data);
@@ -71,7 +77,7 @@
   });
 </script>
 
-<Page libraryPage back sketch="Artist" ready={!!a} error={page.error}>
+<Page libraryPage back sketch="Artist" ready={!!a} error={page.error} again={page.again}>
   {#if a}
     <ArtistHead id={a.id} name={a.name} cover={a.cover} picture={data?.picture} source={a.source} onplay={(s) => void player.playWhole("artist", id, s, a)}>
       {#snippet actions()}
