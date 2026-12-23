@@ -527,7 +527,8 @@ impl BassCorrelation {
     }
 }
 
-/// A low- or high-pass sweep on one deck, two cascaded Butterworth sections per channel.
+/// A low- or high-pass sweep on one deck, one Butterworth section per channel: a steeper edge moving through a song is
+/// heard as an edge going by. The bass swap takes the bass itself out.
 #[derive(Clone, Copy)]
 struct SweepFilter {
     span: Span,
@@ -535,7 +536,7 @@ struct SweepFilter {
     to: f64,
     low: bool,
     coef: Coef,
-    state: [[[f64; 2]; MAX_CHANNELS]; 2],
+    state: [[f64; 2]; MAX_CHANNELS],
     /// Where the filter comes on, at its first cutoff until the sweep starts: the sweep's start, or where an incoming
     /// deck comes in before it.
     on_from: u64,
@@ -560,7 +561,7 @@ impl SweepFilter {
             to,
             low,
             coef: Coef::pass(rate, from, low),
-            state: [[[0.0; 2]; MAX_CHANNELS]; 2],
+            state: [[0.0; 2]; MAX_CHANNELS],
             on_from: span.start,
             entry_from: span.start,
             whole_on: false,
@@ -577,7 +578,10 @@ impl SweepFilter {
     }
 
     fn retune(&mut self, rate: f64, p: u64) {
-        self.coef = Coef::pass(rate, self.from * (self.to / self.from).powf(self.span.progress(p)), self.low);
+        // Off slowly and home slowly: a cutoff that starts or stops at full speed is heard as an edge.
+        let x = self.span.progress(p);
+        let eased = x * x * (3.0 - 2.0 * x);
+        self.coef = Coef::pass(rate, self.from * (self.to / self.from).powf(eased), self.low);
     }
 
     /// How much of the filtered signal is heard at frame `p`; retunes every [`SWEEP_STEP`] frames until the sweep
@@ -601,7 +605,7 @@ impl SweepFilter {
         let wet = self.wet(rate, entry, p);
         if wet > 0.0 {
             for (c, x) in x.iter_mut().enumerate() {
-                let y = self.coef.run2(&mut self.state, c, *x);
+                let y = self.coef.run(&mut self.state[c], *x);
                 *x = *x * (1.0 - wet) + y * wet;
             }
         }
@@ -609,21 +613,17 @@ impl SweepFilter {
 
     /// Runs a stereo chunk `[p0..p0 + buf.len()]` in registers; retunes every [`SWEEP_STEP`] frames.
     fn run_stereo_run(&mut self, rate: f64, entry: u64, p0: u64, buf: &mut [[f64; 2]]) {
-        let mut s00 = [self.state[0][0][0], self.state[0][1][0]];
-        let mut s01 = [self.state[0][0][1], self.state[0][1][1]];
-        let mut s10 = [self.state[1][0][0], self.state[1][1][0]];
-        let mut s11 = [self.state[1][0][1], self.state[1][1][1]];
+        let mut s0 = [self.state[0][0], self.state[1][0]];
+        let mut s1 = [self.state[0][1], self.state[1][1]];
         for (k, x) in buf.iter_mut().enumerate() {
             let wet = self.wet(rate, entry, p0 + k as u64);
             if wet > 0.0 {
-                let y = self.coef.run_stereo(&mut s00, &mut s01, *x);
-                let y = self.coef.run_stereo(&mut s10, &mut s11, y);
+                let y = self.coef.run_stereo(&mut s0, &mut s1, *x);
                 let dry = 1.0 - wet;
                 *x = [x[0] * dry + y[0] * wet, x[1] * dry + y[1] * wet];
             }
         }
-        (self.state[0][0], self.state[0][1]) = ([s00[0], s01[0]], [s00[1], s01[1]]);
-        (self.state[1][0], self.state[1][1]) = ([s10[0], s11[0]], [s10[1], s11[1]]);
+        (self.state[0], self.state[1]) = ([s0[0], s1[0]], [s0[1], s1[1]]);
     }
 }
 
@@ -632,6 +632,8 @@ impl SweepFilter {
 struct Equalizer {
     /// When each band moves, and how much of it is left at its lowest: low, mid and high.
     bands: [Option<(Span, f64)>; 3],
+    /// Which bands the other deck moves as well.
+    handed: [bool; 3],
     incoming: bool,
     /// [low or high][section][channel].
     state: [[[[f64; 2]; MAX_CHANNELS]; 2]; 2],
@@ -656,19 +658,21 @@ impl Default for Knobs {
 }
 
 impl Equalizer {
-    fn new(eq: DeckEq, incoming: bool, span: impl Fn(crate::types::Window) -> Span) -> Option<Self> {
+    fn new(eq: DeckEq, other: Option<DeckEq>, incoming: bool, span: impl Fn(crate::types::Window) -> Span) -> Option<Self> {
         let [low, mid, high] = eq.bands();
         let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
         let bands = [band(low, EQ_KILL_DB[0]), band(mid, EQ_KILL_DB[1]), band(high, EQ_KILL_DB[2])];
-        bands.iter().any(Option::is_some).then_some(Equalizer { bands, incoming, state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2] })
+        bands.iter().any(Option::is_some).then_some(Equalizer { bands, handed: other.map_or([false; 3], |o| o.bands().map(|b| b.is_some())), incoming, state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2] })
     }
 
     fn knobs(&self, rate: f64, p: u64) -> Knobs {
-        // Quarter sines: a band handed from one deck to the other over one window keeps its power.
-        let [low, mid, high] = self.bands.map(|b| b.map_or(1.0, |(span, floor)| {
-            let x = span.progress(p);
-            1.0 - (1.0 - floor) * (1.0 - (if self.incoming { x } else { 1.0 - x } * PI / 2.0).sin())
-        }));
+        // Quarter sines: a band handed from one deck to the other over one window keeps its power. One that only leaves
+        // or comes back moves evenly in dB, off slowly and home slowly.
+        let gain = |k: usize| self.bands[k].map_or(1.0, |(span, floor)| {
+            let x = if self.incoming { span.progress(p) } else { 1.0 - span.progress(p) };
+            if self.handed[k] { 1.0 - (1.0 - floor) * (1.0 - (x * PI / 2.0).sin()) } else { floor.powf(1.0 - x * x * (3.0 - 2.0 * x)) }
+        });
+        let [low, mid, high] = [gain(0), gain(1), gain(2)];
         // A shelf's middle moves away from the band it leaves alone as it cuts deeper, as in `swap_section`.
         let section = |gain: f64| (gain.sqrt(), gain.sqrt().cbrt());
         let ((low, down), (high, up)) = (section(low / mid), section(high / mid));
@@ -1426,7 +1430,7 @@ impl Mixer {
             let (s, by) = (window(w.start_ms, w.end_ms), len.saturating_sub(entry));
             Span { start: s.start.min(by), end: s.end.min(by) }
         };
-        self.eq = [p.out_eq.and_then(|e| Equalizer::new(e, false, |w| window(w.start_ms, w.end_ms))), p.in_eq.and_then(|e| Equalizer::new(e, true, back))];
+        self.eq = [p.out_eq.and_then(|e| Equalizer::new(e, p.in_eq, false, |w| window(w.start_ms, w.end_ms))), p.in_eq.and_then(|e| Equalizer::new(e, p.out_eq, true, back))];
         let processed = [&self.high_pass, &self.low_pass, &self.in_high_pass, &self.in_low_pass].iter().any(|f| f.is_some()) || self.highs_in.is_some() || self.duck.is_some() || self.mid_dip.is_some() || self.eq.iter().any(Option::is_some);
         self.meter = processed.then(|| Meter::new(rate, p.bass_swap.map(|_| cut)));
         self.send_ramp = frames(SEND_RAMP_MS).max(1);
@@ -3048,7 +3052,7 @@ mod tests {
         p.in_high_pass = Some(Sweep { start_ms: 0, end_ms: 600, from_hz: 1_200.0, to_hz: 20.0 });
         let (zeros, bass) = (vec![0f32; 48000], sine(60.0, 48000));
         let y = mix(&p, &zeros, &bass);
-        assert!(rms(&y[4800..9600]) / rms(&bass) < 0.01, "60 Hz held out early: {}", rms(&y[4800..9600]) / rms(&bass));
+        assert!(rms(&y[4800..9600]) / rms(&bass) < 0.02, "60 Hz held out early: {}", rms(&y[4800..9600]) / rms(&bass));
         // Open at 600 ms, faded out by 650 ms: the deck is then untouched.
         assert_eq!(&y[31200..], &bass[31200..]);
         let jump = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
@@ -3159,7 +3163,7 @@ mod tests {
         p.in_high_pass = Some(Sweep { start_ms: 1000, end_ms: 2000, from_hz: 2_400.0, to_hz: 20.0 });
         let thin = mix(&p, &zeros, &tone);
         let held = rms(&thin[9600..43200]) / rms(&whole[9600..43200]);
-        assert!(held < 0.01, "300 Hz held out before the sweep: {held}");
+        assert!(held < 0.02, "300 Hz held out before the sweep: {held}");
         let jump = thin.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         assert!(jump < 0.5 * 2.0 * std::f32::consts::PI * 300.0 / 48000.0 * 1.2, "no clicks: {jump}");
     }
