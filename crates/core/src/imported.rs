@@ -162,7 +162,7 @@ impl Client {
         for (source, owner) in owners {
             for (mixed, id) in owner.core.imports_due(before).unwrap_or_default() {
                 let playlist = crate::Playlist { id, mixed, source: (!mixed).then(|| source.clone()).flatten(), ..Default::default() };
-                match self.clone().import_update(playlist, false).await {
+                match nori_tasks::background(self.clone().import_update(playlist, false)).await {
                     Ok(ImportUpdated::Done { added, removed, .. }) if added + removed > 0 => changed += 1,
                     Ok(_) => {}
                     Err(e) => crate::alog::info(&format!("imported playlist not updated: {e}")),

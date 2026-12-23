@@ -1278,6 +1278,8 @@ class PlaybackService : MediaLibraryService() {
     /** [takeUp]'s step 4: the profile's saved queue read and installed. */
     private suspend fun restore(key: String, core: dev.nori.music.ffi.Core) {
         val q = withContext(saves) { core.loadQueue() }
+        // Making a long one's items takes a while: not on the main thread, as the app opens.
+        val items = withContext(Dispatchers.Default) { resumed(q) }
         if (key != nori.settings.value.activeServerId) return
         // Installed while it was read: that queue is this profile's.
         if (held(key, core)) return
@@ -1287,7 +1289,8 @@ class PlaybackService : MediaLibraryService() {
         // before (or a play pressed on nothing) left it at. The core keeps the index inside the queue it
         // hands back.
         player.pause()
-        controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong())
+        takeModes(q)
+        controls.setMediaItems(items, q.index.toInt(), q.positionMs.toLong())
         readyForCar()
         scope.launch {
             dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
@@ -1314,17 +1317,26 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * The saved queue [q] as the player's items, with the page it was started from (so that page still
-     * answers for it), and its shuffle and repeat set on the player: the play order rides on the first item
-     * (MediaItems.shuffled) and each song's mark on it (MediaItems.queued), so the core takes them as they were.
+     * answers for it). Its shuffle and repeat are set on the player apart
+     * ([takeModes]): the play order rides on the first item (MediaItems.shuffled) and each song's mark on it (MediaItems.queued), so the core takes them as they were.
      */
     private fun resumed(q: dev.nori.music.ffi.model.PlayQueue): List<MediaItem> {
-        controls.shuffleModeEnabled = q.order != null
-        controls.repeatMode = q.repeat.toInt()
         val hands = dev.nori.music.ffi.queue.queueSavedHands(q.songs.size.toUInt(), q.queued, q.auto)
         val made = held(q.songs).mapIndexed { i, item -> if (hands[i] == Hand.NO) item else item.queued(hands[i]) }.toMutableList()
         val order = q.order
         if (order != null && made.isNotEmpty()) made[0] = made[0].shuffled(order.map { it.toInt() }.toIntArray())
         return startedFrom(made, q.origin)
+    }
+
+    /** [resumed], and [q]'s shuffle and repeat set on the player. */
+    private fun taken(q: dev.nori.music.ffi.model.PlayQueue): List<MediaItem> {
+        takeModes(q)
+        return resumed(q)
+    }
+
+    private fun takeModes(q: dev.nori.music.ffi.model.PlayQueue) {
+        controls.shuffleModeEnabled = q.order != null
+        controls.repeatMode = q.repeat.toInt()
     }
 
     /**
@@ -1528,7 +1540,7 @@ class PlaybackService : MediaLibraryService() {
                 ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
             dev.nori.music.NoriLog.i("session: ${controller.packageName} asks what resumes${if (isForPlayback) ", to play it" else ""}: saved song ${q.index} (${q.songs.getOrNull(q.index.toInt())?.id}) of ${q.songs.size}")
             // Asked only to show what would play (the system's media controls), the player is left as it is.
-            val items = if (isForPlayback) resumed(q) else startedFrom(held(q.songs), q.origin)
+            val items = if (isForPlayback) taken(q) else startedFrom(held(q.songs), q.origin)
             MediaSession.MediaItemsWithStartPosition(items, q.index.toInt(), q.positionMs.toLong())
         }
 
@@ -1617,7 +1629,7 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun spoken(query: String, extras: Bundle?): MediaSession.MediaItemsWithStartPosition {
         if (query.isBlank()) {
             val q = withContext(saves) { runCatching { nori.core.loadQueue() }.getOrNull() }
-            if (q != null && q.songs.isNotEmpty()) return MediaSession.MediaItemsWithStartPosition(resumed(q), q.index.toInt(), q.positionMs.toLong())
+            if (q != null && q.songs.isNotEmpty()) return MediaSession.MediaItemsWithStartPosition(taken(q), q.index.toInt(), q.positionMs.toLong())
         }
         val tiles = withContext(Dispatchers.IO) { runCatching { nori.core.mixCards(nori.settings.effective.value.tasteModel) }.getOrDefault(emptyList()) }
         val mix = if (query.isBlank()) tiles.firstOrNull { it.name == dev.nori.music.ffi.library.MixName.QUICK_PICKS } ?: tiles.firstOrNull()

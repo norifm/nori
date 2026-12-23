@@ -82,7 +82,8 @@ the entries the import added. See `nori_library::imported` and `crates/core/src/
   removals. Editable imported playlists expose **Sync** through `PageAction::Update`.
 - **Automatic sync** runs on foreground entry (`in_sight(true)`) when `updateImports` is enabled
   and at least a day has passed since the last sync. `Handle::imports_update` adds matches and
-  defers unresolved entries to the next manual sync. Before applying an answer from
+  defers unresolved entries to the next manual sync. It looks for songs missed before in the offline
+  index each time, and searches the source for them once a week. Before applying an answer from
   `ImportUpdated::Done::ask`, check that the entry at that index hasn't changed.
 
 ### Radios and autofill

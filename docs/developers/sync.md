@@ -393,7 +393,8 @@ A message larger than the server passes (`PAYLOAD_MOST`, its 64 KiB frame less a
 in parts, each sealed apart (`Sealed::Part`) with the message's random id, its index and how many there
 are. The server passes a sender's frames in order, so a device takes a member's parts in order and
 drops the message when one is missing; a later message comes whole again. A message taken in parts is
-at most 4 MiB, what the server passes from one device in a minute.
+at most 4 MiB, what the server passes from one device in a minute. A queue handed over with more songs than
+fit goes as the part around the one playing (`remote::fitted`).
 
 `Session::reset` is Unpair this device: the device says goodbye, makes a new key and starts a group of its
 own. Its profiles and their sync stay. `reset_notice` gives the confirmation its data: how many devices
@@ -738,7 +739,8 @@ Remote control sends playback updates only when something changes.
   a single delayed packet from holding up all three samples. A moving playhead carries the offset
   in `DeviceState::sync_us`. A stationary playhead needs no correction when a better clock sample
   arrives. Listening along in a jam uses a separate clock.
-- A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
+- A command and its answer are a message each. A device that opens a mirror asks the queue's pages once, and
+  again after an edit: until they are in, it shows the queue as it was, with the revision its places are of.
 - Other profiles need to know whether a device is playing. When every peer supports it, a message
   reaching the whole group carries this bit alongside the player state. This includes a message
   directed to the only other device. Otherwise the player sends the update separately within 50 ms.

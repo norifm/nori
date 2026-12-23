@@ -183,7 +183,7 @@ pub struct QueueShown {
     pub mirrored: bool,
     pub jam: bool,
     /// Another device's rows as numbered there (`Mirror::rows_rev`); 0 for this device's own.
-    rows_rev: u64,
+    pub rows_rev: u64,
 }
 
 impl QueueShown {

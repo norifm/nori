@@ -324,6 +324,26 @@ val LocalAsked = staticCompositionLocalOf<androidx.compose.runtime.State<Set<Str
 /** Whether the lyrics keep the screen on (LyricsView), so burn-in protection covers them too. */
 val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.MutableState<Boolean>> { androidx.compose.runtime.mutableStateOf(false) }
 
+/** The view models of each session's pages, apart: another profile opened, the last one's go with its pages. */
+internal class SessionPages : androidx.lifecycle.ViewModel() {
+    private val stores = HashMap<Any, androidx.lifecycle.ViewModelStore>()
+
+    fun of(session: Any) = stores.getOrPut(session) { androidx.lifecycle.ViewModelStore() }
+
+    fun end(session: Any) { stores.remove(session)?.clear() }
+
+    override fun onCleared() = stores.keys.toList().forEach(::end)
+}
+
+/** Where [session]'s pages keep their view models: through a change of configuration, and no longer than it shows. */
+@Composable
+private fun pagesOf(session: Any): androidx.lifecycle.ViewModelStore {
+    val pages: SessionPages = viewModel()
+    val activity = androidx.activity.compose.LocalActivity.current
+    androidx.compose.runtime.DisposableEffect(session) { onDispose { if (activity?.isChangingConfigurations != true) pages.end(session) } }
+    return remember(session) { pages.of(session) }
+}
+
 /**
  * [launchRoute] is what the activity was asked for from outside - a tap on the download notification, or
  * a launcher shortcut: a screen, or a shuffle to start - set on launch or on a new intent, and cleared
@@ -360,7 +380,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 .padding(top = with(LocalDensity.current) { noticeRoom.intValue.toDp() }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
-        ) { (loggedIn, _, guest, kind, unopened) ->
+        ) { session ->
+        val (loggedIn, _, guest, kind, unopened) = session
         if (!loggedIn) {
             WelcomePages(settings, launchRoute)
             return@Crossfade
@@ -384,6 +405,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         if (guest) androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { remote.watch(true); onPauseOrDispose { remote.watch(false) } }
         val asked = remote.asked.collectAsStateWithLifecycle()
 
+        val pagesKept = pagesOf(session)
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
         val sheetScope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
@@ -707,7 +729,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               ) {
                 // One for every plugin page: an install asked for on one is the same install on the others.
                 val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
-                PageStack(controller, pages, home) {
+                PageStack(controller, pages, home, pagesKept) {
                     page("home") { HomeScreen(actions, settings) }
                     page("home/{row}") { entry ->
                         val row = entry.arguments!!.getString("row")!!

@@ -431,7 +431,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | A list read a page at a time | `paged::Paged` | The same |
 | An artist page's about part, read after the page | `Read::ArtistAbout`, then `pages::ArtistAbout::of` | `PageAsk::ArtistAbout` |
 | An artist page's top songs | `library::artist_top_songs` | Android only |
-| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown` | `search_typed`, `search_server` |
+| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown` | `search_typed` (`search_typed_soon` on the thread that draws), `search_server` |
 | A search sent (Enter) or a result of it used | `Core::search_remember_recent` | `Handle::search_used` |
 | What an empty search offers | `Core::genre_tiles(search_genres_shown())`, `Core::browse_decades`; a decade's songs, `Core::decade_songs` | `PageAsk::Browse`, `PageAsk::Decades`, `PageAsk::Decade` |
 | Search results | `SearchView::layout`, `kinds` and `kind`. A section with `more` opens the full list for that kind. | `search_pick` |
@@ -453,7 +453,7 @@ request. Retry a failed page on the next request so the list doesn't end prematu
 
 `SearchSession::ask_each` searches sources and playlists together. Show local matches on each
 keystroke, query the server after typing pauses and cancel superseded requests. Replace partial
-results with the complete result in profile order. Use the core's layout for **All** and the
+results with the complete result in profile order. Until a new query has an answer, keep showing the last one. Use the core's layout for **All** and the
 individual filters. A new query starts on **All**.
 
 Record a recent search only on submission or when the user opens or plays a result. Playing

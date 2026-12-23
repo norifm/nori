@@ -739,13 +739,13 @@ impl Client {
         let failed = if self.core.is_group() {
             let mut failed = None;
             for (id, member) in self.core.others() {
-                if let Err(e) = self.kept_sync_in(Some((&id, &member)), &mut change).await {
+                if let Err(e) = nori_tasks::background(self.kept_sync_in(Some((&id, &member)), &mut change)).await {
                     failed = Some(e);
                 }
             }
             failed
         } else {
-            self.kept_sync_in(None, &mut change).await.err()
+            nori_tasks::background(self.kept_sync_in(None, &mut change)).await.err()
         };
         match failed {
             None => Ok(change),

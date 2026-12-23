@@ -684,9 +684,9 @@ fn stats_asked(arg: &str) -> (nori_core::browse::StatsPeriod, nori_core::browse:
 /// opens on): the choices and the one taken, how the server account's plays stood when asked for (with
 /// `sync`), the plays, the numbers under them, each hour's share of the busiest and the busiest hour and
 /// weekday, and the top lists.
-fn stats(client: &nori_core::client::Client, core: &nori_core::Core, arg: &str) -> Value {
+fn stats(client: &nori_core::client::Client, core: &nori_core::Core, arg: &str, sync: bool) -> Value {
     use nori_core::browse::{StatsPeriod, StatsSource};
-    let (period, source, sync) = stats_asked(arg);
+    let (period, source, _) = stats_asked(arg);
     let server = sync.then(|| format!("{:?}", nori_core::transport::block_on(client.server_history_sync())));
     let now = nori_core::db::now_ms();
     let tz = (nori_core::library::local_offset_s(now / 1000) * 1000) as i32;
@@ -1341,7 +1341,15 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 }
             }
         }
-        PAGE_STATS => send(token, &stats(&client, &core, &arg)),
+        PAGE_STATS => {
+            let sync = stats_asked(&arg).2;
+            // The plays kept from before show while the server is asked for the new ones.
+            let kept = sync.then(|| stats(&client, &core, &arg, false)).filter(|v| v["plays"].as_i64() > Some(0));
+            if let Some(v) = kept {
+                send(token, &v);
+            }
+            send(token, &stats(&client, &core, &arg, sync));
+        }
         PAGE_STARRED => pages(&client, token, Read::StarredItems, &|p| match p {
             Page::StarredPage { v } => {
                 let list = keep_list(token, v.songs.clone(), None);

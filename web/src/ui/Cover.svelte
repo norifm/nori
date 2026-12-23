@@ -1,17 +1,21 @@
 <script lang="ts">
   // A cover, lazily loaded, on a soft two-tone plate in the page's ink that shows while it loads; with no
-  // cover the plate keeps a note (an artist's, its figure). Round for an artist; `radius` a card's or a
+  // cover, or one that can't be had, the plate keeps a note (an artist's, its figure). Round for an artist; `radius` a card's or a
   // cover's corner (0 for a sleeve that runs to the edges). `mark`: the profile it comes from, where the
   // core marks it (a group member's item): its circle in the bottom corner on a plate of the page's paper,
   // centered on the corner's arc so its edge follows the corner; on a round cover, inside its edge. `mosaic`:
   // covers drawn as a mix's in its place, for an item with no picture of its own (the core's).
   import type { Profile } from "../state/types";
+  import { covers } from "../state/covers.svelte";
   import { jamCover } from "../state/jamCover";
   import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
   import ProfileMark from "./ProfileMark.svelte";
 
   let { src, mosaic = [], round = false, radius = "var(--r-cover)", fallback = "music-note", mark }: { src?: string; mosaic?: string[]; round?: boolean; radius?: string; fallback?: string; mark?: Profile } = $props();
+  /** The cover that could not be loaded, and the try it was. */
+  let failed = $state.raw<{ src: string; at: number }>();
+  const gone = $derived(!!failed && failed.src === src && failed.at === covers.tries);
 </script>
 
 <div class="cover" style:border-radius={round ? "50%" : radius} style:--corner={round ? "11px" : radius}>
@@ -20,8 +24,8 @@
   {:else if src?.startsWith("nori-jam://")}
     <Icon name={fallback} />
     {#key src}<img use:jamCover={src} hidden alt="" decoding="async" />{/key}
-  {:else if src}
-    <img {src} alt="" loading="lazy" decoding="async" />
+  {:else if src && !gone}
+    <img {src} alt="" loading="lazy" decoding="async" onerror={() => (failed = { src, at: covers.tries })} />
   {:else}
     <Icon name={fallback} />
   {/if}

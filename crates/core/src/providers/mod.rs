@@ -1479,7 +1479,7 @@ impl Client {
 
     /// Fills the offline index from the profile's source (and any other indexed sources it merges); what it holds after.
     pub async fn sync_library(&self) -> NetResult<crate::IngestStats> {
-        self.sync_sources(Scan::All).await
+        nori_tasks::background(self.sync_sources(Scan::All)).await
     }
 
     /// An automatic scan of device files must not force a full sync of every server in the group.
@@ -1492,7 +1492,7 @@ impl Client {
         } else {
             Scan::Changed
         };
-        self.sync_sources(scan).await
+        nori_tasks::background(self.sync_sources(scan)).await
     }
 
     /// Whether the offline index should be synced now: a library of files to read again, or a source
