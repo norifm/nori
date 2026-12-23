@@ -887,7 +887,7 @@ impl Handle {
     fn sync_saying(&self, said: bool, automatic: bool) {
         use std::sync::atomic::Ordering;
         /// A sync counted as running until it ends, a panic included.
-        struct Counted(Session);
+        struct Counted(Handle);
         impl Drop for Counted {
             fn drop(&mut self) {
                 self.0.syncs.fetch_sub(1, Ordering::AcqRel);
