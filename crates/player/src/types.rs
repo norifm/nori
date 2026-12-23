@@ -490,6 +490,17 @@ impl DeckEq {
     }
 }
 
+/// Relative. A sweep of noise over both decks, rising from `from_hz` to `to_hz` and from nothing to `db` against the
+/// music, gone as `window` ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NoiseSweep {
+    pub window: Window,
+    pub from_hz: f32,
+    pub to_hz: f32,
+    pub db: f32,
+}
+
 /// Relative. A reverb on the outgoing deck: what goes through its fader in `send` rings on for `decay_s` (to 60 dB
 /// down) at `wet_db`, its lows below `low_cut_hz` taken out.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -778,6 +789,8 @@ pub struct TransitionPlan {
     #[cfg_attr(feature = "serde", serde(default))]
     pub in_eq: Option<DeckEq>,
     #[cfg_attr(feature = "serde", serde(default))]
+    pub noise: Option<NoiseSweep>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub reverb: Option<Reverb>,
     /// The incoming track starts this far into the transition, ms; silence on its deck before.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -855,6 +868,7 @@ impl TransitionPlan {
             approach,
             self.mid_dip.as_mut().map(|d| &mut d.window),
             self.reverb.as_mut().map(|r| &mut r.send),
+            self.noise.as_mut().map(|n| &mut n.window),
             self.echo.as_mut().and_then(|e| e.send.as_mut()),
         ];
         let bands = [self.out_eq.as_mut(), self.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut);
@@ -938,6 +952,7 @@ impl TransitionPlan {
             mid_dip,
             out_eq,
             in_eq,
+            noise,
             reverb,
             in_delay_ms,
             out_glide,
@@ -954,7 +969,7 @@ impl TransitionPlan {
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
             && (*in_loop, *bend, *highs_in, *drums_in) == (o.in_loop, o.bend, o.highs_in, o.drums_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
-            && (*out_eq, *in_eq) == (o.out_eq, o.in_eq)
+            && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
             && (*in_delay_ms, *out_glide, *brake, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.in_key)
             && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)
     }

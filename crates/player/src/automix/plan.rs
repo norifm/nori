@@ -94,6 +94,7 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         mid_dip: None,
         out_eq: None,
         in_eq: None,
+        noise: None,
         reverb: None,
         in_delay_ms: 0,
         out_glide: None,
@@ -2193,7 +2194,7 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
         at(&mut sw.start_ms);
         at(&mut sw.end_ms);
     }
-    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut) {
+    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut).chain(p.noise.as_mut().map(|n| &mut n.window)) {
         at(&mut w.start_ms);
         at(&mut w.end_ms);
     }
@@ -2542,7 +2543,7 @@ fn bend(p: &mut TransitionPlan, k: &Lock, from: f64) {
     for sw in [p.low_pass.as_mut(), p.high_pass.as_mut(), p.in_low_pass.as_mut(), p.in_high_pass.as_mut()].into_iter().flatten() {
         (sw.start_ms, sw.end_ms) = (at(sw.start_ms), at(sw.end_ms));
     }
-    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut) {
+    for w in [p.out_eq.as_mut(), p.in_eq.as_mut()].into_iter().flatten().flat_map(DeckEq::windows_mut).chain(p.noise.as_mut().map(|n| &mut n.window)) {
         (w.start_ms, w.end_ms) = (at(w.start_ms), at(w.end_ms));
     }
     if let Some(d) = p.vocal_duck.as_mut() {

@@ -1,7 +1,7 @@
 //! The transition mixer: the outgoing track's tail and the incoming track's start (already time-stretched) in,
 //! one stream out, mixed as a `TransitionPlan` says: gain curves and loudness trim, bass swap with cascaded
 //! low shelves, a three-band equalizer and low- and high-pass sweeps on either deck, a mid dip, vocal
-//! duck on the incoming deck, and post-fader echo and reverb.
+//! duck on the incoming deck, a noise sweep, and post-fader echo and reverb.
 //!
 //! The mixer passes through samples past the overlap. The engine takes
 //! the remaining gain and room decay onto the solo deck. [`Mixer::prepare`]
@@ -13,7 +13,7 @@ use crate::stage::CEILING_KNEE;
 use crate::types::{DeckEq, FadeCurve, Opening, TransitionPlan, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
 use std::f64::consts::PI;
 
-const MAX_CHANNELS: usize = 8;
+pub(super) const MAX_CHANNELS: usize = 8;
 /// The loudness trim lets go no faster than this, ms per dB (0.67 dB per 100 ms).
 pub(crate) const TRIM_GLIDE_MS_PER_DB: f64 = 150.0;
 /// Frames between sweep coefficient updates.
@@ -221,7 +221,7 @@ fn trims(gap: f64, progress: f64) -> (f64, f64) {
     (-gap * progress, gap * (1.0 - progress))
 }
 
-fn db_to_gain(db: f64) -> f64 {
+pub(super) fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
@@ -354,8 +354,8 @@ const SWAP_KILL_DB: f64 = -48.0;
 pub(super) const SWAP_HEARD: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Coef {
-    b0: f64,
+pub(super) struct Coef {
+    pub(super) b0: f64,
     b1: f64,
     b2: f64,
     a1: f64,
@@ -364,7 +364,7 @@ struct Coef {
 
 impl Coef {
     /// RBJ band-pass with 0 dB at the centre: `x - d * band_pass(x)` is a peaking cut of `1 - d` there.
-    fn band_pass(rate: f64, hz: f64, q: f64) -> Self {
+    pub(super) fn band_pass(rate: f64, hz: f64, q: f64) -> Self {
         let w = 2.0 * PI * hz.clamp(10.0, rate * 0.45) / rate;
         let (s, c) = w.sin_cos();
         let alpha = s / (2.0 * q.max(0.1));
@@ -390,7 +390,7 @@ impl Coef {
     }
 
     #[inline(always)]
-    fn run(&self, s: &mut [f64; 2], x: f64) -> f64 {
+    pub(super) fn run(&self, s: &mut [f64; 2], x: f64) -> f64 {
         let y = self.b0 * x + s[0];
         s[0] = self.b1 * x - self.a1 * y + s[1];
         s[1] = self.b2 * x - self.a2 * y;
@@ -418,15 +418,15 @@ impl Coef {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Span {
-    start: u64,
-    end: u64,
+pub(super) struct Span {
+    pub(super) start: u64,
+    pub(super) end: u64,
 }
 
 impl Span {
     /// 0 before, 1 after, linear in between.
     #[inline]
-    fn progress(&self, p: u64) -> f64 {
+    pub(super) fn progress(&self, p: u64) -> f64 {
         if p <= self.start {
             0.0
         } else if p >= self.end {
@@ -1201,6 +1201,7 @@ pub struct Mixer {
     echo_band_state: [[[f64; 2]; MAX_CHANNELS]; 2],
     reverb: Option<ReverbFx>,
     room: Room,
+    noise: Option<super::noise::Noise>,
     /// The brake's frames (start, length), and the outgoing audio it has taken, read back ever slower.
     brake: Option<(u64, u64)>,
     brake_buf: Vec<f64>,
@@ -1257,6 +1258,7 @@ impl Mixer {
             echo_band_state: [[[0.0; 2]; MAX_CHANNELS]; 2],
             reverb: None,
             room: Room::default(),
+            noise: None,
             brake: None,
             brake_buf: Vec::new(),
             fades: FadeRun::default(),
@@ -1371,6 +1373,8 @@ impl Mixer {
         self.from_dry = None;
         self.len = len;
         self.brake = p.brake.filter(|b| b.len_ms > 0).map(|b| (frames(b.start_ms as f64), frames(b.len_ms as f64).max(1)));
+        // It stops as the next song lands, and at the latest with the mix.
+        self.noise = p.noise.filter(|n| n.window.end_ms > n.window.start_ms).map(|n| super::noise::Noise::new(rate, n, window(n.window.start_ms, n.window.end_ms)));
         self.curve = p.fade_curve;
         self.out_fade = fade(p.out_fade_start_ms, p.out_fade_end_ms);
         self.out_tail = p.out_tail.map(|t| (db_to_gain(t.db as f64), Span { start: self.out_fade.end, end: frames(t.end_ms as f64).min(len) })).filter(|(_, s)| s.start < s.end);
@@ -1678,7 +1682,7 @@ impl Mixer {
         }
         let per_full = 1.0 / full;
         // Sends, metering and dry entry need intermediate samples from each deck.
-        if ch == 2 && self.echo.is_none() && self.reverb.is_none() && self.meter.is_none() && self.brake.is_none() && self.from_dry.is_none() && self.mid_dip.is_none() {
+        if ch == 2 && self.echo.is_none() && self.reverb.is_none() && self.meter.is_none() && self.brake.is_none() && self.from_dry.is_none() && self.mid_dip.is_none() && self.noise.is_none() {
             let mut o = [[0.0f64; 2]; FADE_RUN as usize];
             let mut i = [[0.0f64; 2]; FADE_RUN as usize];
             let out_s = &mut out.as_chunks_mut::<2>().0[..frames];
@@ -2141,6 +2145,9 @@ impl Mixer {
                 *x += level * if c % 2 == 0 { l } else { rr };
             }
         }
+        if let Some(noise) = self.noise.as_mut().filter(|n| p < n.end()) {
+            noise.add(p, &mut o[..ch]);
+        }
         if let Some((w, dry)) = dry {
             for (x, d) in o[..ch].iter_mut().zip(dry) {
                 *x = d + (*x - d) * w;
@@ -2198,6 +2205,7 @@ mod tests {
             mid_dip: None,
             out_eq: None,
             in_eq: None,
+            noise: None,
             reverb: None,
             in_delay_ms: 0,
             out_glide: None,
@@ -2434,6 +2442,7 @@ mod tests {
         sweeps.high_pass = Some(Sweep { start_ms: 60, end_ms: 300, from_hz: 30.0, to_hz: 900.0 });
         sweeps.highs_in = Some(crate::types::HighsIn { at_ms: 200, len_ms: 150, db: -15.0, hz: 3000.0 });
         let hand = |start_ms, end_ms| Some(crate::types::BandMove { window: Window { start_ms, end_ms }, db: -40.0 });
+        sweeps.noise = Some(crate::types::NoiseSweep { window: Window { start_ms: 90, end_ms: 500 }, from_hz: 400.0, to_hz: 9000.0, db: -14.0 });
         sweeps.out_eq = Some(crate::types::DeckEq { low: hand(100, 130), mid: hand(200, 450), high: None });
         sweeps.in_eq = Some(crate::types::DeckEq { low: hand(100, 300), mid: None, high: hand(200, 600) });
         plans.push(sweeps);
@@ -3231,6 +3240,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The noise climbs in level and pitch against the music, and is silent once its window is over.
+    #[test]
+    fn noise_climbs_to_the_landing_and_stops() {
+        let music = sine(200.0, 4 * 48000);
+        let mut p = outgoing_only(4000);
+        let dry = mix(&p, &music, &music);
+        p.noise = Some(crate::types::NoiseSweep { window: Window { start_ms: 500, end_ms: 3000 }, from_hz: 400.0, to_hz: 8000.0, db: -12.0 });
+        for loud in [1.0, 0.1] {
+            let quieter = |x: &[f32]| x.iter().map(|v| v * loud).collect::<Vec<_>>();
+            let y = mix(&p, &quieter(&music), &quieter(&music));
+            let noise: Vec<f32> = y.iter().zip(quieter(&dry)).map(|(y, d)| y - d).collect();
+            let db = |from: usize, to: usize| 20.0 * (rms(&noise[from * 48..to * 48]) / rms(&quieter(&music))).log10();
+            assert!((db(2900, 3000) + 12.0).abs() < 2.0, "{:.1} dB as it lands", db(2900, 3000));
+            assert!(db(1000, 1100) < db(2000, 2100) - 8.0 && db(2000, 2100) < db(2900, 3000) - 8.0, "it climbs");
+            assert!(rms(&noise[..500 * 48]) == 0.0 && rms(&noise[3015 * 48..]) == 0.0, "nothing before or after");
+            let bright = |x: &[f32]| x.windows(2).map(|w| ((w[1] - w[0]) as f64).powi(2)).sum::<f64>() / x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+            assert!(bright(&noise[2800 * 48..3000 * 48]) > 5.0 * bright(&noise[600 * 48..800 * 48]), "it rises in pitch");
         }
     }
 

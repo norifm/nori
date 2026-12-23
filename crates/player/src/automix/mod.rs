@@ -17,6 +17,7 @@ mod drums;
 pub mod loudness;
 mod mel;
 pub mod mixer;
+mod noise;
 mod phrase;
 #[cfg(any(test, feature = "neural-beats"))]
 pub mod neural;
