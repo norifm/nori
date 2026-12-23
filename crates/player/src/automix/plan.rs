@@ -1426,6 +1426,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         match s.style {
             MixStyle::Dj => {
                 candidates.extend([moves::loop_ramp(&pair), moves::echo_bridge(&pair)].into_iter().flatten());
+                candidates.extend(moves::slam(&pair));
                 candidates.extend(moves::switch(&pair));
                 candidates.extend(moves::filter_ride(&pair));
                 candidates.extend([moves::echo_out(&pair), moves::filter_out(&pair), moves::brake(&pair), moves::reverb_wash(&pair), moves::rise(&pair)].into_iter().flatten());
@@ -3445,6 +3446,34 @@ mod tests {
             assert_eq!(p.out_eq, None, "{:?}: {}", s.style, p.reason);
         }
     }
+
+    /// Two songs no tempo joins, the next one sung from its first bar: the last bars of the old one are rolled under a
+    /// rising filter and the next one is there on the beat, alone.
+    #[test]
+    fn a_song_nothing_can_blend_into_is_slammed_in() {
+        let beat = 500.0;
+        let a = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 200_000, outro_beats: beats_at(180_120.0, 240_000.0, |_| 0.0), ..track(120.0) }, band);
+        let b = profiled(TrackAnalysis { vocal_start_ms: 150, vocal_end_ms: 230_000, ..track(171.0) }, band);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        let roll = p.roll.expect(&p.reason);
+        assert!(p.reason.starts_with("slammed in on the one") && !roll.incoming, "{}", p.reason);
+        assert!(((roll.end_ms - roll.start_ms) as f64 - 8.0 * beat).abs() <= 8.0, "{roll:?}");
+        // On a downbeat of the old song, which is gone; the next one's first beat there, not a moment before.
+        let at = (p.out_start_ms + roll.end_ms - 120) as f64 / (4.0 * beat);
+        assert!((at - at.round()).abs() < 0.01 && p.out_fade_end_ms - roll.end_ms <= ROLL_GONE, "{at} {p:?}");
+        assert_eq!((p.in_delay_ms, p.in_fade_end_ms), (roll.end_ms, roll.end_ms));
+        assert!((p.in_start_ms - 120).abs() <= 1 && (p.tempo_ratio - 1.0).abs() < 1e-9, "{p:?}");
+        assert!(p.high_pass.is_some_and(|h| h.end_ms == roll.end_ms) && p.noise.is_some());
+        // Not down to an opening quieter than the song it follows, nor off a band's own time, nor in the smooth style.
+        let quiet = profiled(TrackAnalysis { vocal_start_ms: 150, vocal_end_ms: 230_000, ..track(171.0) }, |i| BarProfile { level_db: if i < 12 { -5.0 } else { 0.0 }, ..band(i) });
+        let loose = TrackAnalysis { outro_stability: 0.7, ..a.clone() };
+        for (a, b, s) in [(&a, &quiet, dj()), (&loose, &b, dj()), (&a, &b, AutoMixSettings::default())] {
+            let p = plan(Some(a), Some(b), 240_000, 240_000, &s);
+            assert!(p.roll.is_none(), "{}", p.reason);
+        }
+    }
+
+    const ROLL_GONE: i64 = 20;
 
     /// A tracker that slips half a beat for a stretch, or a band that plays on at another tempo, breaks an end in two:
     /// the mix takes the stretch it wants, not the longest.
