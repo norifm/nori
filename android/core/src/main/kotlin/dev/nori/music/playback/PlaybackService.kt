@@ -68,6 +68,8 @@ class PlaybackService : MediaLibraryService() {
         /** On a press [MediaButtons] decided on: the service it starts takes it ([onStartCommand]). */
         private const val HANDED_OVER = "nori.handedOver"
         const val CMD_SLEEP = "nori.sleep"
+        /** A song handed over at most this far from where it already plays here goes on, rather than jump. */
+        private const val GOES_ON_MS = 1_500L
         const val CMD_TUNING = "nori.tuning"
         /**
          * The notification's and lock screen's heart: favourite the current song, or unfavourite it. Two commands,
@@ -963,11 +965,17 @@ class PlaybackService : MediaLibraryService() {
             letGo()
             claim()
             offlineBridge?.abandon()
-            val made = items(op.songs)
-            val c = nori.session.playlistHanded(ids(made), op.index, op.order, op.shuffle, op.repeat)
+            val made = items(op.songs).toMutableList()
+            val at = op.index.toInt().coerceIn(0, made.lastIndex)
+            // The song playing here with another list around it (a tap on it from afar): it goes on.
+            val goesOn = !op.shuffle && op.play == playWhenReady && playbackState == Player.STATE_READY &&
+                currentMediaItem?.key == made[at].key && kotlin.math.abs(currentPosition - op.positionMs) < GOES_ON_MS
+            if (goesOn) made[at] = made[at].kept()
+            val from = if (goesOn) currentPosition else op.positionMs
+            val c = nori.session.playlistHanded(ids(made), at.toUInt(), op.order, op.shuffle, op.repeat, op.marks)
             super.setRepeatMode(op.repeat.toInt())
             super.setShuffleModeEnabled(op.shuffle)
-            super.setMediaItems(made, c.at?.toInt() ?: 0, op.positionMs)
+            super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
             prepare()
             playWhenReady = op.play

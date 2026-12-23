@@ -504,6 +504,11 @@ impl Nori {
         self.with(|h| h.in_sight(seen));
     }
 
+    /// The browser has a network again ([`nori_host::session::Handle::network_back`]).
+    pub fn network_back(&self) {
+        self.with(|h| h.network_back());
+    }
+
     /// The page went out of sight, where a browser may close it without a word: the queue is kept as
     /// it is when an app closes (`rules::queue_keep`).
     pub fn hidden(&self) {
@@ -739,7 +744,7 @@ impl Nori {
     /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
     /// deviceKind, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
-    /// `page` the page this browser's queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
+    /// `page` the page that queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
@@ -761,7 +766,7 @@ impl Nori {
                 "playing": n.playing,
                 "index": n.index,
                 "id": n.song.as_ref().map(|s| nori_core::Keyed::key(s).text().into_owned()),
-                "page": h.core.session.origin(),
+                "page": h.page_playing(),
                 "positionMs": n.position_now(),
                 "fadingMs": n.fading_ms(),
                 "pace": n.pace,

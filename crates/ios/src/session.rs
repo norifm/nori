@@ -1000,9 +1000,7 @@ pub extern "C" fn nori_ios_foreground() {
 pub extern "C" fn nori_ios_network_back() {
     nori_core::door::door(|| {
         crate::sync::network_back();
-        if let Some(remote) = with_session(|s| s.remote()).flatten() {
-            remote.network_back();
-        }
+        with_session(|s| s.network_back());
     })
 }
 
@@ -1719,7 +1717,7 @@ mod tests {
 
         // A queue handed over paused: the place shown is the iPod's word alone, and stands still.
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
+        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None });
         // The song moves only while the test steps the clock: it steps while a command travels only with the
         // iPod paused, and while playing only up to what it waits for.
         unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
@@ -1767,7 +1765,7 @@ mod tests {
         let heard_before = unit.heard_ms();
         let at = mark();
         phone.clone().send(ipod.clone(), Op::Replace {
-            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
+            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
         });
         unit.play_until("the new remote album heard after the old one ended", || {
             seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500

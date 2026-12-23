@@ -21,6 +21,7 @@ import dev.nori.music.core.R
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
 import dev.nori.music.ffi.model.PageOrigin
+import dev.nori.music.ffi.model.QueueMarks
 import dev.nori.music.ffi.model.RadioStation
 import dev.nori.music.ffi.model.stationSong
 import dev.nori.music.ffi.model.Song
@@ -29,6 +30,7 @@ import dev.nori.music.ffi.Press
 import dev.nori.music.ffi.mirrorOp
 import dev.nori.music.ffi.remote.Op
 import dev.nori.music.ffi.remote.Reach
+import dev.nori.music.remote.bare
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +77,8 @@ data class PlayerState(
      * queue is its own (`playlist_from`) only then.
      */
     val origin: Int = 0,
+    /** The page the queue of the device playing elsewhere was started from, if it says. */
+    val originThere: PageOrigin? = null,
     /** The device playing while it is not this phone: the page shows and controls that one. */
     val playingOn: String? = null,
     /** What [playingOn] is, for its icon. */
@@ -162,6 +166,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** Moves whenever a new queue is set (nori-queue `playlist_origin_gen`): when to ask again which page it came from. */
     val queueOrigin: Int get() = PlaylistJni.origin(nori.sessionHandle)
 
+    /** Whether the queue the player shows, here or on the device this one controls, was started from [page]. */
+    fun playsFrom(page: PageOrigin): Boolean = nori.remotes.mirror.value?.takeUnless { nori.remotes.isGuest() }?.let { it.page == page }
+        ?: nori.session.playlistFrom(dev.nori.music.ffi.library.PageQueue(page))
+
     /**
      * The device playing elsewhere (Remotes.mirror), which the page shows and every control here acts on
      * while there is one, or the host of a jam this phone is a guest in (Remotes.jamPlaying), shown only;
@@ -206,7 +214,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
             queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
-            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
+            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
         val length = _state.value.durationMs
@@ -232,7 +240,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     /** [press] as the core asks it of the mirrored device [m] (`Mirror::op`). */
     private fun press(m: Mirror, press: Press) {
-        mirrorOp(m, press)?.let(::remote)
+        mirrorOp(m.bare(), press)?.let(::remote)
     }
 
     /** The mirrored device's list index for the page's row [row]. */
@@ -532,7 +540,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             error = p.playerError?.let { old.error ?: kindOf(it) },
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
-            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
+            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null, originThere = null,
             // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
             jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
@@ -578,7 +586,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun play(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null, startMs: Long = 0) = with { c ->
         if (songs.isEmpty()) return@with
         mirror?.let { m ->
-            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null))
+            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
         }
         // Shuffle lit when this start asked for shuffle; cleared on a plain Play, so the album
@@ -605,7 +613,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         mirror?.let { m ->
             val playing = m.rows.getOrNull(m.at?.toInt() ?: -1)?.song
             if (playing != null && playing.key == songs.getOrNull(at)?.key) {
-                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null))
+                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
                 return@with
             }
         }
@@ -624,7 +632,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun playShuffledOrder(songs: List<Song>, order: List<UInt>, from: PageOrigin? = null) = with { c ->
         if (songs.isEmpty() || order.isEmpty()) return@with
         mirror?.let { m ->
-            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null))
+            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
         }
         nori.session.playlistShowShuffle(true)

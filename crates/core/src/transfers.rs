@@ -526,6 +526,12 @@ impl Core {
         Ok(out.into_iter().map(|(_, p)| p).collect())
     }
 
+    /// Each song's state in the downloads table, from memory.
+    pub fn download_held(&self, ids: &[ItemKey]) -> Vec<HeldState> {
+        let held = self.downloads.held();
+        ids.iter().map(|id| held.state(id)).collect()
+    }
+
     /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
     pub fn download_waiting(&self) -> crate::Result<std::collections::HashSet<ItemKey>> {
         let [active, queued, _, _] = self.download_id_sections()?;

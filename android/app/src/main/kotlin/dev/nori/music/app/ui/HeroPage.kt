@@ -469,7 +469,7 @@ internal fun HeroPlayback(
     val playerState by player.state.collectAsStateWithLifecycle()
     // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
     // when a new queue is set (the core's origin generation), not on every change of the player's state.
-    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
+    val here = remember(queue, playerState.origin, playerState.playingOn, playerState.originThere) { queue != null && player.playsFrom(queue) }
     // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
     val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
         CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)

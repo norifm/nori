@@ -2397,7 +2397,7 @@ fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, playing: bool, buffering
     nori_core::pages::hero_buttons(here, playing, buffering, true, true).pack()
 }
 
-/// [`hero`] for page `kind` `id` against the queue now. 0 for a page without those buttons.
+/// [`hero`] for page `kind` `id` against the queue the player shows now. 0 for a page without those buttons.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8.
@@ -2405,7 +2405,7 @@ fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, playing: bool, buffering
 pub unsafe extern "C" fn nori_ios_hero(kind: i32, id: *const c_char, playing: i32, buffering: i32) -> i32 {
     nori_core::door::door(|| {
         let Some(page) = page_origin(kind, &c_text(id)) else { return 0 };
-        with_session(|s| hero(s.core.session.origin().as_ref(), &page, playing != 0, buffering != 0))
+        with_session(|s| hero(s.page_playing().as_ref(), &page, playing != 0, buffering != 0))
         .unwrap_or(0)
     })
 }

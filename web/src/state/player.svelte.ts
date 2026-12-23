@@ -411,6 +411,8 @@ class Player {
       if (document.hidden) hide();
     });
     addEventListener("pagehide", hide);
+    // A song waiting for the server is asked for at once.
+    addEventListener("online", () => rpc.player && void ask("network_back").catch(() => {}));
     addEventListener("pointerdown", () => this.unhold(), { capture: true });
     addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;

@@ -4,7 +4,7 @@
 //! the sender's state or posts an event.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use nori_model::Song;
+use nori_model::{PageOrigin, QueueMarks, Song};
 use serde::{Deserialize, Serialize};
 
 /// How long the door holds a poll with nothing new. Under the 60 s read timeout of common
@@ -273,6 +273,9 @@ pub enum Op {
         /// as it was planned there, so it plays on here as it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mix: Option<Mix>,
+        /// The page the queue was started from and how its songs came into it; None from an older peer.
+        #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+        marks: Option<QueueMarks>,
     },
     /// The device's media volume, 0 to 100.
     Volume { percent: u8 },
@@ -552,6 +555,10 @@ pub struct DeviceState {
     /// The lyrics shown here for the current song, which every device showing its playback shows.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<SongLyrics>,
+    /// The page the queue was started from, for the paired devices' own pages; None if unknown, in a jam
+    /// or from an older device.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageOrigin>,
 }
 
 /// A song's lyrics as the device playing it shows them: the words it picked and their timing.

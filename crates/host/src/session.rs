@@ -332,6 +332,9 @@ pub enum MediaControls {}
 
 /// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
 /// that hangs as it closes): a window waits on it as a profile is switched.
+/// A song handed over at most this far from where it already plays here goes on, rather than jump.
+const GOES_ON_MS: i64 = 1_500;
+
 const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
@@ -407,6 +410,9 @@ pub struct Parts {
     sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
+    /// Goes up with every queue started or song picked: a Play whose songs come after a later pick plays
+    /// nothing ([`Handle::play_later`]).
+    plays: std::sync::atomic::AtomicU64,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
     download_asked: parking_lot::Mutex<Option<AskedDownload>>,
     /// The sound pages in sight ([`Parts::sound_page`]).
@@ -611,6 +617,7 @@ impl Session {
             analyses,
             covers,
             covers_kept: Arc::default(),
+            plays: Default::default(),
             download_asked: parking_lot::Mutex::default(),
             bytes,
             level,
@@ -652,6 +659,11 @@ impl Session {
         h.follow_remote();
         #[cfg(feature = "desktop")]
         h.follow_bluetooth();
+        #[cfg(feature = "desktop")]
+        {
+            let me = h.weak();
+            crate::netwatch::on_change(move || me.upgrade().map(|parts| Handle::of(parts).network_back()).is_some());
+        }
         // A silent output never says what it plays on.
         #[cfg(feature = "fake-usb")]
         h.onboard_route("");
@@ -990,8 +1002,11 @@ impl Handle {
     /// paused, rather than starting again (a tap on it in a list). Any other song plays as [`Handle::play`]
     /// would. True when it went on.
     pub fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
-        let playing = self.engine.status_with(|s| s.id.clone());
-        let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing && self.elsewhere().is_none();
+        let playing = match self.elsewhere().filter(|_| !self.guest) {
+            Some(e) => e.song().map(Keyed::key),
+            None => self.engine.status_with(|s| s.id.clone()),
+        };
+        let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing;
         self.play_kept(songs, at, false, from, keep);
         keep
     }
@@ -1013,15 +1028,23 @@ impl Handle {
         self.keep_playing(songs, 0, origin);
     }
 
-    /// Plays an album, playlist or artist once its songs are fetched; a radio from the song playing
-    /// goes on with it.
+    /// Notes that something was picked to play, for [`Handle::play_later`]'s older picks.
+    fn picked(&self) -> u64 {
+        self.plays.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Plays an album, playlist or artist once its songs are fetched, unless something else is picked
+    /// first; a radio from the song playing goes on with it.
     pub fn play_later(&self, what: Fetch, shuffle: bool) {
         if matches!(what, Fetch::Album(..) | Fetch::DownloadedAlbum(..)) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlayRequested);
         }
         let origin = what.origin();
         let radio = matches!(what, Fetch::Radio(..) | Fetch::ArtistRadio(..));
+        let pressed = self.picked();
         self.fetched(what, move |me, songs| match songs.is_empty() {
+            // Something else was picked while these were fetched.
+            _ if me.plays.load(std::sync::atomic::Ordering::Relaxed) != pressed => {}
             false if radio => me.play_radio(songs),
             false => me.play(songs, 0, shuffle, Some(origin)),
             true => me.note(Note::NothingToPlay),
@@ -1105,6 +1128,7 @@ impl Handle {
 
     /// Plays the song at list index `index`.
     pub fn jump(&self, index: usize) {
+        self.picked();
         if !self.there(Press::Jump { index: index as u32 }) {
             self.engine.play_at(index, 0);
         }
@@ -1189,6 +1213,18 @@ impl Handle {
         }));
     }
 
+    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, and
+    /// the remote's connections are tried.
+    pub fn network_back(&self) {
+        self.engine.network_back();
+        if !self.guest && self.elsewhere().is_none() && self.core.session.network_back() {
+            self.refill();
+        }
+        if let Some(r) = self.remote() {
+            r.network_back();
+        }
+    }
+
     /// Makes or drops the remote as the settings say, and serves while remote control is on.
     fn follow_remote(&self) {
         let prefs = self.core.session.settings.effective().unwrap_or_default();
@@ -1208,12 +1244,6 @@ impl Handle {
             #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
-            }
-            // On another network the doors of the devices nearby are elsewhere, and what failed is asked again.
-            #[cfg(feature = "desktop")]
-            {
-                let changed = Arc::downgrade(&r);
-                crate::netwatch::on_change(move || changed.upgrade().map(|r| r.network_back()).is_some());
             }
             // A guest listening along plays its jam's music here.
             if self.guest {
@@ -1305,10 +1335,17 @@ impl Handle {
     }
 
     /// A page's Shuffle and Play as they stand (`pages::hero_buttons`): for the queue `page` started while it
-    /// is the one in play, `playing` or `buffering`.
+    /// is the one in play, `playing` or `buffering`, here or on the device the player shows.
     pub fn page_buttons(&self, page: &PageOrigin, playing: bool, buffering: bool) -> nori_core::pages::HeroButtons {
-        let q = &self.core.session;
-        nori_core::pages::hero_buttons(q.origin().as_ref() == Some(page), playing, buffering, true, true)
+        nori_core::pages::hero_buttons(self.page_playing().as_ref() == Some(page), playing, buffering, true, true)
+    }
+
+    /// The page the queue the player shows was started from; None if unknown.
+    pub fn page_playing(&self) -> Option<PageOrigin> {
+        match self.playback() {
+            crate::player::Playback::There(e) => e.mirror.page,
+            _ => self.core.session.origin(),
+        }
     }
 
     pub fn repeat(&self, mode: u8) {
@@ -1569,13 +1606,19 @@ impl Handle {
         self.core.downloaded_album(id, source)
     }
 
-    /// Where each song's download stands, the downloads and the queue read once for them all.
+    /// Where each song's download stands. Only a list with a song still to fetch reads the queue.
     pub fn download_states(&self, ids: &[ItemKey]) -> Vec<nori_core::menus::SongDownload> {
         use nori_core::menus::SongDownload;
-        let done: std::collections::HashSet<ItemKey> = self.core.download_ids(true).unwrap_or_default().into_iter().collect();
-        let waiting = self.core.download_waiting().unwrap_or_default();
+        use nori_core::transfers::HeldState;
+        let held = self.core.download_held(ids);
+        let waiting = if held.contains(&HeldState::Pending) { self.core.download_waiting().unwrap_or_default() } else { Default::default() };
         ids.iter()
-            .map(|id| if done.contains(id) { SongDownload::Done } else if waiting.contains(id) { SongDownload::Pending } else { SongDownload::None })
+            .zip(held)
+            .map(|(id, held)| match held {
+                HeldState::Done => SongDownload::Done,
+                HeldState::Pending if waiting.contains(id) => SongDownload::Pending,
+                HeldState::Pending | HeldState::Absent => SongDownload::None,
+            })
             .collect()
     }
 
@@ -2343,17 +2386,26 @@ impl Handle {
     /// A queue handed over from another device: `songs` from `index` at `position_ms`, playing or not,
     /// shuffled into `order` under `shuffle`, repeating as `repeat` says.
     #[allow(clippy::too_many_arguments, reason = "the transfer's own fields, as they came")]
-    pub(crate) fn replace(&self, songs: Vec<Song>, index: usize, position_ms: i64, play: bool, order: Option<Vec<u32>>, shuffle: bool, repeat: u8) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn replace(&self, songs: Vec<Song>, index: usize, position_ms: i64, play: bool, order: Option<Vec<u32>>, shuffle: bool, repeat: u8, marks: Option<nori_core::QueueMarks>) {
         if songs.is_empty() {
             return;
         }
+        self.picked();
         let q = &self.core.session;
         q.register(songs.clone());
-        let change = q.handed(songs.iter().map(Keyed::key).collect(), index.min(songs.len() - 1) as u32, order, shuffle, repeat);
+        let index = index.min(songs.len() - 1);
+        // The song playing here with another list around it, as a tap on it from afar asks: it goes on.
+        let st = self.engine.status();
+        let goes_on = !shuffle && st.id == Some(songs[index].key()) && (st.state == State::Playing) == play && matches!(st.state, State::Playing | State::Paused)
+            && (st.position_now() - position_ms).abs() < GOES_ON_MS;
+        let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
         self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
-        if play {
+        if goes_on {
+            // Nothing to move.
+        } else if play {
             self.engine.play_at(at, position_ms);
         } else {
             self.engine.go_to(at, position_ms);
@@ -2374,6 +2426,7 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
+        self.picked();
         let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
             Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
             _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
@@ -2391,7 +2444,7 @@ impl Handle {
             return;
         }
         if let Some(e) = self.remotes.elsewhere() {
-            return e.play(songs, start, shuffle);
+            return e.play(songs, start, shuffle, from, keep);
         }
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
