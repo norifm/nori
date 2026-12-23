@@ -105,8 +105,15 @@ class Nori private constructor(private val context: Context) {
             // Share the existing watch. A listen may still be waiting after playback stops, and sync's
             // connection waits out a drop whether or not anything plays.
             it.watch.hear(object : NetworkWatch.Follower<Network, NetworkCapabilities> {
+                private var metered: Boolean? = null
                 override fun available(network: Network) = back()
                 override fun unblocked(network: Network) = back()
+                // A changed library waits for a network that costs nothing: on it now.
+                override fun capabilities(network: Network, caps: NetworkCapabilities) {
+                    val was = metered
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    if (was == true && metered == false) syncWhenDue()
+                }
                 private fun back() {
                     retryPending()
                     sync.networkBack()
@@ -447,6 +454,11 @@ class Nori private constructor(private val context: Context) {
         if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncDue()) library.sync(automatic = true) } }
     }
 
+    /** [syncWhenDue] as the user asks for what is new: the servers are asked now, on any network. */
+    fun syncAsked() {
+        if (settings.value.loggedIn) pluginScope.launch { logged("index sync") { if (library.syncAsked()) library.sync(automatic = true) } }
+    }
+
     /**
      * Apply [change] to the latest profiles. Reopen the profile in use if its sources changed.
      */
@@ -484,7 +496,13 @@ class Nori private constructor(private val context: Context) {
         val wasActive = before.activeServerId in gone
         if (wasActive) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
         gone.forEach(::forgetServer)
-        if (wasActive) { http.configure(settings.value.server); library.onServerChanged(); remotes.refresh() }
+        if (wasActive) {
+            http.configure(settings.value.server)
+            library.onServerChanged()
+            library.onProfileChanged()
+            remotes.refresh()
+            syncWhenDue()
+        }
         else reopenIfRemade(before)
     }
 
@@ -576,8 +594,7 @@ class Nori private constructor(private val context: Context) {
      */
     fun profilesSynced(synced: dev.nori.music.ffi.sync.ProfilesSynced) {
         settings.reload()
-        val db = File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
-        if (synced.removed.isNotEmpty()) Thread({ synced.removed.forEach { id -> runCatching { dev.nori.music.ffi.db.dbForgetServer(db, id) } } }, "nori-forget").start()
+        synced.removed.forEach(::forgetServer)
         when (synced.active) {
             dev.nori.music.ffi.sync.ActiveProfile.SAME -> {}
             dev.nori.music.ffi.sync.ActiveProfile.EDITED -> settings.value.server?.let { p ->
@@ -587,15 +604,19 @@ class Nori private constructor(private val context: Context) {
                     http.configure(p)
                     opened?.takeIf { it.key == p.id }?.client?.setProfile(p.net())
                     library.onServerChanged()
+                    syncWhenDue()
                 }
             }
             dev.nori.music.ffi.sync.ActiveProfile.SWITCHED -> {
                 player.clear()
+                downloads.switching()
                 synchronized(lock) { opened = null }
                 http.configure(settings.value.server)
                 library.onServerChanged()
                 library.onProfileChanged()
                 remotes.refresh()
+                // Its library was never read here.
+                syncWhenDue()
             }
         }
     }

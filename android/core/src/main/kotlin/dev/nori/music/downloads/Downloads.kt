@@ -152,10 +152,12 @@ class Downloads(
     /** The index's bookkeeping. Downloads never run here: see [TrackedDownloaders]. */
     private val io = Executors.newFixedThreadPool(2)
     /**
-     * Held while the downloads' covers are made the ones kept, one pass at a time: a pass that read the
-     * downloads before another's change would let go of its covers.
+     * Fetches the downloads' covers, which can take minutes: apart from [io], whose work marks and removes songs,
+     * and one pass at a time, as one that read the downloads before another's change would let go of its covers.
      */
-    private val coversKept = Any()
+    private val covering = Executors.newSingleThreadExecutor()
+    /** A pass over the covers waits already, and will see what is downloaded by then. */
+    private val coversDue = java.util.concurrent.atomic.AtomicBoolean()
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(DownloadState())
     val state: StateFlow<DownloadState> = _state
@@ -381,9 +383,13 @@ class Downloads(
      * Keeps the covers of the profile's downloads and lets go of the others, on the pool: which covers is the
      * core's (`Core::download_covers`), a cover not on the device yet is fetched.
      */
-    private fun keepCovers() = io.execute {
-        runCatching { synchronized(coversKept) { dev.nori.music.data.CoverLoader.get(context).keepOnly(core.downloadCovers()) } }
-            .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
+    private fun keepCovers() {
+        if (coversDue.getAndSet(true)) return
+        covering.execute {
+            coversDue.set(false)
+            runCatching { dev.nori.music.data.CoverLoader.get(context).keepOnly(core.downloadCovers()) }
+                .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
+        }
     }
 
     /** Off the main thread. Remove or defer the files before letting the core forget their names. */

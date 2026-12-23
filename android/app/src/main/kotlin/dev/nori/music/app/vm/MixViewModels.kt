@@ -99,7 +99,8 @@ internal object MixStore {
  * and hands them itself, so they never come out here to be sent back. Emits once the core has them.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-private fun Nori.favouritesHanded(): Flow<Unit> = library.starsVersion.flatMapLatest { library.handFavourites() }
+private fun Nori.favouritesHanded(failed: (suspend kotlinx.coroutines.flow.FlowCollector<Unit>.(Throwable) -> Unit)? = null): Flow<Unit> =
+    library.starsVersion.flatMapLatest { library.handFavourites().let { hand -> if (failed == null) hand else hand.catch(failed) } }
 
 /** The "For you" row: favourites first, then the mixes the core draws from the index and the listening history. */
 class MixesViewModel(app: Application) : NoriViewModel(app) {
@@ -115,9 +116,8 @@ class MixesViewModel(app: Application) : NoriViewModel(app) {
     // members are open, and again after one is added or removed).
     val cards: StateFlow<List<MixCard>> = combine(
         eachOpening {
-            nori.favouritesHanded()
-                .catch { logged("mix favourites") { withContext(Dispatchers.IO) { nori.core.mixFavourites(emptyList()) } }; emit(Unit) }
-                .onStart { emit(Unit) }
+            // One that could not be read leaves the favourites handed before, and the next star reads again.
+            nori.favouritesHanded { dev.nori.music.NoriLog.w("mix favourites", it); emit(Unit) }.onStart { emit(Unit) }
         },
         // The mixes are the taste model's: switched off, it draws nothing and offers only favourites.
         combine(nori.opens.map { it.second }.distinctUntilChanged(), nori.settings.effective.map { it.tasteModel }.distinctUntilChanged()) { _, taste -> taste }

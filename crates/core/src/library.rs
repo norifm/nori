@@ -522,7 +522,14 @@ impl Client {
     /// artist's releases, and an album the index holds whole. None where the page would come and go or
     /// play too little: an album with songs missing, or one the server may add a provider's songs to.
     fn page_ahead(&self, read: &Read) -> NetResult<Option<Page>> {
-        if !matches!(read, Read::ArtistById { .. } | Read::AlbumById { .. }) || self.core.owns_local_files() {
+        if self.core.owns_local_files() {
+            return Ok(None);
+        }
+        // The library's artists and genres, which each client puts in order itself.
+        if matches!(read, Read::ArtistIndex | Read::GenreList) {
+            return if self.core.index_synced() { self.indexed_page(read) } else { Ok(None) };
+        }
+        if !matches!(read, Read::ArtistById { .. } | Read::AlbumById { .. }) {
             return Ok(None);
         }
         Ok(match self.indexed_page(read)? {
@@ -537,15 +544,31 @@ impl Client {
         })
     }
 
-    /// An item's page, an album's, an artist's, a song's or a playlist's, as this profile's offline index
-    /// holds it, for a source that can't be reached; None for another read, a profile without the index,
-    /// or an item it doesn't hold. Never kept: the source's own page takes its place once it answers.
+    /// A page of the albums in an order the offline index knows as well as the server, whose library it was
+    /// synced from: no request a page, and the same order as turned around. None for the orders the server
+    /// keeps (what was added or played last), and until the index was filled whole.
+    pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
+        use crate::browse::AlbumSort;
+        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
+        if !self.core.rules().indexed || self.core.owns_local_files() || !self.core.index_synced() {
+            return Ok(None);
+        }
+        Ok(crate::providers::local::reads::page(&self.core, read.clone(), &[])?)
+    }
+
+    /// An item's page, an album's, an artist's, a song's or a playlist's, or the first page of a list of
+    /// albums, the artists or the genres, as this profile's offline index holds it, for a source that can't
+    /// be reached; None for another read, a profile without the index, or an item it doesn't hold. Never kept: the source's own page takes its place once it answers.
     pub(crate) fn indexed_page(&self, read: &Read) -> NetResult<Option<Page>> {
         if !self.core.rules().indexed {
             return Ok(None);
         }
         let page = match read {
-            Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. } => crate::providers::local::reads::page(&self.core, read.clone(), &[])?,
+            Read::AlbumById { .. } | Read::AlbumSongs { .. } | Read::ArtistById { .. } | Read::SongById { .. } | Read::AlbumList { offset: 0, .. } | Read::GenreList => {
+                crate::providers::local::reads::page(&self.core, read.clone(), &[])?
+            }
+            // As a server lists them: those with an album of their own, not each guest on a song.
+            Read::ArtistIndex => Some(Page::Artists { v: crate::providers::local::reads::artists(&self.core.db.lock(), "AND id IN (SELECT artist_id FROM items WHERE server=sid() AND kind=1) ORDER BY name_key", [])? }),
             Read::PlaylistById { id } => self.indexed_playlist(id)?,
             Read::PlaylistSongs { id } => self.indexed_playlist(id)?.map(|p| match p {
                 Page::PlaylistPage { v } => Page::Songs { v: v.songs },
@@ -553,6 +576,8 @@ impl Client {
             }),
             _ => None,
         };
+        // An empty list says nothing of the server's.
+        let page = page.filter(|p| !matches!(p, Page::Albums { v } if v.is_empty()) && !matches!(p, Page::Artists { v } if v.is_empty()) && !matches!(p, Page::Genres { v } if v.is_empty()));
         Ok(page.map(|p| self.overlaid(read, p)))
     }
 
@@ -741,6 +766,48 @@ pub(crate) mod tests {
         let (before, pages) = read(Read::ArtistById { id: "ar3".into() }, &artist(""));
         assert!(before == 1 && matches!(&pages[0], Page::ArtistPage { v } if v.filling), "it listed a provider's album: {pages:?}");
         assert_eq!(read(Read::AlbumById { id: "other".into() }, &album_answer("other")).0, 0, "whose songs it may add to an album too");
+    }
+
+    /// Once the index was filled whole, the albums come from it in the orders it has, no request a page,
+    /// and the artists and genres show from it while the server answers; what the server alone orders is
+    /// asked of it.
+    #[test]
+    fn a_synced_library_lists_without_waiting() {
+        use crate::browse::AlbumSort;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let album = |id: &str, artist: &str, year| crate::Album { id: id.into(), name: id.into(), artist: artist.into(), artist_id: Some(artist.into()), year, song_count: 1, ..Default::default() };
+        let artists = ["ann", "bob", "guest"].map(|id| crate::Artist { id: id.into(), name: id.into(), ..Default::default() });
+        let song = Song { id: "s".into(), title: "s".into(), album_id: Some("b".into()), genre: Some("Rock".into()), ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &artists, &[album("b", "ann", 1990), album("a", "bob", 1980), album("c", "ann", 2000)], &[song]).unwrap();
+        let list = |kind, offset| Read::AlbumList { kind, size: 2, offset, genre: None };
+        let names = |read: Read| {
+            let mut pages = Vec::new();
+            block(c.read_each(read, |p| {
+                pages.push(match p {
+                    Page::Artists { v } => v.into_iter().map(|a| a.name).collect::<Vec<_>>(),
+                    Page::Genres { v } => v.into_iter().map(|g| g.name).collect(),
+                    p => p.albums().into_iter().map(|a| a.id).collect(),
+                });
+            }))
+            .map(|()| pages)
+        };
+        wire.fail(crate::transport::FailureKind::Connect);
+        assert_eq!(names(list(AlbumSort::ByName, 0)).unwrap(), [["a", "b"]], "out of reach, never synced: what the index has");
+        assert_eq!(wire.asked().len(), 1, "after asking");
+
+        c.core.kv_put("index.synced_state", "1");
+        let asked = wire.asked().len();
+        assert_eq!(names(list(AlbumSort::ByName, 0)).unwrap(), [["a", "b"]]);
+        assert_eq!(names(list(AlbumSort::ByName, 2)).unwrap(), [["c"]]);
+        assert_eq!(names(list(AlbumSort::ByYear, 0)).unwrap(), [["c", "b"]]);
+        assert_eq!(names(list(AlbumSort::ByArtist, 0)).unwrap(), [["b", "c"]]);
+        assert_eq!(wire.asked().len(), asked, "no request");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"new","name":"new"}]}}}"#);
+        assert_eq!(names(list(AlbumSort::Newest, 0)).unwrap(), [["new"]], "the server's own order");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ann","name":"ann"},{"id":"bob","name":"bob"},{"id":"cat","name":"cat"}]}]}}}"#);
+        assert_eq!(names(Read::ArtistIndex).unwrap(), [vec!["ann", "bob"], vec!["ann", "bob", "cat"]], "the index's at once, then the server's");
+        wire.answer(r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":1}]}}}"#);
+        assert_eq!(names(Read::GenreList).unwrap().first().unwrap(), &["Rock"]);
     }
 
     /// Playing an artist asks a server for none of the albums the index holds whole, and with the server

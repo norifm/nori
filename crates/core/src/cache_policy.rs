@@ -928,6 +928,9 @@ impl Client {
                 return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
             }
         }
+        if let Some(page) = self.listed_by_index(&read)? {
+            return Ok(Stored { digest: Some(page_digest(&page)), page: Some(self.overlaid(&read, page)), fresh: true });
+        }
         self.stored(read, None)
     }
 

@@ -201,7 +201,11 @@ class PlaybackService : MediaLibraryService() {
     private var followed: String? = null
     /** Where the queue's saves and the reads of saved queues run, one after another: a profile's queue is read after its last save landed. */
     private val saves = Dispatchers.IO.limitedParallelism(1)
-    private val sleepAlarm = AlarmManager.OnAlarmListener { if (nori.session.sleepDue(SystemClock.elapsedRealtime())) player.pause() }
+    private val sleepAlarm = AlarmManager.OnAlarmListener {
+        if (!nori.session.sleepDue(SystemClock.elapsedRealtime())) return@OnAlarmListener
+        // Whatever plays: the device this one controls, wherever the music went since the timer was set.
+        if (nori.remotes.mirror.value != null && !nori.remotes.isGuest()) nori.remotes.command(dev.nori.music.ffi.remote.Op.Pause) else player.pause()
+    }
     /**
      * The network turning unmetered, for the AutoEQ list, and coming back, for a jam's relay poll and a
      * refill that failed meanwhile. The service follows the process's watch for its life; a change that
@@ -805,7 +809,9 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Move -> controls.moveMediaItem(op.from.toInt(), op.to.toInt())
                 // Where it was, if the core still has it as taken out (MediaItems.restored), else at its index.
                 is dev.nori.music.ffi.remote.Op.Restore -> {
-                    controls.addMediaItem(op.index.toInt().coerceIn(0, controls.mediaItemCount), items(listOf(op.song)).single().restored())
+                    // The other device's record of it is a short one; the core still has the whole.
+                    val whole = nori.session.queueSongs(listOf(op.song.key)).firstOrNull()?.takeIf { it.title.isNotEmpty() }
+                    controls.addMediaItem(op.index.toInt().coerceIn(0, controls.mediaItemCount), (whole?.let { held(listOf(it)) } ?: items(listOf(op.song))).single().restored())
                     if (controls.playbackState == Player.STATE_IDLE) controls.prepare()
                 }
                 is dev.nori.music.ffi.remote.Op.Add -> {
@@ -1083,12 +1089,18 @@ class PlaybackService : MediaLibraryService() {
         if (holder !== asked) return@launch
         dev.nori.music.logged("autofill arrived") {
             // Player work stays on this scope's main dispatcher.
-            if (nori.library.autofillArrived(fresh)) {
-                controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
-            }
+            // The queue played out while these were on the way: the music goes on with them.
+            val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF
+            val added = nori.library.autofillArrived(fresh)
+            if (added) controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
+            else if (added && ended && nori.remotes.mirror.value == null) {
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+            }
         }
     }
 

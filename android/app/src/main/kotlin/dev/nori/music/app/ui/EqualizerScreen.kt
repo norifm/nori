@@ -778,7 +778,7 @@ private fun Curve(
  */
 @Composable
 private fun LimiterReduction() {
-    val reduction = meterReading(viewModel<SettingsViewModel>().limiterDb)
+    val reduction = meterReading(appViewModel<SettingsViewModel>().limiterDb)
     // The words change only with the tenth of a dB they show; the meter moves far more finely.
     Text(
         remember(kotlin.math.round(reduction * 10f), say) { say.reduction(reduction) },

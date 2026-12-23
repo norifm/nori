@@ -52,6 +52,8 @@ pub struct Client {
     pub(crate) favourites_missed: parking_lot::Mutex<Vec<Option<String>>>,
     /// A sync of the offline index is running ([`Client::sync_library`]); [`Client::sync_due`] waits for it.
     pub(crate) syncing: AtomicBool,
+    /// This source's library was found changed since its index's last sync, and is read at the next.
+    pub(crate) sync_wanted: AtomicBool,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
     /// Told the profile's second address, so covers are keyed alike through both.
@@ -129,7 +131,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.

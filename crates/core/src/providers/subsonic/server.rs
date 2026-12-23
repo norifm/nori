@@ -326,7 +326,7 @@ impl Client {
     pub(crate) async fn subsonic_library_state(&self) -> NetResult<(LibraryState, Option<u32>)> {
         let Some((scan, songs)) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok((LibraryState::Scanning, None)) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
-        Ok((LibraryState::At(format!("{scan} {newest}")), u32::try_from(songs).ok().filter(|&n| n > 0)))
+        Ok((LibraryState::At { holds: format!("{songs} {newest}"), scanned: scan }, u32::try_from(songs).ok().filter(|&n| n > 0)))
     }
 
     /// `params` plus the music folders, for endpoints that take them.
@@ -987,6 +987,43 @@ mod tests {
         fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
         fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2}}}"#);
         fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N","created":"2026-12-09T17:27:45Z"}}]}}}}}}"#));
+    }
+
+    /// A scan of the server that found nothing new does not have its whole library read again but once a
+    /// day, unless a song would not play; a first sync cut short is due at once.
+    #[test]
+    fn a_scan_that_finds_nothing_reads_no_library_again() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        let now = |count: u32, scan: &str, newest: &str| {
+            for part in ["getScanStatus", "getAlbumList2"] {
+                fake.unroute(part);
+            }
+            fake.route("getScanStatus", &format!(r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"count":{count},"lastScan":"{scan}"}}}}}}"#));
+            fake.route("getAlbumList2", &format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N"}}]}}}}}}"#));
+        };
+        now(1, "monday", "al");
+        fake.fail(FailureKind::Timeout);
+        assert!(block(c.sync_library()).is_err());
+        block(c.sync_due());
+        assert!(block(c.sync_due()), "never filled: not put off for an hour");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+        let later = || crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+        let checked = c.core.db.lock().query_row("SELECT count(*) FROM kv WHERE key LIKE 'index.%'", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(checked >= 2, "the state and when it was synced");
+        now(1, "tuesday", "al");
+        later();
+        assert!(!block(c.sync_due()), "scanned again, nothing new");
+        assert!(block(c.sync_asked()), "the user asks for what is new: retagged files count");
+        now(2, "tuesday", "al");
+        later();
+        assert!(block(c.sync_due()), "a song more");
+        c.core.kv_put("index.synced_at", "1");
+        now(1, "tuesday", "al");
+        later();
+        assert!(block(c.sync_due()), "once a day all the same");
     }
 
     #[test]

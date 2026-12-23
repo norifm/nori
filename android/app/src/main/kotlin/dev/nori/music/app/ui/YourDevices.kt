@@ -299,7 +299,7 @@ private fun NeededPlugins(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) 
 @Composable
 fun PairDevice(done: () -> Unit = LocalNav.current::back) {
     val vm: SyncViewModel = viewModel()
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val tell = LocalMessages.current
     val step by vm.step.collectAsStateWithLifecycle()
     val role by vm.role.collectAsStateWithLifecycle()

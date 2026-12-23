@@ -11,6 +11,7 @@ import dev.nori.music.app.ui.say
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,13 +26,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
 /** What a screen is showing while its data is on the way. */
 sealed interface Load<out T> {
     data object Loading : Load<Nothing>
     data class Ready<T>(val data: T) : Load<T>
-    data class Failed(val message: String) : Load<Nothing>
+    /** It could not be read; [retry] reads it again, where the page can. */
+    data class Failed(val message: String, val retry: (() -> Unit)? = null) : Load<Nothing>
 }
 
 /**
@@ -83,14 +86,42 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     /** The view model's own scope, ended with it, where what a launch throws is logged ([caught]). */
     protected val viewModelScope: CoroutineScope = CoroutineScope(endedWithViewModel.coroutineContext + caught)
 
-    /** Collected only while a screen is looking, and for five seconds after, so a rotation does not refetch. */
-    protected fun <T> Flow<T>.asLoad(): StateFlow<Load<T>> =
-        map<T, Load<T>> { Load.Ready(it) }
-            .catch {
-                NoriLog.w("page load failed", it)
-                emit(Load.Failed(say.pageFailure(it)))
+    /**
+     * Collected only while a screen is looking, and for five seconds after, so a rotation does not refetch. One
+     * that failed is read again when asked ([Load.Failed.retry]), and once more as the device gets a network.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    protected fun <T> Flow<T>.asLoad(): StateFlow<Load<T>> {
+        val source = this
+        val tries = MutableStateFlow(0)
+        var again = false
+        val retry = { again = true; tries.value++; Unit }
+        return tries.flatMapLatest {
+            source.map<T, Load<T>> { Load.Ready(it) }
+                // Only over a failure: a page read again as it comes back into sight keeps what it shows.
+                .onStart { if (again) emit(Load.Loading); again = false }
+                .catch {
+                    NoriLog.w("page load failed", it)
+                    emit(Load.Failed(say.pageFailure(it), retry))
+                    networkReturned()
+                    retry()
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
+    }
+
+    /** Waits until the device gets another network than the one it has now, or is let on it again. */
+    protected suspend fun networkReturned() {
+        val had = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork
+        kotlinx.coroutines.flow.callbackFlow {
+            val follower = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {
+                override fun available(network: android.net.Network) { if (network != had) trySend(Unit) }
+                override fun unblocked(network: android.net.Network) { trySend(Unit) }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
+            // The app follows it while in front: one more listener, no registration of its own.
+            nori.http.watch.follow(follower)
+            awaitClose { nori.http.watch.leave(follower) }
+        }.first()
+    }
 
     /** [read] anew each time the profile in use opens: a group once its members are open, again after one is added or removed. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import dev.nori.music.logged
+import dev.nori.music.net.said
 import kotlinx.coroutines.withContext
 
 // The editor's form is the core's `SmartEdit`: what a new one holds, how a rule changes and how it is
@@ -31,8 +32,12 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
     /** The playlist's songs and their caption, both the core's. */
     val songs: StateFlow<Load<SmartPage>> = _songs
 
-    init { refresh() }
-    private fun refresh() = viewModelScope.launch { _saved.value = runCatching { nori.library.smartPlaylists() }.getOrDefault(emptyList()) }
+    // The list, a playlist's page and the editor have one each: a change made in one is read by all.
+    init { viewModelScope.launch { nori.library.smartVersion.collect { runCatching { nori.library.smartPlaylists() }.onSuccess { _saved.value = it } } } }
+
+    private val _failures = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** What could not be saved or deleted, in words. */
+    val failures: kotlinx.coroutines.flow.SharedFlow<String> = _failures
 
     fun find(id: String): SmartPlaylist? = (_saved.value + defaults).firstOrNull { it.id == id }
 
@@ -54,14 +59,14 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
         ready.error?.let { return say.smartProblem(it) }
         viewModelScope.launch {
             runCatching { nori.library.smartSave(ready.id, ready.name.ifEmpty { say.smartPlaylist }, ready.json) }
-                .onSuccess { id -> refresh(); onSaved(id) }
-                .onFailure { dev.nori.music.NoriLog.w("smart playlist could not be saved", it) }
+                .onSuccess(onSaved)
+                .onFailure { dev.nori.music.NoriLog.w("smart playlist could not be saved", it); _failures.tryEmit(it.said ?: say.saidFailed) }
         }
         return null
     }
 
     fun delete(id: String) = viewModelScope.launch {
-        runCatching { nori.library.smartDelete(id) }.onSuccess { refresh() }.onFailure { dev.nori.music.NoriLog.w("smart playlist could not be deleted", it) }
+        runCatching { nori.library.smartDelete(id) }.onFailure { dev.nori.music.NoriLog.w("smart playlist could not be deleted", it); _failures.tryEmit(it.said ?: say.saidFailed) }
     }
 
 }
@@ -95,15 +100,22 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
     /** The server's new plays are asked for once, when they are first shown. */
     suspend fun loadStats(period: StatsPeriod, source: StatsSource) {
         _stats.value = Load.Loading
-        if (source == StatsSource.SERVER_ACCOUNT && _server.value == null) _server.value = logged("server history") { client().serverHistorySync() }
+        val asks = source == StatsSource.SERVER_ACCOUNT && _server.value == null
+        val kept = statsRead(period, source)
+        // The plays kept from before show while the server is asked for the new ones.
+        if (!asks || ((kept as? Load.Ready)?.data?.stats?.plays?.toLong() ?: 0L) > 0L) _stats.value = kept
+        if (!asks) return
+        _server.value = logged("server history") { client().serverHistorySync() }
+        _stats.value = statsRead(period, source)
+    }
+
+    private suspend fun statsRead(period: StatsPeriod, source: StatsSource): Load<StatsPage> = try {
         val tzOffset = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
-        _stats.value = try {
-            Load.Ready(withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Load.Failed(say.pageFailure(e))
-        }
+        Load.Ready(withContext(Dispatchers.IO) { nori.core.statsPage(period, source, tzOffset) })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Load.Failed(say.pageFailure(e))
     }
 
     fun clear() = viewModelScope.launch {

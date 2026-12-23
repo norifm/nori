@@ -454,6 +454,16 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
     }
 
+    /** The core's kind of [error], from the code RustPlayer gave it (stoppedByItself; media3's audio output codes are the 5000s); the page says it in its words, not the exception's. */
+    private fun kindOf(error: PlaybackException): dev.nori.music.ffi.model.PlaybackError = when {
+        error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
+        error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
+        error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
+        error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK
+        else -> dev.nori.music.ffi.model.PlaybackError.OTHER
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             followSeek()
@@ -461,17 +471,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // The core's kind, from the code RustPlayer gave it (stoppedByItself; media3's audio output
-            // codes are the 5000s); the page says it in its words, not the exception's.
-            val kind = when {
-                error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
-                error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
-                error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
-                error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
-                error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK
-                else -> dev.nori.music.ffi.model.PlaybackError.OTHER
-            }
-            _state.value = _state.value.copy(error = kind)
+            _state.value = _state.value.copy(error = kindOf(error))
         }
     }
 
@@ -528,7 +528,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             // The heard song's length while the ear is a song behind the player, else the player's, else
             // the tags' (nori_player::heard::shown_duration_ms).
             durationMs = PlayheadJni.durationMs(heardIndex?.let { queue[it].duration.toLong() } ?: -1, p.duration, item?.mediaMetadata?.durationMs ?: 0),
-            error = if (p.playerError == null) null else old.error,
+            // Asked of the player, which still has it after the page was away as the music stopped.
+            error = p.playerError?.let { old.error ?: kindOf(it) },
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
             origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
@@ -600,6 +601,14 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * song plays as [play] would.
      */
     fun keepPlaying(songs: List<Song>, at: Int, from: PageOrigin? = null) = with { c ->
+        // The device this one controls plays it: the list becomes its queue, and it goes on where it is.
+        mirror?.let { m ->
+            val playing = m.rows.getOrNull(m.at?.toInt() ?: -1)?.song
+            if (playing != null && playing.key == songs.getOrNull(at)?.key) {
+                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null))
+                return@with
+            }
+        }
         if (mirror != null || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
         nori.session.playlistShowShuffle(false)
         c.shuffleModeEnabled = false

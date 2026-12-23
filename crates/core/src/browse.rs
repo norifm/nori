@@ -449,7 +449,7 @@ impl Client {
     /// The album grid, with indexed orders applied before paging and favorites sorted as a whole.
     pub async fn read_album_grid(&self, order: AlbumOrder, favorites: bool, filter: LibraryFilter, offset: u32, size: u32, mut each: impl FnMut(Page)) -> NetResult<()> {
         let AlbumOrder { sort, reversed } = order;
-        if !filter.is_empty() {
+        if !filter.is_empty() || filter.finds() {
             each(Page::Albums { v: self.core.albums_filtered(sort, reversed, favorites, filter, offset, size)? });
         } else if favorites {
             self.each_favorite_album(sort, reversed, each).await?;
@@ -808,6 +808,10 @@ fn albums_filtered_sql(rows: &str, sort: AlbumSort, reversed: bool, starred_only
     let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND i.kind={}", db::items::ALBUM, db::ItemKind::Album as i64);
     let mut args: Vec<Value> = Vec::new();
     filtered_by_item(&mut sql, &mut args, starred_only, f, true);
+    if f.finds() {
+        let p = push(&mut args, Value::Text(f.find.clone()));
+        sql.push_str(&format!(" AND found_in({p}, i.name, i.artist)"));
+    }
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(

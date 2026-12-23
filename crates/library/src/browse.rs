@@ -1051,8 +1051,8 @@ pub struct LibraryFilter {
     pub compilation: Option<bool>,
     /// Albums only: release type tag (e.g. "Album", "EP", "Single", "Live").
     pub release_type: Option<String>,
-    /// Songs only: what the list's Find holds, kept in a title, an artist or an album ([`crate::pages::Find`]).
-    /// The list is read in pages, and Find is to reach the songs not read yet.
+    /// What the list's Find holds, kept in a song's title, artist or album, or an album's name or artist
+    /// ([`crate::pages::Find`]). The list is read in pages, and Find is to reach what is not read yet.
     pub find: String,
 }
 

@@ -276,9 +276,27 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    /** A Play whose songs are still being read; what is played next takes its place. */
+    private var starting: kotlinx.coroutines.Job? = null
+
+    /** [attempt] of a Play that reads its songs first: another one, or a song tapped meanwhile, is what the user wants now. */
+    private fun starts(block: suspend () -> Unit) {
+        starting?.cancel()
+        starting = attempt(null, block)
+    }
+
+    /** Something plays now: a Play still reading its songs is not to replace it. */
+    private fun startedNow() {
+        val reading = starting ?: return
+        starting = null
+        // The one that read the songs being played ends here itself.
+        if (reading.isActive) reading.cancel()
+    }
+
     /** Plays [songs] from [index], or shuffled; a jam guest's goes to the jam (`Remote::jam_play`). */
     private fun start(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null) {
         if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
+        startedNow()
         if (guest) nori.remotes.ask({ it.jamPlay(songs, index.toUInt(), shuffle) }) { picked(it, null) }
         else nori.player.play(songs, index, shuffle = shuffle, from = from)
     }
@@ -298,6 +316,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false, stream: Song? = null): Boolean {
         if (guest) return false.also { start(songs, index) }
         val plan = nori.session.tapPlan(picked.items.value.isNotEmpty())
+        if (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE) startedNow()
         when (plan) {
             TapPlan.SELECT -> toggleSelected(songs[index])
             TapPlan.PLAY_LIST -> if (playing) {
@@ -317,15 +336,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     // By id: the core has the artist's albums from reading the page, so they need not be handed back.
     /** Artist [artist]'s songs, from the source it comes from. */
-    fun playArtist(artist: Artist, shuffle: Boolean = false) = attempt(null) {
+    fun playArtist(artist: Artist, shuffle: Boolean = false) = starts {
         start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
     }
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
     /** An album, playlist, artist, mix or folder [CardMenu] opened on, played, shuffled, queued or downloaded whole. */
-    fun play(c: CardItem) = attempt(null) { start(songsOf(c), from = originOf(c)) }
-    fun shuffle(c: CardItem) = attempt(null) {
+    fun play(c: CardItem) = starts { start(songsOf(c), from = originOf(c)) }
+    fun shuffle(c: CardItem) = starts {
         val songs = songsOf(c)
         if (songs.isEmpty()) _messages.send(say.nothingToPlay) else shuffle(songs, from = originOf(c))
     }
@@ -357,6 +376,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** Spreads artists and albums apart (in the core) unless the user prefers a plain random order. */
     fun shuffle(songs: List<Song>, from: PageOrigin? = null) {
         if (guest) return start(songs, shuffle = true)
+        startedNow()
         when (val plan = shufflePlan(songs)) {
             ShufflePlan.Empty -> {}
             ShufflePlan.PlayerShuffle -> nori.player.play(songs, shuffle = true, from = from)
@@ -417,16 +437,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     // Each shuffle marks its queue, so its refills go on the same way whatever the autoplay setting says.
-    fun shuffleAll() = attempt(null) { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
+    fun shuffleAll() = starts { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
     /** Random albums, each whole and in its own order. */
-    fun shuffleAlbums() = attempt(null) { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
+    fun shuffleAlbums() = starts { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
 
     /** An endless-ish mix seeded from one song. */
     /** A radio from the song playing goes on with it: only the songs after it change. */
-    fun startRadio(song: Song) = attempt(null) { nori.library.radio(song).let { if (guest) start(it) else nori.player.keepPlaying(it, 0) } }
+    fun startRadio(song: Song) = starts { nori.library.radio(song).let { if (guest) start(it) else nori.player.keepPlaying(it, 0) } }
 
     /** An artist's instant mix, played from its start; an artist with none says so. */
-    fun startArtistRadio(artist: Artist) = attempt(null) { start(nori.library.artistRadio(artist)) }
+    fun startArtistRadio(artist: Artist) = starts { start(nori.library.artistRadio(artist)) }
 
     /**
      * octo-fiesta downloads a provider item into the library when it is starred: a song on its own, an album
@@ -692,6 +712,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
             _messages.send(e.said ?: say.saidFailed)
         }
     }
+    /** A radio station kept on the server, or one taken off it; [done] once it was. Only an admin of the server may: a refusal is said. */
+    fun addStation(name: String, url: String, done: () -> Unit) = attempt(null) { nori.library.createRadio(name, url); done() }
+    fun deleteStation(station: dev.nori.music.ffi.model.RadioStation, done: () -> Unit) = attempt(null) { nori.library.deleteRadio(station); done() }
     fun addToNewPlaylist(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
 }
 
