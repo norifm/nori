@@ -745,7 +745,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                     options.push((tr("Choose folder…").into(), String::new()));
                     Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
-                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
+                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), if enabled { tr("Every song, at the download quality.") } else { tr("Update Offline search first, under Library.") }.into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
@@ -2632,6 +2632,20 @@ mod tests {
         assert_eq!(both.options[1].0, "5 downloads · 3.0 MB");
         assert_eq!(both.breakdown, ["Home · 2.0 MB", "A removed profile · 1.0 MB"]);
         assert!(usage(&facts(vec![("a".into(), 3 << 20)])).breakdown.is_empty(), "one profile needs no split");
+    }
+
+    /// Download the whole library is off until the offline index holds songs, and says what to do (#456).
+    #[test]
+    fn downloading_the_library_says_what_it_waits_for() {
+        let p = StoredPrefs::default();
+        let today = Today { month: 10, day: 19, southern: false };
+        let row = |songs| {
+            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (songs, 0, 0), ..Default::default() };
+            let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::DownloadLibrary)).expect("download the library");
+            (r.enabled, r.detail.to_string())
+        };
+        assert_eq!(row(0), (false, "Update Offline search first, under Library.".into()));
+        assert_eq!(row(3), (true, "Every song, at the download quality.".into()));
     }
 
     /// Offline search says how far a sync is, a scan of the library's files or a server's songs listed, in its

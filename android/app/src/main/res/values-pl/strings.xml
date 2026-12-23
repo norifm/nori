@@ -271,6 +271,7 @@
     <string name="settings_download_location_failed">Nie udało się zmienić miejsca pobierania. Sprawdź pamięć i spróbuj ponownie.</string>
     <string name="settings_download_library">Pobierz całą bibliotekę</string>
     <string name="settings_download_library_detail">Każdy utwór, w jakości pobierania.</string>
+    <string name="settings_download_library_unindexed">Najpierw zaktualizuj Wyszukiwanie offline w Bibliotece.</string>
     <string name="settings_download">Pobierz</string>
     <string name="settings_cache_size">Limit pamięci podręcznej muzyki</string>
     <string name="settings_stored">Zapisane na tym urządzeniu</string>

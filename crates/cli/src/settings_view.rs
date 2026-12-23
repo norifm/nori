@@ -1835,7 +1835,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     enabled,
                     action: Act::DownloadFolder(p.download_folders.selected.clone()),
                 },
-                SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), Chore::DownloadLibrary),
+                SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), if enabled { tr("Every song, at the download quality.") } else { tr("Update Offline search first, under Library.") }.into(), tr("Download"), Chore::DownloadLibrary),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
