@@ -581,13 +581,9 @@ member by that identity. The receiver maps it to its own profile ID before looki
 servers can give unrelated songs the same ID. A transfer with an unknown source must fail before
 the sender pauses.
 
-### Following a profile change
+### Devices on different profiles
 
-A live profile change carries the previous sync identity in `Said::Opened`. Idle devices on the
-same profile follow it automatically if they can open the destination. A device that is playing,
-controlling active playback, transferring music or hosting a Jam stays where it is. Opening a profile
-in response does not broadcast another invitation. Reconnecting and joining only exchange the
-current profile, so a returning device cannot change the others' selection.
+Each device chooses its own profile. Opening another one changes nothing on the others.
 
 A device on a different profile advertises when playback starts and stops. Selecting a playing
 device opens its profile here. Selecting an idle device or handing off to it asks it to open our

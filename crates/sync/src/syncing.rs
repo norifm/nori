@@ -72,8 +72,6 @@ pub trait RemoteRoom: Send + Sync {
     /// A device of the group opened another profile for remote control, or none: those with this
     /// profile and another open ([`Syncing::remote_elsewhere`]) may have changed.
     fn elsewhere(&self);
-    /// A peer changed from this profile. Only an idle player can follow it.
-    fn follow_if_idle(&self, _local: String) {}
 }
 
 /// Where a device stands in its group's room, as remote control is told.
@@ -122,7 +120,6 @@ enum ToRemote {
     Left { device: String },
     Gone { device: String },
     Elsewhere,
-    Follow(String),
 }
 
 /// What a change sync brought means for the client.
@@ -813,8 +810,6 @@ impl Syncing {
                 RemoteHeard::Left { device, for_good: false } => ToRemote::Left { device },
                 RemoteHeard::Left { device, for_good: true } => ToRemote::Gone { device },
                 RemoteHeard::Opened => ToRemote::Elsewhere,
-                RemoteHeard::Follow { previous, local } if previous == *ours && !a.playing => ToRemote::Follow(local),
-                RemoteHeard::Follow { .. } => continue,
             };
             tells.push(Tell::Remote(a.room.clone(), told));
         }
@@ -931,9 +926,6 @@ impl Syncing {
                     let here = here.get_or_insert_with(|| self.client.here());
                     let mut out = paired.session.receive(&paired.link, h, Profiles::Stored(&self.settings), here, unix_ms);
                     Syncing::remote_heard(remote.as_ref(), std::mem::take(&mut out.remote), tells);
-                    if out.switch.is_some() {
-                        paired.session.following();
-                    }
                     let removed = out.events.iter().any(|e| matches!(e, SyncEvent::Unpaired { .. }));
                     self.outcome(out, tells);
                     if removed {
@@ -1792,25 +1784,9 @@ impl Syncing {
         let mut tells = Vec::new();
         self.with(|s, inner, _| {
             if inner.remote.as_ref().is_none_or(|a| a.local != local) { return }
-            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return };
+            let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()) else { return };
             if let Some(profile) = p.session.playing_profile(device) {
-                p.session.following();
                 s.open(profile, &mut tells);
-            }
-        });
-        self.tell(tells);
-    }
-
-    /// Recheck the attachment and the selected profile after the player accepted a live change.
-    pub fn follow_idle(&self, current: &str, local: String) {
-        let mut tells = Vec::new();
-        self.with(|s, inner, _| {
-            if inner.remote.as_ref().is_none_or(|a| a.local != current || a.playing || a.in_room.is_none()) { return }
-            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return };
-            if p.session.sync_id(&local).is_none() { return }
-            if s.settings.with_prefs(|prefs| prefs.active_server_id == current).unwrap_or(false) {
-                p.session.following();
-                s.open(local, &mut tells);
             }
         });
         self.tell(tells);
@@ -2071,7 +2047,6 @@ impl Syncing {
                 Tell::Remote(room, ToRemote::Left { device }) => room.left(device),
                 Tell::Remote(room, ToRemote::Gone { device }) => room.gone(device),
                 Tell::Remote(room, ToRemote::Elsewhere) => room.elsewhere(),
-                Tell::Remote(room, ToRemote::Follow(local)) => room.follow_if_idle(local),
                 Tell::Jam(jam, heard) => jam.heard(heard),
             }
         }

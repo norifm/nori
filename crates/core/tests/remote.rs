@@ -2054,7 +2054,7 @@ fn a_device_with_another_profile_open_opens_this_one_when_picked() {
 }
 
 #[test]
-fn picking_a_playing_device_follows_its_profile_without_interrupting_it() {
+fn only_picking_a_playing_device_opens_its_profile_here() {
     let relay = Relay::new();
     let mut phone = Device::account(&relay, DeviceKind::Phone, "Phone");
     phone.core.session.settings.change(|p| {
@@ -2069,19 +2069,21 @@ fn picking_a_playing_device_follows_its_profile_without_interrupting_it() {
     let original = hosting.with_prefs(|p| p.active_server_id.clone()).unwrap();
     let idle = Device::account(&relay, DeviceKind::Desktop, "Idle");
     let other = &idle.core.session.settings;
-    let destination = idle.until("group on idle device", |_| other.with_prefs(|p| p.servers.iter().find(|s| s.is_group()).map(|s| s.id.clone())).flatten());
+    let stays = other.with_prefs(|p| p.active_server_id.clone()).unwrap();
+    idle.until("group on idle device", |_| other.with_prefs(|p| p.servers.iter().any(|s| s.is_group())).filter(|yes| *yes));
     let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     desk.playing(&["parked"], 0);
     let settings = &desk.core.session.settings;
     let group = desk.until("synced group", |_| settings.with_prefs(|p| p.servers.iter().find(|s| s.is_group()).map(|s| s.id.clone())).flatten());
     phone.reopen(&relay, DeviceKind::Phone, "Phone", nori_core::settings::ServerKind::Group);
-    idle.until("idle device follows before playback", |_| other.with_prefs(|p| p.active_server_id == destination).filter(|yes| *yes));
     phone.playing(&["music"], 0);
     host.until("host sees the phone elsewhere", |_| host.group.as_ref().unwrap().0.remote_elsewhere(&original).iter().any(|e| e.playing).then_some(()));
     assert_eq!(hosting.with_prefs(|p| p.active_server_id.clone()).unwrap(), original);
     let sync = &desk.group.as_ref().unwrap().0;
     let here = settings.with_prefs(|p| p.active_server_id.clone()).unwrap();
     desk.until("playing elsewhere", |_| sync.remote_elsewhere(&here).iter().any(|e| e.playing).then_some(()));
+    idle.until("idle device sees the phone elsewhere", |_| idle.group.as_ref().unwrap().0.remote_elsewhere(&stays).iter().any(|e| e.playing).then_some(()));
+    assert_eq!(other.with_prefs(|p| p.active_server_id.clone()).unwrap(), stays, "another device's profile opens nothing here");
     assert_ne!(here, group);
     assert_eq!(settings.with_prefs(|p| p.active_server_id.clone()).unwrap(), here);
     desk.remote.clone().pick(Some(phone.remote.id()));

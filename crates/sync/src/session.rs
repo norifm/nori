@@ -116,12 +116,7 @@ enum Said {
         playing: Option<bool>,
     },
     /// The profile the device has open for remote control now, if any.
-    Opened {
-        open: Option<Open>,
-        /// Only a live change of profile can invite idle peers to follow.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        previous: Option<String>,
-    },
+    Opened { open: Option<Open> },
     /// Open synced profile `profile` here: a device of the group picked this one for it.
     Switch { profile: String },
 }
@@ -242,8 +237,6 @@ pub enum RemoteHeard {
     Left { device: String, for_good: bool },
     /// A device opened another profile for remote control, or none.
     Opened,
-    /// The sender moved from our shared profile to another one we can open here.
-    Follow { previous: String, local: String },
 }
 
 /// What a call did, for the client to carry out.
@@ -268,13 +261,6 @@ pub(crate) enum Profiles<'a> {
 }
 
 impl Profiles<'_> {
-    fn any(self, matches: impl Fn(&SavedServer) -> bool) -> bool {
-        match self {
-            Self::Listed(list) => list.iter().any(matches),
-            Self::Stored(settings) => settings.with_prefs(|p| p.servers.iter().any(matches)).unwrap_or(false),
-        }
-    }
-
     /// Keep the lock only for the in-memory merge. Sending replies, saving
     /// the book and notifying the client all happen after releasing it.
     pub(crate) fn edit<T>(self, out: &mut Outcome, change: impl FnOnce(&[SavedServer]) -> (T, Option<Vec<SavedServer>>)) -> Option<T> {
@@ -329,8 +315,6 @@ pub struct Session {
     open: Option<Open>,
     /// Deadline to announce a play or pause if no other message reached the whole group.
     playing_at: Cell<Option<i64>>,
-    /// Remember the profile across the gap between detaching one remote and opening the next.
-    last_profile: Option<String>,
     on_server: OnServer,
     /// A removal awaiting the relay’s single committed handoff for this connection.
     removing: Option<String>,
@@ -403,7 +387,6 @@ impl Session {
             new,
             open: None,
             playing_at: Cell::new(None),
-            last_profile: None,
             on_server: OnServer::Unknown,
             too_large: false,
             copy_again: (None, 0),
@@ -603,11 +586,6 @@ impl Session {
         b64(&sha256(&held)[..12])
     }
 
-    /// A switch requested by a peer must not invite the rest of the group to follow again.
-    pub(crate) fn following(&mut self) {
-        self.last_profile = None;
-    }
-
     /// A peer has finished its introduction and can already read remote commands.
     pub(crate) fn has_members(&self) -> bool {
         !self.members.is_empty()
@@ -629,18 +607,9 @@ impl Session {
             self.playing_at.set(None);
         }
         let due = self.playing_at.get().is_some_and(|at| now >= at);
-        if self.open == open && !attached && !due {
+        if self.open == open && !due {
             return;
         }
-        let previous = if let Some(o) = &open {
-            self.last_profile.replace(o.profile.clone()).filter(|id| id != &o.profile && attached)
-        } else {
-            if attached || !in_room {
-                self.last_profile = None;
-            }
-            None
-        };
-        if self.open == open && !due { return }
         let only_playing = self.open.as_ref().zip(open.as_ref()).is_some_and(|(a, b)| a.profile == b.profile && a.remote == b.remote);
         self.open = open;
         // The player normally queues its state in the same turn. A direct LAN send doesn't
@@ -650,7 +619,7 @@ impl Session {
         } else {
             self.playing_at.set(None);
             if in_room {
-                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), previous });
+                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone() });
             }
         }
     }
@@ -1141,15 +1110,8 @@ impl Session {
                     out.remote.push(RemoteHeard::Said { device: card.device.clone(), profile, message });
                 }
             }
-            Said::Opened { open, previous } => {
+            Said::Opened { open } => {
                 if let Some(card) = self.members.get_mut(&from) {
-                    if let (Some(previous), Some(next)) = (previous, &open) {
-                        if let Some(local) = self.kept.book.local_of(&next.profile) {
-                            if previous != next.profile && servers.any(|s| s.id == local && !s.sync_off && here.plays.plays(&s.kind)) {
-                                out.remote.push(RemoteHeard::Follow { previous, local: local.to_string() });
-                            }
-                        }
-                    }
                     card.open = open;
                     out.remote.push(RemoteHeard::Opened);
                 }
