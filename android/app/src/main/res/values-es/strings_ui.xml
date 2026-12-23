@@ -399,6 +399,7 @@
     <string name="provider_code_asking">Obteniendo un código…</string>
     <string name="sign_in_open_browser">Abrir en el navegador</string>
     <string name="sign_in_browser_failed">No se pudo abrir el navegador. Copia el enlace y ábrelo tú.</string>
+    <string name="sign_in_no_web_view">Android System WebView no funciona</string>
     <string name="sign_in_copy_link_failed">No se pudo copiar el enlace</string>
     <string name="provider_code_copy">Copiar código</string>
     <string name="provider_code_copied">Código copiado</string>

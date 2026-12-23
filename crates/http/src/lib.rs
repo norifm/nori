@@ -31,8 +31,8 @@ use ureq::{Agent, AsSendBody, ProxyProtocol};
 mod socket;
 pub use socket::WebSockets;
 
-/// Largest API response body read.
-const MAX_ANSWER: u64 = 256 * 1024 * 1024;
+/// Largest API response body read. The iPod has 1 GB for everything.
+const MAX_ANSWER: u64 = if cfg!(target_os = "ios") { 64 } else { 256 } * 1024 * 1024;
 
 /// Most redirects one request follows.
 const MAX_REDIRECTS: usize = 10;
@@ -475,11 +475,19 @@ fn unsatisfied_range(v: &str) -> Option<u64> {
     v.strip_prefix("bytes ")?.trim().strip_prefix("*/")?.trim().parse().ok()
 }
 
-fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<TransportResponse, TransportError> {
+/// The answer with its whole body, or no more than `most` bytes of it.
+fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>) -> Result<TransportResponse, TransportError> {
     let r = r?;
     let status = r.status().as_u16();
     let headers = r.headers().iter().filter_map(|(name, value)| Some(HttpHeader { name: name.as_str().to_string(), value: value.to_str().ok()?.to_string() })).collect();
-    let body = r.into_body().with_config().limit(MAX_ANSWER).read_to_vec().map_err(failure)?;
+    let body = match most {
+        Some(most) => {
+            let mut body = Vec::new();
+            r.into_body().into_reader().take(most.min(MAX_ANSWER)).read_to_end(&mut body).map_err(|e| failure(ureq::Error::Io(e)))?;
+            body
+        }
+        None => r.into_body().with_config().limit(MAX_ANSWER).read_to_vec().map_err(failure)?,
+    };
     Ok(TransportResponse { status, body, headers })
 }
 
@@ -488,7 +496,7 @@ fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<Transport
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         let agents = self.agents_for(&url);
-        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }))).await
+        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }), None)).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
@@ -507,7 +515,7 @@ impl Transport for Http {
                 Method::POST | Method::PUT | Method::PATCH => Some(request.payload().unwrap_or((&[], None))),
                 _ => None,
             };
-            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }))
+            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }), request.most)
         })
         .await
     }
@@ -959,7 +967,7 @@ mod tests {
 
         let accepting = TlsConfig::builder().disable_verification(true).build();
         let http = Http::with_config(Agent::config_builder().tls_config(accepting));
-        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }));
+        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }), None);
         nori_core::transport::block_on(Call::run(STUCK, post.clone())).expect("an answer, its connection now at rest");
 
         let (given_up, go) = channel();
@@ -1185,6 +1193,35 @@ mod tests {
         body.reader.read_to_string(&mut got).unwrap();
         assert_eq!((body.start, body.len, got.as_str()), (1000, Some(5000), "0123456789"));
         assert_eq!(answering.join().unwrap(), "bytes=1000-1009");
+    }
+
+    /// A server that ignores a piece's range sends the whole song: only the piece asked for is read, and
+    /// the connection is let go. A body with no end asked for stops at [`MAX_ANSWER`].
+    #[test]
+    fn an_answer_is_read_no_further_than_asked() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/stream", server.local_addr().unwrap());
+        let sent = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", 300u64 << 20).unwrap();
+            let chunk = [7u8; 1 << 16];
+            let mut sent = 0u64;
+            while sent < 300 << 20 && socket.write_all(&chunk).is_ok() {
+                sent += chunk.len() as u64;
+            }
+            sent
+        });
+        let asked = Exchange { url, most: Some(1000), ..Default::default() };
+        let got = nori_core::transport::block_on(Http::new().send(asked)).unwrap();
+        assert_eq!((got.status, got.body.len()), (200, 1000));
+        assert!(got.headers.iter().any(|h| h.name.eq_ignore_ascii_case("content-length") && h.value == (300u64 << 20).to_string()), "{:?}", got.headers);
+        assert!(sent.join().unwrap() < 64 << 20, "the rest was not read");
     }
 
     const PROXY_CERT: &[u8] = include_bytes!("../tests/data/proxy-cert.der");

@@ -233,8 +233,9 @@ impl Fetched {
     }
 }
 
-/// Fetches a range of a song (`bytes=a-b`) from its server.
-pub(crate) type Fetch = std::sync::Arc<dyn Fn(&str) -> Result<Fetched, String> + Send + Sync>;
+/// Fetches a range of a song (`bytes=a-b`) from its server, taking no more than so many bytes of the answer when
+/// given: a server that ignores ranges sends the whole song.
+pub(crate) type Fetch = std::sync::Arc<dyn Fn(&str, Option<u64>) -> Result<Fetched, String> + Send + Sync>;
 
 /// What DLNA is told of a relayed song, in its DIDL and its answers: it takes byte ranges (OP=01), so a
 /// renderer lets it be sought; it is the original (CI=0), streamed or fetched ahead (minidlna's flags).
@@ -242,11 +243,12 @@ pub(crate) const FILE_FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FL
 /// How long the next tries of a piece that failed wait: a renderer takes a song cut short as its end.
 const AGAIN: [Duration; 3] = [Duration::from_millis(250), Duration::from_secs(1), Duration::from_secs(3)];
 
-/// A piece `range` of a song, asked again when its server fails for a moment.
-fn piece_of(fetch: &Fetch, range: &str) -> Result<Fetched, String> {
+/// Bytes `from` to `end` of a song, asked again when its server fails for a moment.
+fn piece_of(fetch: &Fetch, from: u64, end: u64) -> Result<Fetched, String> {
+    let range = format!("bytes={from}-{end}");
     let mut waits = AGAIN.iter();
     loop {
-        let got = fetch(range);
+        let got = fetch(&range, Some(end - from + 1));
         let passing = got.as_ref().map_or(true, |f| f.status >= 500);
         match waits.next().filter(|_| passing) {
             Some(wait) => std::thread::sleep(*wait),
@@ -282,10 +284,20 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
     let asked = range.and_then(byte_range);
     let (mut from, to) = asked.unwrap_or((0, None));
     let first_end = if head_only || suffix.is_some() { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(FIRST_PIECE - 1)) };
-    let first = match fetch(&format!("bytes={from}-{first_end}")) {
+    let first_range = format!("bytes={from}-{first_end}");
+    let first_most = (first_end - from).saturating_add(1);
+    let mut first = match fetch(&first_range, Some(first_most)) {
         Ok(f) => f,
         Err(_) => return respond(conn, &Response::status(502)),
     };
+    // Ranges ignored: more of the song is on its way than was taken. HEAD needs its length alone.
+    let told = first.header("content-length").and_then(|l| l.parse::<u64>().ok());
+    if first.status == 200 && first.body.len() as u64 >= first_most && !(head_only && told.is_some()) {
+        first = match fetch(&first_range, None) {
+            Ok(f) => f,
+            Err(_) => return respond(conn, &Response::status(502)),
+        };
+    }
     // What the server has from where the device asked: a piece of it (206) or all of it (200).
     // Its length, as `Content-Range` says it, in a 206 and in a 416 (`bytes */total`).
     let length = first.header("content-range").and_then(|r| r.rsplit('/').next()?.trim().parse::<u64>().ok());
@@ -294,7 +306,7 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
             Some(total) => (total, first.body, from),
             None => return respond(conn, &Response::status(502)),
         },
-        200 => (first.body.len() as u64, first.body, 0),
+        200 => (told.filter(|_| head_only).unwrap_or(first.body.len() as u64), first.body, 0),
         416 => (length.unwrap_or(0), Vec::new(), 0),
         status => return respond(conn, &Response::status(status)),
     };
@@ -331,7 +343,7 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
         let take = (piece.len().saturating_sub(skip) as u64).min(end - next + 1) as usize;
         if take == 0 {
             let piece_end = end.min(next.saturating_add(PIECE - 1));
-            match piece_of(fetch, &format!("bytes={next}-{piece_end}")) {
+            match piece_of(fetch, next, piece_end) {
                 Ok(f) if f.status == 206 && !f.body.is_empty() => (piece, at) = (f.body, next),
                 _ => break,
             }
@@ -374,14 +386,19 @@ mod tests {
 
     /// A song of `n` bytes on a server that answers ranges (206) or ignores them (200); the ranges asked.
     fn song_server(n: usize, ranges: bool) -> (Fetch, Arc<std::sync::Mutex<Vec<String>>>) {
+        let taken = |mut f: Fetched, most: Option<u64>| {
+            f.body.truncate(most.map_or(usize::MAX, |m| m as usize));
+            f
+        };
         let song: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = asked.clone();
-        let fetch: Fetch = Arc::new(move |range: &str| {
+        let fetch: Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             log.lock().unwrap().push(range.to_string());
             let kind = ("content-type".to_string(), "audio/mpeg".to_string());
             if !ranges {
-                return Ok(Fetched { status: 200, headers: vec![kind], body: song.clone() });
+                let length = ("content-length".to_string(), song.len().to_string());
+                return Ok(taken(Fetched { status: 200, headers: vec![kind, length], body: song.clone() }, most));
             }
             let (from, to) = byte_range(range).unwrap();
             if from as usize >= song.len() {
@@ -389,7 +406,7 @@ mod tests {
             }
             let to = to.map_or(song.len() - 1, |t| (t as usize).min(song.len() - 1));
             let range = ("content-range".to_string(), format!("bytes {from}-{to}/{}", song.len()));
-            Ok(Fetched { status: 206, headers: vec![kind, range], body: song[from as usize..=to].to_vec() })
+            Ok(taken(Fetched { status: 206, headers: vec![kind, range], body: song[from as usize..=to].to_vec() }, most))
         });
         (fetch, asked)
     }
@@ -450,9 +467,9 @@ mod tests {
         let n = FIRST_PIECE as usize + 5000;
         let (serve, _) = song_server(n, true);
         let failed = Arc::new(AtomicBool::new(false));
-        let fetch: Fetch = Arc::new(move |range: &str| {
+        let fetch: Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             if range.starts_with("bytes=0-") || failed.swap(true, Ordering::AcqRel) {
-                return serve(range);
+                return serve(range, most);
             }
             Err("the network changed".into())
         });
@@ -468,7 +485,16 @@ mod tests {
         assert!(body == song[100..200]);
         let (head, body) = ask(&fetch, "GET", None);
         assert!(head.contains("Content-Length: 5000") && body == song, "{head}");
-        assert_eq!(asked.lock().unwrap().len(), 2, "one fetch each: the server sent it all");
+        assert_eq!(asked.lock().unwrap().drain(..).count(), 3, "sent whole, the short range's part first: {asked:?}");
+        // A song far too long to hold: HEAD takes its length from the headers.
+        let (fetch, asked) = song_server(5000, false);
+        let light: Fetch = Arc::new(move |range: &str, most: Option<u64>| {
+            assert!(most.is_some_and(|m| m <= FIRST_PIECE), "never all of it");
+            fetch(range, most)
+        });
+        let (head, body) = ask(&light, "HEAD", None);
+        assert!(head.contains("Content-Length: 5000") && body.is_empty(), "{head}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -1739,7 +1739,7 @@ impl Runner {
                 nori_host::spawn("nori-import-file", move || {
                     let path = std::path::PathBuf::from(path);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                    let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
                 });
             }
             Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),

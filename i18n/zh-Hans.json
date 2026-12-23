@@ -2965,6 +2965,7 @@
     "⏎ add · d no": "⏎ 添加 · d 拒绝",
     "⏎ let in · d no": "⏎ 允许加入 · d 拒绝",
     "⏎ listen": "⏎ 收听",
-    "⏎ stop": "⏎ 停止"
+    "⏎ stop": "⏎ 停止",
+    "Android System WebView isn’t working": "Android System WebView 无法使用"
   }
 }

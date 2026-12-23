@@ -6927,7 +6927,7 @@ impl App {
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-file", move || {
             let Some(file) = pollster::block_on(rfd::AsyncFileDialog::new().pick_file()) else { return };
-            let lists = std::fs::read(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
+            let lists = nori_host::read_picked(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
             tx.send(Msg::ImportFile(lists));
         });
     }

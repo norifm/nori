@@ -115,7 +115,12 @@ pub struct Given {
 /// Takes `data` for `client`, this process; a desktop launch finding the desktop app there asks it to
 /// show its window, with `given`.
 pub fn claim(data: &Path, client: Client, given: &Given) -> io::Result<Claim> {
-    claim_waiting(data, client, given, ANSWER_WAIT, LET_GO_WAIT)
+    match claim_waiting(data, client, given, ANSWER_WAIT, LET_GO_WAIT) {
+        // A folder or files another user owns (nori started once with sudo), a read-only home, a full disk:
+        // the app opens and says nothing is saved, rather than end with no window.
+        Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::StorageFull) => Ok(Claim::Unlocked(e)),
+        claimed => claimed,
+    }
 }
 
 /// As [`claim`], a launch waiting `answer` for each answer and `let_go` for a lock; a desktop app holding

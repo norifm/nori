@@ -1447,7 +1447,7 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
             }
         }
         Row::Slider { target, value, min, max, step, .. } => {
-            let v = (value + if up { step } else { -step }).clamp(min, max);
+            let v = (value + if up { step } else { -step }).min(max).max(min);
             target.cmd(v.to_string()).into_iter().collect()
         }
         Row::Plugin { id, on, .. } if on != up => vec![Cmd::Plugin(PluginCmd::Turn(id, up))],

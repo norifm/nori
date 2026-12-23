@@ -64,6 +64,26 @@ class MeteredNetworkException : IOException("metered network, server is Wi-Fi on
 /** The server answered with an error status and nothing a Subsonic client can read. Its message is for the log; [said] words it. */
 class HttpStatusException(val status: Int) : IOException("HTTP $status")
 
+/** The server sent far more than an answer holds, as a song it was asked a part of. Its message is for the log. Not asked again. */
+class AnswerTooLongException(bytes: Long) : RuntimeException("the server sent ${if (bytes >= 0) "$bytes bytes" else "without an end"}, more than an answer holds")
+
+/**
+ * The longest answer held in memory: an app has 256 to 512 MB for everything, and an answer is copied once on
+ * its way to the core.
+ */
+private const val ANSWER_MOST = 64L shl 20
+
+/** This body whole, or its first [most] bytes with the rest left unread; longer than [ANSWER_MOST] it fails. */
+internal fun okhttp3.ResponseBody.answer(most: Long?): ByteArray {
+    val wanted = minOf(most ?: ANSWER_MOST, ANSWER_MOST)
+    val length = contentLength()
+    val source = source()
+    if (length in 0..wanted) return ByteArray(length.toInt()).also(source::readFully)
+    if (most == null && (length > wanted || source.request(wanted + 1))) throw AnswerTooLongException(length)
+    source.request(wanted)
+    return source.readByteArray(minOf(wanted, source.buffer.size))
+}
+
 /** The profile's proxy failed: [kind] is one of the core's proxy kinds. Its message is for the log; [said] words it. */
 class ProxyFailureException(val kind: FailureKind, message: String?, cause: Throwable? = null) : IOException(message, cause)
 
@@ -499,10 +519,10 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
         // OkHttp wants a body, if empty, for the methods that carry one.
         val carries = method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH
         request.method(method.name, body ?: if (carries) ByteArray(0).toRequestBody(type) else null)
-        return exchange(request.build(), e.timeoutMs.toLong(), over)
+        return exchange(request.build(), e.timeoutMs.toLong(), over, e.most?.toLong())
     }
 
-    private suspend fun exchange(request: Request, timeoutMs: Long, overOf: (okhttp3.HttpUrl) -> OkHttpClient): TransportResponse = suspendCancellableCoroutine { cont ->
+    private suspend fun exchange(request: Request, timeoutMs: Long, overOf: (okhttp3.HttpUrl) -> OkHttpClient, most: Long? = null): TransportResponse = suspendCancellableCoroutine { cont ->
         checkNetwork()
         val over = overOf(request.url)
         // A request's own timeout is the whole wait, reading too: a held poll answers only when there is news.
@@ -516,11 +536,13 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
 
             override fun onResponse(call: Call, response: Response) {
                 try {
-                    val body = response.use { it.body.bytes() }
+                    // The headers of an answer to HEAD are those of a body it doesn't have.
+                    val body = response.use { if (request.method == "HEAD") ByteArray(0) else it.body.answer(most) }
                     val headers = response.headers.map { (name, value) -> HttpHeader(name.lowercase(), value) }
                     cont.resume(TransportResponse(response.code.toUShort(), body, headers))
-                } catch (e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
+                } catch (e: Throwable) {
+                    // OkHttp throws anything but an IOException again on its own thread, which ends the app.
+                    if (cont.isActive) cont.resumeWithException(if (e is Exception) e else IOException("the answer could not be read", e))
                 }
             }
         })

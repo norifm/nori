@@ -17,6 +17,8 @@ const LOGO_KEPT_MS: i64 = 30 * 24 * 3600 * 1000;
 const LOGO_MISSED_MS: i64 = 3 * 24 * 3600 * 1000;
 /// A home page that takes longer leaves its station the tile until the list is next read.
 const LOGO_WAIT_MS: u32 = 2_500;
+/// As much of a home page as is read for one.
+const PAGE_MOST: u64 = 1 << 20;
 /// Home pages asked at once.
 const LOGOS_AT_ONCE: usize = 8;
 /// The smallest site icon worth showing as a cover, px.
@@ -77,7 +79,9 @@ impl Client {
         pages.dedup();
         let asked = pages.into_iter().map(|page| async move {
             // A page that does not answer is asked again with the next list.
-            let Ok(answer) = self.transport.get(page.clone(), LOGO_WAIT_MS).await else { return };
+            // Its head names them. The address can be the stream itself, which never ends.
+            let ask = crate::transport::Exchange { url: page.clone(), timeout_ms: LOGO_WAIT_MS, most: Some(PAGE_MOST), ..Default::default() };
+            let Ok(answer) = self.transport.send(ask).await else { return };
             let logo = (200..300).contains(&answer.status).then(|| page_logo(&String::from_utf8_lossy(&answer.body), &page)).flatten();
             self.core.kv_put(&logo_key(&page), &format!("{} {}", crate::db::now_ms(), logo.unwrap_or_default()));
         });

@@ -3017,6 +3017,7 @@
     "⏎ add · d no": "⏎ añadir · d no",
     "⏎ let in · d no": "⏎ dejar entrar · d no",
     "⏎ listen": "⏎ escuchar",
-    "⏎ stop": "⏎ detener"
+    "⏎ stop": "⏎ detener",
+    "Android System WebView isn’t working": "Android System WebView no funciona"
   }
 }

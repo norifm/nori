@@ -241,13 +241,16 @@ pub fn export_lists(bytes: &[u8]) -> Option<Vec<ImportList>> {
     let mut lists = Vec::new();
     for name in names {
         let mut text = Vec::new();
-        std::io::Read::read_to_end(&mut zip.by_name(&name).ok()?, &mut text).ok()?;
+        // A file longer than any export's is cut, and no JSON then: a small zip can hold many GB of zeros.
+        std::io::Read::read_to_end(&mut std::io::Read::take(zip.by_name(&name).ok()?, EXPORT_FILE_MOST), &mut text).ok()?;
         lists.extend(serde_json::from_slice(&text).ok().and_then(|v| export_file(&v)).unwrap_or_default());
     }
     // Liked songs first, as Spotify lists them.
     lists.sort_by_key(|l| l.name.is_some());
     Some(lists)
 }
+
+const EXPORT_FILE_MOST: u64 = 64 << 20;
 
 /// Whether a file of the export's zip holds lists: `Playlist1.json` and on, `YourLibrary.json`.
 fn export_part(path: &str) -> bool {
