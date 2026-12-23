@@ -2160,7 +2160,8 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
                 } else {
                     word_cost(a, b, &p, sung_cut_s(&p, a), moves::lead_overlap(&p, a, b))
                 };
-                let net = w.score - WARP_COST_PER_PCT * warp::strain_pct(&p) - words;
+                let sunk = (bridge::sag(&p, a, b).unwrap_or(0.0) - SAG_FREE).max(0.0);
+                let net = w.score - WARP_COST_PER_PCT * warp::strain_pct(&p) - words - SAG_COST * sunk;
                 if best.as_ref().is_none_or(|b| net > b.0 + 1e-9) {
                     best = Some((net, p));
                 }
