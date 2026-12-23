@@ -214,12 +214,14 @@ def web_sources() -> list[Path]:
     return [ROOT / "web/src/words.ts"] + sorted((ROOT / "web/src").rglob("*.svelte"))
 
 
+# Shared Swift sources owned by iphone/ that the iPod app still compiles in PR 1.
+IPHONE_SHARED = ["App/Core/Say.swift", "App/Core/Model.swift"]
+
+
 def ios_sources() -> list[Path]:
-    return sorted((ROOT / "ios/Sources").glob("*.swift"))
+    return sorted((ROOT / "ios/Sources").glob("*.swift")) + [ROOT / "iphone" / name for name in IPHONE_SHARED]
 
 
-# The iPod's sources the iPhone app compiles too, as iphone/project.yml lists them.
-IPHONE_SHARED = ["Say.swift", "Model.swift"]
 # The files whose words the system looks up.
 IPHONE_SYSTEM = ["Shared/Intents.swift", "Widgets/Widgets.swift", "App/Core/Glance.swift"]
 # The shared words say "iPod", in each language's own forms; longer forms first.
@@ -239,7 +241,7 @@ def iphone_own_sources() -> list[Path]:
 
 
 def iphone_sources() -> list[Path]:
-    return iphone_own_sources() + [ROOT / "ios/Sources" / name for name in IPHONE_SHARED]
+    return iphone_own_sources()
 
 
 def iphone_phrases() -> set[str]:

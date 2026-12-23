@@ -85,6 +85,37 @@ jobs:
           name: android
           path: nightly/*.apk
           if-no-files-found: error
+  iphone:
+    timeout-minutes: 45
+    needs: stamp
+    if: needs.stamp.outputs.changed == 'true'
+    runs-on: macos-26
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Rust and XcodeGen
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          brew install --quiet xcodegen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: iphone-ios
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build the nightly iPhone IPA
+        run: |
+          tools/bump-version.sh "${{ needs.stamp.outputs.version }}"
+          tools/iphone.sh ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iphone
+          path: build/iphone/*.ipa
+          if-no-files-found: error
   ipod:
     timeout-minutes: 40
     needs: stamp
@@ -103,7 +134,7 @@ jobs:
           if-no-files-found: error
   publish:
     timeout-minutes: 15
-    needs: [stamp, hosts, android, ipod]
+    needs: [stamp, hosts, android, iphone, ipod]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -114,7 +145,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: packages
-          pattern: '{android,ipod,host-*}'
+          pattern: '{android,iphone,ipod,host-*}'
           merge-multiple: true
       - name: Replace the nightly release
         env:
