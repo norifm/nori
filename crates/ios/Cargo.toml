@@ -11,7 +11,15 @@ publish = false
 crate-type = ["staticlib"]
 name = "nori_ios"
 
+[features]
+# The iPhone app (docs/developers/iphone.md): plugins, interpreted as iOS runs no code made on the device, the
+# better beat detection, and what a phone has that the iPod lacks. Without it, the iPod's library.
+iphone = ["dep:nori-plugins", "dep:serde", "dep:base64", "nori-host/plugins", "nori-core/plugins", "nori-core/neural-beats"]
+
 [dependencies]
+nori-plugins = { path = "../plugins", features = ["interpreted"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+base64 = { version = "0.22", optional = true }
 # The providers this client offers: a Subsonic server's (no plugins here).
 nori-core = { path = "../core", default-features = false, features = ["cert"] }
 nori-engine = { path = "../engine", features = ["core"] }
@@ -27,6 +35,8 @@ nori-testdir = { path = "../testdir" }
 # The phone the iPod is paired with meets it in a sync server kept in memory.
 nori-sync = { path = "../sync", features = ["testing"] }
 nori-tasks = { path = "../tasks" }
+# The test plugin (phone/tests.rs).
+nori-plugins = { path = "../plugins", features = ["testing"] }
 # A jam guest's key, for a guest profile.
 nori-remote = { path = "../remote" }
 # The virtual clock the output's engine test runs on.

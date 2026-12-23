@@ -37,6 +37,6 @@ for how the crates work together and [where to change things](../docs/developers
 | desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
 | sign-in-window | Provider sign-in in a separate desktop web view |
 | web | Worker and AudioWorklet for the Svelte client in `web/src/` |
-| ios | C interface for the Swift iPod app in `ios/Sources/` |
+| ios | C interface for the Swift iPod app in `ios/Sources/` and, with the `iphone` feature, the iPhone app in `iphone/` |
 | testdir | Temporary directories and checkout tests |
 | windows-res | Windows icons and version information |

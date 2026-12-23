@@ -62,7 +62,8 @@ pub unsafe extern "C" fn nori_ios_lyric_sweeps(c: *mut LyricClock) -> i32 {
     })
 }
 
-/// The frame at `position_ms` into `out`. `sweep`: fill word by word where the lyrics allow; `force`:
+/// The frame at `position_ms` into `out`. `sweep`: 1 to fill word by word where the lyrics allow, 2 to have
+/// the words rise and glow as well (drawn for the moment [`nori_ios_lyric_ms`]); `force`:
 /// draw even if nothing moved (a first draw, a seek, a resume).
 ///
 /// # Safety
@@ -77,8 +78,7 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
 ) {
     nori_core::door::door(|| {
         let (Some(c), Some(out)) = (unsafe { clock(c) }, unsafe { out.as_mut() }) else { return };
-        // Word animations (rise, glow) are off: only the fill moves, drawn from the frame.
-        let s = c.advance(position_ms, sweep != 0, false, force != 0);
+        let s = c.advance(position_ms, sweep != 0, sweep == 2, force != 0);
         *out = LyricStep {
             active: s.frame.active,
             sung: s.frame.sung,
@@ -88,6 +88,33 @@ pub unsafe extern "C" fn nori_ios_lyric_advance(
             still: s.still.into(),
             redraw: s.redraw.into(),
         };
+    })
+}
+
+/// The moment the last frame drew, on the lyrics' own clock: what a word's rise and glow are worked out for.
+///
+/// # Safety
+/// As [`clock`].
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_lyric_ms(c: *mut LyricClock) -> i64 {
+    nori_core::door::door(|| unsafe { clock(c) }.map_or(0, |c| c.shown_ms()))
+}
+
+/// Starts `clock` on the line standing for line `at` of the lyrics shown before (`starts`, `count` of them,
+/// timed when `timed`), so finer words for the same song go on from the line that was lit; that line, -1
+/// for none.
+///
+/// # Safety
+/// As [`clock`]; `starts` has `count` numbers.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_lyric_land(c: *mut LyricClock, starts: *const i64, count: u32, at: i32, next: *const i64, next_count: u32, timed: i32) -> i32 {
+    nori_core::door::door_or(-1, || {
+        let Some(c) = (unsafe { clock(c) }).filter(|_| at >= 0 && (at as u32) < count && next_count > 0) else { return -1 };
+        // SAFETY: the caller's.
+        let (old, next) = unsafe { (std::slice::from_raw_parts(starts, count as usize), std::slice::from_raw_parts(next, next_count as usize)) };
+        let line = nori_look::lyrics::matching_line(old, at, next, timed != 0);
+        c.land(line.max(0) as usize);
+        line
     })
 }
 

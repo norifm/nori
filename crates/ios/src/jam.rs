@@ -55,7 +55,7 @@ fn rules_json(r: &ProfileRules) -> Value {
         sections.insert(0, LibrarySection::All as u8);
     }
     let settings: Vec<u8> = r.settings.iter().map(|s| *s as u8).collect();
-    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "sections": sections, "settings": settings })
+    json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings })
 }
 
 /// What the open profile offers (a jam guest's: the host's library, its picks asked of the host), as JSON
@@ -82,6 +82,18 @@ fn listening_code(l: Listening) -> u8 {
     }
 }
 
+/// What a guest's own listening does: 0 none offered, 1 muted, 2 listening, 3 paused here, 4 paused by the host.
+fn audio_code(a: Option<nori_core::remote::JamAudio>) -> u8 {
+    use nori_core::remote::JamAudio;
+    match a {
+        None => 0,
+        Some(JamAudio::Muted) => 1,
+        Some(JamAudio::Listening) => 2,
+        Some(JamAudio::Paused) => 3,
+        Some(JamAudio::HostPaused) => 4,
+    }
+}
+
 fn reach_code(r: Reach) -> u8 {
     match r {
         Reach::Nowhere => 0,
@@ -95,7 +107,9 @@ fn reach_code(r: Reach) -> u8 {
 /// server lets no guest, "play", "skip", "seek": what each control reaches by its role (0 offered not,
 /// 1 this iPod's own listening, 2 the host's playback), "playing": what the play button shows,
 /// "pausedHere": paused here while the jam plays on, "musicWaits": the network does not bring its song, "note": [`note_code`], "plugin": the host's plugin
-/// this iPod would need, "unplayable", "knocking"}`. Its asks and asked songs are its own requests the
+/// this iPod would need, "unplayable", "knocking", "people": [{"id", "name", "role", "you"}], "refused": why the
+/// host turned the last request down, as the devices' codes, "asks_only": its songs wait for the host,
+/// "audio": [`audio_code`], "reorder": whether it may move the queue's songs}`. Its asks and asked songs are its own requests the
 /// host has yet to take.
 fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
     let listeners: Vec<&str> = v.listeners().map(|m| m.name.as_str()).collect();
@@ -110,6 +124,9 @@ fn jam_json(v: &JamView, controls: Option<JamControls>) -> Value {
         "playing": controls.is_some_and(|c| c.playing), "pausedHere": controls.is_some_and(|c| c.paused_here),
         "musicWaits": controls.is_some_and(|c| c.waiting),
         "note": v.note().map_or(0, |n| note_code(&n)), "plugin": v.needs_plugin, "unplayable": v.unplayable, "knocking": knocking,
+        "people": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": m.role as u8, "you": m.id == v.you })).collect::<Vec<_>>(),
+        "refused": crate::remote::refusal_code(v.refused), "asksOnly": controls.is_none_or(|c| c.asks),
+        "audio": audio_code(controls.and_then(|c| c.audio)), "reorder": c.as_ref().is_some_and(|c| c.reorder != Reach::Nowhere),
     })
 }
 
@@ -163,15 +180,17 @@ pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_c
         if !nori_core::remote::is_invite(&link) {
             return JOIN_NOT_AN_INVITE;
         }
-        let Some((app, remote, transport)) = with_session(|s| (s.core.session.clone(), s.remote(), s.client.transport())) else { return JOIN_CLOSED };
-        match nori_core::remote::own_invite(app.settings.clone(), remote.clone(), link.clone()) {
+        // An invite is a way in of its own: before any profile is open it is joined over the app's settings alone.
+        let open = with_session(|s| (s.core.session.settings.clone(), s.remote(), s.client.transport()));
+        let Some((settings, remote, transport)) = open.or_else(|| Some((crate::sync::settings()?, None, nori_http::Http::new() as std::sync::Arc<dyn nori_core::transport::Transport>))) else { return JOIN_CLOSED };
+        match nori_core::remote::own_invite(settings.clone(), remote.clone(), link.clone()) {
             Some(nori_core::remote::JamJoin::Own) => return JOIN_OWN,
             Some(_) => return JOIN_ENDED,
             None => {}
         }
-        nori_host::spawn("nori-ios-jam-join", move || match nori_host::jam_join(transport, &app.settings, link, DEVICE_NAME, remote) {
+        nori_host::spawn("nori-ios-jam-join", move || match nori_host::jam_join(transport, &settings, link, DEVICE_NAME, remote) {
             Ok(pass) => {
-                nori_host::jam_joined(&app.settings, pass, &name);
+                nori_host::jam_joined(&settings, pass, &name);
                 report(REPORT_JAM_JOINED, JAM_JOINED, 0, "");
             }
             Err(nori_host::JoinError::Own) => report(REPORT_JAM_JOINED, JAM_OWN, 0, ""),
@@ -183,6 +202,15 @@ pub unsafe extern "C" fn nori_ios_jam_join(link: *const c_char, name: *const c_c
         });
         JOIN_STARTED
     })
+}
+
+/// 1 when `link` is a jam invite.
+///
+/// # Safety
+/// `link` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_is_invite(link: *const c_char) -> i32 {
+    nori_core::door::door(|| i32::from(nori_core::remote::is_invite(c_text(link).trim())))
 }
 
 /// Leaves the jam this guest is in, at once (the relay is told on the way); a `REPORT_JAM_LEFT`.
@@ -224,7 +252,7 @@ mod tests {
     #[test]
     fn a_guest_has_the_hosts_library_and_no_account() {
         let guest = rules_json(&nori_core::browse::profile_rules(true));
-        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10] }));
+        assert_eq!(guest, json!({ "asks": true, "account": false, "playlists": false, "downloads": false, "stars": false, "feed": false, "indexed": false, "sections": [0, 2, 3, 7], "settings": [0, 2, 3, 4, 5, 7, 9, 10] }));
         let mut rules = nori_core::browse::profile_rules(false);
         let account = rules_json(&rules);
         assert_eq!(account["asks"], false);
@@ -272,7 +300,7 @@ mod tests {
             json!({
                 "host": "Desk", "listeners": ["iPod", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true, "musicWaits": false,
-                "note": 0, "plugin": null, "unplayable": [], "knocking": [],
+                "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPod", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [],
             })
         );
         let away = jam_json(&JamView { needs_plugin: Some("Tunes".into()), ..v.clone() }, None);
