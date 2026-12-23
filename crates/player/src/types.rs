@@ -624,11 +624,15 @@ pub struct InLoop {
 }
 
 /// The outgoing song's loop, in its own song time past the transition's start: it plays on to `at_ms`, then the `ms`
-/// from there round, `rounds` more times before it goes on from the slice's end (None: round until the mix ends).
+/// from there round, `rounds` more times before it goes on from the slice's end (None: round until the mix ends). With
+/// `back_ms` the slice is an earlier one, starting that long before `at_ms` and over by then: the song jumps back to it
+/// and it goes round until the mix ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OutLoop {
     pub at_ms: i64,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub back_ms: i64,
     pub ms: i64,
     pub rounds: Option<i32>,
 }
@@ -640,6 +644,8 @@ impl OutLoop {
         let looped = self.rounds.map_or(f64::INFINITY, |n| (n.max(0) as f64 + 1.0) * ms);
         if read < at {
             read
+        } else if self.back_ms > 0 {
+            at - self.back_ms as f64 + (read - at) % ms
         } else if read - at < looped {
             at + (read - at) % ms
         } else {
@@ -650,9 +656,10 @@ impl OutLoop {
     /// Where song time `heard` is read: before the slice and in it, the first time; after it, once the rounds are
     /// read (never without an end to them).
     pub fn read_of(&self, heard: f64) -> f64 {
-        let end = (self.at_ms + self.ms) as f64;
+        let end = (self.at_ms + if self.back_ms > 0 { 0 } else { self.ms }) as f64;
         match self.rounds {
             _ if heard < end => heard,
+            _ if self.back_ms > 0 => f64::INFINITY,
             Some(n) => heard + n.max(0) as f64 * self.ms as f64,
             None => f64::INFINITY,
         }
@@ -661,6 +668,9 @@ impl OutLoop {
     /// The song time the engine holds for `read` ms read through it: up to the slice's end, and past it what plays
     /// after the rounds.
     pub fn held(&self, read: f64) -> f64 {
+        if self.back_ms > 0 {
+            return read.min(self.at_ms as f64);
+        }
         let end = (self.at_ms + self.ms) as f64;
         self.rounds.map_or(end, |_| self.heard(read).max(end))
     }
@@ -1105,6 +1115,15 @@ impl TransitionPlan {
     pub fn out_heard_ms(&self, t_ms: f64) -> f64 {
         let read = self.out_song_ms(t_ms);
         self.out_loop.map_or(read, |l| l.heard(read))
+    }
+
+    /// The furthest of the outgoing song heard in the first `t_ms`, past the transition's start: a loop jumped back to is
+    /// music heard again, not music left out.
+    pub fn out_reached_ms(&self, t_ms: f64) -> f64 {
+        match self.out_loop.filter(|l| l.back_ms > 0) {
+            Some(l) => self.out_song_ms(t_ms).min(l.at_ms as f64),
+            None => self.out_heard_ms(t_ms),
+        }
     }
 
     /// Where outgoing song time `song_ms` past the transition's start is heard, ms into it: through the loop, the first
