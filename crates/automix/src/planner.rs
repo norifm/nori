@@ -334,11 +334,14 @@ impl Planner {
         Some(Heard { ends: flow::Ends::of(&track), track })
     }
 
-    /// Whether `next` mixes in over the end of `song` on the beat, by the plan made for the two.
-    pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> bool {
+    /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None where the two do not mix on the
+    /// beat.
+    pub fn flows_into(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<f64> {
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
-        let plan = nori_player::automix::plan::plan(Some(&song.1.track), Some(&next.1.track), song.0.duration_ms, next.0.duration_ms, &s);
-        !song.0.radio && !next.0.radio && plan.kind.beat_matched()
+        if song.0.radio || next.0.radio {
+            return None;
+        }
+        nori_player::automix::plan::worth(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// Window songs the queue knows no length of (a YouTube feed's) take the length their analysis

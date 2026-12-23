@@ -136,7 +136,7 @@ impl Session {
                 // Shuffling spreads an artist's songs apart.
                 let spread = !near[0].same_artist(out);
                 let waiting: Vec<Waiting> = near.iter().map(|c| Waiting { ends: c.heard().map(|h| &h.ends), passed: c.passed, free: !(spread && c.same_artist(out)) }).collect();
-                next(&o.ends, &waiting, s, |i| near[i].heard().is_some_and(|n| self.planner.flows_into(s, (&out.song, o), (&near[i].song, n))))
+                next(&o.ends, &waiting, s, |i| self.planner.flows_into(s, (&out.song, o), (&near[i].song, near[i].heard()?)))
             });
             for c in &mut a.songs[first..first + pick] {
                 c.passed += 1;
