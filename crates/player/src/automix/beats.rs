@@ -565,9 +565,80 @@ pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEn
     read_window(model, x, rate, end, from_ms, false).0
 }
 
+/// The model may count a guitar's opening at half the band's beat, or an ending at twice it. One count all through, the
+/// one nearest the song's start or end, where it is mixed: every other beat of a stretch at twice it left out, one put
+/// between two of a stretch at half. Beats, and those of them that start a bar, seconds.
+#[cfg(any(test, feature = "neural-beats"))]
+fn one_count(beats: Vec<f64>, downbeats: Vec<f64>, end: MixEnd) -> (Vec<f64>, Vec<f64>) {
+    let median = |x: &[f64]| {
+        let mut gaps: Vec<f64> = x.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps[gaps.len() / 2]
+    };
+    if beats.len() < 3 * COUNT_BEATS {
+        return (beats, downbeats);
+    }
+    let edge = if end == MixEnd::Intro { &beats[..COUNT_BEATS] } else { &beats[beats.len() - COUNT_BEATS..] };
+    let mut beat = median(edge);
+    let level = |x: &[f64]| median(x) / beat;
+    let flips = beats.windows(COUNT_BEATS).any(|w| (1.85..=2.15).contains(&level(w)) || (0.465..=0.54).contains(&level(w)));
+    if !flips {
+        return (beats, downbeats);
+    }
+    // From the edge inwards, so on a mirrored clock for an ending.
+    let sign = if end == MixEnd::Intro { 1.0 } else { -1.0 };
+    let mut from: Vec<f64> = beats.iter().map(|t| t * sign).collect();
+    from.sort_by(f64::total_cmp);
+    let starts_bar = |t: f64| downbeats.iter().any(|d| (d * sign - t).abs() < 1e-6);
+    // Each beat kept, whether the model starts a bar on it, and whether the stretch around it was counted otherwise.
+    let mut kept = vec![(from[0], starts_bar(from[0]), false)];
+    let mut i = 0;
+    while i + 1 < from.len() {
+        let gap = from[i + 1] - from[i];
+        let ratio = gap / beat;
+        if (0.4..=0.62).contains(&ratio) && i + 2 >= from.len() {
+            break;
+        }
+        if (0.4..=0.62).contains(&ratio) && (0.8..=1.2).contains(&((from[i + 2] - from[i]) / beat)) {
+            i += 2;
+            kept.push((from[i], starts_bar(from[i]), true));
+        } else {
+            i += 1;
+            if (1.75..=2.25).contains(&ratio) {
+                kept.push((from[i] - gap / 2.0, false, true));
+            }
+            kept.push((from[i], starts_bar(from[i]), (1.75..=2.25).contains(&ratio)));
+        }
+        let last = kept[kept.len() - 1].0 - kept[kept.len() - 2].0;
+        if (0.9..=1.1).contains(&(last / beat)) {
+            beat += 0.1 * (last - beat);
+        }
+    }
+    // Bars as long as where the count was right.
+    let own: Vec<usize> = kept.iter().enumerate().filter(|(_, b)| b.1 && !b.2).map(|(i, _)| i).collect();
+    let mut lengths: Vec<usize> = own.windows(2).map(|w| w[1] - w[0]).collect();
+    lengths.sort_unstable();
+    let bar = lengths.get(lengths.len() / 2).copied().filter(|n| (3..=4).contains(n)).unwrap_or(4);
+    let first = own.first().copied().or_else(|| kept.iter().position(|b| b.1)).unwrap_or(0);
+    let mut since = bar - first % bar;
+    let bars: Vec<bool> = kept.iter().map(|&(_, model, otherwise)| {
+        let starts = if otherwise { since >= bar } else { model && since + 1 >= bar || since > bar };
+        since = if starts { 1 } else { since + 1 };
+        starts
+    }).collect();
+    let mut out: Vec<(f64, bool)> = kept.iter().zip(bars).map(|(b, starts)| (b.0 * sign, starts)).collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (out.iter().map(|b| b.0).collect(), out.iter().filter(|b| b.1).map(|b| b.0).collect())
+}
+
+/// Beats a count is told from.
+#[cfg(any(test, feature = "neural-beats"))]
+const COUNT_BEATS: usize = 8;
+
 #[cfg(feature = "neural-beats")]
 fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
     let (mut t, whole) = model.track_end(x, rate, end);
+    (t.beats, t.downbeats) = one_count(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats), end);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
     t.beats.iter_mut().chain(t.downbeats.iter_mut()).for_each(|v| *v += from_s);
@@ -688,6 +759,27 @@ mod tests {
         let mut r = row.clone();
         merge(&mut r, MixEnd::Intro, &EndRead::default());
         assert_eq!((r.vocal_start_ms, r.intro_bars[0].voice), (100, 0.9));
+    }
+
+    #[test]
+    fn a_count_that_doubles_is_kept_at_the_one_near_the_edge() {
+        // Twenty beats at 90 BPM, a bar every four, then the band counted twice as fast.
+        let slow: Vec<f64> = (0..20).map(|i| 1.0 + i as f64 * 2.0 / 3.0).collect();
+        let from = slow[19] + 2.0 / 3.0;
+        let fast: Vec<f64> = (0..48).map(|i| from + i as f64 / 3.0).collect();
+        let beats: Vec<f64> = slow.iter().chain(&fast).copied().collect();
+        let downbeats: Vec<f64> = slow.iter().step_by(4).chain(fast.iter().step_by(4)).copied().collect();
+        let even = |t: &[f64], gap: f64| t.windows(2).all(|w| (w[1] - w[0] - gap).abs() < 1e-6);
+        let (b, d) = one_count(beats.clone(), downbeats.clone(), MixEnd::Intro);
+        assert!(even(&b, 2.0 / 3.0) && b.len() == 44, "{b:?}");
+        assert!(even(&d, 8.0 / 3.0) && (d[0] - 1.0).abs() < 1e-9, "{d:?}");
+        // An ending keeps the count it ends in.
+        let (b, d) = one_count(beats, downbeats, MixEnd::Outro);
+        assert!(even(&b, 1.0 / 3.0), "{b:?}");
+        assert!(even(&d, 4.0 / 3.0), "{d:?}");
+        // A tempo that only drifts is left alone.
+        let drifts: Vec<f64> = (0..60).scan(0.0, |t, i| { *t += 0.5 + i as f64 * 0.002; Some(*t) }).collect();
+        assert_eq!(one_count(drifts.clone(), vec![drifts[0]], MixEnd::Intro), (drifts.clone(), vec![drifts[0]]));
     }
 
     #[test]
