@@ -334,6 +334,8 @@ pub enum MediaControls {}
 
 /// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
 /// that hangs as it closes): a window waits on it as a profile is switched.
+const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How long a thread that draws waits for the index to answer a search.
 #[cfg(not(target_arch = "wasm32"))]
 const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
@@ -358,8 +360,6 @@ impl Searching {
 
 /// A song handed over at most this far from where it already plays here goes on, rather than jump.
 const GOES_ON_MS: i64 = 1_500;
-
-const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
 /// engine.

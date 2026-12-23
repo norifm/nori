@@ -355,6 +355,9 @@ fn from_offset(first: &Read, offset: u32) -> Read {
     }
 }
 
+/// How long a list goes on without a source that failed before it is asked again, ms.
+const FAILED_REST_MS: i64 = if cfg!(test) { 0 } else { 30_000 };
+
 /// How long a search waits for all of a group's sources before what the others found shows.
 const LATE: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 50 } else { 1_500 });
 
@@ -417,8 +420,8 @@ impl Client {
 
     /// A page of a list of albums across the sources ([`ListMerge`]): each source read on from where the
     /// list's earlier pages left it, in the list's order. The first page starts the list anew. A source
-    /// that fails is left out of the page and asked again for the next. An error only when the page is
-    /// empty and a source failed.
+    /// that fails is left out, and asked again for a page a while later. An error only when the page is empty
+    /// and a source failed.
     /// Boxed: a source's read may come back here.
     fn albums_merged(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> futures_util::future::BoxFuture<'_, NetResult<Page>> {
         Box::pin(self.albums_merged_now(first, offset, size, others))
@@ -435,6 +438,8 @@ impl Client {
             _ => Vec::new(),
         };
         let mut list = kept.unwrap_or_else(|| ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), order));
+        // One that is down is not waited for at every page.
+        list.again(crate::db::now_ms() - FAILED_REST_MS);
         let mut failed = None;
         while let Some((at, from)) = list.wants(offset + size) {
             let (id, c) = lanes[at];
@@ -447,12 +452,11 @@ impl Client {
                 Ok(page) => list.got(at, page.map(|p| stamped_in(p, id)).map(Page::albums).unwrap_or_default(), size as u32),
                 Err(e) => {
                     failed = Some(e);
-                    list.failed(at);
+                    list.failed(at, crate::db::now_ms());
                 }
             }
         }
         let page = list.page(offset, size);
-        list.again();
         self.core.album_lists.lock().insert(key, list);
         match failed {
             Some(e) if page.is_empty() => Err(e),
@@ -2270,8 +2274,9 @@ pub(crate) mod tests {
         let own = g.core.source("b").unwrap();
         crate::db::index(&mut own.core.db.lock(), &[], &[], &[crate::Song { id: "in-b".into(), title: "One".into(), artist: "Fay".into(), album: "in-b".into(), duration: 61, ..Default::default() }]).unwrap();
         *a.held.lock() = true;
-        a.answer(&songs(&["in-a"]));
-        b.answer(&songs(&["new-b", "in-b"]));
+        // By request: the playlists are asked for at the same time.
+        a.route("search3", &songs(&["in-a"]));
+        b.route("search3", &songs(&["new-b", "in-b"]));
         let search = crate::search::SearchSession::new();
         let ids = |v: &crate::search::SearchView| v.answer.result().map(|r| r.songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
         assert_eq!(ids(&search.typed_with_index(g.core.clone(), "one".into())), ["in-b"]);

@@ -15,7 +15,7 @@ fn now_ms() -> i64 {
 
 impl Handle {
     /// Sets the sleep timer to `choice` (all zeros: off). When its time comes the music pauses, on the device
-    /// playing it.
+    /// playing it; a jam guest's here alone.
     pub fn sleep_pick(&self, choice: SleepChoice) {
         let plan = self.core.session.sleep_pick(choice, now_ms());
         self.engine.pause_at_end(plan.pause_at_end);
@@ -26,7 +26,11 @@ impl Handle {
             let Some(parts) = weak.upgrade() else { return };
             // A timer set again meanwhile is not due yet.
             if parts.core.session.sleep_due(now_ms()) {
-                Handle::of(parts).halt();
+                if parts.guest {
+                    parts.engine.pause();
+                } else {
+                    Handle::of(parts).halt();
+                }
             }
         });
     }

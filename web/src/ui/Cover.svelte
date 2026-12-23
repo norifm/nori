@@ -13,7 +13,8 @@
   import ProfileMark from "./ProfileMark.svelte";
 
   let { src, mosaic = [], round = false, radius = "var(--r-cover)", fallback = "music-note", mark }: { src?: string; mosaic?: string[]; round?: boolean; radius?: string; fallback?: string; mark?: Profile } = $props();
-  /** The cover that could not be loaded, and the try it was. */
+  /** The cover that could not be loaded, by its picture's own address (the page may be gone by then), and the
+   * try it was. */
   let failed = $state.raw<{ src: string; at: number }>();
   const gone = $derived(!!failed && failed.src === src && failed.at === covers.tries);
 </script>
@@ -25,7 +26,7 @@
     <Icon name={fallback} />
     {#key src}<img use:jamCover={src} hidden alt="" decoding="async" />{/key}
   {:else if src && !gone}
-    <img {src} alt="" loading="lazy" decoding="async" onerror={() => (failed = { src, at: covers.tries })} />
+    <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => (failed = { src: (e.currentTarget as HTMLImageElement).getAttribute("src") ?? "", at: covers.tries })} />
   {:else}
     <Icon name={fallback} />
   {/if}
