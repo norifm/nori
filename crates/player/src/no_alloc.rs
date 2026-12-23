@@ -241,7 +241,7 @@ fn transition_effects() {
     t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), fill_break: true, low_cut_hz: 250.0 });
     t.room_tail_ms = 1000;
     t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
-    t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0, cut_ms: 250 });
+    t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0 });
     t.drums_in = Some(crate::types::DrumsIn { at_ms: 5_000, db: -24.0 });
     let mut m = Mixer::new(RATE, 2);
     m.prepare(&t);

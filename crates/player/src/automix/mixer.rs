@@ -1033,20 +1033,16 @@ impl Room {
     }
 }
 
-/// A roll as the mixer plays it, frames: from `start` the beat of `beat` frames taken there goes round, down to `end`,
-/// both decks silent from `cut` on.
+/// A roll as the mixer plays it, frames: from `start` the beat of `beat` frames taken there goes round, down to `end`.
 #[derive(Clone, Copy)]
 struct Chop {
     start: u64,
     end: u64,
     beat: u64,
-    cut: u64,
 }
 
-/// How long a slice of a roll goes, a third of it to come up again, and how long the decks take to fall silent before the
-/// drop, ms.
+/// How long a slice of a roll goes, a third of it to come up again, ms.
 const CHOP_EDGE_MS: f64 = 6.0;
-const CUT_FALL_MS: f64 = 6.0;
 /// The longest beat a roll takes, ms.
 const ROLL_BEAT_MAX_MS: f64 = 2_000.0;
 
@@ -1434,7 +1430,7 @@ impl Mixer {
         self.brake = p.brake.filter(|b| b.len_ms > 0).map(|b| (frames(b.start_ms as f64), frames(b.len_ms as f64).max(1)));
         self.roll = p.roll.filter(|r| (1.0..=ROLL_BEAT_MAX_MS).contains(&r.beat_ms) && r.start_ms >= 0 && r.end_ms <= p.duration_ms && (r.end_ms - r.start_ms) as f64 >= 2.0 * r.beat_ms).map(|r| {
             let (start, end) = (frames(r.start_ms as f64), frames(r.end_ms as f64));
-            Chop { start, end, beat: frames(r.beat_ms).max(1), cut: end - frames(r.cut_ms.max(0) as f64).min(end - start) }
+            Chop { start, end, beat: frames(r.beat_ms).max(1) }
         });
         // It stops as the next song lands, and at the latest with the mix.
         self.noise = p.noise.filter(|n| n.window.end_ms > n.window.start_ms).map(|n| super::noise::Noise::new(rate, n, window(n.window.start_ms, n.window.end_ms)));
@@ -2074,10 +2070,9 @@ impl Mixer {
         }
     }
 
-    /// Frame `p` of a roll: the outgoing deck's beat is kept as it plays and then goes round ([`Chop::read`]); near the end
-    /// both decks fall silent.
+    /// Frame `p` of a roll: the outgoing deck's beat is kept as it plays and then goes round ([`Chop::read`]).
     #[inline]
-    fn roll_frame(&mut self, r: Chop, p: u64, o: &mut [f64; MAX_CHANNELS], i: &mut [f64; MAX_CHANNELS]) {
+    fn roll_frame(&mut self, r: Chop, p: u64, o: &mut [f64; MAX_CHANNELS]) {
         let ch = self.ch;
         let at = p - r.start;
         if at < r.beat {
@@ -2087,10 +2082,6 @@ impl Mixer {
         let (k, gain) = r.read(p, CHOP_EDGE_MS * self.rate / 1000.0);
         for (c, v) in o[..ch].iter_mut().enumerate() {
             *v = self.roll_buf[k * ch + c] * gain;
-        }
-        if p >= r.cut {
-            let left = 1.0 - ((p - r.cut) as f64 / (CUT_FALL_MS * self.rate / 1000.0)).min(1.0);
-            o[..ch].iter_mut().chain(&mut i[..ch]).for_each(|x| *x *= left);
         }
     }
 
@@ -2112,7 +2103,7 @@ impl Mixer {
             self.brake_frame(p - start, len, o);
         }
         if let Some(r) = self.roll.filter(|r| (r.start..r.end).contains(&p)) {
-            self.roll_frame(r, p, o, i);
+            self.roll_frame(r, p, o);
         }
         let t = self.fades.t(p);
         let (g_out, g_in, held) = (self.fades.get(t, |f| f.out), self.fades.get(t, |f| f.inc), self.fades.get(t, |f| f.held));
@@ -2798,10 +2789,10 @@ mod tests {
         assert!(y[1500 * 48..2000 * 48].iter().all(|v| *v == 0.0), "nothing after it");
     }
 
-    /// A roll takes a beat and halves it into the drop, and the decks are silent just before it.
+    /// A roll takes a beat and halves it, right up to the drop.
     #[test]
     fn a_roll_halves_its_beat_into_the_drop() {
-        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000, cut: 8_500 };
+        let chop = Chop { start: 1_000, end: 9_000, beat: 1_000 };
         let at = |p: u64| chop.read(p, 10.0);
         // The first beat as it plays, whole beats for four of them, then halves, quarters and eighths from its start.
         assert_eq!((at(1_300), at(2_300).0, at(4_999).0), ((300, 1.0), 300, 999));
@@ -2809,7 +2800,7 @@ mod tests {
         assert!(at(5_500).1 < 0.01 && at(5_250).1 == 1.0, "no click where a slice starts again");
         let mut p = plan();
         (p.duration_ms, p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (10_000, 9_500, 10_000, 9_500, 10_000);
-        p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 9_000, beat_ms: 1_000.0, cut_ms: 500 });
+        p.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 9_000, beat_ms: 1_000.0 });
         let mut m = Mixer::new(1_000, 1);
         m.prepare(&p);
         m.configure(&p);
@@ -2821,7 +2812,8 @@ mod tests {
             o[0] * 20_000.0
         }).collect();
         assert!((heard[900] - 900.0).abs() < 1.0 && (heard[3_300] - 1_300.0).abs() < 1.0 && (heard[5_600] - 1_100.0).abs() < 1.0, "{} {} {}", heard[900], heard[3_300], heard[5_600]);
-        assert!(heard[8_520..9_000].iter().all(|x| *x == 0.0) && (heard[9_001] - 9_001.0).abs() < 60.0, "silent, then the drop: {}", heard[9_001]);
+        // No pause before the drop: the last eighths are heard, and then it.
+        assert!(heard[8_900..8_990].iter().any(|x| *x > 1_000.0) && (heard[9_001] - 9_001.0).abs() < 60.0, "{}", heard[9_001]);
     }
 
     /// A transition started inside its brake slows the audio it plays, not what an earlier brake kept.

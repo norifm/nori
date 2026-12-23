@@ -1571,7 +1571,7 @@ fn faded_out(p: &TransitionPlan) -> (i64, f64) {
 /// in a matched key until the mix ends, could then not glide back to its own in time.
 fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &AutoMixSettings) {
     // A loop round to the mix's end leaves nothing of the song to play out; one released goes on to it.
-    if p.brake.is_some() || p.out_loop.is_some_and(|l| l.rounds.is_none()) || p.duration_ms <= 0 {
+    if p.brake.is_some() || p.roll.is_some() || p.out_loop.is_some_and(|l| l.rounds.is_none()) || p.duration_ms <= 0 {
         return;
     }
     let ending = Ending::of(a, room.out_dur);
@@ -3382,7 +3382,8 @@ mod tests {
         let from = p.out_start_ms as f64 + p.out_heard_ms(roll.start_ms as f64) + 6.0;
         assert!(a.outro_beats.iter().any(|x| (x.at_ms as f64 - from).abs() <= 1.0), "{from}: {p:?}");
         assert_eq!(roll.end_ms, swap_at(&p));
-        assert!(((roll.end_ms - roll.start_ms) as f64 - 8.0 * beat).abs() <= 8.0 && (roll.beat_ms - beat).abs() < 0.1 && (0.2..=0.6).contains(&(roll.cut_ms as f64 / beat)), "{roll:?}");
+        assert!(((roll.end_ms - roll.start_ms) as f64 - 8.0 * beat).abs() <= 8.0 && (roll.beat_ms - beat).abs() < 0.1, "{roll:?}");
+        assert!(p.out_fade_end_ms - p.out_fade_start_ms <= 30 && p.out_tail.is_none() && p.echo.is_none(), "gone with the drop: {p:?}");
         assert!(p.high_pass.is_some_and(|h| h.start_ms < roll.end_ms && h.end_ms == roll.end_ms));
         // One bar straight after another mix like it.
         let next = build(&a, &after(TransitionKind::BeatMatched)).roll.unwrap();

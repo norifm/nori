@@ -402,8 +402,8 @@ pub(super) fn drop_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
 }
 
 /// The build a DJ makes of the last bars before a drop: a beat of the outgoing song goes round, half of it, a quarter, an
-/// eighth, the filter closing it in ([`super::RISER_BARS`]), a breath of silence, and the next song hits. Of beats with a
-/// kick that nobody sings over, on either side. False where there are none.
+/// eighth, the filter closing it in ([`super::RISER_BARS`]), and the next song hits without a pause, alone: the outgoing one
+/// is gone. Of beats with a kick that nobody sings over, on either side. False where there are none.
 pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: f64, again: bool) -> bool {
     let at = m.out_fade_start_ms as f64;
     let beat = beat / m.out_ratio_at(at).max(0.1);
@@ -425,7 +425,10 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit {
             continue;
         }
-        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, cut_ms: (beat * if beats > 4.0 { 0.5 } else { 0.25 }).round() as i64 });
+        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat });
+        // What it played on would come back under the drop.
+        m.out_fade_end_ms = (m.out_fade_start_ms + ROLL_GONE_MS).min(m.duration_ms);
+        m.low_pass = None;
         m.reason += if beats > 4.0 { ", a two-bar roll into the drop" } else { ", a roll into the drop" };
         return true;
     }
@@ -434,6 +437,8 @@ pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
 
 /// How far ahead of its attack a rolled beat is taken, ms.
 const ROLL_AHEAD_MS: f64 = 6.0;
+/// How soon the outgoing song is gone after a roll, ms.
+const ROLL_GONE_MS: i64 = 20;
 
 /// Whether `b` hits at `t`: loud, with its beat, and well over the two bars before.
 pub(super) fn hits(b: &TrackAnalysis, t: f64) -> bool {
@@ -447,7 +452,7 @@ pub(super) fn hits(b: &TrackAnalysis, t: f64) -> bool {
 /// which would stutter, nor where its ending plays out anyway; gone as the next one starts to sing.
 pub(super) fn exit_echo(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
     let Some((beat, true)) = beat_of(a) else { return };
-    if m.echo.is_some() || m.reverb.is_some() || m.out_tail.is_some() || m.brake.is_some() || m.out_loop.is_some_and(|l| l.rounds.is_none()) {
+    if m.echo.is_some() || m.reverb.is_some() || m.out_tail.is_some() || m.brake.is_some() || m.roll.is_some() || m.out_loop.is_some_and(|l| l.rounds.is_none()) {
         return;
     }
     let beat = beat / m.out_ratio_at(m.out_fade_start_ms as f64).max(0.1);
