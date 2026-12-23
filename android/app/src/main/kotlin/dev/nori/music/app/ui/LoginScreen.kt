@@ -282,6 +282,9 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     var advanced by remember(info != null) { mutableStateOf(!adding && dev.nori.music.ffi.advancedShown(shown, p)) }
     var proxySheet by rememberSaveable { mutableStateOf(false) }
     var certSheet by rememberSaveable { mutableStateOf(false) }
+    // Saving a synced profile with another address asks who uses it.
+    val sync: dev.nori.music.app.vm.SyncViewModel? = if (adding) null else androidx.lifecycle.viewmodel.compose.viewModel()
+    var addressAsked by rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
     var headers by rememberSaveable { mutableStateOf(dev.nori.music.ffi.settings.serverHeadersText(p.headers)) }
     LaunchedEffect(vm) { vm.added.collect { onClose?.invoke() } }
     // Local files read the device's music: its permission is asked as the kind is chosen, and it goes on once granted.
@@ -450,13 +453,17 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                     )
                 } else if (saves) PillButton(
                     if (busy) say.connecting else if (adding) words.add else say.save, null,
-                    { vm.login(dev.nori.music.ffi.settings.serverFromForm(p, headers)) },
+                    {
+                        val form = dev.nori.music.ffi.settings.serverFromForm(p, headers)
+                        if (sync == null) vm.login(form) else sync.addressed(form, { addressAsked = it }, { vm.login(it) })
+                    },
                     Modifier.fillMaxWidth().testTag("connect"), prominent = true,
                     enabled = !busy && ready,
                 )
             }
         }
     }
+    AddressAsked(addressAsked, { addressAsked = null }) { vm.login(it) }
     NoriSheet(proxySheet, { proxySheet = false }) {
         ProxySheet(p.proxy, close = { proxySheet = false }) { p = p.copy(proxy = it) }
     }

@@ -56,6 +56,7 @@ fn sample() -> StoredPrefs {
             members: Vec::new(),
             hides_sources: false,
             sync_off: true,
+            own_address: true,
         }, SavedServer {
             id: "b2".into(),
             kind: ServerKind::Local,

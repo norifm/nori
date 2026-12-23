@@ -1360,6 +1360,11 @@
     <string name="sync_profile_off_text">Your other devices can keep it, or remove it too.</string>
     <string name="sync_profile_off_remove">Remove there</string>
     <string name="sync_profile_off_keep">Keep there</string>
+    <!-- Saving a synced profile with another server address: who uses it. -->
+    <string name="sync_address_title">Use this address on all devices?</string>
+    <string name="sync_address_text">Your other devices can also keep the address they have.</string>
+    <string name="sync_address_all">All devices</string>
+    <string name="sync_address_here">This device only</string>
     <string name="sync_remove_everywhere">It’s removed from all your devices, with what nori keeps for it.</string>
     <string name="sync_merge_title">The same account?</string>
     <string name="sync_merge">Merge</string>

@@ -46,7 +46,15 @@
     busy = true;
     failed = "";
     try {
-      await ask("profile_edit", id, form.url.trim().replace(/\/$/, ""), form.user.trim(), form.password);
+      const url = form.url.trim().replace(/\/$/, "");
+      // An address the other paired devices do not have: theirs too, or only this one's.
+      let own = false;
+      if (await ask<boolean>("sync_asks_address", id, url)) {
+        const answer = await ui.either(W.syncAddressTitle, W.syncAddressText, W.syncAddressAll, W.syncAddressHere);
+        if (!answer) return void (busy = false);
+        own = answer !== "yes";
+      }
+      await ask("profile_edit", id, url, form.user.trim(), form.password, own);
       remote.switched();
       history.back();
     } catch (err) {

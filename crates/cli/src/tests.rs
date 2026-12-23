@@ -7079,6 +7079,37 @@ fn the_profiles_offer_merges_and_sync_each_one() {
     }
 }
 
+/// A saved profile's form is looked at before it is sent: an address the other devices do not have asks
+/// who uses it, and either answer sends the form with it.
+#[test]
+fn another_address_for_a_synced_profile_asks_who_uses_it() {
+    let prefs = StoredPrefs { servers: vec![profile("a", "Home")], active_server_id: "a".into(), ..StoredPrefs::default() };
+    let mut a = syncing_app(prefs, crate::pairing::SyncShown { synced: vec!["a".into()], ..grouped() });
+    a.edit_profile("a");
+    a.login.typed.url = "http://10.0.0.2:4533".into();
+    a.login.focus = LoginLine::Field(nori_core::providers::FormField::Password);
+    key(&mut a, KeyCode::Enter);
+    let saves = |a: &App| a.cmds.iter().rev().find_map(|c| if let Cmd::SaveProfile { draft, asked } = c { Some((draft.clone(), *asked)) } else { None });
+    let (draft, asked) = saves(&a).expect("the form is looked at");
+    assert_eq!((draft.url.as_str(), asked), ("http://10.0.0.2:4533", false));
+    for (press, own) in [(KeyCode::Enter, false), (KeyCode::Char('t'), true)] {
+        a.address_asked((*draft).clone());
+        let s = draw(&mut a, 100, 40);
+        dump("address-asked", &s);
+        for words in ["Use this address on all devices?", "Your other devices can also keep the address they have.", "enter all devices · t this device only · esc cancel"] {
+            assert!(s.contains(words), "{words}:\n{s}");
+        }
+        key(&mut a, press);
+        assert!(a.overlay.is_none());
+        let (sent, asked) = saves(&a).expect("sent with the answer");
+        assert_eq!((sent.url.as_str(), sent.own_address, asked), ("http://10.0.0.2:4533", own, true));
+    }
+    a.address_asked(*draft);
+    let before = a.cmds.len();
+    key(&mut a, KeyCode::Esc);
+    assert!(a.overlay.is_none() && a.cmds.len() == before && a.view == View::Login, "back in the form");
+}
+
 /// The first run's last page, while this computer is in no group: Pair a device over Start listening, the
 /// sync server's switch and address under Advanced; the look before it goes on with Continue.
 #[test]

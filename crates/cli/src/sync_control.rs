@@ -21,7 +21,7 @@ use nori_host::desktop::Root;
 use nori_host::session::Session;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
-add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, remove <name>, sync on|off, server <url>|-, \
+add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
@@ -149,6 +149,25 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 });
                 profiles(&settings)
             }
+            // Where a profile is reached, once given another address for every device or this one only.
+            ["address", which, to @ ..] => {
+                let found = || settings.with_prefs(|p| p.servers.iter().find(|s| s.name == *which).cloned()).flatten();
+                let mut asks = false;
+                if let ([url, who], Some(saved)) = (to, found()) {
+                    let edited = nori_core::settings::SavedServer { url: url.to_string(), own_address: *who == "here", ..saved };
+                    asks = syncing.asks_address(edited.clone());
+                    edit(&settings, |list| nori_core::settings::servers_updated(list, edited));
+                }
+                found().map_or("address none".into(), |s| format!("address {} {} asks={asks}", s.url, if s.alt_url.is_empty() { "-" } else { &s.alt_url }))
+            }
+            // The first two profiles that may be one, merged.
+            ["merge"] => match syncing.offers().into_iter().next() {
+                Some(offer) => {
+                    syncing.merge(offer);
+                    profiles(&settings)
+                }
+                None => "profiles none to merge".into(),
+            },
             ["remove", which] => {
                 let id = settings.with_prefs(|p| p.servers.iter().find(|s| s.name == *which).map(|s| s.id.clone())).flatten();
                 if let Some(id) = id {

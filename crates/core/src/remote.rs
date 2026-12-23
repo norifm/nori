@@ -2046,19 +2046,6 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
-    fn follow_if_idle(&self, local: String) {
-        let Some(r) = self.0.upgrade() else { return };
-        let Some(group) = &r.group else { return };
-        {
-            let i = r.inner.lock();
-            if r.me.kind == DeviceKind::Guest || i.stopped || i.playing.playing || i.jams() || i.switching.is_some()
-                || i.active.taking().is_some() || i.active.mirror().is_some_and(Mirrored::playing) {
-                return;
-            }
-        }
-        group.follow_idle(&r.profile, local);
-    }
-
     fn elsewhere(&self) {
         if let Some(r) = self.0.upgrade() {
             r.shown.changed();

@@ -166,7 +166,7 @@ fn a_copy_too_large_to_keep_is_not_saved_and_says_so_once() {
     let before = hub.copy(&room);
     let noise: String = (0..COPY_BYTES).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect();
     pixel.edit(NOW + 1, |s| s[0].name = noise.clone());
-    pixel.edit(NOW + 2, |s| s[0].wifi_only = true);
+    pixel.edit(NOW + 2, |s| s[0].legacy_auth = true);
     assert_eq!(hub.copy(&room), before);
     assert_eq!(pixel.take_events(), [SyncEvent::CopyTooLarge]);
     pixel.edit(NOW + 3, |s| s[0].name = "Home".into());

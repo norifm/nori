@@ -94,6 +94,8 @@ fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
             // An earlier native client stored empty fields on its side.
             r.shared.profile.insert(key.into(), "".into());
         }
+        // And sent whether the profile uses Wi-Fi only.
+        r.shared.profile.insert("wifiOnly".into(), false.into());
     }
     assert!(native.say().is_empty(), "upgrading is not a profile edit");
     assert_eq!(native.book.state(), first);
@@ -133,7 +135,7 @@ fn two_changes_over_one_version_keep_the_later_whole_and_set_the_other_aside() {
     a.meet(&mut b);
     // a's clock runs far ahead: it decides nothing.
     a.now_ms += 1_000_000;
-    a.edit("Home", |s| s.wifi_only = true);
+    a.edit("Home", |s| s.legacy_auth = true);
     b.edit("Home", |s| (s.name, s.alt_max_bit_rate) = ("House".into(), 128));
     let (from_a, from_b) = (a.say(), b.say());
     a.hear(from_b);
@@ -141,7 +143,7 @@ fn two_changes_over_one_version_keep_the_later_whole_and_set_the_other_aside() {
     let id = a.sync_id("House");
     for d in [&a, &b] {
         let s = d.get("House");
-        assert_eq!((s.alt_max_bit_rate, s.wifi_only), (128, false), "{}: b's change stays, whole", d.by);
+        assert_eq!((s.alt_max_bit_rate, s.legacy_auth), (128, false), "{}: b's change stays, whole", d.by);
         assert_eq!(d.notices, [Notice::Changed { id: id.clone(), name: "House".into(), kept: "b".into(), other: "a".into() }], "{}", d.by);
     }
     // Use the other, on b: a's change, made over b's now, lays over it everywhere.
@@ -149,7 +151,7 @@ fn two_changes_over_one_version_keep_the_later_whole_and_set_the_other_aside() {
     a.hear(other);
     for d in [&a, &b] {
         let s = d.get("Home");
-        assert_eq!((s.alt_max_bit_rate, s.wifi_only, d.notices.len()), (0, true, 1), "{}", d.by);
+        assert_eq!((s.alt_max_bit_rate, s.legacy_auth, d.notices.len()), (0, true, 1), "{}", d.by);
     }
 }
 
@@ -305,13 +307,125 @@ fn a_profile_nori_cannot_tell_is_offered_for_merging() {
     assert_eq!(b.names(), ["Public"]);
     a.hear(merged);
     assert_eq!(a.names(), ["Elsewhere", "Public"]);
-    assert_eq!(a.get("Public").id, "id-Home", "a keeps the profile its user added, now at the public address");
-    assert_eq!(a.get("Public").url, "https://music.example");
+    assert_eq!(a.get("Public").id, "id-Home", "a keeps the profile its user added");
+    // Each device goes on at the address it used, with the other as its second.
+    let at = |d: &Device| (d.get("Public").url.clone(), d.get("Public").alt_url.clone());
+    let (home, public) = ("http://192.168.1.5:4533".to_string(), "https://music.example".to_string());
+    assert_eq!(at(&a), (home.clone(), public.clone()));
+    assert_eq!(at(&b), (public.clone(), home.clone()));
+    assert_eq!(a.get("Public").client_cert, "c.p12", "the same server keeps its certificate");
+    assert_eq!(b.get("Public").client_cert, "c.p12");
+    assert!(a.say().is_empty() && b.say().is_empty(), "nothing more to say");
+    assert!(a.notices.is_empty(), "{:?}", a.notices);
+    let mut late = Device::new("late", vec![]);
+    late.meet(&mut a);
+    assert_eq!(at(&late), (public, home), "a's own address stays on a");
     assert!(a.book.offers(&a.servers).is_empty());
     // Kept apart, an offer goes away.
     let (x, y) = (c.get("Home").id.clone(), c.get("Public").id.clone());
     c.book.keep_apart(&x, &y);
     assert!(c.book.offers(&c.servers).is_empty());
+}
+
+/// Where profile `name` of `d` is reached: its first address, then its second.
+fn at<'a>(d: &'a Device, name: &str) -> (&'a str, &'a str) {
+    let s = d.get(name);
+    (&s.url, &s.alt_url)
+}
+
+#[test]
+fn an_address_for_one_device_stays_there_while_the_rest_syncs() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    b.edit("Home", |s| (s.url, s.own_address, s.client_cert) = ("http://10.0.0.2:4533".into(), true, "b.p12".into()));
+    assert!(b.say().is_empty(), "no change for the others");
+    b.edit("Home", |s| s.password = "new".into());
+    let password = b.say();
+    a.hear(password);
+    assert_eq!((at(&a, "Home"), a.get("Home").password.as_str()), (("https://home.example", ""), "new"));
+    a.edit("Home", |s| s.name = "House".into());
+    b.hear(a.say());
+    assert_eq!(at(&b, "House"), ("http://10.0.0.2:4533", ""), "another change leaves b's address alone");
+    assert_eq!(b.get("House").client_cert, "b.p12", "and the certificate made for it");
+    // A device that was away meets both.
+    let mut c = Device::new("c", vec![named("Mine", "https://home.example")]);
+    b.meet(&mut c);
+    assert_eq!((b.servers.len(), c.servers.len()), (1, 1), "known by the address the others use");
+    assert_eq!(b.get("House").url, "http://10.0.0.2:4533");
+    // Back at the others' address: nothing to ask or to say.
+    let saved = b.get("House").clone();
+    assert!(!b.book.asks_address(&saved, &SavedServer { url: "https://home.example/".into(), ..saved.clone() }));
+    assert!(!b.book.asks_address(&saved, &SavedServer { name: "Renamed".into(), ..saved.clone() }), "no new address");
+    assert!(b.book.asks_address(&saved, &SavedServer { url: "https://new.example".into(), ..saved.clone() }));
+    assert!(b.book.asks_address(&saved, &SavedServer { alt_url: "https://new.example".into(), ..saved.clone() }));
+    b.edit("House", |s| s.sync_off = true);
+    b.say();
+    assert!(!b.book.asks_address(&saved, &SavedServer { url: "https://new.example".into(), ..saved.clone() }), "a profile that does not sync has no other devices");
+}
+
+#[test]
+fn an_address_for_all_devices_reaches_one_that_has_its_own() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let mine = |s: &mut SavedServer| (s.url, s.own_address) = ("http://10.0.0.2:4533".into(), true);
+    b.edit("Home", mine);
+    b.say();
+    a.edit("Home", |s| s.url = "https://new.example".into());
+    b.hear(a.say());
+    assert_eq!((at(&b, "Home"), b.get("Home").own_address), (("https://new.example", ""), false));
+    // Its own again: the move it took already does not take it a second time.
+    b.edit("Home", mine);
+    a.edit("Home", |s| s.name = "House".into());
+    b.hear(a.say());
+    assert_eq!(b.get("House").url, "http://10.0.0.2:4533");
+    // Given to all devices from b.
+    b.edit("House", |s| s.own_address = false);
+    let moved = b.say();
+    a.hear(moved);
+    assert_eq!(at(&a, "House"), ("http://10.0.0.2:4533", ""));
+    assert_eq!(a.notices, [Notice::CertificateDropped { name: "House".into() }], "a's certificate was for the server before");
+    assert!(b.notices.is_empty());
+}
+
+#[test]
+fn how_a_device_reaches_the_network_stays_there() {
+    let proxy = nori_settings::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: None };
+    let (mut a, mut b) = (Device::new("a", vec![SavedServer { proxy: Some(proxy.clone()), wifi_only: true, ..named("Home", "https://home.example") }]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    assert_eq!((b.get("Home").proxy.clone(), b.get("Home").wifi_only), (None, false));
+    b.edit("Home", |s| s.name = "House".into());
+    a.hear(b.say());
+    assert_eq!((a.get("House").proxy.clone(), a.get("House").wifi_only), (Some(proxy), true));
+}
+
+#[test]
+fn a_merge_heard_before_its_profile_keeps_this_device_s_address() {
+    let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
+    let mut b = Device::new("b", vec![]);
+    b.hear(a.say());
+    // Added on b after a went away: a hears of the merge first.
+    b.servers.push(named("Public", "https://music.example"));
+    b.say();
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
+    a.hear(Changes { profiles: vec![], removed: merged.removed });
+    assert_eq!(at(&a, "Home"), ("http://192.168.1.5:4533", ""));
+    assert!(a.say().is_empty());
+    a.hear(Changes { profiles: merged.profiles, removed: vec![] });
+    assert_eq!(at(&a, "Public"), ("http://192.168.1.5:4533", "https://music.example"));
+    assert_eq!(at(&b, "Public"), ("https://music.example", "http://192.168.1.5:4533"));
+    assert!(a.say().is_empty() && b.say().is_empty());
+}
+
+#[test]
+fn a_merge_passes_no_device_s_address_for_itself_on() {
+    let mut a = Device::new("a", vec![named("Home", "http://localhost:4533")]);
+    let mut b = Device::new("b", vec![named("Public", "https://music.example")]);
+    a.meet(&mut b);
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    a.hear(b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000));
+    assert_eq!(at(&a, "Public"), ("http://localhost:4533", "https://music.example"));
+    assert_eq!(at(&b, "Public"), ("https://music.example", ""));
 }
 
 #[test]

@@ -272,6 +272,9 @@ pub enum Cmd {
     /// The playing song cover by id, and the colors the player wears from it.
     Cover(String),
     Login(Box<SavedServer>),
+    /// A saved profile's form, before [`Cmd::Login`]: one that gives a synced profile an address the other
+    /// devices do not have first asks who uses it, unless `asked`.
+    SaveProfile { draft: Box<SavedServer>, asked: bool },
     /// The .p12 file at `path`, opened with `password`, kept as `profile`'s client certificate.
     ImportCert { profile: Box<SavedServer>, path: String, password: String },
     SwitchServer(String),
@@ -440,6 +443,7 @@ impl Cmd {
             Cmd::Enqueue(songs, next) => format!("enqueue {} songs next={next}", songs.len()),
             Cmd::Download(songs) => format!("download {} songs", songs.len()),
             Cmd::Login(p) => format!("log in to {}", p.url),
+            Cmd::SaveProfile { draft, .. } => format!("save the profile at {}", draft.url),
             Cmd::ImportCert { path, .. } => format!("import the client certificate {path}"),
             Cmd::Cover(art) => format!("cover {art}"),
             Cmd::LyricsRefresh => "lyrics refresh".into(),
@@ -5210,6 +5214,21 @@ impl App {
         }
         let base = SavedServer { id: l.typed.id.clone(), kind: info.kind.clone(), ..Default::default() };
         let draft = nori_core::providers::form_taken(base, &typed, &fields);
+        if self.login.editing.is_some() {
+            return self.cmds.push(Cmd::SaveProfile { draft: Box::new(draft), asked: false });
+        }
+        self.log_in(draft, after);
+    }
+
+    /// Who uses the address `draft` gives a profile that syncs: all devices, or this one only.
+    pub fn address_asked(&mut self, draft: SavedServer) {
+        let (title, line, all, here) = crate::text::address_asked();
+        let save = |own_address| Box::new(Cmd::SaveProfile { draft: Box::new(SavedServer { own_address, ..draft.clone() }), asked: true });
+        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: all.into(), cmd: save(false), other: Some((here.into(), save(true))) });
+    }
+
+    /// Sends profile `draft`, as the form has it, to be checked and kept.
+    pub fn log_in(&mut self, draft: SavedServer, after: AfterAdding) {
         let list = nori_core::settings::ServerList { servers: self.prefs.servers.clone(), active_server_id: self.prefs.active_server_id.clone() };
         let added = self.settings.own.kinds.adds_profile(list, draft.clone()).then_some(after);
         let ready = self.settings.own.kinds.server_ready(draft.clone());

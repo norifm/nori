@@ -3113,6 +3113,12 @@ pub fn stop_syncing(name: &str) -> (String, &'static str) {
     (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Your other devices can keep it, or remove it too."))
 }
 
+/// Asks which devices use another address given to a profile that syncs: the question, its line, then all
+/// devices and this one only.
+pub fn address_asked() -> (&'static str, &'static str, &'static str, &'static str) {
+    (tr("Use this address on all devices?"), tr("Your other devices can also keep the address they have."), tr("All devices"), tr("This device only"))
+}
+
 /// `n` songs being downloaded (Android's words).
 pub fn downloading(n: u64) -> String {
     tr_plural("said_downloading", n, "Downloading %d song", "Downloading %d songs")

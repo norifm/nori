@@ -335,11 +335,12 @@ pub(crate) struct Form {
     pub proxy: String,
     pub proxy_user: String,
     pub proxy_password: String,
+    pub own_address: bool,
 }
 
 impl Form {
     /// The app's JSON `{id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
-    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}`, the switches booleans;
+    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress}`, the switches booleans;
     /// a missing field is empty or off, and an unknown `kind` a server's.
     fn parse(json: &str) -> Form {
         let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -361,6 +362,7 @@ impl Form {
             proxy: field("proxy"),
             proxy_user: field("proxyUser"),
             proxy_password: field("proxyPassword"),
+            own_address: v["ownAddress"].as_bool().unwrap_or_default(),
         }
     }
 }
@@ -421,7 +423,7 @@ fn draft(form: &Form) -> Result<SavedServer, i32> {
     let info = info(form).ok_or(LOGIN_INCOMPLETE)?;
     let typed = typed(form).map_err(|_| LOGIN_PROXY)?;
     let id = if form.id.is_empty() { nori_core::settings::new_server_id() } else { form.id.clone() };
-    let base = SavedServer { id, kind: form.kind.clone(), ..SavedServer::default() };
+    let base = SavedServer { id, kind: form.kind.clone(), own_address: form.own_address, ..SavedServer::default() };
     let profile = form_taken(base, &typed, &form_fields(&info, Platform::Ipod, &typed, true));
     crate::kinds().server_ready(profile.clone()).then_some(profile).ok_or(LOGIN_INCOMPLETE)
 }
@@ -714,6 +716,19 @@ pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
             settings.repair_said();
             settings.writer.flush();
         }
+    })
+}
+
+/// 1 when saving `form` gives a synced profile an address the other devices do not have: the app asks who
+/// uses it, and sends the answer as the form's `ownAddress`, true for this iPod only.
+///
+/// # Safety
+/// `form` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_address_asked(form: *const c_char) -> i32 {
+    nori_core::door::door_or(0, || {
+        let form = Form::parse(&text(form));
+        i32::from(draft(&form).is_ok_and(crate::sync::asks_address))
     })
 }
 

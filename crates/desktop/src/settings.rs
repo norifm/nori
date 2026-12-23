@@ -211,6 +211,9 @@ pub const RESET_CONFIRMED: &str = "sync-reset-confirmed";
 pub const SYNC_SERVER_TYPED: &str = "sync-server";
 pub const SYNC_OFF_THERE: &str = "sync-off-there:";
 pub const SYNC_OFF_HERE: &str = "sync-off-here:";
+/// Who uses the address the open form gives a synced profile.
+pub const ADDRESS_ALL: &str = "address-all";
+pub const ADDRESS_HERE: &str = "address-here";
 const BACKUP_PASSWORD: &str = "backup-password";
 const RESTORE_PASSWORD: &str = "restore-password";
 

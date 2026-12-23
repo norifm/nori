@@ -377,7 +377,8 @@ profile, so its downloads, history and queue stay with it.
 ### What travels
 
 A profile travels as the profile list stores it (`server_json` in `nori-settings`). Its local ID,
-folder paths, client certificate and **Sync this profile** switch stay on the device. Local files
+folder paths, client certificate, proxy, Wi-Fi only and **Sync this profile** switch stay on the device,
+and so does [an address of its own](#a-devices-own-address). Local files
 and profile groups have no sign-in. Omitting empty sign-in fields on every client lets a browser
 and a native client recognize an unchanged profile when reconnecting.
 
@@ -424,13 +425,31 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   position either occupied. An open group reloads when a member changes.
 - Two profiles with one kind and user at two addresses may be one. That is when one address is reached
   only at home, or is the other's second address. `Session::offers` lists them. `merge` makes one of them
-  on every device, and each device keeps the profile its user added there. `Syncing::merge` keeps the one
-  in use here, else the first (`MergeOffer::kept`). `keep_apart` stops the offer.
+  on every device, and each device keeps the profile its user added there, at the address it already
+  used. The other address fills in a blank second address, except one that names the device itself
+  (`localhost`). `Syncing::merge` keeps the one in use here, else the first (`MergeOffer::kept`).
+  `keep_apart` stops the offer.
 
 Before connecting, a device takes in edits made while sync was off. One that finds none of its synced
 profiles in its settings has lost them, as after a repair, and takes them from the group instead of
 removing them there. Verified peers with matching
 versions skip the full exchange. When the versions differ, each answers with what it holds newer.
+
+### A device's own address
+
+One server can have a different address on each device, such as a home address on a computer and a public
+one on a phone. With `SavedServer::own_address`, both addresses of a profile stay on this device and the
+rest of it syncs. The device still sends the address the others use, from its record of the profile.
+
+Before a client saves a profile's form, `Syncing::asks_address` says whether the form gives the profile an
+address the other devices do not have. The client then asks who uses it:
+
+- **This device only** sets `own_address`.
+- **All devices** clears it. The change carries its version in `Shared::moved`, and a device with an address
+  of its own takes the new one the first time it hears of that version. Any other change leaves its address
+  alone.
+
+A profile's proxy and Wi-Fi only never leave their device, because they describe its network.
 
 ### Sync this profile
 
@@ -476,8 +495,8 @@ which play servers only (`Plays::Servers`). They list a plugin's profile, which 
 `ProfileWait::NoPlugins`. A sign-in that is not copied stays on its device, and the account check above
 holds everywhere.
 
-A client certificate is a file on its device. When another device changes the primary or secondary
-server address, this device drops the profile's certificate and asks the user to choose one again (`SyncEvent::CertificateDropped`).
+A client certificate is a file on its device. When another device's change gives this one another primary or
+secondary server address, this device drops the profile's certificate and asks the user to choose one again (`SyncEvent::CertificateDropped`).
 
 ### The kept copy
 
@@ -581,13 +600,9 @@ member by that identity. The receiver maps it to its own profile ID before looki
 servers can give unrelated songs the same ID. A transfer with an unknown source must fail before
 the sender pauses.
 
-### Following a profile change
+### Devices on different profiles
 
-A live profile change carries the previous sync identity in `Said::Opened`. Idle devices on the
-same profile follow it automatically if they can open the destination. A device that is playing,
-controlling active playback, transferring music or hosting a Jam stays where it is. Opening a profile
-in response does not broadcast another invitation. Reconnecting and joining only exchange the
-current profile, so a returning device cannot change the others' selection.
+Each device chooses its own profile. Opening another one changes nothing on the others.
 
 A device on a different profile advertises when playback starts and stops. Selecting a playing
 device opens its profile here. Selecting an idle device or handing off to it asks it to open our

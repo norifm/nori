@@ -251,8 +251,29 @@ try {
   check(await laptop.until("profiles", /^profiles Home$/), "and has the profile");
   check(await until(() => !document.querySelector("#pair-sheet")), "the sheet closes");
 
-  // Sync this profile off asks about the other devices; keeping it there, it stays on the terminals.
+  // Another address for the synced profile, the fixture Navidrome's own beside the page's proxy of it, asks
+  // who uses it: this browser only, and the terminals stay at theirs. Going back to theirs asks nothing.
   const id = JSON.parse(await ask("profiles")).list[0].id;
+  const profileUrl = async () => JSON.parse(await ask("profile_form", id)).url;
+  const saved = await profileUrl();
+  const other = "http://localhost:4533";
+  const typeAddress = async (to) => {
+    await page.evaluate((id) => (location.hash = `#/settings/Servers/${encodeURIComponent(id)}`), id);
+    await until(() => document.querySelector('[data-field="url"]')?.value);
+    await page.click('[data-field="url"]', { clickCount: 3 });
+    await page.type('[data-field="url"]', to);
+    await page.click("#profile-save");
+  };
+  await typeAddress(other);
+  check(await until(() => document.querySelector("#confirm-other")), "another address asks who uses it");
+  await shot("address-asked");
+  await page.click("#confirm-other");
+  check((await until(() => !document.querySelector("#profile-save"))) && (await profileUrl()) === other, "this device only keeps it here");
+  check(await desk.until("address Home", new RegExp(`^address ${saved.replace(/[.]/g, "\\.")} `)), "the terminal stays at its own");
+  await typeAddress(saved);
+  check((await until(() => !document.querySelector("#profile-save"))) && (await profileUrl()) === saved, "back at the terminals' address, nothing is asked");
+
+  // Sync this profile off asks about the other devices; keeping it there, it stays on the terminals.
   await page.evaluate((id) => (location.hash = `#/settings/Servers/${encodeURIComponent(id)}`), id);
   await until(() => document.querySelector("#sync-profile input"));
   await page.click("#sync-profile input");

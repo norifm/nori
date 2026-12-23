@@ -191,6 +191,10 @@ enum Say {
     static var syncProfileOffText: String { L("Your other devices can keep it, or remove it too.") }
     static var syncProfileOffRemove: String { L("Remove there") }
     static var syncProfileOffKeep: String { L("Keep there") }
+    static var syncAddressTitle: String { L("Use this address on all devices?") }
+    static var syncAddressText: String { L("Your other devices can also keep the address they have.") }
+    static var syncAddressAll: String { L("All devices") }
+    static var syncAddressHere: String { L("This device only") }
     static var syncRemoveEverywhere: String { L("It’s removed from all your devices, with what nori keeps for it.") }
     static var syncMergeTitle: String { L("The same account?") }
     static var syncMerge: String { L("Merge") }

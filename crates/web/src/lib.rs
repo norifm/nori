@@ -318,6 +318,11 @@ impl Nori {
         self.sync.keep_apart(a, b);
     }
 
+    /// Whether saved profile `id` moved to `url` asks which devices are to use that address.
+    pub fn sync_asks_address(&self, id: String, url: String) -> Result<bool, JsValue> {
+        Ok(self.sync.asks_address(SavedServer { url, ..self.saved(&id)? }))
+    }
+
     /// Sync this profile on or off for profile `id`; off with `elsewhere`, the other devices remove it too.
     pub fn sync_profile(&self, id: String, on: bool, elsewhere: bool) -> Result<(), JsValue> {
         if !on {
@@ -641,9 +646,10 @@ impl Nori {
 
     /// Signs in to saved profile `id` with its address, user and password changed and keeps it
     /// (`providers::log_in`): what is in use stays in use, taking the change where it reaches it.
-    pub async fn profile_edit(&self, id: String, url: String, user: String, password: String) -> Result<(), JsValue> {
+    /// An address the other devices do not have (`sync_asks_address`) is only this browser's with `own_address`.
+    pub async fn profile_edit(&self, id: String, url: String, user: String, password: String, own_address: bool) -> Result<(), JsValue> {
         self.may_change()?;
-        let form = SavedServer { url, user, password, ..self.saved(&id)? };
+        let form = SavedServer { url, user, password, own_address, ..self.saved(&id)? };
         let profile = nori_core::providers::log_in(&self.kinds(), Arc::new(Fetch(())), &self.app.settings, form, nori_core::settings::SignIn::Edited).await.map_err(net_error)?;
         self.profile_saved(&profile.id)
     }

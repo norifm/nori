@@ -828,9 +828,12 @@ void nori_ios_jam_admit(const char *member, int32_t accept);
 /// (NORI_LOGIN_OK; the app opens it), a saved one (its `id`) without changing which is in use, the profile open taking it in place (NORI_LOGIN_KEPT;
 /// NORI_LOGIN_OK with none open). `detail`, when not NULL, receives a string to free with
 /// `nori_ios_free`, or is set NULL. `form` is JSON {id, kind, url, user, password, name, alt, key,
-/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
+/// headers, legacyAuth, selfSigned, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
 /// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
 int32_t nori_ios_login(const char *data_dir, const char *form, char **detail);
+/// 1 when saving `form` (nori_ios_login's) gives a synced profile an address the other devices do not have:
+/// ask who uses it, and send the answer as its `ownAddress`, true for this iPod only.
+int32_t nori_ios_address_asked(const char *form);
 
 #ifdef __cplusplus
 }

@@ -200,7 +200,9 @@ A synced profile has an identity of its own, apart from the profile's id on each
 history and the saved queue stay with the device's own profile.
 
 - **What travels:** a profile's kind, name, address, sign-in, advanced options and sources, and which
-  plugins it needs. A client certificate stays on its device.
+  plugins it needs. A client certificate stays on its device, and so do its proxy and Wi-Fi only.
+- **A changed server address** asks who uses it: **All devices** or **This device only**. A device with its
+  own address still syncs the rest of the profile.
 - **Plugins a profile needs** show as a list with one **Install for all**. A repo the device has not
   added is named in the list ("from github.com/someone · new source"); installing adds it.
 - **Sync this profile, off:** the profile lives on that device only. The other devices drop it.
@@ -224,7 +226,8 @@ It works like git, per profile. Every change names the version it was based on.
 - Added on two devices while apart: both are kept.
 - The first sync after pairing is a union of both lists. Two profiles are one when their kind, server
   address and user match, or their plugin's account identifier. When nori cannot tell (a home address on
-  one device, a public one on the other), it shows both and offers **Merge**.
+  one device, a public one on the other), it shows both and offers **Merge**. Each device keeps using its
+  own address, with the other as its second.
 - A device keeps, unchanged, what it does not understand in a profile from a newer version of nori. When
   two devices cannot talk, each says which one needs an update.
 

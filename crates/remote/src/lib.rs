@@ -157,15 +157,7 @@ pub fn invite_home_only(link: &str) -> bool {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_home_only(url: &str) -> bool {
     use core::net::{IpAddr, Ipv6Addr};
-    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host_port.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None if host_port.matches(':').count() == 1 => host_port.split(':').next().unwrap_or_default(),
-        None => host_port,
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = host_of(url);
     if host.is_empty() {
         return false;
     }
@@ -176,6 +168,29 @@ pub fn is_home_only(url: &str) -> bool {
         // A single label (a NAS's name) resolves only where the home network's DNS answers.
         Err(_) => !host.contains('.') || [".local", ".localhost", ".home.arpa"].iter().any(|s| host.ends_with(s)),
     }
+}
+
+/// Whether server address `url` names the device that opens it, so on any other it is another server.
+pub fn is_this_device(url: &str) -> bool {
+    use core::net::IpAddr;
+    let host = host_of(url);
+    match host.parse::<IpAddr>() {
+        Ok(a) => a.is_loopback() || a.is_unspecified() || matches!(a, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+/// The host `url` names, in lower case; empty without one.
+fn host_of(url: &str) -> String {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None if host_port.matches(':').count() == 1 => host_port.split(':').next().unwrap_or_default(),
+        None => host_port,
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// A new random id (a device's, kept by the app).
@@ -328,6 +343,16 @@ mod tests {
         ];
         for (url, home) in cases {
             assert_eq!(is_home_only(url), home, "{url}");
+        }
+    }
+
+    #[test]
+    fn addresses_of_the_device_itself() {
+        for url in ["http://localhost:4533", "HTTP://LOCALHOST", "http://music.localhost", "http://127.0.0.1:5274/navidrome", "http://127.1.2.3", "http://0.0.0.0:4533", "http://[::1]:4533", "http://[::ffff:127.0.0.1]"] {
+            assert!(is_this_device(url), "{url}");
+        }
+        for url in ["http://192.168.1.5:4533", "http://nas.local", "https://localhost.example.com", "https://music.example.com", "http://[fd12:3456::1]", ""] {
+            assert!(!is_this_device(url), "{url}");
         }
     }
 

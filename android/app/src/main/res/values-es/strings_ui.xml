@@ -1293,6 +1293,10 @@
     <string name="sync_profile_off_text">Tus otros dispositivos pueden conservarlo o quitarlo también.</string>
     <string name="sync_profile_off_remove">Quitar allí</string>
     <string name="sync_profile_off_keep">Conservar allí</string>
+    <string name="sync_address_title">¿Usar esta dirección en todos los dispositivos?</string>
+    <string name="sync_address_text">Tus otros dispositivos también pueden conservar la dirección que tienen.</string>
+    <string name="sync_address_all">Todos los dispositivos</string>
+    <string name="sync_address_here">Solo este dispositivo</string>
     <string name="sync_remove_everywhere">Se quita de todos tus dispositivos, con lo que nori guarda para él.</string>
     <string name="sync_merge_title">¿La misma cuenta?</string>
     <string name="sync_merge">Unir</string>
