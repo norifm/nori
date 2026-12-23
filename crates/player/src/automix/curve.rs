@@ -36,8 +36,8 @@ const HOLD_MAX_FILLED: f64 = 0.2;
 const HOLD_MIN_SURE: f64 = 0.5;
 const HOLD_SCATTER_MS: f64 = 15.0;
 const HOLD_TEMPO_CHANGE: f64 = 0.06;
-/// The fewest bars of one tempo worth mixing over in an end that does not keep to it throughout.
-const RUN_MIN_BARS: usize = 8;
+/// The fewest bars of one tempo worth mixing over in an end that does not keep to it throughout: an ending, an opening.
+const RUN_MIN_BARS: [usize; 2] = [8, 6];
 /// A song slows to its end when its last bar is this much slower than the bars before its last four.
 const SLOWS_BY: f64 = 0.03;
 /// Where slowing starts: the first beat this much slower than before.
@@ -136,7 +136,7 @@ impl Curve {
             smooth(&mut points);
             Some(Curve { points }).filter(|c| c.holds(meter))
         };
-        let mut runs = self.runs(meter).into_iter().filter(|(from, to)| to - from >= RUN_MIN_BARS * meter);
+        let mut runs = self.runs(meter).into_iter().filter(|(from, to)| to - from >= RUN_MIN_BARS[usize::from(first)] * meter);
         if first { runs.find_map(run) } else { runs.rev().find_map(run) }
     }
 

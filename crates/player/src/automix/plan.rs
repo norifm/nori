@@ -329,7 +329,10 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
     let curve = Curve::of(beats);
     let from_curve = |c: &Curve| {
         let (bpm, at, phase) = c.grid(!outro, CURVE_GRID_BARS * bars, bars);
-        let span = (c.points[0].heard_ms.round() as i64, c.points[c.points.len() - 1].heard_ms.round() as i64);
+        let mut span = (c.points[0].heard_ms.round() as i64, c.points[c.points.len() - 1].heard_ms.round() as i64);
+        if !outro && counts_back(a, span.0, 60_000.0 / bpm) {
+            span.0 = a.silence_start_ms.max(1);
+        }
         let w = with_grid(a, bpm, confidence.max(MIN_BPM_CONFIDENCE), at, stability.max(MIN_STABILITY), phase, bars as i32)?;
         Some(if outro { TrackAnalysis { outro_grid_from_ms: span.0, outro_grid_to_ms: span.1, ..w } } else { TrackAnalysis { intro_grid_from_ms: span.0, intro_grid_to_ms: span.1, ..w } })
     };
@@ -357,6 +360,22 @@ fn end_grid(a: &TrackAnalysis, outro: bool) -> (TrackAnalysis, Gridded, Option<C
     };
     (end, by, curve)
 }
+
+/// Whether the beat that starts at `from` ms, one every `beat` ms, counts back through what comes before it: music with
+/// no beat to follow, a synth or a riff before the drums, what few beats were heard in it falling on the count.
+fn counts_back(b: &TrackAnalysis, from: i64, beat: f64) -> bool {
+    let beats = ((from - b.silence_start_ms) as f64 / beat).round();
+    let before = &b.intro_beats[..b.intro_beats.partition_point(|x| x.at_ms < from)];
+    (4.0..=COUNTED_BACK_MS / beat).contains(&beats)
+        && before.len() as f64 <= 0.4 * beats
+        && before.iter().all(|x| {
+            let n = (from - x.at_ms) as f64 / beat;
+            (n - n.round()).abs() <= 0.15
+        })
+}
+
+/// The longest opening counted back through: at the tempo of the beats after it, a percent off is a tenth of a second.
+const COUNTED_BACK_MS: f64 = 16_000.0;
 
 /// The outgoing song, gridded over its last seconds, and the curve through its last beats. Gridded over the whole
 /// song, the end's span says nothing.
@@ -1530,6 +1549,8 @@ struct Lock {
     separate: bool,
     profile: &'static Profile,
     beats: warp::Kept,
+    /// The incoming beat counts back through an opening without one ([`counts_back`]).
+    back: bool,
 }
 
 /// How far a beat-matched mix goes, by [`MixStyle`].
@@ -2058,7 +2079,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         // And where both ends' beats were measured, within a bar (an ending's last beat comes up to a bar
                         // before its music ends), or over bars with no beat: a grid carried over beats not measured drifts.
                         let out_silent = |g0: f64, g1: f64| ending.silence(g0, g1) >= g1 - g0 - 1.0 || fade_end.is_some_and(|f| g1 <= f);
-                        let in_silent = |_: f64, g1: f64| g1 <= b.silence_start_ms as f64;
+                        let in_silent = |g0: f64, g1: f64| g1 <= b.silence_start_ms as f64 || (k.back && g0 >= b.intro_grid_from_ms as f64 - 0.5 * beat_n);
                         if !measured_or_beatless(&a.outro_bars, &a.outro_beats, out_beats, start, heard_end, bar, out_silent) || !measured_or_beatless(&b.intro_bars, &b.intro_beats, in_beats, in_start, in_end, bar_in, in_silent) {
                             continue;
                         }
@@ -2238,7 +2259,9 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     } else {
         prof.most_bars[0]
     };
-    let k = Lock { ratio, pct, bpm_a, b_bpm, beat: beat_a, bar, dist, mild_clash, far, max_bars, limit, split, must_lock, separate: s.filter_effects, profile: prof, beats: warp::Kept::of(a, b) };
+    let k = Lock { ratio, pct, bpm_a, b_bpm, beat: beat_a, bar, dist, mild_clash, far, max_bars, limit, split, must_lock, separate: s.filter_effects, profile: prof, back: false, beats: warp::Kept::of(a, b) };
+    let back = k.beats.inc.first().is_some_and(|x| b.intro_grid_from_ms > 0 && b.intro_grid_from_ms < x.at_ms && counts_back(b, x.at_ms, 60_000.0 / bpm_b));
+    let k = Lock { back, ..k };
     if let Some(plan) = sung_coda(a, b, room, s, &k) {
         return Ok(Matched { worth: SUNG_CODA_WORTH, shared_s: 0.0, plan });
     }
@@ -2435,7 +2458,7 @@ fn swap_len(k: &Lock, landing: Landing) -> f64 {
 }
 
 /// The most a song is sped up or slowed down while it sings, percent: more is heard as the voice itself changing.
-const SUNG_STRETCH_PCT: f64 = 7.0;
+const SUNG_STRETCH_PCT: f64 = 8.5;
 
 /// How far `p` moves the outgoing song off its own tempo while it sings, percent, when that is over
 /// [`SUNG_STRETCH_PCT`]: through its glide to the meeting tempo or its bend to the incoming one. The voice in front
@@ -2560,7 +2583,9 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     // Locked beat by beat where both ends' beats are known: the incoming tempo then follows them, and eases back to
     // its own after the mix, so it needs no bend.
     let locked = if k.split.is_some() { warp::Locked::Unchecked } else { warp::lock(&mut p, a, b, k, w.swap)? };
-    if k.must_lock && locked == warp::Locked::Unchecked {
+    // Before the beats start there are none to check.
+    let before = k.back && k.beats.inc.first().is_some_and(|x| (w.in_start + w.swap * k.ratio) <= x.at_ms as f64 + 2.0 * k.bar * k.ratio);
+    if k.must_lock && !before && locked == warp::Locked::Unchecked {
         return Err("the beats it is gridded by could not be checked".into());
     }
     let warped = locked == warp::Locked::Warped;
@@ -4699,19 +4724,19 @@ mod tests {
         assert_ne!(p.kind, TransitionKind::FilterRide, "{}", p.reason);
     }
 
-    /// The outgoing song is not sped up or slowed down more than six percent while it sings: tempos 16 % apart meet
+    /// The outgoing song is not sped up or slowed down past [`SUNG_STRETCH_PCT`] while it sings: tempos 19 % apart meet
     /// halfway out of an instrumental ending, not out of one that sings on through the glide.
     #[test]
     fn singing_is_not_stretched_far() {
-        let b = track(148.0);
+        let b = track(152.5);
         let p = plan(Some(&track(128.0)), Some(&b), 240_000, 240_000, &dj());
-        assert!(p.kind.beat_matched() && p.out_glide.is_some_and(|g| (g.to - 1.0).abs() > 0.06), "{}", p.reason);
+        assert!(p.kind.beat_matched() && p.out_glide.is_some_and(|g| (g.to - 1.0).abs() * 100.0 > SUNG_STRETCH_PCT), "{}", p.reason);
         let (sung, _) = sung_until(0.5);
         let p = plan(Some(&sung), Some(&b), 240_000, 240_000, &dj());
         assert!(!p.kind.beat_matched() && p.reason.contains("singing would be stretched"), "{}", p.reason);
-        // Tempos 8 % apart, within the limit: the tempo bends over the end of an instrumental ending; under a voice
+        // Tempos 9 % apart, within the limit: the tempo bends over the end of an instrumental ending; under a voice
         // the mix keeps its length unbent, the incoming song easing back after it.
-        let near = TrackAnalysis { steady_intro_ms: 1, ..track(138.0) };
+        let near = TrackAnalysis { steady_intro_ms: 1, ..track(140.0) };
         let bar = 4.0 * 60_000.0 / 128.0;
         let bent = plan(Some(&track(128.0)), Some(&near), 240_000, 240_000, &dj());
         let p = plan(Some(&sung), Some(&near), 240_000, 240_000, &dj());
@@ -5515,6 +5540,32 @@ mod tests {
             }
         }
         assert!(heard >= 30, "{heard} beats: {}", p.reason);
+    }
+
+    /// A synth opening with no beat to follow, then the drums: the beat counts back through it, so the opening plays under
+    /// the old song and the drums come in as that one goes. Beats heard in it off the count say it is at a tempo of its
+    /// own.
+    #[test]
+    fn drums_come_in_where_the_old_song_goes_after_an_opening_without_a_beat() {
+        use crate::types::Beat;
+        let beat = |k: i64| Beat { at_ms: 120 + 500 * k, downbeat: k % 4 == 0, sure: true };
+        let a = TrackAnalysis { outro_beats: (356..476).map(beat).collect(), ..profiled(track(120.0), band) };
+        // The drums from 12.12 s; the grid of the opening not trusted.
+        let from = 24;
+        let opening = |heard: Vec<Beat>| TrackAnalysis {
+            intro_beats: heard.into_iter().chain((from..100).map(beat)).collect(), intro_end_ms: beat(from).at_ms, bpm_confidence: 0.2, intro_bpm_confidence: 0.2, stability: 0.1, intro_stability: 0.1,
+            ..profiled(track(120.0), band)
+        };
+        for heard in [vec![], vec![beat(0), beat(2)]] {
+            let b = opening(heard);
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched() && p.reason.contains("in at the end of the intro"), "{}", p.reason);
+            let drums = p.wall_of_in_song((beat(from).at_ms - p.in_start_ms) as f64);
+            assert!((drums - p.out_fade_start_ms as f64).abs() < 60.0, "the drums at {drums}, the old song from {}: {}", p.out_fade_start_ms, p.reason);
+            assert!(p.in_start_ms < beat(from).at_ms - 8 * 500, "the opening is heard: {}", p.reason);
+        }
+        let off = opening(vec![Beat { at_ms: 370, ..beat(0) }, Beat { at_ms: 1_390, ..beat(2) }]);
+        assert!(!counts_back(&off, beat(from).at_ms, 500.0) && counts_back(&opening(vec![beat(1)]), beat(from).at_ms, 500.0));
     }
 
     /// Neither key is sure, but the notes are: a long mix only where they do not rub.
