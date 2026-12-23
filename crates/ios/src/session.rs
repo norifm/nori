@@ -170,7 +170,7 @@ fn deliver_one(said: Said) {
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
         // it has no plugins, whose rules come late.
-        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => return,
+        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -278,7 +278,7 @@ fn pack(said: Said) -> Packed {
         Said::Starred => p.kind = REPORT_STARRED,
         Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
-        Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
         Said::AnalysisOffer(o) => {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;

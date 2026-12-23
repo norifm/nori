@@ -45,6 +45,8 @@ pub enum Said {
     Note(Note),
     /// The reachability check made when a session opens.
     Reachable(Result<(), NetError>),
+    /// The network is back ([`Handle::network_back`]): a page that failed to load is worth asking for again.
+    NetworkBack,
     /// The other devices or the jam changed (remote control): read them again.
     Remote,
     /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
@@ -1223,6 +1225,7 @@ impl Handle {
         if let Some(r) = self.remote() {
             r.network_back();
         }
+        (self.out)(Said::NetworkBack);
     }
 
     /// Makes or drops the remote as the settings say, and serves while remote control is on.

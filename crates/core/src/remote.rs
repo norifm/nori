@@ -4991,12 +4991,18 @@ impl Remote {
         crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);
     }
 
+    /// How many bytes of songs reach another device in one command ([`fitted`]).
+    fn songs_most(&self) -> usize {
+        if self.sync_clock().is_some() { SONGS_MOST } else { SONGS_MOST_AT_DOOR }
+    }
+
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
         // Foreseen as named here, sent as the device names it.
         let mut sent = op.clone();
         each_song(&mut sent, |s| self.prepare_song(s));
         if let Some(n) = self.naming() { sent = n.out_op(sent); }
+        sent = fitted(sent, self.songs_most());
         if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
             if self.refuse_other_source(&device) || self.refuse_sources_songs(&device, songs) {
                 return;
@@ -5237,6 +5243,7 @@ impl Remote {
             n.page(page, Naming::out_source);
         }
         let op = Op::Replace { songs, index, position_ms, play: playing, order, shuffle, repeat, transfer, listen, mix, marks: Some(marks) };
+        let op = fitted(op, self.songs_most());
         let id = self.next_id();
         let command = Body::Command { id, op: Box::new(op) };
         if to == from {
@@ -5981,6 +5988,49 @@ impl Naming {
                 self.in_entries(entries);
             }
         }
+    }
+}
+
+/// The most bytes of songs one command carries: what the sync server passes on, and a device's door
+/// takes, with room for the rest of it.
+const SONGS_MOST: usize = 3 << 20;
+const SONGS_MOST_AT_DOOR: usize = 900 << 10;
+/// A queue this long fits whatever its songs say.
+const SONGS_FIT: usize = 200;
+
+/// `op` with no more songs than fit in `most` bytes, or the other device never gets it: of a queue the song
+/// it starts at, those after it in play order, then those closest before it.
+fn fitted(op: Op, most: usize) -> Op {
+    let size = |s: &Song| serde_json::to_vec(s).map_or(0, |t| t.len() + 1);
+    match op {
+        Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks } if songs.len() > SONGS_FIT => {
+            let sizes: Vec<usize> = songs.iter().map(size).collect();
+            let mut kept = vec![true; songs.len()];
+            if sizes.iter().sum::<usize>() > most {
+                kept.fill(false);
+                let turns: Vec<usize> = order.as_ref().map_or_else(|| (0..songs.len()).collect(), |o| o.iter().map(|&i| i as usize).collect());
+                let at = turns.iter().position(|&i| i == index as usize).unwrap_or(0);
+                let mut left = most;
+                for &i in turns[at..].iter().chain(turns[..at].iter().rev()) {
+                    let Some(rest) = sizes.get(i).and_then(|&n| left.checked_sub(n)) else { break };
+                    (left, kept[i]) = (rest, true);
+                }
+            }
+            let marked = marks.is_some();
+            let marks = marks.unwrap_or_default();
+            let q = crate::queue_of(crate::PlayQueue { songs, index, position_ms: 0, origin: marks.origin, order, repeat, queued: marks.queued, auto: marks.auto }, kept);
+            let marks = marked.then_some(nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto });
+            // A mix is out of the song it starts at.
+            let mix = mix.map(|m| Mix { from: q.index, ..m });
+            Op::Replace { songs: q.songs, index: q.index, position_ms, play, order: q.order, shuffle, repeat, transfer, listen, mix, marks }
+        }
+        Op::Add { mut songs, next } if songs.len() > SONGS_FIT => {
+            let mut left = most;
+            let fit = songs.iter().take_while(|s| left.checked_sub(size(s)).map(|rest| left = rest).is_some()).count();
+            songs.truncate(fit);
+            Op::Add { songs, next }
+        }
+        op => op,
     }
 }
 
@@ -6771,6 +6821,28 @@ mod tests {
         reporter.join().unwrap();
         remote.stop();
         assert!(inconsistent.is_none(), "a published frame mixed player reports: {inconsistent:?}");
+    }
+
+    #[test]
+    fn a_queue_too_long_to_send_goes_as_the_part_around_its_song() {
+        let songs: Vec<Song> = (0..1_000).map(|n| Song { id: format!("s{n}"), title: "t".repeat(100), ..Default::default() }).collect();
+        let one = serde_json::to_vec(&songs[999]).unwrap().len() + 1;
+        let replace = |order: Option<Vec<u32>>, index: u32| Op::Replace {
+            shuffle: order.is_some(), songs: songs.clone(), index, position_ms: 7, play: true, order, repeat: 0, transfer: None, listen: None, mix: None,
+            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], origin: None }),
+        };
+        assert_eq!(fitted(replace(None, 950), usize::MAX), replace(None, 950), "one that fits goes whole");
+        let Op::Replace { songs: sent, index, position_ms: 7, marks: Some(marks), .. } = fitted(replace(None, 950), one * 100) else { panic!() };
+        assert_eq!((sent[index as usize].id.as_str(), sent.last().unwrap().id.as_str()), ("s950", "s999"), "all that is still to come");
+        assert!((100..=102).contains(&sent.len()) && sent[0].id == format!("s{}", 1_000 - sent.len()));
+        assert_eq!((marks.queued, marks.auto), (vec![index + 1], vec![index + 49]));
+        // Shuffled: by turn, not by place.
+        let order: Vec<u32> = (0..1_000).rev().collect();
+        let Op::Replace { songs: sent, index, order: Some(order), .. } = fitted(replace(Some(order), 500), one * 100) else { panic!() };
+        assert_eq!((sent[index as usize].id.as_str(), order.len()), ("s500", sent.len()));
+        assert!(sent.iter().any(|s| s.id == "s405") && !sent.iter().any(|s| s.id == "s501"), "what plays after it, not what played before");
+        let Op::Add { songs: sent, .. } = fitted(Op::Add { songs: songs.clone(), next: false }, one * 10) else { panic!() };
+        assert!((10..=11).contains(&sent.len()) && sent[0].id == "s0");
     }
 
     #[test]

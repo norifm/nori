@@ -62,6 +62,8 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
+    /// The network is back: the page that failed is read again.
+    NetworkBack,
     #[cfg(unix)]
     PickOutput(String),
     #[cfg(unix)]
@@ -564,11 +566,7 @@ impl Session {
             let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
             let profiles: Vec<(String, u64)> =
                 listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.files)); (p.profile, b) }).collect();
-            let folders = match block_on(client.read_now(Read::MusicFolders)) {
-                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
-                _ => Vec::new(),
-            };
-            send(Msg::Facts(Box::new(crate::settings::Facts {
+            let facts = crate::settings::Facts {
                 indexed: (index.songs, index.albums, index.artists),
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
@@ -577,7 +575,8 @@ impl Session {
                 all_download_songs,
                 download_profiles: profiles,
                 database_bytes: std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0),
-                folders,
+                folders: Vec::new(),
+                asked: false,
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
@@ -586,7 +585,14 @@ impl Session {
                 rules: core.rules(),
                 folded: Vec::new(),
                 sync: Default::default(),
-            })));
+            };
+            // What this computer knows shows at once; the server's folders once it answers.
+            send(Msg::Facts(Box::new(facts.clone())));
+            let folders = match block_on(client.read_now(Read::MusicFolders)) {
+                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
+                _ => Vec::new(),
+            };
+            send(Msg::Facts(Box::new(crate::settings::Facts { folders, asked: true, ..facts })));
         });
     }
 }
@@ -617,6 +623,7 @@ fn worded(s: Said) -> Msg {
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
+        Said::NetworkBack => Msg::NetworkBack,
         Said::Overridden => Msg::Overridden,
         Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Imported => Msg::Imported,

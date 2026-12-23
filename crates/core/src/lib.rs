@@ -93,8 +93,13 @@ pub use nori_net::{api, transport};
 
 /// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
 /// start, and the shuffled order and the songs' marks follow the songs kept.
-fn queue_without(mut q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
-    let kept: Vec<bool> = q.songs.iter().map(|s| !gone(s)).collect();
+fn queue_without(q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
+    let kept = q.songs.iter().map(|s| !gone(s)).collect();
+    queue_of(q, kept)
+}
+
+/// `q` with only the songs marked in `kept`, as [`queue_without`] says.
+fn queue_of(mut q: PlayQueue, kept: Vec<bool>) -> PlayQueue {
     if kept.iter().all(|k| *k) {
         return q;
     }

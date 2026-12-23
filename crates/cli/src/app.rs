@@ -608,6 +608,10 @@ impl<T> Load<T> {
             _ => None,
         }
     }
+
+    pub fn failed(&self) -> bool {
+        matches!(self, Load::Failed(_))
+    }
 }
 
 impl<T> Load<Vec<T>> {
@@ -3912,6 +3916,8 @@ impl App {
                 }
             }
             Msg::Reachable(r) => self.unreachable = r.err(),
+            Msg::NetworkBack if self.failing() && !self.lyrics_focused() => self.refresh(),
+            Msg::NetworkBack => {}
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
@@ -6379,6 +6385,37 @@ impl App {
         (l.lists.albums_facets, l.lists.songs_facets) = (None, None);
         if let Some(view) = open {
             self.read_list(view);
+        }
+    }
+
+    /// Whether what is in view could not be read.
+    fn failing(&self) -> bool {
+        if let Some(p) = self.pages.last() {
+            return match p {
+                Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.failed(),
+                Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.failed(),
+                Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.failed(),
+                Page::Mix { detail, .. } => detail.failed(),
+                Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.failed(),
+                Page::Folder { detail, .. } => detail.failed(),
+                Page::Row { .. } | Page::Import { .. } => false,
+            };
+        }
+        let l = &self.library;
+        match self.view {
+            View::Home => self.home.shelves.failed(),
+            View::Albums => l.lists.albums.failed(),
+            View::Artists => l.lists.artists.failed(),
+            View::Songs => l.lists.songs.failed(),
+            View::Playlists => l.playlists.failed(),
+            View::All => l.all.failed(),
+            View::Genres => l.genres.failed(),
+            View::Folders => l.folders.failed(),
+            View::Radio => l.stations.failed(),
+            View::Favorites => l.favorites.failed(),
+            View::History => l.history.failed(),
+            View::Stats => self.stats.page.failed(),
+            _ => false,
         }
     }
 
