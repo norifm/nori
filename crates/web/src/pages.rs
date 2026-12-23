@@ -441,6 +441,9 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let (mut all, mut offset) = (Vec::new(), offset);
             loop {
                 let p = client.songs_listed_filtered(sort.clone(), reversed, favorites, filter.clone(), offset).await.map_err(net_error)?;
+                if !p.exhausted && nori_core::browse::song_page_repeats(&all, &p.songs) {
+                    break;
+                }
                 all.extend(p.songs);
                 if p.exhausted {
                     break;

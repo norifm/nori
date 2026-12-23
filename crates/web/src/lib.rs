@@ -1163,7 +1163,7 @@ impl Nori {
             let json = pages::search_view(&client, view);
             let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(&json));
         };
-        Ok(match self.search.more_each(client.clone(), kind, part).await {
+        Ok(match self.search.more_each(client.clone(), kind, |after| nori_tasks::Tasks::sleep(&nori_tasks::Local, after), part).await {
             Some(view) => pages::search_view(&client, view),
             None => "null".into(),
         })

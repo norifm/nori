@@ -96,7 +96,18 @@ impl SearchSession {
 
     /// Like [`Self::more_each`], showing the loading row through `observer` first.
     pub async fn more_showing(&self, client: Arc<Client>, kind: SearchKind, observer: Arc<dyn SearchObserver>) -> Option<SearchView> {
-        self.more_each(client, kind, |v| observer.show(v)).await
+        let sleep = |after| -> nori_tasks::Sleep {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            return nori_tasks::Tasks::sleep(&nori_tasks::Local, after);
+            // A thread for a page that failed, while it waits.
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            Box::pin(async move {
+                if let Ok(tasks) = nori_tasks::Native::new("nori-search") {
+                    nori_tasks::Tasks::sleep(&tasks, after).await;
+                }
+            })
+        };
+        self.more_each(client, kind, sleep, |v| observer.show(v)).await
     }
 
     /// The server failed for `query`: keeps the index answer and reports the fallback. None if stale, or
@@ -190,8 +201,9 @@ impl SearchSession {
 
     /// Reads the server's next page of `kind` for the answer shown ([`Session::more_to_ask`]), showing the
     /// loading row first; the view with the page added, None when there is no more to ask or the field
-    /// holds another query by the time it comes. A page that fails is asked again next time.
-    pub async fn more_each(&self, client: Arc<Client>, kind: SearchKind, mut show: impl FnMut(SearchView)) -> Option<SearchView> {
+    /// holds another query by the time it comes. A page that fails is asked again next time, and says so only
+    /// after a wait (`sleep`, for [`Session::more_wait`]).
+    pub async fn more_each(&self, client: Arc<Client>, kind: SearchKind, sleep: impl FnOnce(std::time::Duration) -> nori_tasks::Sleep, mut show: impl FnMut(SearchView)) -> Option<SearchView> {
         use futures_util::future::{select, Either};
         let (query, (offset, count)) = {
             let mut s = self.session.lock();
@@ -204,15 +216,22 @@ impl SearchSession {
         let fetch = std::pin::pin!(client.read_now_merged(read, others, None::<fn(Page)>));
         let page = match select(self.typed_over(&query), fetch).await {
             Either::Left(_) => return None,
-            Either::Right((page, _)) => page,
+            Either::Right((Ok(Page::Found { v }), _)) => Some(v),
+            Either::Right(_) => None,
         };
+        if page.is_none() {
+            let wait = self.session.lock().more_wait();
+            if let Either::Left(_) = select(self.typed_over(&query), sleep(wait)).await {
+                return None;
+            }
+        }
         let mut s = self.session.lock();
         if s.query() != query {
             return None;
         }
         match page {
-            Ok(Page::Found { v }) => s.more_found(kind, offset, v),
-            _ => s.more_failed(kind, offset),
+            Some(v) => s.more_found(kind, offset, v),
+            None => s.more_failed(kind, offset),
         }
         Some(s.view())
     }
@@ -525,6 +544,48 @@ pub(crate) mod tests {
             let done = ask.as_mut().now_or_never().expect("full results never wait for suggestions");
             assert_eq!(done.unwrap().unwrap().answer.result().unwrap().artists[0].id, "final");
         }
+    }
+
+    /// A page that fails is asked for again ever more rarely, however soon the client asks, and typing on ends
+    /// the wait.
+    #[test]
+    fn a_page_that_fails_is_asked_again_ever_more_rarely() {
+        use crate::transport::FailureKind;
+        use futures_util::FutureExt;
+        let (c, net) = crate::client::tests::client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+        let page = |from: i32| {
+            let songs: Vec<String> = (0..page_size(SearchKind::Songs)).map(|i| format!(r#"{{"id":"s{}","title":"dogs","isDir":false}}"#, from + i)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{}]}}}}}}"#, songs.join(","))
+        };
+        net.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{}}}"#);
+        net.answer(&page(0));
+        let s = SearchSession::new();
+        s.typed("dogs".into());
+        crate::client::tests::block(s.ask(c.clone(), "dogs".into())).unwrap().unwrap();
+
+        let waits = std::cell::RefCell::new(Vec::new());
+        let more = |ready: bool| {
+            let waits = &waits;
+            s.more_each(c.clone(), SearchKind::Songs, move |after| {
+                waits.borrow_mut().push(after.as_secs());
+                if ready { Box::pin(async {}) } else { Box::pin(std::future::pending()) }
+            }, |_| {})
+        };
+        for _ in 0..7 {
+            net.fail(FailureKind::Timeout);
+            let v = crate::client::tests::block(more(true)).unwrap();
+            assert_eq!((v.more_to_load, v.loading_more), (vec![SearchKind::Songs], None), "asked again next time");
+        }
+        assert_eq!(waits.take(), [1, 2, 4, 8, 16, 30, 30]);
+        net.answer(&page(page_size(SearchKind::Songs)));
+        crate::client::tests::block(more(true)).unwrap();
+        net.fail(FailureKind::Timeout);
+        let mut waiting = std::pin::pin!(more(false));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert_eq!(waits.take(), [1], "one that came starts over");
+        assert_eq!(s.typed("dogs".into()).loading_more, Some(SearchKind::Songs), "still on its way");
+        s.typed("cats".into());
+        assert!(waiting.as_mut().now_or_never().expect("the wait ends").is_none());
     }
 
     #[test]

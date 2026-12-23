@@ -3,7 +3,7 @@
   // order, then a page after another once that is in (albums, or songs as a list); or its playlists, whole.
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
-  import { route } from "../state/route.svelte";
+  import { itemKey, route } from "../state/route.svelte";
   import type { Album, Playlist, Song } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -26,6 +26,7 @@
     let gone = false;
     void (async () => {
       let offset = p?.albums?.length ?? p?.songs?.length ?? 0;
+      const seen = new Set([...(p?.albums ?? []), ...(p?.songs ?? [])].map((i) => itemKey(i.id, i)));
       // A page that fails is said and ends the reading here; the row shown again reads it again.
       for (let more = p?.more; more && !gone; ) {
         const next = await page(offset).catch((e) => {
@@ -33,10 +34,14 @@
           return null;
         });
         if (gone || !next) return;
+        // A page of none but those seen: the server ignores the offset, and would send it without end.
+        const items = next.songs ?? next.albums ?? [];
+        if (items.length && items.every((i) => seen.has(itemKey(i.id, i)))) return;
+        items.forEach((i) => seen.add(itemKey(i.id, i)));
         if (next.songs) restSongs = [...restSongs, ...next.songs];
         else if (next.albums) rest = [...rest, ...next.albums];
         else return;
-        offset += next.songs?.length ?? next.albums?.length ?? 0;
+        offset += items.length;
         more = next.more;
       }
     })();
