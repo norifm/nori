@@ -57,7 +57,8 @@ serde_json = "1"
 # A plugin's store in a backup (kept.rs).
 base64 = "0.23"
 # A `.noriplugin` package.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # What a provider plugin's async calls wait on while its thread works.
 futures-channel = "0.3"
 # TLS over a plugin's socket (`sockets.tcp.tls`), ring's crypto as nori-http's ureq has it, and the
@@ -93,6 +94,6 @@ nori-plugin-sdk = { path = "../plugin-sdk" }
 # The extension points' order, read from wit/.
 wit-parser = "0.264"
 # A package served by a test's repo, signed.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
 sha2 = "0.11"
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }

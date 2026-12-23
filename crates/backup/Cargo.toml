@@ -40,5 +40,5 @@ nori-tasks = { path = "../tasks" }
 nori-testdir = { path = "../testdir" }
 async-trait = "0.1"
 # A package served by a test's repo.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
 sha2 = "0.11"

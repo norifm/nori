@@ -30,6 +30,8 @@ nori-net = { path = "../net" }
 # The "For you" tiles take their colours from the look crate's colour maths.
 nori-look = { path = "../look" }
 # Spotify's data export, a zip of JSON files.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# zip's own `deflate` moves every flate2 user, PNG too, to zlib-rs. Its SIMD ends up in the web's unoptimized check build.
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # What a row swipe set in the settings does.
 nori-settings = { path = "../settings" }
