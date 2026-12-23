@@ -336,7 +336,7 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
     if a_beats.is_empty() || b_beats.is_empty() || p.out_loop.is_some() || p.bend.is_some() || p.out_glide.is_some() {
         return Ok(Locked::Unchecked);
     }
-    let Some(mut all) = paired(p, a_beats, b_beats, swap)? else { return Ok(Locked::Unchecked) };
+    let Some(all) = paired(p, a_beats, b_beats, swap)? else { return Ok(Locked::Unchecked) };
     // An incoming loop's repeats are copies of its first round: they and the pairs after them hold as laid out, or the
     // loop fitted to the two songs' bars and the song following from there.
     if p.in_loop.is_some() {
