@@ -1290,6 +1290,8 @@ fn finish_move(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&Tra
 fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
     moves::clear_lead(p, a, b, s);
     moves::carry_break(p, a, b, s);
+    bridge::wait_for_the_next(p, a, b);
+    bridge::open_once_alone(p, a, b);
     if s.filter_effects {
         bridge::support(p, a, b, room);
         bridge::finish_room(p, a, b);
@@ -2390,7 +2392,7 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
         (p.in_fade_start_ms, p.in_fade_end_ms) = (up, bass);
         p.in_low_pass = Some(Sweep { start_ms: up, end_ms: swap, from_hz: LAYER_BASS_HZ, to_hz: SWEEP_FROM_HZ });
         p.high_pass = Some(Sweep { start_ms: bass, end_ms: swap, from_hz: BASS_CUT_HZ, to_hz: LAYER_VOICE_FROM_HZ });
-        p.low_pass = Some(Sweep { start_ms: bass, end_ms: swap, from_hz: SWEEP_FROM_HZ, to_hz: LAYER_VOICE_TO_HZ });
+        p.low_pass = None;
     }
     // The build into the drop: the outgoing song thins out over the bars before it.
     // Over a voice it would thin the singer, so the outgoing bass drops out for the last bar instead.
@@ -2542,9 +2544,8 @@ const LAYER_MIN_BARS: i64 = 4;
 const LAYER_KICK_SHARE: f32 = 0.75;
 /// The incoming low-pass the instruments open from: its kick and bass alone, Hz.
 const LAYER_BASS_HZ: f32 = 300.0;
-/// The band the outgoing song thins to: its voice, Hz.
+/// Where the outgoing song thins to once its bass has gone, Hz. Its highs stay: the incoming song's are not there yet.
 const LAYER_VOICE_FROM_HZ: f32 = 300.0;
-const LAYER_VOICE_TO_HZ: f32 = 4_000.0;
 
 /// Bars of rising high-pass on the outgoing song before the incoming drop, more where they are short, and its sweep, Hz.
 const RISER_BARS: i64 = 2;
@@ -4501,8 +4502,8 @@ mod tests {
         assert!(bass > 0 && bass as f64 <= landing as f64 - 3.0 * 4.0 * beat + 1.0 && on_downbeat(&a, p.out_start_ms as f64 + p.out_song_ms(bass as f64)), "{p:?}");
         let lp = p.in_low_pass.expect(&p.reason);
         assert!(lp.from_hz <= 300.0 && lp.to_hz >= 18_000.0 && lp.end_ms == landing && p.in_fade_end_ms == bass, "{p:?}");
-        let (hp, out_lp) = (p.high_pass.expect(&p.reason), p.low_pass.expect(&p.reason));
-        assert!(hp.start_ms == bass && out_lp.start_ms == bass && hp.end_ms == landing && out_lp.to_hz >= 2_000.0 && hp.to_hz <= 400.0, "{p:?}");
+        let hp = p.high_pass.expect(&p.reason);
+        assert!(hp.start_ms == bass && hp.end_ms == landing && hp.to_hz <= 400.0 && p.low_pass.is_none(), "its bass gone, its highs still there: {p:?}");
         assert_eq!(p.vocal_duck.map(|d| d.until_ms), Some(landing), "{p:?}");
         check_skip(&p, &a, &b, 240_000);
 
@@ -4510,7 +4511,7 @@ mod tests {
             let s = AutoMixSettings { max_transition_s: 10.0, ..dj() };
             let p = plan(Some(&a), Some(&profiled(track(bpm), band)), 240_000, 240_000, &s);
             assert!(p.kind == TransitionKind::LayeredMix && p.bend.is_some(), "{p:?}");
-            assert_eq!(p.in_low_pass.unwrap().end_ms, p.low_pass.unwrap().end_ms, "{p:?}");
+            assert_eq!(p.in_low_pass.unwrap().end_ms, p.high_pass.unwrap().end_ms, "{p:?}");
         }
 
         let drop = TrackAnalysis { drop_ms: (b.beat_offset_ms + 32.0 * beat) as i64, ..b.clone() };
@@ -6284,6 +6285,29 @@ mod tests {
             let in_sung = (((b.vocal_start_ms - p.in_start_ms) as f64 / p.tempo_ratio).max(0.0) + p.in_loop.map_or(0.0, |l| (l.ms * l.repeats as i64) as f64)).min(p.duration_ms as f64);
             assert!(out_sung - in_sung <= bar + 1.0, "{:?}: {:.0} ms of both singing: {}", s.style, out_sung - in_sung, p.reason);
             check_skip(&p, &a, &b, 240_000);
+        }
+    }
+
+    /// The outgoing song gives up its highs, its bass and its place only to a next song that is loud enough to fill it.
+    /// Under a quiet intro those effects left seven seconds without highs or bass, and sounded muffled.
+    #[test]
+    fn nothing_is_taken_that_the_next_song_does_not_put_back() {
+        let edge = |level: u8| Edge { levels: vec![level; Edge::LEVELS], bass_percent: vec![60; Edge::LEVELS], ..Edge::default() };
+        let a = TrackAnalysis { tail: Some(edge(24)), lufs: -12.0, ..profiled(track(169.0), band) };
+        let next = |level: u8| {
+            let mut head = edge(24);
+            head.levels[..120].fill(level);
+            TrackAnalysis { head: Some(head), lufs: -12.0, key: camelot(5, false), ..profiled(track(168.0), band) }
+        };
+        let (loud, quiet) = (next(24), next(56));
+        let p = plan(Some(&a), Some(&loud), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched() && p.bass_swap.is_some() && (p.low_pass.is_some() || p.high_pass.is_some()), "the effects it has otherwise: {p:?}");
+        for s in [dj(), AutoMixSettings::default()] {
+            let p = plan(Some(&a), Some(&quiet), 240_000, 240_000, &s);
+            // Until the next song is up, 24 s into it.
+            let up = p.wall_of_in_song((24_000 - p.in_start_ms) as f64) as i64 - 1_000;
+            assert!(p.out_eq.is_none() && p.noise.is_none() && p.high_pass.is_none_or(|h| h.end_ms >= up), "{p:?}");
+            assert!(p.low_pass.is_none_or(|l| l.start_ms >= up.min(p.out_fade_start_ms)) && p.bass_swap.is_none_or(|b| b.at_ms + b.len_ms >= up.min(p.out_fade_start_ms)), "{p:?}");
         }
     }
 

@@ -1258,6 +1258,8 @@ pub struct MixScore {
     pub dip_s: f64,
     /// The swap is on a downbeat of the outgoing song, and on a four-bar line of its sections.
     pub swap_on_bar: bool,
+    /// The bass changes hands. It leaves with its song where the next one has none yet.
+    pub swapped: bool,
     pub swap_on_phrase: bool,
     /// The mix starts on a four-bar line of the outgoing song.
     pub start_on_phrase: bool,
@@ -1389,6 +1391,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         drop_skipped,
         dip_s,
         swap_on_bar,
+        swapped: swap.is_some(),
         swap_on_phrase,
         start_on_phrase,
         skip_out_s,
@@ -1460,7 +1463,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
         }
         t.dip_s += s.dip_s;
         if s.kind.beat_matched() {
-            t.swaps += 1;
+            t.swaps += s.swapped as usize;
             t.swap_on_bar += s.swap_on_bar as usize;
             t.swap_on_phrase += s.swap_on_phrase as usize;
             t.start_on_phrase += s.start_on_phrase as usize;
@@ -1513,7 +1516,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
 
     let t = mix_totals(&run_mixes(crate::types::MixStyle::Smooth));
     assert!(t.drop_hit >= 7 && t.drop_skipped == 0, "{t:?}");
-    assert!(t.swap_on_bar == t.swaps && t.swap_on_phrase == t.swaps && t.start_on_phrase >= 10, "swaps and starts on the bar and phrase: {t:?}");
+    assert!(t.swaps >= 12 && t.swap_on_bar == t.swaps && t.swap_on_phrase == t.swaps && t.start_on_phrase >= 10, "swaps and starts on the bar and phrase: {t:?}");
     assert!(t.cap_broken == 0 && t.coda_s == 0.0 && t.dead_runup_s == 0.0, "{t:?}");
     assert!(t.dead_air_s <= 38.0 && t.clash_s <= 1.0 && t.both_sung_s <= 1.0 && t.bump_max_lu <= 1.0, "{t:?}");
     assert!(t.sung_lost_s <= 18.0 && t.cuts == 0, "{t:?}");
@@ -1523,7 +1526,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
     assert!(dj.cuts == 0 && dj.handovers >= 1 && dj.skip_in_s <= 40.0 && dj.dip_s <= 0.6 * t.dip_s && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
-    assert!(dj.swap_on_bar == dj.swaps && dj.swap_on_phrase == dj.swaps, "{dj:?}");
+    assert!(dj.swaps >= 11 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase == dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 1.0 && dj.both_sung_s <= 1.0 && dj.bump_max_lu <= 1.0, "{dj:?}");
     assert!(dj.sung_lost_s <= 15.0 && dj.sung_under_s <= 30.0, "{dj:?}");

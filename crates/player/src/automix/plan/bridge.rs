@@ -1004,6 +1004,123 @@ pub(super) fn quiet_coda(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &c
     Some(m)
 }
 
+/// How far under the outgoing song the incoming one may be, dB, and still stand in for what an effect takes from it.
+const STANDS_IN_DB: f64 = -7.0;
+
+/// An effect takes the outgoing song's highs or its bass away to make room for the incoming song's. Where that one is
+/// still too quiet to put anything in their place, the mix is only muffled or thin: the effect then waits until it is
+/// there, or is left out. Rows without levels keep their effects.
+pub(super) fn wait_for_the_next(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let (Some(tail), Some(head)) = (Levels::outro(a), b.head.as_ref()) else { return };
+    let head = Levels { start: 0, data: &head.levels };
+    // The incoming song against the outgoing one as their faders have them, over a second around `t`; of the lows, by
+    // the incoming song's measured share and half of the outgoing one.
+    let stands = |m: &TransitionPlan, t: i64, lows: bool| -> bool {
+        let gains = deck_gains(m);
+        let (mut out, mut inc) = (0.0, 0.0);
+        for i in -2..=2 {
+            let t = (t + i * STEP) as f64;
+            let entry = m.in_start_ms + m.in_song_ms(t) as i64;
+            let (x, y) = gains(t);
+            let Some(level) = head.power(entry) else { return true };
+            out += x * x * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0) * if lows { 0.5 } else { 1.0 };
+            inc += y * y * level * if lows { bass_fraction(b, entry).unwrap_or(0.5) } else { 1.0 };
+        }
+        inc >= out * 10f64.powf(STANDS_IN_DB / 10.0)
+    };
+    // From where on it does until the mix is over, or for the lows, for a bar.
+    let bar = super::bar_ms(a).round() as i64;
+    let from = |m: &TransitionPlan, start: i64, step: i64, lows: bool| {
+        let step = step.max(STEP);
+        let mut at = None;
+        let mut t = start;
+        while t < m.duration_ms {
+            match (stands(m, t, lows), at) {
+                (true, None) => at = Some(t),
+                (true, Some(since)) if lows && t - since >= bar => return at,
+                (false, Some(_)) => at = None,
+                _ => {}
+            }
+            t += step;
+        }
+        at
+    };
+    if let Some(eq) = &m.out_eq {
+        let keep = (eq.high.is_none_or(|h| stands(m, h.window.end_ms, false)), eq.low.is_none_or(|l| stands(m, l.window.end_ms + bar, false)));
+        let eq = DeckEq { high: eq.high.filter(|_| keep.0), low: eq.low.filter(|_| keep.1), ..*eq };
+        m.out_eq = (eq != DeckEq::default()).then_some(eq);
+    }
+    // A build is worth its thin bars for what lands after it.
+    if m.high_pass.is_some_and(|h| !stands(m, (h.end_ms + 600).min(m.duration_ms - STEP), false)) {
+        (m.high_pass, m.noise) = (None, None);
+    }
+    if let Some(mut lp) = m.low_pass {
+        let start = from(m, lp.start_ms, STEP, false).filter(|t| lp.end_ms - t >= 1000);
+        m.low_pass = start.map(|t| {
+            lp.start_ms = t;
+            lp
+        });
+    }
+    if let Some(mut swap) = m.bass_swap {
+        // On a bar of the mix, as it was placed; with nothing to swap with, the bass leaves with its song.
+        // Asked of the second after it: a kick that comes in on the swap was not there before.
+        let after = swap.at_ms + swap.len_ms + 3 * STEP;
+        m.bass_swap = from(m, after.min(m.duration_ms - STEP), bar, true).map(|t| {
+            swap.at_ms += (t - after).max(0);
+            swap.len_ms = swap.len_ms.min(m.duration_ms - swap.at_ms).max(1);
+            swap
+        });
+    }
+}
+
+/// The incoming song is held back (its bass, its drums, its highs, its fader) under the outgoing one. Once that one has
+/// gone quiet by itself there is nothing left to hold it back for, and it is only muffled: it opens then, by whole bars
+/// of its own, though not over the last words.
+pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let (Some(tail), Some(head)) = (Levels::outro(a), b.head.as_ref()) else { return };
+    let head = Levels { start: 0, data: &head.levels };
+    let alone = {
+        let gains = deck_gains(m);
+        let words = if a.vocal_end_ms > m.out_start_ms { m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64) as i64 } else { 0 };
+        // Backwards while the incoming song, whole, is the louder of the two over a second.
+        let leads = |t: i64| {
+            let (mut out, mut inc) = (0.0, 0.0);
+            for i in -2..=2 {
+                let t = (t + i * STEP) as f64;
+                out += gains(t).0.powi(2) * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0);
+                inc += head.power(m.in_start_ms + m.in_song_ms(t) as i64).unwrap_or(0.0);
+            }
+            inc >= out * 10f64.powf(ALONE_DB / 10.0)
+        };
+        let first = m.in_heard_ms().max(words);
+        let mut t = m.duration_ms;
+        while t - STEP >= first && leads(t - STEP) {
+            t -= STEP;
+        }
+        t
+    };
+    let bar = super::bar_ms(b).round().max(1.0) as i64;
+    // Whole bars from `at` back to where it is alone.
+    let sooner = |at: i64| (at - alone).max(0) / bar * bar;
+    if let Some(d) = &mut m.drums_in {
+        d.at_ms -= sooner(d.at_ms);
+    }
+    if let Some(s) = &mut m.bass_swap {
+        s.at_ms = (s.at_ms - sooner(s.at_ms + s.len_ms)).max(0);
+    }
+    let heard = m.in_heard_ms();
+    for s in [&mut m.in_high_pass, &mut m.in_low_pass].into_iter().flatten() {
+        let by = sooner(s.end_ms);
+        s.end_ms -= by;
+        s.start_ms = (s.start_ms - by).max(heard).min(s.end_ms - 1);
+    }
+    // Up within a bar of being alone.
+    m.in_fade_end_ms = m.in_fade_end_ms.min((alone + bar).max(m.in_fade_start_ms + 300));
+}
+
+/// How far over the outgoing song the incoming one is when it leads, dB.
+const ALONE_DB: f64 = 3.0;
+
 /// Two quiet ends over each other also leave a hole, whatever the faders do: from this far under the songs around them,
 /// dB, at this share of what a hole made by the faders costs. Another place to meet may have one of them play on.
 const BOTH_QUIET_DB: f64 = 4.0;
