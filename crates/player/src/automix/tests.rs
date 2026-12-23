@@ -16,6 +16,26 @@ fn each<C: Sync, R: Send>(cases: &[C], f: impl Fn(&C) -> R + Sync) -> Vec<R> {
     std::thread::scope(|s| cases.iter().map(|c| s.spawn(|| f(c))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())
 }
 
+/// However an ending falls on its bars, the last one kept lies in the music: one past its end hid them all from a song
+/// counted in two.
+#[test]
+fn the_last_bar_of_an_ending_is_one_of_its_own() {
+    for meter in 2..=5 {
+        for phase in 0..meter {
+            for end in 0..200 {
+                let grid = Grid { bpm: 119.0, offset_ms: 126.4, downbeat_phase: phase as i32, ..Grid::default() };
+                let (beat, music) = (60.0 / 119.0, (0.1, 230.0 + 0.01 * end as f64));
+                let last = edge_bar(&grid, meter, music, false);
+                assert!(last + 0.5 * meter as f64 * beat <= music.1 && last + 2.0 * meter as f64 * beat > music.1, "{meter} {phase} {end}: {last}");
+                let n = ((last - 0.1264) / beat).round() as i64;
+                assert_eq!((n - phase).rem_euclid(meter), 0);
+                let first = edge_bar(&grid, meter, music, true);
+                assert!(first >= music.0 && first < music.0 + meter as f64 * beat + 1e-9);
+            }
+        }
+    }
+}
+
 /// Click tracks at 90/120/128/174 BPM, straight, swung and noisy.
 #[test]
 fn tempo_accuracy() {

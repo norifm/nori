@@ -298,24 +298,31 @@ const BLOCK_S: f64 = 2.0;
 /// A beat pulses when its onset is this share of the song's strong onsets (its 90th percentile).
 const PULSE_HIT: f32 = 0.5;
 
+/// The first bar line at or after the music's start (`intro`), or that of the last bar with most of it before its end, s.
+fn edge_bar(grid: &Grid, meter: i64, music: (f64, f64), intro: bool) -> f64 {
+    let beat = 60.0 / grid.bpm;
+    let off = grid.offset_ms / 1000.0;
+    let phase = grid.downbeat_phase as i64;
+    let n = if intro {
+        let n = ((music.0 - off) / beat).ceil() as i64;
+        n + (phase - n).rem_euclid(meter)
+    } else {
+        // Its last beat may ring out short, but not half of it.
+        let n = ((music.1 - off) / beat + 0.25).ceil() as i64 - meter;
+        let n = n - (n - phase).rem_euclid(meter);
+        if off + (n as f64 + 0.5 * meter as f64) * beat > music.1 { n - meter } else { n }
+    };
+    off + n as f64 * beat
+}
+
 /// The bars at one end of the music: the first [`END_BARS`] from its start, or the last back from its end, on
 /// `grid` (`meter` beats to the bar), else in [`BLOCK_S`] blocks. A bar's pulse is the share of its beats (on
 /// `beat_s`) that hit at [`PULSE_HIT`] of `strong`; its voice the share of its voice curve at `sung` or over.
 fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: bool, sung: Option<f32>, strong: f32) -> Vec<BarProfile> {
     let gridded = grid.bpm > 0.0 && grid.bpm.is_finite();
     let bar_s = if gridded { 60.0 / grid.bpm * meter as f64 } else { BLOCK_S };
-    // The first bar line at or after the music's start, or the last whole bar's before its end.
     let first = if gridded {
-        let beat = 60.0 / grid.bpm;
-        let off = grid.offset_ms / 1000.0;
-        let edge = if intro { music.0 } else { music.1 - bar_s + 0.25 * beat };
-        let mut n = ((edge - off) / beat).ceil() as i64;
-        if intro {
-            n += (grid.downbeat_phase as i64 - n).rem_euclid(meter);
-        } else {
-            n -= (n - grid.downbeat_phase as i64).rem_euclid(meter);
-        }
-        off + n as f64 * beat
+        edge_bar(grid, meter, music, intro)
     } else if intro {
         music.0
     } else {
