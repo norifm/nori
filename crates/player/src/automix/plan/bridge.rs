@@ -403,6 +403,17 @@ fn bass_fraction(b: &TrackAnalysis, ms: i64) -> Option<f64> {
     (pct <= 100).then(|| (f64::from(pct) / 100.0).min(0.94))
 }
 
+/// The share of the outgoing song's power at `t` ms into `m` that is left once its bass has gone over; 1 without a swap
+/// or a measured ending.
+fn left_without_bass(m: &TransitionPlan, a: &TrackAnalysis, t: f64) -> f64 {
+    let Some((swap, tail)) = m.bass_swap.zip(a.tail.as_ref()) else { return 1.0 };
+    let from = (a.duration_ms - tail.levels.len() as i64 * STEP).max(0);
+    let at = (m.out_start_ms + m.out_heard_ms(t) as i64 - from).div_euclid(STEP);
+    let Some(&pct) = usize::try_from(at).ok().and_then(|i| tail.bass_percent.get(i)) else { return 1.0 };
+    let gone = ((t - swap.at_ms as f64) / swap.len_ms.max(1) as f64).clamp(0.0, 1.0);
+    1.0 - gone * if pct <= 100 { f64::from(pct) / 100.0 } else { 0.0 }
+}
+
 fn bass_remaining(m: &TransitionPlan, t: i64, outgoing: f64, share: f64) -> f64 {
     let Some(swap) = m.bass_swap else { return 1.0 };
     let open = ((t - swap.at_ms) as f64 / swap.len_ms.max(1) as f64).clamp(0.0, 1.0);
@@ -1082,7 +1093,9 @@ pub(super) fn wait_for_the_next(m: &mut TransitionPlan, a: &TrackAnalysis, b: &T
 pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
     let (Some(tail), Some(head)) = (Levels::outro(a), b.head.as_ref()) else { return };
     let head = Levels { start: 0, data: &head.levels };
-    let alone = {
+    // From where it is alone; `left` of the outgoing song counted by what the swap leaves of it, or whole: the swap itself
+    // is no reason to swap sooner.
+    let alone = |m: &TransitionPlan, left: bool| {
         let gains = deck_gains(m);
         let words = if a.vocal_end_ms > m.out_start_ms { m.wall_of_out_heard((a.vocal_end_ms - m.out_start_ms) as f64) as i64 } else { 0 };
         // Backwards while the incoming song, whole, is the louder of the two over a second.
@@ -1090,7 +1103,7 @@ pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
             let (mut out, mut inc) = (0.0, 0.0);
             for i in -2..=2 {
                 let t = (t + i * STEP) as f64;
-                out += gains(t).0.powi(2) * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0);
+                out += gains(t).0.powi(2) * if left { left_without_bass(m, a, t) } else { 1.0 } * tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0);
                 inc += head.power(m.in_start_ms + m.in_song_ms(t) as i64).unwrap_or(0.0);
             }
             inc >= out * 10f64.powf(ALONE_DB / 10.0)
@@ -1103,17 +1116,18 @@ pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
         t
     };
     let bar = super::bar_ms(b).round().max(1.0) as i64;
+    let (whole, alone) = (alone(m, false), alone(m, true));
     // Whole bars from `at` back to where it is alone.
-    let sooner = |at: i64| (at - alone).max(0) / bar * bar;
+    let sooner = |at: i64, alone: i64| (at - alone).max(0) / bar * bar;
     if let Some(d) = &mut m.drums_in {
-        d.at_ms -= sooner(d.at_ms);
+        d.at_ms -= sooner(d.at_ms, whole);
     }
     if let Some(s) = &mut m.bass_swap {
-        s.at_ms = (s.at_ms - sooner(s.at_ms + s.len_ms)).max(0);
+        s.at_ms = (s.at_ms - sooner(s.at_ms + s.len_ms, whole)).max(0);
     }
     let heard = m.in_heard_ms();
     for s in [&mut m.in_high_pass, &mut m.in_low_pass].into_iter().flatten() {
-        let by = sooner(s.end_ms);
+        let by = sooner(s.end_ms, alone);
         s.end_ms -= by;
         s.start_ms = (s.start_ms - by).max(heard).min(s.end_ms - 1);
     }
@@ -1151,7 +1165,7 @@ pub(super) fn sag(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> O
         // Without its bass a song is quieter by as much as the bass was of it.
         let bass = bass_fraction(b, entry).unwrap_or(0.5);
         let kept = if m.in_high_pass.is_some_and(|h| t < h.end_ms as f64) { 1.0 - bass } else { bass_remaining(m, t as i64, x, bass) };
-        let short = loud(out.max(inc)).min(want) - loud(x * x * out + y * y * inc * kept) - 3.0;
+        let short = loud(out.max(inc)).min(want) - loud(x * x * out * left_without_bass(m, a, t) + y * y * inc * kept) - 3.0;
         let both = want - loud(out.max(inc)) - BOTH_QUIET_DB;
         sunk += (short.clamp(0.0, 20.0) + BOTH_QUIET * both.clamp(0.0, 12.0)) * STEP as f64 / 1000.0;
     }
@@ -1160,6 +1174,17 @@ pub(super) fn sag(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> O
 
 /// How far under the song a recorded fade-out carries its words before they stop holding up the next song, dB.
 const SUNK_DB: f32 = 12.0;
+
+/// Where a faint opening has risen to within [`SUNK_DB`] of the song, ms: until there what it sings is no second voice
+/// over an ending at full level. None without levels.
+pub(super) fn rises_at(b: &TrackAnalysis) -> Option<i64> {
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let floor = b.lufs - SUNK_DB;
+    let mut from = (b.silence_start_ms.max(0)..head.data.len() as i64 * STEP).step_by(STEP as usize);
+    // A second of it, not a single hit.
+    let near = from.find(|&t| head.db(t, 5).is_some_and(|db| db >= floor))?;
+    (near..near + 5 * STEP).step_by(STEP as usize).find(|&t| head.db(t, 1).is_some_and(|db| db >= floor))
+}
 
 /// Where a recorded fade-out has sunk [`SUNK_DB`] under the song for good, ms. Every quarter of what is left is
 /// quieter than the one before: a coda that drops and stays there is no fade, and its words are heard.

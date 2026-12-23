@@ -1656,6 +1656,10 @@ pub(super) fn seam(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> Option
         return None;
     }
     let at = |k: f64| bar_at(bars, from + (k + 0.5) * bar);
+    // A bar or two goes round where each bar is like the next, the one after the loop among them.
+    if n < 4 {
+        return (0..n).map(|k| at(k as f64).and_then(|x| x.repeat1)).collect::<Option<Vec<f32>>>()?.into_iter().reduce(f32::min);
+    }
     let repeat = |x: &BarProfile| if n >= 8 { x.repeat8 } else { x.repeat4 };
     let after = at(0.0).and_then(repeat);
     let before = at(-1.0).and_then(repeat);

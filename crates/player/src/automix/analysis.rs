@@ -120,13 +120,14 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
 }
 
 impl Features {
-    /// Share of power below 150 Hz around each incoming cue. Use
-    /// the same second as the planner, so a kick between blocks
-    /// doesn't switch the estimate on and off.
-    fn intro_bass(&self, n: usize) -> Vec<u8> {
+    /// Share of power below 150 Hz around each of the `n` level
+    /// measurements from `from_ms`. Use the same second as the
+    /// planner, so a kick between blocks doesn't switch the
+    /// estimate on and off.
+    fn bass_share(&self, from_ms: i64, n: usize) -> Vec<u8> {
         let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round().max(0.0) as usize).min(self.power.len());
         (0..n).map(|i| {
-            let at = i as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2;
+            let at = from_ms + i as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2;
             let (lo, hi) = (frame(at - 500), frame(at + 500));
             let full = self.power[lo..hi].iter().sum::<f32>();
             let low = self.low_power[lo..hi].iter().sum::<f32>();
@@ -755,9 +756,12 @@ impl Analyzer {
             let span = EDGE_FRAMES as f64 / f.fps;
             let (head, tail) = self.meter.stereo_ends();
             let mut first = edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head);
-            first.bass_percent = f.intro_bass(first.levels.len());
+            first.bass_percent = f.bass_share(0, first.levels.len());
             f.head = Some(first);
-            f.tail = Some(edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail));
+            let mut last = edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail);
+            let n = last.levels.len();
+            last.bass_percent = f.bass_share(((f.duration_s * 1000.0) as i64 - n as i64 * Edge::LEVEL_MS).max(0), n);
+            f.tail = Some(last);
         }
         f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         self.reset();

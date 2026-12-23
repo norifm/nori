@@ -59,15 +59,17 @@ pub struct Waiting<'a> {
     pub free: bool,
 }
 
-/// Which of `near`, the next songs in their shuffled order, plays after the song ending in `end`: the likeliest to mix
-/// on the beat for which `mixes` says it does, else the first in turn. A song that has waited long enough goes first.
-pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, mut mixes: impl FnMut(usize) -> bool) -> usize {
+/// Which of `near`, the next songs in their shuffled order, plays after the song ending in `end`: of the likeliest to
+/// mix on the beat the one whose mix is worth the most (`worth`, None for one that does not), else the first in turn. A
+/// song that has waited long enough goes first.
+pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(usize) -> Option<f64>) -> usize {
     if near.first().is_none_or(|w| w.passed >= LOOK) {
         return 0;
     }
     let mut fits: Vec<(usize, f64)> = near.iter().enumerate().filter(|(i, w)| *i == 0 || w.free).filter_map(|(i, w)| Some((i, end.carries(w.ends?, s)?))).collect();
     fits.sort_by(|a, b| b.1.total_cmp(&a.1));
-    fits.iter().take(TRIED).map(|f| f.0).find(|&i| mixes(i)).unwrap_or(0)
+    let worth = |&(i, _): &(usize, f64)| Some((i, worth(i)?));
+    fits.iter().take(TRIED).filter_map(worth).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map_or(0, |f| f.0)
 }
 
 #[cfg(test)]
@@ -89,11 +91,10 @@ mod tests {
         let (s, out) = (AutoMixSettings::default(), song(124.0, 1));
         let songs = [song(90.0, 1), song(128.0, 1), song(62.0, 1), song(125.0, 1)];
         let near = waiting(&songs);
-        let mut asked = Vec::new();
-        assert_eq!(next(&out, &near, &s, |i| { asked.push(i); true }), 2, "half the tempo is the same beat");
-        assert_eq!(asked, [2], "one plan was enough");
-        assert_eq!(next(&out, &near, &s, |i| i == 1), 1, "the closer ones do not mix after all");
-        assert_eq!(next(&out, &near, &s, |_| false), 0, "none does: the shuffled order stands");
+        assert_eq!(next(&out, &near, &s, |i| (i == 2).then_some(-1.0)), 2, "half the tempo is the same beat");
+        assert_eq!(next(&out, &near, &s, |i| Some([9.0, 5.0, 1.0, 4.0][i])), 1, "the best mix; the song out of reach is not asked about");
+        assert_eq!(next(&out, &near, &s, |_| Some(2.0)), 1, "of mixes as good, the song first in turn");
+        assert_eq!(next(&out, &near, &s, |_| None), 0, "none does: the shuffled order stands");
         assert!(out.carries(&songs[0], &s).is_none(), "90 against 124 is out of reach");
     }
 
@@ -103,15 +104,15 @@ mod tests {
         let songs = [song(90.0, 1), song(124.0, 1)];
         let mut near = waiting(&songs);
         near[0].passed = LOOK;
-        assert_eq!(next(&out, &near, &s, |_| true), 0, "passed over often enough");
+        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "passed over often enough");
         near[0].passed = 0;
         near[1].free = false;
-        assert_eq!(next(&out, &near, &s, |_| true), 0, "not to be moved ahead");
+        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "not to be moved ahead");
         near[1] = Waiting { ends: None, passed: 0, free: true };
-        assert_eq!(next(&out, &near, &s, |_| true), 0, "not analysed");
-        assert_eq!(next(&out, &[], &s, |_| true), 0);
+        assert_eq!(next(&out, &near, &s, |_| Some(1.0)), 0, "not analysed");
+        assert_eq!(next(&out, &[], &s, |_| Some(1.0)), 0);
         // A song whose beat was not found mixes with none.
-        assert_eq!(next(&Ends::of(&TrackAnalysis::default()), &waiting(&songs), &s, |_| true), 0);
+        assert_eq!(next(&Ends::of(&TrackAnalysis::default()), &waiting(&songs), &s, |_| Some(1.0)), 0);
     }
 
     #[test]

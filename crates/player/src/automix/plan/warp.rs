@@ -7,6 +7,9 @@ use super::*;
 use super::super::curve::{cleaned, steady_run, Curve};
 use crate::types::{Beat, Rate};
 
+/// Why a window is refused whose beats do not stay together.
+pub(super) const DRIFT: &str = "the beats drift apart";
+
 /// How far a paired beat may sound from its partner, ms.
 const LOCK_SURE_MS: f64 = 20.0;
 /// The most a song's speed changes from one beat to the next: 0.4 % a beat, at the edge of what is heard as a tempo
@@ -22,6 +25,18 @@ const MIN_CHECK_PAIRS: usize = 3;
 const INSIDE_SLACK_MS: f64 = 50.0;
 /// A soft beat (no attack heard, its place where the song's beat runs) is held this close, ms.
 const LOCK_SOFT_MS: f64 = 60.0;
+/// Beats on either side a tempo followed is read from.
+const SMOOTH_BEATS: usize = 6;
+/// The most one beat on an attack is off in a mix that holds otherwise.
+const LOCK_ONE_MS: f64 = 50.0;
+/// Two bars: over as many beats in a row the two songs are this far apart on average at most, one ahead of the other.
+const HELD_BEATS: usize = 8;
+const HELD_DRIFT_MS: f64 = 15.0;
+/// How far the beats of such a mix are apart on average, whichever is ahead.
+const HELD_MEAN_MS: f64 = 14.0;
+/// Two hits further apart than this are heard as two; so few of them are allowed.
+const LOOSE_MS: f64 = 30.0;
+const LOOSE_SHARE: f64 = 0.1;
 /// The outgoing tempo moving this much a bar inside the mix (its curve, a share) puts both songs on one beat clock:
 /// the incoming song following it alone would swing as far, and faster than [`SPEED_STEP`] lets it.
 const SHARED_CHANGE: f64 = 0.015;
@@ -42,7 +57,7 @@ struct Pair {
 /// beats fall twice as often (half and double time). Ok(None) where they cannot be paired (no beat near the landing,
 /// too few in the window); Err where they can but the pairs do not keep one ratio: the beats drift apart.
 fn pairs(p: &TransitionPlan, a: &[Beat], b: &[Beat], out_ms: f64, in_ms: f64) -> Result<Option<Vec<Pair>>, String> {
-    pair_up(p, a, b, out_ms, in_ms).map_or(Ok(None), |(out, held)| if held { Ok(Some(out)) } else { Err("the beats drift apart".into()) })
+    pair_up(p, a, b, out_ms, in_ms).map_or(Ok(None), |(out, held)| if held { Ok(Some(out)) } else { Err(DRIFT.into()) })
 }
 
 /// The pairs, and whether they keep one ratio; None where none can be made.
@@ -91,17 +106,33 @@ fn pair_up(p: &TransitionPlan, a: &[Beat], b: &[Beat], out_ms: f64, in_ms: f64) 
     Some((out, held))
 }
 
-/// Whether, under `p`'s tempos, every pair of beats sounds within the lock: [`LOCK_SURE_MS`] on attacks,
-/// [`LOCK_SOFT_MS`] where one of the two is soft. Soft beats all late by 50 ms are one song dragging behind the
-/// other, so on average they too keep to [`LOCK_SURE_MS`].
+/// Whether, under `p`'s tempos, the pairs of beats sound together ([`together`]).
 fn locked(p: &TransitionPlan, pairs: &[Pair]) -> bool {
-    let apart = |x: &Pair| (p.wall_of_in_song(x.song) - p.wall_of_out_song(x.at)).abs();
-    pairs.iter().all(|x| apart(x) <= if x.sure { LOCK_SURE_MS } else { LOCK_SOFT_MS })
-        && pairs.iter().map(apart).sum::<f64>() <= LOCK_SURE_MS * pairs.len() as f64
+    let apart: Vec<(f64, bool)> = pairs.iter().map(|x| (p.wall_of_in_song(x.song) - p.wall_of_out_song(x.at), x.sure)).collect();
+    together(&apart)
+}
+
+/// Whether beats `apart` (how late one of each pair is, ms, and whether both are on attacks) sound as one. Either every
+/// pair is within the lock: [`LOCK_SURE_MS`] on attacks, [`LOCK_SOFT_MS`] where one is soft, and on average within
+/// [`LOCK_SURE_MS`], since soft beats all late by 50 ms are one song dragging behind the other. Or a long mix holds:
+/// a drummer's single hit lies further off, and so does a beat's measured place, but over any [`HELD_BEATS`] in a row
+/// neither song pulls ahead.
+fn together(apart: &[(f64, bool)]) -> bool {
+    let mean = apart.iter().map(|x| x.0.abs()).sum::<f64>() / apart.len().max(1) as f64;
+    let all = |sure: f64| apart.iter().all(|&(ms, on)| ms.abs() <= if on { sure } else { LOCK_SOFT_MS });
+    if all(LOCK_SURE_MS) && mean <= LOCK_SURE_MS {
+        return true;
+    }
+    let loose = apart.iter().filter(|x| x.1 && x.0.abs() > LOOSE_MS).count();
+    apart.len() >= HELD_BEATS
+        && all(LOCK_ONE_MS)
+        && mean <= HELD_MEAN_MS
+        && loose as f64 <= LOOSE_SHARE * apart.len() as f64
+        && apart.windows(HELD_BEATS).all(|w| (w.iter().map(|x| x.0).sum::<f64>() / HELD_BEATS as f64).abs() <= HELD_DRIFT_MS)
 }
 
 /// The outgoing beats on attacks heard over `p`'s incoming loop, each against the nearest looped incoming beat on an
-/// attack: how many met within the lock, None when one did not.
+/// attack: how far apart they are, ms; None when they do not sound [`together`].
 fn under_loop(p: &TransitionPlan, a: &[Beat], b: &[Beat]) -> Option<usize> {
     let Some(l) = p.in_loop else { return Some(0) };
     let (delay, len) = (p.in_delay_ms.max(0) as f64, l.ms.max(1) as f64);
@@ -116,20 +147,62 @@ fn under_loop(p: &TransitionPlan, a: &[Beat], b: &[Beat]) -> Option<usize> {
     if looped.is_empty() {
         return Some(0);
     }
-    let mut met = 0;
-    for x in a.iter().filter(|x| x.sure) {
-        let at = (x.at_ms - p.out_start_ms) as f64;
-        if !(delay..end).contains(&at) {
-            continue;
-        }
-        let u = (at - delay).rem_euclid(len);
-        let off = looped.iter().flat_map(|t| [t - u, t - u - len, t - u + len]).map(f64::abs).fold(f64::MAX, f64::min);
-        if off > LOCK_SURE_MS {
-            return None;
-        }
-        met += 1;
+    let met: Vec<(f64, bool)> = a
+        .iter()
+        .filter(|x| x.sure)
+        .map(|x| (x.at_ms - p.out_start_ms) as f64)
+        .filter(|at| (delay..end).contains(at))
+        .map(|at| {
+            let u = (at - delay).rem_euclid(len);
+            let off = looped.iter().flat_map(|t| [t - u, t - u - len, t - u + len]).min_by(|x, y| x.abs().total_cmp(&y.abs()));
+            (off.expect("a looped beat"), true)
+        })
+        .collect();
+    together(&met).then_some(met.len())
+}
+
+/// Where `p`'s incoming loop is over, transition ms.
+fn loop_end(p: &TransitionPlan) -> f64 {
+    p.in_loop.map_or(0.0, |l| p.in_delay_ms.max(0) as f64 + (l.ms * (l.repeats as i64 + 1)) as f64)
+}
+
+/// `p` with its incoming loop as long as the outgoing bars under it really are, played at the speed that puts its own
+/// bars into that length, and the song following the outgoing beats from the loop's end on. None where a beat is
+/// missing at an end of either.
+fn fit_loop(p: &TransitionPlan, a: &[Beat], b: &TrackAnalysis, beats: &[Beat], all: &[Pair], limit: f64) -> Option<TransitionPlan> {
+    let l = p.in_loop.filter(|_| p.in_delay_ms <= 0)?;
+    let rounds = (l.repeats + 1) as f64;
+    // The beat within a quarter of one from `t`, song ms.
+    let near = |beats: &[Beat], t: f64| {
+        let i = beats.iter().enumerate().min_by(|x, y| (x.1.at_ms as f64 - t).abs().total_cmp(&(y.1.at_ms as f64 - t).abs()))?.0;
+        let gap = (beats.get(i + 1).unwrap_or(&beats[i]).at_ms - beats[i.saturating_sub(1)].at_ms) as f64 / if i > 0 && i + 1 < beats.len() { 2.0 } else { 1.0 };
+        let at = beats[i].at_ms as f64;
+        ((at - t).abs() <= 0.25 * gap).then_some(at)
+    };
+    let from = near(a, p.out_start_ms as f64)?;
+    let to = near(a, p.out_start_ms as f64 + l.ms as f64 * rounds)?;
+    let start = near(beats, p.in_start_ms as f64)?;
+    let end = near(beats, p.in_start_ms as f64 + l.ms as f64 * p.tempo_ratio)?;
+    let ms = ((to - from) / rounds).round();
+    let speed = (end - start) / ms;
+    if !(ms > 0.0 && (speed - 1.0).abs() <= limit) {
+        return None;
     }
-    Some(met)
+    let mut fitted = p.clone();
+    fitted.in_loop = Some(InLoop { ms: ms as i64, ..l });
+    fitted.tempo_ratio = speed;
+    fitted.in_start_ms = (start - speed * (from - p.out_start_ms as f64)).round() as i64;
+    if fitted.in_start_ms < 0 {
+        return None;
+    }
+    let (over, slice, shift) = (loop_end(&fitted), ms * speed, (fitted.in_start_ms - p.in_start_ms) as f64);
+    let after: Vec<Pair> = all.iter().filter(|x| x.at > over).map(|x| Pair { at: x.at - over, song: x.song - shift - slice, ..*x }).collect();
+    if after.len() >= MIN_PAIRS && !locked(&fitted, &all.iter().filter(|x| x.at > over).map(|x| Pair { song: x.song - shift, ..*x }).collect::<Vec<_>>()) {
+        let knots = rates(&smooth(&after), speed, 60_000.0 / b.bpm.max(1.0), limit);
+        fitted.in_rates = [0.0, over].map(|at_ms| Rate { at_ms, speed }).into_iter().chain(knots.into_iter().skip(1).map(|k| Rate { at_ms: k.at_ms + over, ..k })).collect();
+        (fitted.tempo_ramp_beats, fitted.tempo_ramp_ms) = (0, 0);
+    }
+    Some(fitted)
 }
 
 /// A rate for each pair that lands its song's beat on its time: from the transition's start, each knot's speed is the
@@ -219,6 +292,19 @@ fn steering(all: &[Pair]) -> Vec<Pair> {
     if sure.len() >= MIN_PAIRS { sure } else { all.to_vec() }
 }
 
+/// `pairs` with each beat's place taken from the beats around it: a line through [`SMOOTH_BEATS`] of them on either side.
+/// A tempo is followed so, not the drummer's every hit.
+fn smooth(pairs: &[Pair]) -> Vec<Pair> {
+    let line = |i: usize| {
+        let near = &pairs[i.saturating_sub(SMOOTH_BEATS)..(i + SMOOTH_BEATS + 1).min(pairs.len())];
+        let n = near.len() as f64;
+        let (x0, y0) = (near.iter().map(|x| x.at).sum::<f64>() / n, near.iter().map(|x| x.song).sum::<f64>() / n);
+        let slope = near.iter().map(|x| (x.at - x0) * (x.song - y0)).sum::<f64>() / near.iter().map(|x| (x.at - x0).powi(2)).sum::<f64>().max(1e-9);
+        y0 + slope * (pairs[i].at - x0)
+    };
+    pairs.iter().enumerate().map(|(i, x)| Pair { song: line(i), ..*x }).collect()
+}
+
 /// Each end's beats a lock goes by: cleaned, and only their steady run (a stray beat a stretch away from the rest
 /// pairs with nothing).
 pub(super) struct Kept {
@@ -239,7 +325,7 @@ pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<(), S
         return Ok(());
     }
     match paired(p, &beats.out, &beats.inc, swap)? {
-        Some(all) if !locked(p, &all) => Err("the beats drift apart".into()),
+        Some(all) if !locked(p, &all) => Err(DRIFT.into()),
         _ => Ok(()),
     }
 }
@@ -251,25 +337,32 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         return Ok(Locked::Unchecked);
     }
     let Some(mut all) = paired(p, a_beats, b_beats, swap)? else { return Ok(Locked::Unchecked) };
-    // An incoming loop's repeats keep the speed they were played at: the outgoing beats over them, and the pairs
-    // after them, must hold at one ratio.
-    if let Some(l) = p.in_loop {
-        let after = p.in_delay_ms as f64 + (l.ms * (l.repeats as i64 + 1)) as f64;
-        all.retain(|x| x.at >= after);
-        let Some(under) = under_loop(p, a_beats, b_beats) else { return Err("the beats drift apart under the loop".into()) };
-        return if under + all.len() < MIN_CHECK_PAIRS {
-            Ok(Locked::Unchecked)
-        } else if locked(p, &all) {
-            Ok(Locked::Held)
-        } else {
-            Err("the beats drift apart after the loop".into())
+    // An incoming loop's repeats are copies of its first round: they and the pairs after them hold as laid out, or the
+    // loop fitted to the two songs' bars and the song following from there.
+    if p.in_loop.is_some() {
+        let held = |p: &TransitionPlan, all: &[Pair]| -> Result<Locked, String> {
+            let after: Vec<Pair> = all.iter().copied().filter(|x| x.at >= loop_end(p)).collect();
+            let under = under_loop(p, a_beats, b_beats).ok_or("the beats drift apart under the loop")?;
+            match under + after.len() < MIN_CHECK_PAIRS {
+                true => Ok(Locked::Unchecked),
+                false if locked(p, &after) => Ok(Locked::Held),
+                false => Err("the beats drift apart after the loop".into()),
+            }
         };
+        return held(p, &all).or_else(|why| {
+            let fitted = fit_loop(p, a_beats, b, b_beats, &all, k.limit).ok_or(why)?;
+            let shift = (fitted.in_start_ms - p.in_start_ms) as f64;
+            let all: Vec<Pair> = all.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
+            held(&fitted, &all)?;
+            *p = fitted;
+            Ok(Locked::Warped)
+        });
     }
     if locked(p, &all) {
         return Ok(Locked::Held);
     }
     if all.len() < MIN_PAIRS {
-        return Err("the beats drift apart".into());
+        return Err(DRIFT.into());
     }
     // An outgoing tempo moving within bars (its beats in the mix as a curve): both songs onto one clock, else the
     // incoming song follows alone. Steered by the beats on attacks, all of them where those leave a soft one off.
@@ -282,8 +375,8 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         if moving { try_clock(&shared_clock(p, pairs)).or_else(|| try_clock(&at)) } else { try_clock(&at) }
     };
     let steer = steering(&all);
-    let warped = attempt(&steer).or_else(|| (steer.len() < all.len()).then(|| attempt(&all)).flatten());
-    *p = warped.ok_or("the beats drift apart")?;
+    let warped = attempt(&steer).or_else(|| (steer.len() < all.len()).then(|| attempt(&all)).flatten()).or_else(|| attempt(&smooth(&steer)));
+    *p = warped.ok_or(DRIFT)?;
     Ok(Locked::Warped)
 }
 
@@ -344,4 +437,24 @@ pub(super) fn strain_pct(p: &TransitionPlan) -> f64 {
     let inc = p.in_rates.iter().filter(within).map(|r| (r.speed / first - 1.0).abs());
     let out = p.out_rates.iter().filter(within).map(|r| (r.speed - 1.0).abs());
     inc.chain(out).fold(0.0, f64::max) * 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mix of forty bars holds with a drummer's loose hits in it, but not while one song runs ahead of the other.
+    #[test]
+    fn a_long_mix_holds_through_a_loose_hit_but_not_through_a_drift() {
+        let played = |ms: &dyn Fn(usize) -> f64| (0..160).map(|i| (ms(i), true)).collect::<Vec<_>>();
+        let jitter = |i: usize| [6.0, -9.0, 3.0, 11.0, -7.0, -2.0, 8.0][i % 7];
+        assert!(together(&played(&jitter)));
+        assert!(together(&played(&|i| if i == 70 { 45.0 } else { jitter(i) })), "one hit 45 ms off");
+        assert!(!together(&played(&|i| if i == 70 { 65.0 } else { jitter(i) })), "too far to pass for a loose one");
+        assert!(!together(&played(&|i| if i % 8 == 0 { 40.0 } else { jitter(i) })), "every eighth beat is heard twice");
+        assert!(!together(&played(&|i| if (60..70).contains(&i) { 24.0 } else { jitter(i) })), "two bars of one song ahead");
+        assert!(!together(&played(&|i| i as f64 * 0.3)), "a slow drift");
+        assert!(!together(&[(5.0, true), (45.0, true), (5.0, true)]), "a short mix has no beats to spare");
+        assert!(together(&[(6.0, true), (-6.0, true), (45.0, false)]));
+    }
 }

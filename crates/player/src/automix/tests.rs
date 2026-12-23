@@ -620,7 +620,10 @@ fn measure_bass_at_the_swap_even_when_the_song_opens_on_a_high_note() {
     assert_eq!(head.bass_percent.len(), head.levels.len());
     assert!(head.bass_percent[5] < 5);
     assert!(head.bass_percent[15] > 95);
-    assert!(f.tail.unwrap().bass_percent.is_empty());
+    // An ending is measured too, in playback order.
+    let tail = f.tail.unwrap();
+    assert_eq!(tail.bass_percent.len(), tail.levels.len());
+    assert!(tail.bass_percent[5] < 5 && tail.bass_percent[15] > 95);
 }
 
 #[test]

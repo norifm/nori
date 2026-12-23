@@ -1019,23 +1019,39 @@ fn voice_faders(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s:
     }
 }
 
-fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<TransitionPlan, String> {
+/// Two songs matched on the beat.
+struct Matched {
+    /// Its window's score ([`worth`]).
+    worth: f64,
+    /// How long both may sing in it ([`shared_s`]).
+    shared_s: f64,
+    plan: TransitionPlan,
+}
+
+/// How long both songs may sing at once, seconds. A DJ lays a short opening under the last line for its drop to land
+/// on the bar after it, and the EQ keeps the voices apart. Not over words whose times are known.
+fn shared_s(landing: Landing, a: &TrackAnalysis, b: &TrackAnalysis, prof: &Profile) -> f64 {
+    if prof.lands_on_voice && a.vocals.is_empty() && b.vocals.is_empty() && matches!(landing, Landing::Drop | Landing::IntroEnd) { 2.0 } else { 0.0 }
+}
+
+fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Result<Matched, String> {
     let matched = |song: &TrackAnalysis, cause: &str| {
-        let mut p = beat_matched(a, song, room, s, cause, by_beats)?;
-        if s.filter_effects && bridge::spent_lock(&p, a, b) {
+        let mut m = beat_matched(a, song, room, s, cause, by_beats)?;
+        let p = &mut m.plan;
+        if s.filter_effects && bridge::spent_lock(p, a, b) {
             return Err("the ending has faded below the incoming beat".into());
         }
-        finish_line(&mut p, a, b, room);
-        play_out(&mut p, a, Some(b), room, s);
-        voice_faders(&mut p, a, b, s);
-        Ok(p)
+        finish_line(p, a, b, room);
+        play_out(p, a, Some(b), room, s);
+        voice_faders(p, a, b, s);
+        Ok(m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
         let keyed = TrackAnalysis { key: transposed_key(b.key, st), ..b.clone() };
         let v = pair_gate(a, &keyed, room.out_dur);
-        if let Ok(mut p) = matched(&keyed, if v.clash { v.cause } else { v.short_cause }) {
-            if in_key(&mut p, st, b, room.in_dur) {
-                return Ok(p);
+        if let Ok(mut m) = matched(&keyed, if v.clash { v.cause } else { v.short_cause }) {
+            if in_key(&mut m.plan, st, b, room.in_dur) {
+                return Ok(m);
             }
         }
     }
@@ -1062,6 +1078,19 @@ fn apply_fade_filter(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Optio
 const KEY_CLASH: i32 = 3;
 
 pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> TransitionPlan {
+    made(out, inc, out_duration_ms, in_duration_ms, s, &mut None)
+}
+
+/// How good a mix on the beat `out` and `inc` make, in the score of its window: about 6 for sixteen bars into a drop
+/// with one voice at a time, under 0 for a quick one over singing. None where they do not mix on the beat.
+pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> Option<f64> {
+    let mut worth = None;
+    let p = made(Some(out), Some(inc), out_duration_ms, in_duration_ms, s, &mut worth);
+    worth.filter(|_| p.kind.beat_matched())
+}
+
+/// [`plan`]; `worth` is set where the songs were matched on the beat.
+fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, worth: &mut Option<f64>) -> TransitionPlan {
     let out_dur = if out_duration_ms > 0 { out_duration_ms } else { out.map_or(0, |a| a.duration_ms) };
     let in_dur = if in_duration_ms > 0 { in_duration_ms } else { inc.map_or(0, |a| a.duration_ms) };
     if s.gapless {
@@ -1123,10 +1152,12 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
             );
         } else {
             match matched_pair(a, b, room, s, short_cause, by_beats) {
-                Ok(mut p) => {
+                Ok(Matched { worth: net, shared_s, plan: mut p }) => {
+                    *worth = Some(net);
                     let cut = sung_cut_s(&p, a);
-                    let overlap = moves::lead_overlap(&p, a, b);
-                    if cut <= 0.0 && overlap <= 0.0 && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
+                    let overlap = (moves::lead_overlap(&p, a, b) - shared_s).max(0.0);
+                    let sunk = bridge::sag(&p, a, b).unwrap_or(0.0);
+                    if cut <= 0.0 && overlap <= 0.0 && sunk <= SAG_MOST && (b.vocals.is_empty() || p.in_start_ms <= b.vocal_start_ms) {
                         finish_mix(&mut p, a, b, room, s);
                         soften(&mut p);
                         p.takeover_ms = bridge::takeover(&p, a, b);
@@ -1136,6 +1167,8 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
                         format!("beat match loses {cut:.1} s of singing")
                     } else if overlap > 0.0 {
                         format!("beat match overlaps {overlap:.1} s of lead vocals")
+                    } else if sunk > SAG_MOST {
+                        format!("beat match sinks {sunk:.0} dB s under the songs")
                     } else {
                         "beat match skips the first word".into()
                     };
@@ -1301,6 +1334,8 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
 /// Sinking under both songs, per dB and second ([`bridge::sag`]); less than [`SAG_FREE`] is not worth another try.
 const SAG_COST: f64 = 0.12;
 const SAG_FREE: f64 = 2.0;
+/// Sinking further, a mix on the beat is weighed against the other moves: two songs dying away on one beat.
+const SAG_MOST: f64 = 25.0;
 const SOONER_BARS: usize = 6;
 /// A beat-matched mix's worth against the moves: over all of them, unless it lets more of the outgoing song's singing
 /// go than they do.
@@ -1488,8 +1523,14 @@ struct Profile {
     runups: &'static [i64],
     /// Run-up bars that add to a window's worth.
     runup_worth_bars: i64,
+    /// What each of them is worth.
+    runup_worth: f64,
     /// A phrase, bars: a run-up of whole phrases is worth more.
     phrase: i64,
+    /// A swap on a line of the outgoing sections, or after its last words.
+    phrase_worth: f64,
+    /// The mix may land where the incoming song starts to sing ([`Landing::Voice`]).
+    lands_on_voice: bool,
     /// The longest mix, bars: keys the same or neighbours, two apart or a pair gate, clashing.
     most_bars: [i64; 3],
     /// An instrumental incoming opening may loop to make a run-up longer than it.
@@ -1529,7 +1570,10 @@ struct Profile {
 const SMOOTH: Profile = Profile {
     runups: &[16, 12, 8, 6, 4, 2, 0],
     runup_worth_bars: 8,
+    runup_worth: RUNUP_WORTH,
     phrase: 4,
+    phrase_worth: PHRASE_WORTH,
+    lands_on_voice: false,
     most_bars: [16, 8, 8],
     in_loop: false,
     bend: false,
@@ -1550,7 +1594,10 @@ const SMOOTH: Profile = Profile {
 const DJ: Profile = Profile {
     runups: &[32, 24, 16, 12, 8, 6, 4, 2, 0],
     runup_worth_bars: 16,
+    runup_worth: 1.6 * RUNUP_WORTH,
     phrase: 8,
+    phrase_worth: 2.0 * PHRASE_WORTH,
+    lands_on_voice: true,
     most_bars: [32, 16, 8],
     in_loop: true,
     bend: true,
@@ -1585,6 +1632,8 @@ enum Landing {
     Drop,
     /// The end of the intro, when it is not the drop.
     IntroEnd,
+    /// The bar its singing starts in, after an instrumental opening: the new voice comes as the old song goes.
+    Voice,
     /// Where a phrase of the opening starts ([`super::phrase`]), past its first bar and before its singing.
     Section,
     /// A four-bar line from the first downbeat.
@@ -1598,6 +1647,7 @@ impl Landing {
         match self {
             Landing::Drop => 4.0,
             Landing::IntroEnd => 3.0,
+            Landing::Voice => 2.5,
             Landing::Section => 2.0,
             Landing::Phrase => 1.0,
             Landing::Start => 0.0,
@@ -1608,6 +1658,7 @@ impl Landing {
         match self {
             Landing::Drop => "in on the drop",
             Landing::IntroEnd => "in at the end of the intro",
+            Landing::Voice => "in where it starts to sing",
             Landing::Section => "in on a new section",
             Landing::Phrase => "on a phrase line",
             Landing::Start => "straight in",
@@ -1662,6 +1713,8 @@ const SKIP_SUNG_COST: f64 = 0.15;
 const DIP_COST: f64 = 0.1;
 /// Per bar of run-up (up to eight), and per bar of mix.
 const RUNUP_WORTH: f64 = 0.1;
+/// An opening this many bars long ends where its singing starts.
+const VOICE_OPENING_BARS: f64 = 4.0;
 const LENGTH_WORTH: f64 = 0.02;
 /// Swap on a four-bar line of the outgoing sections.
 const PHRASE_WORTH: f64 = 0.5;
@@ -1674,7 +1727,9 @@ const DROP_SKIP_COST: f64 = 2.0;
 /// Per bar of looped incoming opening heard again (the outgoing slice's is the profile's).
 const IN_LOOP_COST: f64 = 0.05;
 /// Most bars of incoming opening played again.
-const MAX_IN_LOOPED_BARS: i64 = 8;
+const MAX_IN_LOOPED_BARS: i64 = 12;
+/// The longest run-up made of them.
+const LOOPED_RUNUP_BARS: i64 = 20;
 /// The incoming song coming in already singing, past an instrumental opening.
 const ENTER_SUNG_COST: f64 = 2.0;
 /// Both drops together.
@@ -1785,6 +1840,11 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     let bar_in = k.bar * ratio;
     let in_bars = Bars::entering(b, beat_n);
     let first = in_bars.from(b.silence_start_ms as f64);
+    // Whether the incoming song's bars from the one at `t0` to the one at `t1` are whole.
+    let in_whole_bars = |t0: f64, t1: f64| {
+        let n = (in_bars.near(t1) - in_bars.near(t0)) / bar_in;
+        (n - n.round()).abs() < 0.1
+    };
     // An analysis cue snapped to the nearest incoming downbeat. An intro's end is where the music fills out, often on a
     // pickup a beat or two off the bar: landing on it would hold the two songs' bars apart through the whole mix. Where
     // no bar starts are known around it, a cue off the counted ones stays.
@@ -1801,6 +1861,12 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     }
     if let Some(d) = intro_end.filter(|i| drop.is_none_or(|d| (d - i).abs() > 0.5 * bar_in)) {
         landings.push((d, Landing::IntroEnd));
+    }
+    if prof.lands_on_voice && b.vocal_end_ms > 0 {
+        let d = in_bars.near(b.vocal_start_ms as f64);
+        if d >= first + (VOICE_OPENING_BARS - 0.5) * bar_in && landings.iter().all(|(t, ..)| (t - d).abs() > 0.5 * bar_in) {
+            landings.push((d, Landing::Voice));
+        }
     }
     // A new section of the opening, before its singing starts: one where it starts brings two voices together.
     for i in phrase::sections(&b.intro_bars, true) {
@@ -1822,6 +1888,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     let release = vocal_release(a) as f64;
     let separate = k.separate && !sung_ending(a);
     let vocal_start = (b.vocal_end_ms > 0).then_some(b.vocal_start_ms as f64);
+    // A voice in a faint opening is no second one yet.
+    let loud_start = vocal_start.map(|v| bridge::rises_at(b).map_or(v, |t| v.max(t as f64)));
     // An instrumental opening to come in on.
     let opening = vocal_start.is_some_and(|v| v > first + 0.5 * beat_n);
 
@@ -1841,7 +1909,10 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
             let on_phrase = (a.outro_start_ms > 0 && at >= a.outro_start_ms as f64 - 0.5 * beat && on_line(at, a.outro_start_ms as f64))
                 || a_phrases.iter().any(|t| (t - at).abs() <= 0.5 * beat);
             let after_line = vocal_end.is_some_and(|v| (downbeat_at(v) - at).abs() <= 0.5 * beat);
-            for &runup in prof.runups {
+            // An opening of an odd length goes round whole loops of its own.
+            let lead = ((d - first) / bar_in).round() as i64;
+            let odd: Vec<i64> = [4, 8, 12].map(|bars| lead + bars).into_iter().filter(|r| prof.in_loop && landing != Landing::Start && lead >= 4 && *r <= LOOPED_RUNUP_BARS && !prof.runups.contains(r)).collect();
+            for &runup in prof.runups.iter().chain(&odd) {
                 // Only the song's first bar comes in without a run-up: anywhere else that skips its opening.
                 if (landing == Landing::Start) != (runup == 0) {
                     continue;
@@ -1853,17 +1924,24 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                 let mut in_start = d - runup as f64 * bar_in;
                 let mut in_loop = None;
                 if in_start < (first - 0.5 * beat_n).max(0.0) {
-                    // Too short an opening: loop its first bars to make up the rest, unless it is sung.
-                    if !prof.in_loop || runup_sung {
+                    // Too short an opening: loop its first bars to make up the rest, unless they are sung. Not to land on a
+                    // line where nothing begins, the rest of a long quiet opening still to come.
+                    let begins = landing != Landing::Phrase || vocal_start.is_some_and(|v| (v - d).abs() <= bar_in);
+                    if !prof.in_loop || !begins {
                         continue;
                     }
-                    let lead = ((d - first) / bar_in).round() as i64;
                     let steady = |l: i64| b.steady_intro_ms == 0 || first + l as f64 * bar_in <= b.steady_intro_ms as f64 + 0.5 * beat_n;
-                    let fits = |l: i64| l <= lead && runup > lead && (runup - lead) % l == 0 && runup - lead <= MAX_IN_LOOPED_BARS && steady(l) && moves::unsung(b, &b.intro_bars, first, l as usize, bar_in) && moves::seamless(&b.intro_bars, first, l as usize, bar_in);
-                    match [8i64, 4].into_iter().find(|&l| fits(l)) {
+                    // Where it sings is known; in a song that never does, its bars tell of a shout or a backing voice.
+                    let unsung = |l: i64| if b.vocal_end_ms > 0 { !sings_before(b, first + l as f64 * bar_in - 0.5 * beat_n) } else { moves::unsung(b, &b.intro_bars, first, l as usize, bar_in) };
+                    let fits = |l: i64| l <= lead && runup > lead && (runup - lead) % l == 0 && runup - lead <= MAX_IN_LOOPED_BARS && steady(l) && unsung(l) && moves::seamless(&b.intro_bars, first, l as usize, bar_in)
+                        && (l >= 4 || moves::seam(&b.intro_bars, first, l as usize, bar_in).is_some()) && in_whole_bars(first, first + l as f64 * bar_in) && in_whole_bars(first, d);
+                    match [8i64, 4, 2].into_iter().find(|&l| fits(l)) {
                         Some(l) => (in_start, in_loop) = (first.max(0.0), Some((l, (runup - lead) / l))),
                         None => continue,
                     }
+                }
+                if in_loop.is_none() && runup > 0 && !in_whole_bars(in_start, d) {
+                    continue;
                 }
                 // Where the incoming song's `x` is heard, from the start of the mix.
                 let (loop_song, loop_wall) = in_loop.map_or((0.0, 0.0), |(l, n)| (l as f64 * bar_in, (l * n) as f64 * bar));
@@ -1949,6 +2027,10 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         if (in_dur as f64 - in_start) < 2.0 * dur * ratio {
                             continue;
                         }
+                        // Past a bar cut short its bars would fall between the other song's.
+                        if tail >= bar && !in_whole_bars(d, d + tail * ratio) {
+                            continue;
+                        }
                         // Where an end's grid holds over a run of it only, the mix plays inside the run.
                         let in_end = in_start + (dur - loop_wall) * ratio;
                         if !in_grid(out_span, start, heard_end, beat) || !in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), in_start, in_end, beat_n) {
@@ -1970,7 +2052,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                                 score -= DROP_SKIP_COST;
                             }
                         }
-                        score += RUNUP_WORTH * runup.min(prof.runup_worth_bars) as f64 + LENGTH_WORTH * bars;
+                        score += prof.runup_worth * runup.min(prof.runup_worth_bars) as f64 + LENGTH_WORTH * bars;
                         if runup > 0 && runup % prof.phrase == 0 {
                             score += PHRASE_START_WORTH;
                         }
@@ -1982,7 +2064,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                             score += DOUBLE_DROP_WORTH;
                         }
                         if on_phrase || after_line {
-                            score += PHRASE_WORTH;
+                            score += prof.phrase_worth;
                         }
                         // Both songs singing at once, heard from the start of the mix: the outgoing song until its
                         // singing ends (none under a loop of unsung bars), the incoming from where it starts. A filtered
@@ -1994,8 +2076,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                             true => out_loop_at,
                             false => (release - start).clamp(0.0, dur),
                         });
-                        let in_sung = vocal_start.map_or(dur, |v| heard_at(v).clamp(0.0, dur));
-                        let both_sung = (out_sung - in_sung).max(0.0);
+                        let in_sung = loud_start.map_or(dur, |v| heard_at(v).clamp(0.0, dur));
+                        let both_sung = (out_sung - in_sung - 1000.0 * shared_s(landing, a, b, prof)).max(0.0);
                         score -= if separate { 0.5 } else { 1.0 } * BOTH_SUNG_COST * both_sung / 1000.0;
                         // The incoming song comes in on its instrumental opening, when it has one: not already
                         // singing, and its voice, like the outgoing one, not under the run-up.
@@ -2090,7 +2172,7 @@ fn shared_tempo(ratio: f64, limit: f64) -> Option<(f64, f64)> {
     (incoming.min(outgoing) >= 1.0 - limit - 1e-9).then_some((outgoing, incoming))
 }
 
-fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool) -> Result<TransitionPlan, String> {
+fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool) -> Result<Matched, String> {
     let bpm_a = bpm_with_tag(a.bpm, s.out_tag_bpm);
     let bpm_b = bpm_with_tag(b.bpm, s.in_tag_bpm);
     let mut ratio = match_ratio(bpm_a, bpm_b);
@@ -2138,7 +2220,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     };
     let k = Lock { ratio, pct, bpm_a, b_bpm, beat: beat_a, bar, dist, mild_clash, far, max_bars, limit, split, must_lock, separate: s.filter_effects, profile: prof, beats: warp::Kept::of(a, b) };
     if let Some(plan) = sung_coda(a, b, room, s, &k) {
-        return Ok(plan);
+        return Ok(Matched { worth: SUNG_CODA_WORTH, shared_s: 0.0, plan });
     }
     let windows = drop_aligned(a, b, room, bpm_b, &k);
     if windows.is_empty() {
@@ -2146,35 +2228,51 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     }
     // The windows best first, each finished and locked to the beats; one that has to follow them beat by beat costs
     // for how far its tempo strays. A window scores no more finished than laid out, so the search stops at the first
-    // that cannot beat the best found.
-    let mut best: Option<(f64, TransitionPlan)> = None;
+    // that cannot beat the best found. One that cuts or covers singing is kept only for want of another.
+    let mut best: Option<(bool, f64, Matched)> = None;
     let mut why = String::new();
+    // Where the beats parted: a window over the same stretch at the same places parts there too.
+    let mut parted: Vec<&Window> = Vec::new();
     for w in windows.iter().take(WINDOWS_TRIED) {
-        if best.as_ref().is_some_and(|b| b.0 >= w.score) {
+        if best.as_ref().is_some_and(|b| b.0 && b.1 >= w.score) {
             break;
+        }
+        let same = |x: &&Window| {
+            let shift = (w.start - x.start) - (w.in_start - x.in_start) / k.ratio;
+            x.in_loop == w.in_loop && x.out_loop == w.out_loop && shift.abs() < 1.0 && w.start <= x.start + 1.0 && w.start + w.dur >= x.start + x.dur - 1.0
+        };
+        if parted.iter().any(same) {
+            continue;
         }
         match finish_window(a, b, room, s, &k, w, short_cause) {
             Ok(p) => {
-                let words = if a.vocals.is_empty() && b.vocals.is_empty() && !sung_ending(a) {
-                    0.0
-                } else {
-                    word_cost(a, b, &p, sung_cut_s(&p, a), moves::lead_overlap(&p, a, b))
-                };
+                let shared = shared_s(w.landing, a, b, prof);
+                let (cut, overlap) = (sung_cut_s(&p, a), (moves::lead_overlap(&p, a, b) - shared).max(0.0));
+                let words = if a.vocals.is_empty() && b.vocals.is_empty() && !sung_ending(a) { 0.0 } else { word_cost(a, b, &p, cut, overlap) };
                 let sunk = (bridge::sag(&p, a, b).unwrap_or(0.0) - SAG_FREE).max(0.0);
                 let net = w.score - WARP_COST_PER_PCT * warp::strain_pct(&p) - words - SAG_COST * sunk;
-                if best.as_ref().is_none_or(|b| net > b.0 + 1e-9) {
-                    best = Some((net, p));
+                let clean = cut <= 0.0 && overlap <= 0.0;
+                if best.as_ref().is_none_or(|b| (clean, net) > (b.0, b.1 + 1e-9)) {
+                    best = Some((clean, net, Matched { worth: net, shared_s: shared, plan: p }));
                 }
             }
-            Err(e) if why.is_empty() => why = e,
-            Err(_) => {}
+            Err(e) => {
+                if e.starts_with(warp::DRIFT) {
+                    parted.push(w);
+                }
+                if why.is_empty() {
+                    why = e;
+                }
+            }
         }
     }
-    best.map(|b| b.1).ok_or(why)
+    best.map(|b| b.2).ok_or(why)
 }
 
+/// What a mix over a sung coda ([`sung_coda`]) is worth among the windows'.
+const SUNG_CODA_WORTH: f64 = 2.0;
 /// Windows tried in turn when the best does not lock: many differ only in a loop or a bar of tail.
-const WINDOWS_TRIED: usize = 200;
+const WINDOWS_TRIED: usize = 60;
 /// Per percent the incoming tempo strays to follow the beats one by one: a third of a bar of run-up per percent.
 const WARP_COST_PER_PCT: f64 = 0.03;
 
@@ -2308,7 +2406,7 @@ fn swap_len(k: &Lock, landing: Landing) -> f64 {
 }
 
 /// The most a song is sped up or slowed down while it sings, percent: more is heard as the voice itself changing.
-const SUNG_STRETCH_PCT: f64 = 6.0;
+const SUNG_STRETCH_PCT: f64 = 7.0;
 
 /// How far `p` moves the outgoing song off its own tempo while it sings, percent, when that is over
 /// [`SUNG_STRETCH_PCT`]: through its glide to the meeting tempo or its bend to the incoming one. The voice in front
@@ -4739,7 +4837,8 @@ mod tests {
                 let came = starts(&b.intro_beats, &|t| p.wall_of_in_song((t - p.in_start_ms) as f64));
                 // Over the last bars of the mix, where both are on the far side of the dropped beats.
                 let both: Vec<f64> = came.into_iter().filter(|t| (left[0] - 30.0..=left[left.len() - 1] + 30.0).contains(t)).collect();
-                assert!(both.len() >= 2, "{name}: bars on both sides, {left:?} {both:?}");
+                // After a looped opening fewer are left.
+                assert!(both.len() >= if p.in_loop.is_some() { 1 } else { 2 }, "{name}: bars on both sides, {left:?} {both:?}");
                 assert!(both.iter().all(|t| left.iter().any(|x| (x - t).abs() <= 30.0)), "{name}: {left:?} against {both:?}, {}", p.reason);
             }
         }
@@ -5338,6 +5437,68 @@ mod tests {
         assert_ne!(p.kind, TransitionKind::LoopRamp, "{}", p.reason);
         let smooth = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 40.0, ..Default::default() });
         assert_ne!(smooth.kind, TransitionKind::LoopRamp, "{}", smooth.reason);
+    }
+
+    /// An opening a little off the tempo of the rest of its song still loops: the loop takes the length of the outgoing
+    /// bars, every round of it on the beat, and the song goes on from it on the beat.
+    #[test]
+    fn a_looped_opening_is_fitted_to_the_bars_over_it() {
+        use crate::types::Beat;
+        let b_at = |k: i64| 120.0 + if k < 16 { k as f64 * 497.0 } else { 16.0 * 497.0 + (k - 16) as f64 * 500.0 };
+        let beats = |n: std::ops::Range<i64>, at: &dyn Fn(i64) -> f64| n.map(|k| Beat { at_ms: at(k).round() as i64, downbeat: k % 4 == 0, sure: true }).collect::<Vec<_>>();
+        let a = TrackAnalysis { outro_beats: beats(356..476, &|k| 120.0 + 500.0 * k as f64), ..track(120.0) };
+        let alike = profiled(track(120.0), |i| BarProfile { repeat1: Some(0.95), repeat4: Some(0.95), repeat8: Some(0.95), ..band(i) });
+        let b = TrackAnalysis { intro_beats: beats(0..120, &b_at), drop_ms: b_at(16) as i64, drop_runup_tonal_db: -6.0, ..alike };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        let l = p.in_loop.expect(&p.reason);
+        assert!((l.ms % 1_000).min(1_000 - l.ms % 1_000) <= 2, "whole outgoing bars: {l:?}");
+        let over = (l.ms * (l.repeats as i64 + 1)) as f64;
+        let mut heard = 0;
+        for x in &b.intro_beats {
+            let song = (x.at_ms - p.in_start_ms) as f64;
+            let at = p.wall_of_in_song(song);
+            if song < -5.0 || at > p.duration_ms as f64 {
+                continue;
+            }
+            let rounds = if at < l.ms as f64 - 100.0 { l.repeats as i64 + 1 } else { 1 };
+            for at in (0..rounds).map(|r| at + (r * l.ms) as f64).filter(|at| rounds > 1 || *at >= over - 1.0) {
+                let out = p.out_start_ms as f64 + p.out_song_ms(at);
+                let off = a.outro_beats.iter().map(|y| (y.at_ms as f64 - out).abs()).fold(f64::MAX, f64::min);
+                assert!(off <= 20.0, "a beat {off:.0} ms off at {at:.0} of {}: {}", p.duration_ms, p.reason);
+                heard += 1;
+            }
+        }
+        assert!(heard >= 30, "{heard} beats: {}", p.reason);
+    }
+
+    /// A long opening nothing marks but the voice at its end: a DJ has the voice come in as the old song goes.
+    #[test]
+    fn a_dj_lands_on_the_first_sung_line() {
+        let a = profiled(track(120.0), band);
+        let sings = 120 + 16 * 2_000;
+        let b = TrackAnalysis { vocal_start_ms: sings, vocal_end_ms: 200_000, intro_end_ms: 0, ..profiled(track(120.0), band) };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched() && p.reason.contains("in where it starts to sing"), "{}", p.reason);
+        let voice = p.wall_of_in_song((sings - p.in_start_ms) as f64);
+        assert!((voice - p.out_fade_start_ms as f64).abs() < 50.0, "the old song goes from {} as the voice comes at {voice}", p.out_fade_start_ms);
+        assert!(p.duration_ms >= 30_000, "the opening under the ending: {}", p.reason);
+    }
+
+    /// A two-bar opening, half sung as far as the detector can tell, then its drop: under the last line of the song before,
+    /// so the drop lands on the bar after it.
+    #[test]
+    fn a_short_opening_goes_under_the_last_line_into_its_drop() {
+        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 235_800, ..track(120.0) });
+        let mut b = sung_bars(TrackAnalysis { vocal_start_ms: 120, vocal_end_ms: 200_000, intro_end_ms: 4_120, ..track(120.0) });
+        b.intro_bars[..2].iter_mut().for_each(|x| x.voice = 0.4);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched() && p.reason.contains("in at the end of the intro"), "{}", p.reason);
+        assert!(p.vocal_duck.is_some() && moves::lead_overlap(&p, &a, &b) <= 2.0, "{}", p.reason);
+        // With the words' times known, none is sung over another.
+        let words = |from: i64, to: i64| vec![crate::types::VocalSpan { start_ms: from, end_ms: to }];
+        let (a, b) = (TrackAnalysis { vocals: words(10_000, 235_800), ..a }, TrackAnalysis { vocals: words(120, 200_000), ..b });
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(moves::lead_overlap(&p, &a, &b) < 0.5, "{}", p.reason);
     }
 
     /// A band that drifts (its beats pushed and pulled up to 60 ms around one tempo) into a steady song: one ratio

@@ -1573,9 +1573,11 @@ impl TransitionEngine {
             if m.in_rates.is_empty() {
                 s.configure(p.tempo_ratio() as f64, frames(glide_us - from_us - repeats_us), frames(ramp_us));
             } else {
-                // The plan's knots in the stretcher's output frames.
+                // The plan's knots in the stretcher's output frames, which a loop's repeats are none of.
                 let from_ms = from_us as f64 / 1000.0;
-                let at = |ms: f64| ((ms - from_ms).max(0.0) * s_fmt.rate as f64 / 1000.0).round() as u64;
+                let repeats_ms = repeats_us as f64 / 1000.0;
+                let slice_ms = m.in_loop.map_or(f64::MAX, |l| from_ms + l.ms as f64);
+                let at = |ms: f64| ((ms.min(slice_ms).max(ms - repeats_ms) - from_ms).max(0.0) * s_fmt.rate as f64 / 1000.0).round() as u64;
                 self.knots.clear();
                 self.knots.push((0, m.in_ratio_at(from_ms)));
                 self.knots.extend(m.in_rates.iter().filter(|k| k.at_ms > from_ms).map(|k| (at(k.at_ms), k.speed)));
@@ -3081,6 +3083,27 @@ mod tests {
             let (last, at) = d.taken.last().expect("b played");
             assert!((at + FMT.us(last.len()) - 6_000_000).abs() < 2_000, "ratio {ratio}: b ends at its own time: {at}");
         }
+    }
+
+    /// A loop whose song follows the beats after it: the speeds are the transition's, the repeats among its time, and
+    /// the mix plays as much of the song as the plan says.
+    #[test]
+    fn the_speeds_after_an_incoming_loop_start_after_its_repeats() {
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        let mut p = fade("b", 1_000_000);
+        (p.mixer.tempo_ratio, p.mixer.in_loop) = (0.97, Some(crate::types::InLoop { ms: 250, repeats: 2 }));
+        p.mixer.in_rates = [(0.0, 0.97), (750.0, 0.97), (1000.0, 1.06), (1800.0, 1.06), (2000.0, 1.0)].map(|(at_ms, speed)| crate::types::Rate { at_ms, speed }).to_vec();
+        let heard = p.mixer.in_song_ms(2_000.0) / 1000.0;
+        h.plans.insert("a".into(), p);
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+        let passed = d.samples().len() / 2;
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+        feed(&mut e, &mut d, &mut h, &[tone(4000, 0.25), tone(-4000, 2.75)].concat(), 3_000_000);
+        assert!(e.play_to_end_of_stream(&mut d, &mut h));
+        let made = (d.samples().len() / 2 - passed) as f64 / RATE as f64;
+        assert!((made - (2.0 + 3.0 - heard)).abs() < 0.005, "2 s of mix play {heard:.3} s of b, and the rest at its own speed: {made:.3} s");
     }
 
     /// A quarter-second incoming loop of a 55 Hz sine (13.75 periods), repeated twice: no step at its seams larger than

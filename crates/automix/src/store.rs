@@ -144,6 +144,9 @@ fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
         bytes.extend_from_slice(&t.levels);
         if h.bass_percent.len() == n {
             bytes.extend_from_slice(&h.bass_percent);
+            if t.bass_percent.len() == n {
+                bytes.extend_from_slice(&t.bass_percent);
+            }
         }
     }
     bytes
@@ -153,21 +156,21 @@ fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
     let Some((fingerprints, curves)) = b.split_at_checked(2 * EDGE_FLOATS * 4) else { return (None, None) };
     let mut head = &[][..];
     let mut tail = &[][..];
-    let mut bass = &[][..];
+    let (mut head_bass, mut tail_bass) = (&[][..], &[][..]);
     if let &[lo, hi, ref data @ ..] = curves {
         let n = u16::from_le_bytes([lo, hi]) as usize;
-        if (1..=Edge::LEVELS).contains(&n) && (2 * n..=3 * n).contains(&data.len()) {
+        if (1..=Edge::LEVELS).contains(&n) && (2 * n..=4 * n).contains(&data.len()) {
             (head, tail) = data[..2 * n].split_at(n);
-            if data.len() == 3 * n {
-                bass = &data[2 * n..];
-            }
+            // Whole bass curves only: older rows have none, or the opening's.
+            let mut bass = data[2 * n..].chunks_exact(n);
+            (head_bass, tail_bass) = (bass.next().unwrap_or_default(), bass.next().unwrap_or_default());
         }
     }
     let v: Vec<f32> = fingerprints.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
     let edge = |e: &[f32], levels: &[u8], bass: &[u8]| Some(Edge {
         db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec(), levels: levels.to_vec(), bass_percent: bass.to_vec(),
     });
-    (edge(&v[..EDGE_FLOATS], head, bass), edge(&v[EDGE_FLOATS..], tail, &[]))
+    (edge(&v[..EDGE_FLOATS], head, head_bass), edge(&v[EDGE_FLOATS..], tail, tail_bass))
 }
 
 /// Stores a fresh classical analysis, keeping the Beat This! grids and "model has looked" marks of the stored row
