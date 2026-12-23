@@ -2337,11 +2337,21 @@ const SPLIT_MAX_PCT: f64 = 22.0;
 /// each stays within its limit; after it the incoming one eases back. `p` was laid out with the
 /// outgoing song at its own tempo, the incoming one stretched to it; its times become those of the glide and the
 /// slower or faster bars after it. False when there is no room before the mix, or a loop would play through it.
-fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k: &Lock, (to_a, to_b): (f64, f64)) -> bool {
+fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k: &Lock, speeds: (f64, f64)) -> bool {
+    let met = glide_ahead(p, a, b, k, speeds, moves::RAMP_PCT_PER_BAR);
+    if met {
+        p.reason += &format!(", meeting halfway at {:.1} BPM", k.bpm_a * speeds.0);
+    }
+    met
+}
+
+/// The outgoing song glides alone to `to_a` of its tempo before the mix, by `rate` percent a bar at most, and the
+/// incoming one comes in at `to_b` of its own.
+fn glide_ahead(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k: &Lock, (to_a, to_b): (f64, f64), rate: f64) -> bool {
     if p.out_loop.is_some() {
         return false;
     }
-    let bars = ((to_a - 1.0).abs() * 100.0 / moves::RAMP_PCT_PER_BAR).ceil().max(2.0);
+    let bars = ((to_a - 1.0).abs() * 100.0 / rate).ceil().max(2.0);
     let song = bars * k.bar;
     let glide = song * 2.0 / (1.0 + to_a);
     let start = p.out_start_ms as f64 - song;
@@ -2387,7 +2397,6 @@ fn meet_halfway(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, k:
     (p.tempo_ratio, p.bend) = (to_b, None);
     let beats = ((to_b - 1.0).abs() * 100.0 / moves::EASE_PCT_PER_BEAT).ceil();
     (p.tempo_ramp_beats, p.tempo_ramp_ms) = (beats as i32, (beats * 60_000.0 / b.bpm).round() as i64);
-    p.reason += &format!(", meeting halfway at {:.1} BPM", k.bpm_a * to_a);
     true
 }
 
@@ -2538,9 +2547,17 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     let bend_from = w.out_at(w.dur - (BEND_BARS * k.bar).min(w.dur - loop_end));
     let sung_bend = (1.0 / k.ratio - 1.0).abs() * 100.0 > SUNG_STRETCH_PCT && sings_after(a, bend_from);
     if k.profile.bend && k.split.is_none() && !warped && !sung_bend && (1.0 / k.ratio - 1.0).abs() <= k.limit + 1e-9 {
-        bend(&mut p, k, loop_end);
-        if p.bend.is_some() {
-            warp::check(&p, &k.beats, p.out_fade_start_ms as f64)?;
+        // A big change within a few bars is heard as the song braking: ridden before the mix instead, where it can be.
+        let steep = k.pct * k.bar > BEND_PCT_PER_BAR * (BEND_BARS * k.bar).min(w.dur - loop_end);
+        let mut ridden = p.clone();
+        if steep && glide_ahead(&mut ridden, a, b, k, (1.0 / k.ratio, 1.0), RIDE_PCT_PER_BAR)
+            && warp::check(&ridden, &k.beats, ridden.out_fade_start_ms as f64).is_ok() && stretched_singing(&ridden, a).is_none() {
+            p = ridden;
+        } else {
+            bend(&mut p, k, loop_end);
+            if p.bend.is_some() {
+                warp::check(&p, &k.beats, p.out_fade_start_ms as f64)?;
+            }
         }
     }
     let mut bits: Vec<String> = notes.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
@@ -2580,6 +2597,9 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     }
     if let Some(b) = p.bend {
         bits.push(format!("tempo bending over the last {:.0} bars", k.profile_bars(b)));
+    }
+    if p.out_glide.is_some() {
+        bits.push("ridden to its tempo before it".to_string());
     }
     if !p.out_rates.is_empty() {
         bits.push("both on one beat clock".to_string());
@@ -2670,6 +2690,10 @@ const HATS_PULSE: f32 = 0.5;
 
 /// Bars of tempo glide at the end of a DJ mix, at most and at least.
 const BEND_BARS: f64 = 8.0;
+/// The most a bend inside the mix moves the outgoing tempo a bar, percent, where a glide before the mix can take its
+/// place, and the gentler rate of that one.
+const BEND_PCT_PER_BAR: f64 = 1.3;
+const RIDE_PCT_PER_BAR: f64 = 1.0;
 const BEND_MIN_BARS: f64 = 2.0;
 /// Tempo gaps under this are left to the ramp after the mix, percent.
 const BEND_MIN_PCT: f64 = 0.5;
@@ -5469,6 +5493,22 @@ mod tests {
             }
         }
         assert!(heard >= 30, "{heard} beats: {}", p.reason);
+    }
+
+    /// Into a slower song over a short mix: the outgoing tempo is ridden down before it, a percent a bar, and the next song
+    /// plays at its own from its first beat. Over a long mix it bends inside.
+    #[test]
+    fn a_short_mix_has_its_tempo_change_before_it() {
+        let a = profiled(track(128.0), band);
+        let b = profiled(track(120.0), band);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 8.0, ..dj() });
+        let g = p.out_glide.expect(&p.reason);
+        assert!(p.kind.beat_matched() && p.bend.is_none() && (p.tempo_ratio - 1.0).abs() < 1e-9, "{}", p.reason);
+        assert!((g.to - 120.0 / 128.0).abs() < 1e-9 && p.in_delay_ms == g.window.end_ms, "{g:?}: {}", p.reason);
+        let bars = (g.window.end_ms - g.window.start_ms) as f64 / bar_ms(&a);
+        assert!((1.0 - g.to) * 100.0 / bars <= RIDE_PCT_PER_BAR + 0.01, "{bars:.1} bars of glide");
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.out_glide.is_none() && p.bend.is_some(), "{}", p.reason);
     }
 
     /// A long opening nothing marks but the voice at its end: a DJ has the voice come in as the old song goes.

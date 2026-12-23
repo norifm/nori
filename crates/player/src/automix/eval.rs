@@ -1385,7 +1385,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         duration_s: dur,
         double_drop: p.reason.contains("double drop"),
         looped: p.in_loop.is_some(),
-        bent: p.bend.is_some(),
+        bent: p.bend.is_some() || p.out_glide.is_some(),
         has_drop,
         drop_hit,
         drop_skipped,
