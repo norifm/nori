@@ -1,7 +1,7 @@
 //! Each end records which grid it holds so a later scan can keep the
 //! second pass's work with [`carry`]. Only the reader requires `neural-beats`.
 
-use crate::types::{Beat, TrackAnalysis};
+use crate::types::{BarProfile, Beat, TrackAnalysis};
 
 use super::plan::{MIN_BPM_CONFIDENCE, MIN_STABILITY};
 
@@ -268,11 +268,52 @@ fn hear_voice(row: &mut TrackAnalysis, end: MixEnd, voice: &Parts) {
     }
 }
 
+/// Bars counted in two joined into the bars of four the model hears, from its downbeats. A lone half at either side
+/// stays as it is.
+fn join_halves(bars: &mut Vec<BarProfile>, beats: &[Beat]) {
+    let downs: Vec<usize> = beats.iter().enumerate().filter(|(_, b)| b.downbeat).map(|(i, _)| i).collect();
+    let fours = downs.windows(2).filter(|w| w[1] - w[0] == 4).count();
+    if bars.len() < 4 || downs.len() < 4 || 10 * fours < 7 * (downs.len() - 1) {
+        return;
+    }
+    let half = (bars[bars.len() - 1].start_ms - bars[0].start_ms) as f64 / (bars.len() - 1) as f64;
+    let four = (beats[downs[downs.len() - 1]].at_ms - beats[downs[0]].at_ms) as f64 / (downs.len() - 1) as f64;
+    if !(1.8..=2.2).contains(&(four / half)) {
+        return;
+    }
+    let near = |bar: &BarProfile| downs.iter().any(|&i| (beats[i].at_ms - bar.start_ms).abs() as f64 <= 0.25 * half);
+    let on = |odd: usize| bars.iter().skip(odd).step_by(2).filter(|b| near(b)).count();
+    let odd = usize::from(on(1) > on(0));
+    let mean = |a: f32, b: f32| 0.5 * (a + b);
+    let level = |a: f32, b: f32| 10.0 * mean(10f32.powf(a / 10.0), 10f32.powf(b / 10.0)).log10();
+    let joined = bars[odd..].chunks(2).map(|pair| match pair {
+        [a, b] => BarProfile {
+            start_ms: a.start_ms,
+            level_db: level(a.level_db, b.level_db),
+            low_db: level(a.low_db, b.low_db),
+            pulse: mean(a.pulse, b.pulse),
+            voice: mean(a.voice, b.voice),
+            change: a.change,
+            repeat1: None,
+            repeat4: a.repeat8.zip(b.repeat8).map(|(a, b)| mean(a, b)),
+            repeat8: None,
+        },
+        half => half[0],
+    });
+    *bars = bars[..odd].iter().copied().chain(joined).collect();
+}
+
 /// Update one end after the optional read. Keep reliable attacks and bar alignment
 /// from the full scan when the cut agrees. Mark the end checked even without a
 /// usable grid. Returns whether the new grid was adopted.
 pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
     let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
+    if row.beats_per_bar == 2 {
+        join_halves(match end {
+            MixEnd::Intro => &mut row.intro_bars,
+            MixEnd::Outro => &mut row.outro_bars,
+        }, &read.beats);
+    }
     hear_voice(row, end, &read.voice);
     // The model hears where parts begin far better than the change in the sound tells.
     let bars = match end {
@@ -616,7 +657,7 @@ mod tests {
     /// share, and nobody where it hears nobody. What it did not read stays.
     #[test]
     fn the_models_singing_replaces_the_measured_one() {
-        use crate::types::BarProfile;
+
         let bars = |from: i64| (0..15).map(|i| BarProfile { start_ms: from + 2_000 * i, voice: 0.9, ..BarProfile::default() }).collect::<Vec<_>>();
         let row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, vocal_start_ms: 100, vocal_end_ms: 199_000, intro_bars: bars(0), outro_bars: bars(170_000), ..TrackAnalysis::default() };
         let voice = |from_ms: i64, sung: &[(i64, i64)]| {
@@ -647,6 +688,22 @@ mod tests {
         let mut r = row.clone();
         merge(&mut r, MixEnd::Intro, &EndRead::default());
         assert_eq!((r.vocal_start_ms, r.intro_bars[0].voice), (100, 0.9));
+    }
+
+    #[test]
+    fn bars_counted_in_two_become_the_models_fours() {
+        let bars: Vec<BarProfile> = (0..9).map(|i| BarProfile { start_ms: 1_000 + 1_000 * i, level_db: if i < 5 { -10.0 } else { 0.0 }, pulse: (i % 2) as f32, repeat8: Some(0.5), ..BarProfile::default() }).collect();
+        // Fours from the second half on.
+        let beats: Vec<Beat> = (0..18).map(|i| Beat { at_ms: 1_000 + 500 * i, downbeat: i % 4 == 2, sure: true }).collect();
+        let mut row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, beats_per_bar: 2, intro_bars: bars.clone(), ..TrackAnalysis::default() };
+        merge(&mut row, MixEnd::Intro, &EndRead { beats: beats.clone(), ..EndRead::default() });
+        assert_eq!(row.intro_bars.iter().map(|b| b.start_ms).collect::<Vec<_>>(), [1_000, 2_000, 4_000, 6_000, 8_000]);
+        assert_eq!(row.intro_bars[1..].iter().map(|b| b.level_db.round()).collect::<Vec<_>>(), [-10.0, -10.0, 0.0, 0.0]);
+        assert_eq!((row.intro_bars[1].pulse, row.intro_bars[1].repeat4), (0.5, Some(0.5)));
+        // Twos stay twos.
+        let mut row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, beats_per_bar: 2, intro_bars: bars.clone(), ..TrackAnalysis::default() };
+        merge(&mut row, MixEnd::Intro, &EndRead { beats: beats.iter().enumerate().map(|(i, b)| Beat { downbeat: i % 2 == 0, ..*b }).collect(), ..EndRead::default() });
+        assert_eq!(row.intro_bars.len(), bars.len());
     }
 
     /// Where the model heard a part begin is where the bars say the music changes, and only there. Beside its cut and past

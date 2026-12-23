@@ -135,13 +135,22 @@ fn window_mean(curve: &[f32], fps: f64, t0: f64, from_s: f64, to_s: f64) -> f32 
     }
     let idx = |t: f64| ((t - t0) * fps).round().max(0.0) as usize;
     let (mut a, mut b) = (idx(from_s).min(curve.len()), idx(to_s).min(curve.len()));
-    if b.saturating_sub(a) < fps as usize {
+    // Too little to tell a level: the whole curve's. A bar is shorter than a second in a fast song in two or three.
+    if (b.saturating_sub(a) as f64) < 0.2 * fps {
         (a, b) = (0, curve.len());
     }
     if b <= a {
         return 0.0;
     }
     curve[a..b].iter().sum::<f32>() / (b - a) as f32
+}
+
+#[cfg(test)]
+#[test]
+fn a_bar_shorter_than_a_second_has_its_own_level() {
+    let curve: Vec<f32> = (0..500).map(|i| if i < 250 { 0.01 } else { 1.0 }).collect();
+    assert!((window_mean(&curve, 50.0, 0.0, 1.0, 1.7) - 0.01).abs() < 1e-6);
+    assert_eq!(window_mean(&curve, 50.0, 0.0, 1.0, 1.1), curve.iter().sum::<f32>() / 500.0);
 }
 
 /// A bar is still sung when its voice level is this share of the song's median bar. Set on real songs against a
@@ -313,7 +322,9 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: boo
         music.1 - BLOCK_S
     };
     // A few bars further in than kept, for the change at the innermost ones and an opening's repeats.
-    let starts = (0..END_BARS + CHANGE_SPAN.max(REPEAT_FAR)).map(|i| if intro { first + i as f64 * bar_s } else { first - i as f64 * bar_s });
+    // Bars of two are often half of what the music counts ([`beats::merge`] joins them): as much music either way.
+    let kept = if meter == 2 { 2 * END_BARS } else { END_BARS };
+    let starts = (0..kept + CHANGE_SPAN.max(REPEAT_FAR)).map(|i| if intro { first + i as f64 * bar_s } else { first - i as f64 * bar_s });
     let song = (window_mean(&f.power, f.fps, f.t0, music.0, music.1) as f64).max(1e-12);
     let song_low = (window_mean(&f.low_power, f.fps, f.t0, music.0, music.1) as f64).max(1e-12);
     let db = |v: f32, of: f64| (10.0 * ((v as f64).max(1e-12) / of).log10()) as f32;
@@ -370,7 +381,7 @@ fn end_bars(f: &Features, grid: &Grid, meter: i64, music: (f64, f64), intro: boo
         })
         .collect();
     let repeat = |i: usize, n: usize| bars.get(i + n).map(|later| alike(&bars[i].2, &later.2));
-    let keep = bars.len().min(END_BARS);
+    let keep = bars.len().min(kept);
     let from = if intro { 0 } else { bars.len() - keep };
     (from..from + keep).map(|i| {
         let change = f.estimates.change(bars[i].0.start_ms as f64 / 1000.0, change[i]);
