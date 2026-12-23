@@ -15,7 +15,7 @@ pub use nori_player::outputs::OutputKind;
 
 use nori_player::automix::resample::{Resampler, Tables};
 use nori_player::burst::{BUFFER_US, LOW_US};
-use nori_player::pcm::{Encoding, Format};
+use nori_player::pcm::{Encoding, Fold, Format};
 use nori_player::pipeline::{Remake, Track};
 
 /// What a device plays: float samples, interleaved.
@@ -683,6 +683,8 @@ pub(crate) struct RingTrack {
     card: Card,
     tables: Tables,
     converted: Vec<u8>,
+    /// A surround song's samples folded to stereo, on their way to the resampler.
+    folded: Vec<u8>,
     engine: Thread,
     /// The ring's write position at the last flush.
     base: u64,
@@ -756,8 +758,10 @@ struct Open {
     asked: OutputFormat,
     /// High quality output was on as it opened.
     float: bool,
-    /// The stream written to it, and its resampler to the device's format where they differ.
+    /// The stream written to it, and its resampler to the device's format where they differ: of two channels
+    /// at most, a surround song folded to stereo before it and stereo spread over a device of more after it.
     format: Format,
+    fold: Option<Fold>,
     resampler: Option<Resampler>,
     /// A flush not yet told to the device ([`TELL_FLUSH_US`]).
     untold: Option<Untold>,
@@ -795,6 +799,7 @@ impl RingTrack {
             card: Card::Closed { ramp: None },
             tables: Tables::default(),
             converted: Vec::new(),
+            folded: Vec::new(),
             engine: std::thread::current(),
             base: 0,
             marks: VecDeque::with_capacity(64),
@@ -1195,6 +1200,16 @@ fn put<T: Copy>(r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], val
     frames
 }
 
+/// Moves the frames of `fed` channels at the start of `data` apart to `device` channels each, in place: the
+/// first carry the song, the others are silent. From the last frame back, so none is written over before it
+/// is read.
+pub fn spread<T: Copy + Default>(data: &mut [T], fed: usize, device: usize) {
+    for i in (0..data.len() / device).rev() {
+        data.copy_within(i * fed..(i + 1) * fed, i * device);
+        data[i * device + fed..(i + 1) * device].fill(T::default());
+    }
+}
+
 impl Track for RingTrack {
     fn open(&mut self, format: Format) {
         let want = self.wanted(format);
@@ -1217,7 +1232,7 @@ impl Track for RingTrack {
             });
             match opened {
                 Ok((device, ring)) => {
-                    self.card = Card::Open(Open { ring, warned_underrun: false, device, asked: want, float: self.float_on, format, resampler: None, untold: None, lead });
+                    self.card = Card::Open(Open { ring, warned_underrun: false, device, asked: want, float: self.float_on, format, fold: None, resampler: None, untold: None, lead });
                     self.base = 0;
                     if self.playing {
                         self.output.resume();
@@ -1232,8 +1247,10 @@ impl Track for RingTrack {
         let Card::Open(o) = &mut self.card else { return };
         let d = o.device;
         o.format = format;
-        o.resampler = (d.rate != format.rate || d.channels != format.channels)
-            .then(|| Resampler::new(&mut self.tables, format.rate as i32, format.channels as i32, d.rate as i32, d.channels as i32))
+        let converts = d.rate != format.rate || d.channels != format.channels;
+        o.fold = converts.then(|| Fold::new(format.channels)).flatten();
+        o.resampler = converts
+            .then(|| Resampler::new(&mut self.tables, format.rate as i32, format.channels.min(2) as i32, d.rate as i32, d.channels.min(2) as i32))
             .flatten();
     }
 
@@ -1257,11 +1274,22 @@ impl Track for RingTrack {
             (None, Encoding::Float) => (put(&r, w, self.blend, data.as_chunks::<4>().0, f32::from_le_bytes), 0),
             (Some(rs), _) => {
                 let in_frames = data.len() / f.frame_bytes();
+                let (data, encoding) = match &o.fold {
+                    Some(fold) => {
+                        fold.run(data, f.encoding, &mut self.folded);
+                        (&self.folded[..], Encoding::Float)
+                    }
+                    None => (data, f.encoding),
+                };
                 let need = ((in_frames as u64 * d.rate as u64 / f.rate as u64) as usize + 4) * ch * 4;
                 if self.converted.len() < need {
                     self.converted.resize(need, 0);
                 }
-                let Some((_, made)) = rs.process(data, f.encoding, &mut self.converted, Encoding::Float) else { return };
+                let Some((_, mut made)) = rs.process(data, encoding, &mut self.converted, Encoding::Float) else { return };
+                if ch > 2 {
+                    made = made / 2 * ch;
+                    spread(self.converted[..made].as_chunks_mut::<4>().0, 2, ch);
+                }
                 let samples = self.converted[..made].as_chunks::<4>().0;
                 if slipping {
                     (0, self.slipper.run(samples, ch, f32::from_le_bytes))

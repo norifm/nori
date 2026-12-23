@@ -21,6 +21,7 @@ use cpal::{
     BufferSize, Device, DeviceType, ErrorKind, InterfaceType, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     SupportedStreamConfigRange,
 };
+use nori_engine::output::spread;
 use nori_engine::{AudioOutput, DeviceWatch, Feed, Heard, OutputFormat, OutputKind};
 use parking_lot::Mutex;
 
@@ -231,16 +232,6 @@ fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig)
 /// engine's resampler makes no more than two, and an interface may offer nothing but eight (#453).
 fn fed_channels(want: usize, device: usize) -> usize {
     if want <= 2 { device.min(2) } else { device }
-}
-
-/// Moves the frames of `fed` channels at the start of `data` apart to `device` channels each, in place: the
-/// first two carry the song, the others are silent. From the last frame back, so none is written over
-/// before it is read.
-fn spread<T: Copy + Default>(data: &mut [T], fed: usize, device: usize) {
-    for i in (0..data.len() / device).rev() {
-        data.copy_within(i * fed..(i + 1) * fed, i * device);
-        data[i * device + fed..(i + 1) * device].fill(T::default());
-    }
 }
 
 /// Keep the output buffer steady while tuning the equalizer. The engine's ring goes shallow,

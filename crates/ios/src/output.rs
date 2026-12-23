@@ -454,7 +454,8 @@ impl<C: Clock> AudioOutput for IosOutput<C> {
     }
 
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
-        self.channels = want.channels.max(1);
+        // The iPod plays stereo: the engine folds a surround song.
+        self.channels = want.channels.clamp(1, 2);
         let g = self.sink.open(want.rate, self.channels, self.io_ms)?;
         self.took(g);
         Ok(self.card.format().expect("just opened"))
