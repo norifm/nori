@@ -3,8 +3,8 @@
 `nori-sync` (`crates/sync`) pairs a person's devices into a group and keeps their profiles the same on
 each of them. The devices of a group share one key. They talk through rooms on a sync server, and they
 seal every message with the key, so the server passes on what it cannot read. The crate does no I/O: a
-client hands it the platform's WebSockets and gives back what they hear. A device that never paired, or
-has sync off, loads nothing, holds no key, and runs no thread, socket or timer.
+client hands it the platform's WebSockets and gives back what they hear. A device that never paired and was
+given no [auth key](#a-server-with-an-auth-key), or has sync off, loads nothing, holds no key, and runs no thread, socket or timer.
 
 The plan behind it, with the owner's decisions, is `docs/research/sync-server.md`.
 
@@ -24,6 +24,8 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `short.rs` | The short code to type: its room, the key both devices agree on from it, and the link handed over under that key (`Showing`, `Seeking`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
+| `auth.rs` | The auth keys of private servers, as a device keeps them |
+| `home.rs` | How a device with an auth key finds its owner's group (`Home`) |
 | `session.rs` | A paired device in its group's room (`Session`) |
 | `jam.rs` | A jam's room: its key, its host's signing key, sealing and signing (`JamSeal`); a guest's key (`JamGuest`) and lock (`GuestLock`); the key its state is sealed with (`JamEpoch`) |
 | `profile.rs` | A profile as it travels, and whose sign-in goes where |
@@ -146,6 +148,7 @@ paired device may still be listed after it went to sleep, and a jam's guests che
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
 | The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
 | The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
+| An auth key's pass, and its home room's name, seal and write secret | HKDF-SHA256 of the key | `hkdf` |
 | A short code's room | SHA-256 of its first four characters | `sha2` |
 | The key two devices agree on from a short code | SPAKE2 over Ed25519, each side's proof HKDF-SHA256 of it, compared in constant time | `spake2`, `hkdf`, `subtle` |
 | The pairing link handed over for a short code | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
@@ -291,6 +294,33 @@ client hands sync its mDNS as a `Nearby` (`announce` and `browse` for each `Near
 the same Rust on every client. The desktop and the terminal use mdns-sd (`nori_host::sync::computer`),
 Android NsdManager (`sync/NsdNearby.kt`), and the iPod Bonjour (`Devices.swift`, over
 `nori_ios_sync_on_nearby`). A browser has no local network and lists nothing.
+
+### A server with an auth key
+
+A self-hosted server can have an auth key (`PROTOCOL.md`, A private server). It keeps strangers off, and
+it lets its owner's devices find each other with no pairing: a device given the server's address and the
+key is in the group, also while the others are off.
+
+The key names a home room on the server. Its kept copy holds the group's key, sealed with a secret made
+from the auth key, so the server reads none of it. A device looks there over a connection of its own
+(`home.rs`), once when it gets the key, and again when the group's key changes and once a week:
+
+| The home room | A device in no group | A device in a group |
+|---|---|---|
+| Says nothing | Makes a group and names it there | Names its group there |
+| Names a group | Reads that group's kept copy and joins it | Stays in its own. If the key was just typed, it joins the group named and brings its profiles |
+
+A pairing on such a server hands the auth key over with the group key, and only between devices that
+confirmed each other. A group on another server moves to this one as each of its devices gets the key.
+Jam guests need no key: the server lets them into a jam that a member opened.
+
+The keys are in `app_kv` under `syncAuth`, by server, never in a backup or a log. Unpairing forgets them,
+as the device would otherwise come straight back. A lost device still has the key, so the owner changes it
+on the server and the other devices first and unpairs the lost one after. The clients say so when
+they ask before unpairing.
+
+A wrong or missing key is `Refusal::AuthKey`. The last character checks the others, so
+`set_auth_key` turns down a mistyped key before anything connects.
 
 ## The group on a device
 
@@ -1056,6 +1086,7 @@ with its `Sockets`, its `SyncClient` and its `Reach`, and calls these:
 | Stopping a pairing | `pair_cancel` |
 | The device list | `devices` |
 | The kept copy switch | `keeps_copy`, `keep_copy` |
+| The sync server's auth key, shown and typed | `auth_key`, `set_auth_key`, which answers whether it was a whole key |
 | Unpair another device | Confirm the selected name, then call `remove_device` with its ID. Wait for the list to change. |
 | Unpair this device | `reset_notice`, then `reset` |
 | Merge offers | `offers`, `merge`, `keep_apart` |
@@ -1104,8 +1135,9 @@ playback service. The iPod does it from its foreground and background calls and 
 
 Every client has the pairing screens: Your devices, Pair a device, Sync this profile and the merge
 offers. Their first run ends with Pair a device while the device is in no group:
-`setup_steps(_, pairs)` makes `SetupStep::Pair` its last step. The sync server's switch and address show
-under it, as Your devices has them. Their welcome offers Pair a device too, so a new device can take its
+`setup_steps(_, pairs)` makes `SetupStep::Pair` its last step. The sync server's switch, address and, on
+a server of the user's own, auth key show under it, as Your devices has them. In no group, Pair a device
+offers the address and the auth key under its code, for a device that joins by them alone. Their welcome offers Pair a device too, so a new device can take its
 profiles from another before it has any.
 
 The terminal's screens are `crates/cli/src/pairing.rs` (what it shows, and the sheet's stage for each

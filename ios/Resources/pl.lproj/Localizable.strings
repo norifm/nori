@@ -89,6 +89,7 @@
 "At most %@" = "Najwyżej %@";
 "Audio channel" = "Kanał";
 "Australian Dollar" = "Dolar australijski";
+"Auth key" = "Klucz dostępu";
 "AutoEQ curves" = "Krzywe AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ nie ma krzywej dla tego modelu. Został usunięty z listy.";
 "Automatic" = "Automatycznie";
@@ -260,6 +261,7 @@
 "Icon" = "Ikona";
 "Id" = "ID";
 "Idle" = "Bezczynne";
+"If your server has one" = "Jeśli Twój serwer go ma";
 "Import" = "Importuj";
 "Import from Spotify" = "Importuj ze Spotify";
 "Import playlist" = "Importuj playlistę";
@@ -270,6 +272,7 @@
 "Instant mix" = "Szybki miks";
 "Invite link" = "Link z zaproszeniem";
 "It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords." = "Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, zmień te hasła.";
+"It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords." = "Przestanie się synchronizować i zachowa dane logowania, które ma. Jeśli urządzenie zaginęło, najpierw ustaw na serwerze synchronizacji nowy klucz dostępu, a potem zmień te hasła.";
 "Its downloads stay on this iPod until you add it again." = "Jego pobrane zostają na tym iPodzie, dopóki nie dodasz go ponownie.";
 "Its link no longer shows this playlist" = "Link nie pokazuje już tej playlisty";
 "Its password" = "Jego hasło";
@@ -632,6 +635,7 @@
 "The sync server couldn’t read what nori sent. Restart nori to sync again." = "Serwer synchronizacji nie odczytał danych z nori. Uruchom nori ponownie, aby wznowić synchronizację.";
 "The sync server didn’t take the encrypted copy." = "Serwer synchronizacji nie przyjął zaszyfrowanej kopii.";
 "The sync server is busy." = "Serwer synchronizacji jest zajęty.";
+"The sync server is private. Check its auth key." = "Serwer synchronizacji jest prywatny. Sprawdź jego klucz dostępu.";
 "The sync server isn’t working right now." = "Serwer synchronizacji teraz nie działa.";
 "The sync server needs another version of nori. Update nori." = "Serwer synchronizacji wymaga innej wersji nori. Zaktualizuj nori.";
 "The sync server reached its daily limit." = "Serwer synchronizacji osiągnął dzienny limit.";
@@ -657,6 +661,7 @@
 "This iPod isn’t paired with another." = "Ten iPod nie jest sparowany z innym urządzeniem.";
 "This isn’t a .p12 certificate with its key." = "To nie jest certyfikat .p12 z kluczem.";
 "This isn’t a nori pairing code." = "To nie jest kod parowania nori.";
+"This isn’t a whole auth key. Check it for typos." = "To nie jest cały klucz dostępu. Sprawdź, czy nie ma literówek.";
 "This playlist changed. Reopen it and try again." = "Playlista się zmieniła. Otwórz ją ponownie i spróbuj jeszcze raz.";
 "This playlist is read-only for your account." = "Ta playlista jest dla twojego konta tylko do odczytu.";
 "This profile" = "Ten profil";
@@ -698,6 +703,7 @@
 "Use a sync server" = "Użyj serwera synchronizacji";
 "Use the other" = "Użyj drugiej";
 "Use this address on all devices?" = "Używać tego adresu na wszystkich urządzeniach?";
+"Use your own sync server" = "Użyj własnego serwera synchronizacji";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";
 "User (optional)" = "Użytkownik (opcjonalnie)";

@@ -40,6 +40,8 @@ pub struct SyncShown {
     /// In a group: profiles sync and Reset pairing is offered.
     pub paired: bool,
     pub state: SyncState,
+    /// The auth key held for the sync server the settings name; empty when none.
+    pub auth_key: String,
     pub pairing: PairingView,
     /// The group's other devices.
     pub devices: Vec<Seen>,
@@ -74,6 +76,7 @@ impl Default for SyncShown {
         SyncShown {
             paired: false,
             state: SyncState::Idle,
+            auth_key: String::new(),
             pairing: PairingView::Idle,
             devices: Vec::new(),
             keeps_copy: false,

@@ -448,11 +448,13 @@ fn a_backup_never_holds_the_pairing_and_a_restore_says_so() {
     let a = Device::new("backup-paired");
     let plain = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
     pair(a.settings.clone());
+    a.settings.keep_app_value("syncAuth", "34567-89ABC".into());
     let group: serde_json::Value = serde_json::from_str(&a.settings.app_value("syncGroup").expect("kept beside the profiles")).unwrap();
     let key = group["group"]["key"].as_str().unwrap().to_string();
     let paired = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
     let contents = String::from_utf8(seal::open(&paired, "pw").unwrap()).unwrap();
     assert!(!contents.contains(&key) && !contents.contains("syncGroup"), "no key, no group");
+    assert!(!contents.contains("34567-89ABC"), "no server's auth key");
 
     let b = Device::new("backup-paired-restored");
     let restored = b.restore(&paired, "pw").unwrap();

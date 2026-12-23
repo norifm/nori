@@ -72,6 +72,8 @@ enum Say {
     static var syncResetText: String { L("Your other devices keep their data and stop syncing with this one.") }
     static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
     static var syncRemoveNote: String { L("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.") }
+    /// `syncRemoveNote` with an auth key, which a lost device could still get in with.
+    static var syncRemoveNoteAuthKey: String { L("It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.") }
     static var syncRemoveFailed: String { L("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.") }
     static var syncResetConfirm: String { L("Unpair") }
     static var syncSectionDevices: String { L("Devices") }
@@ -79,6 +81,10 @@ enum Say {
     static var syncOn: String { L("Use a sync server") }
     static var syncServer: String { L("Sync server address") }
     static var syncServerOwn: String { L("nori’s own") }
+    static var syncServerOwnUse: String { L("Use your own sync server") }
+    static var syncAuthKey: String { L("Auth key") }
+    static var syncAuthKeyPlaceholder: String { L("If your server has one") }
+    static var syncAuthKeyWrong: String { L("This isn’t a whole auth key. Check it for typos.") }
     static var syncKeepCopy: String { L("Keep an encrypted copy") }
     static var syncKeepCopyDetail: String { L("Only your devices can read it") }
     static func yourDevicesCount(_ paired: Bool, _ others: Int) -> String {
@@ -107,6 +113,7 @@ enum Say {
         case "WrongSecret": return L("The sync server didn’t take the encrypted copy.")
         case "Unavailable": return L("The sync server isn’t working right now.")
         case "Invalid": return L("The sync server couldn’t read what nori sent. Restart nori to sync again.")
+        case "AuthKey": return L("The sync server is private. Check its auth key.")
         default: return ""
         }
     }

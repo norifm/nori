@@ -9,6 +9,8 @@ use super::*;
 use crate::hub::{Hub, HubSockets as Net};
 use crate::profile::tests::{navidrome, phone};
 
+mod home;
+
 const S: Duration = Duration::from_secs(1);
 const NOW: i64 = 1_700_000_000_000;
 /// How far a device's executor clock is ahead of the device's own.

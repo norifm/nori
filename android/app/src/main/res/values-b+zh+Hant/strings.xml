@@ -395,7 +395,7 @@
     <string name="settings_sync">使用同步伺服器</string>
     <string name="settings_hint_sync">裝置配對和設定檔同步</string>
     <string name="settings_sync_server">同步伺服器地址</string>
-    <string name="settings_hint_sync_server">自托管同步伺服器、自訂伺服器</string>
+    <string name="settings_hint_sync_server">自托管同步伺服器、自訂伺服器、存取金鑰</string>
     <string name="settings_headphone_sound">耳機音效</string>
     <string name="settings_headphone_natural">自然</string>
     <string name="settings_headphone_wide">寬廣</string>

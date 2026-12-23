@@ -2410,6 +2410,11 @@ pub fn unpair_note() -> &'static str {
     tr("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.")
 }
 
+/// [`unpair_note`] with an auth key, which a lost device could still get in with.
+pub fn unpair_note_auth_key() -> &'static str {
+    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.")
+}
+
 pub fn unpair_failed() -> &'static str {
     tr("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.")
 }
@@ -2432,6 +2437,22 @@ pub fn sync_address() -> &'static str {
 
 pub fn noris_own() -> &'static str {
     tr("nori’s own")
+}
+
+pub fn own_server() -> &'static str {
+    tr("Use your own sync server")
+}
+
+pub fn auth_key() -> &'static str {
+    tr("Auth key")
+}
+
+pub fn auth_key_placeholder() -> &'static str {
+    tr("If your server has one")
+}
+
+pub fn auth_key_wrong() -> &'static str {
+    tr("This isn’t a whole auth key. Check it for typos.")
 }
 
 pub fn keep_copy() -> &'static str {
@@ -2516,6 +2537,12 @@ pub fn pair_words() -> crate::PairWords {
         join: tr("Join").into(),
         keep_title: keep_copy().into(),
         keep_line: keep_copy_detail().into(),
+        own_server: own_server().into(),
+        address: sync_address().into(),
+        address_placeholder: noris_own().into(),
+        auth_key: auth_key().into(),
+        auth_key_placeholder: auth_key_placeholder().into(),
+        save: save().into(),
     }
 }
 
@@ -2596,6 +2623,7 @@ pub fn refused(r: nori_core::sync::Refusal) -> String {
         R::WrongSecret => tr("The sync server didn’t take the encrypted copy."),
         R::Unavailable => tr("The sync server isn’t working right now."),
         R::Invalid => tr("The sync server couldn’t read what nori sent. Restart nori to sync again."),
+        R::AuthKey => tr("The sync server is private. Check its auth key."),
     }
     .into()
 }
@@ -2980,8 +3008,8 @@ mod tests {
         let (al, bo, cy) = (String::from("Al"), String::from("Bo"), String::from("Cy"));
         let refusals = [R::Limit, R::DailyWall, R::Version, R::WrongSecret, R::Unavailable, R::Invalid];
         let mut said: Vec<String> = [
-            your_devices(), pair_a_device(), unpair_this_device(), unpair(), unpair_note(), unpair_failed(), devices_section(), sync_server_section(),
-            use_sync_server(), sync_address(), noris_own(), keep_copy(), keep_copy_detail(), not_paired(), pairing_not_restored(), sync_this_profile(), advanced(),
+            your_devices(), pair_a_device(), unpair_this_device(), unpair(), unpair_note(), unpair_note_auth_key(), unpair_failed(), devices_section(), sync_server_section(),
+            use_sync_server(), sync_address(), noris_own(), own_server(), auth_key(), auth_key_placeholder(), auth_key_wrong(), keep_copy(), keep_copy_detail(), not_paired(), pairing_not_restored(), sync_this_profile(), advanced(),
             merge(), keep_both(), merge_title(), unavailable(), remove_there(), keep_there(), plugins_needed(), installed_from_file(), pair_reaching_server(), paired(),
             new_code(), use_other(), restore_removed(), reset_pairing().0, reset_pairing().1, stop_syncing("Al").1,
             address_asked().0, address_asked().1, address_asked().2, address_asked().3,

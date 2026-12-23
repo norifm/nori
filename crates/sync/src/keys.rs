@@ -97,6 +97,65 @@ impl RoomName {
     }
 }
 
+/// A private sync server's auth key, which its operator makes there and types into nori on each device: 24
+/// random characters and one that checks them. The server is given only a hash of [`AuthKey::access`], so
+/// what the other secrets made from the key seal stays closed to it. The server project's PROTOCOL.md has
+/// the format.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AuthKey(String);
+
+impl std::fmt::Debug for AuthKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthKey(…)")
+    }
+}
+
+impl AuthKey {
+    const LENGTH: usize = 25;
+
+    /// The key `typed` is, spaces, dashes and either case allowed; None for one with a typo.
+    pub(crate) fn parse(typed: &str) -> Option<AuthKey> {
+        let key: String = typed.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect();
+        let alphabet = crate::short::ALPHABET;
+        if key.len() != Self::LENGTH || !key.bytes().all(|c| alphabet.contains(&c)) {
+            return None;
+        }
+        let (random, check) = key.split_at(Self::LENGTH - 1);
+        (check.as_bytes() == [alphabet[usize::from(sha256(random.as_bytes())[0]) % alphabet.len()]]).then_some(AuthKey(key))
+    }
+
+    /// As the server printed it: five groups of five.
+    pub(crate) fn text(&self) -> String {
+        self.0.as_bytes().chunks(5).map(|g| std::str::from_utf8(g).expect("ASCII")).collect::<Vec<_>>().join("-")
+    }
+
+    fn derive(&self, what: &[u8]) -> [u8; 32] {
+        let mut out = [0; 32];
+        Hkdf::<Sha256>::new(None, self.0.as_bytes()).expand(what, &mut out).expect("32 bytes is a valid HKDF length");
+        out
+    }
+
+    /// What every connection to the server presents.
+    pub(crate) fn access(&self) -> String {
+        b64(&self.derive(b"nori sync access"))
+    }
+
+    /// The room where the operator's devices find their group (home.rs).
+    pub(crate) fn home(&self) -> RoomName {
+        RoomName(b64(&self.derive(b"nori sync home room")))
+    }
+
+    /// What seals the home room's kept copy.
+    pub(crate) fn home_seal(&self) -> GroupKey {
+        GroupKey(self.derive(b"nori sync home seal"))
+    }
+
+    /// The home room's write secret.
+    pub(crate) fn home_secret(&self) -> [u8; 32] {
+        self.derive(b"nori sync home secret")
+    }
+}
+
 /// The key every device of a group holds; the server never has it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GroupKey([u8; 32]);
@@ -114,6 +173,8 @@ pub(crate) enum Sealed {
     Message,
     /// The kept copy on the server.
     Copy,
+    /// The home room's word on which group is the operator's (home.rs).
+    Home,
     /// One part of a message too large for the server to pass whole.
     Part,
     Rotation,
@@ -188,6 +249,7 @@ impl Sealed {
         match self {
             Sealed::Message => b"nori sync message",
             Sealed::Copy => b"nori sync copy",
+            Sealed::Home => b"nori sync home",
             Sealed::Part => b"nori sync part",
             Sealed::Rotation => b"nori sync rotation v1",
             Sealed::LibraryRequest => b"nori library request",
@@ -352,6 +414,24 @@ mod tests {
         assert_ne!(GroupKey::new().room(), room);
         assert!(!room.as_str().contains(&key.text()) && room.as_str() != key.text());
         assert_ne!(key.copy_secret(), key.derive(b"nori sync seal"), "each use its own key");
+    }
+
+    /// The server project's PROTOCOL.md gives the same example: what a device presents must be what the
+    /// server's hash was made from.
+    #[test]
+    fn an_auth_key_reads_however_it_is_typed_and_a_typo_does_not() {
+        let key = AuthKey::parse("34567-89ABC-DEFGH-JKMNP-QRSTH").unwrap();
+        assert_eq!(key.access(), "s8jlUKVH7Bn_gdKo0u2nb_XQh7pUYqKs-wGrFjQ4ts0");
+        for typed in [" 34567 89abc\tdefgh jkmnp qrsth\n", "3456789ABCDEFGHJKMNPQRSTH", "34567-89ABC-DEFGH-JKMNP-QRSTH"] {
+            assert_eq!(AuthKey::parse(typed), Some(key.clone()), "{typed:?}");
+        }
+        assert_eq!(key.text(), "34567-89ABC-DEFGH-JKMNP-QRSTH");
+        for typo in ["", "34567-89ABC-DEFGH-JKMNP-QRST", "34567-89ABC-DEFGH-JKMNP-QRSTHH", "34567-89ABC-DEFGH-JKMNP-QRSTJ", "34567-89ABC-DEFGH-JKMNP-QRTSH", "34567-89ABC-DEFGH-JKMNP-QRS0H", "ä4567-89ABC-DEFGH-JKMNP-QRSTH", "ſ4567-89ABC-DEFGH-JKMNP-QRSTH"] {
+            assert_eq!(AuthKey::parse(typo), None, "{typo:?}");
+        }
+        assert_eq!(RoomName::parse(key.home().as_str()), Some(key.home()));
+        let made = [key.access(), key.home().as_str().to_string(), key.home_seal().text(), b64(&key.home_secret())];
+        assert!(made.iter().enumerate().all(|(i, a)| made[i + 1..].iter().all(|b| a != b)), "each use its own secret");
     }
 
     #[test]

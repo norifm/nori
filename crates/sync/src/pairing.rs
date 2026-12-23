@@ -24,10 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::book::Changes;
 use crate::group::{new_device_id, Group, KeepCopy, Kept, Seen};
-use crate::keys::{b64, digest, random, unb64, GroupKey, Lock, LockKey, RoomName};
+use crate::keys::{b64, digest, random, unb64, AuthKey, GroupKey, Lock, LockKey, RoomName};
 use crate::profile::{guest, Here, Plays};
 use crate::room::{Heard, Member, Refusal, Relay, RoomKind, To};
-use crate::session::{Outcome, Profiles, Session};
+use crate::session::{Copied, Outcome, Profiles, Session};
 use crate::short::Showing;
 
 const LINK: &str = "nori://pair#";
@@ -199,6 +199,9 @@ struct Welcome {
     /// paired without the server control each other at once.
     #[serde(default)]
     profiles: Changes,
+    /// The auth key of the group's server, when it is private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<String>,
 }
 
 /// The device with the profiles: its one-time key and its name, as revealed.
@@ -368,8 +371,9 @@ impl Joining {
                 self.code(self.joined.then_some(ms))
             }
             Heard::Closed { room } if room == self.meeting && !paired => Some(JoinStep::Refused(PairingRefused::Expired)),
-            // Without the server, devices nearby still reach it: the code shows by this device's clock.
-            Heard::Refused { room, .. } if room == self.meeting && matches!(self.met, Met::Waiting) => self.offline(now),
+            // Without the server, devices nearby still reach it: the code shows by this device's clock. A
+            // private server lets the other device wait for this one in vain, so the user is told instead.
+            Heard::Refused { room, reason, .. } if room == self.meeting && matches!(self.met, Met::Waiting) && reason != Refusal::AuthKey => self.offline(now),
             Heard::Refused { room, reason, .. } if room == self.meeting && !paired => {
                 relay.leave(&self.meeting);
                 Some(JoinStep::Refused(PairingRefused::Server { reason }))
@@ -409,6 +413,11 @@ impl Joining {
 
     pub(crate) fn meeting(&self) -> &RoomName {
         &self.meeting
+    }
+
+    /// This device's name and the server it waits on, while no device took its code.
+    pub(crate) fn waiting(&self) -> Option<(&str, &str)> {
+        matches!(self.met, Met::Waiting).then_some((&self.name, &self.server))
     }
 
     /// The device that committed to its key in this meeting.
@@ -476,7 +485,8 @@ impl Joining {
                     keep: welcome.keep,
                     unpaired_by: None,
                 };
-                Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles }))
+                let auth = welcome.auth.as_deref().and_then(AuthKey::parse);
+                Some(JoinStep::Paired(Welcomed { group: Box::new(group), profiles: welcome.profiles, auth }))
             }
             (Meet::Welcome { .. }, Met::Paired) => Some(JoinStep::Refused(PairingRefused::Spent)),
             (Meet::Welcome { .. }, _) => Some(JoinStep::Refused(PairingRefused::Tampered)),
@@ -503,9 +513,23 @@ impl Joining {
 pub struct Welcomed {
     group: Box<Group>,
     profiles: Changes,
+    auth: Option<AuthKey>,
 }
 
 impl Welcomed {
+    /// This device's way into the group with `key` on `server`, found by the server's auth key (home.rs), as
+    /// `name`: what the group's kept copy says stands in for the device that would have let it in.
+    pub(crate) fn found(key: GroupKey, copied: Option<Copied>, server: String, name: String) -> Welcomed {
+        let Copied { profiles, keep, pins, seen, departed } = copied.unwrap_or_default();
+        let group = Group { departed, seed: GroupKey::new(), pins, key, server, device: new_device_id(), name, seen, keep, unpaired_by: None };
+        Welcomed { group: Box::new(group), profiles, auth: None }
+    }
+
+    /// The auth key of the group's server, that server, and this device's name.
+    pub(crate) fn auth(&self) -> Option<(&AuthKey, &str, &str)> {
+        Some((self.auth.as_ref()?, &self.group.server, &self.group.name))
+    }
+
     /// The device's session in its new group, kept in `store`; it leaves `previous`, telling that
     /// group's devices through `relay`, and keeps its profiles' sync. It takes the profiles of the device
     /// that let it in into `servers`, the profiles here, which it returns when they changed. The client
@@ -527,7 +551,7 @@ impl Welcomed {
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
             (book, (list != current).then_some(list))
         })?;
-        let session = Session::with(Kept { unpaired: false, group: *self.group, book, observed_off: None, prior_off: Vec::new() }, store, true);
+        let session = Session::with(Kept::new(*self.group, book), store, true);
         session.save_pairing();
         Some((session, out))
     }
@@ -571,6 +595,8 @@ pub struct Admitting {
     shake: Option<Handshake>,
     /// The new device's user said yes.
     accepted: bool,
+    /// The auth key the new device gets with the group's, when the group's server is private.
+    pub(crate) auth: Option<AuthKey>,
 }
 
 impl Admitting {
@@ -584,7 +610,7 @@ impl Admitting {
             }
         }
         let name = own.map_or(name, |s| s.group().name.clone());
-        Ok(Admitting { public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false })
+        Ok(Admitting { public: None, code, name, lock: Lock::new(), state: AdmitState::Checking, present: false, shake: None, accepted: false, auth: None })
     }
 
     /// The server the meeting is on: the client connects a [`Relay`] there.
@@ -748,7 +774,7 @@ impl Admitting {
         let me = Seen { device: group.device.clone(), name: group.name.clone(), kind, last_ms: now_ms, online: false };
         let seen = group.seen.iter().cloned().chain([me]).collect();
         let device = new_device_id();
-        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles };
+        let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, profiles: own_profiles, auth: self.auth.as_ref().map(AuthKey::text) };
         let seal = |welcome: &Welcome| {
             let plain = serde_json::to_vec(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
@@ -803,27 +829,35 @@ impl Admitting {
         }
         // Do not restore group membership on a pairing that cannot complete.
         self.require_present(relay)?;
-        let device = new_device_id();
-        let previous = Kept::previous_book(&store);
-        let mut out = Outcome::default();
-        let (book, keep) = servers.edit(&mut out, |current| {
-            let mut list = current.to_vec();
-            let mut book = previous.rejoining(&mut list);
-            let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
-            book.notice(&list, here, &device, now_ms);
-            ((book, keep), (list != current).then_some(list))
-        }).ok_or(PairingRefused::SyncOff)?;
-        let mut group =
-            Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key: GroupKey::new(), server: self.code.server.clone(), device, name: self.name.clone(), seen: Vec::new(), keep, unpaired_by: None };
-        let new = self.send(relay, &group, here.kind, book.state(), now_ms)?;
+        let (mut kept, out) = alone(GroupKey::new(), self.code.server.clone(), self.name.clone(), keep_copy, &store, servers, here, now_ms).ok_or(PairingRefused::SyncOff)?;
+        let new = self.send(relay, &kept.group, here.kind, kept.book.state(), now_ms)?;
+        let group = &mut kept.group;
         if let Some(public) = &self.public {
             group.pin(&new, public);
         }
         group.saw(&new, &self.code.name, self.code.kind, now_ms);
-        let session = Session::with(Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new() }, store, false);
+        let session = Session::with(kept, store, false);
         session.save_pairing();
         Ok((session, out))
     }
+}
+
+/// A new group on `server` with `key`, of this device, `name`, alone: with `servers`' profiles, which
+/// `out` returns as they changed. None when the settings are closed.
+#[allow(clippy::too_many_arguments, reason = "all of a group that starts")]
+pub(crate) fn alone(key: GroupKey, server: String, name: String, keep_copy: bool, store: &Settings, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Kept, Outcome)> {
+    let device = new_device_id();
+    let previous = Kept::previous_book(store);
+    let mut out = Outcome::default();
+    let (book, keep) = servers.edit(&mut out, |current| {
+        let mut list = current.to_vec();
+        let mut book = previous.rejoining(&mut list);
+        let keep = KeepCopy { on: keep_copy, stamp: book.next(&device), replaces: None };
+        book.notice(&list, here, &device, now_ms);
+        ((book, keep), (list != current).then_some(list))
+    })?;
+    let group = Group { departed: Default::default(), seed: GroupKey::new(), pins: BTreeMap::new(), key, server, device, name, seen: Vec::new(), keep, unpaired_by: None };
+    Some((Kept::new(group, book), out))
 }
 
 #[cfg(test)]

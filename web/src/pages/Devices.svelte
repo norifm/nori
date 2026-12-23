@@ -25,7 +25,7 @@
   }
 
   async function unpair(device: string, name: string) {
-    if (!(await ui.confirm(W.syncRemoveTitle(name), W.syncRemoveNote, W.syncResetConfirm))) return;
+    if (!(await ui.confirm(W.syncRemoveTitle(name), sync.view?.authKey ? W.syncRemoveNoteAuthKey : W.syncRemoveNote, W.syncResetConfirm))) return;
     if (!(await ask<boolean>("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
     await sync.read();
   }

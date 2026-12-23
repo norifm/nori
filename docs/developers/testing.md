@@ -537,6 +537,9 @@ local port, with two members to a group room. It then drives headless `nori-cli 
 - The server stops. Both wait quietly, then come back by themselves when it starts again.
 - A third device pairs and shows the full group room as a refusal (`Refused { refused: Limit, .. }`).
 - Two more devices pair both ways round: each shows its code once and takes the other's once.
+- On a server with an auth key, a device joins by the key alone, also while the others are off. The key is
+  then changed on the server and on the devices that stay, and the one left out is unpaired. A jam's guest
+  still joins without a key.
 - Two paired terminals open a profile of the fixture Navidrome (`tools/dev-server.sh`). One plays, and
   the other sees it, pauses it, mirrors it and moves the music to itself. The server then stops: they
   control each other and sync a profile through their LAN doors. A profile that stops syncing offers no

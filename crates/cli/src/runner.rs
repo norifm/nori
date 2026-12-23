@@ -835,6 +835,7 @@ impl Runner {
         let shown = crate::pairing::SyncShown {
             paired,
             state: s.state(),
+            auth_key: s.auth_key(),
             pairing: s.pairing(),
             devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
             keeps_copy: s.keeps_copy(),
@@ -904,6 +905,12 @@ impl Runner {
                 settings.change(|p| nori_core::settings::StoredPrefs { sync_server: kept.clone(), ..p.clone() });
                 s.settings_changed();
                 prefs_changed(app);
+            }
+            C::AuthKey { typed, pairing } => {
+                if !s.set_auth_key(typed.clone(), nori_host::device_name()) {
+                    app.say(crate::text::auth_key_wrong(), true);
+                    app.overlay = Some(crate::app::Overlay::auth_key(typed, pairing));
+                }
             }
             C::InstallNeeded => {
                 if self.installing {

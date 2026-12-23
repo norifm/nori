@@ -2779,6 +2779,11 @@ pub fn unpair_note() -> &'static str {
     tr("It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.")
 }
 
+/// [`unpair_note`] with an auth key, which a lost device could still get in with.
+pub fn unpair_note_auth_key() -> &'static str {
+    tr("It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.")
+}
+
 pub fn unpair_failed() -> &'static str {
     tr("Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.")
 }
@@ -2801,6 +2806,18 @@ pub fn sync_address() -> &'static str {
 
 pub fn noris_own() -> &'static str {
     tr("nori’s own")
+}
+
+pub fn auth_key() -> &'static str {
+    tr("Auth key")
+}
+
+pub fn auth_key_placeholder() -> &'static str {
+    tr("If your server has one")
+}
+
+pub fn auth_key_wrong() -> &'static str {
+    tr("This isn’t a whole auth key. Check it for typos.")
 }
 
 pub fn keep_copy() -> &'static str {
@@ -2914,6 +2931,11 @@ pub fn pair_room() -> &'static str {
     tr("Make the window bigger to show the QR code.")
 }
 
+/// The sheet's key on a computer in no group, which its owner's sync server alone may let in.
+pub fn pair_own_server_key() -> &'static str {
+    tr("s use your own sync server")
+}
+
 /// The sheet's keys: on this computer's code, while taking one, and on the question.
 pub fn pair_code_keys() -> &'static str {
     tr("y copy link · tab type a code · esc close")
@@ -3006,6 +3028,7 @@ pub fn sync_refused(r: nori_core::sync::Refusal) -> String {
         R::WrongSecret => tr("The sync server didn’t take the encrypted copy."),
         R::Unavailable => tr("The sync server isn’t working right now."),
         R::Invalid => tr("The sync server couldn’t read what nori sent. Restart nori to sync again."),
+        R::AuthKey => tr("The sync server is private. Check its auth key."),
     }
     .into()
 }

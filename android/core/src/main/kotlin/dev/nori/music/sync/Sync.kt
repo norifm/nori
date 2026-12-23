@@ -209,7 +209,7 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
 
     /** Reads again what the flows show. */
     private fun heard() {
-        _paired.value = syncing.state() != SyncState.Idle
+        _paired.value = syncing.inGroup()
         _nearby.value = syncing.nearby()
         _nearbyJams.value = syncing.nearbyJams()
     }

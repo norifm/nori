@@ -91,10 +91,12 @@ impl Session {
         if next.is_none() && rotation.removed != me && rotation.boxes.contains_key(&me) {
             return out;
         }
-        self.removing = None;
         relay.leave(&self.room());
         let group = &mut self.kept.group;
         group.departed.clear();
+        if let Some(home) = self.kept.home.as_mut().filter(|_| next.is_some()) {
+            home.renamed();
+        }
         if let Some(key) = next {
             rotation.keys.remove(&me);
             group.key = key;
@@ -117,23 +119,13 @@ impl Session {
             // The user of this device is told: it would otherwise only stop syncing.
             let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
             self.kept.unpaired = true;
+            self.kept.home = None;
+            self.left_out = rotation.removed != me;
+            group.alone();
             group.unpaired_by = Some(name.clone());
             out.events.push(SyncEvent::Unpaired { name });
-            group.key = GroupKey::new();
-            group.seed = GroupKey::new();
-            group.keep.on = false;
-            group.keep.replaces = None;
-            group.pins.clear();
-            group.seen.clear();
         }
-        self.kept.observed_off = None;
-        self.kept.prior_off.clear();
-        self.peers.clear();
-        self.parts.clear();
-        self.members.clear();
-        self.playing_at.set(None);
-        self.on_server = OnServer::Unknown;
-        self.too_large = false;
+        self.elsewhere_now();
         self.save();
         if !self.kept.unpaired { self.connect(relay); }
         out

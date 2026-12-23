@@ -133,7 +133,7 @@ fn state(sync: &Syncing) -> String {
     let synced: Vec<String> = prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect();
     let mut v = json!({
         "state": state, "refused": refused, "retryMs": retry_ms, "name": crate::session::DEVICE_NAME, "devices": devices, "nearby": nearby, "nearbyJams": jams, "paired": paired, "on": prefs.sync,
-        "server": prefs.sync_server.unwrap_or_default(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
+        "server": prefs.sync_server.unwrap_or_default(), "authKey": sync.auth_key(), "opens": opens, "gives": !prefs.servers.is_empty(), "keepsCopy": sync.keeps_copy(), "offers": offers, "synced": synced,
     });
     match sync.pairing() {
         PairingView::Code { link, short } => v["pairing"] = json!({ "code": link, "short": short }),
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
 }
 
 /// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
-/// pairing, paired, on, server, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
+/// pairing, paired, on, server, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
 /// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
 /// Asks, on a thread of its own, whether Your devices owes the notice after the update; a [`SYNC_MOVED`]
@@ -492,6 +492,19 @@ pub unsafe extern "C" fn nori_ios_sync_server(address: *const c_char) {
     nori_core::door::door(|| {
         let address = c_text(address).trim().to_string();
         change(|p| p.sync_server = Some(address).filter(|a| !a.is_empty()));
+    })
+}
+
+/// The auth key of the sync server the settings name, as typed; blank forgets it. Zero when it is no whole key,
+/// and then nothing changed.
+///
+/// # Safety
+/// `key` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_sync_auth_key(key: *const c_char) -> i32 {
+    nori_core::door::door(|| {
+        let key = c_text(key);
+        SYNC.get().is_some_and(|s| s.set_auth_key(key, crate::session::DEVICE_NAME.into())) as i32
     })
 }
 

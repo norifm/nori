@@ -162,7 +162,8 @@ pub enum Act {
     PairDevice,
     /// Asks before Reset pairing.
     ResetPairing,
-    RemoveDevice(String, String),
+    /// Asks before unpairing the group's device `id`; `auth_key`, this one holds its server's.
+    RemoveDevice { id: String, name: String, auth_key: bool },
     /// Installs the plugins synced profiles need.
     InstallNeeded,
     /// Makes two profiles one on every device.
@@ -995,7 +996,7 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
             detail: text::last_seen(d, s.now_ms),
             button: text::unpair().into(),
             enabled: p.sync,
-            action: Act::RemoveDevice(d.device.clone(), d.name.clone()),
+            action: Act::RemoveDevice { id: d.device.clone(), name: d.name.clone(), auth_key: !s.auth_key.is_empty() },
         }));
     } else {
         devices.push(info(if s.not_restored { text::pairing_not_restored() } else { text::not_paired() }, String::new()));
@@ -1010,27 +1011,33 @@ fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> 
         (false, true) => needed.push(Row::Button { title: text::install().into(), action: Act::InstallNeeded }),
         (false, false) => {}
     }
-    let mut server = sync_server_rows(p);
+    let mut server = sync_server_rows(p, s);
     if p.sync && s.paired {
         server.push(Row::Toggle { switch: Switch::KeepCopy, title: text::keep_copy().into(), detail: text::keep_copy_detail().into(), on: s.keeps_copy, enabled: true });
     }
     [section(text::devices_section(), devices), section(text::plugins_needed(), needed), section(text::sync_server_section(), server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
 }
 
-/// Use a sync server, and while it is on the server's address.
-fn sync_server_rows(p: &StoredPrefs) -> Vec<Row> {
-    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::use_sync_server().into(), detail: String::new(), on: p.sync, enabled: true }];
+/// Use a sync server, and while it is on the server's address and, on one of the user's own, its auth key. In
+/// no group, the switch says how finding one by the key goes.
+fn sync_server_rows(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Row> {
+    let state = if p.sync && !s.paired { text::sync_state(s.state, s.offset_s) } else { String::new() };
+    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::use_sync_server().into(), detail: state, on: p.sync, enabled: true }];
     if p.sync {
         let address = p.sync_server.clone().unwrap_or_default();
         let shown = if address.is_empty() { text::noris_own().to_string() } else { address.clone() };
         rows.push(Row::Text { title: text::sync_address().into(), shown, secret: false, target: Target::SyncServer(address) });
+        if p.sync_server.is_some() {
+            let shown = if s.auth_key.is_empty() { text::auth_key_placeholder().to_string() } else { s.auth_key.clone() };
+            rows.push(Row::Text { title: text::auth_key().into(), shown, secret: false, target: Target::AuthKey { held: s.auth_key.clone(), pairing: false } });
+        }
     }
     rows
 }
 
-/// The first run's pairing page: the sync server's switch and address, under Advanced.
-pub fn setup_pair(p: &StoredPrefs) -> Vec<Section> {
-    vec![section(text::advanced(), sync_server_rows(p))]
+/// The first run's pairing page: the sync server's switch, address and auth key, under Advanced.
+pub fn setup_pair(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
+    vec![section(text::advanced(), sync_server_rows(p, s))]
 }
 
 /// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.
@@ -1339,11 +1346,11 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
             Act::PairDevice => Opened::Pair,
-            Act::RemoveDevice(id, name) => Opened::Overlay(Overlay::Confirm {
+            Act::RemoveDevice { id, name, auth_key } => Opened::Overlay(Overlay::Confirm {
                 scroll: 0,
                 link: None,
                 title: text::unpair_device(&name),
-                lines: vec![text::unpair_note().into()],
+                lines: vec![if auth_key { text::unpair_note_auth_key() } else { text::unpair_note() }.into()],
                 yes: text::unpair().into(),
                 cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(id))),
                 other: None,
@@ -1354,6 +1361,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::KeepApart(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::KeepApart(o))]),
         },
         Row::Text { title, target: Target::SyncServer(address), .. } => Opened::Overlay(Overlay::Input { title, text: address.clone(), secret: false, target: Target::SyncServer(address) }),
+        Row::Text { target: Target::AuthKey { held, .. }, .. } => Opened::Overlay(Overlay::auth_key(held, false)),
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
         Row::Text { title, secret, target, .. } => Opened::Overlay(Overlay::Input { title, text: String::new(), secret, target }),
         Row::Plugin { id, .. } | Row::Offer { id, .. } => Opened::Plugins(PluginPage::Plugin(id)),

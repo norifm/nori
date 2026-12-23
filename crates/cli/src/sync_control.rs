@@ -21,7 +21,7 @@ use nori_host::desktop::Root;
 use nori_host::session::Session;
 
 const HELP: &str = "state, code, take <link>, confirm [keep], join, cancel, devices, device-ids, unpair <id>, reset, keep-copy on|off, profiles, \
-add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, \
+add <name> <url> <user> <password>, files <name> <folder>, set <setting> <value>, rename <name> <new name>, address <name> [<url> all|here], merge, remove <name>, sync on|off, server <url>|-, auth-key <key>|-, \
 foreground on|off, playing on|off, woke, look on|off, nearby, take-nearby <name>, jam-look on|off, jams, open, play <query>, \
 enqueue <query>, like <query>, playlist <name> <query>, remove-row <name> <index>, favorites, playlists, now, output [at], pause, resume, seek <ms>, next, remote watch on|off, remote devices, remote send <name>|* play|pause|next, remote pick <name>|*|here, \
 jam host, jam join <link> [share-server], jam listen on|off, jam view, jam songs, jam search <query>, jam ask <id> <title>, jam accept, jam admins on|off, jam along on|off, jam end, \
@@ -189,6 +189,11 @@ fn run(data: &Path, name: String, reach: Reach) -> Result<(), String> {
                 settings.change(|p| StoredPrefs { sync_server: Some(url.to_string()).filter(|u| u != "-"), ..p.clone() });
                 syncing.settings_changed();
                 format!("server {}", settings.with_prefs(|p| p.sync_server.clone()).flatten().unwrap_or_default())
+            }
+            // As typed, spaces and all; says whether it was a whole key.
+            ["auth-key", typed @ ..] if !typed.is_empty() => {
+                let typed = typed.join(" ");
+                format!("auth-key {}", syncing.set_auth_key(if typed == "-" { String::new() } else { typed }, name.clone()))
             }
             ["foreground", w] => {
                 syncing.foreground(on(Some(w)));

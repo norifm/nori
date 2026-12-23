@@ -8,7 +8,8 @@ nori-sync checkout, or NORI_SYNC_ROOT), with nori-cli --sync instances that have
 It starts the server on a free local port, pairs two devices through it, syncs a profile both ways, stops
 the server and sees both come back when it starts again, and makes a third device meet a full group
 room, which it shows as a refusal. Two more pair both ways round: each shows its code once and takes the
-other's once. Then two paired terminals with a profile of the fixture Navidrome
+other's once. On a server with an auth key, two devices join by the key alone and keep a lost one out. Then
+two paired terminals with a profile of the fixture Navidrome
 (tools/dev-server.sh, on localhost:4533) play and control each other: through the server, and directly
 once the server is gone; a profile that does not sync offers no device. A terminal then hosts a jam there
 that two others join, ask in and leave. An unpaired guest listens through Navidrome's public share
@@ -77,10 +78,20 @@ class Server:
 
     def __init__(self, binary, port, data, members):
         self.binary, self.port, self.data, self.members, self.proc = binary, port, data, members, None
+        self.auth_hash = None
+
+    def new_auth_key(self):
+        """An auth key, which the server asks for from its next start."""
+        made = subprocess.run([self.binary, "auth-key"], capture_output=True, text=True, timeout=10).stdout
+        self.auth_hash = re.search(r"NORI_SYNC_AUTH_HASH=([0-9a-f]{64})", made)[1]
+        return re.search(r"\b(?:[2-9A-Z]{5}-){4}[2-9A-Z]{5}\b", made)[0]
 
     def start(self):
         env = dict(os.environ, NORI_SYNC_BIND="127.0.0.1", NORI_SYNC_PORT=str(self.port), NORI_SYNC_DATA=str(self.data),
                    NORI_SYNC_MAX_MEMBERS=str(self.members), NORI_SYNC_ROOMS_PER_MINUTE="1000")
+        env.pop("NORI_SYNC_AUTH_HASH", None)
+        if self.auth_hash:
+            env["NORI_SYNC_AUTH_HASH"] = self.auth_hash
         self.proc = subprocess.Popen([self.binary], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         up = wait_until("the sync server", 30, lambda: self.answers())
         if not up:
@@ -309,6 +320,7 @@ def main():
         server.stop()
         check_both_ways(cli, server_binary, work, devices)
         check_short(cli, server_binary, work, devices)
+        check_auth_key(cli, server_binary, work, devices)
         check_removal(cli, server_binary, work, devices)
         check_files(cli, server_binary, work, devices)
         if web:
@@ -404,6 +416,69 @@ def check_short(cli, server_binary, work, devices):
         server.stop()
 
 
+def check_auth_key(cli, server_binary, work, devices):
+    """A server with an auth key: it lets nobody in without, a device given it is in the group with no
+    pairing and no other device on, and a lost device is out for good once the key changed."""
+    server = Server(server_binary, free_port(), work / "server-auth", members=4)
+    key = server.new_auth_key()
+    server.start()
+
+    def start(name):
+        device = Device(cli, work / ("auth-" + name), name)
+        devices.append(device)
+        device.ask(f"server http://127.0.0.1:{server.port}")
+        return device
+    try:
+        first = start("First")
+        first.ask("add Home http://music.example admin secret")
+        first.ask("code")
+        check("a private server refuses a device without its key", first.until("the refusal", 20, "pairing", r"Refused \{ reason: Server \{ reason: AuthKey"))
+        first.ask("cancel")
+        check("a mistyped key is told apart", first.ask(f"auth-key {key[:-1]}") == "auth-key false")
+        check("the first device takes the key", first.ask(f"auth-key {key}") == "auth-key true")
+        check("and is on the server", first.until("connected", 20, "state", "Connected"))
+        first.quit()
+        second = start("Second")
+        check("a second one, typing it its own way", second.ask(f"auth-key {typed(key)}") == "auth-key true")
+        check("has the profile while the first is off", second.until("the profile", 20, "profiles", r"^profiles Home$"))
+        first = start("First")
+        check("they see each other", first.until("the second", 20, "devices", r"Second:online") and second.until("the first", 20, "devices", r"First:online"))
+        second.ask("rename Home Music")
+        check("and sync", first.until("the rename", 20, "profiles", r"^profiles Music$"))
+        lost = start("Lost")
+        lost.ask(f"auth-key {key}")
+        check("a third joins too", lost.until("the profile", 20, "profiles", r"^profiles Music$") and first.until("the third", 20, "devices", r"Lost:online"))
+        # Lost: the server gets a new key first, then the devices still here, and one of them unpairs it.
+        server.stop()
+        key = server.new_auth_key()
+        server.start()
+        check("with another key on the server, every device is out", all(d.until("the refusal", 60, "state", r"refused: AuthKey") for d in (first, second, lost)))
+        for d in (first, second):
+            d.ask(f"auth-key {key}")
+        check("those given it are back together", first.until("the second", 30, "devices", r"Second:online") and second.until("the first", 30, "devices", r"First:online"))
+        target = first.until("the lost device's ID", 20, "device-ids", r'([a-zA-Z0-9_-]+) "Lost"')
+        check("one unpairs the lost device", target and first.ask(f"unpair {target[1]}") == "unpair true")
+        check("the other stays", first.until("the lost one gone", 30, "devices", r"^devices Second:online$") and second.until("the lost one gone", 30, "devices", r"^devices First:online$"))
+        first.ask("rename Music Private")
+        check("and goes on syncing", second.until("the rename", 20, "profiles", r"^profiles Private$"))
+        check("the lost one hears none of it", re.search("refused: AuthKey", lost.ask("state")) and lost.ask("profiles") == "profiles Music")
+        third = start("Third")
+        third.ask(f"auth-key {key}")
+        check("a new device finds the group under its new key", third.until("the profile", 20, "profiles", r"^profiles Private$"))
+        if fixture_up():
+            third.ask("set autoFill OFF")
+            third.ask(f"add Fixture {FIXTURE} admin admin")
+            third.ask("open")
+            third.ask("play Long Track 04")
+            link = re.match(r"^jam link (\S+)$", third.ask("jam host"))
+            guest = Device(cli, work / "auth-guest", "Guest")
+            devices.append(guest)
+            check("a jam's guest needs no key", link and guest.ask(f"jam join {link.group(1)}") == "jam joined" and guest.until("the queue", 20, "jam view", r"queue=Long Track 04"))
+            third.ask("jam end")
+    finally:
+        server.stop()
+
+
 def check_removal(cli, server_binary, work, devices):
     """The last device to join removes an offline founder. Restart the relay before either peer returns."""
     server = Server(server_binary, free_port(), work / "remove-server", members=4)
@@ -480,19 +555,23 @@ def check_web(cli, server_binary, work, url, shots):
     play on each other and jam (web/check/jam.mjs)."""
     server = Server(server_binary, free_port(), work / "server-web", members=10)
     server.start()
+    private = Server(server_binary, free_port(), work / "server-web-auth", members=10)
+    key = private.new_auth_key()
+    private.start()
     try:
         if shots:
             Path(shots).mkdir(parents=True, exist_ok=True)
         (work / "music" / "Tour.m3u").write_text("#EXTM3U\nMorning Light.wav\nNight Drive.wav\nSilver Rain.wav\n", encoding="utf-8")
         ran = subprocess.run(
             ["node", str(HERE.parent / "web/check/sync.mjs"), url, cli, f"http://127.0.0.1:{server.port}", *([shots] if shots else [])],
-            env=dict(os.environ, NORI_CHECK_MUSIC=str(work / "music")), timeout=600,
+            env=dict(os.environ, NORI_CHECK_MUSIC=str(work / "music"), NORI_CHECK_PRIVATE=f"http://127.0.0.1:{private.port} {key}"), timeout=600,
         )
         check("the browser pairs and syncs with terminals (web/check/sync.mjs)", ran.returncode == 0)
         ran = subprocess.run(["node", str(HERE.parent / "web/check/jam.mjs"), url, f"http://127.0.0.1:{server.port}"], timeout=900)
         check("two browsers play on each other and jam (web/check/jam.mjs)", ran.returncode == 0)
     finally:
         server.stop()
+        private.stop()
 
 
 def playing(device, where, state):

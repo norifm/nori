@@ -422,7 +422,7 @@
     <string name="settings_sync">Użyj serwera synchronizacji</string>
     <string name="settings_hint_sync">Parowanie, synchronizacja profili między twoimi urządzeniami</string>
     <string name="settings_sync_server">Adres serwera synchronizacji</string>
-    <string name="settings_hint_sync_server">Własny serwer synchronizacji, niestandardowy serwer</string>
+    <string name="settings_hint_sync_server">Własny serwer synchronizacji, niestandardowy serwer, klucz dostępu</string>
     <string name="settings_headphone_sound">Dźwięk w słuchawkach</string>
     <string name="settings_headphone_natural">Naturalny</string>
     <string name="settings_headphone_wide">Szeroki</string>

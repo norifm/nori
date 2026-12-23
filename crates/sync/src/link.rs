@@ -224,6 +224,8 @@ fn group_delay(first_us: i64, position: usize, total: usize) -> i64 {
 /// One sync server, as a [`Relay`]: its rooms, each on a socket of its own.
 pub(crate) struct Link {
     server: String,
+    /// What this device presents to a private server.
+    access: Option<String>,
     sockets: Arc<dyn Sockets>,
     /// Add this to the link's monotonic clock to get Unix time in microseconds.
     unix_offset_us: i64,
@@ -235,11 +237,11 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    /// A link to `server` whose sockets take their ids from `ids`; `now_us` is the owner's clock and
-    /// `unix_us` the Unix time at that moment.
-    pub fn new(server: String, sockets: Arc<dyn Sockets>, ids: Arc<AtomicU64>, now_us: i64, unix_us: i64) -> Link {
+    /// A link to `server`, presenting `access` if it is private, whose sockets take their ids from `ids`;
+    /// `now_us` is the owner's clock and `unix_us` the Unix time at that moment.
+    pub fn new(server: String, access: Option<String>, sockets: Arc<dyn Sockets>, ids: Arc<AtomicU64>, now_us: i64, unix_us: i64) -> Link {
         let state = State { rooms: BTreeMap::new(), ids, heard: Vec::new() };
-        Link { server, sockets, unix_offset_us: unix_us - now_us, now: Mutex::new(now_us), in_view: AtomicBool::new(true), state: Mutex::new(state) }
+        Link { server, access, sockets, unix_offset_us: unix_us - now_us, now: Mutex::new(now_us), in_view: AtomicBool::new(true), state: Mutex::new(state) }
     }
 
     /// The clock moved on to `now_us`: what the link does next is timed from there.
@@ -318,7 +320,7 @@ impl Link {
                 }
             }
             for name in retry {
-                s.connect(&self.server, &name, now, todo);
+                s.connect(self, &name, now, todo);
             }
         });
     }
@@ -335,7 +337,6 @@ impl Link {
 
     /// Connects again the rooms whose wait is over.
     pub fn tick(&self) {
-        let server = self.server.clone();
         let longest = self.longest_wait();
         self.run(|s, now, todo| {
             for room in s.rooms.values_mut() {
@@ -346,7 +347,7 @@ impl Link {
             }
             let due: Vec<RoomName> = s.rooms.iter().filter(|(_, r)| matches!(r.state, RoomState::Scheduled { until } | RoomState::Waiting { until, .. } if until <= now)).map(|(n, _)| n.clone()).collect();
             for name in due {
-                s.connect(&server, &name, now, todo);
+                s.connect(self, &name, now, todo);
             }
         });
     }
@@ -550,6 +551,7 @@ impl Link {
             r.time_requests.clear();
             let held = r.welcomed.take().filter(|(at, _)| now - at >= HELD_US);
             let members = std::mem::take(&mut r.members);
+            let kind = r.kind;
             let code = match &how {
                 Ended::Closed { code } => Code::of(*code),
                 Ended::Dropped => None,
@@ -562,9 +564,11 @@ impl Link {
                 s.lost(&name, members, None);
                 return s.heard.push(Heard::Closed { room: name });
             }
-            let refused = code.and_then(Code::refusal);
+            // A jam's guest needs no key, only the host in the room: out of it, the guest waits as for a server
+            // that cannot be reached.
+            let refused = code.and_then(Code::refusal).filter(|r| *r != Refusal::AuthKey || kind != RoomKind::Jam);
             let wait = match (code, refused, held) {
-                (_, Some(stop @ (Refusal::Version | Refusal::Invalid)), _) => {
+                (_, Some(stop @ (Refusal::Version | Refusal::Invalid | Refusal::AuthKey)), _) => {
                     r.state = RoomState::Stopped(stop);
                     return s.lost(&name, members, Some((room::Asked::Join, stop)));
                 }
@@ -606,13 +610,13 @@ fn time_request(pending: &mut Vec<i64>, now: i64) -> Vec<u8> {
 
 impl State {
     /// Opens a socket for `name`, which was joined.
-    fn connect(&mut self, server: &str, name: &RoomName, now: i64, todo: &mut Vec<Do>) {
+    fn connect(&mut self, link: &Link, name: &RoomName, now: i64, todo: &mut Vec<Do>) {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let r = self.rooms.get_mut(name).expect("joined");
         r.socket = id;
         r.probe = None;
         r.awaiting = None;
-        match room_url(server, name, r.kind) {
+        match room_url(&link.server, name, r.kind, link.access.as_deref()) {
             Some(url) => {
                 r.state = RoomState::Opening;
                 r.active_us = now;
@@ -693,7 +697,7 @@ impl Link {
                 old.close(todo);
             }
             if delay.is_none() {
-                s.connect(&self.server, room, now, todo);
+                s.connect(self, room, now, todo);
             }
         });
     }

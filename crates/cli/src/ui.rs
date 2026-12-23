@@ -3368,7 +3368,7 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
     let qr_w = qr.first().map_or(0, |l| l.width() as u16);
     let w = (qr_w + 6).max(72).min(area.width);
     let iw = w.saturating_sub(4).max(1) as usize;
-    let fits = qr_w + 4 <= area.width && qr.len() as u16 + 16 <= area.height;
+    let fits = qr_w + 4 <= area.width && qr.len() as u16 + 17 <= area.height;
     let mut lines: Vec<Line> = Vec::new();
     let said = |lines: &mut Vec<Line>, words: &str, style: Style| lines.extend(wrap(words, iw).into_iter().map(|l| Line::from(Span::styled(l, style))));
     let tabs = gives && !matches!(now, Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_));
@@ -3465,6 +3465,9 @@ fn pair_sheet(f: &mut Frame, area: Rect, hits: &mut Vec<(Rect, Hit)>, sync: &cra
         }
         Stage::Done => "",
     };
+    if role == Role::Show && !sync.paired && matches!(now, Stage::Code { .. } | Stage::Stopped(_) | Stage::Waiting) {
+        said(&mut lines, crate::text::pair_own_server_key(), t.dim());
+    }
     said(&mut lines, keys, t.dim());
     let r = centred(area, w, lines.len() as u16 + 3);
     let inner = popup(f, r, Span::styled(crate::text::pair_title(), bold().fg(t.ink)), t);
@@ -3889,6 +3892,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             let w = 60.min(area.width);
             let how: Vec<String> = match target {
                 Target::GroupName => wrap(crate::text::new_group_how(), w.saturating_sub(4).max(1) as usize),
+                Target::AuthKey { .. } | Target::OwnServerKey(_) => vec![crate::text::auth_key_placeholder().to_string()],
                 _ => Vec::new(),
             };
             let r = centred(area, w, 3 + how.len() as u16 + u16::from(!how.is_empty()));

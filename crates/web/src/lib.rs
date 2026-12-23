@@ -254,6 +254,12 @@ impl Nori {
         self.sync.settings_changed();
     }
 
+    /// The auth key typed for the sync server the settings name, blank to let go of it; false when it is no
+    /// auth key.
+    pub fn sync_auth_key(&self, key: String) -> bool {
+        self.sync.set_auth_key(key, device_name())
+    }
+
     /// Shows a code to pair this browser into a group; `sync_state` then holds it.
     pub fn sync_code(&self) {
         self.sync.pair_show(device_name());

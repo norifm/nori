@@ -49,6 +49,9 @@ pub enum Refusal {
     WrongSecret,
     /// The server could not run the room or reach its store now; it is tried again later.
     Unavailable,
+    /// The server is private, and this device has no auth key for it or another than its own: not tried again
+    /// until the key changes ([`crate::Syncing::set_auth_key`]) or nori starts again.
+    AuthKey,
     /// The server found what this nori sent invalid, or this nori what the server sent: a bug in one of
     /// them, not tried again until nori starts again.
     Invalid,

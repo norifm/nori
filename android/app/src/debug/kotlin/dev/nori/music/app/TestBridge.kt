@@ -177,6 +177,7 @@ private fun syncCheck(nori: dev.nori.music.Nori, arg: String, value: String, con
             sync.settingsChanged()
             "server $value"
         }
+        "authkey" -> "authkey ${sync.setAuthKey(value, name)}"
         "code" -> { sync.pairShow(name); pairing() }
         "pairing" -> pairing()
         "take" -> "take ${sync.pairTake(value, dev.nori.music.ffi.sync.Came.LINK, name)}"

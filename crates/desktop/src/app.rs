@@ -2810,6 +2810,15 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.sync.pair_show(nori_host::device_name());
         a.pair_shown();
     });
+    on!(sheet.on_own_opened, h, |a| {
+        let ui = a.ui();
+        let sheet = ui.global::<crate::PairSheet>();
+        sheet.set_own_address(a.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default().into());
+        sheet.set_own_key(a.sync.auth_key().into());
+        sheet.set_own_error("".into());
+        sheet.set_own(true);
+    });
+    on!(sheet.on_own_typed, h, |a, address, key| a.own_server_typed(address.trim(), &key));
     on!(sheet.on_close, h, |a| a.pair_close());
     let page = ui.global::<crate::YourDevices>();
     on!(page.on_back, h, |a| a.devices_page(false));
@@ -3165,6 +3174,12 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
             a.settings_shown();
         }
         _ if name == crate::settings::SYNC_SERVER_TYPED => a.sync_server_typed(text.trim()),
+        _ if name == crate::settings::SYNC_AUTH_KEY_TYPED => {
+            if !a.sync.set_auth_key(text.to_string(), nori_host::device_name()) {
+                a.say(words::auth_key_wrong(), true);
+            }
+            a.settings_shown();
+        }
         _ if name.starts_with(crate::settings::SYNC_OFF_THERE) => a.sync_off(&name[crate::settings::SYNC_OFF_THERE.len()..], true),
         _ if name.starts_with(crate::settings::SYNC_OFF_HERE) => a.sync_off(&name[crate::settings::SYNC_OFF_HERE.len()..], false),
         _ if name == crate::settings::ADDRESS_ALL => a.save_form(AfterAdding::Remind, Some(false)),
@@ -10057,6 +10072,19 @@ impl App {
         self.settings_shown();
     }
 
+    /// The pairing sheet's own sync server: its address, and the auth key it lets this computer in with. A
+    /// mistyped key stays to be corrected.
+    fn own_server_typed(&mut self, address: &str, key: &str) {
+        self.sync_server_typed(address);
+        let taken = self.sync.set_auth_key(key.to_string(), nori_host::device_name());
+        let ui = self.ui();
+        let sheet = ui.global::<crate::PairSheet>();
+        sheet.set_own_error(if taken { "" } else { words::auth_key_wrong() }.into());
+        sheet.set_own(!taken);
+        self.settings_shown();
+        self.pair_shown();
+    }
+
     /// Sync this profile off for profile `id`; `elsewhere`, it is removed from the other devices too.
     fn sync_off(&mut self, id: &str, elsewhere: bool) {
         self.sync.sync_off(id.to_string(), elsewhere);
@@ -10092,6 +10120,7 @@ impl App {
         crate::settings::SyncFacts {
             paired,
             state: self.sync.state(),
+            auth_key: self.sync.auth_key(),
             devices: self.group_devices(),
             keeps_copy: self.sync.keeps_copy(),
             offers: self.sync.offers(),
@@ -10127,6 +10156,8 @@ impl App {
         let ui = self.ui();
         let sheet = ui.global::<crate::PairSheet>();
         sheet.set_pasted("".into());
+        sheet.set_own(false);
+        sheet.set_own_offered(!paired);
         sheet.set_open(true);
         self.pair_shown();
     }
@@ -11136,7 +11167,7 @@ impl App {
                 let Some(device) = self.group_devices().into_iter().find(|d| d.device == id) else {
                     return;
                 };
-                self.ask_sheet(&words::unpair_device(&device.name), words::unpair_note(), &format!("sync-unpair:{id}"), words::unpair(), None, false);
+                self.ask_sheet(&words::unpair_device(&device.name), if self.sync.auth_key().is_empty() { words::unpair_note() } else { words::unpair_note_auth_key() }, &format!("sync-unpair:{id}"), words::unpair(), None, false);
             }
             Some(Act::ResetPairing) => {
                 if self.sync.reset_notice().is_none() {
@@ -11149,6 +11180,10 @@ impl App {
                 let address = self.root.app.settings.current().and_then(|p| p.sync_server).unwrap_or_default();
                 self.ask_sheet(words::sync_address(), "", crate::settings::SYNC_SERVER_TYPED, words::save(), Some(&address), false);
                 self.ui().set_ask_placeholder(words::noris_own().into());
+            }
+            Some(Act::SyncAuthKey) => {
+                self.ask_sheet(words::auth_key(), "", crate::settings::SYNC_AUTH_KEY_TYPED, words::save(), Some(&self.sync.auth_key()), false);
+                self.ui().set_ask_placeholder(words::auth_key_placeholder().into());
             }
             Some(Act::InstallNeeded) => self.install_needed(),
             Some(Act::Merge(a, b)) => {
@@ -18876,6 +18911,51 @@ pub(crate) mod tests {
         assert!(shown(&ui, "This code ran out.") && !shown(&ui, "Copy link"));
         click(&ui, "New code");
         assert_eq!(*heard.borrow(), ["copy", "join", "restart"]);
+    }
+
+    /// A computer in no group may join by its owner's sync server alone: under its code, the address and the
+    /// auth key; a mistyped key stays with its error, and Cancel goes back to the code.
+    #[test]
+    fn the_pair_sheet_asks_for_the_users_own_sync_server() {
+        use i_slint_backend_testing::ElementHandle;
+        testing_platform();
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+        let heard = hear_sheet(&ui);
+        let sheet = ui.global::<crate::PairSheet>();
+        let (h, weak) = (heard.clone(), ui.as_weak());
+        sheet.on_own_opened(move || {
+            h.borrow_mut().push("own".into());
+            weak.unwrap().global::<crate::PairSheet>().set_own(true);
+        });
+        let h = heard.clone();
+        sheet.on_own_typed(move |address, key| h.borrow_mut().push(format!("{address} {key}")));
+        let mut pair = crate::pairing::Sheet::new(crate::pairing::Role::Show);
+        let code = nori_core::sync::PairingView::Code { link: "nori://pair#v=1&s=aHR0cHM6Ly9zeW5jLm5vcmlmbS5jb20&r=room&l=lock&n=RGVzaw&p=a&e=1".into(), short: Some("K7M-2QX-9HD".into()) };
+        pair.fill(&ui, &code);
+        sheet.set_open(true);
+        ui.show().unwrap();
+        assert!(!shown(&ui, "Use your own sync server"), "a computer in a group has its server");
+        sheet.set_own_offered(true);
+        shot(&ui, "pair-own-offered");
+        click(&ui, "Use your own sync server");
+        assert!(shown(&ui, "Save") && !shown(&ui, "Copy link"), "the form stands in the code's place");
+        sheet.set_own_address("https://sync.example".into());
+        sheet.set_own_key("34567-89ABC".into());
+        click(&ui, "Save");
+        sheet.set_own_error(words::auth_key_wrong().into());
+        shot(&ui, "pair-own-wrong");
+        assert!(shown(&ui, words::auth_key_wrong()));
+        let pane = ui.global::<crate::OverPage>().get_dialog();
+        let save = ElementHandle::find_by_accessible_label(&ui, "Save").last().unwrap();
+        assert!(save.absolute_position().y + save.size().height + 12.0 <= pane.y + pane.height, "the buttons stay inside the sheet under the error");
+        click(&ui, "Cancel");
+        assert!(!sheet.get_own() && shown(&ui, "Copy link"), "back on the code");
+        assert_eq!(*heard.borrow(), ["own", "https://sync.example 34567-89ABC"], "Cancel closed only the form");
+        // Let in by the key, or asked to join meanwhile: the question shows over the form.
+        sheet.set_own(true);
+        pair.fill(&ui, &nori_core::sync::PairingView::Join { name: "MacBook".into(), words: ["acorn", "bison", "cedar"].map(String::from).to_vec() });
+        assert!(shown(&ui, "Join MacBook’s devices?"));
     }
 
     /// Sync this profile off on a profile the other devices have: the ask sheet's second answer keeps it

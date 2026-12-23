@@ -1274,6 +1274,7 @@
     <string name="sync_reset_text">Your other devices keep their data and stop syncing with this one.</string>
     <string name="sync_remove_title">Unpair %1$s?</string>
     <string name="sync_remove_note">It stops syncing and keeps the sign-ins it has. If the device is lost, change those passwords.</string>
+    <string name="sync_remove_note_auth_key">It stops syncing and keeps the sign-ins it has. If the device is lost, first give your sync server a new auth key, then change those passwords.</string>
     <string name="sync_remove_failed">Couldn’t unpair. Check your connection and update nori on your other devices. If you run your own sync server, update it too.</string>
     <string name="sync_reset_confirm">Unpair</string>
     <string name="sync_online">Online</string>
@@ -1282,6 +1283,11 @@
     <string name="sync_section_devices">Devices</string>
     <string name="sync_section_server">Sync server</string>
     <string name="sync_server_placeholder">nori’s own</string>
+    <string name="sync_server_own">Use your own sync server</string>
+    <!-- A self-hosted sync server's key, printed by the server: every device that has it syncs. -->
+    <string name="sync_auth_key">Auth key</string>
+    <string name="sync_auth_key_placeholder">If your server has one</string>
+    <string name="sync_auth_key_wrong">This isn’t a whole auth key. Check it for typos.</string>
     <string name="sync_keep_copy">Keep an encrypted copy</string>
     <string name="sync_keep_copy_detail">Only your devices can read it</string>
     <string name="sync_section_install">Plugins your profiles need</string>
@@ -1298,6 +1304,7 @@
     <string name="sync_refused_secret">The sync server didn’t take the encrypted copy.</string>
     <string name="sync_refused_unavailable">The sync server isn’t working right now.</string>
     <string name="sync_refused_invalid">The sync server couldn’t read what nori sent. Restart nori to sync again.</string>
+    <string name="sync_refused_auth_key">The sync server is private. Check its auth key.</string>
     <!-- What happened in the group, as the app's notice. -->
     <string name="sync_new_device">New device paired: %1$s</string>
     <string name="sync_device_left">%1$s stopped syncing with this device.</string>

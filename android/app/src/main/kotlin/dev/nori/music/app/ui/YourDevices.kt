@@ -78,7 +78,7 @@ fun YourDevices(settings: SettingsViewModel) {
         NoriDialog(removing, { removing = null }) { d ->
             AlertCard(
                 title = { Text(say.syncRemoveTitle(d.name)) },
-                text = { Text(say.syncRemoveNote) },
+                text = { Text(say.syncRemoveNote(v.authKey.isNotEmpty())) },
                 confirmButton = {
                     TextAction(say.syncResetConfirm, {
                         removing = null
@@ -126,8 +126,8 @@ internal fun SyncUpgradeNotice(vm: SyncViewModel = viewModel()) {
 }
 
 /**
- * Use a sync server and its address, kept on Done and when the page is left; paired, the kept copy's switch.
- * Your devices has it, and the first run's last page.
+ * Use a sync server, its address and, on a server of one's own, its auth key, kept on Done and when the page
+ * is left; paired, the kept copy's switch. Your devices has it, the first run's last page, and Pair a device.
  */
 @Composable
 fun SyncServerCard(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) {
@@ -135,13 +135,27 @@ fun SyncServerCard(vm: SyncViewModel, v: dev.nori.music.app.vm.SyncView) {
         val status = listOfNotNull(say.syncState(v.state), v.groupOrigin).joinToString(" · ")
         Toggle(say.syncOn, status, v.on, key = settingKey(say.syncOn)) { vm.setOn(it) }
         var address by remember(v.server) { mutableStateOf(v.server) }
-        val typed by androidx.compose.runtime.rememberUpdatedState(address)
-        androidx.compose.runtime.DisposableEffect(vm) { onDispose { vm.setServer(typed) } }
+        var key by remember(v.authKey) { mutableStateOf(v.authKey) }
+        val wrong by vm.wrongKey.collectAsStateWithLifecycle()
+        // nori's own server has no key.
+        val keyed = address.isNotBlank()
+        val keep by androidx.compose.runtime.rememberUpdatedState { vm.setServer(address, key.takeIf { keyed && it != v.authKey }) }
+        androidx.compose.runtime.DisposableEffect(vm) { onDispose { keep() } }
         GroupField(
             address, { address = it }, Modifier.testTag("sync-server").spotlight(settingKey(say.syncServer)), label = say.syncServer, stacked = true,
-            placeholder = say.syncServerPlaceholder, enabled = v.on, divider = v.paired,
+            placeholder = say.syncServerPlaceholder, enabled = v.on, divider = v.paired || keyed,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
-            onDone = { vm.setServer(address) },
+            onDone = { keep() },
+        )
+        if (keyed) GroupField(
+            key, { key = it }, Modifier.testTag("sync-auth-key"), label = say.syncAuthKey, stacked = true,
+            placeholder = say.syncAuthKeyPlaceholder, enabled = v.on, divider = v.paired,
+            supporting = say.syncAuthKeyWrong.takeIf { key.isNotEmpty() && key == wrong },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters, autoCorrectEnabled = false,
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+            ),
+            onDone = { keep() },
         )
         if (v.paired) Toggle(say.syncKeepCopy, say.syncKeepCopyDetail, v.keepsCopy, divider = false) { vm.keepCopy(it) }
     }
@@ -220,6 +234,7 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         if (shows != null) {
             GroupLabel(say.syncSectionCode)
             CodeCard(shows) { vm.showCode() }
+            OwnServer(vm)
         } else if (role != PairRole.SHOWS && !agreed) {
             GroupCard(Modifier.padding(top = 8.dp)) {
                 GroupRow(say.syncShowCode, { taking = null; vm.showCode() }, Modifier.testTag("show-code"), icon = kindIcon(vm.kind), divider = false)
@@ -249,6 +264,18 @@ fun PairDevice(done: () -> Unit = LocalNav.current::back) {
         }
         Spacer(Modifier.height(Space.section + LocalChromeInset.current))
     }
+}
+
+/** In no group, this device may join by its owner's sync server alone: a tap from the code; open once that server wants its key. */
+@Composable
+private fun OwnServer(vm: SyncViewModel) {
+    val v by vm.view.collectAsStateWithLifecycle()
+    if (!v.read || v.paired) return
+    var open by rememberSaveable { mutableStateOf(false) }
+    if (open || v.server.isNotEmpty()) {
+        GroupLabel(say.syncSectionServer)
+        SyncServerCard(vm, v)
+    } else TextAction(say.syncServerOwn, { open = true }, Modifier.padding(start = Space.gutter - 12.dp, top = 8.dp).testTag("own-server"))
 }
 
 /** This device's code: the QR code on white, the code to type under it, how long it works and Copy link; ran out, a new one. */
