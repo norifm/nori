@@ -15,7 +15,7 @@
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { sources } from "../state/sources.svelte";
-  import { goItem, href, itemHref, itemKey } from "../state/route.svelte";
+  import { goItem, href, itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Album, Artist, LibraryFilter } from "../state/types";
   import { W } from "../words";
@@ -51,7 +51,8 @@
   const shown = $derived(kept.rows);
 
   /** The artist picked, by `itemKey`. */
-  let picked = $state<string | null>(null);
+  let picked = $state<string | null>(keptPart<string>("picked") ?? null);
+  $effect(() => keepPart("picked", picked));
   /** The artist on the right: the one picked while it is listed, else the first listed. */
   const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
   const near = new Near(() => shown.length, "li[data-piece]", () => (chosen ? [shown.indexOf(chosen)] : []));

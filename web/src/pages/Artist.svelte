@@ -4,6 +4,7 @@
   // releases by kind as the core grouped them (`release_groups`), a shelf each; then the songs its provider
   // lists, and its about part (the core's `ArtistAbout`): the biography with where to read on, and the similar
   // artists at its foot. Its head shows at once from what the card that opened it knew (`known`).
+  import { slide } from "svelte/transition";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
@@ -13,6 +14,7 @@
   import { itemKey } from "../state/route.svelte";
   import type { Album, Artist, Song } from "../state/types";
   import { W } from "../words";
+  import { motion, still } from "../ui/motion";
   import ArtistHead from "../ui/ArtistHead.svelte";
   import Cards from "../ui/Cards.svelte";
   import Page from "../ui/Page.svelte";
@@ -90,7 +92,7 @@
     </div>
     <Reads ready={!!data || !!page.error} reading="Artist" known />
     {#if about?.biography || links.length}
-      <div class="about">
+      <div class="about" in:slide={{ duration: still() ? 0 : motion.moveMs }}>
         {#if about?.biography}<p class="bio" class:open bind:this={bio}>{about.biography}</p>{/if}
         <div class="links">
           {#if longer || open}<button class="text-action" onclick={() => (open = !open)}>{open ? W.less : W.more}</button>{/if}

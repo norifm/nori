@@ -10,7 +10,7 @@
   import { ask } from "../rpc";
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
-  import { go } from "../state/route.svelte";
+  import { go, keepPart, keptPart } from "../state/route.svelte";
   import type { LibraryFacets, LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
@@ -22,9 +22,10 @@
   let { sort: named = "", scope, top = "albums", lead }: { sort?: string; scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
   type Order = { names: string[]; name: string; reversed: boolean; way: string };
   let order = $state<Order>();
-  let favorites = $state(false);
+  const left = keptPart<{ favorites: boolean; metaFilter: LibraryFilter }>("filter");
+  let favorites = $state(left?.favorites ?? false);
   let filter = $state("");
-  let metaFilter = $state<LibraryFilter>({});
+  let metaFilter = $state<LibraryFilter>(left?.metaFilter ?? {});
   let facets = $state<LibraryFacets | null>(null);
   let filterOpen = $state(false);
   $effect(() => {
@@ -35,11 +36,22 @@
     });
     return () => { gone = true; };
   });
-  // The filter and its choices are the profile's: another opened, the filter goes and they are read again.
+  // The filter is the profile's: another opened, it goes and its choices are read again.
+  let of = library.opened;
   $effect.pre(() => {
-    void library.opened;
+    if (library.opened === of) return;
+    of = library.opened;
     metaFilter = {};
     facets = null;
+  });
+  $effect(() => keepPart("filter", { favorites, metaFilter: $state.snapshot(metaFilter) }));
+  /** The grid has its first albums. */
+  let listed = $state(false);
+  // What the Filter offers takes looking through the whole index: after the list, which waits for nothing else.
+  const due = $derived(listed || filterOpen);
+  $effect(() => {
+    void library.opened;
+    if (!due || facets) return;
     let gone = false;
     void ask<string>("library_facets", true, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
     return () => {
@@ -59,7 +71,7 @@
 
 <Page bind:find={filter} findLabel={W.findIn(W.albums)} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
   {#if sort}
-    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
+    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top} onlisted={() => (listed = true)}>
       {#snippet head()}
         <div class="bar list-bar">
           <SortButton name={sort} {way} orders={order?.names ?? []} labels={W.albumSorts} {choose} />

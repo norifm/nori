@@ -65,6 +65,29 @@ route.read();
 // be the one leaving it.
 history.scrollRestoration = "manual";
 let keeping: ReturnType<typeof setTimeout> | undefined;
+
+// What a page keeps of itself besides, by its parts' names (what Find holds, a filter, the artist picked), on the
+// same entry: Back and a reload find it. Not another profile's, told by how often one opened in this tab.
+const ERA = "nori-era";
+const era = () => {
+  try {
+    return sessionStorage.getItem(ERA) ?? "0";
+  } catch {
+    return "0";
+  }
+};
+const keptParts = (): Record<string, unknown> => {
+  const own = (history.state as { own?: { era: string; parts: Record<string, unknown> } } | null)?.own;
+  return own?.era === era() ? own.parts : {};
+};
+let parts = keptParts();
+/** Part `name` as the page now shown was left with it; none as it opens anew. */
+export const keptPart = <T>(name: string) => parts[name] as T | undefined;
+/** Keeps `value`, plain data, as part `name` of the page shown. */
+export function keepPart(name: string, value: unknown) {
+  parts = { ...parts, [name]: value };
+  keepSoon();
+}
 function keepNow() {
   clearTimeout(keeping);
   keeping = undefined;
@@ -73,7 +96,7 @@ function keepNow() {
   const focused = document.activeElement;
   const item = focused instanceof HTMLElement && main.contains(focused) ? [...main.querySelectorAll(ITEM)].indexOf(focused) : -1;
   try {
-    history.replaceState({ ...history.state, scroll: main.scrollTop, item, place: item >= 0 ? placeInLong(focused!) : undefined }, "");
+    history.replaceState({ ...history.state, scroll: main.scrollTop, item, place: item >= 0 ? placeInLong(focused!) : undefined, own: { era: era(), parts } }, "");
   } catch {
     // A browser's cap on how often an entry changes: the next keeps it.
   }
@@ -112,6 +135,7 @@ addEventListener("hashchange", () => {
   // What was pending was the page left's, kept on its entry already at the press that left it.
   clearTimeout(keeping);
   keeping = undefined;
+  parts = keptParts();
   route.read();
   const kept = history.state as { scroll?: number; item?: number; place?: string } | null;
   if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.place);
@@ -144,6 +168,12 @@ function open(to: string) {
 /** Another profile opened: its Home, as a new step, so Forward finds none of the last profile's pages. */
 export function startOver() {
   route.librarySection = "";
+  try {
+    sessionStorage.setItem(ERA, String(Number(era()) + 1));
+  } catch {
+    // No storage: nothing kept is found again.
+  }
+  parts = {};
   history.pushState(null, "", href("home"));
   route.read();
   scrollTo(0, 0);

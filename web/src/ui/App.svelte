@@ -9,7 +9,7 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
-  import { ask, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
+  import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
@@ -359,6 +359,11 @@
       facts.elsewhere = true;
       phase = "elsewhere";
       return;
+    }
+    if (facts.stored === false) {
+      ui.say(W.storesNothing, 10_000);
+      // The one worker holds all there is: moved to later, the player would start signed out.
+      await playerUp().catch(() => {});
     }
     const invitation = location.pathname === "/jam" ? location.href : null;
     const sharedLink = location.pathname === "/share" ? location.href : null;

@@ -10,11 +10,12 @@
   // If the read failed, it says why, and `again` reads it anew: on a press, and as the browser is back online. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { ask, Elsewhere, playerUp } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { library, shown } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
+  import { keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
   import type { Failure } from "../errors";
@@ -27,6 +28,12 @@
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
   let { title = "", back = false, narrow = false, libraryPage = false, section, find = $bindable(), findLabel, error, again, ready = true, sketch = "Genres", inner = false, lead, head, children }: { title?: string; back?: boolean; narrow?: boolean; libraryPage?: boolean; section?: string; find?: string; findLabel?: string; error?: Failure | string; again?: () => void; ready?: boolean; sketch?: string; inner?: boolean; lead?: Snippet; head?: Snippet; children: Snippet } = $props();
+  // Found again on Back as it was left.
+  const LOOKED = "find";
+  if (untrack(() => find) === "" && keptPart<string>(LOOKED)) find = keptPart<string>(LOOKED);
+  $effect(() => {
+    if (find !== undefined) keepPart(LOOKED, find);
+  });
   const heading = $derived(section ? W.library : title);
   const looksIn = $derived(findLabel ?? W.findIn(section ? W.librarySections[section] : title));
   const waiting = $derived(libraryPage || section ? remote.libraryWaits : null);

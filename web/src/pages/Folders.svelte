@@ -2,11 +2,12 @@
   // Music folders as a two-pane file explorer on wide windows (collapsible directory tree on the left,
   // breadcrumbs, subfolders and songs on the right), and a drill-down list on phones. Folder-level
   // playback and queue actions live in the right-click / long-press context menu.
+  import { untrack } from "svelte";
   import { read, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { folderMark } from "../state/menus";
-  import { itemHref, itemKey } from "../state/route.svelte";
+  import { itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Directory, Folder } from "../state/types";
   import { W } from "../words";
@@ -23,7 +24,7 @@
   const ordered = (items: Folder[]) => reversed ? [...items].reverse() : items;
   const roots = $derived(ordered(page.data ?? []));
   let find = $state("");
-  let reversed = $state(false);
+  let reversed = $state(keptPart<{ reversed: boolean }>("folders")?.reversed ?? false);
   /** The tree's list, for the arrows to step through its folders. */
   let tree = $state<HTMLUListElement>();
   /** The row of the folder holding the tree's row `i`, or -1 at the top. */
@@ -34,7 +35,8 @@
   const kept = found(() => roots, (f) => [f.name], () => find);
 
   let loaded = $state<Record<string, Directory>>({});
-  let expanded = $state<Record<string, boolean>>({});
+  const left = keptPart<{ trail: Folder[]; expanded: Record<string, boolean>; reversed: boolean }>("folders");
+  let expanded = $state<Record<string, boolean>>(left?.expanded ?? {});
   let loading = $state<Record<string, boolean>>({});
   /** The folder read ahead now, and those a read ahead could not read (they keep their arrow). */
   let ahead = $state<string | null>(null);
@@ -45,7 +47,8 @@
   /** How long the tree is left alone before folders are read ahead: a folder opened right after another
    * is unfolded finds the server free, not reading the one before it. */
   const AHEAD_AFTER_MS = 1000;
-  let trail = $state<Folder[]>([]);
+  let trail = $state<Folder[]>(left?.trail ?? []);
+  $effect(() => keepPart("folders", { trail: $state.snapshot(trail), expanded: $state.snapshot(expanded), reversed }));
   let folderError = $state<string | null>(null);
 
   const keyOf = (f: Folder) => itemKey(f.id, f);
@@ -135,6 +138,8 @@
     if (next) fetchDir(next, true);
   });
 
+  let reopened = false;
+
   function findPath(targetKey: string): Folder[] | null {
     const seen = new Set<string>();
     function walk(node: Folder, path: Folder[]): Folder[] | null {
@@ -195,6 +200,12 @@
       return;
     }
     const rootKey = trail[0] ? keyOf(trail[0]) : null;
+    // Come back to: the folders open then, read again.
+    if (!reopened && left?.trail.length && roots.some((r) => keyOf(r) === rootKey)) {
+      reopened = true;
+      untrack(() => trail.forEach((f) => fetchDir(f)));
+      return;
+    }
     if (!rootKey || !roots.some((r) => keyOf(r) === rootKey)) {
       loaded = {};
       expanded = {};

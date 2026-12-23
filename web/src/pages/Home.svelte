@@ -62,6 +62,7 @@
   $effect(() => {
     void route.visit;
     void library.rev;
+    void looks.day;
     void looks.rev;
     let gone = false;
     const read = async (warm: boolean) => {
