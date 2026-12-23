@@ -928,7 +928,7 @@ fn pair_gate(a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) -> Verdict {
 /// reach a compatible key within two semitones.
 fn key_shift(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
     if a.key_confidence.min(b.key_confidence) < KEY_MIN_CONFIDENCE {
-        return None;
+        return notes_shift(a, b);
     }
     camelot_dist(a, b).filter(|d| *d >= KEY_CLASH)?;
     [1, -1, 2, -2]
@@ -938,13 +938,45 @@ fn key_shift(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
         .map(|(s, _)| s)
 }
 
+/// The same by the notes the two ends play, where a key is not sure: the shift that makes two that rub go together.
+fn notes_shift(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
+    let (tail, head) = (&a.tail.as_ref()?.harmony, &b.head.as_ref()?.harmony);
+    let own = harmony_fit(tail, head).filter(|&f| f < NOTES_RUB)?;
+    [1, -1, 2, -2]
+        .into_iter()
+        .filter_map(|st| Some((st, harmony_fit(tail, &transposed_notes(head, st))? - NOTES_SHIFT_COST * f64::from(i32::abs(st)))))
+        .max_by(|x, y| x.1.total_cmp(&y.1))
+        .filter(|&(_, fit)| fit >= NOTES_AGREE && fit - own >= NOTES_AGREE)
+        .map(|(st, _)| st)
+}
+
+/// Twelve notes from C, `st` semitones up.
+fn transposed_notes(notes: &[f32], st: i32) -> Vec<f32> {
+    let n = notes.len() as i32;
+    (0..n).map(|i| notes[(i - st).rem_euclid(n) as usize]).collect()
+}
+
+/// `b` as it plays `st` semitones up: its key and its opening's notes.
+fn transposed(b: &TrackAnalysis, st: i32) -> TrackAnalysis {
+    let mut keyed = TrackAnalysis { key: transposed_key(b.key, st), ..b.clone() };
+    if let Some(head) = &mut keyed.head {
+        head.harmony = transposed_notes(&head.harmony, st);
+    }
+    keyed
+}
+
+/// What two ends moved into one key have in common at least ([`harmony_fit`]), about two steps on the Camelot wheel, and
+/// what a further shift has to win by.
+const NOTES_AGREE: f64 = 0.3;
+const NOTES_SHIFT_COST: f64 = 0.05;
+
 /// Beats of the incoming song a key shift takes to glide back per semitone: slowly enough not to sound like a sag.
 const KEY_RAMP_BEATS: f64 = 32.0;
 
 /// Play in a compatible key only when the return to the recorded pitch fits before the first
-/// line. It starts after the tail and follows the incoming deck's clock through loops and bends.
-fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> bool {
-    let Some(ramp_ms) = key_returns(p, st, b, duration) else { return false };
+/// line, except in a DJ's mix. It starts after the tail and follows the incoming deck's clock through loops and bends.
+fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64, style: MixStyle) -> bool {
+    let Some(ramp_ms) = key_returns(p, st, b, duration, style) else { return false };
     p.in_key = Some(KeyShift { semitones: st as f32, ramp_ms });
     p.reason += &format!(", in key: {st:+} semitone{}", if st.abs() == 1 { "" } else { "s" });
     true
@@ -952,7 +984,7 @@ fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> 
 
 /// How long the incoming song takes to glide back from `st` semitones off after `p`, ms, where it is back in its
 /// own key in time ([`in_key`]).
-fn key_returns(p: &TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) -> Option<i64> {
+fn key_returns(p: &TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64, style: MixStyle) -> Option<i64> {
     if !b.bpm.is_finite() || b.bpm <= 0.0 {
         return None;
     }
@@ -962,7 +994,14 @@ fn key_returns(p: &TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64) ->
     // outgoing cue is known the engine can end the glide earlier if it needs to.
     let ending = Ending::of(b, duration);
     let reserve = (duration / 3).min(60_000);
-    if sings_before(b, restored) || ending.skipped(restored + bar_ms(b)) < reserve as f64 {
+    if ending.skipped(restored + bar_ms(b)) < reserve as f64 {
+        return None;
+    }
+    // A thirtieth of a semitone a beat is not heard, sung or not, and a DJ's mix in one key is worth it.
+    if style == MixStyle::Dj {
+        return Some(ramp_ms);
+    }
+    if sings_before(b, restored) {
         return None;
     }
     // A synth can play in the matched key, but a slow bend back to
@@ -1141,10 +1180,10 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
         Ok(m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
-        let keyed = TrackAnalysis { key: transposed_key(b.key, st), ..b.clone() };
+        let keyed = transposed(b, st);
         let v = pair_gate(a, &keyed, room.out_dur);
         if let Ok(mut m) = matched(&keyed, if v.clash { v.cause } else { v.short_cause }) {
-            if in_key(&mut m.plan, st, b, room.in_dur) {
+            if in_key(&mut m.plan, st, b, room.in_dur, s.style) {
                 return Ok(m);
             }
         }
@@ -1575,7 +1614,7 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>
             return;
         }
         // A song in a matched key stays in it to the end of the mix: not past where it can still glide back in time.
-        if p.in_key.is_some_and(|k| key_returns(&tailed, k.semitones as i32, b, room.in_dur).is_none()) {
+        if p.in_key.is_some_and(|k| key_returns(&tailed, k.semitones as i32, b, room.in_dur, s.style).is_none()) {
             return;
         }
     }
@@ -4415,18 +4454,35 @@ mod tests {
     }
 
     #[test]
+    fn notes_that_rub_are_moved_together() {
+        let scale = |root: usize| -> Vec<f32> { (0..12).map(|i| if [0, 2, 4, 5, 7, 9, 11].contains(&((i + 12 - root) % 12)) { 1.0 } else { 0.1 }).collect() };
+        let song = |root: usize| {
+            let edge = Edge { harmony: scale(root), ..Edge::default() };
+            TrackAnalysis { key_confidence: 0.0, tail: Some(edge.clone()), head: Some(edge), ..track(120.0) }
+        };
+        // C against F sharp, as far apart as two scales are: a semitone brings it to F or G, next to it.
+        assert_eq!(key_shift(&song(0), &song(6)).map(i32::abs), Some(1));
+        assert!(camelot_dist(&song(0), &song(6)).is_some() && camelot_dist(&song(0), &transposed(&song(6), key_shift(&song(0), &song(6)).unwrap())).is_none());
+        // The same notes, or neighbours: nothing to move.
+        assert_eq!((key_shift(&song(0), &song(0)), key_shift(&song(0), &song(7))), (None, None));
+    }
+
+    #[test]
     fn a_key_change_finishes_before_the_first_line() {
         let a = profiled(track(120.0), band);
         let b = |vocal_start_ms| sung_bars(TrackAnalysis { key: camelot(6, false), vocal_start_ms, vocal_end_ms: 225_000, ..track(120.0) });
-        for s in [dj(), AutoMixSettings::default()] {
-            let long = plan(Some(&a), Some(&b(90_000)), 240_000, 240_000, &s);
-            let ramp = long.in_key.expect("instrumental intro has room for a key change").ramp_ms;
-            let ends = long.in_start_ms + long.in_song_ms(long.duration_ms as f64) as i64;
-            let first = ends + ramp / 2;
-            let p = plan(Some(&a), Some(&b(first)), 240_000, 240_000, &s);
-            assert!(p.kind.beat_matched(), "{}", p.reason);
-            assert!(p.in_key.is_none_or(|k| p.in_start_ms as f64 + p.in_song_ms((p.duration_ms + k.ramp_ms) as f64) <= first as f64), "the key glides under the voice at {first}: {p:?}");
-        }
+        let s = AutoMixSettings::default();
+        let long = plan(Some(&a), Some(&b(90_000)), 240_000, 240_000, &s);
+        let ramp = long.in_key.expect("instrumental intro has room for a key change").ramp_ms;
+        let ends = long.in_start_ms + long.in_song_ms(long.duration_ms as f64) as i64;
+        let first = ends + ramp / 2;
+        let p = plan(Some(&a), Some(&b(first)), 240_000, 240_000, &s);
+        assert!(p.kind.beat_matched(), "{}", p.reason);
+        assert!(p.in_key.is_none_or(|k| p.in_start_ms as f64 + p.in_song_ms((p.duration_ms + k.ramp_ms) as f64) <= first as f64), "the key glides under the voice at {first}: {p:?}");
+        // A DJ lets it go under the voice, no faster.
+        let p = plan(Some(&a), Some(&b(40_000)), 240_000, 240_000, &dj());
+        let shift = p.in_key.expect(&p.reason);
+        assert!(shift.ramp_ms as f64 >= shift.semitones.abs() as f64 * KEY_RAMP_BEATS * 500.0 - 1.0, "{p:?}");
     }
 
     #[test]
@@ -4435,10 +4491,10 @@ mod tests {
         let hook = |at| profiled(track(120.0), |i| BarProfile { voice: if i == at { 0.8 } else { 0.0 }, ..band(i) });
         // The pitch returns over bars 4 through 11. The lead can play
         // before or after that return at a steady pitch.
-        assert!(!in_key(&mut p, 1, &hook(4), 240_000));
+        assert!(!in_key(&mut p, 1, &hook(4), 240_000, MixStyle::Smooth));
         assert!(p.in_key.is_none());
-        assert!(in_key(&mut p, 1, &hook(3), 240_000));
-        assert!(in_key(&mut p, 1, &hook(12), 240_000));
+        assert!(in_key(&mut p, 1, &hook(3), 240_000, MixStyle::Smooth));
+        assert!(in_key(&mut p, 1, &hook(12), 240_000, MixStyle::Smooth));
     }
 
     #[test]
@@ -4446,8 +4502,8 @@ mod tests {
         let p = blank(TransitionKind::FilterRide, 228_000, 0, 12_000, String::new());
         let b = track(120.0);
         // A two-semitone glide ends at 44 s. The next mix can already need the ending at 36 s.
-        assert_eq!(key_returns(&p, 2, &b, 54_000), None);
-        assert_eq!(key_returns(&p, 2, &b, 240_000), Some(32_000));
+        assert_eq!(key_returns(&p, 2, &b, 54_000, MixStyle::Smooth), None);
+        assert_eq!(key_returns(&p, 2, &b, 240_000, MixStyle::Smooth), Some(32_000));
     }
 
     #[test]
@@ -5761,8 +5817,11 @@ mod tests {
         assert_eq!((camelot_dist(&a, &unsure(up(0))), camelot_dist(&a, &unsure(up(7))), camelot_dist(&a, &unsure(up(6)))), (None, None, Some(KEY_FAR)));
         assert_eq!(camelot_dist(&a, &unsure(vec![0.29; 12])), None, "drums rub with nothing");
         let long = plan(Some(&a), Some(&unsure(up(0))), 240_000, 240_000, &dj());
-        let short = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &dj());
+        let short = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &AutoMixSettings { keep_pitch: false, ..dj() });
         assert!(short.reason.contains(KEYS_FAR) && 2 * short.duration_ms < long.duration_ms, "{} against {}", short.reason, long.reason);
+        // Moved together, they need not be.
+        let moved = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &dj());
+        assert!(moved.in_key.is_some_and(|k| k.semitones.abs() == 1.0) && moved.duration_ms == long.duration_ms, "{}", moved.reason);
     }
 
     /// A guitar opening whose singer comes in on a pickup to the landing: its mids are let down under the old song, not

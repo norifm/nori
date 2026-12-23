@@ -941,7 +941,7 @@ fn ride(p: &Pair, reach: Reach) -> Option<Move> {
     // Notes in clashing keys are not blended for bars: the incoming song plays in a key that fits and glides back to
     // its own after, where it can. Where it cannot, its drums are not held: what the hold leaves is all notes.
     if let Some(st) = key_shift(a, b).filter(|_| !tight && s.keep_pitch) {
-        in_key(&mut m, st, b, p.room.in_dur);
+        in_key(&mut m, st, b, p.room.in_dur, p.s.style);
     }
     if held && m.in_key.is_none() && camelot_dist(a, b).is_some_and(|d| d >= KEY_CLASH) {
         return None;
@@ -1800,7 +1800,7 @@ pub(super) fn loop_ramp(p: &Pair) -> Option<Move> {
         b.bpm,
         tail(p.why_not)
     );
-    if shift.is_some_and(|st| !in_key(&mut m, st, b, p.room.in_dur)) {
+    if shift.is_some_and(|st| !in_key(&mut m, st, b, p.room.in_dur, p.s.style)) {
         return None;
     }
     Some(Move { plan: m, worth: LOOP_RAMP_WORTH })
