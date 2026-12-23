@@ -258,9 +258,17 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
         Kind {
             name: "filter-out off the last word (DJ)",
             prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
+            a: sung.clone(),
+            b: sings_soon.clone(),
+            logged: &["FilterOut"],
+            after: Some(TransitionKind::ReverbWash),
+        },
+        Kind {
+            name: "switch off the last word (DJ)",
+            prefs: TransitionPrefs { style: MixStyle::Dj, beat_match: false, ..automix_prefs() },
             a: sung,
             b: sings_soon,
-            logged: &["FilterOut"],
+            logged: &["ReverbWash", "switch into the next song"],
             after: None,
         },
         Kind {

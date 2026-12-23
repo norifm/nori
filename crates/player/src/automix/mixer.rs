@@ -120,6 +120,11 @@ impl<S: Copy> Ride<S> {
 /// Maximum time for the incoming trim to reach unity after the overlap.
 pub(super) const SOLO_RELEASE_MS: i64 = 2800;
 
+/// The most a quiet opening is turned up, dB, and how long after the overlap it may take to let that go: slowly enough
+/// that nobody hears a fader move.
+pub(super) const LIFT_DB: f32 = 5.0;
+pub(super) const LIFT_RELEASE_MS: i64 = 20_000;
+
 /// Only the gain continues. The next song can change sample rate at
 /// the boundary, so keep the slope in dB per second, not per frame.
 struct FaderRelease {
@@ -134,10 +139,11 @@ impl FaderRelease {
         let step = self.db_per_second / f64::from(format.rate);
         let mut gain = db_to_gain(self.db);
         let ratio = db_to_gain(step);
+        let lifted = step < 0.0;
         for frame in data.chunks_exact_mut(format.frame_bytes()) {
             crate::pcm::scale(frame, format.encoding, gain as f32);
             self.db += step;
-            if self.db >= 0.0 {
+            if (self.db <= 0.0) == lifted {
                 return false;
             }
             gain *= ratio;
@@ -180,14 +186,16 @@ impl MixRelease {
 fn fader_ride(p: &TransitionPlan) -> Option<Ride<(f64, f64)>> {
     let g = p.fader_ride?;
     let len = p.duration_ms.max(0);
-    // Only the release of a late incoming cut can continue on the
+    // A lift is there from the incoming song's first note and is only let go.
+    let lifts = !g.outgoing && g.approach.is_none() && g.db > 0.0 && g.db <= LIFT_DB;
+    // Only the release of a late incoming cut or of a lift can continue on the
     // solo deck. Its attack must be complete before the handoff.
     let mut limit = len;
-    if !g.outgoing && g.window.start_ms <= len && g.window.end_ms <= len.saturating_add(SOLO_RELEASE_MS) {
+    if !g.outgoing && g.window.start_ms <= len && g.window.end_ms <= len.saturating_add(if lifts { LIFT_RELEASE_MS } else { SOLO_RELEASE_MS }) {
         limit = limit.max(g.window.end_ms);
     }
     let window = window_ms(g.window.start_ms, g.window.end_ms, limit as f64);
-    if window.1 <= window.0 || !(-16.0..0.0).contains(&g.db) {
+    if window.1 <= window.0 || !(lifts || (-16.0..0.0).contains(&g.db)) {
         return None;
     }
     let approach = if let Some(w) = g.approach {
@@ -2627,6 +2635,22 @@ mod tests {
             let gain = f32::from_le_bytes(mono.as_chunks::<4>().0[frame]);
             assert!((gain as f64 - db_to_gain(db)).abs() < 1e-5);
         }
+
+        // A lift comes down as slowly as it is asked to.
+        p.fader_ride = Some(crate::types::FaderRide { approach: None, outgoing: false, window: Window { start_ms: 500, end_ms: 9_000 }, db: 4.0 });
+        mixer.configure(&p);
+        let mut lift = mixer.fader_release().unwrap();
+        let mut mono = 0.1f32.to_le_bytes().repeat(48_000);
+        let format = Format { rate: 48_000, channels: 1, encoding: Encoding::Float };
+        assert!(lift.apply(&mut mono, format));
+        let at = |mono: &[u8], i: usize| f32::from_le_bytes(mono.as_chunks::<4>().0[i]) / 0.1;
+        assert!(at(&mono, 0) > at(&mono, 47_999) && at(&mono, 47_999) > 1.0);
+        assert!((0..8).any(|_| !lift.apply(&mut mono, format)), "never let go");
+        // Not more than a listener would take for the song's own level.
+        p.fader_ride.as_mut().unwrap().db = 9.0;
+        mixer.configure(&p);
+        assert!(mixer.fader_release().is_none());
+        p.fader_ride = Some(crate::types::FaderRide { approach: None, outgoing: false, window: Window { start_ms: 500, end_ms: 2000 }, db: -9.0 });
 
         // A corrupt plan cannot attenuate an entire song.
         p.fader_ride.as_mut().unwrap().window.end_ms = i64::MAX;

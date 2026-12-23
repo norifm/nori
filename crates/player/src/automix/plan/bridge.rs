@@ -2,7 +2,7 @@
 //! forecast here. The mixer listens for the actual drop and recovery.
 
 use super::{Room, sings_after, sings_before, vocal_release};
-use crate::automix::mixer::{deck_gains, fader_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::automix::mixer::{deck_gains, fader_gains, LIFT_DB, LIFT_RELEASE_MS, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
 use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 mod lead;
@@ -1172,8 +1172,50 @@ pub(super) fn sag(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> O
     Some(sunk)
 }
 
+/// After a loud song a quiet opening is a hole in the evening. A DJ turns it up and brings the gain back before the song
+/// fills out by itself: by part of what is missing, as far as its peaks have room.
+pub(super) fn lift(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    if m.opening.is_some() {
+        return;
+    }
+    let (Some(tail), Some(head)) = (Levels::outro(a), b.head.as_ref()) else { return };
+    let head = Levels { start: 0, data: &head.levels };
+    let song = |wall: i64| m.in_start_ms + m.in_song_ms(wall as f64) as i64;
+    let end = m.duration_ms;
+    // Both against their own loudness: the songs are leveled.
+    let (Some(before), Some(after)) = (tail.db(m.out_start_ms - 8_000, 40), head.db(song(m.out_fade_end_ms.min(end)), 40)) else { return };
+    let missing = (before - a.lufs).min(0.0) - (after - b.lufs) - LIFT_FREE_DB;
+    if let Some(ride) = m.fader_ride {
+        // A cut that eases a sudden entrance only deepens the hole when the band comes in no louder than what was playing.
+        let hit = (song(m.in_heard_ms()) / STEP..song(ride.window.end_ms) / STEP).filter_map(|i| head.db(i * STEP, 4)).fold(f32::NEG_INFINITY, f32::max);
+        if ride.outgoing || missing <= 0.0 || hit > before + LIFT_FREE_DB {
+            return;
+        }
+    }
+    // It fills out where a second of it is near the song's own level.
+    let full = (song(end) / STEP..head.data.len() as i64).map(|i| i * STEP).find(|&t| head.db(t, 5).is_some_and(|db| db >= b.lufs - LIFT_FREE_DB));
+    let last = end + full.map_or(LIFT_RELEASE_MS, |t| (t - song(end) - STEP).clamp(0, LIFT_RELEASE_MS));
+    let from = m.out_fade_end_ms.clamp(m.in_heard_ms(), end);
+    let loudest = (song(m.in_heard_ms()) / STEP..song(last) / STEP + 1).filter_map(|i| head.db(i * STEP, 1)).fold(f32::NEG_INFINITY, f32::max);
+    let db = (LIFT_SHARE * missing).min(LIFT_DB).min(-LIFT_CREST_DB - loudest).min((last - from) as f32 / LIFT_MS_PER_DB);
+    m.fader_ride = None;
+    if db < 1.0 {
+        return;
+    }
+    // Held while the ear still has the last song, then let go over what is left.
+    let start = from + ((last - from) - (db * LIFT_MS_PER_DB) as i64).clamp(0, 2_000);
+    m.fader_ride = Some(FaderRide { outgoing: false, approach: None, window: Window { start_ms: start.min(end), end_ms: last }, db });
+}
+
+/// What an opening may be under the last song untouched, dB, and the share of the rest made up for.
+const LIFT_FREE_DB: f32 = 3.0;
+const LIFT_SHARE: f32 = 0.6;
+/// How far a song's peaks stand over the level of 200 ms of it, dB, and how slowly the gain goes back.
+const LIFT_CREST_DB: f32 = 11.0;
+const LIFT_MS_PER_DB: f32 = 1_800.0;
+
 /// How far under the song a recorded fade-out carries its words before they stop holding up the next song, dB.
-const SUNK_DB: f32 = 12.0;
+pub(super) const SUNK_DB: f32 = 12.0;
 
 /// Where a faint opening has risen to within [`SUNK_DB`] of the song, ms: until there what it sings is no second voice
 /// over an ending at full level. None without levels.
@@ -1186,11 +1228,14 @@ pub(super) fn rises_at(b: &TrackAnalysis) -> Option<i64> {
     (near..near + 5 * STEP).step_by(STEP as usize).find(|&t| head.db(t, 1).is_some_and(|db| db >= floor))
 }
 
-/// Where a recorded fade-out has sunk [`SUNK_DB`] under the song for good, ms. Every quarter of what is left is
-/// quieter than the one before: a coda that drops and stays there is no fade, and its words are heard.
-pub(super) fn sinks_at(a: &TrackAnalysis) -> Option<i64> {
+/// The same for a DJ, who leaves a song as it starts to fade: what it sings from there on is its chorus again.
+const DJ_SUNK_DB: f32 = 4.0;
+const DYING_MS: i64 = 7_000;
+
+/// The last moment a second of the song is within `under` dB of its loudness, ms.
+pub(super) fn loud_to(a: &TrackAnalysis, under: f32) -> Option<i64> {
     let tail = Levels::outro(a)?;
-    let floor = a.lufs - SUNK_DB;
+    let floor = a.lufs - under;
     let mut at = a.silence_end_ms;
     while tail.db(at - STEP, 5).is_none_or(|db| db < floor) {
         at -= STEP;
@@ -1198,6 +1243,25 @@ pub(super) fn sinks_at(a: &TrackAnalysis) -> Option<i64> {
             return None;
         }
     }
+    Some(at)
+}
+
+/// Where a recorded fade-out stops holding up the next song, ms, in `style`, and where it is [`SUNK_DB`] down.
+pub(super) fn fades_from(a: &TrackAnalysis, style: crate::types::MixStyle) -> Option<(i64, i64)> {
+    let deep = sinks_at(a, SUNK_DB);
+    let early = (style == crate::types::MixStyle::Dj).then(|| sinks_at(a, DJ_SUNK_DB).or_else(|| {
+        // A last chord dying, too. Known words over it are heard.
+        loud_to(a, DJ_SUNK_DB).map(|at| at.max(a.stop_ms)).filter(|at| a.silence_end_ms - at <= DYING_MS && a.vocals.iter().all(|v| v.start_ms < *at))
+    })).flatten();
+    let from = early.or(deep)?;
+    Some((from, deep.unwrap_or(a.silence_end_ms).max(from)))
+}
+
+/// Where a recorded fade-out has sunk `under` dB under the song for good, ms. Every quarter of what is left is
+/// quieter than the one before: a coda that drops and stays there is no fade, and its words are heard.
+pub(super) fn sinks_at(a: &TrackAnalysis, under: f32) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let at = loud_to(a, under)?;
     // Less than two seconds is a last chord ringing out.
     let quarter = (a.silence_end_ms - at) / 4;
     let level = |i: i64| tail.db(at + i * quarter, (quarter / STEP).max(1));

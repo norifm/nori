@@ -46,6 +46,10 @@ const BRAKE_WORTH: f64 = 1.3;
 const REVERB_WORTH: f64 = 1.3;
 const ECHO_WORTH: f64 = 0.9;
 const FILTER_OUT_WORTH: f64 = 0.8;
+/// Onto a hit over a ride, under a loop ramp, a bridge and a stop that rings; onto any other opening about a ride's.
+const SWITCH_HIT_WORTH: f64 = 2.0;
+const SWITCH_WORTH: f64 = 1.1;
+const SWITCH_SOFT_WORTH: f64 = 1.0;
 const MELT_WORTH: f64 = 1.0;
 /// Each of Smooth's crossings (afterglow, rise), and more for the one that suits the pair ([`Suits`]).
 const CROSSING_WORTH: f64 = 0.85;
@@ -485,6 +489,165 @@ pub(super) fn echo_out(p: &Pair) -> Option<Move> {
     m.reason = format!("echo-out {by}, {line}{}", tail(p.why_not));
     Some(Move { plan: m, worth: ECHO_WORTH - if on_grid { 0.0 } else { OFF_GRID_COST } })
 }
+
+/// Where a quiet opening first hits: its drop, where it fills out or the end of its intro, ms, the first of them that
+/// comes in loud, with its beat or far over the bars before it.
+fn hit(b: &TrackAnalysis) -> Option<f64> {
+    let bar = bar_ms(b);
+    let level = |from: f64, to: f64| mean_over(&b.intro_bars, from - 0.5 * bar, to - 0.5 * bar, |x| x.level_db);
+    let marks = [(b.drop_ms > 0).then_some(b.drop_ms as f64), fills_out(b), (b.intro_end_ms > 0).then_some(b.intro_end_ms as f64)];
+    marks.into_iter().flatten().map(|t| if grid_ok(b) { Bars::entering(b, 60_000.0 / b.bpm).near(t) } else { t })
+        .filter(|&t| level(t - HIT_BARS * bar, t).zip(level(t, t + HIT_BARS * bar)).is_some_and(|(before, after)| {
+            after >= -HIT_UNDER_DB && after - before >= if bursts_in(b, t + 0.25 * bar) { HIT_RISE_DB } else { 1.5 * HIT_RISE_DB }
+        }))
+        .min_by(f64::total_cmp)
+}
+
+const HIT_BARS: f64 = 2.0;
+/// How far under the song its hit may be, and how much louder than the bars before it at least.
+const HIT_UNDER_DB: f32 = 3.0;
+const HIT_RISE_DB: f32 = 4.0;
+
+/// Where a DJ switches away from a song: a downbeat of its last loud bars, or its last word where it sings to its end.
+/// Each bar given up costs, and so does what is sung after it, the less the further the song has faded.
+struct Cut {
+    at: f64,
+    cost: f64,
+    /// Its last beat is sung.
+    sung: bool,
+    on_line: bool,
+}
+
+fn cut(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Option<Cut> {
+    let ending = Ending::of(a, out_dur);
+    let bar = bar_beats(a) as f64 * beat;
+    let loud = bridge::loud_to(a, CUT_UNDER_DB).map_or(ending.music_end, |t| (t as f64).min(ending.music_end));
+    let bars = Bars::leaving(a, beat);
+    let last = bars.before(loud + 0.5 * beat);
+    let phrases = phrase::starts(&a.outro_bars, false);
+    let on_line = |x: f64| phrases.iter().any(|&i| (a.outro_bars[i].start_ms as f64 - x).abs() <= 0.5 * beat);
+    // What is sung from `x` on, seconds of it at full level.
+    let sung = |x: f64| -> f64 {
+        if !sings_after(a, x) {
+            return 0.0;
+        }
+        let known: f64 = a.vocals.iter().filter(|v| v.start_ms as f64 >= x - 0.5 * beat).map(|v| (v.end_ms - v.start_ms) as f64 / 1000.0).sum();
+        let bars: f64 = a.outro_bars.iter().filter(|b| b.start_ms as f64 + bar > x + 1.0).map(|b| {
+            let left = (b.start_ms as f64 + bar - x).min(bar) / 1000.0;
+            left * f64::from(b.voice) * 10f64.powf(f64::from(b.level_db.min(0.0)) / 10.0)
+        }).sum();
+        bars.max(known)
+    };
+    let word = (ending.music_end - a.vocal_end_ms as f64 <= bar && a.vocal_end_ms as f64 > last).then(|| (a.vocal_end_ms as f64).min(out_dur as f64 - beat));
+    // Without a grid to trust, the bars it was measured in.
+    let measured = a.outro_bars.iter().rev().map(|b| b.start_ms as f64).skip_while(|&t| t > loud + 0.5 * beat);
+    let downbeats: Vec<f64> = if on_grid { (0..=CUT_BARS_BACK).map(|n| bars.back(last, n)).collect() } else { measured.take(CUT_BARS_BACK as usize + 1).collect() };
+    // A recorded fade is longer than anyone at the decks lets it run.
+    let most = |x: f64| if fades_out(a, x).is_some() { CUT_FADE_SKIP_MS } else { MAX_SKIP_MS as f64 };
+    let level = |x: f64| bar_at(&a.outro_bars, x - beat).map_or(f32::MIN, |b| b.level_db);
+    let word = word.filter(|&t| level(t) >= CUT_WORD_DB);
+    downbeats.into_iter().filter(|&x| level(x) >= CUT_LEVEL_DB).zip(0..).chain(word.map(|t| (t, 0)))
+        .filter(|&(x, _)| x - bar >= a.silence_start_ms as f64 && ending.skipped(x + beat) <= most(x))
+        .map(|(x, n)| {
+            let line = on_line(x);
+            Cut {
+                at: x,
+                cost: CUT_BAR_COST * n as f64 + CUT_SUNG_COST * sung(x) - if line { CUT_LINE_WORTH } else { 0.0 },
+                sung: sings_after(a, x - beat),
+                on_line: line,
+            }
+        })
+        .min_by(|x, y| x.cost.total_cmp(&y.cost))
+}
+
+const CUT_BARS_BACK: i64 = 6;
+/// How far under its loudness the song may be where it is left.
+const CUT_UNDER_DB: f32 = 4.0;
+const CUT_LEVEL_DB: f32 = -9.0;
+/// The same for a last word: a whole ending may be softer than the song.
+const CUT_WORD_DB: f32 = -14.0;
+const CUT_FADE_SKIP_MS: f64 = 30_000.0;
+const CUT_BAR_COST: f64 = 0.06;
+const CUT_SUNG_COST: f64 = 1.5;
+const CUT_LINE_WORTH: f64 = 0.15;
+
+/// The switch: what a DJ does between two songs that share no tempo. The outgoing one is left whole on a loud downbeat,
+/// its last beat ringing on in an echo, or in a room where it is sung, for an echo would stutter the word; and the
+/// next one is there. Its first hit lands on that beat, the last bars of a quiet opening thin under the outgoing song's
+/// last ones and more of it left out ([`cues_past`]); or an opening that hits by itself starts there; or, never loud, it
+/// starts under the outgoing song, and a longer room carries the floor down to it.
+pub(super) fn switch(p: &Pair) -> Vec<Move> {
+    let (a, Some(b), s) = (p.a, p.b, p.s) else { return Vec::new() };
+    let Some((beat, on_grid)) = beat_of(a).filter(|_| s.filter_effects) else { return Vec::new() };
+    let Some(x) = cut(a, p.room.out_dur, beat, on_grid) else { return Vec::new() };
+    let (bar, bar_in) = (bar_beats(a) as f64 * beat, bar_ms(b));
+    let (music, start) = entry(Some(b), p.room.in_dur);
+    let cued = |from: f64| {
+        let skips = from - b.silence_start_ms as f64;
+        skips <= 0.5 * bar_in || skips <= MAX_SKIP_MS as f64 && !sings_before(b, from.round()) || cues_past(b, from)
+    };
+    let landed = hit(b).filter(|t| t - music >= 0.75 * bar_in).and_then(|hit| {
+        // All of a short opening, else its last bar.
+        let pickup = if hit - music <= SWITCH_PICKUP_MS { hit - music } else { bar_in.min(SWITCH_PICKUP_MS) };
+        cued(hit - pickup).then_some((hit - pickup, pickup, SWITCH_HIT_WORTH, "into its first hit"))
+    });
+    let (from, pickup, worth, how) = landed.unwrap_or_else(|| {
+        let level = mean_over(&b.intro_bars, start - 0.5 * bar_in, start + 3.5 * bar_in, |x| x.level_db).unwrap_or(0.0);
+        if bursts_in(b, start) || level >= LOUD_DB {
+            (start, 0.0, SWITCH_WORTH, "into the next song")
+        } else {
+            // As much of it as is not sung under the outgoing song.
+            let sings = if b.vocal_end_ms > 0 { b.vocal_start_ms as f64 - music } else { f64::MAX };
+            (music, SWITCH_PICKUP_MS.min(sings).max(0.0), SWITCH_SOFT_WORTH, "down to a quiet song")
+        }
+    });
+    let soft = worth == SWITCH_SOFT_WORTH;
+    let lead = pickup.max(beat);
+    let dur = lead + ECHO_TAIL_BARS * bar;
+    if x.at - lead < a.silence_start_ms as f64 || dur > p.room.max_len as f64 || (p.room.in_dur as f64) - from < 2.0 * dur {
+        return Vec::new();
+    }
+    let ms = |t: f64| t.round() as i64;
+    let skips = (from - b.silence_start_ms as f64).max(0.0) / 1000.0;
+    let worth = worth - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
+    let place = if x.on_line { ", on the outro phrase" } else { "" };
+    let made = |echo: bool| {
+        let mut m = handover(if echo { TransitionKind::EchoOut } else { TransitionKind::ReverbWash }, x.at - lead, lead - pickup, from, dur);
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(lead), ms(lead + if soft { bar } else if echo { beat } else { 2.0 * beat }));
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(lead - pickup), ms(lead - 0.5 * pickup));
+        if pickup > 0.0 {
+            // Only the top of it before the outgoing song leaves.
+            m.in_high_pass = Some(Sweep { start_ms: ms(lead - pickup), end_ms: ms(lead), from_hz: SWITCH_HP_HZ, to_hz: OPEN_HP_HZ });
+        }
+        if echo {
+            m.echo = Some(Echo {
+                delay_ms: ms(echo_delay(beat)),
+                feedback: ECHO_FEEDBACK,
+                wet_db: ECHO_WET_DB,
+                send: Some(Window { start_ms: ms(lead - beat), end_ms: ms(lead + beat) }),
+                band: Some(Band { low_hz: ECHO_LOW_HZ, high_hz: ECHO_HIGH_HZ }),
+                duck: Some(Duck { at_ms: ms(lead + bar - 0.5 * beat), len_ms: ms(0.5 * beat), db: ECHO_DUCK_DB }),
+            });
+            m.high_pass = Some(Sweep { start_ms: ms(lead - 0.5 * beat), end_ms: ms(lead + bar), from_hz: ECHO_HP_FROM_HZ, to_hz: ECHO_HP_TO_HZ });
+        } else if soft {
+            m.reverb = Some(Reverb { send: Window { start_ms: ms(lead - 2.0 * beat).max(0), end_ms: ms(lead + 2.0 * beat) }, decay_s: REVERB_DECAY_S, wet_db: REVERB_WET_DB, phrase_db: None, landing_db: None, fill_break: false, low_cut_hz: REVERB_LOW_CUT_HZ });
+            ring_room(&mut m, p.room);
+        } else {
+            m.reverb = Some(glow_room(Window { start_ms: ms(lead - beat), end_ms: ms(lead + beat) }, Some(b), m.in_start_ms));
+            ring_room(&mut m, p.room);
+        }
+        m.in_gain_db = loudness_trim(Some(a), Some(b), s);
+        m.reason = format!("switch {how}, {}{place}{}", if echo { "echoing out" } else { "ringing out in a room" }, tail(p.why_not));
+        Move { plan: m, worth }
+    };
+    (!x.sung && !soft).then(|| made(true)).into_iter().chain([made(false)]).collect()
+}
+
+/// The most of an opening heard under the outgoing song, ms, and how thin.
+const SWITCH_PICKUP_MS: f64 = 3_000.0;
+const SWITCH_HP_HZ: f32 = 300.0;
+/// Per second of the quiet opening left out.
+const SWITCH_SKIP_COST: f64 = 0.015;
 
 /// Bars the outgoing echo rings on after the exit.
 const ECHO_TAIL_BARS: f64 = 2.0;

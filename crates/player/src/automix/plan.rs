@@ -1068,19 +1068,23 @@ struct Matched {
     plan: TransitionPlan,
 }
 
-/// Whether a DJ cues the incoming song in at `t` (ms), past [`MAX_SKIP_MS`] of it: what goes unheard is a quiet opening
-/// with a sample or two of a voice at most, and not more than [`CUED_PAST_MS`].
+/// Whether a DJ cues the incoming song in at `t` (ms), past [`MAX_SKIP_MS`] of it: what goes unheard is the quiet opening
+/// of a song made for it, on a machine's beat or with a drop to come (a guitar that opens a ballad is the song),
+/// with a sample or two of a voice at most, and not more than [`CUED_PAST_MS`] or a quarter of the song.
 fn cues_past(b: &TrackAnalysis, t: f64) -> bool {
     let (unheard, heard) = b.intro_bars.split_at(b.intro_bars.partition_point(|x| (x.start_ms as f64) < t));
     let mean = |bars: &[crate::types::BarProfile], of: fn(&crate::types::BarProfile) -> f32| bars.iter().map(of).sum::<f32>() / bars.len().max(1) as f32;
     let quiet = mean(unheard, |x| x.level_db);
-    t - b.silence_start_ms as f64 <= CUED_PAST_MS && !unheard.is_empty() && !heard.is_empty()
+    let skips = t - b.silence_start_ms as f64;
+    (skips <= MAX_SKIP_MS as f64 || b.drop_ms as f64 >= t || b.stability >= MACHINE_STABILITY) && skips <= CUED_PAST_MS.min(b.duration_ms as f64 / 4.0) && !unheard.is_empty() && !heard.is_empty()
         && mean(unheard, |x| x.voice) <= CUED_PAST_SUNG && quiet <= -QUIET_OPENING_DB && quiet <= mean(heard, |x| x.level_db) - QUIET_OPENING_DB
 }
 
 /// The most of a quiet opening a DJ cues past, and how far under the song it is.
-pub(crate) const CUED_PAST_MS: f64 = 45_000.0;
+pub(crate) const CUED_PAST_MS: f64 = 62_000.0;
 const CUED_PAST_SUNG: f32 = 0.2;
+/// The steadiness of a whole song only machines keep.
+const MACHINE_STABILITY: f32 = 0.9;
 const QUIET_OPENING_DB: f32 = 3.0;
 
 /// The mean level of the [`FULL_BARS`] bars from `t`, dB against the song's; None where they are not all profiled.
@@ -1088,6 +1092,17 @@ fn level_from(bars: &[crate::types::BarProfile], t: f64, bar: f64) -> Option<f32
     let sum = (0..FULL_BARS).map(|i| moves::bar_at(bars, t + (i as f64 + 0.5) * bar).map(|x| x.level_db)).sum::<Option<f32>>()?;
     Some(sum / FULL_BARS as f32)
 }
+
+/// How far the next song is under the last one once that has left, dB past what is free.
+fn lands_under(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let (bar, bar_in) = (bar_ms(a), bar_ms(b));
+    let before = level_from(&a.outro_bars, p.out_start_ms as f64 - FULL_BARS as f64 * bar, bar);
+    let after = level_from(&b.intro_bars, p.in_start_ms as f64 + p.in_song_ms(p.out_fade_end_ms.min(p.duration_ms) as f64), bar_in);
+    before.zip(after).map_or(0.0, |(before, after)| f64::from(before.min(0.0) - after - ENERGY_FREE_DB).clamp(0.0, 12.0))
+}
+
+/// Per dB of [`lands_under`] for a move that shares no tempo.
+const SINKS_COST: f64 = 0.08;
 
 /// Where the opening rises to the song's own level and stays there for bars, ms.
 fn fills_out(b: &TrackAnalysis) -> Option<f64> {
@@ -1207,12 +1222,14 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             a.silence_end_ms = a.vocal_end_ms;
         }
         a.silence_end_ms = a.silence_end_ms.min(out_dur);
-        if let Some(sunk) = bridge::sinks_at(a) {
+        if let Some((sunk, gone)) = bridge::fades_from(a, s.style) {
             a.mixramp_end_ms = a.mixramp_end_ms.min(sunk);
             if a.vocal_end_ms > sunk {
-                a.vocal_end_ms = sunk;
+                // A DJ leaves on the bar it starts to fade in, whatever is sung through that bar.
+                let line = if a.stop_ms <= 0 && sunk < gone && grid_ok(a) { Bars::leaving(a, 60_000.0 / a.bpm).before(sunk as f64).round() as i64 } else { sunk };
+                a.vocal_end_ms = line.clamp((sunk - bar_ms(a).round() as i64).max(0), sunk);
                 a.vocals.retain(|v| v.start_ms < sunk);
-                a.outro_bars.iter_mut().filter(|b| b.start_ms >= sunk).for_each(|b| b.voice = 0.0);
+                a.outro_bars.iter_mut().filter(|b| b.start_ms >= gone).for_each(|b| b.voice = 0.0);
             }
         }
     }
@@ -1287,6 +1304,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         match s.style {
             MixStyle::Dj => {
                 candidates.extend([moves::loop_ramp(&pair), moves::echo_bridge(&pair)].into_iter().flatten());
+                candidates.extend(moves::switch(&pair));
                 candidates.extend(moves::filter_ride(&pair));
                 candidates.extend([moves::echo_out(&pair), moves::filter_out(&pair), moves::brake(&pair), moves::reverb_wash(&pair), moves::rise(&pair)].into_iter().flatten());
             }
@@ -1333,7 +1351,8 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         finish_move(&mut m.plan, a, b, room, s);
         let grooves = a.zip(b).map_or(0.0, |(a, b)| (moves::score_grooves(&mut m, a, b) - GROOVES_FREE_S).max(0.0));
         let sunk = a.zip(b).and_then(|(a, b)| bridge::sag(&m.plan, a, b)).unwrap_or(0.0);
-        let net = m.worth - SAG_COST * sunk - SUNG_FADE_COST * cut - BOTH_SUNG_COST * (overlap + line) - words - repeat - GROOVES_COST * grooves;
+        let sinks = a.zip(b).filter(|_| s.style == MixStyle::Dj).map_or(0.0, |(a, b)| lands_under(&m.plan, a, b));
+        let net = m.worth - SINKS_COST * sinks - SAG_COST * sunk - SUNG_FADE_COST * cut - BOTH_SUNG_COST * (overlap + line) - words - repeat - GROOVES_COST * grooves;
         if best.as_ref().is_none_or(|(score, _)| net > *score) {
             best = Some((net, m.plan));
         }
@@ -1418,6 +1437,7 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
     if s.filter_effects {
         bridge::support(p, a, b, room);
         bridge::finish_room(p, a, b);
+        bridge::lift(p, a, b);
     }
 }
 
@@ -2155,7 +2175,8 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         if !measured_or_beatless(&a.outro_bars, &a.outro_beats, out_beats, start, heard_end, bar, out_silent) || !measured_or_beatless(&b.intro_bars, &b.intro_beats, in_beats, in_start, in_end, bar_in, in_silent) {
                             continue;
                         }
-                        let mut score = landing.worth() - SKIP_COST * (skip_out + skip_in) / 1000.0;
+                        // A quiet opening left out is missed less than music.
+                        let mut score = landing.worth() - SKIP_COST * (skip_out + if cued { 0.5 } else { 1.0 } * skip_in) / 1000.0;
                         // The energy: how far the next song is under the old one as it takes over.
                         let before = level_from(&a.outro_bars, start - FULL_BARS as f64 * bar, bar).unwrap_or(0.0);
                         score -= prof.energy_cost * f64::from(before.min(0.0) - after - ENERGY_FREE_DB).clamp(0.0, 10.0);
@@ -4047,7 +4068,9 @@ mod tests {
         for s in [AutoMixSettings::default(), dj()] {
             let p = plan(Some(&a), Some(&b), a.duration_ms, b.duration_ms, &s);
             let first = p.out_start_ms + p.in_delay_ms + b.vocal_start_ms - p.in_start_ms;
-            assert!(first >= a.vocal_end_ms, "next singer at {first}, {}", p.reason);
+            // A DJ does not wait for what is sung into a dead ending.
+            let word = if s.style == MixStyle::Dj { a.stop_ms } else { a.vocal_end_ms };
+            assert!(first >= word, "next singer at {first}, {}", p.reason);
             assert!(a.stop_ms - p.out_start_ms - p.in_fade_start_ms >= 1800);
             assert!(p.vocal_duck.is_none());
             check_skip(&p, &a, &b, a.duration_ms);
@@ -5285,7 +5308,7 @@ mod tests {
             tail: Some(tail), lufs: -11.0, silence_end_ms: 238_500, mixramp_end_ms: 234_000, vocal_start_ms: 10_000, vocal_end_ms: 237_000, ..track(120.0)
         };
         let b = TrackAnalysis { head: Some(Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() }), lufs: -11.0, ..track(90.0) };
-        let sunk = bridge::sinks_at(&a).unwrap();
+        let sunk = bridge::sinks_at(&a, bridge::SUNK_DB).unwrap();
         assert!((229_000..=231_500).contains(&sunk), "{sunk}");
         for s in [dj(), AutoMixSettings::default()] {
             let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
@@ -5298,8 +5321,8 @@ mod tests {
             tail.levels[from..].fill(level);
             TrackAnalysis { tail: Some(tail), ..a.clone() }
         };
-        assert_eq!(bridge::sinks_at(&quiet(225, 60)), None);
-        assert_eq!(bridge::sinks_at(&quiet(288, 90)), None);
+        assert_eq!(bridge::sinks_at(&quiet(225, 60), bridge::SUNK_DB), None);
+        assert_eq!(bridge::sinks_at(&quiet(288, 90), bridge::SUNK_DB), None);
     }
 
     /// An ending that dies away before the next song is up is left some bars sooner, where the song still plays.
@@ -6800,10 +6823,71 @@ mod tests {
         let mut sung = far.clone();
         sung.intro_bars.iter_mut().take(12).for_each(|x| x.voice = 0.8);
         (sung.vocal_start_ms, sung.vocal_end_ms) = (120, 230_000);
-        for (b, s) in [(&sung, short.clone()), (&quiet_opening(30), short.clone()), (&far, AutoMixSettings::default())] {
-            let p = plan(Some(&a), Some(b), 240_000, 240_000, &s);
+        let long = TrackAnalysis { duration_ms: 170_000, silence_end_ms: 169_000, ..quiet_opening(30) };
+        for (b, s) in [(&sung, short.clone()), (&long, short.clone()), (&far, AutoMixSettings::default())] {
+            let p = plan(Some(&a), Some(b), 240_000, b.duration_ms, &s);
             assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS, "{}", p.reason);
         }
+    }
+
+    #[test]
+    fn a_dj_switches_onto_the_first_hit_where_no_tempo_fits() {
+        // Twelve quiet bars before the drop, too many for a ride; nothing in common with the last song's tempo.
+        let a = profiled(track(128.0), band);
+        let drop = 120 + (12.0 * 4.0 * 60_000.0 / 95.0f64).round() as i64;
+        let b = profiled(loose(TrackAnalysis { intro_end_ms: drop, drop_ms: drop, ..track(95.0) }), |i| if i < 12 { crate::types::BarProfile { level_db: -14.0, low_db: -18.0, ..band(i) } } else { band(i) });
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.reason.contains("switch into its first hit"), "{}", p.reason);
+        // The hit is where the old song's fader falls, the last quiet bar under it, nobody's beat over the other's.
+        let hit = p.out_fade_start_ms - p.in_delay_ms + p.in_start_ms;
+        assert!((hit - drop).abs() <= 60 && p.in_high_pass.is_some_and(|h| h.end_ms == p.out_fade_start_ms), "{hit}: {p:?}");
+        assert!(p.echo.is_some() || p.reverb.is_some());
+        check_skip(&p, &a, &b, 240_000);
+        // Not in the smooth style.
+        assert!(!plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).reason.contains("switch"));
+        // Sung to its last word: a room, for an echo would stutter it.
+        let sung = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_400, ..track(128.0) });
+        let p = plan(Some(&sung), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.echo.is_none(), "{}", p.reason);
+    }
+
+    #[test]
+    fn a_dj_leaves_a_song_as_it_starts_to_fade() {
+        // Full until 225 s, then down 2.5 dB a second, singing its chorus on.
+        let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+        tail.levels[225..].iter_mut().enumerate().for_each(|(i, l)| *l = 22 + i as u8);
+        let a = TrackAnalysis { tail: Some(tail), lufs: -11.0, silence_end_ms: 238_500, vocal_start_ms: 10_000, vocal_end_ms: 238_000, ..track(120.0) };
+        let (from, gone) = bridge::fades_from(&a, MixStyle::Dj).unwrap();
+        assert!((226_000..=228_000).contains(&from) && gone > from + 2_000, "{from} {gone}");
+        assert_eq!(bridge::fades_from(&a, MixStyle::Smooth).unwrap(), (gone, gone));
+        // Timed words over a last chord are waited for.
+        let mut chord = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+        chord.levels[270..].fill(70);
+        let a = TrackAnalysis { tail: Some(chord), vocals: vec![crate::types::VocalSpan { start_ms: 236_000, end_ms: 237_000 }], ..a };
+        assert_eq!(bridge::fades_from(&a, MixStyle::Dj), None);
+        assert!(bridge::fades_from(&TrackAnalysis { vocals: Vec::new(), ..a }, MixStyle::Dj).is_some());
+    }
+
+    #[test]
+    fn a_quiet_opening_is_lifted_after_a_loud_song_and_let_go_before_it_fills_out() {
+        let levels = |quiet: usize| {
+            let mut head = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+            head.levels[..quiet].fill(46);
+            Some(head)
+        };
+        let a = TrackAnalysis { tail: levels(0), lufs: -11.0, ..track(120.0) };
+        let b = |quiet: usize| TrackAnalysis { head: levels(quiet), lufs: -11.0, ..track(90.0) };
+        // Twelve dB under the last song for 30 s: five of them made up for, all given back by then.
+        let mut p = plan(Some(&a), Some(&b(150)), 240_000, 240_000, &dj());
+        p.fader_ride = None;
+        p.opening = None;
+        bridge::lift(&mut p, &a, &b(150));
+        let ride = p.fader_ride.expect(&p.reason);
+        let song = |wall: i64| p.in_start_ms + p.in_song_ms(p.duration_ms as f64) as i64 + wall - p.duration_ms;
+        assert!(!ride.outgoing && (4.0..=5.0).contains(&ride.db) && song(ride.window.end_ms) <= 30_000, "{ride:?}");
+        // As loud as the last one: nothing to make up for.
+        bridge::lift(&mut p, &a, &b(0));
+        assert_eq!(p.fader_ride.filter(|r| r.db > 0.0 && r.window != ride.window), None);
     }
 
     #[test]

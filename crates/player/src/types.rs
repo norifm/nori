@@ -685,6 +685,7 @@ impl MixSpan {
 
 /// One extra move of a deck's fader, in dB. The outgoing deck moves
 /// from unity to the cut. The incoming deck releases it back to unity.
+/// Above 0 it lifts a quiet opening.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FaderRide {
