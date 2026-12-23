@@ -565,6 +565,53 @@ pub fn read(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEn
     read_window(model, x, rate, end, from_ms, false).0
 }
 
+/// On a syncopated stretch the model may slip onto the off-beats: half a beat too soon, and after some bars half a beat
+/// again. The beats between two such slips put back where the rest of them run, when they are the fewer. Bars start on
+/// the beat they would have.
+#[cfg(any(test, feature = "neural-beats"))]
+fn back_on_the_beat(beats: Vec<f64>, downbeats: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    let mut gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+    if gaps.len() < 3 * COUNT_BEATS {
+        return (beats, downbeats);
+    }
+    let own = gaps.clone();
+    gaps.sort_by(f64::total_cmp);
+    let beat = gaps[gaps.len() / 2];
+    let usual = |i: usize| own.get(i).is_none_or(|g| (0.85..=1.15).contains(&(g / beat)));
+    // The beat after each slip.
+    let slips: Vec<usize> = (0..own.len()).filter(|&i| (0.4..=0.6).contains(&(own[i] / beat)) && (i == 0 || usual(i - 1)) && usual(i + 1)).map(|i| i + 1).collect();
+    let off: usize = slips.chunks_exact(2).map(|s| s[1] - s[0]).sum();
+    if slips.len() < 2 || slips.len() % 2 != 0 || 2 * off > beats.len() {
+        return (beats, downbeats);
+    }
+    let mut out = beats.clone();
+    let mut bars = downbeats.clone();
+    let starts_bar = |t: f64| downbeats.iter().any(|d| (d - t).abs() < 1e-6);
+    let mut gone = Vec::new();
+    for s in slips.chunks_exact(2) {
+        // Each moved half a beat on, onto the middle of the gap after it; the last one is the slip's own beat.
+        for i in s[0]..s[1] {
+            let to = if i + 1 < s[1] { (beats[i] + beats[i + 1]) / 2.0 } else { beats[s[1]] };
+            out[i] = to;
+        }
+        gone.push(s[1] - 1);
+        // The bars as they were counted before the slip.
+        bars.retain(|d| !(s[0]..s[1]).any(|i| (beats[i] - d).abs() < 1e-6));
+        let last = (0..s[0]).rev().find(|&i| starts_bar(beats[i]));
+        let length = last.and_then(|l| (0..l).rev().find(|&i| starts_bar(beats[i])).map(|p| l - p)).filter(|n| (3..=4).contains(n)).unwrap_or(4);
+        if let Some(l) = last {
+            bars.extend((l + length..s[1] - 1).step_by(length).filter(|&i| i >= s[0]).map(|i| out[i]));
+        }
+    }
+    let mut i = 0;
+    out.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
+    });
+    bars.sort_by(f64::total_cmp);
+    (out, bars)
+}
+
 /// The model may count a guitar's opening at half the band's beat, or an ending at twice it. One count all through, the
 /// one nearest the song's start or end, where it is mixed: every other beat of a stretch at twice it left out, one put
 /// between two of a stretch at half. Beats, and those of them that start a bar, seconds.
@@ -638,6 +685,7 @@ const COUNT_BEATS: usize = 8;
 #[cfg(feature = "neural-beats")]
 fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: MixEnd, from_ms: i64, both: bool) -> (EndRead, Option<EndRead>) {
     let (mut t, whole) = model.track_end(x, rate, end);
+    (t.beats, t.downbeats) = back_on_the_beat(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats));
     (t.beats, t.downbeats) = one_count(std::mem::take(&mut t.beats), std::mem::take(&mut t.downbeats), end);
     // To track time before the grid is fitted.
     let from_s = from_ms as f64 / 1000.0;
@@ -759,6 +807,21 @@ mod tests {
         let mut r = row.clone();
         merge(&mut r, MixEnd::Intro, &EndRead::default());
         assert_eq!((r.vocal_start_ms, r.intro_bars[0].voice), (100, 0.9));
+    }
+
+    #[test]
+    fn a_stretch_on_the_off_beats_is_put_back() {
+        // Sixty beats of half a second, of which twelve were heard half a beat early.
+        let right: Vec<f64> = (0..60).map(|i| 1.0 + i as f64 * 0.5).collect();
+        let slipped: Vec<f64> = (0..20).map(|i| right[i]).chain((0..12).map(|i| right[20 + i] - 0.25)).chain((31..60).map(|i| right[i])).collect();
+        let downbeats: Vec<f64> = right.iter().step_by(4).copied().filter(|t| !(11.0..16.4).contains(t)).collect();
+        let (beats, bars) = back_on_the_beat(slipped, downbeats);
+        assert_eq!(beats.len(), 60, "{beats:?}");
+        assert!(beats.iter().zip(&right).all(|(a, b)| (a - b).abs() < 1e-6), "{beats:?}");
+        assert!(bars.windows(2).all(|w| (w[1] - w[0] - 2.0).abs() < 1e-6), "{bars:?}");
+        // One slip alone may be the song's own bar cut short.
+        let once: Vec<f64> = (0..60).map(|i| 1.0 + i as f64 * 0.5 - if i >= 30 { 0.25 } else { 0.0 }).collect();
+        assert_eq!(back_on_the_beat(once.clone(), Vec::new()).0, once);
     }
 
     #[test]
