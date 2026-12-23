@@ -136,7 +136,7 @@ impl Plan {
     /// The outgoing loop in the hold, in frames at `rate`.
     fn held_loop(&self, rate: u32) -> Option<HeldLoop> {
         let frames = |ms: i64| (ms.max(0) as f64 * rate as f64 / 1000.0).round() as usize;
-        self.mixer.out_loop.map(|l| HeldLoop { at: frames(l.at_ms), back: frames(l.back_ms).min(frames(l.at_ms)), len: frames(l.ms).max(1), rounds: l.rounds.map(|n| n.max(0) as usize), seam: None })
+        self.mixer.out_loop.map(|l| HeldLoop { at: frames(l.at_ms), len: frames(l.ms).max(1), rounds: l.rounds.map(|n| n.max(0) as usize), seam: None })
     }
     /// Outgoing bytes held when entering this transition `late_us` in.
     fn hold_bytes(&self, late_us: i64, out: Format) -> usize {
@@ -304,11 +304,10 @@ enum MixOut {
 }
 
 /// A loop in the hold, in bytes or frames: the first `at` play once, the `len` after them `rounds` more times (None:
-/// until the mix ends), then what follows them. With `back`, the `len` from that far before `at`, until the mix ends.
+/// until the mix ends), then what follows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HeldLoop {
     at: usize,
-    back: usize,
     len: usize,
     rounds: Option<usize>,
     /// Where its wraps read the engine's seam buffer.
@@ -318,8 +317,7 @@ struct HeldLoop {
 /// The `n` (bytes or frames, as the loop) of a loop's rounds that are read from the seam buffer, next to a wrap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seam {
-    /// The end of a round followed by another: its last `n` crossfaded into the `n` before the slice. Jumping back to
-    /// a slice, the last `n` before the jump are another such seam, after this one in the buffer.
+    /// The end of a round followed by another: its last `n` crossfaded into the `n` before the slice.
     End(usize),
     /// The start of a round after another: the `n` after the slice crossfaded into its first `n`.
     Start(usize),
@@ -331,34 +329,13 @@ impl HeldLoop {
             Seam::End(n) => Seam::End(n * k),
             Seam::Start(n) => Seam::Start(n * k),
         });
-        HeldLoop { at: self.at * k, back: self.back * k, len: self.len * k, seam, ..self }
+        HeldLoop { at: self.at * k, len: self.len * k, seam, ..self }
     }
-}
-
-/// An earlier slice jumped back to: where the jump is in a hold of `len` (which may end just short of it), where the
-/// slice starts, how long it is (a slice up to the jump may be held a rounding short) and where position `v` past the
-/// jump is in it. None without one, or with too little held for it.
-fn jump_back(v: usize, len: usize, l: HeldLoop) -> Option<(usize, usize, usize, usize)> {
-    let from = l.at - l.back.min(l.at);
-    let left = len.min(l.at).saturating_sub(from);
-    let round = l.len.min(left);
-    if l.back == 0 || round == 0 || l.len - round > l.len / 1000 {
-        return None;
-    }
-    let off = if v >= l.at { (v - l.at) % round } else { (round - (l.at - v) % round) % round };
-    Some((l.at.min(len), from, round, off))
 }
 
 /// Where position `v` of an ending read through is in the hold (its first `len` held), and where that run of it
 /// ends.
 fn ending_run(v: usize, len: usize, l: Option<HeldLoop>) -> (usize, usize) {
-    if let Some(l) = l.filter(|l| l.back > 0) {
-        return match jump_back(v, len, l) {
-            Some((at, ..)) if v < at => (v, at),
-            Some((_, from, round, off)) => (from + off, from + round),
-            None => (v.min(len), len),
-        };
-    }
     let Some(l) = l.filter(|l| l.at < len) else { return (v.min(len), len) };
     let lp = l.len.clamp(1, len - l.at);
     let looped = l.rounds.map(|n| (n + 1) * lp);
@@ -376,12 +353,6 @@ fn ending_run(v: usize, len: usize, l: Option<HeldLoop>) -> (usize, usize) {
 fn held_run<'a>(tail: &'a [u8], seam: &'a [u8], v: usize, len: usize, l: Option<HeldLoop>, unit: usize) -> &'a [u8] {
     let (at, end) = ending_run(v, len, l);
     let raw = &tail[at * unit..end * unit];
-    if let Some((l, (jump, _, round, off))) = l.and_then(|l| Some((l, jump_back(v, len, l)?))) {
-        let Some(Seam::End(n)) = l.seam else { return raw };
-        // What is left of this run, and its seam's place in the buffer.
-        let (left, seam) = if v < jump { (jump - v, &seam[n * unit..2 * n * unit]) } else { (round - off, &seam[..n * unit]) };
-        return if left <= n { &seam[(n - left) * unit..] } else { &raw[..raw.len() - n * unit] };
-    }
     let Some(l) = l.filter(|l| l.seam.is_some() && v >= l.at && l.at < len) else { return raw };
     let lp = l.len.clamp(1, len - l.at);
     let (round, off) = ((v - l.at) / lp, (v - l.at) % lp);
@@ -406,7 +377,6 @@ fn held_run<'a>(tail: &'a [u8], seam: &'a [u8], v: usize, len: usize, l: Option<
 fn left_in_hold(v: usize, len: usize, l: Option<HeldLoop>) -> usize {
     let (at, end) = ending_run(v, len, l);
     match l {
-        Some(l) if l.back > 0 => v.min(l.at).min(len),
         Some(l) if v >= l.at && at < l.at + l.len => end,
         _ => at,
     }
@@ -1302,9 +1272,6 @@ impl TransitionEngine {
             self.tail.resize(bytes, 0);
         }
         let seam = seam_frames(out.rate) * out.frame_bytes();
-        if p.mixer.out_loop.is_some_and(|l| l.back_ms > 0) && self.seam.len() < 2 * seam {
-            self.seam.resize(2 * seam, 0);
-        }
         if p.mixer.out_loop.is_some() && self.seam.len() < seam {
             self.seam.resize(seam, 0);
         }
@@ -1564,31 +1531,6 @@ impl TransitionEngine {
     fn bake_seam(&mut self, l: HeldLoop, len: usize, held: usize, out: Format) -> HeldLoop {
         let fb = out.frame_bytes();
         let (len, held) = (len / fb, held / fb);
-        if let Some((at, from, round, off)) = jump_back(l.at.min(len), len, l) {
-            let n = seam_frames(out.rate).min(round);
-            // Faded in from before the slice, at each wrap and at the jump.
-            if from < n || at < n {
-                return l;
-            }
-            if self.seam.len() < 2 * n * fb {
-                self.seam.resize(2 * n * fb, 0);
-            }
-            let (wrap, jump) = self.seam.split_at_mut(n * fb);
-            wrap.copy_from_slice(&self.tail[(from - n) * fb..from * fb]);
-            crossfade(&self.tail[(from + round - n) * fb..(from + round) * fb], wrap, out.encoding, fb);
-            // Into the round as it would have been going already, which is mid-wrap where the hold ends a moment early.
-            for i in 0..n {
-                let was = (off + round - n + i) % round;
-                let frame = match was + n {
-                    _ if off == 0 => &self.tail[(from - n + i) * fb..][..fb],
-                    past if past >= round => &wrap[(past - round) * fb..][..fb],
-                    _ => &self.tail[(from + was) * fb..][..fb],
-                };
-                jump[i * fb..(i + 1) * fb].copy_from_slice(frame);
-            }
-            crossfade(&self.tail[(at - n) * fb..at * fb], &mut jump[..n * fb], out.encoding, fb);
-            return HeldLoop { seam: Some(Seam::End(n)), ..l };
-        }
         if l.at >= len || l.rounds == Some(0) {
             return l;
         }
@@ -2965,7 +2907,7 @@ mod tests {
     fn outro_loop_mix_keeps_incoming_past_the_window() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        p.mixer.out_loop = Some(OutLoop { at_ms: 0, back_ms: 0, ms: 500, rounds: None });
+        p.mixer.out_loop = Some(OutLoop { at_ms: 0, ms: 500, rounds: None });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(8000, 3.0), 0);
@@ -2987,7 +2929,7 @@ mod tests {
     fn a_cut_looped_mix_does_not_replay_the_loop() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        p.mixer.out_loop = Some(OutLoop { at_ms: 0, back_ms: 0, ms: 500, rounds: None });
+        p.mixer.out_loop = Some(OutLoop { at_ms: 0, ms: 500, rounds: None });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(8000, 3.0), 0);
@@ -3011,7 +2953,7 @@ mod tests {
         for rounds in [None, Some(1)] {
             let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
             let mut p = fade("b", 1_000_000);
-            p.mixer.out_loop = Some(OutLoop { at_ms: 250, back_ms: 0, ms: 250, rounds });
+            p.mixer.out_loop = Some(OutLoop { at_ms: 250, ms: 250, rounds });
             h.plans.insert("a".into(), p);
             e.configure(&mut d, &mut h, stream("a", FMT));
             let counted: Vec<u8> = (0..3 * RATE as usize).flat_map(|f| [(f % 20_000) as i16, 20_000]).flat_map(i16::to_le_bytes).collect();
@@ -3039,56 +2981,6 @@ mod tests {
         }
     }
 
-    /// The outgoing song plays on, then jumps back to a quarter second heard half a second before and goes round in it to
-    /// the mix's end, though the song itself ends a moment before the jump; neither the jump nor a wrap makes a step.
-    #[test]
-    fn an_outgoing_song_jumps_back_to_an_earlier_loop() {
-        let q = RATE as usize / 4;
-        for short in [0, 30] {
-            let mixed = |song: &[u8]| {
-                let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
-                let mut p = fade("b", 1_000_000);
-                p.mixer.out_loop = Some(OutLoop { at_ms: 750, back_ms: 500, ms: 250, rounds: None });
-                h.plans.insert("a".into(), p);
-                e.configure(&mut d, &mut h, stream("a", FMT));
-                feed(&mut e, &mut d, &mut h, &song[..(7 * q - short) * 4], 0);
-                let passed = d.samples().len() / 2;
-                e.configure(&mut d, &mut h, stream("b", FMT));
-                e.handle_discontinuity(&mut d, &mut h);
-                feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 3_000_000);
-                (passed, d.samples())
-            };
-            let counted: Vec<u8> = (0..3 * RATE as usize).flat_map(|f| [(f % 20_000) as i16, 20_000]).flat_map(i16::to_le_bytes).collect();
-            let (passed, s) = mixed(&counted);
-            assert_eq!(passed, RATE as usize, "the song plays alone to the mix");
-            let jump = 3 * q - short;
-            let heard = |i: usize| if i < jump { i } else { q + (i + q - 3 * q) % q };
-            let seam = |i: usize| (jump - seam_frames(RATE)..jump).contains(&i) || i >= jump && (i + q - 3 * q) % q >= q - seam_frames(RATE);
-            for i in (0..3 * RATE as usize / 2).filter(|&i| !seam(i)) {
-                let want = ((passed + heard(i)) % 20_000) as f64;
-                let (l, r) = (s[(passed + i) * 2] as f64, s[(passed + i) * 2 + 1] as f64);
-                let got = l / r * 20_000.0;
-                assert!((got - want).abs() <= 2.0 + 20_000.0 / r, "{short} short: frame {i} of the mix is {got:.0}, not {want}");
-            }
-            let step = largest_step(&mixed(&sine(55.0, RATE, 3.0, 0)).1);
-            assert!(step <= seam_bound(q), "{short} short: a step of {step:.0}, over {:.0}", seam_bound(q));
-        }
-        // A slice that ends where the song jumps back, whatever a millisecond rounds to in frames, never falls silent.
-        for (at_ms, ms) in [(751, 333), (777, 251), (1_003, 487), (600, 600 - SEAM_MS)] {
-            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
-            let mut p = fade("b", 1_000_000);
-            p.mixer.out_loop = Some(OutLoop { at_ms, back_ms: ms, ms, rounds: None });
-            h.plans.insert("a".into(), p);
-            e.configure(&mut d, &mut h, stream("a", FMT));
-            feed(&mut e, &mut d, &mut h, &tone(9_000, 3.0), 0);
-            e.configure(&mut d, &mut h, stream("b", FMT));
-            e.handle_discontinuity(&mut d, &mut h);
-            feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 3_000_000);
-            let s = d.samples();
-            assert!(s[..2 * (RATE as usize + 3 * RATE as usize / 2)].iter().all(|v| *v > 1_000), "{at_ms} {ms}: silent");
-        }
-    }
-
     /// The largest step between two frames on the left channel of `s` (interleaved stereo).
     fn largest_step(s: &[i16]) -> f64 {
         s.iter().step_by(2).collect::<Vec<_>>().windows(2).map(|w| (*w[1] as f64 - *w[0] as f64).abs()).fold(0.0, f64::max)
@@ -3112,7 +3004,7 @@ mod tests {
         for (at_ms, rounds) in [(250, None), (0, None), (250, Some(2))] {
             let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
             let mut p = fade("b", 1_000_000);
-            p.mixer.out_loop = Some(OutLoop { at_ms, back_ms: 0, ms: 250, rounds });
+            p.mixer.out_loop = Some(OutLoop { at_ms, ms: 250, rounds });
             h.plans.insert("a".into(), p);
             e.configure(&mut d, &mut h, stream("a", FMT));
             feed(&mut e, &mut d, &mut h, &sine(55.0, RATE, 3.0, 0), 0);
@@ -3132,10 +3024,9 @@ mod tests {
     fn a_cut_mix_plays_the_rest_of_its_ending_once() {
         // (loop, the song from where it goes on after the cut, s; what the ending holds, s)
         let cases = [
-            (OutLoop { at_ms: 1_000, back_ms: 0, ms: 250, rounds: None }, 0.6, 1.25),
-            (OutLoop { at_ms: 250, back_ms: 0, ms: 250, rounds: Some(2) }, 0.5, 1.5),
-            (OutLoop { at_ms: 0, back_ms: 0, ms: 250, rounds: None }, 0.25, 0.25),
-            (OutLoop { at_ms: 1_000, back_ms: 500, ms: 250, rounds: None }, 0.6, 1.0),
+            (OutLoop { at_ms: 1_000, ms: 250, rounds: None }, 0.6, 1.25),
+            (OutLoop { at_ms: 250, ms: 250, rounds: Some(2) }, 0.5, 1.5),
+            (OutLoop { at_ms: 0, ms: 250, rounds: None }, 0.25, 0.25),
         ];
         for (l, on_s, held_s) in cases {
             let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
@@ -3522,7 +3413,7 @@ mod tests {
     fn a_bent_mix_over_a_looped_ending_speeds_the_loop_up() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        (p.mixer.out_loop, p.mixer.tempo_ratio, p.mixer.keep_pitch) = (Some(OutLoop { at_ms: 0, back_ms: 0, ms: 500, rounds: None }), 0.95, false);
+        (p.mixer.out_loop, p.mixer.tempo_ratio, p.mixer.keep_pitch) = (Some(OutLoop { at_ms: 0, ms: 500, rounds: None }), 0.95, false);
         p.mixer.bend = Some(crate::types::Bend { start_ms: 1000, end_ms: 2000 });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
@@ -3559,7 +3450,7 @@ mod tests {
         for looped in [false, true] {
             let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
             let mut p = fade("b", 1_000_000);
-            p.mixer.out_loop = looped.then_some(OutLoop { at_ms: 0, back_ms: 0, ms: 500, rounds: None });
+            p.mixer.out_loop = looped.then_some(OutLoop { at_ms: 0, ms: 500, rounds: None });
             h.plans.insert("a".into(), p);
             e.configure(&mut d, &mut h, stream("a", FMT));
             feed(&mut e, &mut d, &mut h, &tone(8000, 3.0), 0);
@@ -3735,7 +3626,7 @@ mod tests {
     fn rescale_reaches_a_looped_endings_seam() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        p.mixer.out_loop = Some(OutLoop { at_ms: 500, back_ms: 0, ms: 500, rounds: None });
+        p.mixer.out_loop = Some(OutLoop { at_ms: 500, ms: 500, rounds: None });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         e.set_gain(0.5);

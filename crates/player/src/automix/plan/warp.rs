@@ -319,14 +319,14 @@ impl Kept {
 }
 
 /// A plan laid out after its lock (the outgoing song gliding alone to meet the other, or a bend): its beats heard
-/// together still within the lock; Err where they drift apart.
-pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<(), String> {
+/// together still within the lock; Err where they drift apart. False where there are none to check it by.
+pub(super) fn check(p: &TransitionPlan, beats: &Kept, swap: f64) -> Result<bool, String> {
     if beats.out.is_empty() || beats.inc.is_empty() || p.out_loop.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     match paired(p, &beats.out, &beats.inc, swap)? {
         Some(all) if !locked(p, &all) => Err(DRIFT.into()),
-        _ => Ok(()),
+        found => Ok(found.is_some()),
     }
 }
 

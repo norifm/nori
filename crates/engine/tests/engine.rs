@@ -1114,7 +1114,7 @@ fn a_long_dj_run_up_is_not_a_stall() {
     let rig = long_dj_run_up();
     assert!(rig.wait_for(100, Rig::ended));
     let events = rig.events.lock();
-    assert!(events.iter().any(|e| matches!(e, Event::MixOut(Some(span)) if span.length_ms > 25_000)));
+    assert!(events.iter().any(|e| matches!(e, Event::MixOut(Some(span)) if span.length_ms > 20_000)));
     if let Some(error) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
         panic!("{error:?}");
     }

@@ -120,9 +120,9 @@ impl<S: Copy> Ride<S> {
 /// Maximum time for the incoming trim to reach unity after the overlap.
 pub(super) const SOLO_RELEASE_MS: i64 = 2800;
 
-/// The most a quiet opening is turned up, dB, and how long after the overlap it may take to let that go: slowly enough
+/// The most the incoming song is turned up, dB, and how long after the overlap it may take to let that go: slowly enough
 /// that nobody hears a fader move.
-pub(super) const LIFT_DB: f32 = 5.0;
+pub(super) const RIDE_MOST_DB: f32 = 15.0;
 pub(super) const LIFT_RELEASE_MS: i64 = 20_000;
 
 /// Only the gain continues. The next song can change sample rate at
@@ -181,13 +181,16 @@ impl MixRelease {
     }
 }
 
+/// The most a band of the outgoing song is turned up, dB: what its bass took with it, for its mids to still be heard.
+pub(super) const EQ_LIFT_DB: f32 = 8.0;
+
 /// Validate in milliseconds so the planner and the live mixer agree
 /// even after a late start squeezes the plan.
 fn fader_ride(p: &TransitionPlan) -> Option<Ride<(f64, f64)>> {
     let g = p.fader_ride?;
     let len = p.duration_ms.max(0);
     // A lift is there from the incoming song's first note and is only let go.
-    let lifts = !g.outgoing && g.approach.is_none() && g.db > 0.0 && g.db <= LIFT_DB;
+    let lifts = !g.outgoing && g.approach.is_none() && g.db > 0.0 && g.db <= RIDE_MOST_DB;
     // Only the release of a late incoming cut or of a lift can continue on the
     // solo deck. Its attack must be complete before the handoff.
     let mut limit = len;
@@ -668,7 +671,7 @@ impl Default for Knobs {
 impl Equalizer {
     fn new(eq: DeckEq, other: Option<DeckEq>, incoming: bool, span: impl Fn(crate::types::Window) -> Span) -> Option<Self> {
         let [low, mid, high] = eq.bands();
-        let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
+        let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0 || b.db > 0.0 && b.db <= EQ_LIFT_DB).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
         let bands = [band(low, EQ_KILL_DB[0]), band(mid, EQ_KILL_DB[1]), band(high, EQ_KILL_DB[2])];
         bands.iter().any(Option::is_some).then_some(Equalizer { bands, handed: other.map_or([false; 3], |o| o.bands().map(|b| b.is_some())), incoming, state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2] })
     }
@@ -2716,7 +2719,7 @@ mod tests {
         assert!(at(&mono, 0) > at(&mono, 47_999) && at(&mono, 47_999) > 1.0);
         assert!((0..8).any(|_| !lift.apply(&mut mono, format)), "never let go");
         // Not more than a listener would take for the song's own level.
-        p.fader_ride.as_mut().unwrap().db = 9.0;
+        p.fader_ride.as_mut().unwrap().db = RIDE_MOST_DB + 1.0;
         mixer.configure(&p);
         assert!(mixer.fader_release().is_none());
         p.fader_ride = Some(crate::types::FaderRide { approach: None, outgoing: false, window: Window { start_ms: 500, end_ms: 2000 }, db: -9.0 });

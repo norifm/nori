@@ -2176,7 +2176,6 @@ fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str
     use nori_core::automix::planner::TransitionKind as K;
     match kind {
         K::BeatMatched => tr("Automix: beat-matched mix"),
-        K::LayeredMix => tr("Automix: layered mix"),
         K::FilterRide => tr("Automix: filter ride"),
         K::FilterOut => tr("Automix: filter out"),
         K::Brake => tr("Automix: brake"),

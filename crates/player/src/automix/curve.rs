@@ -36,6 +36,10 @@ const HOLD_MAX_FILLED: f64 = 0.2;
 const HOLD_MIN_SURE: f64 = 0.5;
 const HOLD_SCATTER_MS: f64 = 15.0;
 const HOLD_TEMPO_CHANGE: f64 = 0.06;
+/// The same deviation from a curve evened out ([`Curve::evened`]).
+const EVEN_SCATTER_MS: f64 = 30.0;
+/// And how much of it a curve may leave that is stiffer than one tempo takes: more could be the band.
+const EVEN_SLACK_MS: f64 = 22.0;
 /// The fewest bars of one tempo worth mixing over in an end that does not keep to it throughout: an ending, an opening.
 const RUN_MIN_BARS: [usize; 2] = [8, 6];
 /// A song slows to its end when its last bar is this much slower than the bars before its last four.
@@ -75,8 +79,32 @@ impl Curve {
         if points.len() < MIN_BEATS {
             return None;
         }
-        smooth(&mut points);
+        smooth(&mut points, LAMBDA_POWERS.0);
         Some(Curve { points })
+    }
+
+    /// The curve through `beats` drawn as stiff as they allow, for a tracker that puts each beat a little early or late
+    /// over music that keeps to one tempo: None where they then lie off it ([`EVEN_SCATTER_MS`]), or do not keep to one.
+    pub fn evened(beats: &[Beat], meter: usize) -> Option<Curve> {
+        let mut curve = Curve::of(beats)?;
+        let filled = curve.points.iter().filter(|p| p.filled).count();
+        if curve.points.len() < RUN_MIN_BARS[0] * meter || filled as f64 > HOLD_MAX_FILLED * curve.points.len() as f64 {
+            return None;
+        }
+        let mut found: Option<(f64, Curve)> = None;
+        for stiff in (LAMBDA_POWERS.0..=LAMBDA_POWERS.1).step_by(4) {
+            smooth(&mut curve.points, stiff);
+            let scatter = curve.scatter_ms();
+            if curve.steady(meter) && scatter <= found.as_ref().map_or(EVEN_SCATTER_MS, |(first, _)| EVEN_SLACK_MS.max(*first)) {
+                found = Some((found.map_or(scatter, |(first, _)| first), curve.clone()));
+            }
+        }
+        found.map(|(_, curve)| curve)
+    }
+
+    /// Its beats where the curve puts them.
+    pub fn beats(&self) -> Vec<Beat> {
+        self.points.iter().map(|p| Beat { at_ms: p.smooth_ms.round() as i64, downbeat: p.downbeat, sure: p.sure && !p.filled }).collect()
     }
 
     /// Beat interval `k`, ms, on the curve.
@@ -138,7 +166,7 @@ impl Curve {
         let runs = if whole { Vec::new() } else { self.runs(meter) };
         let run = move |(from, to): (usize, usize)| {
             let mut points = self.points[from..=to].to_vec();
-            smooth(&mut points);
+            smooth(&mut points, LAMBDA_POWERS.0);
             Some(Curve { points }).filter(|c| c.holds(meter))
         };
         let long = move |r: &(usize, usize)| r.1 - r.0 >= RUN_MIN_BARS[usize::from(first)] * meter;
@@ -338,8 +366,8 @@ fn off_middle(t: &[f64]) -> Vec<f64> {
 
 /// The Whittaker smoother (Eilers 2003) through `points`' heard times: beats off the middle of their neighbours by far
 /// more than the band's usual looseness weighed down (Tukey's bisquare) and marked outliers, then the stiffness of the
-/// lowest generalized cross-validation score.
-fn smooth(points: &mut [Point]) {
+/// lowest generalized cross-validation score, `least` ([`LAMBDA_POWERS`]) or more.
+fn smooth(points: &mut [Point], least: i32) {
     let t: Vec<f64> = points.iter().map(|p| p.heard_ms).collect();
     let off = off_middle(&t);
     let reach = (BISQUARE_SPREAD * robust_deviation(&off)).max(BISQUARE_MIN_MS);
@@ -353,7 +381,7 @@ fn smooth(points: &mut [Point]) {
     // points and reuse the matrix bands across all stiffnesses.
     let mut work = std::array::from_fn(|_| vec![0.0; t.len()]);
     let mut best = None;
-    for q in LAMBDA_POWERS.0..=LAMBDA_POWERS.1 {
+    for q in least..=LAMBDA_POWERS.1 {
         let (y, trace) = whittaker(&t, &w, 10f64.powf(q as f64 / 4.0), &mut work);
         let rss: f64 = t.iter().zip(y).zip(&w).map(|((a, b), w)| w * (a - b).powi(2)).sum();
         let gcv = n * rss / (n - trace).max(1e-9).powi(2);
@@ -456,7 +484,6 @@ mod tests {
         times.into_iter().enumerate().map(|(i, t)| Beat { at_ms: t.round() as i64, downbeat: i % 4 == 0, sure: true }).collect()
     }
 
-    /// The smoother solves its system: the fit against a dense solve, and the trace against the inverse's diagonal.
     /// A tracker losing an ending puts beats a quarter or more early, then anywhere: the steady run stops at the first
     /// of them, as at a hole.
     #[test]
@@ -467,6 +494,22 @@ mod tests {
         assert_eq!(steady_run(&b).len(), 40);
     }
 
+    /// A tracker that puts each beat of a machine a little early or late loses its hold on it; evened out, the whole
+    /// opening is one tempo. Not a band that speeds up.
+    #[test]
+    fn scattered_beats_are_evened_out() {
+        let off = |k: usize| [18.0, -14.0, 4.0, -20.0, 11.0, 21.0, -7.0][k % 7];
+        let scattered = beats((0..96).map(|k| 480.0 * k as f64 + off(k)));
+        assert!(!Curve::of(&scattered).unwrap().holds(4));
+        let even = Curve::evened(&scattered, 4).expect("one tempo");
+        assert!((even.period(true, 90) - 480.0).abs() < 1.0);
+        assert!(even.beats().iter().all(|b| ((b.at_ms as f64 / 480.0).round() * 480.0 - b.at_ms as f64).abs() < 8.0));
+        let mut t = 0.0;
+        let rushing = beats((0..96).map(|k| { t += 600.0 * 0.985f64.powi(k); t }));
+        assert!(Curve::evened(&rushing, 4).is_none_or(|c| c.period(true, 8) > 1.1 * c.period(false, 8)));
+    }
+
+    /// The smoother solves its system: the fit against a dense solve, and the trace against the inverse's diagonal.
     #[test]
     fn whittaker_solves_its_system() {
         let n = 12;

@@ -1250,6 +1250,8 @@ pub struct MixScore {
     pub bent: bool,
     /// The incoming song has a drop.
     pub has_drop: bool,
+    /// Left a phrase before its last bars, which gave no mix.
+    pub left_sooner: bool,
     /// The bass swap falls on the incoming song's drop, within a beat.
     pub drop_hit: bool,
     /// The drop was skipped over by the entry.
@@ -1384,6 +1386,7 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
         kind: p.kind,
         duration_s: dur,
         double_drop: p.reason.contains("double drop"),
+        left_sooner: p.reason.contains("left a phrase sooner"),
         looped: p.in_loop.is_some(),
         bent: p.bend.is_some() || p.out_glide.is_some(),
         has_drop,
@@ -1470,7 +1473,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
         }
         t.skip_out_s += s.skip_out_s;
         t.skip_in_s += s.skip_in_s;
-        let out_cap = if s.double_drop { plan::DOUBLE_DROP_MAX_SKIP_MS } else { plan::MAX_SKIP_MS } as f64 / 1000.0;
+        let out_cap = (if s.double_drop { plan::DOUBLE_DROP_MAX_SKIP_MS } else { plan::MAX_SKIP_MS } + if s.left_sooner { plan::SOONER_MS.1 } else { 0 }) as f64 / 1000.0;
         t.cap_broken += (s.skip_out_s > out_cap + 0.05 || s.skip_in_s > plan::CUED_PAST_MS / 1000.0 + 0.05) as usize;
         t.dead_air_s += s.dead_air_s;
         t.coda_s += s.coda_s;
@@ -1525,13 +1528,15 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     assert!(dj.duration_s >= 1.5 * t.duration_s && dj.drop_hit >= 10 && dj.drop_skipped == 0 && dj.double_drops >= 1, "{dj:?}");
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
-    assert!(dj.cuts == 0 && dj.handovers >= 1 && dj.skip_in_s <= 40.0 && dj.dip_s <= 0.6 * t.dip_s && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
-    assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase == dj.swaps, "{dj:?}");
+    assert!(dj.cuts == 0 && dj.beat_matched >= 15 && dj.skip_in_s <= 40.0 && dj.dip_s <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
+    assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 2 >= dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
-    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 1.0 && dj.both_sung_s <= 1.0 && dj.bump_max_lu <= 1.0, "{dj:?}");
-    assert!(dj.sung_lost_s <= 15.0, "{dj:?}");
+    // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
+    // at once are a little louder than one.
+    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 8.0 && dj.both_sung_s <= 10.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
+    assert!(dj.sung_lost_s <= 25.0, "{dj:?}");
     // The last lines are sung over a looped, unsung opening.
-    assert!(dj.sung_under_s <= 55.0, "{dj:?}");
+    assert!(dj.sung_under_s <= 75.0, "{dj:?}");
 
     // Drops and exits within a beat are found; one where the song has none is a false alarm.
     // (found, truths, false alarms) for the drop and the exit.

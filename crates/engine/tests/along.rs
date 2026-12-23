@@ -1067,7 +1067,7 @@ fn a_guest_rejoins_an_outro_loop() {
     for at_ms in [0, 1_000] {
         let (a, b) = (song(6.0, 1, None), song(30.0, 2, None));
         let mut plan = mix(4_000, 4.0, 1.0, 0.0);
-        plan.mixer.out_loop = Some(OutLoop { at_ms, back_ms: 0, ms: 2_000 - at_ms, rounds: None });
+        plan.mixer.out_loop = Some(OutLoop { at_ms, ms: 2_000 - at_ms, rounds: None });
         let mut jam = Jam::new(&[("a", &a), ("b", &b)], Some(plan), Settings::default(), &two_ways()[..1]);
         jam.host.engine.play_at(0, 4_000);
         jam.run(2_500);
