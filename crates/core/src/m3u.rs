@@ -143,6 +143,11 @@ impl Client {
 
     /// The song of this profile an imported entry names: the index's, else the search's pick.
     pub(crate) async fn find_imported(&self, e: M3uEntry) -> NetResult<Option<Song>> {
+        self.find_imported_in(e, true).await
+    }
+
+    /// [`Client::find_imported`], asking the profile's search only with `search`.
+    pub(crate) async fn find_imported_in(&self, e: M3uEntry, search: bool) -> NetResult<Option<Song>> {
         if !e.path.is_empty() && self.core.holds() == nori_library::merged::SourceKind::Device {
             use rusqlite::OptionalExtension;
             let id = self.core.db.lock().query_row(
@@ -156,7 +161,7 @@ impl Client {
             }
         }
         let indexed = resolve(&self.core.db.lock(), &e)?;
-        if indexed.is_some() {
+        if indexed.is_some() || !search {
             return Ok(indexed);
         }
         if let Some(found) = pick(self.searched(import_query(e.clone()), 10).await?, &e) {

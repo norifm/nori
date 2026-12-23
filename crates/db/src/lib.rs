@@ -571,9 +571,32 @@ pub fn db_forget_server(db_path: String, server: String) -> nori_model::Result<(
     Ok(forget_server(&open_app(&db_path)?, &server)?)
 }
 
+/// How many of a removed profile's items go in one write, and the pause after it: a library's all at once
+/// would keep the open profile's writes waiting past their patience.
+const FORGET_BATCH: i64 = if cfg!(test) { 1 } else { 1_000 };
+const FORGET_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Deletes all rows of `server`.
 pub fn forget_server(c: &Connection, server: &str) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=?1)", [server])?;
+    loop {
+        let alone = c.is_autocommit();
+        if alone {
+            c.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        let gone = c
+            .execute("DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=?1 ORDER BY rowid LIMIT ?2)", params![server, FORGET_BATCH])
+            .and_then(|_| c.execute("DELETE FROM items WHERE rowid IN (SELECT rowid FROM items WHERE server=?1 ORDER BY rowid LIMIT ?2)", params![server, FORGET_BATCH]));
+        if alone {
+            c.execute_batch(if gone.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        }
+        if gone? < FORGET_BATCH as usize {
+            break;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if alone {
+            std::thread::sleep(FORGET_PAUSE);
+        }
+    }
     for t in SERVER_TABLES {
         c.execute(&format!("DELETE FROM {t} WHERE server=?1"), [server])?;
     }
