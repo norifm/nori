@@ -7,7 +7,7 @@
 # each piece's raw and brotli size, the first paint's and the full load's. Every file gets .br and .gz
 # twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
-# brotli, python3, node 20 or later with npm, and a clang that targets wasm32 for SQLite's C
+# brotli, python3, node 22.12 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
 # `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
