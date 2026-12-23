@@ -333,6 +333,7 @@ enum Say {
         switch code {
         case NORI_NOTE_QUEUED_NEXT: return LF("Playing next: %@", songs(count))
         case NORI_NOTE_QUEUED_LAST: return LF("Added to the queue: %@", songs(count))
+        case NORI_NOTE_ASKED: return LF("Asked the host for “%@”", detail)
         case NORI_NOTE_NOTHING_TO_PLAY: return L("Nothing to play")
         case NORI_NOTE_SONGS_FAILED: return failure(Int32(clamping: count), detail, during: couldNotLoadSongs)
         case NORI_NOTE_NOTHING_TO_PUT_BACK: return L("Nothing to put back")

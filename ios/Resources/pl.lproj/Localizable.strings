@@ -83,6 +83,7 @@
 "Artist" = "Wykonawca";
 "Artists" = "Wykonawcy";
 "Asked" = "Poproszono";
+"Asked the host for “%@”" = "Poproszono gospodarza o „%@”";
 "At least %@" = "Co najmniej %@";
 "At most %@" = "Najwyżej %@";
 "Audio channel" = "Kanał";

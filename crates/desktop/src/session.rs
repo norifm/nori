@@ -635,6 +635,7 @@ fn worded(s: Said) -> Msg {
         }
         Said::Note(n) => match n {
             Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),
+            Note::Asked(song) => note(tr("Asked the host for “{song}”").replace("{song}", &song), false),
             Note::NothingToPlay => note(tr("Nothing to play").into(), false),
             Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
             Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),

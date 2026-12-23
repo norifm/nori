@@ -335,6 +335,8 @@ void nori_ios_remote_pick(const char *id);
 #define NORI_NOTE_QUEUED_NEXT 1
 #define NORI_NOTE_QUEUED_LAST 2
 #define NORI_NOTE_NOTHING_TO_PLAY 3
+/// A jam guest's pick went to the host: the detail is the song's title.
+#define NORI_NOTE_ASKED 17
 #define NORI_NOTE_SONGS_FAILED 4
 #define NORI_NOTE_NOTHING_TO_PUT_BACK 5
 #define NORI_NOTE_DOWNLOADING 6

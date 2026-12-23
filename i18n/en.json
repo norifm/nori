@@ -528,6 +528,8 @@
     "Asked by %1$s": "Asked by %1$s",
     "Asked by {from}": "Asked by {from}",
     "Asked the host for “%1$s”": "Asked the host for “%1$s”",
+    "Asked the host for “%@”": "Asked the host for “%@”",
+    "Asked the host for “{song}”": "Asked the host for “{song}”",
     "Asking the repos…": "Asking the repos…",
     "Asking the repo…": "Asking the repo…",
     "Asking the server…": "Asking the server…",
