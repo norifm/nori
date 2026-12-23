@@ -144,7 +144,7 @@ impl Replies {
 }
 
 /// Graphics query timeout; longer over ssh.
-fn query_ms() -> u64 {
+fn query_ms() -> i32 {
     if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
         2500
     } else {
@@ -155,18 +155,16 @@ fn query_ms() -> u64 {
 /// Queries the terminal's graphics protocol and cell size (ratatui-image). Returns whether tmux itself
 /// keeps the pictures.
 ///
-/// After a timeout the query reader still waits on stdin and would take the next key, so a
-/// device-attributes query (always answered) is sent to release it; late replies are drained.
+/// After a timeout, replies may still come: they are waited for briefly and drained, or they would be
+/// read as keys.
 ///
 /// Under tmux, tmux is queried directly when it renders sixel ([`crate::term::tmux_draws_sixel`]):
 /// it then keeps and redraws pictures itself. Otherwise pictures pass through and are resent when the
 /// pane returns ([`crate::term::tmux_focus_events`]).
 fn query_picker() -> (Picker, bool) {
-    use std::io::Write;
     let t0 = Instant::now();
     let query = || {
-        let mut o = ratatui_image::picker::cap_parser::QueryStdioOptions::default();
-        o.timeout = std::time::Duration::from_millis(query_ms());
+        let o = ratatui_image::picker::cap_parser::QueryStdioOptions { timeout_ms: query_ms(), ..Default::default() };
         Picker::from_query_stdio_with_options(o).unwrap_or_else(|_| Picker::halfblocks())
     };
     let tmux_sixel = (crate::term::in_tmux() && crate::term::tmux_draws_sixel())
@@ -174,10 +172,8 @@ fn query_picker() -> (Picker, bool) {
         .filter(|p| p.protocol_type() == ratatui_image::picker::ProtocolType::Sixel);
     let kept_by_tmux = tmux_sixel.is_some();
     let picker = tmux_sixel.unwrap_or_else(query);
-    if t0.elapsed() >= std::time::Duration::from_millis(query_ms()) {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[c");
-        let _ = out.flush();
+    // The query rounds its wait down, so it may give up just before.
+    if t0.elapsed().as_millis() as i32 >= query_ms() - 10 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     while event::poll(std::time::Duration::from_millis(30)).unwrap_or(false) {

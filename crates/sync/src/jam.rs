@@ -10,7 +10,7 @@
 //! this crate seals it and carries it ([`crate::Syncing::jam_open`]).
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::XChaCha20Poly1305;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -219,13 +219,13 @@ impl JamSeal {
 
 fn sealed_with(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> Vec<u8> {
     let nonce = random::<24>();
-    let sealed = XChaCha20Poly1305::new(key.into()).encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad }).expect("a message fits");
+    let sealed = XChaCha20Poly1305::new(key.into()).encrypt(&nonce.into(), Payload { msg: plain, aad }).expect("a message fits");
     [&nonce[..], &sealed].concat()
 }
 
 fn opened_with(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-    let (nonce, body) = (sealed.get(..24)?, sealed.get(24..)?);
-    XChaCha20Poly1305::new(key.into()).decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad }).ok()
+    let (nonce, body) = sealed.split_first_chunk::<24>()?;
+    XChaCha20Poly1305::new(key.into()).decrypt(nonce.into(), Payload { msg: body, aad }).ok()
 }
 
 /// A jam guest's own key, kept so the guest is the same member when it comes back. Its public key is

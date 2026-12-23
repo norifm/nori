@@ -87,6 +87,7 @@ fn responding(respond: impl Fn(&Heard) -> String + Send + 'static) -> (String, R
 /// the test CA when `asks` is set; its address and, for each handshake, the certificate the client sent
 /// (None: none, or the handshake failed).
 fn tls_server(asks: bool) -> (String, Receiver<Option<Vec<u8>>>) {
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap();
     let builder = if asks {

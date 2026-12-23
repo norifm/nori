@@ -236,7 +236,7 @@ pub fn export_lists(bytes: &[u8]) -> Option<Vec<ImportList>> {
         return Some(export_file(&serde_json::from_slice(bytes).ok()?).unwrap_or_default());
     }
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
-    let mut names: Vec<String> = zip.file_names().filter(|n| export_part(n)).map(str::to_string).collect();
+    let mut names: Vec<String> = zip.file_names().flatten().filter(|n| export_part(n)).map(String::from).collect();
     names.sort();
     let mut lists = Vec::new();
     for name in names {

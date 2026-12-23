@@ -226,7 +226,7 @@ fn tls_config() -> Arc<ClientConfig> {
     CONFIG
         .get_or_init(|| {
             let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-            let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let config = ClientConfig::builder_with_provider(Arc::new(crate::crypto()))
                 .with_safe_default_protocol_versions()
                 .expect("ring's protocol versions")
                 .with_root_certificates(roots)
@@ -562,6 +562,7 @@ mod tests {
     #[test]
     fn bytes_after_the_server_s_goodbye_end_the_socket() {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        #[allow(deprecated)]
         let ring = || Arc::new(rustls::crypto::ring::default_provider());
         let cert = CertificateDer::from(include_bytes!("../tests/data/proxy-cert.der").to_vec());
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../tests/data/proxy-key.der").to_vec()));

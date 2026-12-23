@@ -30,7 +30,7 @@ nori-host = { path = "../host" }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
 nori-desktop-ui = { path = "../desktop-ui" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 nori-sign-in-window = { path = "../sign-in-window" }
 # Slint with Skia on wgpu; layers are composited by compositor.rs.
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
@@ -42,18 +42,18 @@ i-slint-renderer-skia = { version = "=1.19.1", default-features = false, feature
 winit = "0.30"
 # Slint's wgpu, with WGSL for glass.wgsl.
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
-pollster = "0.4"
+pollster = "1"
 # Slint's Skia version, for measuring lyric text in sung.rs.
 skia-safe = "0.157.0"
 arboard = { version = "3", default-features = false }
 # The system's folder picker, for a local profile's folders (GTK's on Linux, which the sign-in window
 # links already).
-rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 # A plugin's moving cover (motion.rs): H.264 in software, built from source.
 openh264 = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", default-features = false }
+x11rb = { version = "0.14", default-features = false }
 glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
 smithay-clipboard = "0.7"
@@ -72,7 +72,7 @@ libc = "0.2"
 
 # Menu bar (muda), unified toolbar and native swipe tracking.
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.19", default-features = false }
+muda = { version = "0.22", default-features = false }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSApplication", "NSImage", "NSEvent", "block2", "objc2-core-foundation"] }

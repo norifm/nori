@@ -561,7 +561,7 @@ pub(crate) mod held {
     }
 
     /// Reentrant: a repair holds it while it opens its own.
-    static OPEN: ReentrantMutex<RefCell<Open>> = parking_lot::const_reentrant_mutex(RefCell::new(Open { files: Vec::new(), claimed: None }));
+    static OPEN: ReentrantMutex<RefCell<Open>> = ReentrantMutex::new(RefCell::new(Open { files: Vec::new(), claimed: None }));
 
     /// The one name of the database at `path`, whether the file is there, set aside or a link: its folder
     /// as the file system resolves it, and its own name. Its lease is beside it, `<name>-lease`.

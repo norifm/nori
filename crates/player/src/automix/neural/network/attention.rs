@@ -28,18 +28,18 @@ fn exp_negative(x: Lane) -> Lane {
 fn softmax(row: &mut [f32]) {
     let (blocks, tail) = row.as_chunks_mut::<8>();
     assert!(tail.is_empty());
-    let maxima = blocks.iter().fold(Lane::splat(f32::NEG_INFINITY), |acc, &v| acc.fast_max(Lane::new(v)));
+    let maxima = blocks.iter().fold(Lane::splat(f32::NEG_INFINITY), |acc, &v| acc.fast_max(Lane::from_array(v)));
     let max = Lane::splat(maxima.to_array().into_iter().fold(f32::NEG_INFINITY, f32::max));
     let scale = Lane::splat(1. / (HEAD as f32).sqrt());
     let mut total = Lane::ZERO;
     for block in blocks.iter_mut() {
-        let w = exp_negative((Lane::new(*block) - max) * scale);
+        let w = exp_negative((Lane::from_array(*block) - max) * scale);
         total += w;
         *block = w.to_array();
     }
     let inv = Lane::splat(1. / total.reduce_add());
     for block in blocks {
-        *block = (Lane::new(*block) * inv).to_array();
+        *block = (Lane::from_array(*block) * inv).to_array();
     }
 }
 
@@ -92,13 +92,13 @@ impl Attention {
         let keys = self.key.as_chunks::<HEAD>().0.as_chunks::<8>().0;
         for (key, packed) in keys.iter().zip(&mut self.packed_keys) {
             for (i, dst) in packed.iter_mut().enumerate() {
-                *dst = Lane::new(std::array::from_fn(|j| key[j][i]));
+                *dst = Lane::from_array(std::array::from_fn(|j| key[j][i]));
             }
         }
         let values = self.value.as_chunks::<HEAD>().0;
         for (j, packed) in self.columns.as_chunks_mut::<CHUNK>().0.iter_mut().enumerate() {
             for (row, dst) in values.iter().zip(packed) {
-                *dst = Lane::new(row.as_chunks::<8>().0[j]);
+                *dst = Lane::from_array(row.as_chunks::<8>().0[j]);
             }
         }
         let scores: &mut [[f32; CHUNK]; 8] = self.scores.as_chunks_mut::<CHUNK>().0.try_into().expect("one score row for each of the eight queries");

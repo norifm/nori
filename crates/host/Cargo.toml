@@ -47,7 +47,7 @@ hidapi = { version = "2.6", optional = true, default-features = false, features 
 nori-plugins = { path = "../plugins", optional = true }
 # Where work that waits on the network runs.
 nori-tasks = { path = "../tasks" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 async-trait = "0.1"
 # A lyrics lookup let go once its song or view is.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

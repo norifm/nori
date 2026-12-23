@@ -39,7 +39,7 @@ async-trait = "0.1"
 nori-engine = { path = "../engine", features = ["core", "plugins"] }
 libc = "0.2"
 jni = { version = "0.21", default-features = false }
-parking_lot = "0.12"
+parking_lot = "0.13"
 uniffi = { workspace = true }
 # Our patched runtime, under the name the scaffolding uses.
 uniffi-bindgen-kotlin-jni-runtime = { package = "nori-uniffi-jni-runtime", path = "../uniffi-jni-runtime" }

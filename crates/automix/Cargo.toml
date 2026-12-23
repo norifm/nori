@@ -9,7 +9,7 @@ name = "nori_automix"
 
 [dependencies]
 rusqlite = { version = "0.40", features = ["bundled", "functions"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
 nori-player = { path = "../player" }

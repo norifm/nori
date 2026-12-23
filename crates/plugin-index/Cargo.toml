@@ -12,5 +12,5 @@ wasmparser = "0.261"
 # A plugin's README.
 pulldown-cmark = { version = "0.13", default-features = false }
 # A package's check at install: its sha256, and its author's signature.
-sha2 = "0.10"
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.11"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
