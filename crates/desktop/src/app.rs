@@ -19793,6 +19793,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// Albums by artist draw their shelves: picked over a grid already shown, and read as the page opens (#454).
+    #[test]
+    fn albums_by_artist_draw_their_shelves() {
+        let ui = shown_window(1280.0, 820.0);
+        let album = |artist: usize, n: usize| Card { title: format!("Album {artist}-{n}").into(), id: format!("al{artist}-{n}").into(), ..Default::default() };
+        let shelves = || {
+            let shelf = |a: usize| Shelf { title: format!("Artist {a}").into(), loaded: true, cards: cards((1..=3).map(move |n| album(a, n))), ..Default::default() };
+            ModelRc::new(VecModel::from((1..=40).map(shelf).collect::<Vec<_>>()))
+        };
+        ui.set_albums(cards((1..=40).flat_map(|a| (1..=3).map(move |n| (a, n))).map(|(a, n)| album(a, n))));
+        ui.set_view(View::Albums);
+        show_album_order(&ui, AlbumOrder { sort: AlbumSort::ByName, reversed: false });
+        ui.show().unwrap();
+        settled(&ui);
+        assert!(middle(&ui, "Album 1-1").is_some(), "the grid");
+        show_album_order(&ui, AlbumOrder { sort: AlbumSort::ArtistRows, reversed: false });
+        ui.set_albums_in_rows(true);
+        ui.set_album_rows(shelves());
+        keep_shot(&settled(&ui), "albums-by-artist");
+        assert!(middle(&ui, "Album 1-1").is_some(), "picked over the grid");
+        // Another page and back, the shelves read again after the page opens.
+        ui.set_view(View::Artists);
+        settled(&ui);
+        ui.set_album_rows(ModelRc::default());
+        ui.set_view(View::Albums);
+        settled(&ui);
+        ui.set_album_rows(shelves());
+        keep_shot(&settled(&ui), "albums-by-artist-opened");
+        assert!(middle(&ui, "Album 1-1").is_some(), "read as the page opens");
+    }
+
     /// A playlist page shows its songs in the order picked and puts each back in the playlist's own order
     /// by its place, so an edit of a song listed twice names the entry shown.
     #[test]

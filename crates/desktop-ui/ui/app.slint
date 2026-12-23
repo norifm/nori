@@ -14816,6 +14816,8 @@ export component AppWindow inherits Window {
                             property <Shelf> shelf: root.album-rows[self.index];
                             y: rows-scroll.head + self.index * rows-scroll.row-step;
                             width: rows-scroll.width;
+                            // Unset, a layout is as high as the whole list, its cards far below the window (#454).
+                            height: self.preferred-height;
                             pad: root.page-gutter;
                             least: Frame.least;
                             title: self.shelf.title;
