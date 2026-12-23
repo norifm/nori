@@ -22,7 +22,7 @@ pub enum SignInCopy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Plays {
-    /// A server's only (a browser, the iPod).
+    /// A server's only (a browser).
     Servers,
     /// A server's and a plugin's.
     ServersAndPlugins,

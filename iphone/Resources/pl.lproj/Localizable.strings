@@ -34,8 +34,8 @@
 "%@ key" = "Klucz %@";
 "%@ left" = "Zostało %@";
 "%@ s" = "%@ s";
-"%@ stopped syncing with this iPod." = "%@ przestało synchronizować się z tym iPhone’em.";
-"%@ unpaired this iPod." = "%@ odłączyło tego iPhone’a.";
+"%@ stopped syncing with this iPhone." = "%@ przestało synchronizować się z tym iPhone’em.";
+"%@ unpaired this iPhone." = "%@ odłączyło tego iPhone’a.";
 "%@ wants to join" = "%@ chce dołączyć";
 "%@ will stop syncing with its %lld other devices." = "%@ przestanie synchronizować się z pozostałymi urządzeniami (%lld).";
 "%@ will stop syncing with its 1 other device." = "%@ przestanie synchronizować się ze swoim drugim urządzeniem.";
@@ -550,7 +550,7 @@
 "Item" = "Element";
 "Its Bluetooth features don’t work on an iPhone." = "Jej funkcje Bluetooth nie działają na iPhonie.";
 "Its USB features don’t work on an iPhone." = "Jej funkcje USB nie działają na iPhonie.";
-"Its downloads stay on this iPod until you add it again." = "Jego pobrane zostają na tym iPhonie, dopóki nie dodasz go ponownie.";
+"Its downloads stay on this iPhone until you add it again." = "Jego pobrane zostają na tym iPhonie, dopóki nie dodasz go ponownie.";
 "Its link no longer shows this playlist" = "Link nie pokazuje już tej playlisty";
 "Its own settings go with it." = "Jej ustawienia znikną razem z nią.";
 "Its password" = "Jego hasło";
@@ -1072,7 +1072,7 @@
 "Show current song" = "Pokaż bieżący utwór";
 "Show profiles" = "Pokaż profile";
 "Show sources" = "Pokaż źródła";
-"Show this iPod’s code" = "Pokaż kod tego iPhone’a";
+"Show this iPhone’s code" = "Pokaż kod tego iPhone’a";
 "Show to people nearby" = "Pokaż osobom w pobliżu";
 "Show translations" = "Pokazuj tłumaczenia";
 "Shuffle" = "Losowo";
@@ -1262,9 +1262,9 @@
 "These files are on another device. Open nori there." = "Te pliki są na innym urządzeniu. Otwórz tam nori.";
 "They take about %1$@, more than the %2$@ free on this phone." = "Zajmą około %1$@, więcej niż %2$@ wolnego na tym telefonie.";
 "They take about %1$@; this phone has %2$@ free." = "Zajmą około %1$@; ten telefon ma %2$@ wolnego.";
-"They take about %@, more than the %@ free on this iPod." = "Zajmą około %@, więcej niż %@ wolnego na tym iPhonie.";
+"They take about %@, more than the %@ free on this iPhone." = "Zajmą około %@, więcej niż %@ wolnego na tym iPhonie.";
 "They take about %@." = "Zajmą około %@.";
-"They take about %@; this iPod has %@ free." = "Zajmą około %@; ten iPhone ma %@ wolnego.";
+"They take about %@; this iPhone has %@ free." = "Zajmą około %@; ten iPhone ma %@ wolnego.";
 "Thinking" = "Myśli";
 "This Jam has ended" = "Sesja Jam się zakończyła";
 "This account cannot download this song." = "To konto nie może pobrać tego utworu.";
@@ -1278,7 +1278,7 @@
 "This device" = "To urządzenie";
 "This device only" = "Tylko to urządzenie";
 "This device’s code" = "Kod tego urządzenia";
-"This iPod" = "Ten iPhone";
+"This iPhone" = "Ten iPhone";
 "This isn’t a .p12 certificate with its key." = "To nie jest certyfikat .p12 z kluczem.";
 "This isn’t a nori pairing code." = "To nie jest kod parowania nori.";
 "This library can’t play for guests" = "Ta biblioteka nie zagra gościom";

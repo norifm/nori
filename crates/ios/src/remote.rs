@@ -127,7 +127,6 @@ pub(crate) fn refusal_code(r: Option<Refusal>) -> u8 {
 /// What the app calls each kind of device, to tell apart devices of one name (`remote::device_names`).
 static KINDS: std::sync::Mutex<Option<nori_core::remote::KindWords>> = std::sync::Mutex::new(None);
 
-#[cfg(feature = "iphone")]
 pub(crate) fn call_kinds(words: nori_core::remote::KindWords) {
     *KINDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(words);
 }

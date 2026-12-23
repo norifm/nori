@@ -1,5 +1,5 @@
-// The iPhone app's bridging header: the library's C interface (iphone/App/nori_ios.h) and what its
-// `iphone` feature adds (crates/ios/src/phone). Keep in step with them by hand.
+// The iPhone app's bridging header: the library's C interface (iphone/App/nori_ios.h) and the typed
+// phone bridge (crates/ios/src/phone). Keep in step with them by hand.
 
 #ifndef NORI_IPHONE_H
 #define NORI_IPHONE_H

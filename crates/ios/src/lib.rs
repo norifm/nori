@@ -1,4 +1,4 @@
-//! The C ABI the UIKit app calls (`ios/Sources/nori_ios.h`, kept in step by hand).
+//! The C ABI the iPhone app calls (`iphone/App/nori_ios.h` and `nori_iphone.h`, kept in step by hand).
 //!
 //! uniffi in this tree generates Kotlin only (`crates/uniffi-bindgen` has no Swift backend), and the
 //! render callback cannot cross a generated binding, so every door is `extern "C"`. One page per call
@@ -7,10 +7,10 @@
 //! `mod output` is the sound card. `mod session` is the one open `nori_host` session the controls call.
 //! `mod pages` reads pages, covers, lyrics and settings for the screens. `mod sound` is each output's
 //! sound and AutoEQ. `mod menu` is the song menu, playlists and the sleep timer. `mod remote` is remote
-//! control: Bonjour and the devices the music can move to. `mod jam` is a jam this iPod is a guest
+//! control: Bonjour and the devices the music can move to. `mod jam` is a jam this iPhone is a guest
 //! in. `mod app` is the one handle on the settings every other module goes through. `mod account` saves
 //! servers. `mod sync` is pairing and profile sync. `mod theme` is the season
-//! palette. `mod phone` (the `iphone` feature) is what the iPhone app has besides.
+//! palette. `mod phone` is the typed JSON bridge for plugins, settings, backups and widgets.
 
 mod account;
 mod app;
@@ -22,7 +22,6 @@ mod offer;
 mod output;
 mod pages;
 mod paging;
-#[cfg(feature = "iphone")]
 mod phone;
 mod remote;
 mod session;
@@ -79,11 +78,9 @@ use std::sync::Arc;
 
 use nori_core::providers::Kinds;
 
-/// The kinds of profile the iPod opens: a server's, and its local files, the songs copied into the app's
-/// shared Documents folder through Finder's or iTunes' file sharing.
+/// The kinds of profile the iPhone opens: plugins, servers, and its local files (the songs copied into the
+/// app's shared Documents folder through Finder's file sharing).
 pub(crate) fn kinds() -> Arc<Kinds> {
-    // The iPhone's: its plugins' too.
-    #[cfg(feature = "iphone")]
     if let Some(p) = phone::plugged() {
         return p.kinds.clone();
     }

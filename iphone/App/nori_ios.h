@@ -1,5 +1,5 @@
 // The C ABI of libnori_ios.a (crates/ios/src/lib.rs, crates/ios/src/session.rs). Imported into Swift
-// as the bridging header (tools/ipod.sh: `-import-objc-header`). Keep the two in step by hand.
+// through iphone/App/nori_iphone.h. Keep the two in step by hand.
 
 #ifndef NORI_IOS_H
 #define NORI_IOS_H
@@ -186,11 +186,9 @@ void nori_ios_sync_use_other(const char *id);
 /// Confirms the pairing asked; keep non-zero keeps a copy on the server at a group's first pairing.
 void nori_ios_sync_confirm(int32_t keep);
 void nori_ios_sync_cancel(void);
-/// Reset pairing: this iPod leaves its group for one of its own.
+/// Reset pairing: this iPhone leaves its group for one of its own.
 int32_t nori_ios_sync_remove_device(const char *id);
 void nori_ios_sync_reset(void);
-/// The sync or sync server setting changed.
-void nori_ios_sync_settings_changed(void);
 /// Turns the group's kept copy on (1) or off.
 void nori_ios_sync_keep_copy(int32_t on);
 /// Use a sync server on (1) or off: off, nothing connects.
@@ -203,11 +201,9 @@ int32_t nori_ios_sync_auth_key(const char *key);
 void nori_ios_sync_merge(const char *a, const char *b);
 /// Saved profiles a and b are not one.
 void nori_ios_sync_keep_apart(const char *a, const char *b);
-/// What Reset pairing does, as JSON to free: {others, signedIn: [label]}; NULL while not paired.
-char *nori_ios_sync_reset_notice(void);
-/// The name of the device that unpaired this iPod, to free; NULL once the notice is closed or it paired again.
+/// The name of the device that unpaired this iPhone, to free; NULL once the notice is closed or it paired again.
 char *nori_ios_sync_unpaired_by(void);
-/// The user closed the notice that another device unpaired this iPod.
+/// The user closed the notice that another device unpaired this iPhone.
 void nori_ios_sync_unpaired_seen(void);
 /// Sync this profile on (1) or off for saved server id; off with elsewhere 1, the other devices remove it too.
 void nori_ios_profile_sync(const char *data_dir, const char *id, int32_t on, int32_t elsewhere);
@@ -282,9 +278,6 @@ int32_t nori_ios_pick_server(const char *data_dir, const char *id);
 /// Forgets server `id`: 1 when the server in use opens again (nori_ios_reopen): another is in use now, or
 /// the group in use lost it as a member; -1 when it couldn't be saved (nothing changed).
 int32_t nori_ios_remove_server(const char *data_dir, const char *id);
-
-/// 1 when a playback session is open.
-int32_t nori_ios_is_open(void);
 
 /// How long the search waits after a keystroke before asking the server, ms.
 int32_t nori_ios_search_delay_ms(void);
@@ -414,8 +407,6 @@ void nori_ios_play_list(uint64_t list, int32_t index, int32_t shuffle);
 /// `index` -1 for the whole list.
 void nori_ios_enqueue_list(uint64_t list, int32_t index, int32_t next);
 void nori_ios_download_list(uint64_t list, int32_t index);
-/// List `list`'s download entries as JSON to free: [{act, n}], act 0 all, 1 the n missing, 2 remove n.
-char *nori_ios_download_entries(uint64_t list);
 /// Runs a download entry on list `list`: the songs downloaded, or removed for act 2.
 int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// What page `kind` (NORI_PAGE_*) shows while its first answer comes, JSON to free: {after, pass, ease, parts:
@@ -426,7 +417,7 @@ char *nori_ios_sketch(int32_t kind);
 /// `id` the page's ref), JSON to free: [{a, act, n}], a 0 download (act and n as the entries), 1 everything by
 /// the artist, 2 add to queue, 3 new mix, 4 edit, 5 the artist's instant mix, 6 sync the imported playlist.
 char *nori_ios_page_actions(uint64_t list, int32_t kind, int32_t flag, const char *id);
-/// Forgets what this iPod played; 1 when it did.
+/// Forgets what this iPhone played; 1 when it did.
 int32_t nori_ios_history_clear(void);
 /// Draws mix `id` again. Blocks.
 void nori_ios_mix_refresh(const char *id);
@@ -457,8 +448,7 @@ char *nori_ios_collection_download_act(int32_t kind, const char *id, int32_t act
 /// Song 1, album 2, artist 3, by its item's `ref`.
 void nori_ios_star(int32_t kind, const char *id, int32_t on);
 
-/// Home's rows as JSON to free: `{shown, hidden}`, each the rows' names, `shown` in their order.
-char *nori_ios_home_rows(void);
+/// Shows or reorders Home's rows.
 void nori_ios_home_row_set(const char *name, int32_t on);
 void nori_ios_home_row_move(int32_t from, int32_t to);
 
@@ -714,8 +704,6 @@ void nori_ios_sleep_set(uint32_t minutes, int32_t end_of_track, uint32_t songs);
 void nori_ios_remember(const char *query);
 /// A search result kind by key, or an empty string for All.
 void nori_ios_search_pick(const char *key);
-void nori_ios_search_library_only(int32_t on);
-void nori_ios_sync(void);
 /// A headed page's Play and Shuffle (album 8, artist 9, playlist 10, mix 15, smart 17) against the queue
 /// now, packed as the core's HeroButtons::pack: bit 0 Shuffle lit, 2 pausing, bits 4-5 Shuffle's press
 /// and 6-7 Play's (0 start, 1 toggle). `playing` and `buffering` as the app shows them.

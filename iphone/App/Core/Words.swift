@@ -1,6 +1,6 @@
 import Foundation
 
-/// The words the iPhone app has besides those it shares with the iPod (`ios/Sources/Say.swift`).
+/// Additional words for the iPhone app, extending `Say.swift`.
 extension Say {
     static var copyM3u: String { L("Copy M3U") }
 
@@ -82,7 +82,7 @@ extension Say {
     /// A first-run question's title.
     static func phoneSetupStep(_ step: String) -> String { step == "Data" ? L("On mobile data") : setupStep(step) }
 
-    /// A first-run answer: the iPod's, and what a phone is asked besides (the quality on mobile data).
+    /// A first-run answer, including the quality on mobile data.
     static func phoneSetupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {
         case "Original": return (L("Original quality"), L("Files as they are on your server"))

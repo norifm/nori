@@ -142,7 +142,7 @@ struct YourDevicesPage: View {
                 Pill(title: Say.syncPair, glyph: Iconoir.plus, wide: true) { if draft.keep() { push(.pair("")) } }.disabled(!s.on).padding(.horizontal, 16).padding(.vertical, 12)
             } else {
                 Group(title: Say.syncSectionDevices) {
-                    GroupRow(s.d["name"] as? String ?? "", detail: Say.thisIPod, glyph: Iconoir.smartphoneDevice)
+                    GroupRow(s.d["name"] as? String ?? "", detail: Say.thisIPhone, glyph: Iconoir.smartphoneDevice)
                     ForEach(s.devices.indices, id: \.self) { i in
                         let d = s.devices[i], name = d["name"] as? String ?? ""
                         GroupRow(title: name, detail: Say.syncSeen((d["lastMs"] as? NSNumber)?.int64Value ?? 0, online: d["online"] as? Bool ?? false, now: now), glyph: Glyph.device(d["kind"] as? Int ?? 0)) {

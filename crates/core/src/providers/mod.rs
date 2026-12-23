@@ -544,13 +544,11 @@ fn field_set(what: FormField, profile: &SavedServer) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Platform {
-    /// Android: it tells a metered network from others.
+    /// Android and iPhone: they tell a metered network from others.
     Phone,
     /// The desktop and terminal clients: every network is the same to them (their transport's
     /// `network` is always unmetered).
     Computer,
-    /// The iPod touch, which has only Wi-Fi.
-    Ipod,
 }
 
 impl Platform {
@@ -1656,7 +1654,6 @@ mod tests {
         for (platform, profile, adding, want) in [
             (Platform::Phone, SavedServer::default(), true, without(&[])),
             (Platform::Computer, SavedServer::default(), true, without(&[WifiOnly])),
-            (Platform::Ipod, SavedServer::default(), true, without(&[WifiOnly])),
             (Platform::Phone, keyed.clone(), true, without(&[User, Password])),
             (Platform::Computer, keyed, false, without(&[User, Password, Name, WifiOnly])),
             (Platform::Phone, SavedServer::default(), false, without(&[Name])),

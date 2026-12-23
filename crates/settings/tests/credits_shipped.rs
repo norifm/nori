@@ -14,7 +14,7 @@ const BUILDS: [(CreditClient, &str, &str, &str); 5] = [
     (CreditClient::Web, "nori-web", "wasm32-unknown-unknown", "rust-codecs"),
     (CreditClient::Desktop, "nori-desktop", "x86_64-unknown-linux-gnu", ""),
     (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", BEATS),
-    (CreditClient::Ipod, "nori-ios", "aarch64-apple-ios", ""),
+    (CreditClient::Iphone, "nori-ios", "aarch64-apple-ios", "neural-beats"),
 ];
 
 /// The packages `package` links for `target`: normal dependencies, not build tools or proc macros.

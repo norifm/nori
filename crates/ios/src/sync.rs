@@ -110,7 +110,6 @@ pub(crate) fn playing(on: bool) {
 }
 
 /// The plugins the synced profiles play from that are not here.
-#[cfg(feature = "iphone")]
 pub(crate) fn needed_plugins() -> Vec<nori_core::sync::NeededPlugin> {
     SYNC.get().map(|s| s.needed_plugins()).unwrap_or_default()
 }
@@ -520,17 +519,8 @@ pub unsafe extern "C" fn nori_ios_sync_auth_key(key: *const c_char) -> i32 {
     })
 }
 
-/// What Reset pairing does, as JSON to free: `{ others }`; `NULL` while not paired.
-#[no_mangle]
-pub extern "C" fn nori_ios_sync_reset_notice() -> *mut c_char {
-    nori_core::door::door(|| {
-        let Some(notice) = SYNC.get().and_then(|s| s.reset_notice()) else { return std::ptr::null_mut() };
-        c(&json!({ "others": notice.others }).to_string()).into_raw()
-    })
-}
-
-/// The name of the device that unpaired this iPod, to free; `NULL` once the notice is closed
-/// ([`nori_ios_sync_unpaired_seen`]) or the iPod paired again.
+/// The name of the device that unpaired this iPhone, to free; `NULL` once the notice is closed
+/// ([`nori_ios_sync_unpaired_seen`]) or the iPhone paired again.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_unpaired_by() -> *mut c_char {
     nori_core::door::door(|| match SYNC.get().and_then(|s| s.unpaired_by()) {
@@ -539,22 +529,12 @@ pub extern "C" fn nori_ios_sync_unpaired_by() -> *mut c_char {
     })
 }
 
-/// The user closed the notice that another device unpaired this iPod.
+/// The user closed the notice that another device unpaired this iPhone.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_unpaired_seen() {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
             s.unpaired_seen();
-        }
-    })
-}
-
-/// The sync or sync server setting changed.
-#[no_mangle]
-pub extern "C" fn nori_ios_sync_settings_changed() {
-    nori_core::door::door(|| {
-        if let Some(s) = SYNC.get() {
-            s.settings_changed();
         }
     })
 }

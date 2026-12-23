@@ -82,14 +82,9 @@ fn details_json(s: &Song) -> Value {
 /// as its guest. `page`: the page it is opened on, whose own album or artist it leaves out.
 fn menu_json(song: &Song, starred: bool, excluded: bool, download: SongDownload, player: bool, rules: &ProfileRules, page: Option<PageOrigin>) -> Value {
     // Whether the words shown for the song playing can be timed.
-    #[cfg(feature = "iphone")]
     let lyrics = player && crate::pages::held_lyrics(&song.key()).is_some_and(|l| !l.lines.is_empty());
-    #[cfg(not(feature = "iphone"))]
-    let lyrics = false;
     let items: Vec<Value> = song_menu(song.clone(), starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
         .iter()
-        // The iPod has no sheet for the lyrics' source and timing.
-        .filter(|i| cfg!(feature = "iphone") || i.action != SongAction::Lyrics)
         .map(|i| item_json(i, song))
         .collect();
     json!({ "items": items, "details": details_json(song) })

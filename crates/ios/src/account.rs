@@ -38,8 +38,8 @@ pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
 pub const ERROR_PLAYLIST_CHANGED: i32 = 22;
 pub const ERROR_LIBRARY_UNCONFIRMED: i32 = 23;
 
-/// What this device's forms ask: an iPhone tells a metered network from others, the iPod has Wi-Fi alone.
-const PLATFORM: Platform = if cfg!(feature = "iphone") { Platform::Phone } else { Platform::Ipod };
+/// What this device's forms ask: an iPhone tells a metered network from others.
+const PLATFORM: Platform = Platform::Phone;
 
 fn owned(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
@@ -1435,15 +1435,7 @@ mod tests {
             v.as_array().unwrap().clone()
         };
         let shown = |json: &str| -> Vec<String> { fields(json).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
-        let shown = |json: &str| -> Vec<String> {
-            let mut fields = shown(json);
-            // The iPhone's alone, which has mobile data.
-            let before = fields.len();
-            fields.retain(|f| f != "wifiOnly");
-            assert_eq!(fields.len() < before, cfg!(feature = "iphone"));
-            fields
-        };
-        let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "headers", "proxy"];
+        let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "wifiOnly", "headers", "proxy"];
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
         let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();

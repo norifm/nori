@@ -173,17 +173,13 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
             let Some(image) = image else { return };
             let c = measured(&image.pixels, image.width as usize, image.height as usize);
             let t = cover_page(&c, light, dark, dark_theme != 0);
-            #[allow(unused_mut)]
             let mut v = json!({
                 "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
                 "quiet": t[dress::ON_VARIANT], "idle": t[dress::IDLE_ICON], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
                 "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
             });
-            #[cfg(feature = "iphone")]
-            {
-                v["table"] = json!(t.as_slice());
-                v["wash"] = crate::phone::player::wash(c, light, dark, dark_theme != 0);
-            }
+            v["table"] = json!(t.as_slice());
+            v["wash"] = crate::phone::player::wash(c, light, dark, dark_theme != 0);
             crate::pages::send(token, &v);
         });
     })
