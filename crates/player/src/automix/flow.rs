@@ -3,6 +3,7 @@
 //! apart), and no transition makes up for that. Looking [`LOOK`] songs ahead finds one for about half of them.
 
 use super::plan::{at_end, at_start, bar_beats, bar_ms, camelot_dist, grid_ok, tempo_reach, MAX_SKIP_MS};
+use super::structure::harmony_fit;
 use super::tempo::match_ratio;
 use crate::types::{AutoMixSettings, TrackAnalysis};
 
@@ -15,7 +16,7 @@ const STEADY_BARS: f64 = 4.0;
 /// Keys this far apart on the Camelot wheel are as bad as any.
 const KEYS_FAR: i32 = 4;
 /// How much the tempos count in [`Ends::carries`]; the keys count for the rest.
-const TEMPO_SHARE: f64 = 0.7;
+const TEMPO_SHARE: f64 = 0.5;
 
 /// The ends of a song, as far as mixing them on the beat goes: each gridded, when it is steady near enough to the
 /// song's first or last music.
@@ -43,7 +44,13 @@ impl Ends {
         let (a, b) = (self.end.as_ref()?, next.start.as_ref()?);
         let (gap, reach) = ((match_ratio(a.bpm, b.bpm) - 1.0).abs(), tempo_reach(s));
         let bars = (bar_beats(a), bar_beats(b));
-        let keys = camelot_dist(a, b).map_or(0.5, |d| f64::from(d.min(KEYS_FAR)) / f64::from(KEYS_FAR));
+        // Where a key is not sure, the notes themselves.
+        let notes = || Some(0.5 - 0.5 * harmony_fit(&a.tail.as_ref()?.harmony, &b.head.as_ref()?.harmony)?);
+        let keys = match camelot_dist(a, b) {
+            Some(d) if d < KEYS_FAR => f64::from(d) / f64::from(KEYS_FAR),
+            Some(_) => 1.0,
+            None => notes().unwrap_or(0.5),
+        };
         (gap <= reach && (bars.0 == bars.1 || matches!(bars, (2, 4) | (4, 2)))).then(|| 1.0 - TEMPO_SHARE * gap / reach - (1.0 - TEMPO_SHARE) * keys)
     }
 }

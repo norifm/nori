@@ -25,7 +25,7 @@ mod moves;
 mod warp;
 
 use moves::{Move, Pair};
-use super::structure::{key_distance, transposed_key};
+use super::structure::{harmony_fit, key_distance, transposed_key};
 use super::curve::{cleaned, steady_run, Curve};
 use super::phrase;
 use super::tempo::{fold, match_ratio};
@@ -642,6 +642,11 @@ const VOCALS_OVERLAP: &str = "vocals overlap";
 const TIMBRE_MISMATCH: &str = "timbre mismatch";
 /// Incoming voice-band cut while the outgoing song sings: 18 dB at 1 kHz, about 6 dB at 500 Hz and 2 kHz.
 const VOCAL_DUCK_DB: f32 = -18.0;
+/// The incoming mids let down under the outgoing song where nobody sings in them, as a DJ turns the knob: a guitar cut as
+/// deep as a second voice sounds hollow.
+const MIDS_DOWN_DB: f32 = -6.0;
+/// A line this short before the landing is a pickup to it, ms.
+const PICKUP_MS: f64 = 2_500.0;
 const VOCAL_DUCK_HZ: f32 = 1_000.0;
 /// How long the band takes to come back.
 const VOCAL_RELEASE_MS: i64 = 1_200;
@@ -890,6 +895,9 @@ fn pair_gate(a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) -> Verdict {
 /// outgoing one on the Camelot wheel, the nearer result first. Different modes cannot always
 /// reach a compatible key within two semitones.
 fn key_shift(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
+    if a.key_confidence.min(b.key_confidence) < KEY_MIN_CONFIDENCE {
+        return None;
+    }
     camelot_dist(a, b).filter(|d| *d >= KEY_CLASH)?;
     [1, -1, 2, -2]
         .into_iter()
@@ -1058,10 +1066,17 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
     matched(b, short_cause)
 }
 
-/// Camelot distance when both keys are trusted.
+/// Camelot distance when both keys are trusted; where one is not, [`KEY_FAR`] for two ends whose notes rub, and None for
+/// no reason to keep them apart.
 pub(super) fn camelot_dist(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<i32> {
-    (a.key_confidence >= KEY_MIN_CONFIDENCE && b.key_confidence >= KEY_MIN_CONFIDENCE).then(|| key_distance(a.key, b.key)).flatten()
+    if a.key_confidence >= KEY_MIN_CONFIDENCE && b.key_confidence >= KEY_MIN_CONFIDENCE {
+        return key_distance(a.key, b.key);
+    }
+    (harmony_fit(&a.tail.as_ref()?.harmony, &b.head.as_ref()?.harmony)? < NOTES_RUB).then_some(KEY_FAR)
 }
+
+/// [`harmony_fit`] below which two songs are as good as in keys far apart.
+const NOTES_RUB: f64 = -0.05;
 
 /// A fade's filter: a soft low-pass on the outgoing song over the second half only where confident keys clash, so its
 /// chords give way. No sweep down to a muffle: that "underwater" fade is what Apple dropped in iOS 27.
@@ -1691,6 +1706,8 @@ struct Window {
     /// The incoming song sings in the run-up, and before the mix ends.
     runup_sung: bool,
     after_sung: bool,
+    /// Where the incoming song starts to sing, ms into the mix.
+    voice_at: f64,
     score: f64,
 }
 
@@ -1728,6 +1745,8 @@ const DROP_SKIP_COST: f64 = 2.0;
 const IN_LOOP_COST: f64 = 0.05;
 /// Most bars of incoming opening played again.
 const MAX_IN_LOOPED_BARS: i64 = 12;
+/// Most times it goes round again: two bars heard more often become a stuck record.
+const MAX_IN_REPEATS: i64 = 3;
 /// The longest run-up made of them.
 const LOOPED_RUNUP_BARS: i64 = 20;
 /// The incoming song coming in already singing, past an instrumental opening.
@@ -1933,7 +1952,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                     let steady = |l: i64| b.steady_intro_ms == 0 || first + l as f64 * bar_in <= b.steady_intro_ms as f64 + 0.5 * beat_n;
                     // Where it sings is known; in a song that never does, its bars tell of a shout or a backing voice.
                     let unsung = |l: i64| if b.vocal_end_ms > 0 { !sings_before(b, first + l as f64 * bar_in - 0.5 * beat_n) } else { moves::unsung(b, &b.intro_bars, first, l as usize, bar_in) };
-                    let fits = |l: i64| l <= lead && runup > lead && (runup - lead) % l == 0 && runup - lead <= MAX_IN_LOOPED_BARS && steady(l) && unsung(l) && moves::seamless(&b.intro_bars, first, l as usize, bar_in)
+                    let fits = |l: i64| l <= lead && runup > lead && (runup - lead) % l == 0 && runup - lead <= MAX_IN_LOOPED_BARS.min(MAX_IN_REPEATS * l) && steady(l) && unsung(l) && moves::seamless(&b.intro_bars, first, l as usize, bar_in)
                         && (l >= 4 || moves::seam(&b.intro_bars, first, l as usize, bar_in).is_some()) && in_whole_bars(first, first + l as f64 * bar_in) && in_whole_bars(first, d);
                     match [8i64, 4, 2].into_iter().find(|&l| fits(l)) {
                         Some(l) => (in_start, in_loop) = (first.max(0.0), Some((l, (runup - lead) / l))),
@@ -2135,6 +2154,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                                 double,
                                 runup_sung,
                                 after_sung: vocal_start.is_some_and(|v| heard_at(v) < dur),
+                                voice_at: pickup + vocal_start.map_or(f64::MAX, heard_at),
                                 score,
                             });
                         }
@@ -2473,7 +2493,9 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     let mut apart = false;
     if k.separate {
         if swap > 0 && w.runup_sung && sings_after(a, w.start) {
-            p.vocal_duck = Some(VocalDuck { until_ms: swap, release_ms: beat_ms.max(VOCAL_RELEASE_MS).min(swap), db: VOCAL_DUCK_DB, hz: VOCAL_DUCK_HZ });
+            // Sung only from a pickup into the landing, the rest of the run-up is played: its mids are let down as such.
+            let pickup = b.vocals.is_empty() && w.swap - w.voice_at <= PICKUP_MS;
+            p.vocal_duck = Some(VocalDuck { until_ms: swap, release_ms: beat_ms.max(VOCAL_RELEASE_MS).min(swap), db: if pickup { MIDS_DOWN_DB } else { VOCAL_DUCK_DB }, hz: VOCAL_DUCK_HZ });
             apart = true;
         }
         if w.after_sung && sings_after(a, w.out_at(w.swap)) && dur_ms - swap >= beat_ms {
@@ -2489,7 +2511,7 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
         let half = ((w.runup_bars / 2) as f64 * k.bar).round() as i64;
         let mids = if w.landing == Landing::Drop || sings_after(a, w.out_at(half as f64)) { swap } else { half };
         if mids > 0 {
-            p.vocal_duck = Some(VocalDuck { until_ms: mids, release_ms: bar_len.min(mids), db: VOCAL_DUCK_DB, hz: VOCAL_DUCK_HZ });
+            p.vocal_duck = Some(VocalDuck { until_ms: mids, release_ms: bar_len.min(mids), db: if w.runup_sung { VOCAL_DUCK_DB } else { MIDS_DOWN_DB }, hz: VOCAL_DUCK_HZ });
         }
     }
     // Bass first, a layered mix: the incoming kick and bass take over on a downbeat, its instruments come
@@ -2498,7 +2520,7 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     let can_layer = layers && !w.runup_sung && s.bass_swap && s.previous != Some(TransitionKind::LayeredMix) && !k.far && !w.double && w.landing != Landing::Drop && w.runup_bars >= LAYER_MIN_BARS;
     if let Some((bass, len)) = can_layer.then(|| layer_bass(b, w, k)).flatten() {
         p.kind = TransitionKind::LayeredMix;
-        p.vocal_duck = Some(VocalDuck { until_ms: swap, release_ms: beat_ms.max(VOCAL_RELEASE_MS).min(swap), db: VOCAL_DUCK_DB, hz: VOCAL_DUCK_HZ });
+        p.vocal_duck = Some(VocalDuck { until_ms: swap, release_ms: beat_ms.max(VOCAL_RELEASE_MS).min(swap), db: MIDS_DOWN_DB, hz: VOCAL_DUCK_HZ });
         // The incoming fader comes up over the bar before the bass is its own, or over the swap when that is longer.
         let up = (bass - len.max(bar_len)).max(0);
         p.bass_swap = Some(BassSwap { at_ms: (bass - len).max(0), len_ms: len, cut_hz: BASS_CUT_HZ });
@@ -3279,7 +3301,7 @@ mod tests {
     /// Only a measured seam at the same level and with the same spectrum identifies a continuous recording.
     #[test]
     fn album_seams_run_on_only_where_the_sound_carries_on() {
-        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bass_percent: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
+        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bass_percent: vec![], harmony: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
         let with = |tail, head| (TrackAnalysis { tail, ..track(120.0) }, TrackAnalysis { head, ..track(120.0) });
         let cases = [
             (edge(-24.0, 2.0), edge(-21.0, 2.5), true),
@@ -5495,6 +5517,34 @@ mod tests {
         assert!(heard >= 30, "{heard} beats: {}", p.reason);
     }
 
+    /// Neither key is sure, but the notes are: a long mix only where they do not rub.
+    #[test]
+    fn notes_that_rub_keep_a_mix_short_whatever_the_keys() {
+        // C major, and the same twelve notes a tritone up.
+        let c = [1.0f32, 0.1, 0.6, 0.1, 0.8, 0.5, 0.1, 0.9, 0.1, 0.6, 0.1, 0.4];
+        let up = |by: usize| (0..12).map(|i| c[(i + 12 - by) % 12]).collect::<Vec<f32>>();
+        let edge = |harmony: Vec<f32>| Some(crate::types::Edge { harmony, ..Default::default() });
+        let unsure = |head: Vec<f32>| TrackAnalysis { key_confidence: 0.2, head: edge(head), tail: edge(up(0)), ..profiled(track(120.0), band) };
+        let a = unsure(up(0));
+        assert_eq!((camelot_dist(&a, &unsure(up(0))), camelot_dist(&a, &unsure(up(7))), camelot_dist(&a, &unsure(up(6)))), (None, None, Some(KEY_FAR)));
+        assert_eq!(camelot_dist(&a, &unsure(vec![0.29; 12])), None, "drums rub with nothing");
+        let long = plan(Some(&a), Some(&unsure(up(0))), 240_000, 240_000, &dj());
+        let short = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &dj());
+        assert!(short.reason.contains(KEYS_FAR) && 2 * short.duration_ms < long.duration_ms, "{} against {}", short.reason, long.reason);
+    }
+
+    /// A guitar opening whose singer comes in on a pickup to the landing: its mids are let down under the old song, not
+    /// cut out as a second voice is.
+    #[test]
+    fn an_opening_played_not_sung_keeps_its_body() {
+        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 236_000, ..track(120.0) });
+        let sings = 120 + 8 * 2_000 - 900;
+        let b = sung_bars(TrackAnalysis { vocal_start_ms: sings, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, ..track(120.0) });
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        let duck = p.vocal_duck.expect(&p.reason);
+        assert!(p.kind.beat_matched() && duck.db == MIDS_DOWN_DB, "{duck:?}: {}", p.reason);
+    }
+
     /// Into a slower song over a short mix: the outgoing tempo is ridden down before it, a percent a bar, and the next song
     /// plays at its own from its first beat. Over a long mix it bends inside.
     #[test]
@@ -5507,7 +5557,8 @@ mod tests {
         assert!((g.to - 120.0 / 128.0).abs() < 1e-9 && p.in_delay_ms == g.window.end_ms, "{g:?}: {}", p.reason);
         let bars = (g.window.end_ms - g.window.start_ms) as f64 / bar_ms(&a);
         assert!((1.0 - g.to) * 100.0 / bars <= RIDE_PCT_PER_BAR + 0.01, "{bars:.1} bars of glide");
-        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        let near = profiled(track(125.0), band);
+        let p = plan(Some(&a), Some(&near), 240_000, 240_000, &dj());
         assert!(p.out_glide.is_none() && p.bend.is_some(), "{}", p.reason);
     }
 

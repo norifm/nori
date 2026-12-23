@@ -105,10 +105,14 @@ pub struct Edge {
     /// measurement. A silent mono window uses u8::MAX.
     /// Empty for older analyses.
     pub bass_percent: Vec<u8>,
+    /// How strongly each of the twelve notes sounds over the music's first or last [`Edge::HARMONY_MS`], a unit vector
+    /// from C. Empty for older analyses.
+    pub harmony: Vec<f32>,
 }
 
 impl Edge {
     pub const LEVEL_MS: i64 = 200;
+    pub const HARMONY_MS: i64 = 24_000;
     pub const LEVELS: usize = (60_000 / Self::LEVEL_MS) as usize;
 }
 

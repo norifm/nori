@@ -110,6 +110,7 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
     Edge {
         db: median(&|x| x.0),
         bass_percent: Vec::new(),
+        harmony: Vec::new(),
         levels: blocks.chunks(2).map(|p| {
             let mean = p.iter().sum::<f32>() / p.len() as f32;
             (-20.0 * mean.max(1e-12).log10()).round() as u8

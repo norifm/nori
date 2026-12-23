@@ -641,6 +641,9 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         })
     };
 
+    const HARMONY_S: f64 = crate::types::Edge::HARMONY_MS as f64 / 1000.0;
+    let harmony = |e: crate::types::Edge, from: f64, to: f64| crate::types::Edge { harmony: structure::chroma_between(f, from, to).map(|v| v as f32).to_vec(), ..e };
+
     // How far each end holds its level, in bars from the first bar line (two-second blocks without a grid).
     let steady_intro = if silent {
         0
@@ -756,8 +759,8 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
         vocal_end_ms: vocal.map_or(0, |v| (v.1 * 1000.0).round() as i64),
         vocals: Vec::new(),
         steady_intro_ms: steady_intro,
-        head: f.head.clone(),
-        tail: f.tail.clone(),
+        head: f.head.clone().map(|e| harmony(e, music.0, (music.0 + HARMONY_S).min(song.1))),
+        tail: f.tail.clone().map(|e| harmony(e, (song.1 - HARMONY_S).max(music.0), song.1)),
         intro_grid_from_ms: intro_grid.span_ms.map_or(0, |s| s.0),
         intro_grid_to_ms: intro_grid.span_ms.map_or(0, |s| s.1),
         outro_grid_from_ms: outro_grid.span_ms.map_or(0, |s| s.0),

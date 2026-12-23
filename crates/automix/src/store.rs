@@ -146,31 +146,43 @@ fn encode_edges(a: &TrackAnalysis) -> Vec<u8> {
             bytes.extend_from_slice(&h.bass_percent);
             if t.bass_percent.len() == n {
                 bytes.extend_from_slice(&t.bass_percent);
+                if h.harmony.len() == 12 && t.harmony.len() == 12 {
+                    bytes.extend(h.harmony.iter().chain(&t.harmony).copied().flat_map(f32::to_le_bytes));
+                }
             }
         }
     }
     bytes
 }
 
+/// The notes of both ends, after the bass curves.
+const HARMONY_BYTES: usize = 2 * 12 * 4;
+
 fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
     let Some((fingerprints, curves)) = b.split_at_checked(2 * EDGE_FLOATS * 4) else { return (None, None) };
     let mut head = &[][..];
     let mut tail = &[][..];
     let (mut head_bass, mut tail_bass) = (&[][..], &[][..]);
+    let mut harmony = Vec::new();
     if let &[lo, hi, ref data @ ..] = curves {
         let n = u16::from_le_bytes([lo, hi]) as usize;
-        if (1..=Edge::LEVELS).contains(&n) && (2 * n..=4 * n).contains(&data.len()) {
+        if (1..=Edge::LEVELS).contains(&n) && (2 * n..=4 * n + HARMONY_BYTES).contains(&data.len()) {
             (head, tail) = data[..2 * n].split_at(n);
             // Whole bass curves only: older rows have none, or the opening's.
-            let mut bass = data[2 * n..].chunks_exact(n);
+            let mut bass = data[2 * n..data.len().min(4 * n)].chunks_exact(n);
             (head_bass, tail_bass) = (bass.next().unwrap_or_default(), bass.next().unwrap_or_default());
+            if data.len() == 4 * n + HARMONY_BYTES {
+                harmony = data[4 * n..].as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
+            }
         }
     }
     let v: Vec<f32> = fingerprints.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
-    let edge = |e: &[f32], levels: &[u8], bass: &[u8]| Some(Edge {
+    let edge = |e: &[f32], levels: &[u8], bass: &[u8], harmony: &[f32]| Some(Edge {
+        harmony: harmony.to_vec(),
         db: e[0], bands: e[1..9].to_vec(), chroma: e[9..].to_vec(), levels: levels.to_vec(), bass_percent: bass.to_vec(),
     });
-    (edge(&v[..EDGE_FLOATS], head, head_bass), edge(&v[EDGE_FLOATS..], tail, tail_bass))
+    let (first, last) = harmony.split_at(harmony.len() / 2);
+    (edge(&v[..EDGE_FLOATS], head, head_bass, first), edge(&v[EDGE_FLOATS..], tail, tail_bass, last))
 }
 
 /// Stores a fresh classical analysis, keeping the Beat This! grids and "model has looked" marks of the stored row
@@ -335,7 +347,7 @@ mod tests {
             repeat8: (i == 1).then_some(0.5),
         };
         let beat = |i: i64| Beat { at_ms: 500 * i - 250, downbeat: i % 4 == 0, sure: i % 3 != 0 };
-        let edge = |db: f32| Edge { db, levels: vec![(-db * 2.0) as u8; 300], bass_percent: vec![], bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
+        let edge = |db: f32| Edge { db, levels: vec![(-db * 2.0) as u8; 300], bass_percent: vec![], harmony: vec![], bands: (0..8).map(|i| db - i as f32).collect(), chroma: (0..12).map(|i| i as f32 / 12.0).collect() };
         let a = TrackAnalysis {
             song_id: "a".into(),
             analysis_version: crate::ANALYSIS_VERSION,
@@ -343,8 +355,8 @@ mod tests {
             outro_bars: vec![bar(2)],
             intro_beats: (0..9).map(beat).collect(),
             outro_beats: vec![beat(7)],
-            head: Some(Edge { bass_percent: vec![84; Edge::LEVELS], ..edge(-20.0) }),
-            tail: Some(edge(-33.5)),
+            head: Some(Edge { bass_percent: vec![84; Edge::LEVELS], harmony: vec![0.25; 12], ..edge(-20.0) }),
+            tail: Some(Edge { bass_percent: vec![7; Edge::LEVELS], harmony: (0..12).map(|i| i as f32 / 20.0).collect(), ..edge(-33.5) }),
             ..TrackAnalysis::default()
         };
         put(&c, &a).unwrap();
@@ -356,11 +368,15 @@ mod tests {
         put(&c, &TrackAnalysis { song_id: "b".into(), head: None, ..a.clone() }).unwrap();
         assert_eq!(get(&c, "b").unwrap().map(|b| (b.head, b.tail)), Some((None, None)), "half measured is not measured");
         let bytes = encode_edges(&a);
-        let v34 = bytes.len() - Edge::LEVELS;
-        for prefix in [v34, bytes.len() - 1] {
-            let (h, t) = decode_edges(&bytes[..prefix]);
-            assert_eq!(h, Some(edge(-20.0)), "older rows and partial bass curves keep the level measurements");
-            assert_eq!(t, a.tail);
+        let v34 = bytes.len() - 2 * Edge::LEVELS - HARMONY_BYTES;
+        // Older rows and partial curves keep what is whole.
+        let opening = Edge { bass_percent: vec![84; Edge::LEVELS], ..edge(-20.0) };
+        let ending = Edge { bass_percent: vec![7; Edge::LEVELS], ..edge(-33.5) };
+        for (prefix, head, tail) in [
+            (v34, edge(-20.0), edge(-33.5)), (v34 + Edge::LEVELS - 1, edge(-20.0), edge(-33.5)),
+            (v34 + Edge::LEVELS, opening.clone(), edge(-33.5)), (bytes.len() - HARMONY_BYTES, opening.clone(), ending.clone()), (bytes.len() - 1, opening, ending),
+        ] {
+            assert_eq!(decode_edges(&bytes[..prefix]), (Some(head), Some(tail)), "{prefix} bytes");
         }
         for prefix in [2 * EDGE_FLOATS * 4, v34 - 1] {
             let (h, t) = decode_edges(&bytes[..prefix]);
@@ -368,6 +384,7 @@ mod tests {
                 let mut expected = original.clone().unwrap();
                 expected.levels.clear();
                 expected.bass_percent.clear();
+                expected.harmony.clear();
                 assert_eq!(edge, Some(expected), "old and truncated rows retain the fingerprint");
             }
         }
