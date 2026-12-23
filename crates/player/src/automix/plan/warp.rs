@@ -443,11 +443,16 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
     let attempt = |pairs: &[Pair]| -> Option<TransitionPlan> {
         let heard = |x: &Pair| p.wall_of_out_song(x.at);
         let start = p.in_start_ms as f64 + pairs[0].song - p.tempo_ratio * (heard(&pairs[0]) - p.in_delay_ms as f64).max(0.0);
-        if start < 0.0 || start - b.silence_start_ms as f64 > MAX_SKIP_MS as f64 {
+        let cued = (p.in_start_ms - b.silence_start_ms).max(MAX_SKIP_MS);
+        if start - b.silence_start_ms as f64 > (cued + 1_000) as f64 {
             return None;
         }
         let mut met = p.clone();
-        met.in_start_ms = start.round() as i64;
+        // Wanted before the song's start: it starts later instead, from its start.
+        if start < 0.0 {
+            met.in_delay_ms = p.in_delay_ms + (-start / p.tempo_ratio).round() as i64;
+        }
+        met.in_start_ms = start.max(0.0).round() as i64;
         let shift = (met.in_start_ms - p.in_start_ms) as f64;
         let on_clock: Vec<Pair> = pairs.iter().map(|x| Pair { at: heard(x), song: x.song - shift, ..*x }).collect();
         met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), FAR_TEMPO_LIMIT + SHARED_STRAIN);
