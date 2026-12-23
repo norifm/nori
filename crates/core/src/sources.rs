@@ -681,24 +681,29 @@ impl Client {
         if others.is_empty() {
             return Ok(());
         }
+        // All asked together: one slow source holds up no other's answer.
+        let (opened, source) = (&opened, &source);
         let sources = std::iter::once((None, self.clone())).chain(others.into_iter().map(|(id, c)| (Some(id), c)));
-        let mut parts = Vec::new();
-        for (at, c) in sources {
-            let opened_here = at == source;
+        let parts = futures_util::future::join_all(sources.map(|(at, c)| async move {
+            let mut parts = Vec::new();
+            let opened_here = at == *source;
             if opened_here {
                 parts.push(Sourced { kind: c.core.holds(), items: opened.clone() });
             }
-            let Ok(Page::Found { v }) = c.read_now_own(Read::Search { query: opened.artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await else { continue };
+            let Ok(Page::Found { v }) = c.read_now_own(Read::Search { query: opened.artist.name.clone(), songs: 0, albums: 0, artists: ARTISTS_ASKED }).await else { return parts };
             for same in v.artists.into_iter().filter(|a| a.same(&opened.artist) && !(opened_here && a.id == opened.artist.id)) {
                 if let Ok(Some(Page::ArtistPage { v })) = c.cached_or_fetched(Read::ArtistById { id: same.id }).await.map(|p| p.map(|p| stamped_in(p, at.as_deref()))) {
                     parts.push(Sourced { kind: c.core.holds(), items: v });
                 }
             }
-        }
+            parts
+        }))
+        .await;
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
         if parts.len() > 1 {
             let albums = merged(parts.iter().map(|p| Sourced { kind: p.kind, items: p.items.albums.clone() }).collect());
             let songs = merged(parts.into_iter().map(|p| Sourced { kind: p.kind, items: p.items.songs }).collect());
-            each(Page::ArtistPage { v: crate::ArtistDetail::new(opened.artist, albums, songs) });
+            each(Page::ArtistPage { v: crate::ArtistDetail::new(opened.artist.clone(), albums, songs) });
         }
         Ok(())
     }

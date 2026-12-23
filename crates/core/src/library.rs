@@ -428,6 +428,10 @@ impl Client {
         if stored.fresh {
             return Ok(());
         }
+        // A page never opened before: what the offline index holds of it, while the server answers.
+        if let Some(p) = if shown { None } else { self.page_ahead(&read)? } {
+            each(p);
+        }
         // With nothing shown yet, what the source shows of its answer before the whole comes is shown,
         // marked as such, and the queue learns how far the page has come (`nori_queue::follow`).
         let (parts, mut came) = futures_channel::mpsc::unbounded();
@@ -451,7 +455,7 @@ impl Client {
             plays.page_listed(origin, Listed::Whole(v.songs.len()));
         }
         let answer = match answer {
-            // No answer came, and nothing was shown: what the offline index holds of it.
+            // No answer came, and nothing kept was shown: all the offline index holds of it.
             Err(e) if !shown && e.outcome() == nori_net::transport::Outcome::Offline => match self.indexed_page(&read)? {
                 Some(page) => Ok(Some(page)),
                 None => Err(e),
@@ -462,6 +466,26 @@ impl Client {
             each(p);
         }
         Ok(())
+    }
+
+    /// What the offline index holds of the page `read` asks its server for, to show until the answer
+    /// comes (an artist's takes octo-fiesta several seconds, which searches its provider for more): an
+    /// artist's releases, and an album the index holds whole. None where the page would come and go or
+    /// play too little: an album with songs missing, or one the server may add a provider's songs to.
+    fn page_ahead(&self, read: &Read) -> NetResult<Option<Page>> {
+        if !matches!(read, Read::ArtistById { .. } | Read::AlbumById { .. }) || self.core.owns_local_files() {
+            return Ok(None);
+        }
+        Ok(match self.indexed_page(read)? {
+            Some(Page::ArtistPage { mut v }) if !v.albums.is_empty() => {
+                // The server lists no songs on others' albums.
+                v.songs.clear();
+                v.filling = !self.core.index_synced() || self.core.adds_provider_items();
+                Some(Page::ArtistPage { v })
+            }
+            Some(Page::AlbumPage { v }) if !v.songs.is_empty() && v.album.song_count as usize == v.songs.len() && !self.core.adds_provider_items() => Some(Page::AlbumPage { v }),
+            _ => None,
+        })
     }
 
     /// An item's page, an album's, an artist's, a song's or a playlist's, as this profile's offline index
@@ -610,7 +634,8 @@ pub(crate) mod tests {
         assert_eq!((v.album.name.as_str(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), ("Arca", vec!["piel", "anoche"]));
         wire.fail(FailureKind::Connect);
         let pages = read(Read::ArtistById { id: "ar1".into() }).unwrap();
-        let [Page::ArtistPage { v }] = &pages[..] else { panic!("one artist page: {pages:?}") };
+        let [Page::ArtistPage { v: ahead }, Page::ArtistPage { v }] = &pages[..] else { panic!("its releases, then all the index holds: {pages:?}") };
+        assert_eq!((ahead.albums.len(), ahead.songs.len(), v.filling), (1, 0, false));
         assert_eq!((v.albums.len(), v.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()), (1, vec!["guest"]), "its guest song, not ar10's");
         wire.fail(FailureKind::Connect);
         assert!(matches!(&read(Read::SongById { id: "piel".into() }).unwrap()[..], [Page::OneSong { v: Some(s) }] if s.id == "piel"));
@@ -619,6 +644,54 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Arca (server)","song":[]}}}"#);
         let pages = read(Read::AlbumById { id: "al1".into() }).unwrap();
         assert!(matches!(&pages[..], [Page::AlbumPage { v }] if v.album.name == "Arca (server)"), "the server's own page, the index's never kept: {pages:?}");
+    }
+
+    /// A page never opened before shows what the offline index holds while the server answers (#479: an
+    /// artist stayed grey for the 5 s octo-fiesta took), then the server's: an artist's releases, their
+    /// count not said while more may come, and an album the index holds whole.
+    #[test]
+    fn a_page_shows_from_the_offline_index_until_the_server_answers() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let album = |id: &str, artist: &str, songs: u32| crate::Album { id: id.into(), name: id.into(), artist_id: Some(artist.into()), song_count: songs, ..Default::default() };
+        let song = |id: &str, album: &str| Song { id: id.into(), title: id.into(), album_id: Some(album.into()), artist_id: Some("ar1".into()), ..Default::default() };
+        let artists = [crate::Artist { id: "ar1".into(), name: "Arca".into(), ..Default::default() }];
+        let index = |albums: &[crate::Album], songs: &[Song]| crate::db::index(&mut c.core.db.lock(), &artists, albums, songs).unwrap();
+        index(&[album("whole", "ar1", 1), album("part", "ar1", 2)], &[song("one", "whole"), song("two", "part")]);
+        // What the read shows before the server's answer, then all it showed.
+        let read = |read: Read, answer: &str| {
+            let pages = std::cell::RefCell::new(Vec::new());
+            let mut asked = std::pin::pin!(c.read_each(read, |p| pages.borrow_mut().push(p)));
+            *wire.held.lock() = true;
+            wire.answer(answer);
+            assert!(futures_util::FutureExt::now_or_never(asked.as_mut()).is_none(), "the server has not answered");
+            let before = pages.borrow().len();
+            wire.release();
+            block(asked.as_mut()).unwrap();
+            (before, pages.take())
+        };
+        let artist = |albums: &str| format!(r#"{{"subsonic-response":{{"status":"ok","artist":{{"id":"ar1","name":"Arca","album":[{albums}]}}}}}}"#);
+        let album_answer = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","album":{{"id":"{id}","name":"{id}","songCount":1,"song":[{{"id":"one","title":"one","isDir":false}}]}}}}}}"#);
+
+        let (before, pages) = read(Read::ArtistById { id: "ar1".into() }, &artist(r#"{"id":"whole","name":"whole","songCount":1},{"id":"part","name":"part","songCount":2},{"id":"new","name":"new","songCount":3}"#));
+        let [Page::ArtistPage { v: ahead }, Page::ArtistPage { v }] = &pages[..] else { panic!("the index's page, then the server's: {pages:?}") };
+        assert_eq!((before, ahead.albums.len(), ahead.filling), (1, 2, true), "shown at once; the index was never synced whole");
+        assert_eq!((v.albums.len(), v.release_songs, v.filling), (3, Some(6), false));
+
+        assert_eq!(read(Read::AlbumById { id: "whole".into() }, &album_answer("whole")).0, 1, "an album the index holds whole");
+        assert_eq!(read(Read::AlbumById { id: "part".into() }, &album_answer("part")).0, 0, "one with a song missing would play too little");
+        // Opened again it shows what was kept, once.
+        assert_eq!(block(async { let mut n = 0; c.read_each(Read::AlbumById { id: "whole".into() }, |_| n += 1).await.map(|()| n) }).unwrap(), 1);
+
+        // Synced whole, an artist's page is the server's already, unless it adds a provider's releases.
+        c.core.kv_put("index.synced_state", "1");
+        crate::db::index(&mut c.core.db.lock(), &[crate::Artist { id: "ar2".into(), name: "Björk".into(), ..Default::default() }], &[album("homogenic", "ar2", 1)], &[]).unwrap();
+        let (_, pages) = read(Read::ArtistById { id: "ar2".into() }, &artist(r#"{"id":"homogenic","name":"h","songCount":1},{"id":"ext-deezer-album-1","name":"Post","songCount":11}"#));
+        assert!(matches!(&pages[0], Page::ArtistPage { v } if !v.filling), "{pages:?}");
+        index(&[album("other", "ar3", 1)], &[song("three", "other")]);
+        crate::db::index(&mut c.core.db.lock(), &[crate::Artist { id: "ar3".into(), name: "Sega".into(), ..Default::default() }], &[], &[]).unwrap();
+        let (before, pages) = read(Read::ArtistById { id: "ar3".into() }, &artist(""));
+        assert!(before == 1 && matches!(&pages[0], Page::ArtistPage { v } if v.filling), "it listed a provider's album: {pages:?}");
+        assert_eq!(read(Read::AlbumById { id: "other".into() }, &album_answer("other")).0, 0, "whose songs it may add to an album too");
     }
 
     /// A server's sync keeps its playlists for the offline index: offline, a playlist opens and plays from

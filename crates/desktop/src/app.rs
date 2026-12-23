@@ -349,9 +349,12 @@ fn words_model<const N: usize>(words: [&str; N]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(words.map(SharedString::from).to_vec()))
 }
 
-/// An artist's line of counts: its albums, their songs and its own.
+/// An artist's line of counts: its albums, their songs and its own; none while more may come.
 fn artist_caption(d: &nori_core::ArtistDetail) -> String {
-    words::artist_caption(d.albums.len(), d.albums.iter().map(|a| a.song_count as usize).sum(), d.songs.len())
+    if d.filling {
+        return String::new();
+    }
+    words::artist_caption(d.albums.len(), d.release_songs.unwrap_or_default() as usize, d.songs.len())
 }
 
 /// An artist's releases, a shelf per kind, each album under its year.

@@ -453,8 +453,9 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, about: Option<&nori_core
     }
     json!({
         "head": {
-            "k": "artist", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "c": cover(&a.cover_art), "n": v.albums.len(), "ns": v.songs.len(), "st": a.starred,
-            "albumSongs": v.release_songs.unwrap_or_default(),
+            "k": "artist", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "c": cover(&a.cover_art), "st": a.starred,
+            // No count while more may come.
+            "n": if v.filling { 0 } else { v.albums.len() }, "ns": if v.filling { 0 } else { v.songs.len() }, "albumSongs": v.release_songs.filter(|_| !v.filling).unwrap_or_default(),
         },
         "sections": sections,
         "list": list,

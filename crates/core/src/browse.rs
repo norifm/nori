@@ -1229,7 +1229,7 @@ impl Core {
                 }
                 if let Some(packed) = packed {
                     for part in packed.split('\u{1e}') {
-                        let (id, name) = part.split_once('\u{1f}').unwrap_or((part, ""));
+                        let (id, name) = part.rsplit_once('\u{1f}').unwrap_or((part, ""));
                         if !id.is_empty() && !ids.iter().any(|s| s == id) {
                             ids.push(id.to_string());
                         }

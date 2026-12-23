@@ -1160,6 +1160,11 @@ impl Default for Installed {
 }
 
 impl Core {
+    /// Whether the offline index was filled whole from a source that says what state its library is in.
+    pub(crate) fn index_synced(&self) -> bool {
+        self.kv_get(SYNCED_STATE).is_some()
+    }
+
     /// What every cover address of this core's source starts with, the cover's id and size appended
     /// ([`crate::covers::cover_rules`]); None when the core makes each one ([`Core::cover_address`]).
     pub(crate) fn cover_prefix(&self) -> Option<String> {

@@ -27,7 +27,7 @@ page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 ended: ok
 asked getAlbum&id=al1
 read_each ArtistById { id: "ar1" }
-page artist ar1 [al1/2] [] #dd55d2974eb77c9c
+page artist ar1 [al1/2] [] #995bbf0360b2ae57
 ended: ok
 asked getArtist&id=ar1
 read_each ArtistAbout { id: "ar1" }
@@ -85,7 +85,7 @@ stored AlbumsByYear { from: 2000, to: 2010, size: 20, offset: 0 }: albums [al1/2
 stored FavouriteAlbums { size: 20 }: albums [al1/2,al2*/1] #be7c574eeb91794e digest=true fresh=true
 stored ArtistIndex: artists [ar1*] #9f23f44e1fc82b46 digest=true fresh=true
 stored AlbumById { id: "al1" }: album al1/2 [s1/200,s2*/180] #58719ca43fd17e38 digest=true fresh=true
-stored ArtistById { id: "ar1" }: artist ar1* [al1/2] [] #0aa03730957159af digest=true fresh=true
+stored ArtistById { id: "ar1" }: artist ar1* [al1/2] [] #b991cdfaed4075e2 digest=true fresh=true
 stored ArtistAbout { id: "ar1" }: about Some("http://m") [ar1*] #0426414d9ade0cf4 digest=true fresh=true
 stored SimilarArtists { id: "ar1" }: about Some("http://m") [ar1*] #0426414d9ade0cf4 digest=true fresh=true
 stored TopSongs { name: "A", id: Some("ar1") }: songs [s1/200] #77063024ea7e1e73 digest=true fresh=true
@@ -121,7 +121,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -182,7 +182,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -265,7 +265,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -475,7 +475,7 @@ page artists [ar1*] #9f23f44e1fc82b46
 read_now AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 read_now ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 read_now ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
 read_now SimilarArtists { id: "ar1" }
@@ -546,7 +546,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1/200,s2*/180] #58719ca43fd17e38
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -667,7 +667,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -730,7 +730,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -793,7 +793,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -856,7 +856,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -919,7 +919,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -982,7 +982,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1045,7 +1045,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1108,7 +1108,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1171,7 +1171,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1234,7 +1234,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1297,7 +1297,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4
@@ -1360,7 +1360,7 @@ read_each AlbumById { id: "al1" }
 page album al1/2 [s1*/200,s2*/180] #f6cd31f60c06c015
 ended: ok
 read_each ArtistById { id: "ar1" }
-page artist ar1* [al1/2] [] #0aa03730957159af
+page artist ar1* [al1/2] [] #b991cdfaed4075e2
 ended: ok
 read_each ArtistAbout { id: "ar1" }
 page about Some("http://m") [ar1*] #0426414d9ade0cf4

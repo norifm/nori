@@ -513,6 +513,9 @@ pub(crate) fn records(page: &mut Page) -> (Vec<&mut Song>, Vec<&mut Album>, Vec<
     (songs, albums, artists)
 }
 
+/// Set once this server listed a provider's item ([`crate::Core::adds_provider_items`]).
+const ADDS_PROVIDER_ITEMS: &str = "adds_provider_items";
+
 /// Whether `page` lists a provider item. Such answers change as provider songs get downloaded, so they
 /// are never fresh.
 fn lists_provider_items(page: &Page) -> bool {
@@ -543,6 +546,9 @@ impl Client {
             Page::Found { v } => (v.artists.as_slice(), v.albums.as_slice(), v.songs.as_slice()),
             _ => none,
         };
+        if (artists.iter().any(Artist::is_provider) || albums.iter().any(Album::is_provider) || songs.iter().any(Song::is_provider)) && !self.core.adds_provider_items() {
+            self.core.kv_put(ADDS_PROVIDER_ITEMS, "1");
+        }
         // A local page was read from this very index. Writing it back can undo a
         // change from a paired device between the SELECT and this point.
         if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) && !self.core.owns_local_files() {
@@ -1114,6 +1120,12 @@ impl Client {
 }
 
 impl crate::Core {
+    /// Whether this server lists a provider's items beside its library's (octo-fiesta): it answers an
+    /// album or an artist with more than the offline index knows.
+    pub(crate) fn adds_provider_items(&self) -> bool {
+        self.kv_get(ADDS_PROVIDER_ITEMS).is_some()
+    }
+
     /// Saves `saved` on disk for kept key `key`, unless a write since `revision` made it stale; the oldest
     /// saved pages beyond [`SAVED_PAGES`], and those older than [`SAVED_FOR`], go.
     fn save_checked(&self, key: &str, saved: Saved, revision: u64) -> crate::Result<()> {

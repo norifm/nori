@@ -5680,7 +5680,7 @@ fn songs_of_guest_state(s: &mut DeviceState) {
 
 fn entry_of_guest(e: &mut Entry) {
     let song = crate::providers::hosted::guest_song(e.song());
-    (e.id, e.album_id, e.artist_id, e.source) = (song.id, song.album_id, song.artist_id, None);
+    (e.id, e.album_id, e.artist_id, e.artists, e.source) = (song.id, song.album_id, song.artist_id, song.artists, None);
 }
 
 /// A jam guest's command with the songs it names of their sources here ([`hosted::host_song`]).
@@ -5961,7 +5961,8 @@ mod tests {
     fn a_lan_guest_names_its_group_hosts_songs_by_member() {
         use nori_remote::wire::{Answer, DeviceState, Entry, Member, Op, Room};
         use nori_remote::wire::{JamLyrics, JamState};
-        let entry = Entry { id: "1".into(), album_id: Some("al".into()), source: Some("a".into()), ..Default::default() };
+        let credit = |id: &str| nori_model::ArtistRef { id: id.into(), name: "A".into() };
+        let entry = Entry { id: "1".into(), album_id: Some("al".into()), artists: vec![credit("x"), credit("y"), credit("")], source: Some("a".into()), ..Default::default() };
         let jam = JamState { lyrics: Some(JamLyrics { song: "1".into(), service: "lrclib".into() }), ..Default::default() };
         let state = DeviceState { entries: vec![entry], index: Some(0), jam: Some(jam), ..Default::default() };
         let mut heard = Answer { rooms: vec![Room { members: vec![Member { state: Some(state), ..Default::default() }], ..Default::default() }], ..Default::default() };
@@ -5969,9 +5970,11 @@ mod tests {
         let state = heard.rooms[0].members[0].state.as_ref().expect("its state");
         let guest = state.entries[0].song();
         assert_eq!((guest.id.as_str(), guest.album_id.as_deref(), guest.source.as_deref()), ("1\u{1f}a", Some("al\u{1f}a"), None));
+        assert_eq!(guest.artists, [credit("x\u{1f}a"), credit("y\u{1f}a"), credit("")], "each artist opens at its member");
         assert_eq!(state.jam.as_ref().and_then(|j| j.lyrics.as_ref()).map(|l| l.song.as_str()), Some("1\u{1f}a"), "the lyrics of the song it plays");
         let Op::Add { songs, .. } = super::songs_of_host(Op::Add { songs: vec![guest], next: false }) else { panic!("an add") };
         assert_eq!(songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect::<Vec<_>>(), [("1", Some("al"), Some("a"))]);
+        assert_eq!(songs[0].artists, [credit("x"), credit("y"), credit("")]);
     }
 
     #[test]

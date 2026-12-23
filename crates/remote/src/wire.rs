@@ -374,6 +374,10 @@ pub struct Entry {
     pub album_id: Option<String>,
     #[serde(skip_serializing_if = "unset")]
     pub artist_id: Option<String>,
+    /// Its credited artists where there are several, so each opens its own page; empty for one, and from
+    /// an older device.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<nori_model::ArtistRef>,
     #[serde(skip_serializing_if = "unset")]
     pub cover_art: Option<String>,
     /// Seconds.
@@ -404,6 +408,7 @@ impl Entry {
             album: song.album.clone(),
             album_id: song.album_id.clone(),
             artist_id: song.artist_id.clone(),
+            artists: if song.artists.len() > 1 { song.artists.clone() } else { Vec::new() },
             cover_art: song.cover_art.clone(),
             duration: song.duration,
             starred: song.starred,
@@ -422,6 +427,7 @@ impl Entry {
             album: self.album.clone(),
             album_id: self.album_id.clone(),
             artist_id: self.artist_id.clone(),
+            artists: self.artists.clone(),
             cover_art: self.cover_art.clone(),
             duration: self.duration,
             starred: self.starred,
@@ -1234,6 +1240,13 @@ mod tests {
         // profile's own.
         let theirs = Song { id: "s1".into(), source: Some("acct2".into()), ..Default::default() };
         assert_eq!(Entry::of(0, 0, &theirs, None).song().source.as_deref(), Some("acct2"));
+        // Several artists each keep their page; one goes in its name and id alone.
+        let credit = |id: &str| nori_model::ArtistRef { id: id.into(), name: id.to_uppercase() };
+        let duet = Song { id: "s3".into(), artists: vec![credit("a"), credit("b")], ..Default::default() };
+        let sent = serde_json::to_string(&Entry::of(0, 0, &duet, None)).unwrap();
+        assert_eq!(serde_json::from_str::<Entry>(&sent).unwrap().song().artists, duet.artists, "{sent}");
+        let solo = serde_json::to_string(&Entry::of(0, 0, &Song { artists: vec![credit("a")], ..duet }, None)).unwrap();
+        assert!(!solo.contains("artists"), "{solo}");
         let star = Op::Star { id: "s1".into(), on: true, source: Some("acct2".into()) };
         assert_eq!(serde_json::from_str::<Op>(&serde_json::to_string(&star).unwrap()).unwrap(), star);
         let old: Op = serde_json::from_str(r#"{"op":"star","id":"s1","on":true}"#).unwrap();

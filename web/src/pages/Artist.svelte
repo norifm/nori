@@ -33,7 +33,7 @@
     "artist",
     () => ({ id, source }),
     async (asked) => {
-      const d = await read<{ artist: Artist; picture?: string; albums: Album[]; songs: Song[]; few: number; groups: Group[]; releaseSongs: number | null }>({ kind: "artist", ...asked });
+      const d = await read<{ artist: Artist; picture?: string; albums: Album[]; songs: Song[]; few: number; groups: Group[]; releaseSongs: number | null; filling: boolean }>({ kind: "artist", ...asked });
       // After the page: a provider answers both from one read of the artist. A page without it is still the page.
       const of = itemKey(asked.id, asked);
       void read<About>({ kind: "artistAbout", ...asked }).then((a) => of === artistKey && (aboutRead = { ...a, of }), () => {});
@@ -64,6 +64,7 @@
   });
   const label = $derived.by(() => {
     if (!data) return a?.albumCount ? W.releases(a.albumCount) : "";
+    if (data.filling) return "";
     if (!albums.length) return songs.length ? W.songCount(songs.length) : "";
     const n = page.data?.releaseSongs ?? 0;
     return [W.releases(albums.length), n ? W.songCount(n) : ""].filter(Boolean).join(" · ");

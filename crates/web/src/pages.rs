@@ -710,6 +710,7 @@ fn page(client: &Client, mut p: Page) -> Value {
             "groups": v.groups.iter().map(|g| json!({ "kind": format!("{:?}", g.kind), "albums": g.albums })).collect::<Value>(),
             // How many songs the releases hold; null when one does not say.
             "releaseSongs": v.release_songs,
+            "filling": v.filling,
         }),
         Page::Songs { v } => json!({ "songs": songs(core, &v) }),
         Page::Playlists { v } => json!({ "playlists": v.iter().map(|p| playlist(client, p)).collect::<Value>() }),
