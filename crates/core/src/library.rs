@@ -20,6 +20,9 @@ pub fn artist_top_songs(artist: crate::Artist, songs_listed: bool) -> Option<Rea
     (!songs_listed).then(|| Read::TopSongs { id: Some(artist.id).filter(|i| !i.is_empty()), name: artist.name })
 }
 
+/// How long the playlists to add a song to wait for what each holds.
+const PICKER_WAIT: nori_time::Duration = nori_time::Duration::from_millis(1_500);
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// A screen read: shows the cached page, then (unless fresh) the server's if it differs. Failure is an
@@ -170,10 +173,17 @@ impl Client {
         }
         let sources = std::iter::once((None, self.clone())).chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
         let mut refused = Vec::new();
-        for (source, c) in sources {
-            let takes = songs.iter().all(|s| s.source == source);
+        let asked = sources.map(|(source, c)| {
+            let songs = &songs;
+            async move {
+                let takes = songs.iter().all(|s| s.source == source);
+                let listed = c.own_playlists_held(takes.then_some(songs.as_slice())).await;
+                (source, takes, listed)
+            }
+        });
+        for (source, takes, listed) in futures_util::future::join_all(asked).await {
             // Those that can't take the songs show only to say so: one that can't be read is left out.
-            let listed = match c.own_playlists_held(takes.then_some(songs.as_slice())).await {
+            let listed = match listed {
                 Err(_) if !takes => Vec::new(),
                 listed => listed?,
             };
@@ -264,12 +274,35 @@ impl Client {
                     .filter_map(|(p, songs)| edited(p, Some(songs))).collect());
             }
         }
-        let Some(Page::Playlists { v }) = self.cached_or_fetched(Read::PlaylistList).await? else { return Ok(Vec::new()) };
+        // Those that take none of the songs are not worth a wait.
+        let listed = match self.read_stored(Read::PlaylistList)?.page {
+            Some(kept) if selected.is_none() => Some(kept),
+            _ => self.cached_or_fetched(Read::PlaylistList).await?,
+        };
+        let Some(Page::Playlists { v }) = listed else { return Ok(Vec::new()) };
         let mine: Vec<_> = v.into_iter().filter(|p| crate::menus::playlist_editable(p, &user, playlists)).collect();
         if selected.is_none() {
             return Ok(mine.into_iter().map(|p| (p, None)).collect());
         }
-        let pages = futures_util::future::join_all(mine.iter().map(|p| self.picker_page(p))).await;
+        // A plugin reads its playlists whole, one after another: what has not come by then shows as it is kept,
+        // if it is, and is looked up as songs are added ([`Client::without_held`]).
+        use futures_util::{future::{select, Either}, FutureExt};
+        let limit = crate::sources::after(PICKER_WAIT).shared();
+        let pages = futures_util::future::join_all(mine.iter().map(|p| {
+            let limit = limit.clone();
+            async move {
+                match select(std::pin::pin!(self.picker_page(p)), limit).await {
+                    Either::Left((page, _)) => {
+                        self.core.unread_lists.lock().remove(&p.id);
+                        page
+                    }
+                    Either::Right(_) => {
+                        self.core.unread_lists.lock().insert(p.id.clone());
+                        Ok(self.read_stored(Read::PlaylistById { id: p.id.clone() })?.page)
+                    }
+                }
+            }
+        })).await;
         Ok(mine.into_iter().zip(pages).filter_map(|(p, page)| {
             let songs = if let Ok(Some(Page::PlaylistPage { v })) = page {
                 if !crate::menus::playlist_editable(&v.playlist, &user, playlists) {
@@ -281,6 +314,18 @@ impl Client {
             };
             edited(p, songs)
         }).collect())
+    }
+
+    /// Takes out of `songs` those playlist `id` of this source has, where the picker offered it before it
+    /// could be read. One that can't be read now either takes them all.
+    pub(crate) async fn without_held(&self, id: &str, songs: &mut Vec<Song>) {
+        let unread = self.core.unread_lists.lock().remove(id);
+        if unread {
+            if let Ok(Some(Page::PlaylistPage { v })) = self.cached_or_fetched(Read::PlaylistById { id: id.into() }).await {
+                let held: std::collections::HashSet<&str> = v.songs.iter().map(|s| s.id.as_str()).collect();
+                songs.retain(|s| !held.contains(s.id.as_str()));
+            }
+        }
     }
 
     /// The queue the server holds, as it answers now; the one kept when it says nothing new.

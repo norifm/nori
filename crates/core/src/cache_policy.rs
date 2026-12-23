@@ -886,7 +886,7 @@ impl Client {
         if others.is_empty() {
             return self.read_now_own(read).await;
         }
-        self.read_now_merged(read, others, None::<fn(Page)>).await
+        self.read_now_merged(read, others, None::<(fn(Page), fn(Page))>).await
     }
 }
 

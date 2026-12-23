@@ -355,6 +355,22 @@ fn from_offset(first: &Read, offset: u32) -> Read {
     }
 }
 
+/// How long a search waits for all of a group's sources before what the others found shows.
+const LATE: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 50 } else { 1_500 });
+
+/// How long a screen that shows nothing meanwhile waits for a list that is kept (a car's).
+const SOON: nori_time::Duration = nori_time::Duration::from_secs(2);
+
+/// Ends `wait` from when it is first waited for: on a thread of its own, where there is no loop to ask.
+pub(crate) async fn after(wait: nori_time::Duration) {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    nori_tasks::Tasks::sleep(&nori_tasks::Local, wait).await;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    if let Ok(tasks) = nori_tasks::Native::new("nori-wait") {
+        nori_tasks::Tasks::sleep(&tasks, wait).await;
+    }
+}
+
 impl Client {
     /// Avoid fetching and merging every member's genres when the index already knows
     /// which songs belong in the group. Fall back to the providers on a read error.
@@ -381,6 +397,9 @@ impl Client {
     /// closing and reopening the grid cannot restore the old boundary.
     async fn album_list_page(&self, first: &Read, from: u32, size: u32) -> NetResult<Option<Page>> {
         let read = from_offset(first, from);
+        if let Some(page) = self.listed_by_index(&read)? {
+            return Ok(Some(page));
+        }
         let stored = self.read_stored(read.clone())?;
         if stored.fresh {
             return Ok(stored.page);
@@ -397,8 +416,9 @@ impl Client {
     }
 
     /// A page of a list of albums across the sources ([`ListMerge`]): each source read on from where the
-    /// list's earlier pages left it, in the list's order. The first page starts the list anew. An error
-    /// only when the page is empty and a source failed.
+    /// list's earlier pages left it, in the list's order. The first page starts the list anew. A source
+    /// that fails is left out of the page and asked again for the next. An error only when the page is
+    /// empty and a source failed.
     /// Boxed: a source's read may come back here.
     fn albums_merged(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> futures_util::future::BoxFuture<'_, NetResult<Page>> {
         Box::pin(self.albums_merged_now(first, offset, size, others))
@@ -423,24 +443,51 @@ impl Client {
                 Some(answer) => answer,
                 None => c.album_list_page(&first, from, size as u32).await,
             };
-            let albums = match answer {
-                Ok(page) => page.map(|p| match id {
-                    Some(id) => stamped(p, id),
-                    None => p,
-                }),
+            match answer {
+                Ok(page) => list.got(at, page.map(|p| stamped_in(p, id)).map(Page::albums).unwrap_or_default(), size as u32),
                 Err(e) => {
                     failed = Some(e);
-                    None
+                    list.failed(at);
                 }
-            };
-            list.got(at, albums.map(Page::albums).unwrap_or_default(), size as u32);
+            }
         }
         let page = list.page(offset, size);
+        list.again();
         self.core.album_lists.lock().insert(key, list);
         match failed {
             Some(e) if page.is_empty() => Err(e),
             _ => Ok(Page::Albums { v: page }),
         }
+    }
+
+    /// What the source `id` holds (None: this one), of `others`.
+    fn kind_of(&self, id: Option<&str>, others: &[(String, Arc<Client>)]) -> SourceKind {
+        others.iter().find(|(o, _)| Some(o.as_str()) == id).map_or_else(|| self.core.holds(), |(_, c)| c.core.holds())
+    }
+
+    /// The first page of a list of albums as the sources' kept ones make it, to show while those out of date
+    /// are read again; None while every source's is fresh (the list itself is as quick), or none is kept.
+    fn albums_kept(&self, first: &Read, size: usize, others: &[(String, Arc<Client>)]) -> NetResult<Option<Vec<crate::Album>>> {
+        let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
+        let mut list = ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), list_order(first));
+        let mut waits = false;
+        for (at, (id, c)) in lanes.into_iter().enumerate() {
+            let page = match c.listed_by_index(first)? {
+                Some(page) => Some(page),
+                None => {
+                    let stored = c.read_stored(first.clone())?;
+                    waits |= !stored.fresh;
+                    stored.page
+                }
+            };
+            // One page of it is all there is here.
+            list.got(at, page.map(|p| stamped_in(p, id)).map(Page::albums).unwrap_or_default(), u32::MAX);
+        }
+        if !waits {
+            return Ok(None);
+        }
+        while list.wants(size).is_some() {}
+        Ok(Some(list.page(0, size)).filter(|v| !v.is_empty()))
     }
 
     /// [`Client::read_each`] over every source of a list read: the pages kept, merged, then the merged
@@ -451,7 +498,14 @@ impl Client {
             return Ok(());
         }
         if let Some((first, offset, size)) = album_pages(&read) {
-            each(self.albums_merged(first, offset, size, others).await?);
+            let kept = if offset == 0 { self.albums_kept(&first, size, &others)? } else { None };
+            if let Some(v) = kept.clone() {
+                each(Page::Albums { v });
+            }
+            let page = self.albums_merged(first, offset, size, others).await?;
+            if !matches!(&page, Page::Albums { v } if kept.as_ref() == Some(v)) {
+                each(page);
+            }
             return Ok(());
         }
         let mut latest: Vec<Option<Sourced<Page>>> = Vec::new();
@@ -505,8 +559,11 @@ impl Client {
 
     /// [`Client::read_now`] over every source of a list read, merged; an error only when every source
     /// failed.
-    pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut preview: Option<impl FnMut(Page)>) -> NetResult<Page> {
-        use futures_util::{future::{select, Either}, StreamExt};
+    ///
+    /// `late` gets what the sources that answered make together, once, when one is still out after
+    /// [`LATE`]: one that is down keeps the others' answers from no one.
+    pub(crate) async fn read_now_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut preview: Option<(impl FnMut(Page), impl FnMut(Page))>) -> NetResult<Page> {
+        use futures_util::{future::{select, Either}, FutureExt, StreamExt};
         if let Some(page) = self.indexed_genres(&read) {
             return Ok(page);
         }
@@ -514,13 +571,14 @@ impl Client {
             return self.albums_merged(first, offset, size, others).await;
         }
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
+        let answered = &parking_lot::Mutex::new(std::collections::BTreeMap::new());
         let answers;
-        if let Some(show) = &mut preview {
+        if let Some((show, late)) = &mut preview {
             // Search every member together. Parts arrive in network order, but join_all
             // keeps the profile order for deduplication and ranking.
             let mut previews = futures_util::stream::SelectAll::new();
             let mut reads = Vec::new();
-            for (id, c) in sources {
+            for (at, (id, c)) in sources.enumerate() {
                 let (parts, came) = futures_channel::mpsc::unbounded();
                 previews.push(came.map(move |page| (id, c, page)));
                 let read = read.clone();
@@ -528,17 +586,27 @@ impl Client {
                 reads.push(async move {
                     let answer = c.read_now_parts(read, Some(parts.clone())).await;
                     if let (true, Ok(page)) = (grouped, &answer) {
+                        answered.lock().insert(at, (id, page.clone()));
                         let _ = parts.unbounded_send(page.clone());
                     }
                     (id, c, answer)
                 });
             }
             let mut whole = std::pin::pin!(futures_util::future::join_all(reads));
+            let mut waited = std::pin::pin!(async { if others.is_empty() { std::future::pending().await } else { after(LATE).await } }.fuse());
             answers = loop {
-                match select(whole.as_mut(), previews.next()).await {
+                let next = select(previews.next(), waited.as_mut());
+                match select(whole.as_mut(), next).await {
                     Either::Left((answers, _)) => break answers,
-                    Either::Right((None, _)) => break whole.await,
-                    Either::Right((Some((id, c, part)), _)) => show(stamped_in(c.overlaid(&read, part), id)),
+                    Either::Right((Either::Left((None, _)), _)) => break whole.await,
+                    Either::Right((Either::Left((Some((id, c, part)), _)), _)) => show(stamped_in(c.overlaid(&read, part), id)),
+                    Either::Right((Either::Right(_), _)) => {
+                        // In the profile's order, as the whole answer will be.
+                        let came = answered.lock().values().map(|(id, p)| Sourced { kind: self.kind_of(*id, &others), items: stamped_in(p.clone(), *id) }).collect();
+                        if let Some(page) = self.merged_page(&read, came) {
+                            late(page);
+                        }
+                    }
                 }
             };
         } else {
@@ -616,6 +684,24 @@ impl Client {
         let mut latest = None;
         self.read_each(read, |p| latest = Some(p)).await?;
         Ok(latest)
+    }
+
+    /// [`Client::cached_or_fetched_merged`] that waits for a slow answer no longer than `SOON`: the page as
+    /// kept stands in then. Without one it is waited for.
+    pub(crate) async fn read_soon(&self, read: Read) -> NetResult<Option<Page>> {
+        use futures_util::future::{select, Either};
+        let latest = parking_lot::Mutex::new(None);
+        let asked = std::pin::pin!(self.read_each(read, |p| *latest.lock() = Some(p)));
+        let done = match select(asked, std::pin::pin!(after(SOON))).await {
+            Either::Left((done, _)) => Some(done),
+            Either::Right((_, asked)) if latest.lock().is_none() => Some(asked.await),
+            Either::Right(_) => None,
+        };
+        let page = latest.lock().take();
+        match (done, page) {
+            (Some(Err(e)), None) => Err(e),
+            (_, page) => Ok(page),
+        }
     }
 
     /// The profile's sources whose rules have a Home of their own (a service's feed), its own first (not
@@ -1150,6 +1236,12 @@ impl Client {
             return Ok(PlaylistChanged::Done { kept: Default::default() });
         }
         let c = self.in_source(&playlist.source)?;
+        if let PlaylistChange::Add { songs } = &mut change {
+            c.without_held(&id, songs).await;
+            if songs.is_empty() {
+                return Ok(PlaylistChanged::Done { kept: Default::default() });
+            }
+        }
         let row = if c.core.kind() == crate::settings::ServerKind::Local { change.row() } else { None };
         let write = match change {
             PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
@@ -1412,7 +1504,8 @@ pub(crate) mod tests {
             let mut shown = Vec::new();
             let order = AlbumOrder { sort: AlbumSort::ByName, reversed: false };
             block(c.read_album_grid(order, false, LibraryFilter::default(), offset, 2, |p| {
-                shown.extend(p.albums().into_iter().map(|a| a.name));
+                // The page as kept, then as it is now.
+                shown = p.albums().into_iter().map(|a| a.name).collect();
             })).unwrap();
             shown
         };
@@ -1447,7 +1540,7 @@ pub(crate) mod tests {
         // Other callers such as Home and the car still get the refreshed list.
         reply(&["Abel", "Acorn"]);
         let mut shelf = Vec::new();
-        block(c.read_each(first.clone(), |p| shelf.extend(p.albums().into_iter().map(|a| a.name)))).unwrap();
+        block(c.read_each(first.clone(), |p| shelf = p.albums().into_iter().map(|a| a.name).collect())).unwrap();
         assert_eq!(shelf, ["Abel", "Acorn"]);
         c.core.cache_stale("page:albums/").unwrap();
         reply(&["Aardvark", "Abel"]);
@@ -1601,6 +1694,33 @@ pub(crate) mod tests {
         block(g.read_each(Read::PlaylistList, |p| pages.borrow_mut().push(names(p)))).unwrap();
         assert_eq!(pages.borrow().last(), Some(&vec!["newer".to_string(), "quick".into()]));
         assert_eq!(b.asked().len(), asked);
+    }
+
+    /// A group's albums show as kept while they are read again, and a member that can't be reached is left
+    /// out of a page, not of the rest of the list.
+    #[test]
+    fn a_groups_albums_go_on_without_a_member_until_it_answers() {
+        let (_dir, g, a, b) = saved_group();
+        let reply = |wire: &Fake, names: &[&str]| {
+            let albums: Vec<_> = names.iter().map(|n| serde_json::json!({"id":n,"name":n,"artist":"Ann"})).collect();
+            wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","albumList2":{"album":albums}}}).to_string());
+        };
+        let pages = |offset| {
+            let mut pages = Vec::new();
+            let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset, genre: None };
+            block(g.read_each(read, |p| pages.push(p.albums().into_iter().map(|a| a.name).collect::<Vec<_>>()))).unwrap();
+            pages
+        };
+        a.fail(crate::transport::FailureKind::Connect);
+        reply(&b, &["Birch", "Cedar"]);
+        assert_eq!(pages(0), [["Birch", "Cedar"]]);
+        reply(&a, &["Dogwood", "Elm"]);
+        reply(&b, &["Fir"]);
+        assert_eq!(pages(2), [["Dogwood", "Elm"]], "a answers again, and its albums follow");
+
+        g.core.source("b").unwrap().core.cache_stale("page:albums/").unwrap();
+        reply(&b, &["Beech", "Cedar"]);
+        assert_eq!(pages(0), [["Birch", "Cedar"], ["Beech", "Cedar"]], "as kept, then as it is");
     }
 
     /// Songs go to nori's own playlists in a profile of several sources, and to their one source's own
@@ -2137,6 +2257,33 @@ pub(crate) mod tests {
         a.release();
         let done = block(ask).unwrap().unwrap();
         assert_eq!(done.answer.result().unwrap().artists.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    /// With one member down, what the others found joins the index's matches after a moment, below them.
+    #[test]
+    fn a_member_that_is_down_holds_back_no_ones_matches() {
+        let (_dir, g, a, b) = saved_group();
+        let songs = |ids: &[&str]| {
+            let songs: Vec<_> = ids.iter().map(|id| serde_json::json!({"id":id,"title":"One","artist":"Fay","album":id,"duration":61})).collect();
+            serde_json::json!({"subsonic-response":{"status":"ok","searchResult3":{"song":songs}}}).to_string()
+        };
+        let own = g.core.source("b").unwrap();
+        crate::db::index(&mut own.core.db.lock(), &[], &[], &[crate::Song { id: "in-b".into(), title: "One".into(), artist: "Fay".into(), album: "in-b".into(), duration: 61, ..Default::default() }]).unwrap();
+        *a.held.lock() = true;
+        a.answer(&songs(&["in-a"]));
+        b.answer(&songs(&["new-b", "in-b"]));
+        let search = crate::search::SearchSession::new();
+        let ids = |v: &crate::search::SearchView| v.answer.result().map(|r| r.songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(ids(&search.typed_with_index(g.core.clone(), "one".into())), ["in-b"]);
+        let (send, seen) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| block(search.ask_each(g.clone(), "one".into(), |v| send.send(ids(&v)).unwrap())).unwrap().unwrap());
+            assert_eq!(seen.recv().unwrap(), ["in-b", "new-b"], "what is shown stays where it is");
+            a.release();
+            let mut all = ids(&asked.join().unwrap());
+            all.sort();
+            assert_eq!(all, ["in-a", "in-b", "new-b"]);
+        });
     }
 
     /// A group's search shows what its members found though one of them fails, finds nothing, or
