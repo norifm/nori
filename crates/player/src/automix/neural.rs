@@ -104,6 +104,8 @@ pub struct Tracked {
     /// How surely a new part of the song begins if a bar does, 0..1, at each frame from the song's start or, for an
     /// ending, from where it was read. None beside a cut.
     pub parts: Vec<Option<f32>>,
+    /// How surely someone sings, at the same frames; empty from a model that does not say.
+    pub voice: Vec<Option<f32>>,
 }
 
 /// Frames with a positive logit that are the maximum of the 7 around them; adjacent ties merge at their mean.
@@ -141,7 +143,7 @@ impl Tracked {
             .filter_map(|d| beats.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())))
             .collect();
         downbeats.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-        Tracked { beats, downbeats, parts: Vec::new() }
+        Tracked { beats, downbeats, parts: Vec::new(), voice: Vec::new() }
     }
 }
 

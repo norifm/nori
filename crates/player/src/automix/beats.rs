@@ -100,9 +100,12 @@ pub struct EndRead {
     pub grid: Option<EndGrid>,
     pub beats: Vec<Beat>,
     pub parts: Parts,
+    /// How surely someone sings; empty from a model that does not say.
+    pub voice: Parts,
 }
 
-/// How surely a new part of the song begins at a bar, 0..1, read every [`Parts::STEP_MS`] from `from_ms`.
+/// How sure the model is of one thing, 0..1, read every [`Parts::STEP_MS`] from `from_ms`: that a new part of the song
+/// begins, where a bar starts, or that someone sings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Parts {
     pub from_ms: i64,
@@ -113,6 +116,18 @@ impl Parts {
     pub const STEP_MS: i64 = 20;
     /// A bar's start can lie a frame or two beside the model's.
     const REACH: i64 = 2;
+
+    /// Whether the thing holds in each frame read; None where nothing was.
+    fn holds(&self) -> impl Iterator<Item = (i64, Option<bool>)> + '_ {
+        self.sure.iter().enumerate().map(|(i, x)| (self.from_ms + i as i64 * Self::STEP_MS, x.map(|x| x > 0.5)))
+    }
+
+    /// The share of `[from, to)` ms the thing holds; None where less than most of it was read.
+    fn share(&self, from: i64, to: i64) -> Option<f32> {
+        let at = |ms: i64| ((ms - self.from_ms).max(0) / Self::STEP_MS) as usize;
+        let read: Vec<bool> = self.sure.get(at(from)..at(to).min(self.sure.len()))?.iter().filter_map(|x| x.map(|x| x > 0.5)).collect();
+        (from >= self.from_ms && read.len() as i64 * Self::STEP_MS * 10 >= (to - from) * 8).then(|| read.iter().filter(|x| **x).count() as f32 / read.len() as f32)
+    }
 
     /// The surest reading around `ms`; None where nothing was read.
     fn at(&self, ms: i64) -> Option<f32> {
@@ -205,11 +220,60 @@ fn retain_coda(row: &TrackAnalysis, beats: &mut Vec<Beat>) {
     }
 }
 
+/// Where someone sings at one end of `row`, as the model hears it: the singing's start or end, and each bar's share. The
+/// measured one takes guitars and synths for voices.
+fn hear_voice(row: &mut TrackAnalysis, end: MixEnd, voice: &Parts) {
+    let holds: Vec<(i64, bool)> = voice.holds().filter_map(|(at, x)| Some((at, x?))).collect();
+    let Some((&(from, _), &(to, _))) = holds.first().zip(holds.last()) else { return };
+    // The seconds that are mostly sung: a stray frame is no singer.
+    let per_second = (1_000 / Parts::STEP_MS) as usize;
+    let mostly = |w: &[(i64, bool)]| 2 * w.iter().filter(|x| x.1).count() >= per_second;
+    let sung = holds.windows(per_second).position(mostly).zip(holds.windows(per_second).rposition(mostly));
+    let heard = sung.and_then(|(i, j)| Some((holds[i..].iter().find(|x| x.1)?.0, holds[..j + per_second].iter().rfind(|x| x.1)?.0 + Parts::STEP_MS)));
+    let sings = row.vocal_end_ms > 0;
+    match (end, heard) {
+        (MixEnd::Intro, Some((start, stop))) => {
+            row.vocal_start_ms = start;
+            row.vocal_end_ms = row.vocal_end_ms.max(stop);
+        }
+        (MixEnd::Outro, Some((start, stop))) => {
+            row.vocal_start_ms = if sings { row.vocal_start_ms.min(start) } else { start };
+            row.vocal_end_ms = stop;
+        }
+        // Nobody in what was read: after the opening, or before the ending.
+        (MixEnd::Intro, None) if sings && row.vocal_start_ms < to => {
+            row.vocal_start_ms = to;
+            if row.vocal_end_ms <= to {
+                (row.vocal_start_ms, row.vocal_end_ms) = (0, 0);
+            }
+        }
+        (MixEnd::Outro, None) if sings && row.vocal_end_ms > from => {
+            row.vocal_end_ms = from;
+            if row.vocal_start_ms >= from {
+                (row.vocal_start_ms, row.vocal_end_ms) = (0, 0);
+            }
+        }
+        _ => {}
+    }
+    let bars = match end {
+        MixEnd::Intro => &mut row.intro_bars,
+        MixEnd::Outro => &mut row.outro_bars,
+    };
+    for i in 0..bars.len() {
+        let start = bars[i].start_ms;
+        let len = bars.get(i + 1).map_or_else(|| if i > 0 { start - bars[i - 1].start_ms } else { 0 }, |next| next.start_ms - start);
+        if let Some(share) = voice.share(start, start + len).filter(|_| len > 0) {
+            bars[i].voice = share;
+        }
+    }
+}
+
 /// Update one end after the optional read. Keep reliable attacks and bar alignment
 /// from the full scan when the cut agrees. Mark the end checked even without a
 /// usable grid. Returns whether the new grid was adopted.
 pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
     let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
+    hear_voice(row, end, &read.voice);
     // The model hears where parts begin far better than the change in the sound tells.
     let bars = match end {
         MixEnd::Intro => &mut row.intro_bars,
@@ -303,19 +367,19 @@ pub fn carry(old: &TrackAnalysis, fresh: &mut TrackAnalysis) {
         fresh.outro_beats = old.outro_beats.clone();
     }
     if old.intro_grid_source >= GRID_CHECKED {
-        (fresh.intro_end_ms, fresh.drop_ms) = (old.intro_end_ms, old.drop_ms);
+        (fresh.intro_end_ms, fresh.drop_ms, fresh.vocal_start_ms) = (old.intro_end_ms, old.drop_ms, old.vocal_start_ms);
     }
     if old.outro_grid_source >= GRID_CHECKED {
-        (fresh.outro_start_ms, fresh.last_drop_ms) = (old.outro_start_ms, old.last_drop_ms);
+        (fresh.outro_start_ms, fresh.last_drop_ms, fresh.vocal_end_ms) = (old.outro_start_ms, old.last_drop_ms, old.vocal_end_ms);
     }
-    // So are the parts it found, on the bars that are still there.
+    // So are the parts it found and the singing, on the bars that are still there.
     for (fresh, old, read) in [
         (&mut fresh.intro_bars, &old.intro_bars, old.intro_grid_source >= GRID_CHECKED),
         (&mut fresh.outro_bars, &old.outro_bars, old.outro_grid_source >= GRID_CHECKED),
     ] {
         for bar in fresh.iter_mut().filter(|_| read) {
             if let Ok(i) = old.binary_search_by_key(&bar.start_ms, |b| b.start_ms) {
-                bar.change = old[i].change;
+                (bar.change, bar.voice) = (old[i].change, old[i].voice);
             }
         }
     }
@@ -483,6 +547,7 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
             beats: t.beats.iter().copied().filter(|b| near.contains(b)).collect(),
             downbeats: t.downbeats.iter().copied().filter(|b| near.contains(b)).collect(),
             parts: Vec::new(),
+            voice: Vec::new(),
         };
         super::neural::grid(&near, end == MixEnd::Outro, heard).map(|g| EndGrid {
             bpm: g.bpm,
@@ -498,9 +563,10 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
     };
     // An ending is read back from its end: its first frame may lie some way into what was handed over.
     let late = if end == MixEnd::Intro { 0.0 } else { (span - t.parts.len() as f64 / super::neural::FPS).max(0.0) };
-    let parts = Parts { from_ms: ((from_s + late) * 1000.0).round() as i64, sure: std::mem::take(&mut t.parts) };
-    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone(), parts: parts.clone() });
-    (EndRead { grid: fit(end), beats, parts }, other)
+    let from_ms = ((from_s + late) * 1000.0).round() as i64;
+    let (parts, voice) = (Parts { from_ms, sure: std::mem::take(&mut t.parts) }, Parts { from_ms, sure: std::mem::take(&mut t.voice) });
+    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone(), parts: parts.clone(), voice: voice.clone() });
+    (EndRead { grid: fit(end), beats, parts, voice }, other)
 }
 
 #[cfg(test)]
@@ -544,6 +610,43 @@ mod tests {
 
     fn phrase(start: i64) -> Vec<Beat> {
         (0..16).map(|i| Beat { at_ms: start + 500 * i, downbeat: i % 4 == 0, sure: true }).collect()
+    }
+
+    /// The model's singing takes the place of the measured one, a guitar solo's too: where it starts and ends, each bar's
+    /// share, and nobody where it hears nobody. What it did not read stays.
+    #[test]
+    fn the_models_singing_replaces_the_measured_one() {
+        use crate::types::BarProfile;
+        let bars = |from: i64| (0..15).map(|i| BarProfile { start_ms: from + 2_000 * i, voice: 0.9, ..BarProfile::default() }).collect::<Vec<_>>();
+        let row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, vocal_start_ms: 100, vocal_end_ms: 199_000, intro_bars: bars(0), outro_bars: bars(170_000), ..TrackAnalysis::default() };
+        let voice = |from_ms: i64, sung: &[(i64, i64)]| {
+            let sure = (0..1_500).map(|i| Some(if sung.iter().any(|s| (s.0..s.1).contains(&(from_ms + i * 20))) { 0.9 } else { 0.1 })).collect();
+            EndRead { voice: Parts { from_ms, sure }, ..EndRead::default() }
+        };
+        // A stray half second is no singer.
+        let mut r = row.clone();
+        merge(&mut r, MixEnd::Intro, &voice(0, &[(3_000, 3_300), (12_000, 30_000)]));
+        assert_eq!((r.vocal_start_ms, r.vocal_end_ms), (12_000, 199_000));
+        assert_eq!((r.intro_bars[1].voice, r.intro_bars[5].voice, r.intro_bars[6].voice), (0.15, 0.0, 1.0));
+        merge(&mut r, MixEnd::Outro, &voice(170_000, &[(170_000, 181_500)]));
+        assert_eq!((r.vocal_start_ms, r.vocal_end_ms), (12_000, 181_500));
+        assert_eq!((r.outro_bars[2].voice, r.outro_bars[10].voice), (1.0, 0.0));
+        // Nobody at either end: the singing is between them, and none is left of a song that was only taken to sing there.
+        let mut r = row.clone();
+        merge(&mut r, MixEnd::Intro, &voice(0, &[]));
+        merge(&mut r, MixEnd::Outro, &voice(170_000, &[]));
+        assert_eq!((r.vocal_start_ms, r.vocal_end_ms), (29_980, 170_000));
+        let mut r = TrackAnalysis { vocal_end_ms: 20_000, ..row.clone() };
+        merge(&mut r, MixEnd::Intro, &voice(0, &[]));
+        assert_eq!((r.vocal_start_ms, r.vocal_end_ms), (0, 0));
+        // A singer the measurement missed.
+        let mut r = TrackAnalysis { vocal_start_ms: 0, vocal_end_ms: 0, ..row.clone() };
+        merge(&mut r, MixEnd::Outro, &voice(170_000, &[(175_000, 190_000)]));
+        assert_eq!((r.vocal_start_ms, r.vocal_end_ms), (175_000, 190_000));
+        // A model that does not say.
+        let mut r = row.clone();
+        merge(&mut r, MixEnd::Intro, &EndRead::default());
+        assert_eq!((r.vocal_start_ms, r.intro_bars[0].voice), (100, 0.9));
     }
 
     /// Where the model heard a part begin is where the bars say the music changes, and only there. Beside its cut and past

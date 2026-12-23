@@ -45,7 +45,7 @@ impl RhythmModel {
         let parts = logits.iter().enumerate().map(|(i, row)| if cut(i, PART_EDGE) { None } else { Some(probability(row[2] + PART_LIMIT)) }).collect();
         let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, _])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
         if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
-            Tracked { beats, downbeats, parts }
+            Tracked { beats, downbeats, parts, voice: Vec::new() }
         } else {
             // A short clip or a sparse passage may not establish a meter.
             let (beat, bar): (Vec<_>, Vec<_>) = scores.into_iter().map(|[a, b]| (a - 0.5, b - 0.5)).unzip();
