@@ -61,9 +61,11 @@ internal class Stalls(private val limitMs: Long) : Interceptor {
         if (check == null) check = timer.scheduleWithFixedDelay(::look, limitMs / 4, limitMs / 4, TimeUnit.MILLISECONDS)
     }
 
-    private fun remove(w: Watched) = synchronized(watched) {
-        if (!watched.remove(w)) return
-        if (watched.isEmpty()) { check?.cancel(false); check = null }
+    private fun remove(w: Watched) {
+        synchronized(watched) {
+            if (!watched.remove(w)) return
+            if (watched.isEmpty()) { check?.cancel(false); check = null }
+        }
     }
 
     /** Cancels whatever has waited too long; on the timer's thread. */
