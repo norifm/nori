@@ -83,6 +83,7 @@
 "Artist" = "藝人";
 "Artists" = "藝人";
 "Asked" = "已點播";
+"Asked the host for “%@”" = "已向主持人點播「%@」";
 "At least %@" = "至少 %@";
 "At most %@" = "最多 %@";
 "Audio channel" = "聲道";

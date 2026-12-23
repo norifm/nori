@@ -114,6 +114,8 @@ impl UpdateFound {
 /// Something done or failed, for the status line.
 pub enum Note {
     Queued { next: bool, songs: usize },
+    /// A jam guest's pick went to the host to decide on: the first song's title.
+    Asked(String),
     NothingToPlay,
     SongsFailed(NetError),
     NothingToPutBack,
@@ -2378,7 +2380,7 @@ impl Handle {
         if self.guest {
             // A guest plays the host's library, not a station of its own.
             if let Some(r) = self.remotes.get().filter(|_| !songs.iter().any(|s| nori_core::is_radio(&s.id))) {
-                r.jam_play(songs, start as u32, shuffle);
+                self.asked(r.jam_play(songs, start as u32, shuffle));
             }
             return;
         }
@@ -2421,11 +2423,18 @@ impl Handle {
         });
     }
 
+    /// Says what a guest's pick asked of the host.
+    fn asked(&self, picked: nori_core::jam_pick::Picked) {
+        if let nori_core::jam_pick::Picked::Asked { title } = picked {
+            self.note(Note::Asked(title));
+        }
+    }
+
     /// [`Handle::enqueue_here`] on the device playing: the active device while it is another one.
     fn add(&self, songs: Vec<Song>, next: bool) {
         if self.guest {
             if let Some(r) = self.remotes.get() {
-                r.jam_add(queueable(songs), next);
+                self.asked(r.jam_add(queueable(songs), next));
             }
             return;
         }

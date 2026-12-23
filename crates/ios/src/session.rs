@@ -395,6 +395,8 @@ fn pack_event(p: &mut Packed, e: &Event) {
 pub const NOTE_QUEUED_NEXT: i32 = 1;
 pub const NOTE_QUEUED_LAST: i32 = 2;
 pub const NOTE_NOTHING_TO_PLAY: i32 = 3;
+/// A jam guest's pick went to the host: the detail is the song's title.
+pub const NOTE_ASKED: i32 = 17;
 pub const NOTE_SONGS_FAILED: i32 = 4;
 pub const NOTE_NOTHING_TO_PUT_BACK: i32 = 5;
 pub const NOTE_DOWNLOADING: i32 = 6;
@@ -412,6 +414,7 @@ fn note(n: Note) -> (i32, i32, String) {
     match n {
         Note::Queued { next: true, songs } => (NOTE_QUEUED_NEXT, count(songs), String::new()),
         Note::Queued { next: false, songs } => (NOTE_QUEUED_LAST, count(songs), String::new()),
+        Note::Asked(title) => (NOTE_ASKED, 0, title),
         Note::NothingToPlay => (NOTE_NOTHING_TO_PLAY, 0, String::new()),
         Note::SongsFailed(e) => failed_note(NOTE_SONGS_FAILED, e),
         Note::NothingToPutBack => (NOTE_NOTHING_TO_PUT_BACK, 0, String::new()),
