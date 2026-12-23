@@ -588,7 +588,7 @@ private fun PlaylistPage(
     val inOrder = shown?.songs.orEmpty()
     val matching = rememberMatching(inOrder, filter)
     val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val movable = shown != null && !shown.detail.filling && shown.own && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
+    val movable = shown != null && !shown.detail.filling && shown.rowsEditable && shown.own && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
     val reorder = if (movable) remember(playlist, own, scroll) {
         PlaylistDrag(scroll, own.size) { from, to -> actions.movePlaylistSong(playlist, own, from, to) }
     } else null
@@ -649,7 +649,7 @@ private fun PlaylistPage(
                 songRows(
                     sealed, actions, list,
                     cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = matching, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, own, shown.place(at)) }, keys = shown.keys, reorder = reorder,
+                    pageWhole = whole, edits = { at -> if (shown.rowsEditable) actions.rowEdits(playlist, own, shown.place(at)) else null }, keys = shown.keys, reorder = reorder,
                 )
                 if (shown.detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
