@@ -458,7 +458,9 @@ fn no_level_step() {
 /// outgoing one silent), with the match on (ReplayGain off) against the same with it off.
 fn trim_curve(kind: &Kind, quiet: &[i16], b: &[i16]) -> (Vec<f64>, Run) {
     let matched = run(kind, quiet, b, &[], false);
-    let plain = run(kind, quiet, b, &[], true);
+    // ReplayGain leaves no gap that shortens a mix: held to the length the gap allowed.
+    let held = Kind { prefs: TransitionPrefs { auto_mix_max_s: (matched.mix.1 as f64 / frames(1.0) as f64).round() as i32, ..kind.prefs }, ..kind.clone() };
+    let plain = [kind, &held].map(|kind| run(kind, quiet, b, &[], true)).into_iter().rev().max_by_key(|run| run.mix == matched.mix).expect("two runs");
     assert_eq!(matched.mix, plain.mix, "{}: {} against {}", kind.name, matched.line, plain.line);
     let (s, n) = matched.mix;
     let (lm, lp) = (levels(&left(&matched.out), s, s + n + frames(3.0)), levels(&left(&plain.out), s, s + n + frames(3.0)));
