@@ -220,9 +220,11 @@ first two:
 - `Spent`: a key after the one that paired it.
 - `Expired`: a key after five minutes by its own clock.
 
-The other device refuses a code that does not read (`NotACode`) and one from a newer nori (`Newer`). It
-refuses a dead code (`Expired`) and a used one (`Gone`). It also answers `Gone` when the new device left
-before the key was sent. `is_pairing_code` tells a client whether a link opened from outside the app is a code.
+The other device refuses a code that does not read (`NotACode`), one from a newer nori (`Newer`) and one
+from 1.3.7 or older (`Older`). It refuses a dead code (`Expired`) and a used one (`Gone`). It also
+answers `Gone` when the new device left before the key was sent. `is_pairing_code` tells a client
+whether a link opened from outside the app is a pairing link. It says yes to one that pairing refuses,
+so the pairing screen can say why.
 
 ### A short code to type
 

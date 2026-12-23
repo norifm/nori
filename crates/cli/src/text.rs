@@ -2976,6 +2976,7 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
         R::Newer => tr("This code comes from a newer nori. Update nori to pair.").into(),
+        R::Older => tr("This code comes from an older nori. Update nori on the other device.").into(),
         R::Expired if showing => tr("This code ran out.").into(),
         R::Expired => tr("This code ran out. Make a new one on the other device.").into(),
         R::AlreadyPaired => tr("That device is already paired with this one.").into(),

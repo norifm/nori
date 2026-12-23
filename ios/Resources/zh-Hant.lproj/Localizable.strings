@@ -646,6 +646,7 @@
 "This account cannot download this song." = "此帳戶無法下載這首歌。";
 "This certificate is encrypted in a way nori doesn’t read." = "此憑證的加密方式 nori 無法讀取。";
 "This code comes from a newer nori. Update nori to pair." = "此配對碼來自較新版本的 nori。請更新 nori 後再配對。";
+"This code comes from an older nori. Update nori on the other device." = "此配對碼來自較舊版本的 nori。請在另一台裝置上更新 nori。";
 "This code ran out." = "配對碼已過期。";
 "This code ran out. Make a new one on the other device." = "配對碼已過期。請在另一台裝置上生成新碼。";
 "This code was already used to pair a device." = "此配對碼已用於配對裝置。";

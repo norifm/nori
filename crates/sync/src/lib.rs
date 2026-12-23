@@ -50,11 +50,11 @@ pub fn sync_server(on: bool, address: Option<String>) -> Option<String> {
     on.then(|| address.unwrap_or_else(|| NORI_SERVER.into())).filter(|server| wire::server_url(server).is_some())
 }
 
-/// Whether `text` is a pairing code a device shows ([`Syncing::pair_take`] takes it), as a link opened
-/// from outside the app may be.
+/// Whether `text` is a pairing link, as a link opened from outside the app may be. One this nori cannot
+/// pair with counts too (another version's, or cut short): [`Syncing::pair_take`] says why.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn is_pairing_code(text: String) -> bool {
-    pairing::code_of(&text).is_some()
+    pairing::is_link(&text)
 }
 
 /// Whether `text` reads as a short pairing code typed from another device's screen, spaces, dashes and

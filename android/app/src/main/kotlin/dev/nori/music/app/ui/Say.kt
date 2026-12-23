@@ -1597,6 +1597,7 @@ class Say(private val r: Resources) {
     fun pairingRefused(why: dev.nori.music.ffi.sync.PairingRefused): String = when (why) {
         dev.nori.music.ffi.sync.PairingRefused.NotACode -> r.getString(R.string.sync_refused_not_a_code)
         dev.nori.music.ffi.sync.PairingRefused.Newer -> r.getString(R.string.sync_refused_newer)
+        dev.nori.music.ffi.sync.PairingRefused.Older -> r.getString(R.string.sync_refused_older)
         dev.nori.music.ffi.sync.PairingRefused.Expired -> r.getString(R.string.sync_refused_expired)
         dev.nori.music.ffi.sync.PairingRefused.AlreadyPaired -> r.getString(R.string.sync_refused_already)
         dev.nori.music.ffi.sync.PairingRefused.Gone -> r.getString(R.string.sync_refused_gone)

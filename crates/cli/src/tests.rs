@@ -6648,7 +6648,7 @@ fn screens_in_spanish() {
             V::Starting, V::Code { link: "nori".into(), short: Some("K7M-2QX-9HD".into()) }, V::Code { link: "nori".into(), short: None },
             V::Join { name: "Ana".into(), words: words() }, V::Waiting { name: "Ana".into(), side: nori_core::sync::PairSide::Show }, confirmation(1, Some(1)), confirmation(3, Some(2)), confirmation(0, None),
         ];
-        let refused = [P::NotACode, P::Newer, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::Server { reason: R::Unavailable }, P::SyncOff, P::NoDevice { server: "Lux".into() }, P::WrongCode];
+        let refused = [P::NotACode, P::Newer, P::Older, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::Server { reason: R::Unavailable }, P::SyncOff, P::NoDevice { server: "Lux".into() }, P::WrongCode];
         for (i, pairing) in views.into_iter().chain(refused.into_iter().map(|reason| V::Refused { reason })).enumerate() {
             for (side, servers) in [("new", Vec::new()), ("old", vec![profile("a", "Mine")])] {
                 let mut a = pair_open(crate::pairing::SyncShown { pairing: pairing.clone(), ..if side == "old" { group() } else { Default::default() } }, servers);

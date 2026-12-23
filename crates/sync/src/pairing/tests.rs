@@ -186,7 +186,13 @@ fn codes_that_are_wrong_or_from_a_newer_nori_are_refused() {
     ] {
         assert_eq!(read(&text), Some(PairingRefused::NotACode), "{why}");
     }
-    assert_eq!(read(&link.replace("v=1", "v=2")), Some(PairingRefused::Newer));
+    // Links pairing refuses still open the pairing screen, which says why (#464).
+    let newer = link.replace("v=1", "v=2");
+    let older = format!("nori://pair#k={}&d=desk&a=10.0.0.2%3A41234&n=Desk", "ab".repeat(32));
+    for (text, why) in [(newer, PairingRefused::Newer), (older, PairingRefused::Older), (cut("e"), PairingRefused::NotACode)] {
+        assert_eq!(read(&text), Some(why.clone()));
+        assert!(crate::is_pairing_code(text), "{why:?}");
+    }
 }
 
 #[test]

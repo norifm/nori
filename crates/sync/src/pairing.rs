@@ -44,6 +44,8 @@ pub enum PairingRefused {
     NotACode,
     /// Made by a newer nori: this one needs an update.
     Newer,
+    /// Made by nori 1.3.7 or older, which paired on the local network only: that device needs an update.
+    Older,
     /// Its five minutes are over.
     Expired,
     /// The new device is already in this device's group.
@@ -132,6 +134,10 @@ impl Code {
         use PairingRefused::NotACode;
         let fragment = text.trim().strip_prefix(LINK).ok_or(NotACode)?;
         let field = |k: &str| fragment.split('&').filter_map(|kv| kv.split_once('=')).find(|(key, _)| *key == k).map(|(_, v)| v);
+        // Up to 1.3.7 a code had no version, and `k` held its 256-bit invite in hex.
+        if field("v").is_none() && field("k").is_some_and(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(PairingRefused::Older);
+        }
         let version: u32 = field("v").and_then(|v| v.parse().ok()).ok_or(NotACode)?;
         if version > VERSION {
             return Err(PairingRefused::Newer);
@@ -159,6 +165,11 @@ impl Code {
             group,
         })
     }
+}
+
+/// Whether `text` is a pairing link, whatever [`Code::parse`] makes of it.
+pub(crate) fn is_link(text: &str) -> bool {
+    text.trim().starts_with(LINK)
 }
 
 /// The name and kind of the device whose code `text` is; None when it is no code.

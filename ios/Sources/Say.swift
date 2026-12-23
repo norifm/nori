@@ -173,6 +173,7 @@ enum Say {
         switch reason {
         case "NotACode": return L("This isn’t a nori pairing code.")
         case "Newer": return L("This code comes from a newer nori. Update nori to pair.")
+        case "Older": return L("This code comes from an older nori. Update nori on the other device.")
         case "Expired": return showing ? L("This code ran out.") : L("This code ran out. Make a new one on the other device.")
         case "AlreadyPaired": return L("That device is already paired with this one.")
         case "Gone": return L("This code was used, or the other device stopped pairing.")
