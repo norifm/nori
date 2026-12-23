@@ -1062,14 +1062,17 @@ pub(super) fn wait_for_the_next(m: &mut TransitionPlan, a: &TrackAnalysis, b: &T
         });
     }
     if let Some(mut swap) = m.bass_swap {
-        // On a bar of the mix, as it was placed; with nothing to swap with, the bass leaves with its song.
+        // On a bar of the mix, as it was placed.
         // Asked of the second after it: a kick that comes in on the swap was not there before.
         let after = swap.at_ms + swap.len_ms + 3 * STEP;
-        m.bass_swap = from(m, after.min(m.duration_ms - STEP), bar, true).map(|t| {
-            swap.at_ms += (t - after).max(0);
-            swap.len_ms = swap.len_ms.min(m.duration_ms - swap.at_ms).max(1);
-            swap
-        });
+        let late = match from(m, after.min(m.duration_ms - STEP), bar, true) {
+            Some(t) => (t - after).max(0),
+            // Never while they are together: the one bass goes as its song does, and the other comes in then.
+            None => (m.out_fade_end_ms.min(m.duration_ms) - swap.at_ms - swap.len_ms).max(0),
+        };
+        swap.at_ms += late;
+        swap.len_ms = swap.len_ms.min(m.duration_ms - swap.at_ms).max(1);
+        m.bass_swap = Some(swap);
     }
 }
 
