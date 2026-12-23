@@ -3,7 +3,7 @@
 
 use super::{Room, sings_after, sings_before, vocal_release};
 use crate::automix::mixer::{deck_gains, fader_gains, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
-use crate::types::{AutoMixSettings, BassSwap, Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
+use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 mod lead;
 pub(super) use lead::{across_stop, blend_before_stop};
@@ -689,9 +689,11 @@ fn preroll(m: &mut TransitionPlan, lead: i64) {
     if let Some(d) = &mut m.drums_in {
         d.at_ms += lead;
     }
-    if let Some(r) = &mut m.reverb {
-        r.send.start_ms += lead;
-        r.send.end_ms += lead;
+    let bands = [&mut m.out_eq, &mut m.in_eq].into_iter().flatten().flat_map(DeckEq::windows_mut);
+    let sends = [m.reverb.as_mut().map(|r| &mut r.send), m.noise.as_mut().map(|n| &mut n.window)].into_iter().flatten();
+    for w in bands.chain(sends) {
+        w.start_ms += lead;
+        w.end_ms += lead;
     }
 }
 

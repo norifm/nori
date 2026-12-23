@@ -2410,6 +2410,11 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
         bits.push("voices kept apart".to_string());
     }
     if riser {
+        // With the sweep, wherever locking the beats has moved it.
+        p.noise = p.high_pass.map(|h| {
+            let window = crate::types::Window { start_ms: h.start_ms, end_ms: h.end_ms };
+            crate::types::NoiseSweep { window, from_hz: NOISE_FROM_HZ, to_hz: NOISE_TO_HZ, db: NOISE_DB }
+        });
         bits.push("a riser into it".to_string());
     }
     if bass_out {
@@ -2514,6 +2519,10 @@ const LAYER_VOICE_TO_HZ: f32 = 4_000.0;
 const RISER_BARS: i64 = 2;
 const RISER_FROM_HZ: f32 = 40.0;
 const RISER_TO_HZ: f32 = 900.0;
+/// The noise that rises under a build, filling in where the song thins out: soft, and gone on the landing.
+const NOISE_FROM_HZ: f32 = 500.0;
+const NOISE_TO_HZ: f32 = 9_000.0;
+const NOISE_DB: f32 = -18.0;
 /// The outgoing bass out before a drop, dB.
 const BASS_OUT_DB: f32 = -48.0;
 /// The outgoing highs once the incoming song's drums carry them, dB. The incoming bars have to pulse this much.
@@ -2876,11 +2885,13 @@ mod tests {
         assert_eq!((h.end_ms, h.from_hz, h.to_hz), (swap, RISER_FROM_HZ, RISER_TO_HZ), "{}", p.reason);
         let riser = (p.out_song_ms(swap as f64) - p.out_song_ms(h.start_ms as f64)) / bar;
         assert!((riser - RISER_BARS as f64).abs() < 0.01, "{riser} bars of riser: {}", p.reason);
+        let noise = p.noise.expect(&p.reason).window;
+        assert_eq!((noise.start_ms, noise.end_ms), (h.start_ms, swap), "noise rises with it");
         lands_on_swap(&p, &a, b.drop_ms);
         let smooth = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default());
-        assert_eq!(smooth.high_pass, None, "{}", smooth.reason);
+        assert_eq!((smooth.high_pass, smooth.noise), (None, None), "{}", smooth.reason);
         let off = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: false, ..dj() });
-        assert_eq!(off.high_pass, None, "filters off: {}", off.reason);
+        assert_eq!((off.high_pass, off.noise), (None, None), "filters off: {}", off.reason);
     }
 
     /// Over a voice the build is the bass out for a bar, and all of the voice stays.
