@@ -8,7 +8,7 @@
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
 source "$(dirname "$0")/e2e-lib.sh"
-SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
+SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification background-download downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
 list_sections
 if { want scrobble || want download-albums; } && [ "$NORI_E2E_SERVER" != local ]; then
@@ -985,6 +985,35 @@ if want download-notification; then section "the download queue from its notific
   "$app" open home >/dev/null
   adb shell am start -a dev.nori.music.OPEN_DOWNLOADS -n "$pkg/dev.nori.music.app.MainActivity" >/dev/null 2>&1
   check "tapping the download notification opens the queue" wait_for route downloads 8
+fi
+
+if want background-download; then section "a download that starts while nori is away from the screen"
+  # A kept playlist's change and the car ask for downloads then. Android refuses their service the foreground,
+  # which ended the app; nori downloads without it, and has its notification again once on screen.
+  dl=$(song_id "Long Track 03")
+  saved() { [ "$(adb shell "run-as $pkg sqlite3 files/nori.db \"select count(*) from downloads where id='$dl' and done=1\"" | tr -d '\r')" = "$1" ]; }
+  worker_in_front() { adb shell dumpsys activity services "$pkg" | tr -d '\r' | awk '/ServiceRecord/{w=/DownloadWorker/} w&&/isForeground=true/{f=1} END{exit !f}'; }
+  # Music left playing by another section would let nori start it.
+  adb shell am force-stop "$pkg"
+  app_up >/dev/null; "$app" open home >/dev/null
+  "$app" do "undownload song:$dl" >/dev/null
+  check "the song starts with no download" wait_until 10 saved 0
+  adb shell input keyevent KEYCODE_HOME
+  # Android goes on allowing it for some seconds after the app has left.
+  SECONDS=0; away_long() { [ "$SECONDS" -ge 12 ]; }
+  wait_until 20 away_long
+  watch_from_now
+  background_since=$(device_now)
+  slowed=1; curl -s "$URL/_slow?ids=$dl" >/dev/null
+  "$app" do "download song:$dl" >/dev/null
+  check "Android refuses the service the foreground" waitfor_log "downloads stay in the background" 15
+  check "and the download runs all the same" wait_for dlActive ">0" 10
+  "$app" start >/dev/null
+  check "back on screen, its notification is up" wait_until 10 worker_in_front
+  curl -s "$URL/_slow?ids=" >/dev/null; slowed=0
+  check "and the song is downloaded" wait_until 60 saved 1
+  check "nothing crashed" test "$(dropbox_since data_app_crash "$background_since")" = 0
+  "$app" do "undownload song:$dl" >/dev/null
 fi
 
 if want mobile-data; then section "a download asked for on mobile data waits for a yes"

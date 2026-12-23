@@ -1737,7 +1737,7 @@ class MediaButtons : androidx.media3.session.MediaButtonReceiver() {
      * which may wait on the database. [pending], the broadcast held open meanwhile, is finished after.
      */
     internal fun take(context: android.content.Context, intent: android.content.Intent?, pending: android.content.BroadcastReceiver.PendingResult?) {
-        Thread({ try { handleIntentAndMaybeStartTheService(context, intent) } finally { pending?.finish() } }, "nori-media-button").start()
+        Thread({ try { dev.nori.music.logged("media button") { handleIntentAndMaybeStartTheService(context, intent) } } finally { pending?.finish() } }, "nori-media-button").start()
     }
 
     override fun shouldStartForegroundService(context: android.content.Context, intent: android.content.Intent): Boolean =

@@ -284,9 +284,9 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** What Reset pairing does, for its confirmation; null while not paired. */
-    suspend fun resetNotice(): ResetNotice? = sync.call { it.resetNotice() }
+    suspend fun resetNotice(): ResetNotice? = logged("reset notice") { sync.call { it.resetNotice() } }
 
-    suspend fun removeDevice(id: String): Boolean = sync.call { it.removeDevice(id) }
+    suspend fun removeDevice(id: String): Boolean = logged("remove a device") { sync.call { it.removeDevice(id) } } ?: false
 
     fun reset() = act { it.reset() }
 

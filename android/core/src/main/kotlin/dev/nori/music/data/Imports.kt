@@ -251,13 +251,15 @@ class ImportService : Service() {
         val shown = runCatching {
             ServiceCompat.startForeground(this, Imports.PROGRESS_NOTIFICATION, imports.progress(review), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
+        coming = false
         // Android may refuse it (the app started it from out of sight): the import goes on while the app lives.
-        if (shown.isFailure) {
-            NoriLog.w("import: no foreground service", shown.exceptionOrNull())
-            stopSelf()
-        }
+        shown.onFailure { NoriLog.w("import: no foreground service", it) }
+        if (shown.isFailure || over) stopSelf()
         return START_NOT_STICKY
     }
+
+    /** Android 15 gives such a service some hours a day, then ends the app unless it stops; the import goes on while the app lives. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
     override fun onDestroy() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -273,12 +275,18 @@ class ImportService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        /** Asked for and not in the foreground yet: Android ends an app that stops it now, so it stops itself once there ([over]). Main thread. */
+        private var coming = false
+        private var over = false
+
         fun start(context: Context) {
-            runCatching { context.startForegroundService(Intent(context, ImportService::class.java)) }.onFailure { NoriLog.w("import: could not start its service", it) }
+            over = false
+            coming = runCatching { context.startForegroundService(Intent(context, ImportService::class.java)) }
+                .onFailure { NoriLog.w("import: could not start its service", it) }.isSuccess
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, ImportService::class.java))
+            if (coming) over = true else context.stopService(Intent(context, ImportService::class.java))
         }
     }
 }

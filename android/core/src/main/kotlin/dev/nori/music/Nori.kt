@@ -344,7 +344,7 @@ class Nori private constructor(private val context: Context) {
     /** Called off the main thread at process start. */
     fun warmUp() {
         val t = android.os.SystemClock.elapsedRealtime()
-        kotlinx.coroutines.runBlocking { plugins.refresh() }
+        logged("plugins") { kotlinx.coroutines.runBlocking { plugins.refresh() } }
         val open = logged("opening the profile") { core } != null
         http; sources
         sync.start()

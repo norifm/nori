@@ -253,6 +253,15 @@ val LocalSongMenu = staticCompositionLocalOf<(Song) -> Unit> { {} }
 /** A playlist row's song menu, with the changes the row offers ([dev.nori.music.app.vm.RowEdits]). */
 val LocalSongRowMenu = staticCompositionLocalOf<(Song, dev.nori.music.app.vm.RowEdits) -> Unit> { { _, _ -> } }
 
+/**
+ * A page this version does not have: Android restores the pages open when nori was last closed, which another
+ * version may have named (a Home row since retired). It gives way to the page below it.
+ */
+@Composable
+private fun UnknownPage(controller: NavHostController, entry: androidx.navigation.NavBackStackEntry) {
+    if (controller.currentBackStackEntryAsState().value == entry) LaunchedEffect(entry) { controller.popBackStack() }
+}
+
 /** The album or artist page [entry] shows, as the song menu is told it. */
 private fun pageOf(entry: androidx.navigation.NavBackStackEntry?): dev.nori.music.ffi.model.PageOrigin? {
     val id = entry?.arguments?.getString("id") ?: return null
@@ -476,11 +485,14 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             if (crash == null) return@LaunchedEffect
             val result = snackbar.showSnackbar(say.crashClosed, actionLabel = say.crashReport, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
             val link = actions.crashAnswered(result == androidx.compose.material3.SnackbarResult.ActionPerformed) ?: return@LaunchedEffect
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+            val report = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))
+            // A browser fills the form in from the link. GitHub's app takes such links too and keeps only the title.
+            val inBrowser = Intent(report).apply { selector = Intent(Intent.ACTION_VIEW, android.net.Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE) }
+            if (!context.openScreen(inBrowser)) context.openScreen(report)
         }
         LaunchedEffect(Unit) {
             actions.shares.collect { url ->
-                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
+                context.openScreen(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
             }
         }
 
@@ -682,12 +694,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("home") { HomeScreen(actions, settings) }
                     page("home/{row}") { entry ->
                         val row = entry.arguments!!.getString("row")!!
-                        // Older saved stacks can contain the retired mixes grid. It has no HomeRow enum.
-                        if (row == "mixes") {
-                            if (controller.currentBackStackEntryAsState().value == entry) {
-                                LaunchedEffect(entry) { controller.popBackStack() }
-                            }
-                        } else HomeRowScreen(row, actions)
+                        if (row.startsWith("feed-") || dev.nori.music.ffi.settings.HomeRow.entries.any { it.name == row }) HomeRowScreen(row, actions)
+                        else UnknownPage(controller, entry)
                     }
                     page("search") { SearchScreen(actions) }
                     page("library") { LibraryScreen(actions) }
@@ -703,7 +711,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("plugins/{id}") { PluginPage(plugins, settings, it.arguments!!.getString("id")!!, LocalNav.current::back) }
                     page("home-rows") { HomeRows(settings) }
                     // The places and smart playlists; a section with a chip is shown on the Library page.
-                    page("library/{section}") { LibrarySectionScreen(dev.nori.music.ffi.settings.LibrarySection.valueOf(it.arguments!!.getString("section")!!), actions) }
+                    page("library/{section}") { entry ->
+                        val section = entry.arguments!!.getString("section")!!.let { name -> dev.nori.music.ffi.settings.LibrarySection.entries.firstOrNull { it.name == name } }
+                        if (section != null) LibrarySectionScreen(section, actions) else UnknownPage(controller, entry)
+                    }
                     page("album/{id}", inset = false) { AlbumScreen(it.arguments!!.getString("id")!!, actions) }
                     page("downloaded/{id}", inset = false) {
                         val id = it.arguments!!.getString("id")!!
@@ -722,7 +733,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                         PlaylistScreen(id, actions, viewModel<dev.nori.music.app.vm.DownloadedPlaylistViewModel>(), LocalNav.current.playlistAt("downloaded-playlist/${Uri.encode(id)}"))
                     }
                     page("artist/{id}", inset = false) { ArtistScreen(it.arguments!!.getString("id")!!, actions) }
-                    page("artist/{id}/releases/{group}") { ArtistReleasesScreen(it.arguments!!.getString("id")!!, it.arguments!!.getString("group")!!.toInt()) }
+                    page("artist/{id}/releases/{group}") { entry ->
+                        val group = entry.arguments!!.getString("group")!!.toIntOrNull()
+                        if (group != null) ArtistReleasesScreen(entry.arguments!!.getString("id")!!, group) else UnknownPage(controller, entry)
+                    }
                     page("playlist/{id}", inset = false) { PlaylistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("mix/{id}", inset = false) { MixScreen(it.arguments!!.getString("id")!!, actions) }
                     page("genre/{id}", inset = false) { GenreScreen(it.arguments!!.getString("id")!!, actions) }
@@ -737,7 +751,10 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("perf") { dev.nori.music.app.PerfHooks.recorder?.Page() }
                     page("downloads") { DownloadsScreen(actions) }
                     page("import") { ImportScreen(LocalNav.current.importAsked, actions) }
-                    page("decade/{year}", inset = false) { DecadeScreen(it.arguments!!.getString("year")!!.toInt(), actions) }
+                    page("decade/{year}", inset = false) { entry ->
+                        val year = entry.arguments!!.getString("year")!!.toIntOrNull()
+                        if (year != null) DecadeScreen(year, actions) else UnknownPage(controller, entry)
+                    }
                 }
                 // A newer release, and its download and install once asked for; under the player, so the
                 // player covers it. See UpdateBanner.

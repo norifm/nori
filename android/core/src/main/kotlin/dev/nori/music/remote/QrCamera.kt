@@ -82,6 +82,9 @@ class QrCamera(context: Context, private val found: (String) -> Unit) {
                 opening = false
             } catch (_: SecurityException) {
                 opening = false
+            } catch (_: IllegalArgumentException) {
+                // The camera is gone since it was chosen (a USB one unplugged).
+                opening = false
             }
         }
     }
@@ -90,11 +93,14 @@ class QrCamera(context: Context, private val found: (String) -> Unit) {
         val repeating = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
                 if (run != mine) return session.close()
-                val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                    targets.forEach(::addTarget)
-                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                }.build()
-                runCatching { session.setRepeatingRequest(request, null, handler) }
+                // Throws when the camera was taken away or closed meanwhile, which [gone] or [stop] answers.
+                runCatching {
+                    val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        targets.forEach(::addTarget)
+                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    }.build()
+                    session.setRepeatingRequest(request, null, handler)
+                }
             }
             override fun onConfigureFailed(session: CameraCaptureSession) = Unit
         }
