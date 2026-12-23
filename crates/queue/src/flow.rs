@@ -270,6 +270,21 @@ mod tests {
         assert_eq!(coming(&off), songs);
     }
 
+    /// A plugin's shuffle is what the user chose to hear.
+    #[test]
+    fn a_plugins_order_stands() {
+        let (_dir, s) = session(AutoMixMode::Dj);
+        let songs = ["f0", "s0", "f1", "s1", "f2", "s2"];
+        s.use_deciders(Some(Arc::new(crate::deciders::tests::Fake { on: true, order: Some((0..6).collect()), ..Default::default() })));
+        shuffle(&s, &songs);
+        assert!(!s.arranges() && !s.arrange());
+        assert_eq!(coming(&s), songs);
+        s.use_deciders(None);
+        shuffle(&s, &songs);
+        assert!(s.arrange());
+        assert_eq!(kinds(&coming(&s)), "fffsss");
+    }
+
     #[test]
     fn songs_added_by_hand_and_by_the_queue_keep_their_places() {
         let (_dir, s) = session(AutoMixMode::Smooth);

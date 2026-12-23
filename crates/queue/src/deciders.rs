@@ -153,7 +153,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use nori_model::deciders::{Later, Roles};
     use nori_player::outputs::OutputPort;
