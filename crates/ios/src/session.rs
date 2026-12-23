@@ -48,8 +48,6 @@ pub const REPORT_NOTE: i32 = 9;
 pub const REPORT_REACHABLE: i32 = 10;
 /// Lyrics arrived for [`Report::id`]. The record itself is a later call.
 pub const REPORT_LYRICS: i32 = 11;
-/// A search answer. [`Report::text`] is the query.
-pub const REPORT_SEARCH: i32 = 12;
 /// A live stream's title. [`Report::text`].
 pub const REPORT_TITLE: i32 = 13;
 /// A mix became audible (`flag` 1) or ended (`flag` 0).

@@ -574,6 +574,7 @@ pub fn db_forget_server(db_path: String, server: String) -> nori_model::Result<(
 /// How many of a removed profile's items go in one write, and the pause after it: a library's all at once
 /// would keep the open profile's writes waiting past their patience.
 const FORGET_BATCH: i64 = if cfg!(test) { 1 } else { 1_000 };
+#[cfg(not(target_arch = "wasm32"))]
 const FORGET_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Deletes all rows of `server`.
