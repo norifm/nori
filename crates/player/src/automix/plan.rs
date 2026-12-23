@@ -4975,10 +4975,10 @@ mod tests {
     /// Before, the last word was waited for far down in the fade.
     #[test]
     fn words_deep_in_a_fade_out_do_not_hold_up_the_next_song() {
-        // Full until 225 s, then 2.4 dB a second down.
+        // Full until 225 s, then 2.5 dB a second down, a phrase in it louder now and then.
         let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
         for (i, l) in tail.levels[225..].iter_mut().enumerate() {
-            *l = 22 + i as u8;
+            *l = 22 + i as u8 - if i % 20 > 14 { 7 } else { 0 };
         }
         let a = TrackAnalysis {
             tail: Some(tail), lufs: -11.0, silence_end_ms: 238_500, mixramp_end_ms: 234_000, vocal_start_ms: 10_000, vocal_end_ms: 237_000, ..track(120.0)
