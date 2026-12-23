@@ -168,7 +168,7 @@ class Release(unittest.TestCase):
 
     def stage(self, hosts=False, iphone=False):
         return subprocess.run(["bash", str(self.root / "tools/release.sh"), "--build", "--from", str(self.output),
-                               "--no-ipod", *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
+                               *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
     def test_stage_iphone_ipa_and_altstore_source(self):
@@ -268,7 +268,7 @@ esac
         out = self.root.parent / "artifacts"
         out.mkdir(exist_ok=True)
         (out / f"nori-music-{version}-arm64-v8a.apk").write_bytes(b"fixture")
-        return self.release("--publish", "--from", str(out), "--no-ipod", "--no-iphone", "--no-hosts", "--abi", "arm64-v8a")
+        return self.release("--publish", "--from", str(out), "--no-iphone", "--no-hosts", "--abi", "arm64-v8a")
 
     def test_stable_release_pins_flatpak_in_the_archive_even_if_master_moves(self):
         version = "99.0.0"

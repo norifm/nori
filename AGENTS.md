@@ -45,9 +45,9 @@ behavior through its callers. Check what the original patch was meant to preserv
 - Put shared decisions and their tests in Rust. Playback belongs in `crates/player` and
   `crates/engine`. Session behavior belongs in `crates/core` and `crates/host`. Clients handle
   presentation, translated words and OS integration. The core returns data and enums.
-- Implement shared features and fixes across Android, desktop, web, terminal and iPod unless
+- Implement shared features and fixes across Android, iPhone, desktop, web and terminal unless
   the request limits the scope. Check every entry point affected by the same cause. Keep
-  platform-specific work on that platform. Explain any iPod hardware or OS limitation.
+  platform-specific work on that platform. Explain any iOS OS or sideloading limitation.
 - Before changing a screen, read [Nori Seasons](docs/developers/design.md). Use Android as the
   reference. Check the rendered result and the reverse action, such as closing and reopening.
   Follow [Translations](docs/developers/translations.md) for user-facing text.

@@ -1,7 +1,7 @@
 # Nori Seasons: the design language
 
 Use Android as the reference when you change a screen. Check the labels, controls, navigation
-and what happens when you go back. Keep those consistent on desktop, web, terminal and iPod.
+and what happens when you go back. Keep those consistent on iPhone, desktop, web and terminal.
 
 Adapt the layout to the available space. On a wide screen, you can show more columns.
 Keep the same pages and steps unless a different structure clearly improves the experience

@@ -12,7 +12,7 @@ translates messages and integrates with the platform's audio, networking and med
   <img alt="nori's layers: the clients, nori-host, nori-core, nori-engine and the platform output" src="diagrams/layers.svg">
 </picture>
 
-Android calls the core and engine directly from Kotlin. Desktop, terminal, iPod and web
+Android calls the core and engine directly from Kotlin. Desktop, terminal, iPhone and web
 use `nori-host` to manage both.
 
 ## The parts
@@ -26,8 +26,7 @@ The crates fall into five groups. The [crate map](../../crates/README.md) lists 
 | Android | Kotlin, Compose | `android/app/` (UI), `android/core/` (service, no UI), `crates/android` |
 | The desktop app | Rust, Slint | `crates/desktop`, `crates/desktop-ui` |
 | The terminal app | Rust, ratatui | `crates/cli` |
-| The iPod app | Swift, UIKit | `ios/`, `crates/ios` |
-| The iPhone app | Swift, SwiftUI | `iphone/`, `crates/ios` with the `iphone` feature |
+| The iPhone app | Swift, SwiftUI | `iphone/`, `crates/ios` |
 | Web | Svelte, TypeScript | `web/`, `crates/web` |
 
 Android splits the client into three parts.
@@ -195,7 +194,7 @@ by name. `nori-db` tracks connections in-process. Each process also holds a shar
 database has moved or is a symlink.
 
 - If another connection is active, defer repair. A profile switching away from a damaged database
-  can use a temporary in-memory copy. A second settings connection, such as the iPod Profiles
+  can use a temporary in-memory copy. A second settings connection, such as the iPhone Profiles
   screen, opens the existing file.
 - If another process is repairing the file, retry opening for up to two seconds on a worker.
   Report a busy database on timeout. An empty fallback would make the user's profiles appear
@@ -242,9 +241,8 @@ Some crates exist only for one platform:
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
   and media controls, with its tray icon.
 - `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
-- `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)). Its
-  `iphone` feature adds plugins, backups, hosted jams and the shared settings pages for the
-  [iPhone app](iphone.md).
+- `nori-ios` puts `nori-host` behind a C ABI for the [iPhone app](iphone.md), with plugins,
+  backups, hosted jams and the shared settings pages.
 - `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an
   AudioWorklet.
 - `nori-sink-protocol` is the frames between nori and a deep cast sink. It is `no_std`, for the sink's
@@ -330,8 +328,8 @@ nothing touches the samples and no USB output is attached.
 
 - **Share decisions in Rust.** Clients render data and translate enums. Keep display strings in
   client resources and [translation catalogs](translations.md). Android uses `ui/Say.kt`,
-  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPod
-  `ios/Sources/Say.swift` and web `web/src/words.ts`.
+  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPhone
+  `iphone/App/Core/Say.swift` and `Words.swift`, and web `web/src/words.ts`.
 - **Keep the UI responsive.** Fetch a page at a time across bindings. Run network and blocking
   FFI calls off the UI thread. Pass direct audio buffers through JNI.
 - **Keep playback allocation-free.** The output callback must never allocate. Steady playback

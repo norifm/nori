@@ -1,8 +1,7 @@
 # Performance
 
 To investigate playback, start with the [engine benchmark](#measure-the-engine-on-the-host).
-For the interface, see [Desktop profiling](desktop-performance.md). For battery use on an
-iPod, see [iPod internals](ipod-internals.md#testing-and-measuring).
+For the interface, see [Desktop profiling](desktop-performance.md).
 
 ## The method
 

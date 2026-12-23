@@ -356,7 +356,7 @@ def arc_cubics(x0, y0, rx, ry, phi, large, sweep, x1, y1):
 
 def plain_path(d, turn=None):
     """`d` as absolute M, L, C and Z alone (arcs and quadratics as cubics), turned by `turn` (degrees, about
-    12 12) when given: what the iPod's small parser reads."""
+    12 12) when given: what the Swift glyph parser reads."""
     import math
     if turn:
         co, si = math.cos(math.radians(turn)), math.sin(math.radians(turn))

@@ -23,7 +23,7 @@ The app and website use the same service, but they can have separate Stripe cust
 | `support/worker/src/index.ts` | Serve the web page and API. `wrangler.jsonc` configures the two deployments. |
 
 The clients render their own screens. See `SupportScreen.kt` on Android, `Support.svelte` and
-`crates/web/src/support.rs` on web, `Support.swift` and `crates/ios/src/support.rs` on iPod,
+`crates/web/src/support.rs` on web, `iphone/App/Pages/Support.swift` and `crates/ios/src/support.rs` on iPhone,
 `crates/cli/src/support.rs` in the terminal and the desktop UI.
 
 Each currency has five suggested amounts for each payment frequency. **Other** accepts
@@ -150,9 +150,7 @@ is open. If new payments appeared after the page opened, animate the newest stam
 | Web | Link Authentication Element and Payment Element | After payment or a bank redirect to `#/support/paid` |
 | Desktop | Checkout in a browser | When the window regains focus |
 | Terminal | Checkout link and QR code | When the terminal regains focus |
-| iPod | Checkout in Safari or a QR code for another device | When the app returns to the foreground |
-
-Keep the iPod QR code available in case Checkout fails in iOS 12 Safari.
+| iPhone | Checkout in Safari or a QR code for another device | When the app returns to the foreground |
 
 Android requires an email through `BillingDetailsCollectionConfiguration`. Checkout asks
 for one if the customer has none. Some Payment Element methods skip email collection, so
@@ -172,7 +170,7 @@ Set both variables before compiling Rust. If either is missing, `support_service
 | `NORI_STRIPE_KEY` | Stripe publishable key. A `pk_test_` key also enables the Google Pay test environment. |
 
 Nightly, release, host release and web workflows require both repository variables.
-`tools/ipod.sh` and `tools/host-release/build.py` forward them to Docker.
+`tools/host-release/build.py` forwards them to Docker.
 Gradle tracks both as Rust build inputs, so changing either triggers a rebuild.
 
 ## Deploy the service

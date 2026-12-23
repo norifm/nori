@@ -28,7 +28,7 @@ Choose the checks that exercise the change.
 | --- | --- | --- |
 | Rust | `tools/check.sh rust -p <crate>` | `tools/check.sh changed` tests affected crates and runs Clippy |
 | [AutoMix beat model](../../crates/player/models/README.md) | `cargo test -p nori-player --lib automix::neural` checks scores and downbeats | `cargo test -p nori-player --features neural-beats --test neural_memory -- --nocapture` measures peak heap and checks that the worker releases its buffers |
-| Shared code used by web or iPod | `tools/check.sh web` or `tools/check.sh ipod` | Check both builds if both use the change |
+| Shared code used by web or iPhone | `tools/check.sh web` or `tools/check.sh iphone` | Check both builds if both use the change |
 | Web client | `tools/check.sh web` | [Browser checks](#test-the-web-client) for the affected flow |
 | Desktop input or window behavior | [Desktop tests](#test-the-desktop-app) | `tools/desktop-window-check.sh` for X11 and Wayland |
 | Android | [Kotlin unit tests](#run-the-kotlin-unit-tests) or `tools/check.sh android` | `tools/smoke.sh` and relevant [device checks](#run-the-device-checks) |
@@ -121,7 +121,7 @@ For Rust, `tools/affected.py` selects changed crates and their dependents. Share
 and edits to the selection scripts run all client checks. A rename counts at both paths.
 Editing a Rust integration test selects its crate and the repository checks. Fixtures and helpers
 under `tests/common/` can also affect other crates. For example, the host uses the engine's
-virtual sound card. Changes under `tests/` alone skip the Android and iPod builds.
+virtual sound card. Changes under `tests/` alone skip the Android and iPhone builds.
 When only `nori-testdir` needs Rust checks, the `changes` job runs its tests and Clippy.
 For example, editing `web/compress.sh` runs those checks and the web job. Editing
 `crates/testdir/src/lib.rs` still checks the clients that use the library.
@@ -787,20 +787,12 @@ node web/check/shots.mjs http://localhost:8081/ build/web-shots
   It generates FLAC files in browser storage, then checks covers, search, playback and
   reopening the folder on the next visit. Pass a folder to save screenshots.
 
-## Test the iPod app
+## Test the iPhone app
 
-`cargo test -p nori-ios` tests `IosOutput` on a simulated sink, and the session behind the C ABI on
-`WavOutput`. Check these on the device:
-
-- AURemoteIO itself. Play the engine's test tone, a sine, through the jack for a minute. It must not
-  underrun at 93 ms, at 10 ms, or across a Bluetooth route change.
-- Bonjour announcing and finding, the render timestamps' host time, the volume view, and the lock screen
-  while another device plays.
-- UIKit's drawing: the card and queue sliding, the word fill with CoreText, a dragged queue row. Look at
-  these by eye.
-
-`tools/ipod.sh run` shows the process and its log. Measure battery and CPU with `tools/ipod-bench.sh`,
-unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
+`cargo test -p nori-ios` tests `IosOutput` on a simulated sink, the session behind the C ABI on
+`WavOutput`, and the phone bridge. Build and run on a simulator with `tools/iphone.sh sim`; see
+[The iPhone client](iphone.md) for what needs a real phone (AltStore re-signed widgets, call
+interruptions, AirPods/CarPlay controls, screen-off downloads and battery use).
 
 ## Test the tooling
 
