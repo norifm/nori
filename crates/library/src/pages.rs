@@ -570,6 +570,9 @@ pub struct PlaylistDetail {
     pub total: u32,
     /// Made from a link it follows ([`crate::imported`]): the page offers to sync it.
     pub imported: bool,
+    /// Only its downloaded songs: a row's place here is not its place in the playlist, and the songs left
+    /// out would go with a move, which writes the whole list. Its rows are not moved or taken out here.
+    pub downloaded: bool,
 }
 
 impl PlaylistDetail {
@@ -577,7 +580,7 @@ impl PlaylistDetail {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
         let total = playlist.song_count.unwrap_or(0).max(songs.len() as u32);
-        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false }
+        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false, downloaded: false }
     }
 }
 
