@@ -83,6 +83,8 @@ pub enum Msg {
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
+    /// The cover could not be had.
+    NoCover(CoverKey),
     Search(SearchView),
     Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
@@ -497,7 +499,10 @@ impl Session {
     pub fn cover(&self, key: CoverKey, px: u32, colours: bool) -> Option<Ticket> {
         let send = self.sender();
         self.host.cover(key.id.clone(), px, colours, move |image, colours, shown| {
-            if let Ok(image) = image { send(Msg::Cover { key: key.clone(), image, colours, shown }); }
+            send(match image {
+                Ok(image) => Msg::Cover { key: key.clone(), image, colours, shown },
+                Err(_) => Msg::NoCover(key.clone()),
+            });
         })
     }
 

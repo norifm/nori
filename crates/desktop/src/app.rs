@@ -789,6 +789,8 @@ struct Art {
     missing: HashMap<CoverKey, Instant>,
     /// Covers drawn from a stand-in while their own picture comes.
     standing: HashSet<CoverKey>,
+    /// Covers that could not be had: asked for again once the network is back, not with every cover that comes.
+    failed: HashSet<CoverKey>,
     /// The card covers looked up since the covers last changed (`covers-rev`), when everything on screen
     /// looks its own up again: about those on screen.
     on_screen: HashSet<String>,
@@ -862,6 +864,20 @@ impl Art {
         self.missing.remove(&key);
         self.tickets.retain(|(k, _)| *k != key);
         self.keep(key, image, colours, now);
+    }
+
+    /// Cover `key` could not be had: nothing waits for it any more.
+    fn failed(&mut self, key: CoverKey) {
+        self.tickets.retain(|(k, _)| *k != key);
+        self.failed.insert(key);
+    }
+
+    /// Lets the covers that failed be asked for as they are next drawn; whether there were any.
+    fn try_failed(&mut self) -> bool {
+        for k in &self.failed {
+            self.asked.remove(k);
+        }
+        !std::mem::take(&mut self.failed).is_empty()
     }
 
     /// Draws `image` for `key` while the cover's own picture is still on its way.
@@ -6282,9 +6298,15 @@ impl App {
         if ui.get_view() != View::Search {
             ui.set_search_preview_open(!text.trim().is_empty());
         }
-        let view = s.search_typed(text);
-        let query = view.query.clone();
-        self.show_search(view);
+        let query = text.trim().to_string();
+        match s.search_typed_soon(text) {
+            Some(view) => self.show_search(view),
+            // The index is busy: its answer replaces what is shown (`Msg::Search`).
+            None => {
+                ui.set_search_query(query.as_str().into());
+                ui.set_search_busy(true);
+            }
+        }
         let delay = nori_core::search::live_delay_ms(&query, nori_core::search::LIVE_SEARCH_DELAY_MS) as u64;
         let me = self.me.clone();
         self.search.start(TimerMode::SingleShot, Duration::from_millis(delay), move || {
@@ -9001,6 +9023,7 @@ impl App {
             }
             Msg::FolderAhead(read) => self.folders_ahead(read),
             Msg::Cover { key, image, colours, shown } => self.cover(key, &image, colours, shown),
+            Msg::NoCover(key) => self.art.borrow_mut().failed(key),
             // A keystroke may have changed the field since the host sent this answer.
             Msg::Search(v) => {
                 if v.query == self.ui().get_search_query().as_str() {
@@ -9089,7 +9112,12 @@ impl App {
             }
             Msg::Reachable(Err(e)) => self.say(&e, true),
             Msg::Opened(id, opened) => self.opened(id, *opened),
-            Msg::NetworkBack => self.retry(),
+            Msg::NetworkBack => {
+                self.retry();
+                if self.art.borrow_mut().try_failed() {
+                    self.covers_moved();
+                }
+            }
             Msg::Reachable(Ok(())) | Msg::From(..) => {}
             Msg::Cast => {
                 self.devices_shown();
@@ -9582,6 +9610,15 @@ impl App {
         });
     }
 
+    /// The windows look their covers up again.
+    fn covers_moved(&self) {
+        let ui = self.ui();
+        ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1));
+        if let Some(p) = &self.player {
+            p.set_covers_rev(ui.get_covers_rev());
+        }
+    }
+
     fn cover(&mut self, key: CoverKey, image: &Picture, colours: Option<Box<CoverColours>>, shown: Shown) {
         let id = key.id.clone();
         let large = key.size != CoverSize::Card;
@@ -9597,11 +9634,8 @@ impl App {
             self.settings_shown();
             self.identities_shown();
         }
+        self.covers_moved();
         let ui = self.ui();
-        ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1));
-        if let Some(p) = &self.player {
-            p.set_covers_rev(ui.get_covers_rev());
-        }
         if large {
             let c = self.art.borrow().colours.get(&id).cloned();
             if ui.get_now_art() == id.as_str() {

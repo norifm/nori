@@ -334,6 +334,28 @@ pub enum MediaControls {}
 
 /// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
 /// that hangs as it closes): a window waits on it as a profile is switched.
+/// How long a thread that draws waits for the index to answer a search.
+#[cfg(not(target_arch = "wasm32"))]
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// The query to look up in the index next, for [`Handle::search_typed_soon`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Searching {
+    next: Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)>,
+    running: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Searching {
+    /// The next query; with none its thread ends.
+    fn take(&mut self) -> Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)> {
+        let next = self.next.take();
+        self.running = next.is_some();
+        next
+    }
+}
+
 /// A song handed over at most this far from where it already plays here goes on, rather than jump.
 const GOES_ON_MS: i64 = 1_500;
 
@@ -383,6 +405,8 @@ pub struct Parts {
     pub bytes: Arc<dyn ByteSource>,
     level: Arc<Level>,
     search: Arc<SearchSession>,
+    #[cfg(not(target_arch = "wasm32"))]
+    searching: parking_lot::Mutex<Searching>,
     pub(crate) lyrics: crate::lyrics::Lyrics,
     pub offline: bool,
     /// The process's media controls while this session drives them.
@@ -624,6 +648,8 @@ impl Session {
             bytes,
             level,
             search: SearchSession::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            searching: Default::default(),
             lyrics: Default::default(),
             offline: o.offline,
             #[cfg(feature = "desktop")]
@@ -1839,6 +1865,40 @@ impl Handle {
             return self.search.typed_offline(self.core.clone(), text.to_string());
         }
         self.search.typed_with_index(self.core.clone(), text.to_string())
+    }
+
+    /// [`Handle::search_typed`] for a thread that draws: None when the index takes longer than a moment
+    /// (`INDEX_WAIT`), whose answer then comes as [`Said::Search`]; what is shown stays until then. Of
+    /// the queries typed meanwhile only the last is searched for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn search_typed_soon(&self, text: &str) -> Option<SearchView> {
+        use std::sync::mpsc::{sync_channel, SyncSender};
+        let view = self.search.typed(text.to_string());
+        if view.query.is_empty() {
+            return Some(view);
+        }
+        // Without room of its own: an answer is taken only by a caller still waiting.
+        let (tx, answer): (SyncSender<Option<SearchView>>, _) = sync_channel(0);
+        let start = {
+            let mut s = self.searching.lock();
+            s.next = Some((view.query.clone(), tx));
+            !std::mem::replace(&mut s.running, true)
+        };
+        if start {
+            let me = self.clone();
+            crate::spawn("nori-search", move || {
+                while let Some((query, asked)) = me.searching.lock().take() {
+                    let found = me.search.indexed(me.core.clone(), query, me.offline);
+                    if let Err(std::sync::mpsc::TrySendError::Full(v) | std::sync::mpsc::TrySendError::Disconnected(v)) = asked.try_send(found) {
+                        if let Some(v) = v {
+                            (me.out)(Said::Search(v));
+                        }
+                    }
+                }
+            });
+        }
+        // Nothing found in the index is an answer too: the server's is waited for.
+        answer.recv_timeout(INDEX_WAIT).ok().map(|found| found.unwrap_or(view))
     }
 
     /// The search's query was sent or a result of it used: it becomes a recent search. A typing pause is

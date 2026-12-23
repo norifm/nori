@@ -1976,8 +1976,10 @@ impl Runner {
             }
             Cmd::OnboardEq(c) => crate::onboard::run(s, c),
             Cmd::SearchTyped(text) => {
-                let v = s.search_typed(&text);
-                app.search.view = Some(v);
+                // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
+                if let Some(v) = s.search_typed_soon(&text) {
+                    app.search.view = Some(v);
+                }
             }
             Cmd::SearchServer(q) => {
                 s.search_server(q);

@@ -270,11 +270,29 @@ impl SearchSession {
         if view.query.is_empty() {
             return view;
         }
+        self.whole(core, view.query.clone()).unwrap_or(view)
+    }
+
+    /// The index's answer to `query` as the whole one, for a session that asks no server; None when stale.
+    fn whole(&self, core: std::sync::Arc<Core>, query: String) -> Option<SearchView> {
         let limit = crate::browse::library_sizes().local_search;
-        let Ok(found) = core.local_search_ranked(view.query.clone(), limit) else { return self.failed(view.query.clone(), None).unwrap_or(view) };
+        let Ok(found) = core.local_search_ranked(query.clone(), limit) else { return self.failed(query, None) };
         let mut s = self.session.lock();
+        if s.query() != query {
+            return None;
+        }
         s.answer = Answer::Server(found);
-        s.view()
+        Some(s.view())
+    }
+
+    /// The index's answer to `query`, the whole one with `alone` (no server is asked); None when it changes
+    /// nothing shown.
+    pub fn indexed(&self, core: std::sync::Arc<Core>, query: String, alone: bool) -> Option<SearchView> {
+        if alone {
+            return self.whole(core, query);
+        }
+        let limit = crate::browse::library_sizes().local_search;
+        self.local(core, query, limit).ok().flatten()
     }
 
     /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when
