@@ -3,88 +3,6 @@ import SwiftUI
 // Temporary stand-in declarations for screens and subsystems added in later PRs of this stack.
 // Each following PR removes its section; the final PR removes this file.
 
-// MARK: - Settings, profiles, sync and sound (PR 8)
-
-struct SettingsRoot: View { var body: some View { EmptyView() } }
-
-struct SettingsGroupPage: View {
-    let page: String
-    var body: some View { EmptyView() }
-}
-
-enum SettingWords {
-    static func page(_ key: String) -> (name: String, detail: String) { (key, "") }
-    static func title(_ key: String) -> String { key }
-    static func section(_ key: String) -> String { key }
-    static func option(_ name: String, _ value: String) -> String { value }
-}
-
-struct SettingsScroll<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { content() }.padding(.horizontal, Space.gutter) } }
-}
-
-private struct SoughtKey: EnvironmentKey { static let defaultValue: String? = nil }
-extension EnvironmentValues {
-    var sought: String? { get { self[SoughtKey.self] } set { self[SoughtKey.self] = newValue } }
-}
-
-struct EqualizerPage: View { var body: some View { EmptyView() } }
-
-struct Profile: Identifiable {
-    let id: String, name: String, active: Bool, listed: Bool, waits: Bool
-    init(_ d: [String: Any]) {
-        id = d["id"] as? String ?? ""
-        name = d["name"] as? String ?? ""
-        active = d["active"] as? Bool ?? false
-        listed = d["listed"] as? Bool ?? true
-        waits = d["waits"] as? Bool ?? false
-    }
-    static func all() -> [Profile] { [] }
-}
-
-struct ProfileMark: View {
-    let profile: Profile, side: CGFloat
-    var body: some View { EmptyView() }
-}
-
-struct ProfileLine<End: View>: View {
-    let profile: Profile
-    let tap: () -> Void
-    @ViewBuilder let end: () -> End
-    init(profile: Profile, tap: @escaping () -> Void, @ViewBuilder end: @escaping () -> End = { EmptyView() }) {
-        (self.profile, self.tap, self.end) = (profile, tap, end)
-    }
-    var body: some View { EmptyView() }
-}
-
-extension Nori { func pick(_ profile: Profile) {} }
-
-struct ProfilesPage: View { var body: some View { EmptyView() } }
-struct UnopenedPage: View { let name: String, reason: String; var body: some View { EmptyView() } }
-struct ProvidersPage: View { var body: some View { EmptyView() } }
-struct LoginPage: View { let kind: String; var editing: String? = nil; var body: some View { EmptyView() } }
-struct SyncState {
-    var on = false
-    static func read() -> SyncState { SyncState() }
-}
-struct YourDevicesPage: View { var body: some View { EmptyView() } }
-struct PairPage: View { let link: String; var body: some View { EmptyView() } }
-struct SyncUpgrade: View { let open: () -> Void; var body: some View { EmptyView() } }
-struct Welcome: View { var body: some View { EmptyView() } }
-struct SetupPages: View { var body: some View { EmptyView() } }
-
-struct SignInAsk: Identifiable, Equatable {
-    let id = UUID()
-    let profile: String
-    let url: String
-}
-struct SignInOffer: Equatable { let id: String }
-struct SignInOffered: ViewModifier { func body(content: Content) -> some View { content } }
-struct SignInPage: View { let ask: SignInAsk; var body: some View { EmptyView() } }
-struct CodeSheet: View { let ask: SignInAsk; var body: some View { EmptyView() } }
-func signInDue(_ id: String? = nil) {}
-
 // MARK: - Downloads, plugins, jam and support (PR 9)
 
 @Observable
@@ -163,6 +81,26 @@ struct PluginItems: View {
 struct PluginInfo: View { let pick: SongPick; var body: some View { EmptyView() } }
 struct PluginDevices: View { var body: some View { EmptyView() } }
 struct PluginStatus: View { let song: String; var body: some View { EmptyView() } }
+struct Plugin: Identifiable {
+    let id: String
+    static func read() async -> ([Plugin], Bool) { ([], false) }
+}
+struct Preview: Identifiable {
+    struct Card { let id: String }
+    let id = UUID()
+    let card = Card(id: "")
+    static func of(_ d: [String: Any]) async -> Preview? { nil }
+}
+struct InstallSheet: View {
+    let preview: Preview
+    var installed: () -> Void = {}
+    var body: some View { EmptyView() }
+}
+struct PluginMark: View {
+    let id: String, name: String
+    var side: CGFloat = 34, glyph: [GlyphPart]? = nil
+    var body: some View { EmptyView() }
+}
 struct PluginsPage: View { var body: some View { EmptyView() } }
 struct PluginPage: View { let id: String, sub: String?; var body: some View { EmptyView() } }
 struct GetPluginsPage: View { var body: some View { EmptyView() } }
