@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::automix::mixer::fader_gains;
-use crate::types::{Band, BarProfile, Brake, DrumsIn, Duck, Glide, HighsIn, MidDip, OutLoop, Reverb, Window};
+use crate::types::{Band, BarProfile, Brake, Roll, DrumsIn, Duck, Glide, HighsIn, MidDip, OutLoop, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
 pub(super) struct Move {
@@ -399,6 +399,47 @@ pub(super) fn drop_fill(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnal
         duck: Some(Duck { at_ms: at - delay / 2, len_ms: delay / 2, db: -48.0 }),
     });
     m.reason += ", eighth-note fill before the drop";
+}
+
+/// The build a DJ makes of the last bars before a drop: a beat of the outgoing song goes round, half of it, a quarter, an
+/// eighth, the filter closing it in ([`super::RISER_BARS`]), a breath of silence, and the next song hits. Of beats with a
+/// kick that nobody sings over, on either side. False where there are none.
+pub(super) fn roll(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, beat: f64, again: bool) -> bool {
+    let at = m.out_fade_start_ms as f64;
+    let beat = beat / m.out_ratio_at(at).max(0.1);
+    if m.out_loop.is_some_and(|l| l.rounds.is_none()) || m.echo.is_some() || m.reverb.is_some() || sings_before(b, m.in_start_ms as f64 + m.in_song_ms(at + beat)) {
+        return false;
+    }
+    // Two bars where the mix has them, not twice in a row; else one.
+    let long = !again && at >= 24.0 * beat;
+    for beats in if long { [8.0, 4.0] } else { [4.0, 4.0] } {
+        let start = at - beats * beat;
+        let song = m.out_start_ms as f64 + m.out_heard_ms(start);
+        let clear = (0..beats as usize).step_by(2).all(|k| {
+            let t = m.out_start_ms as f64 + m.out_heard_ms(start + (k as f64 + 0.5) * beat);
+            bar_at(&a.outro_bars, t).is_some_and(|x| x.voice < 0.5 && x.level_db >= LOUD_DB)
+        });
+        // On its attack, whose first moments go round with it.
+        let Some(hit) = attack(&a.outro_beats, song).filter(|_| clear && start >= 2.0 * beat && bar_at(&a.outro_bars, song).is_some_and(kick)) else { continue };
+        let from = m.wall_of_out_heard(hit - m.out_start_ms as f64) - ROLL_AHEAD_MS;
+        if (from + ROLL_AHEAD_MS - start).abs() > 35.0 || vocal_release(a) as f64 > hit {
+            continue;
+        }
+        m.roll = Some(Roll { start_ms: from.round() as i64, end_ms: at.round() as i64, beat_ms: beat, cut_ms: (beat * if beats > 4.0 { 0.5 } else { 0.25 }).round() as i64 });
+        m.reason += if beats > 4.0 { ", a two-bar roll into the drop" } else { ", a roll into the drop" };
+        return true;
+    }
+    false
+}
+
+/// How far ahead of its attack a rolled beat is taken, ms.
+const ROLL_AHEAD_MS: f64 = 6.0;
+
+/// Whether `b` hits at `t`: loud, with its beat, and well over the two bars before.
+pub(super) fn hits(b: &TrackAnalysis, t: f64) -> bool {
+    let bar = bar_ms(b);
+    let level = |from: f64, to: f64| mean_over(&b.intro_bars, from - 0.5 * bar, to - 0.5 * bar, |x| x.level_db);
+    bursts_in(b, t + 0.25 * bar) && level(t - HIT_BARS * bar, t).zip(level(t, t + HIT_BARS * bar)).is_some_and(|(before, after)| after >= -HIT_UNDER_DB && after - before >= HIT_RISE_DB)
 }
 
 /// The way out of a mix on the beat: the last beat the old song plays before its fader falls is thrown into quiet
@@ -1886,7 +1927,7 @@ const SEAM_BAR_SLACK: f64 = 0.1;
 /// Whether `n` bars from `from` go round seamlessly enough to loop: [`seam`] at [`SEAM_MIN`] (unmeasured, as before
 /// bars were measured for it, taken to), at a [`steady`] level.
 pub(super) fn seamless(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> bool {
-    seam(bars, from, n, bar).is_none_or(|s| s >= SEAM_MIN) && steady(bars, from, n, bar)
+    seam(bars, from, n, bar).is_some_and(|s| s >= SEAM_MIN) && steady(bars, from, n, bar)
 }
 
 /// A loop's seam at least this alike ([`seam`]); a typical one (with no seam measured, taken to be it); and what each

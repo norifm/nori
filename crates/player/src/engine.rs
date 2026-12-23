@@ -36,8 +36,9 @@ const MAX_GAIN: f32 = 16.0;
 /// How long a `None` plan is trusted before asking again.
 const NULL_PLAN_RETRY_MS: i64 = 2_000;
 
-/// The crossfade where a loop wraps; a hard cut there ticks.
-const SEAM_MS: i64 = 5;
+/// The crossfade where a loop wraps: what leads up to its first beat comes up as its last moments go. A hard cut there
+/// ticks, and one of a few milliseconds is still heard where a chord is held.
+const SEAM_MS: i64 = 30;
 /// Mixed PCM is queued in these blocks. The drum separator can release
 /// an extra window's worth in one call.
 const MIX_BLOCK: usize = 16_384;

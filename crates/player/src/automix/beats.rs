@@ -580,15 +580,15 @@ fn back_on_the_beat(beats: Vec<f64>, downbeats: Vec<f64>) -> (Vec<f64>, Vec<f64>
     let usual = |i: usize| own.get(i).is_none_or(|g| (0.85..=1.15).contains(&(g / beat)));
     // The beat after each slip.
     let slips: Vec<usize> = (0..own.len()).filter(|&i| (0.4..=0.6).contains(&(own[i] / beat)) && (i == 0 || usual(i - 1)) && usual(i + 1)).map(|i| i + 1).collect();
-    let off: usize = slips.chunks_exact(2).map(|s| s[1] - s[0]).sum();
-    if slips.len() < 2 || slips.len() % 2 != 0 || 2 * off > beats.len() {
+    let off: usize = slips.as_chunks::<2>().0.iter().map(|s| s[1] - s[0]).sum();
+    if slips.len() < 2 || !slips.len().is_multiple_of(2) || 2 * off > beats.len() {
         return (beats, downbeats);
     }
     let mut out = beats.clone();
     let mut bars = downbeats.clone();
     let starts_bar = |t: f64| downbeats.iter().any(|d| (d - t).abs() < 1e-6);
     let mut gone = Vec::new();
-    for s in slips.chunks_exact(2) {
+    for s in slips.as_chunks::<2>().0 {
         // Each moved half a beat on, onto the middle of the gap after it; the last one is the slip's own beat.
         for i in s[0]..s[1] {
             let to = if i + 1 < s[1] { (beats[i] + beats[i + 1]) / 2.0 } else { beats[s[1]] };

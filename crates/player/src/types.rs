@@ -572,6 +572,18 @@ pub struct Brake {
     pub len_ms: i64,
 }
 
+/// Relative. A beat of the outgoing track chopped up into a drop: from `start_ms` its next beat, `beat_ms` long, goes
+/// round until `end_ms`, the slice of it that is played halving as the drop comes nearer; both decks are silent for the
+/// last `cut_ms`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Roll {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub beat_ms: f64,
+    pub cut_ms: i64,
+}
+
 /// A brake's read falls as `(1 - t)^(BRAKE_POWER - 1)`: it reaches `len / BRAKE_POWER` of the song.
 pub(crate) const BRAKE_POWER: f64 = 2.8;
 
@@ -806,6 +818,8 @@ pub struct TransitionPlan {
     #[cfg_attr(feature = "serde", serde(default))]
     pub brake: Option<Brake>,
     #[cfg_attr(feature = "serde", serde(default))]
+    pub roll: Option<Roll>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub in_key: Option<KeyShift>,
     /// When present, the incoming tempo over the transition and after it, the ease back to its own included (the
     /// last knot at 1): `tempo_ratio` is its first speed, and the ramp after the overlap is not used.
@@ -894,6 +908,8 @@ impl TransitionPlan {
             at(&mut b.start_ms);
             at(&mut b.len_ms);
         }
+        // Its beat no longer falls where the music's does.
+        self.roll = None;
         self.unbend();
         self.in_loop = None;
         // Beat-locked rates hold only at the planned length.
@@ -962,6 +978,7 @@ impl TransitionPlan {
             in_delay_ms,
             out_glide,
             brake,
+            roll,
             in_key,
             in_rates,
             out_rates,
@@ -975,7 +992,7 @@ impl TransitionPlan {
             && (*in_loop, *bend, *highs_in, *drums_in) == (o.in_loop, o.bend, o.highs_in, o.drums_in)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
-            && (*in_delay_ms, *out_glide, *brake, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.in_key)
+            && (*in_delay_ms, *out_glide, *brake, *roll, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.roll, o.in_key)
             && (in_rates, out_rates, out_tail) == (&o.in_rates, &o.out_rates, &o.out_tail)
     }
 

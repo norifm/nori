@@ -99,6 +99,7 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         in_delay_ms: 0,
         out_glide: None,
         brake: None,
+        roll: None,
         in_key: None,
         in_rates: Vec::new(),
         out_rates: Vec::new(),
@@ -2028,11 +2029,13 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     if let Some(d) = drop {
         landings.push((d, Landing::Drop));
     }
+    // Where the opening ends in a hit, it is one, whatever the analysis calls it.
+    let lands = |d: f64, otherwise: Landing| if prof.riser && drop.is_none() && moves::hits(b, d) { Landing::Drop } else { otherwise };
     if let Some(d) = intro_end.filter(|i| drop.is_none_or(|d| (d - i).abs() > 0.5 * bar_in)) {
-        landings.push((d, Landing::IntroEnd));
+        landings.push((d, lands(d, Landing::IntroEnd)));
     }
     if let Some(d) = fills_out(b).map(snap).filter(|d| prof.lands_on_voice && *d > first + 0.5 * bar_in && landings.iter().all(|(t, ..)| (t - d).abs() > 0.5 * bar_in)) {
-        landings.push((d, Landing::Full));
+        landings.push((d, lands(d, Landing::Full)));
     }
     if prof.lands_on_voice && b.vocal_end_ms > 0 {
         let d = in_bars.near(b.vocal_start_ms as f64);
@@ -2563,7 +2566,8 @@ fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSe
         return Err(format!("its singing would be stretched {pct:.1} %"));
     }
     let build = w.landing == Landing::Drop && !w.double && !w.runup_sung && p.high_pass.is_some_and(|h| h.end_ms == p.out_fade_start_ms);
-    if build && s.style == MixStyle::Dj && s.filter_effects && !matches!(s.previous, Some(TransitionKind::BeatMatched | TransitionKind::EchoOut))
+    if build && s.style == MixStyle::Dj && s.filter_effects && !moves::roll(&mut p, a, b, k.beat, s.previous == Some(TransitionKind::BeatMatched))
+        && !matches!(s.previous, Some(TransitionKind::BeatMatched | TransitionKind::EchoOut))
     {
         moves::drop_fill(&mut p, a, b, k.beat);
     }
@@ -2765,6 +2769,9 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
     let builds = s.filter_effects && k.profile.riser && p.high_pass.is_none() && matches!(w.landing, Landing::Drop | Landing::IntroEnd) && w.runup_bars >= 2 * RISER_BARS;
     let before = |bars: i64| swap - (bars as f64 * k.bar).round() as i64;
     let riser_bars = ((RISER_MS / k.bar).ceil() as i64).clamp(RISER_BARS, (w.runup_bars / 2).max(RISER_BARS));
+    // After its last word where that leaves a bar or more of them.
+    let after_words = (1..riser_bars).rev().find(|&n| k.profile.layers && !sings_after(a, w.out_at(before(n) as f64)));
+    let riser_bars = if sings_after(a, w.out_at(before(riser_bars) as f64)) { after_words.unwrap_or(riser_bars) } else { riser_bars };
     let sung = sings_after(a, w.out_at(before(riser_bars) as f64));
     let riser = builds && !sung;
     if riser {
@@ -3267,7 +3274,7 @@ mod tests {
     fn dj_mixes_run_longer_and_loop_a_short_intro() {
         let beat = 60_000.0 / 128.0;
         // The drop eight bars in, the opening drums only.
-        let b = TrackAnalysis { drop_ms: (120.0 + 32.0 * beat) as i64, drop_runup_tonal_db: -6.0, ..track(128.0) };
+        let b = TrackAnalysis { drop_ms: (120.0 + 32.0 * beat) as i64, drop_runup_tonal_db: -6.0, ..profiled(track(128.0), band) };
         let a = track(128.0);
         let smooth = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 12.0, ..Default::default() });
         let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
@@ -3284,8 +3291,8 @@ mod tests {
         assert_eq!(p.in_loop, None, "{}", p.reason);
         // Smooth never loops it.
         assert_eq!(smooth.in_loop, None, "{}", smooth.reason);
-        // An opening that builds after two bars would drop back each time round: not looped.
-        let building = TrackAnalysis { steady_intro_ms: (120.0 + 8.0 * beat) as i64, ..b.clone() };
+        // An opening that builds after a bar would drop back each time round: not looped.
+        let building = TrackAnalysis { steady_intro_ms: (120.0 + 4.0 * beat) as i64, ..b.clone() };
         let p = plan(Some(&a), Some(&building), 240_000, 240_000, &dj());
         assert_eq!(p.in_loop, None, "{}", p.reason);
         // Nor one whose bars do not quite come round, the seam heard each time, or with a voice in them (a shout, a
@@ -3360,28 +3367,31 @@ mod tests {
     }
 
     #[test]
-    fn the_fill_ends_on_the_drop_and_leaves_the_singer_alone() {
+    fn the_roll_ends_on_the_drop_and_leaves_the_singer_alone() {
         let beat = 60_000.0 / 128.0;
         let b = TrackAnalysis { drop_ms: (120.0 + 64.0 * beat) as i64, ..track(128.0) };
         let mut a = profiled(track(128.0), band);
         let build = |a: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(&b), 240_000, 240_000, s);
-        let dry = build(&a, &dj());
-        assert!(dry.echo.is_none());
-        let hit = dry.out_start_ms + dry.out_heard_ms(dry.out_fade_start_ms as f64 - 2.0 * beat).round() as i64;
+        assert!(build(&a, &dj()).roll.is_none(), "no beat heard to roll");
         a.outro_beats = (381..=510).map(|k| crate::types::Beat {
             at_ms: (120.0 + k as f64 * beat).round() as i64, downbeat: k % 4 == 0, sure: true,
         }).collect();
+        // Two bars, from the attack of a beat, silent just before the drop, over a filter closing in.
         let p = build(&a, &dj());
-        let echo = p.echo.expect(&p.reason);
-        let send = echo.send.unwrap();
-        assert_eq!(p.out_start_ms + send.start_ms + 25, hit);
-        let duck = echo.duck.unwrap();
-        assert_eq!(duck.at_ms + duck.len_ms, swap_at(&p));
-        assert!((send.start_ms + 25 + 4 * echo.delay_ms - swap_at(&p)).abs() <= 2);
-        assert!(build(&a, &after(TransitionKind::BeatMatched)).echo.is_none());
-        a.vocal_end_ms = hit + 150;
-        a.vocal_start_ms = hit - 300;
-        assert!(build(&a, &dj()).echo.is_none());
+        let roll = p.roll.expect(&p.reason);
+        let from = p.out_start_ms as f64 + p.out_heard_ms(roll.start_ms as f64) + 6.0;
+        assert!(a.outro_beats.iter().any(|x| (x.at_ms as f64 - from).abs() <= 1.0), "{from}: {p:?}");
+        assert_eq!(roll.end_ms, swap_at(&p));
+        assert!(((roll.end_ms - roll.start_ms) as f64 - 8.0 * beat).abs() <= 8.0 && (roll.beat_ms - beat).abs() < 0.1 && (0.2..=0.6).contains(&(roll.cut_ms as f64 / beat)), "{roll:?}");
+        assert!(p.high_pass.is_some_and(|h| h.start_ms < roll.end_ms && h.end_ms == roll.end_ms));
+        // One bar straight after another mix like it.
+        let next = build(&a, &after(TransitionKind::BeatMatched)).roll.unwrap();
+        assert!(((next.end_ms - next.start_ms) as f64 - 4.0 * beat).abs() <= 8.0, "{next:?}");
+        // Not a word of it.
+        a.vocal_end_ms = p.out_start_ms + p.out_heard_ms((roll.end_ms - 100) as f64) as i64;
+        a.vocal_start_ms = a.vocal_end_ms - 30_000;
+        assert!(build(&a, &dj()).roll.is_none());
+        assert!(build(&a, &AutoMixSettings { max_transition_s: 40.0, ..Default::default() }).roll.is_none(), "not in the smooth style");
     }
 
     #[test]
@@ -4058,7 +4068,7 @@ mod tests {
 
     /// A band bar: drums on every beat and the bass, unsung.
     fn band(_: usize) -> BarProfile {
-        BarProfile { level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, ..Default::default() }
+        BarProfile { level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, repeat1: Some(0.9), repeat4: Some(0.9), repeat8: Some(0.9), ..Default::default() }
     }
 
     /// A band's bar held back: its beat too far under a full band's to be set against it, the opening a long ride
@@ -5692,7 +5702,7 @@ mod tests {
         let r = plan(Some(&one), Some(&b), 240_000, 240_000, &dj_apart());
         let slice = r.out_start_ms + r.out_loop.expect(&r.reason).at_ms;
         assert!([18, 19].iter().any(|&k| (slice - one.outro_bars[k].start_ms).abs() <= 1), "the slice at bar 18, or just after it: {r:?}");
-        let none = profiled(track(128.0), |i| BarProfile { repeat8: Some(0.5), repeat4: Some(0.5), ..band(i) });
+        let none = profiled(track(128.0), |i| BarProfile { repeat8: Some(0.5), repeat4: Some(0.5), repeat1: Some(0.5), ..band(i) });
         assert_ne!(plan(Some(&none), Some(&b), 240_000, 240_000, &dj_apart()).kind, TransitionKind::LoopRamp);
         assert!((looped - 8.0).abs() < 0.01, "eight clean bars looped, the longest, the fewest times round: {looped}");
         assert!((g.to - 1.0).abs() * 100.0 / ((g.window.end_ms - g.window.start_ms) as f64 / bar) <= 2.0 + 1e-6, "{g:?}");

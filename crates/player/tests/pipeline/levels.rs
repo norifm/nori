@@ -104,7 +104,7 @@ fn kinds(lufs_a: f32, lufs_b: f32) -> Vec<Kind> {
     let music_from = (SONG_S * 1000.0) as i64 - 5 * bar;
     // A kick in every bar of both ends: a DJ mix hands the bass over first.
     let kicking = |t: &TrackAnalysis| {
-        let bars: Vec<BarProfile> = (0..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, change: 0.0, ..BarProfile::default() }).collect();
+        let bars: Vec<BarProfile> = (0..30).map(|i| BarProfile { start_ms: 250 + i * bar, level_db: 0.0, low_db: 0.0, pulse: 1.0, voice: 0.0, change: 0.0, repeat1: Some(0.9), repeat4: Some(0.9), repeat8: Some(0.9) }).collect();
         TrackAnalysis { intro_bars: bars.clone(), outro_bars: bars, ..t.clone() }
     };
     let attacks = |ms: i64| (0_i64..120).map(|i| nori_player::types::Beat { at_ms: 250 + i * ms, downbeat: i % 4 == 0, sure: true }).collect();
