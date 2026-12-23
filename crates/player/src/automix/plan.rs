@@ -1224,6 +1224,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         a.silence_end_ms = a.silence_end_ms.min(out_dur);
         if let Some((sunk, gone)) = bridge::fades_from(a, s.style) {
             a.mixramp_end_ms = a.mixramp_end_ms.min(sunk);
+            if s.style == MixStyle::Dj {
+                a.silence_end_ms = a.silence_end_ms.min(sunk + bridge::DJ_FADE_MS);
+            }
             if a.vocal_end_ms > sunk {
                 // A DJ leaves on the bar it starts to fade in, whatever is sung through that bar.
                 let line = if a.stop_ms <= 0 && sunk < gone && grid_ok(a) { Bars::leaving(a, 60_000.0 / a.bpm).before(sunk as f64).round() as i64 } else { sunk };
@@ -2602,7 +2605,9 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
                 p.low_pass = Some(low_pass(((swap + dur_ms) / 2).max(swap), dur_ms, SWEEP_TO_HZ_SOFT));
             }
             Some(2) => {
-                p.high_pass = Some(Sweep { start_ms: 0, end_ms: swap.max(beat_ms * 4).min(dur_ms), from_hz: 40.0, to_hz: 1_200.0 });
+                // Over the last bars before the swap: longer, and the mix has no body for as long.
+                let end_ms = swap.max(beat_ms * 4).min(dur_ms);
+                p.high_pass = Some(Sweep { start_ms: (end_ms - (OPEN_BARS * k.bar).round() as i64).max(0), end_ms, from_hz: 40.0, to_hz: 1_200.0 });
             }
             _ => {
                 p.low_pass = Some(low_pass(swap, dur_ms, SWEEP_TO_HZ_MATCHED));
@@ -2815,6 +2820,9 @@ const LAYER_KICK_SHARE: f32 = 0.75;
 const LAYER_BASS_HZ: f32 = 300.0;
 /// Where the outgoing song thins to once its bass has gone, Hz. Its highs stay: the incoming song's are not there yet.
 const LAYER_VOICE_FROM_HZ: f32 = 300.0;
+
+/// Bars over which the outgoing song thins out where the two keys only just go together.
+const OPEN_BARS: f64 = 4.0;
 
 /// Bars of rising high-pass on the outgoing song before the incoming drop, more where they are short, and its sweep, Hz.
 const RISER_BARS: i64 = 2;

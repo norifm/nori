@@ -1231,6 +1231,9 @@ pub(super) fn rises_at(b: &TrackAnalysis) -> Option<i64> {
 /// The same for a DJ, who leaves a song as it starts to fade: what it sings from there on is its chorus again.
 const DJ_SUNK_DB: f32 = 4.0;
 const DYING_MS: i64 = 7_000;
+const DJ_CODA_MS: i64 = 40_000;
+/// How much of what is left then a DJ has to mix over.
+pub(super) const DJ_FADE_MS: i64 = 8_000;
 
 /// The last moment a second of the song is within `under` dB of its loudness, ms.
 pub(super) fn loud_to(a: &TrackAnalysis, under: f32) -> Option<i64> {
@@ -1250,8 +1253,11 @@ pub(super) fn loud_to(a: &TrackAnalysis, under: f32) -> Option<i64> {
 pub(super) fn fades_from(a: &TrackAnalysis, style: crate::types::MixStyle) -> Option<(i64, i64)> {
     let deep = sinks_at(a, SUNK_DB);
     let early = (style == crate::types::MixStyle::Dj).then(|| sinks_at(a, DJ_SUNK_DB).or_else(|| {
-        // A last chord dying, too. Known words over it are heard.
-        loud_to(a, DJ_SUNK_DB).map(|at| at.max(a.stop_ms)).filter(|at| a.silence_end_ms - at <= DYING_MS && a.vocals.iter().all(|v| v.start_ms < *at))
+        // A last chord dying, too, and a quiet coda nobody sings in. Known words over them are heard.
+        loud_to(a, DJ_SUNK_DB).map(|at| at.max(a.stop_ms)).filter(|&at| {
+            let left = a.silence_end_ms - at;
+            a.vocals.iter().all(|v| v.start_ms < at) && (left <= DYING_MS || left <= DJ_CODA_MS && !sings_after(a, at as f64))
+        })
     })).flatten();
     let from = early.or(deep)?;
     Some((from, deep.unwrap_or(a.silence_end_ms).max(from)))
