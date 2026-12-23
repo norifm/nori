@@ -169,11 +169,34 @@ impl Disk {
     pub fn device(folder: String) -> Disk {
         Disk { device: Some(folder) }
     }
+
+    /// `path` where the device's folder is now. iOS gives an app's folder another name each time the app is
+    /// updated or signed again, and a queue or a mix kept from before names its covers in the old one: a
+    /// path that is in the device's folder but for one folder's name is read in this one.
+    fn here<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        let moved = || {
+            let folder = Path::new(self.device.as_deref()?);
+            let (mut now, mut then, mut differ) = (folder.components(), Path::new(path).components(), 0);
+            for part in now.by_ref() {
+                differ += usize::from(part != then.next()?);
+            }
+            (differ == 1 && then.clone().next().is_some()).then(|| folder.join(then.as_path()).to_string_lossy().into_owned())
+        };
+        moved().map_or(path.into(), Into::into)
+    }
 }
 
 impl Files for Disk {
     fn place(&self) -> MusicPlace {
         if self.device.is_some() { MusicPlace::Device } else { MusicPlace::Folders }
+    }
+
+    fn open(&self, path: &str) -> io::Result<Box<dyn MediaSource>> {
+        Ok(Box::new(std::fs::File::open(&*self.here(path))?))
+    }
+
+    fn cover_address(&self, cover: &str) -> String {
+        cover_address(&self.here(cover))
     }
 
     fn default_folders(&self) -> Vec<String> {
@@ -306,5 +329,18 @@ mod tests {
         let gone = dir.join("gone").to_string_lossy().into_owned();
         assert_eq!(Disk::folders().list(&[dir.to_string_lossy().into(), gone.clone()]), None, "a folder that can't be read tells nothing");
         assert_eq!(Disk::device(gone).list(&[]), None);
+    }
+
+    /// An update moves an iOS app's folder: what was kept by its old path is read in the new one.
+    #[test]
+    fn a_kept_path_follows_the_devices_folder() {
+        let disk = Disk::device("/data/Application/NEW/Documents".into());
+        let at = |cover: &str| disk.cover_address(cover);
+        assert_eq!(at("/data/Application/OLD/Documents/a/b.mp3"), "file:///data/Application/NEW/Documents/a/b.mp3");
+        assert_eq!(at("/data/Application/NEW/Documents/a/b.mp3"), "file:///data/Application/NEW/Documents/a/b.mp3");
+        for elsewhere in ["/data/Application/OLD/Library/b.mp3", "/data/b.mp3", "/data/Application/OLD/Documents", "local-12"] {
+            assert_eq!(at(elsewhere), format!("file://{elsewhere}"));
+        }
+        assert_eq!(Disk::folders().cover_address("/music/OLD/a.mp3"), "file:///music/OLD/a.mp3", "folders the user picked stay put");
     }
 }

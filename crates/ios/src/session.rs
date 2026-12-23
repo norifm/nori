@@ -285,6 +285,7 @@ fn pack(said: Said) -> Packed {
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed);
         }
+        Said::DownloadMobile(_) => {}
         Said::DownloadAsk(a) => {
             p.kind = REPORT_DOWNLOAD_ASK;
             p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);

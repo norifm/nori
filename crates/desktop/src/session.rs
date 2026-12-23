@@ -629,6 +629,8 @@ fn worded(s: Said) -> Msg {
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        // No computer says its network is metered: what comes instead only draws the downloads again.
+        Said::DownloadMobile(_) => Msg::Working,
         Said::Curve(n) => {
             let (text, action) = crate::words::curve_notice(&n);
             Msg::Ask { text, action: action.into() }

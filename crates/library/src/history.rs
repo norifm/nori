@@ -129,6 +129,11 @@ pub fn summary(c: &Connection, from_ms: i64, to_ms: i64, top: u32) -> rusqlite::
     summarize(c, &device_plays(), params![from_ms, to_ms], top)
 }
 
+/// The time heard on this device from `from_ms` to `to_ms`, whatever the profile, and the local days it was on.
+pub fn listened(c: &Connection, from_ms: i64, to_ms: i64) -> rusqlite::Result<(i64, u32)> {
+    c.query_row("SELECT coalesce(sum(heard_ms), 0), count(DISTINCT day) FROM plays WHERE started_ms>=?1 AND started_ms<?2", params![from_ms, to_ms], |r| Ok((r.get(0)?, r.get(1)?)))
+}
+
 /// [`summary`] of the server account's plays, charted at `tz_offset_ms`. Skips and time heard are zero:
 /// the server does not know them.
 pub fn server_summary(c: &Connection, from_ms: i64, to_ms: i64, tz_offset_ms: i32, top: u32) -> rusqlite::Result<ListeningStats> {

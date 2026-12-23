@@ -94,6 +94,15 @@ pub(crate) fn engine() -> &'static Engine {
         let mut c = Config::new();
         c.consume_fuel(true);
         c.cranelift_opt_level(wasmtime::OptLevel::Speed);
+        if cfg!(feature = "interpreted") {
+            c.target("pulley64").expect("Pulley is built in");
+            // An iPhone app gets a small address space and shares its signal handlers with the system's crash
+            // reporter: memories grow by moving, and traps are checked for rather than caught.
+            c.signals_based_traps(false);
+            c.memory_reservation(0);
+            c.memory_guard_size(0);
+            c.memory_reservation_for_growth(1 << 20);
+        }
         Engine::new(&c).expect("the plugin engine's settings are valid")
     })
 }

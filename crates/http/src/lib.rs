@@ -113,6 +113,7 @@ impl Agents {
         for _ in 0..=MAX_REDIRECTS {
             let same_origin = origin(&url) == first;
             let policy = self.server.as_deref().map(|s| (s, s.hosts.policy(&url)));
+            allowed_on(network(), policy.is_some_and(|(_, p)| p.unmetered_only))?;
             let tls = policy.filter(|(_, p)| p.tls).map(|(s, _)| s);
             let server = policy.filter(|(_, p)| p.server).map(|(s, _)| s);
             if let Some(detail) = tls.and_then(|s| s.identity_error.as_ref()) {
@@ -515,7 +516,39 @@ impl Transport for Http {
     fn address_changed(&self) {}
 
     fn network(&self) -> nori_core::transport::Network {
-        nori_core::transport::Network::Unmetered
+        network()
+    }
+}
+
+/// What the device's network costs, as the platform last said ([`set_network`]).
+static NETWORK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The platform's word on the network requests go out on, for every door: a phone's changes as it moves.
+/// Never said on a computer, whose every network is the same to it.
+pub fn set_network(network: nori_core::transport::Network) {
+    use nori_core::transport::Network;
+    let code = match network {
+        Network::Unmetered => 0,
+        Network::Metered => 1,
+        Network::Offline => 2,
+    };
+    NETWORK.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn network() -> nori_core::transport::Network {
+    use nori_core::transport::Network;
+    match NETWORK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Network::Metered,
+        2 => Network::Offline,
+        _ => Network::Unmetered,
+    }
+}
+
+/// Refuses a hop to a Wi-Fi only profile's server on a metered network, as Android's interceptor does.
+fn allowed_on(network: nori_core::transport::Network, unmetered_only: bool) -> Result<(), TransportError> {
+    match unmetered_only && network == nori_core::transport::Network::Metered {
+        true => Err(TransportError::Failed { kind: FailureKind::Metered, detail: None }),
+        false => Ok(()),
     }
 }
 
@@ -1096,6 +1129,20 @@ mod tests {
             drop(loader);
             assert_eq!(hung_up.recv_timeout(STUCK), Ok(()), "answers: {answers}");
         }
+    }
+
+    /// Only a Wi-Fi only profile's own server is refused, and only while the network is metered.
+    #[test]
+    fn a_wifi_only_server_is_refused_on_a_metered_network() {
+        use nori_core::transport::Network::{Metered, Offline, Unmetered};
+        assert!(matches!(allowed_on(Metered, true), Err(TransportError::Failed { kind: FailureKind::Metered, .. })));
+        for (network, only) in [(Metered, false), (Unmetered, true), (Offline, true)] {
+            assert!(allowed_on(network, only).is_ok(), "{network:?} {only}");
+        }
+        let profile = SavedServer { url: "https://music.example".into(), wifi_only: true, ..SavedServer::default() };
+        let hosts = server_hosts(&profile);
+        assert!(hosts.policy("https://music.example/rest/ping").unmetered_only);
+        assert!(!hosts.policy("https://covers.example/a.jpg").unmetered_only, "a third party's request goes out");
     }
 
     /// A connection at rest whose own address is no longer the one the server is reached from (the

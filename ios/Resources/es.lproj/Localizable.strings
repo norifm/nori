@@ -3,6 +3,7 @@
 "  %@ dB" = "  %@ dB";
 "%.1f kHz" = "%.1f kHz";
 "%1$@ Some of it was lost: %2$@." = "%1$@ Se perdió una parte: %2$@.";
+"%1$ds" = "Años %1$d";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@ Tarda %@ y gasta mucha batería, así que mejor mientras carga. Si no, cada una se analiza al sonar.";
 "%@ Trying again at %@." = "%@ Se volverá a intentar a las %@.";
@@ -59,7 +60,7 @@
 "Add to queue" = "Añadir a la cola";
 "Added" = "Añadido";
 "Added to %@" = "Añadida a %@";
-"Added to the queue: %@" = "Añadida a la cola: %@";
+"Added to queue" = "Añadida a la cola";
 "Address (optional)" = "Dirección (opcional)";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "Dirección: vacía para ListenBrainz; Maloja, Koito: su dirección de API de ListenBrainz.";
 "Advanced" = "Avanzado";
@@ -171,6 +172,8 @@
 "Danish Krone" = "Corona danesa";
 "Database error. %@" = "Error de base de datos. %@";
 "Day" = "Día";
+"Decade" = "Década";
+"Decades" = "Décadas";
 "Decline" = "Rechazar";
 "Delete %@" = "Eliminar %@";
 "Details" = "Detalles";
@@ -219,6 +222,7 @@
 "Finding songs: %lld of %lld" = "Buscando canciones: %lld de %lld";
 "Finish in Safari, or scan to pay on your phone" = "Termina en Safari o escanea para pagar con tu teléfono";
 "Flat" = "Plano";
+"Folder order" = "Orden de la carpeta";
 "Folders" = "Carpetas";
 "Follow the seasons" = "Seguir las estaciones";
 "Fonts and data" = "Fuentes y datos";
@@ -332,6 +336,7 @@
 "Low shelf" = "Shelf de graves";
 "Low shelf (slope)" = "Shelf de graves (pendiente)";
 "Lyrics" = "Letras";
+"Lyrics timing" = "Sincronía de la letra";
 "Make it yours" = "Hazlo tuyo";
 "Merge" = "Unir";
 "Midnight" = "Medianoche";
@@ -438,6 +443,7 @@
 "Paused here · Jam still playing" = "En pausa aquí · La Jam sigue sonando";
 "Paused in the background" = "En pausa en segundo plano";
 "Peak" = "Campana";
+"Phone speaker" = "Altavoz del teléfono";
 "Play" = "Reproducir";
 "Play downloads when offline" = "Sin conexión, usar descargas";
 "Play next" = "Reproducir siguiente";
@@ -446,7 +452,6 @@
 "Played" = "Escuchado";
 "Playing Here" = "Sonando aquí";
 "Playing next" = "A continuación";
-"Playing next: %@" = "A continuación: %@";
 "Playing now" = "Sonando ahora";
 "Playing on %@" = "Sonando en %@";
 "Playlist or album link" = "Enlace de playlist o álbum";
@@ -673,7 +678,7 @@
 "Title" = "Título";
 "To pair, turn on “Use a sync server”." = "Para vincular, activa «Usar un servidor de sincronización».";
 "To start a Jam, turn on “Use a sync server”." = "Para iniciar un Jam, activa «Usar un servidor de sincronización».";
-"Too many songs waiting." = "Demasiadas canciones pendientes.";
+"Too many songs waiting" = "Demasiadas canciones en espera";
 "Top albums" = "Álbumes top";
 "Top artists" = "Artistas top";
 "Top genres" = "Géneros top";
@@ -697,6 +702,7 @@
 "Unpair this device" = "Desvincular este dispositivo";
 "Unpair this device?" = "¿Desvincular este dispositivo?";
 "Unpair to use another server" = "Desvincula para usar otro servidor";
+"Untitled" = "Sin título";
 "Up next" = "A continuación";
 "Update nori on %@ to keep syncing." = "Actualiza nori en %@ para seguir sincronizando.";
 "Update nori on the other device." = "Actualiza nori en el otro dispositivo.";

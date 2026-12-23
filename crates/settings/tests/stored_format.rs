@@ -155,6 +155,7 @@ fn sample() -> StoredPrefs {
         keep_awake: vec![AwakeWhen::Sideways, AwakeWhen::Charging],
         close_keeps_playing: true,
         tray_icon: true,
+        live_activity: true,
         burn_in_protection: true,
         dim_when_idle: DimIdle::FiveMinutes,
         dim_level: DimLevel::Strong,
