@@ -436,6 +436,20 @@
       <string>%1$d 项等待服务器</string>
     </dict>
   </dict>
+  <key>signature_ends</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>other</key>
+      <string>nori 将在 %d 天后无法打开</string>
+    </dict>
+  </dict>
   <key>sleep_minutes</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>
@@ -545,7 +559,7 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>other</key>
-      <string>播放 %s 次</string>
+      <string>播放 %d 次</string>
     </dict>
   </dict>
   <key>stop_all_text</key>
