@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       # tools/flatpak.py reads Cargo.lock with tomllib (Python 3.11+); 22.04's own is 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: ./.github/actions/apt

@@ -35,7 +35,7 @@ runs:
         echo "index=apt-index-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
     - id: tree
       if: inputs.parallel == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/apt-tree.tar.zst
         key: ${{ steps.key.outputs.tree }}
@@ -43,7 +43,7 @@ runs:
     # An older index still matches the cached packages, so a new day doesn't send every job to the mirrors.
     - id: index
       if: inputs.parallel == 'true' && (inputs.refresh == 'true' || steps.tree.outputs.cache-hit != 'true')
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           ${{ runner.temp }}/nori-apt/lists/*_InRelease
@@ -52,7 +52,7 @@ runs:
         restore-keys: ${{ steps.key.outputs.index }}-
     - id: cache
       if: inputs.refresh == 'true' || steps.tree.outputs.cache-hit != 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/apt-debs/*.deb
         key: ${{ steps.key.outputs.prefix }}
@@ -78,19 +78,19 @@ runs:
           bash "$GITHUB_ACTION_PATH/install.sh"
         fi
     - if: github.ref == 'refs/heads/master' && inputs.parallel == 'true' && steps.install.outputs.index != '' && steps.install.outputs.index != steps.index.outputs.cache-matched-key
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: |
           ${{ runner.temp }}/nori-apt/lists/*_InRelease
           ${{ runner.temp }}/nori-apt/lists/*_Packages*
         key: ${{ steps.install.outputs.index }}
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != '' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ~/apt-debs/*.deb
         key: ${{ steps.install.outputs.key }}
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.archived == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ~/apt-tree.tar.zst
         key: ${{ steps.key.outputs.tree }}

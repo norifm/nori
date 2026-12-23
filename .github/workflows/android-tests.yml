@@ -70,7 +70,7 @@ jobs:
         with:
           name: android-debug
       - id: dev-music
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .dev/music
           key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
@@ -118,7 +118,7 @@ jobs:
             tools/smoke.sh --only launch,play,controls,queue,crashes
           fi
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .dev/music
           key: ${{ steps.dev-music.outputs.cache-primary-key }}

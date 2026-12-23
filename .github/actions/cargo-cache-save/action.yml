@@ -4,7 +4,7 @@ runs:
   using: composite
   steps:
     - if: env.NORI_REGISTRY_KEY && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: |
           ~/.cargo/registry/index
@@ -29,7 +29,7 @@ runs:
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
     - if: steps.built.outputs.save == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
