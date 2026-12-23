@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use cbc::cipher::block_padding::Pkcs7;
-use cbc::cipher::{BlockDecryptMut, InnerIvInit, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, InnerIvInit, KeyIvInit};
 use nori_settings::settings::SavedServer;
 use ring::{digest, hmac, pbkdf2};
 
@@ -296,8 +296,8 @@ fn key_len(kind: &[u8]) -> Result<usize, CertError> {
 
 /// `data` decrypted by cipher `kind` in CBC mode, its padding taken off. Bad padding is a wrong password.
 fn cbc_decrypt(kind: &[u8], key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CertError> {
-    fn open<C: BlockDecryptMut>(c: C, data: &[u8]) -> Result<Vec<u8>, CertError> {
-        c.decrypt_padded_vec_mut::<Pkcs7>(data).map_err(|_| CertError::Password)
+    fn open<C: BlockModeDecrypt>(c: C, data: &[u8]) -> Result<Vec<u8>, CertError> {
+        c.decrypt_padded_vec::<Pkcs7>(data).map_err(|_| CertError::Password)
     }
     let bad = |_| CertError::NotPkcs12;
     match kind {

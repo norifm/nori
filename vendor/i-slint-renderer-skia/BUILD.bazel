@@ -6,94 +6,102 @@
 #     bazel mod show_repo 'nori'
 ###############################################################################
 
-load(
-    "@rules_rust//cargo:defs.bzl",
-    "cargo_build_script",
-    "cargo_toml_env_vars",
-)
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 # buildifier: disable=bzl-visibility
 load("@rules_rust//crate_universe/private:selects.bzl", "selects")
 
-package(default_visibility = ["//visibility:public"])
+# buildifier: disable=bzl-visibility
+load(
+    "@rules_rust//crate_universe/private:package_metadata.bzl",
+    "license",
+    "package_metadata",
+)
 
-cargo_toml_env_vars(
-    name = "cargo_toml_env_vars",
-    src = "Cargo.toml",
+package(
+    default_package_metadata = [":package_metadata"],
+    default_visibility = ["//visibility:public"],
+)
+
+package_metadata(
+    name = "package_metadata",
+    purl = "pkg:cargo/i-slint-renderer-skia@1.19.1",
+    attributes = [":license"],
+)
+
+license(
+    name = "license",
+    kind = "@rules_rust//crate_universe/private/spdx:GPL-3.0",
 )
 
 rust_library(
     name = "i_slint_renderer_skia",
     deps = [
         ":build_script_build",
-        "@crates__cfg-if-1.0.5//:cfg_if",
+        "@crates__bytemuck-1.25.2//:bytemuck",
         "@crates__clru-0.6.3//:clru",
         "@crates__const-field-offset-0.2.1//:const_field_offset",
         "@crates__glow-0.18.0//:glow",
-        "@crates__i-slint-common-1.18.1//:i_slint_common",
-        "@crates__i-slint-core-1.18.1//:i_slint_core",
+        "@crates__i-slint-common-1.19.1//:i_slint_common",
+        "@crates__i-slint-core-1.19.1//:i_slint_core",
         "@crates__lyon_path-1.0.19//:lyon_path",
         "@crates__pin-weak-1.1.0//:pin_weak",
         "@crates__raw-window-handle-0.6.2//:raw_window_handle",
         "@crates__scoped-tls-hkt-0.1.5//:scoped_tls_hkt",
-        "@crates__skia-safe-0.153.3//:skia_safe",
+        "@crates__skia-safe-0.157.0//:skia_safe",
         "@crates__spin_on-0.1.1//:spin_on",
-        "@crates__unicode-segmentation-1.13.3//:unicode_segmentation",
-        "@crates__vtable-0.5.0//:vtable",
-        "@crates__wgpu-30.0.1//:wgpu",
+        "@crates__unicode-segmentation-1.14.0//:unicode_segmentation",
+        "@crates__vtable-0.5.1//:vtable",
+        "@crates__wgpu-30.0.2//:wgpu",
     ] + select({
         "@rules_rust//rust/platform:aarch64-apple-darwin": [
-            "@crates__bytemuck-1.25.2//:bytemuck",  # cfg(not(target_os = "android"))
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
-            "@crates__objc2-0.6.4//:objc2",  # cfg(target_vendor = "apple")
+            "@crates__objc2-0.6.5//:objc2",  # cfg(target_vendor = "apple")
             "@crates__objc2-app-kit-0.3.2//:objc2_app_kit",  # cfg(target_vendor = "apple")
             "@crates__objc2-core-foundation-0.3.2//:objc2_core_foundation",  # cfg(target_vendor = "apple")
             "@crates__objc2-foundation-0.3.2//:objc2_foundation",  # cfg(target_vendor = "apple")
             "@crates__objc2-metal-0.3.2//:objc2_metal",  # cfg(target_vendor = "apple")
             "@crates__objc2-quartz-core-0.3.2//:objc2_quartz_core",  # cfg(target_vendor = "apple")
             "@crates__read-fonts-0.41.0//:read_fonts",  # cfg(target_vendor = "apple")
-            "@crates__wgpu-hal-30.0.1//:wgpu_hal",  # aarch64-apple-darwin
+            "@crates__wgpu-hal-30.0.2//:wgpu_hal",  # aarch64-apple-darwin
             "@crates__write-fonts-0.50.0//:write_fonts",  # cfg(target_vendor = "apple")
         ],
         "@rules_rust//rust/platform:aarch64-unknown-linux-gnu": [
-            "@crates__bytemuck-1.25.2//:bytemuck",  # cfg(not(target_os = "android"))
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
         ],
         "@rules_rust//rust/platform:x86_64-apple-darwin": [
-            "@crates__bytemuck-1.25.2//:bytemuck",  # cfg(not(target_os = "android"))
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
-            "@crates__objc2-0.6.4//:objc2",  # cfg(target_vendor = "apple")
+            "@crates__objc2-0.6.5//:objc2",  # cfg(target_vendor = "apple")
             "@crates__objc2-app-kit-0.3.2//:objc2_app_kit",  # cfg(target_vendor = "apple")
             "@crates__objc2-core-foundation-0.3.2//:objc2_core_foundation",  # cfg(target_vendor = "apple")
             "@crates__objc2-foundation-0.3.2//:objc2_foundation",  # cfg(target_vendor = "apple")
             "@crates__objc2-metal-0.3.2//:objc2_metal",  # cfg(target_vendor = "apple")
             "@crates__objc2-quartz-core-0.3.2//:objc2_quartz_core",  # cfg(target_vendor = "apple")
             "@crates__read-fonts-0.41.0//:read_fonts",  # cfg(target_vendor = "apple")
-            "@crates__wgpu-hal-30.0.1//:wgpu_hal",  # x86_64-apple-darwin
+            "@crates__wgpu-hal-30.0.2//:wgpu_hal",  # x86_64-apple-darwin
             "@crates__write-fonts-0.50.0//:write_fonts",  # cfg(target_vendor = "apple")
         ],
         "@rules_rust//rust/platform:x86_64-unknown-linux-gnu": [
-            "@crates__bytemuck-1.25.2//:bytemuck",  # cfg(not(target_os = "android"))
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
         ],
         "//conditions:default": [],
     }),
     proc_macro_deps = [
-        "@crates__i-slint-core-macros-1.18.1//:i_slint_core_macros",
+        "@crates__i-slint-core-macros-1.19.1//:i_slint_core_macros",
     ],
     aliases = select({
         "@rules_rust//rust/platform:aarch64-apple-darwin": {
-            "@crates__wgpu-30.0.1//:wgpu": "wgpu_30",
-            "@crates__wgpu-hal-30.0.1//:wgpu_hal": "wgpu_hal_30",  # aarch64-apple-darwin
+            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
+            "@crates__wgpu-hal-30.0.2//:wgpu_hal": "wgpu_hal_30",  # aarch64-apple-darwin
         },
         "@rules_rust//rust/platform:x86_64-apple-darwin": {
-            "@crates__wgpu-30.0.1//:wgpu": "wgpu_30",
-            "@crates__wgpu-hal-30.0.1//:wgpu_hal": "wgpu_hal_30",  # x86_64-apple-darwin
+            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
+            "@crates__wgpu-hal-30.0.2//:wgpu_hal": "wgpu_hal_30",  # x86_64-apple-darwin
         },
         "//conditions:default": {
-            "@crates__wgpu-30.0.1//:wgpu": "wgpu_30",
+            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
         },
     }),
     compile_data = glob(
@@ -114,9 +122,16 @@ rust_library(
     ],
     crate_root = "lib.rs",
     edition = "2024",
-    rustc_env_files = [
-        ":cargo_toml_env_vars",
-    ],
+    rustc_env = {
+        "CARGO_PKG_AUTHORS": "Slint Developers <info@slint.dev>",
+        "CARGO_PKG_DESCRIPTION": "Skia based renderer for Slint",
+        "CARGO_PKG_HOMEPAGE": "https://slint.dev",
+        "CARGO_PKG_LICENSE": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/slint-ui/slint",
+        "CARGO_PKG_RUST_VERSION": "1.95",
+    },
     rustc_flags = [
         "--cap-lints=allow",
     ],
@@ -138,14 +153,21 @@ rust_library(
         "@rules_rust//rust/platform:x86_64-unknown-linux-gnu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    version = "1.18.1",
+    version = "1.19.1",
 )
 
 cargo_build_script(
     name = "_bs",
-    build_script_env_files = [
-        ":cargo_toml_env_vars",
-    ],
+    build_script_env = {
+        "CARGO_PKG_AUTHORS": "Slint Developers <info@slint.dev>",
+        "CARGO_PKG_DESCRIPTION": "Skia based renderer for Slint",
+        "CARGO_PKG_HOMEPAGE": "https://slint.dev",
+        "CARGO_PKG_LICENSE": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/slint-ui/slint",
+        "CARGO_PKG_RUST_VERSION": "1.95",
+    },
     compile_data = glob(
         allow_empty = True,
         include = ["**"],
@@ -183,9 +205,16 @@ cargo_build_script(
     emit_warnings = False,
     edition = "2024",
     pkg_name = "i-slint-renderer-skia",
-    rustc_env_files = [
-        ":cargo_toml_env_vars",
-    ],
+    rustc_env = {
+        "CARGO_PKG_AUTHORS": "Slint Developers <info@slint.dev>",
+        "CARGO_PKG_DESCRIPTION": "Skia based renderer for Slint",
+        "CARGO_PKG_HOMEPAGE": "https://slint.dev",
+        "CARGO_PKG_LICENSE": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/slint-ui/slint",
+        "CARGO_PKG_RUST_VERSION": "1.95",
+    },
     rustc_flags = [
         "--cap-lints=allow",
     ],
@@ -200,7 +229,7 @@ cargo_build_script(
         "noclippy",
         "norustfmt",
     ],
-    version = "1.18.1",
+    version = "1.19.1",
     visibility = ["//visibility:private"],
 )
 

@@ -9,13 +9,13 @@ description = "For plugin authors: nori's plugin API (wit/) as Rust, every exten
 name = "nori_plugin_sdk"
 
 [dependencies]
-wit-bindgen = "0.46"
+wit-bindgen = "0.64"
 
 [build-dependencies]
 # Reads wit/ to write the extension points' traits and their defaults (build.rs); wit-bindgen's own parser.
-wit-parser = "0.239"
+wit-parser = "0.264"
 
 [dev-dependencies]
 # examples/sign.rs: an author's key, and a package's signature for its repo's index.
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-sha2 = "0.10"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+sha2 = "0.11"

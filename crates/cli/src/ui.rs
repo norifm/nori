@@ -1312,30 +1312,13 @@ fn cover(f: &mut Frame, area: Rect, art: Option<&mut Art>, key: Option<&str>) {
     }
     let Some(p) = art.zip(key).and_then(|(a, k)| a.get(k)) else { return };
     let resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
-    let encode = ratatui_image::ResizeEncodeRender::needs_resize(p, &resize, area);
+    let encode = ratatui_image::ResizeEncodeRender::needs_resize(p, &resize, area.as_size());
     f.render_stateful_widget(StatefulImage::<StatefulProtocol>::default().resize(resize), area, p);
-    forced_width(f, area);
     // Encoded for this area now: this frame transmits it.
     if let Some(rect) = encode {
         match p.last_encoding_result() {
             Some(Err(e)) => eprintln!("nori: cover {} would not encode for {}x{} cells: {e}", key.unwrap_or_default(), rect.width, rect.height),
             _ => crate::term::debug!("cover {} encoded for {}x{} cells at {},{}: sent with this frame", key.unwrap_or_default(), rect.width, rect.height, area.x, area.y),
-        }
-    }
-}
-
-/// Marks graphics-protocol cells as one column wide. The picture is one long escape sequence in a single
-/// cell, and ratatui 0.30's diff would otherwise skip that many columns, hiding the rest of the frame.
-fn forced_width(f: &mut Frame, area: Rect) {
-    let one = ratatui::buffer::CellDiffOption::ForcedWidth(std::num::NonZeroU16::MIN);
-    let buf = f.buffer_mut();
-    let area = area.intersection(buf.area);
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            let cell = &mut buf[(x, y)];
-            if cell.symbol().starts_with('\x1b') {
-                cell.set_diff_option(one);
-            }
         }
     }
 }

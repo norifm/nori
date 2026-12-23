@@ -27,14 +27,14 @@ runs:
           echo EOF
         } >> "$GITHUB_ENV"
     - id: compiled
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
     # An existing combined archive can seed the split caches on the first run.
     - if: "!steps.compiled.outputs.cache-matched-key"
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           target
@@ -53,7 +53,7 @@ runs:
     # Workspace Clippy resolves all targets. Other jobs fetch any additional crates they need.
     - if: runner.os == 'Linux'
       id: registry
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           ~/.cargo/registry/index

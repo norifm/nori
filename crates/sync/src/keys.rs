@@ -5,7 +5,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::XChaCha20Poly1305;
 use hkdf::Hkdf;
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use sha2::Sha256;
@@ -21,26 +21,43 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-/// HPKE's and SPAKE2's randomness, from the system.
+/// HPKE's and SPAKE2's randomness, from the system. SPAKE2 still asks through the older traits.
 pub(crate) struct System;
 
-impl rand_core::RngCore for System {
+impl rand_core::TryRng for System {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(u32::from_le_bytes(random()))
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(u64::from_le_bytes(random()))
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        getrandom::fill(dst).expect("the system has randomness");
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for System {}
+
+impl rand_core_06::RngCore for System {
     fn next_u32(&mut self) -> u32 {
-        rand_core::impls::next_u32_via_fill(self)
+        u32::from_le_bytes(random())
     }
     fn next_u64(&mut self) -> u64 {
-        rand_core::impls::next_u64_via_fill(self)
+        u64::from_le_bytes(random())
     }
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         getrandom::fill(dest).expect("the system has randomness");
     }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core_06::Error> {
         self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl rand_core::CryptoRng for System {}
+impl rand_core_06::CryptoRng for System {}
 
 pub(crate) fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -147,15 +164,15 @@ impl GroupKey {
     pub(crate) fn seal(&self, what: Sealed, plain: &[u8]) -> Vec<u8> {
         let cipher = XChaCha20Poly1305::new(&self.derive(b"nori sync seal").into());
         let nonce = random::<24>();
-        let sealed = cipher.encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: what.aad() }).expect("a message fits");
+        let sealed = cipher.encrypt(&nonce.into(), Payload { msg: plain, aad: what.aad() }).expect("a message fits");
         [&nonce[..], &sealed].concat()
     }
 
     /// What [`GroupKey::seal`] sealed as `what` with this key; None for anything else.
     pub(crate) fn open(&self, what: Sealed, sealed: &[u8]) -> Option<Vec<u8>> {
-        let (nonce, body) = (sealed.get(..24)?, sealed.get(24..)?);
+        let (nonce, body) = sealed.split_first_chunk::<24>()?;
         let cipher = XChaCha20Poly1305::new(&self.derive(b"nori sync seal").into());
-        cipher.decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad: what.aad() }).ok()
+        cipher.decrypt(nonce.into(), Payload { msg: body, aad: what.aad() }).ok()
     }
 
     /// A short check that a device holds this key, bound to `lock`; it tells nothing about the key.
@@ -269,7 +286,7 @@ impl LockKey {
             Some(from) => OpModeS::Auth((from.secret.clone(), from.key.public()?)),
             None => OpModeS::Base,
         };
-        let (encapped, sealed) = hpke::single_shot_seal::<Aead1, Kdf, Kem, _>(&mode, &self.public()?, info, plain, &[], &mut System).ok()?;
+        let (encapped, sealed) = hpke::single_shot_seal_with_rng::<Aead1, Kdf, Kem>(&mode, &self.public()?, info, plain, &[], &mut System).ok()?;
         Some([&encapped.to_bytes()[..], &sealed].concat())
     }
 }

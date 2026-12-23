@@ -227,7 +227,7 @@ fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
     let mut out = Vec::new();
     for k in 0..zip.len() {
         let mut f = zip.by_index(k).map_err(|e| Refusal::Unreadable(format!("Could not read plugin archive entry {}: {e}", k + 1)))?;
-        let name = f.name().to_string();
+        let name = f.name().map_err(|e| Refusal::Unreadable(format!("Could not read the name of plugin archive entry {}: {e}", k + 1)))?.into_owned();
         if !portable(name.strip_suffix('/').filter(|_| f.is_dir()).unwrap_or(&name)) {
             return Err(misnamed(&name));
         }

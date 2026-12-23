@@ -26,9 +26,10 @@ percent-encoding = "2"
 # A redirect's Location against the URL it answered.
 url = "2"
 # Its key in PEM, as ureq takes one.
-base64 = "0.22"
-# rustls, no OpenSSL: one small TLS stack that builds the same everywhere.
-ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+base64 = "0.23"
+# rustls, no OpenSSL: one small TLS stack that builds the same everywhere. Its "rustls" feature would build
+# AWS's crypto beside ring, a C library that needs CMake; every agent is given ring instead (lib.rs).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
 # Classify TLS errors wrapped by socket I/O and validate saved client keys; the sync server's
 # WebSockets (socket.rs): TLS by the rustls, ring and Mozilla roots ureq uses, its handshake key by

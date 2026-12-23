@@ -34,7 +34,7 @@ fewer-pipes = []
 
 [dependencies]
 nori-plugin-sdk = { path = "../../plugin-sdk" }
-wit-bindgen = { version = "0.46", optional = true }
+wit-bindgen = { version = "0.64", optional = true }
 
 [profile.release]
 opt-level = "s"

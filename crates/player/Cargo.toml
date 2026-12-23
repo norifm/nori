@@ -49,7 +49,7 @@ matrixmultiply = "0.3.11"
 # BS.1770 / EBU R128 loudness, the reference automix/loudness.rs is checked against.
 ebur128 = "0.1.10"
 # Check the embedded model against the exporter's digest.
-sha2 = "0.10"
+sha2 = "0.11"
 # tests/neural_memory.rs hands freed memory back to the system, as nori-engine's measurer does after a model run.
 libc = "0.2"
 # The pipeline tests under tests/ drive the simulated player in `sim`, which lives behind `synth`.

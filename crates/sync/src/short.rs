@@ -18,7 +18,7 @@
 //! 5. The showing device checks it and sends its link, sealed (`Link`), then shows a new code.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::XChaCha20Poly1305;
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -138,14 +138,14 @@ impl Agreed {
 
     fn seal(&self, link: &str) -> String {
         let nonce = random::<24>();
-        let sealed = self.cipher().encrypt(XNonce::from_slice(&nonce), Payload { msg: link.as_bytes(), aad: b"nori short code link" }).expect("a link fits");
+        let sealed = self.cipher().encrypt(&nonce.into(), Payload { msg: link.as_bytes(), aad: b"nori short code link" }).expect("a link fits");
         b64(&[&nonce[..], &sealed].concat())
     }
 
     fn open(&self, text: &str) -> Option<String> {
         let sealed = unb64(text)?;
-        let (nonce, body) = (sealed.get(..24)?, sealed.get(24..)?);
-        let plain = self.cipher().decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad: b"nori short code link" }).ok()?;
+        let (nonce, body) = sealed.split_first_chunk::<24>()?;
+        let plain = self.cipher().decrypt(nonce.into(), Payload { msg: body, aad: b"nori short code link" }).ok()?;
         String::from_utf8(plain).ok()
     }
 }

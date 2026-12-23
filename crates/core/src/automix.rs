@@ -31,10 +31,9 @@ pub(crate) fn remove_downloaded_weights(db_path: &str) {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 4_229_216) {
         return;
     }
-    let Ok(mut file) = std::fs::File::open(&path) else { return };
-    let mut sha = Sha256::new();
-    if std::io::copy(&mut file, &mut sha).is_ok() && format!("{:x}", sha.finalize()) == "e9349da04b9da4ad41c5e416c71a9471af3a416249e7addef0101b3d569df5a7" {
-        drop(file);
+    let Ok(weights) = std::fs::read(&path) else { return };
+    let sha: String = Sha256::digest(&weights).iter().map(|b| format!("{b:02x}")).collect();
+    if sha == "e9349da04b9da4ad41c5e416c71a9471af3a416249e7addef0101b3d569df5a7" {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
     }

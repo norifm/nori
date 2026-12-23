@@ -330,16 +330,16 @@ impl Table {
         let mut r1 = f32x4::ZERO;
         if right.is_empty() {
             for ((&h, &x), (&g, &y)) in window(a).zip(window(b)) {
-                l0 += f32x4::new(h) * f32x4::new(x);
-                l1 += f32x4::new(g) * f32x4::new(y);
+                l0 += f32x4::from_array(h) * f32x4::from_array(x);
+                l1 += f32x4::from_array(g) * f32x4::from_array(y);
             }
         } else {
             let stereo = |pos: (usize, usize)| window(pos).zip(right[pos.0..pos.0 + self.taps].as_chunks::<4>().0);
             for (((&h, &xl), &xr), ((&g, &yl), &yr)) in stereo(a).zip(stereo(b)) {
-                l0 += f32x4::new(h) * f32x4::new(xl);
-                r0 += f32x4::new(h) * f32x4::new(xr);
-                l1 += f32x4::new(g) * f32x4::new(yl);
-                r1 += f32x4::new(g) * f32x4::new(yr);
+                l0 += f32x4::from_array(h) * f32x4::from_array(xl);
+                r0 += f32x4::from_array(h) * f32x4::from_array(xr);
+                l1 += f32x4::from_array(g) * f32x4::from_array(yl);
+                r1 += f32x4::from_array(g) * f32x4::from_array(yr);
             }
         }
         let sum = |v: f32x4| {

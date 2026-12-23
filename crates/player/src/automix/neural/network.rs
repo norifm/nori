@@ -105,7 +105,7 @@ fn gelu(values: &mut [f32]) {
     let (blocks, tail) = values.as_chunks_mut::<4>();
     assert!(tail.is_empty());
     for block in blocks {
-        let v = V::new(*block);
+        let v = V::from_array(*block);
         let x = v.abs().fast_min(V::splat(6.));
         let mut p = V::splat(COEFFICIENTS[10]);
         for &c in COEFFICIENTS[..10].iter().rev() {
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn embedded_model_matches_export() {
-        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
+        assert_eq!(Sha256::digest(WEIGHTS).iter().map(|b| format!("{b:02x}")).collect::<String>(), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
     }
 
     #[test]

@@ -259,6 +259,7 @@ mod tests {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../../tests/data/tls-key.der").to_vec()));
         let cert = CertificateDer::from(include_bytes!("../../tests/data/tls-cert.der").to_vec());
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

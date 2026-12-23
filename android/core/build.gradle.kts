@@ -38,6 +38,9 @@ val ndkDirPath: String = System.getenv("ANDROID_NDK_HOME")
         ?.filter { it.isDirectory }?.maxByOrNull { it.name }?.absolutePath
     ?: error("NDK not found; set ANDROID_NDK_HOME")
 
+// nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
+kotlin { compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") } }
+
 android {
     namespace = "dev.nori.music.core"
     compileSdk {

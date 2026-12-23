@@ -8,6 +8,9 @@ plugins {
 /** The builds with Stripe's payment sheet: all but F-Droid's. */
 val STRIPE_BUILDS = listOf("debug", "release", "perf", "nightly")
 
+// nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
+kotlin { compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") } }
+
 android {
     namespace = "dev.nori.music.app"
     // The car's own API, for where its driver sits (ui/DriverSide.kt): present only on a car, and asked for there only.
@@ -126,22 +129,22 @@ android {
 
     // The benchmarks: run over adb in a debug build (TestBridge), from the Performance page in a perf build.
     sourceSets {
-        getByName("debug").kotlin.srcDir("src/bench/kotlin")
-        getByName("perf").kotlin.srcDir("src/bench/kotlin")
+        getByName("debug").kotlin.directories += "src/bench/kotlin"
+        getByName("perf").kotlin.directories += "src/bench/kotlin"
         // The test bridge (TestBridge over adb, what it drives) is the debug build's alone (src/debug); the
         // release and perf builds get its empty twin, so they carry none of it. The perf build's self test
         // drives the app by itself and needs none of the bridge.
-        getByName("release").kotlin.srcDir("src/noTest/kotlin")
-        getByName("perf").kotlin.srcDir("src/noTest/kotlin")
-        getByName("nightly").kotlin.srcDir("src/noTest/kotlin")
-        getByName("fdroid").kotlin.srcDir("src/noTest/kotlin")
+        getByName("release").kotlin.directories += "src/noTest/kotlin"
+        getByName("perf").kotlin.directories += "src/noTest/kotlin"
+        getByName("nightly").kotlin.directories += "src/noTest/kotlin"
+        getByName("fdroid").kotlin.directories += "src/noTest/kotlin"
         // Stripe's payment sheet, in every build but F-Droid's (src/fdroid has its stand-in).
-        for (type in STRIPE_BUILDS) getByName(type).kotlin.srcDir("src/stripe/kotlin")
+        for (type in STRIPE_BUILDS) getByName(type).kotlin.directories += "src/stripe/kotlin"
         // The self test's plain logic (no Android in it): built into the perf build, and tested on the JVM
         // with the unit tests, which AGP runs for the debug build only.
-        getByName("perf").kotlin.srcDir("src/perf/logic")
-        getByName("test").kotlin.srcDir("src/perf/logic")
-        getByName("test").kotlin.srcDir("src/testPerf/kotlin")
+        getByName("perf").kotlin.directories += "src/perf/logic"
+        getByName("test").kotlin.directories += "src/perf/logic"
+        getByName("test").kotlin.directories += "src/testPerf/kotlin"
     }
 
     compileOptions {

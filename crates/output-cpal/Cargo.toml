@@ -10,7 +10,7 @@ name = "nori_output_cpal"
 
 [dependencies]
 nori-engine = { path = "../engine" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 [target.'cfg(not(windows))'.dependencies]
 cpal = "0.18"

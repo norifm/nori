@@ -167,6 +167,8 @@ fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Ag
 
 /// [`agent`] with no wait of its own to connect or for an answer.
 fn unhurried_agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Agent {
+    // ureq takes the process's provider and panics without one. An error means it is set already.
+    let _ = crypto().install_default();
     let config = config
         .http_status_as_error(false)
         .max_redirects(0)
@@ -364,10 +366,16 @@ impl Http {
     }
 }
 
+/// ring, which has no post-quantum key exchange yet: nori builds it for every target, for ureq too.
+#[allow(deprecated)]
+fn crypto() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// The saved identity in the TLS client's certificate and key formats.
 fn tls_cert(identity: nori_core::cert::Identity) -> Result<ClientCert, String> {
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(identity.key.clone().into());
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crypto();
     let chain_der = identity.chain.iter().cloned().map(Into::into).collect::<Vec<_>>();
     rustls::sign::CertifiedKey::from_der(chain_der, key_der, &provider)
         .map_err(|e| format!("The saved client certificate or private key cannot be used for TLS: {e}"))?;
@@ -931,7 +939,7 @@ mod tests {
 
         let cert = CertificateDer::from(include_bytes!("../tests/data/proxy-cert.der").to_vec());
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../tests/data/proxy-key.der").to_vec()));
-        let builder = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()));
+        let builder = rustls::ServerConfig::builder_with_provider(Arc::new(super::crypto()));
         let config = Arc::new(builder.with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("https://{}/search", listener.local_addr().unwrap());
@@ -1205,7 +1213,7 @@ mod tests {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(crypto()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

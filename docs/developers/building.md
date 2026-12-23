@@ -344,7 +344,7 @@ and clippy skip it.
 - The target: `rustup target add wasm32-unknown-unknown`.
 - wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.130`.
 - `wasm-opt` (from binaryen) and `brotli`.
-- Node 20 or newer with npm.
+- Node 22.12 or newer with npm.
 - A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
   the first it finds: Homebrew LLVM's (`brew install llvm`), the newest Android NDK's in the SDK that
   Gradle uses (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, else
