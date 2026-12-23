@@ -2400,6 +2400,7 @@
     "This certificate is encrypted in a way nori doesn't read.": "Este certificado está cifrado de una forma que nori no lee.",
     "This certificate is encrypted in a way nori doesn’t read.": "Este certificado está cifrado de una forma que nori no lee.",
     "This code comes from a newer nori. Update nori to pair.": "Este código viene de una versión más reciente de nori. Actualiza nori para vincular.",
+    "This code comes from an older nori. Update nori on the other device.": "Este código viene de una versión más antigua de nori. Actualiza nori en el otro dispositivo.",
     "This code expired.": "Este código caducó.",
     "This code ran out.": "Este código caducó.",
     "This code ran out. Make a new one on the other device.": "Este código caducó. Crea uno nuevo en el otro dispositivo.",

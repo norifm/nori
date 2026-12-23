@@ -1112,6 +1112,7 @@ export const W = localized({
     switch (reason) {
       case "NotACode": return t("This isn’t a nori pairing code.");
       case "Newer": return t("This code comes from a newer nori. Update nori to pair.");
+      case "Older": return t("This code comes from an older nori. Update nori on the other device.");
       case "Expired": return showing ? t("This code ran out.") : t("This code ran out. Make a new one on the other device.");
       case "AlreadyPaired": return t("That device is already paired with this one.");
       case "Gone": return t("This code was used, or the other device stopped pairing.");

@@ -1255,6 +1255,7 @@
     <string name="sync_pair_action">配對</string>
     <string name="sync_refused_not_a_code">這不是 nori 配對碼。</string>
     <string name="sync_refused_newer">此配對碼來自較新版本的 nori。請更新 nori 後再配對。</string>
+    <string name="sync_refused_older">此配對碼來自較舊版本的 nori。請在另一台裝置上更新 nori。</string>
     <string name="sync_refused_expired">配對碼已過期。請在另一台裝置上生成新碼。</string>
     <string name="sync_refused_already">此裝置已與該裝置配對。</string>
     <string name="sync_refused_gone">配對碼已使用，或另一台裝置已停止配對。</string>

@@ -1279,6 +1279,7 @@
     <string name="sync_pair_action">Vincular</string>
     <string name="sync_refused_not_a_code">Esto no es un código de vinculación de nori.</string>
     <string name="sync_refused_newer">Este código viene de una versión más reciente de nori. Actualiza nori para vincular.</string>
+    <string name="sync_refused_older">Este código viene de una versión más antigua de nori. Actualiza nori en el otro dispositivo.</string>
     <string name="sync_refused_expired">Este código caducó. Crea uno nuevo en el otro dispositivo.</string>
     <string name="sync_refused_already">Ese dispositivo ya está vinculado con este.</string>
     <string name="sync_refused_gone">Este código ya se usó, o el otro dispositivo dejó de vincular.</string>

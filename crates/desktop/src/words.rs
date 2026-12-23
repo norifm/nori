@@ -2566,6 +2566,7 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
         R::Newer => tr("This code comes from a newer nori. Update nori to pair.").into(),
+        R::Older => tr("This code comes from an older nori. Update nori on the other device.").into(),
         R::Expired if showing => tr("This code ran out.").into(),
         R::Expired => tr("This code ran out. Make a new one on the other device.").into(),
         R::AlreadyPaired => tr("That device is already paired with this one.").into(),
@@ -2986,7 +2987,7 @@ mod tests {
         }
         let p = pair_words();
         said.extend([p.title, p.show_code, p.paste_link, p.copy_link, p.valid, p.valid_typed, p.placeholder, p.pair, p.cancel, p.done, p.nearby, p.check, p.join, p.keep_title, p.keep_line].map(String::from));
-        let refused = [P::NotACode, P::Newer, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::SyncOff, P::NoDevice { server: al.clone() }, P::WrongCode];
+        let refused = [P::NotACode, P::Newer, P::Older, P::Expired, P::AlreadyPaired, P::Gone, P::Tampered, P::Spent, P::SyncOff, P::NoDevice { server: al.clone() }, P::WrongCode];
         said.extend(refused.iter().flat_map(|r| [pairing_refused(r, true), pairing_refused(r, false)]));
         said.extend(refusals.into_iter().flat_map(|refused| [sync_state(S::Refused { refused, retry_ms: 0 }, 0), sync_state(S::Stopped { refused }, 0)]));
         said.extend([S::Connecting, S::Connected, S::Offline { retry_ms: 0 }, S::Resting].map(|state| sync_state(state, 0)));

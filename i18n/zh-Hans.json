@@ -2348,6 +2348,7 @@
     "This certificate is encrypted in a way nori doesn't read.": "此证书的加密方式 nori 无法读取。",
     "This certificate is encrypted in a way nori doesn’t read.": "此证书的加密方式 nori 无法读取。",
     "This code comes from a newer nori. Update nori to pair.": "此配对码来自较新版本的 nori。请更新 nori 后再配对。",
+    "This code comes from an older nori. Update nori on the other device.": "此配对码来自较旧版本的 nori。请在另一台设备上更新 nori。",
     "This code expired.": "此代码已过期。",
     "This code ran out.": "配对码已过期。",
     "This code ran out. Make a new one on the other device.": "配对码已过期。请在另一台设备上生成新码。",

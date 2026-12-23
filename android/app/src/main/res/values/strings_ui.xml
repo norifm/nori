@@ -1345,6 +1345,7 @@
     <!-- Why pairing stopped. -->
     <string name="sync_refused_not_a_code">This isn’t a nori pairing code.</string>
     <string name="sync_refused_newer">This code comes from a newer nori. Update nori to pair.</string>
+    <string name="sync_refused_older">This code comes from an older nori. Update nori on the other device.</string>
     <string name="sync_refused_expired">This code ran out. Make a new one on the other device.</string>
     <string name="sync_refused_already">That device is already paired with this one.</string>
     <string name="sync_refused_gone">This code was used, or the other device stopped pairing.</string>

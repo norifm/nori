@@ -646,6 +646,7 @@
 "This account cannot download this song." = "To konto nie może pobrać tego utworu.";
 "This certificate is encrypted in a way nori doesn’t read." = "Ten certyfikat jest zaszyfrowany w sposób, którego nori nie odczyta.";
 "This code comes from a newer nori. Update nori to pair." = "Ten kod pochodzi z nowszej wersji nori. Zaktualizuj nori, aby sparować.";
+"This code comes from an older nori. Update nori on the other device." = "Ten kod pochodzi ze starszej wersji nori. Zaktualizuj nori na drugim urządzeniu.";
 "This code ran out." = "Ten kod wygasł.";
 "This code ran out. Make a new one on the other device." = "Ten kod wygasł. Utwórz nowy na drugim urządzeniu.";
 "This code was already used to pair a device." = "Ten kod został już użyty do sparowania urządzenia.";

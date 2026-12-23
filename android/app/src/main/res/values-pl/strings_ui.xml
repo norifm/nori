@@ -1327,6 +1327,7 @@
     <string name="sync_pair_action">Sparuj</string>
     <string name="sync_refused_not_a_code">To nie jest kod parowania nori.</string>
     <string name="sync_refused_newer">Ten kod pochodzi z nowszej wersji nori. Zaktualizuj nori, aby sparować.</string>
+    <string name="sync_refused_older">Ten kod pochodzi ze starszej wersji nori. Zaktualizuj nori na drugim urządzeniu.</string>
     <string name="sync_refused_expired">Ten kod wygasł. Utwórz nowy na drugim urządzeniu.</string>
     <string name="sync_refused_already">To urządzenie jest już sparowane z tym.</string>
     <string name="sync_refused_gone">Ten kod został użyty albo drugie urządzenie przerwało parowanie.</string>
