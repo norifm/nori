@@ -18,11 +18,11 @@ use nori_host::session::{Note, Open, OpenError, Out, Said, Session};
 use nori_host::Level;
 use nori_http::Http;
 
-/// How much decoded audio the engine may hold. The iPod has 1 GB.
-const MEMORY_MB: u32 = 96;
+/// How much decoded audio the engine may hold. The iPod has 1 GB; every iPhone that runs iOS 18 has 3 GB.
+const MEMORY_MB: u32 = if cfg!(feature = "iphone") { 192 } else { 96 };
 
-/// This iPod, as the account's other devices and a jam list it.
-pub(crate) const DEVICE_NAME: &str = "iPod touch";
+/// This device, as the account's other devices and a jam list it. iOS gives an app no name the user chose.
+pub(crate) const DEVICE_NAME: &str = if cfg!(feature = "iphone") { "iPhone" } else { "iPod touch" };
 
 /// [`Report::kind`]: the engine's state changed. [`Report::state`] is a [`STATE_IDLE`] value.
 pub const REPORT_STATE: i32 = 1;
@@ -166,11 +166,26 @@ fn deliver_one(said: Said) {
             with_session(|s| crate::pages::warm_around(s, *index));
         }
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
+        #[cfg(not(feature = "iphone"))]
         Said::JamCalled(JamCall::Song { .. }) => return,
+        #[cfg(feature = "iphone")]
+        Said::JamCalled(call) => return report(crate::phone::REPORT_JAM_CALLED, 0, 0, &crate::phone::called(call).to_string()),
+        #[cfg(feature = "iphone")]
+        Said::Overridden => return report(crate::phone::REPORT_SETTINGS, 0, 0, ""),
+        #[cfg(feature = "iphone")]
+        Said::Rules => return report(crate::phone::REPORT_RULES, 0, 0, ""),
+        #[cfg(feature = "iphone")]
+        Said::Pictured => return report(crate::phone::REPORT_PICTURED, 0, 0, ""),
+        #[cfg(feature = "iphone")]
+        Said::Working => return report(crate::phone::REPORT_WORKING, 0, 0, ""),
+        #[cfg(feature = "iphone")]
+        Said::Syncing => return report(crate::phone::REPORT_SYNCING, 0, 0, ""),
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
         // it has no plugins, whose rules come late.
-        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => return,
+        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Update(_) | Said::OnboardEq(_) => return,
+        #[cfg(not(feature = "iphone"))]
+        Said::Working | Said::Pictured | Said::Overridden | Said::Rules | Said::Syncing => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -180,6 +195,12 @@ fn deliver_one(said: Said) {
 /// kind says.
 pub(crate) fn report(kind: i32, flag: i32, index: i32, text: &str) {
     emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(""), text: c(text) });
+}
+
+/// [`report`] about `id`.
+#[cfg(feature = "iphone")]
+pub(crate) fn report_of(kind: i32, flag: i32, index: i32, id: &str, text: &str) {
+    emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(id), text: c(text) });
 }
 
 fn emit_packed(packed: Packed) {
@@ -285,13 +306,16 @@ fn pack(said: Said) -> Packed {
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed);
         }
-        Said::DownloadMobile(_) => {}
-        Said::DownloadAsk(a) => {
+        Said::DownloadAsk(_) | Said::DownloadMobile(_) => {
+            let mobile = matches!(said, Said::DownloadMobile(_));
             p.kind = REPORT_DOWNLOAD_ASK;
-            p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
-            p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
-            p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
-            p.flag = i32::from(a.fits);
+            if let Said::DownloadAsk(a) | Said::DownloadMobile(Some(a)) = said {
+                p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
+                p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
+                p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
+                p.flag = i32::from(a.fits);
+            }
+            p.flag |= i32::from(mobile) << 1;
         }
         Said::Curve(n) => {
             p.kind = REPORT_CURVE;
@@ -425,7 +449,11 @@ fn note(n: Note) -> (i32, i32, String) {
         Note::Indexing => (NOTE_INDEXING, 0, String::new()),
         Note::Indexed(t) => (NOTE_INDEXED, count(t.songs as usize), String::new()),
         Note::IndexStopped(e) => failed_note(NOTE_INDEX_STOPPED, e),
-        Note::Done(_) => (NOTE_DONE, 0, String::new()),
+        Note::Done(_) => {
+            #[cfg(feature = "iphone")]
+            crate::phone::settings::clearing(false);
+            (NOTE_DONE, 0, String::new())
+        }
         Note::CurveFailed(e) => failed_note(NOTE_CURVE_FAILED, e),
     }
 }
@@ -615,6 +643,8 @@ fn start_queue(
         session.check();
     }
     session.analysis_offer();
+    #[cfg(feature = "iphone")]
+    crate::phone::opened(&session, || device_output().ok());
     crate::sync::ride(&session.engine);
     {
         let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
@@ -1276,6 +1306,69 @@ mod tests {
         }
     }
 
+    /// What a plugin adds to the menus, a song's info, the player and the devices sheet, asked in a session.
+    #[cfg(feature = "iphone")]
+    #[test]
+    fn a_plugin_fills_its_places_in_noris_screens() {
+        use serde_json::json;
+        let ask = crate::phone::ask_for_test;
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-plugin-places");
+        let _close = Close;
+        let (_unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), profile(), Box::new(out), true, None, None, clock).unwrap();
+        let shown = ask(json!({ "ask": "pluginPreviewFile", "path": nori_plugins::testing::fixture(""), "lang": "en" }));
+        let id = shown["value"]["card"]["id"].clone();
+        ask(json!({ "ask": "pluginInstall" }));
+        let song = Song { title: "loop".into(), ..song("s") };
+        super::with_session(|s| s.core.session.register(vec![song.clone()]));
+        let of = json!({ "song": { "list": crate::pages::keep_list(u64::MAX, vec![song], None), "index": 0 } });
+
+        let menu = ask(json!({ "ask": "pluginMenu", "of": of, "lang": "en" }))["value"].clone();
+        assert_eq!((&menu[0]["plugin"], &menu[0]["action"], &menu[0]["glyph"], &menu[0]["steps"]), (&id, &json!("count"), &json!("Info"), &json!(0)), "{menu}");
+        assert_eq!(ask(json!({ "ask": "pluginMenu", "of": { "album": { "id": "a", "external": false } }, "lang": "en" }))["value"], json!([]), "it has none for an album");
+        assert_eq!(ask(json!({ "ask": "pluginMenuRun", "of": of, "plugin": id, "action": "count", "to": null }))["value"], json!(0));
+        assert_eq!(ask(json!({ "ask": "pluginMenuRun", "of": of, "plugin": id, "action": "none", "to": null }))["refused"], "gone");
+        let info = ask(json!({ "ask": "pluginInfo", "list": of["song"]["list"], "index": 0, "lang": "en" }))["value"].clone();
+        assert_eq!(info[0]["lines"], json!([{ "words": "4 letters", "link": null }]), "{info}");
+        assert_eq!(ask(json!({ "ask": "pluginStatus" }))["value"], json!(["Testing"]));
+        assert_eq!(ask(json!({ "ask": "pluginDevices", "lang": "en" }))["value"][0]["id"], id);
+        let sleeve = ask(json!({ "ask": "pluginArtwork", "key": "s" }))["value"].clone();
+        assert_eq!(sleeve, json!({ "looping": true, "url": "https://allowed.example/loop.m3u8", "poster": "https://allowed.example/first/{size}.jpg" }));
+
+        ask(json!({ "ask": "pluginUninstall", "id": id }));
+        assert_eq!((ask(json!({ "ask": "pluginStatus" }))["value"].clone(), ask(json!({ "ask": "pluginArtwork", "key": "s" }))["value"].clone()), (json!([]), json!(null)), "gone, it says nothing");
+    }
+
+    /// The support card knows whose profile is open, whether they gave and whether nori is offline.
+    #[cfg(feature = "iphone")]
+    #[test]
+    fn the_support_card_is_held_back_by_the_session() {
+        use crate::phone::signed::around;
+        use nori_core::settings::{StoredPrefs, Supporter};
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-support-card");
+        let _close = Close;
+        let paid = Supporter { paid: vec![5], ..Supporter::default() };
+        let monthly = Supporter { monthly: true, ..Supporter::default() };
+        let guest = SavedServer { id: "guest".into(), api_key: nori_remote::guest_key("k"), ..profile() };
+        for (who, is_guest) in [(profile(), false), (guest, true)] {
+            let (_unit, out, clock) = Unit::new();
+            super::start_on(dir.path(), who, Box::new(out), true, None, None, clock).unwrap();
+            let s = super::held().unwrap();
+            for (offline_mode, support, given) in [(false, Supporter::default(), false), (true, paid.clone(), true), (false, monthly.clone(), true)] {
+                s.core.session.settings.put(StoredPrefs { offline_mode, support, ..StoredPrefs::default() });
+                let a = around(&s, false);
+                assert_eq!((a.offline_mode, a.given, a.guest, a.other), (offline_mode, given, is_guest, false));
+            }
+            let a = around(&s, true);
+            assert!(a.other && a.no_network, "the signature runs out, and the session has no network");
+            super::close();
+        }
+    }
+
     #[test]
     fn downloaded_albums_and_covers_work_offline() {
         use crate::pages::{nori_ios_on_page, nori_ios_read, nori_ios_tap_song, PAGE_DOWNLOADS, PAGE_DOWNLOADED_ALBUM, nori_ios_cover, nori_ios_on_cover, nori_ios_cover_release};
@@ -1328,6 +1421,16 @@ mod tests {
         unsafe { nori_ios_on_page(Some(page)); nori_ios_read(77, PAGE_DOWNLOADS, std::ptr::null()); }
         let downloads = answer(77);
         assert!(downloads.get("error").is_none(), "{downloads}");
+        #[cfg(feature = "iphone")]
+        {
+            // The queue's page has each section and how many more it holds; nothing waits, so stopping asks nothing.
+            unsafe { nori_ios_read(76, crate::pages::PAGE_DOWNLOADING, std::ptr::null()) };
+            let queue = answer(76);
+            let keys: Vec<(&str, u64)> = queue["sections"].as_array().unwrap().iter().map(|s| (s["key"].as_str().unwrap(), s["more"].as_u64().unwrap())).collect();
+            assert_eq!(keys, [("active", 0), ("queued", 0), ("failed", 0), ("finished", 0)]);
+            let now = crate::phone::ask_for_test(serde_json::json!({ "ask": "downloading" }));
+            assert_eq!((&now["value"]["head"], &now["value"]["waiting"], &now["value"]["asks"]), (&serde_json::Value::Null, &serde_json::json!(0), &serde_json::json!(false)), "{now}");
+        }
         let card = &downloads["sections"][0]["items"][0];
         assert_eq!((card["k"].as_str(), card["id"].as_str()), (Some("downloadedAlbum"), Some("album")));
         let album = CString::new("album").unwrap();
@@ -1717,7 +1820,7 @@ mod tests {
                 assert!(news.recv_timeout(left).is_ok(), "waited for {what}");
             }
         };
-        until("the iPod listed", &|r| r.devices().iter().any(|d| d.id == ipod && d.name == "iPod touch"));
+        until("the iPod listed", &|r| r.devices().iter().any(|d| d.id == ipod && d.name == super::DEVICE_NAME));
         phone.clone().pick(Some(ipod.clone()));
         until("the iPod mirrored", &|r| r.active().is_some());
 
@@ -1872,9 +1975,12 @@ mod tests {
         let questions: serde_json::Value = serde_json::from_str(&copy_c(raw)).unwrap();
         unsafe { crate::nori_ios_free(raw) };
         assert_eq!(questions[0]["step"], "Listening");
-        assert_eq!(questions[1]["step"], "Online", "no question about mobile data: {questions}");
-        assert!(questions[1]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
-        assert_eq!(questions[2]["step"], "Look");
+        // Only the iPhone has mobile data to ask about.
+        let online = 1 + usize::from(cfg!(feature = "iphone"));
+        assert_eq!(questions[online]["step"], "Online", "{questions}");
+        assert_eq!(questions.as_array().unwrap().iter().any(|q| q["step"] == "Data"), online == 2, "{questions}");
+        assert!(questions[online]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
+        assert_eq!(questions[online + 1]["step"], "Look");
         assert_eq!(questions[0]["answers"][2], "AutoMixDj");
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 0, "nothing open");
 
@@ -1882,8 +1988,8 @@ mod tests {
         let _close = Close;
         super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 1);
-        assert_eq!(crate::pages::nori_ios_setup_answer(1, 0), 0, "the online lookups offer no answers");
-        assert_eq!(crate::pages::nori_ios_setup_answer(2, 0), 0, "nor does the look");
+        assert_eq!(crate::pages::nori_ios_setup_answer(online as u32, 0), 0, "the online lookups offer no answers");
+        assert_eq!(crate::pages::nori_ios_setup_answer(online as u32 + 1, 0), 0, "nor does the look");
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
