@@ -2,7 +2,9 @@
 //! Direct3D 12 has no GPU nori can use (`either`).
 
 use super::*;
+use super::damage::{self, Changed};
 use glow::HasContext;
+use i_slint_core::partial_renderer::DirtyRegion;
 use i_slint_renderer_skia::{
     opengl_surface::OpenGLSurface, SkiaRenderer, SkiaSharedContext, Surface,
 };
@@ -351,7 +353,17 @@ impl Drop for Texture {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct Program(glow::NativeProgram);
+
+/// One of the draws that put the layers together in the window.
+#[derive(PartialEq)]
+struct Pass {
+    program: Program,
+    uniforms: Uniforms,
+    textures: [glow::NativeTexture; 2],
+    blend: bool,
+}
 
 pub(super) struct Draw {
     gpu: Rc<Gpu>,
@@ -372,6 +384,9 @@ pub(super) struct Draw {
     pyramid: Option<Pyramid>,
     /// The pyramid holds the page as last rendered, with these shapes left out.
     blurred: Option<Vec<Raised>>,
+    /// What the last frame was put together from, and what the frames before it changed.
+    passes: Vec<Pass>,
+    changed: Changed,
 }
 
 struct Pyramid {
@@ -630,6 +645,8 @@ impl Draw {
             vertices,
             pyramid: None,
             blurred: None,
+            passes: Vec::new(),
+            changed: Changed::default(),
         })
     }
 
@@ -675,15 +692,18 @@ impl Draw {
             .surface
             .resize_event(self.size)
             .map_err(|e| e.to_string())?;
-        native
+        let presented = native
             .surface
-            .present(&mut |context| {
-                self.paint(shared, win, context)
+            .present(self.software, &mut |context, age| {
+                let changed = self.paint(shared, win, context, age)
                     .map_err(slint::PlatformError::from)?;
                 native.window.borrow().pre_present_notify();
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
+                Ok(changed)
+            });
+        if let Err(e) = presented {
+            self.changed = Changed::default();
+            return Err(e.to_string());
+        }
         self.gpu
             .mosaics
             .borrow_mut()
@@ -691,13 +711,20 @@ impl Draw {
         Ok(true)
     }
 
+    /// Draws the frame into a buffer that still holds the frame `age` before it (0: nothing), and returns what
+    /// it changed, as [`damage::pixels`] counts; nothing: all of the window. Where the CPU draws, only what
+    /// changed is drawn: no pixel there depends on others of the page, as those of the glass do.
     fn paint(
         &mut self,
         shared: &Shared,
         win: LogicalSize,
         context: &mut skia_safe::gpu::DirectContext,
-    ) -> Result<(), String> {
+        age: u32,
+    ) -> Result<Vec<[i32; 4]>, String> {
         let native = self.native.clone();
+        // One that fails leaves none: the next is drawn whole.
+        let mut before = std::mem::take(&mut self.changed);
+        let mut changed = (self.software && !shared.whole.take()).then(DirtyRegion::default);
         let scale = native.window.borrow().scale_factor() as f32;
         context.reset(None);
         for (layer, role) in shared.layers.borrow().iter() {
@@ -723,7 +750,12 @@ impl Draw {
                     let damage = own.renderer
                         .render_to_surface(texture.surface.as_mut().unwrap(), context, !fresh)
                         .map_err(|e| e.to_string())?;
-                    drew = damage.is_none_or(|d| d.iter().next().is_some());
+                    drew = damage.as_ref().is_none_or(|d| d.iter().next().is_some());
+                    let at = place(role, win, shared.corner(), shared.sidebar()).0;
+                    changed = changed.zip(damage.filter(|_| !fresh)).map(|(mut all, damage)| {
+                        damage.iter().for_each(|part| all.add_box(part.translate([at.x, at.y].into())));
+                        all
+                    });
                 }
                 // Painted only as it animates, the page keeps its blur unless something on it changed.
                 if role == Role::Page && (asked || drew) {
@@ -739,7 +771,7 @@ impl Draw {
                 .and_then(|(l, _)| own(l).texture.borrow().as_ref().map(|t| t.texture))
         };
         let Some(page) = find(Role::Page) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let (w, h) = (self.size.width as f32, self.size.height as f32);
         let raised = shared.raised();
@@ -766,14 +798,9 @@ impl Draw {
             [0.0; 4],
             [0.0; 4],
         );
-        self.pass(
-            (None, [w as i32, h as i32]),
-            &self.opaque,
-            &full,
-            textures,
-            false,
-            false,
-        );
+        let mut passes = Vec::with_capacity(self.passes.len().max(8));
+        let mut pass = |program: &Program, uniforms, textures, blend| passes.push(Pass { program: *program, uniforms, textures, blend });
+        pass(&self.opaque, full, textures, false);
         if let Some(f) = &focus {
             let rect = [
                 f.region[0] * scale,
@@ -790,17 +817,9 @@ impl Draw {
                 [0.0; 4],
             );
             let u = with_raised(u, &f.raised, scale);
-            self.pass(
-                (None, [w as i32, h as i32]),
-                &self.focus,
-                &u,
-                [page, pyramid],
-                false,
-                false,
-            );
+            pass(&self.focus, u, [page, pyramid], false);
         }
         let [red, green, blue] = shared.page_colour.get();
-        let target = (None, [w as i32, h as i32]);
         let (corner, sidebar) = (shared.corner(), shared.sidebar());
         for role in [Role::Top, Role::Player] {
             let seen = shared.seen(role);
@@ -819,7 +838,7 @@ impl Draw {
                 gone,
             );
             let u = with_raised(u, &raised, scale);
-            self.pass(target, &self.fade, &u, [page, pyramid], false, true);
+            pass(&self.fade, u, [page, pyramid], true);
             let rect = pill_rect(role, win, corner, sidebar).scaled(scale);
             let (program, backdrop) = if self.software {
                 (&self.plate, page)
@@ -834,22 +853,38 @@ impl Draw {
                 [0.0; 4],
                 gone,
             );
-            self.pass(target, program, &u, [page, backdrop], false, true);
+            pass(program, u, [page, backdrop], true);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
-            self.pass(target, &self.copy, &u, [texture, texture], false, true);
+            pass(&self.copy, u, [texture, texture], true);
         }
         // The caption buttons lie over the top fade, on no glass of their own.
         if let (Some(texture), true) = (find(Role::Caption), shared.shown(Role::Caption)) {
             let rect = layer_rect(Role::Caption, win, corner, sidebar).scaled(scale);
             let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
-            self.pass(target, &self.copy, &u, [texture, texture], false, true);
+            pass(&self.copy, u, [texture, texture], true);
         }
-        Ok(())
+        // Put together as the last one was, it shows what its layers repainted; else anything can have moved.
+        let changed = changed.filter(|_| passes == self.passes);
+        self.passes = passes;
+        let ours = changed.as_ref().map(|region| damage::pixels(region, scale, self.size).collect::<Vec<_>>());
+        before.add(changed);
+        let clips = before.since(age).map_or_else(|| vec![None], |region| damage::pixels(&region, scale, self.size).map(Some).collect());
+        for clip in clips {
+            for p in &self.passes {
+                self.pass((None, [w as i32, h as i32]), clip, &p.program, &p.uniforms, p.textures, false, p.blend);
+            }
+        }
+        self.changed = before;
+        // A frame that changed nothing still ends as one: told of a pixel, not of all of them.
+        Ok(ours.map_or_else(Vec::new, |ours| if ours.is_empty() { vec![[0, 0, 1, 1]] } else { ours }))
     }
 
+    /// Draws `program` over `target`, or the part of it in `clip` (from the bottom left).
+    #[allow(clippy::too_many_arguments)]
     fn pass(
         &self,
         target: (Option<glow::NativeFramebuffer>, [i32; 2]),
+        clip: Option<[i32; 4]>,
         program: &Program,
         uniforms: &[u8],
         textures: [glow::NativeTexture; 2],
@@ -861,7 +896,13 @@ impl Draw {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, target.0);
             gl.viewport(0, 0, target.1[0], target.1[1]);
-            gl.disable(glow::SCISSOR_TEST);
+            match clip {
+                Some([x, y, w, h]) => {
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(x, y, w, h);
+                }
+                None => gl.disable(glow::SCISSOR_TEST),
+            }
             gl.disable(glow::STENCIL_TEST);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -917,7 +958,7 @@ impl Draw {
                 gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(p.tint[k]), 0);
             }
             let target = (Some(p.framebuffer), [size.width as i32, size.height as i32]);
-            self.pass(target, program, &tint.uniforms(*size), inputs, false, false);
+            self.pass(target, None, program, &tint.uniforms(*size), inputs, false, false);
         }
         p.corrected.set(Some(tint));
     }
@@ -966,6 +1007,7 @@ impl Draw {
             }
             self.pass(
                 (Some(pyramid.framebuffer), [w as i32, h as i32]),
+                None,
                 &self.down,
                 &u,
                 [source, source],
@@ -1247,7 +1289,7 @@ mod tests {
             native.surface.resize_event(size).unwrap();
             native
                 .surface
-                .present(&mut |context| {
+                .present(false, &mut |context, _| {
                     let mut texture = Texture::new(native.clone(), context, size).unwrap();
                     context.reset(None);
                     layer
@@ -1264,6 +1306,7 @@ mod tests {
                     );
                     draw.pass(
                         (None, [width as i32, height as i32]),
+                        None,
                         &draw.opaque,
                         &u,
                         [texture.texture, texture.texture],
@@ -1290,7 +1333,7 @@ mod tests {
                         );
                     }
                     assert_eq!(unsafe { native.gl.get_error() }, glow::NO_ERROR);
-                    Ok(())
+                    Ok(Vec::new())
                 })
                 .unwrap();
         }
@@ -1412,7 +1455,7 @@ mod tests {
         let size = PhysicalSize::new(72, 64);
         native
             .surface
-            .present(&mut |context| {
+            .present(false, &mut |context, _| {
                 let mut texture = Texture::new(native.clone(), context, size).unwrap();
                 context.reset(None);
                 layer
@@ -1429,6 +1472,7 @@ mod tests {
                 );
                 draw.pass(
                     (None, [72, 64]),
+                    None,
                     &draw.copy,
                     &u,
                     [texture.texture; 2],
@@ -1460,7 +1504,7 @@ mod tests {
                         }
                     }
                 }
-                Ok(())
+                Ok(Vec::new())
             })
             .unwrap();
         // Alternating pixels must blur into a continuous backdrop beneath the glass.
@@ -1502,7 +1546,7 @@ mod tests {
             let draw = RefCell::new(&mut draw);
             native
                 .surface
-                .present(&mut |context| {
+                .present(false, &mut |context, _| {
                     let mut texture = Texture::new(native.clone(), context, size).unwrap();
                     context.reset(None);
                     layer
@@ -1525,6 +1569,7 @@ mod tests {
                     );
                     draw.pass(
                         (None, [72, 64]),
+                        None,
                         &draw.pill,
                         &u,
                         [texture.texture, draw.pyramid.as_ref().unwrap().tint[2]],
@@ -1576,7 +1621,7 @@ mod tests {
                         }
                     }
                     assert_eq!(unsafe { native.gl.get_error() }, glow::NO_ERROR);
-                    Ok(())
+                    Ok(Vec::new())
                 })
                 .unwrap();
         }

@@ -231,11 +231,30 @@ impl OpenGLSurface {
         Ok(())
     }
 
-    /// NORI: Present custom GL composition without querying unused native buffer history.
-    pub fn present(&self, callback: &mut dyn FnMut(&mut skia_safe::gpu::DirectContext) -> Result<(), PlatformError>) -> Result<(), PlatformError> {
+    /// NORI: Present custom GL composition. `callback` is told how many frames ago the buffer it draws into was
+    /// shown (0: it holds nothing), and returns what it changed since the last frame: x, y, width and height of
+    /// each part from the bottom left, none for all of it. The buffer's age is asked for only for a frame drawn
+    /// `partly`.
+    pub fn present(
+        &self,
+        partly: bool,
+        callback: &mut dyn FnMut(&mut skia_safe::gpu::DirectContext, u32) -> Result<Vec<[i32; 4]>, PlatformError>,
+    ) -> Result<(), PlatformError> {
         self.ensure_context_current()?;
-        callback(&mut self.gr_context.borrow_mut())?;
-        self.glutin_surface.borrow().swap_buffers(&self.glutin_context)
+        let surface = self.glutin_surface.borrow();
+        let age = if partly { surface.buffer_age() } else { 0 };
+        let changed = callback(&mut self.gr_context.borrow_mut(), age)?;
+        #[cfg(target_os = "linux")]
+        if let (false, glutin::surface::Surface::Egl(egl), glutin::context::PossiblyCurrentContext::Egl(context)) =
+            (changed.is_empty(), &*surface, &*self.glutin_context)
+        {
+            let changed: Vec<_> = changed.iter().map(|&[x, y, w, h]| glutin::surface::Rect::new(x, y, w, h)).collect();
+            return egl
+                .swap_buffers_with_damage(context, &changed)
+                .map_err(|e| format!("Skia OpenGL Renderer: swapping buffers: {e}").into());
+        }
+        let _ = changed;
+        surface.swap_buffers(&self.glutin_context)
             .map_err(|e| format!("Skia OpenGL Renderer: swapping buffers: {e}").into())
     }
 

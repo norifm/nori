@@ -5,8 +5,9 @@ order then reuses the renderer and the generated desktop UI.
 
 Changes marked NORI expose owned Skia image conversion, the wgpu 30 resource-cache budget,
 and rendering offscreen layers through a shared OpenGL context. OpenGL context access supports
-owned cover uploads and GPU mosaics. Custom presentation skips unused native buffer-history queries; swap interval control lets the desktop pace composited X11
-frames without a second vblank wait. These avoid duplicate raster buffers and bound retained GPU
+owned cover uploads and GPU mosaics. Custom presentation asks for the buffer's age and tells EGL what changed
+only for frames drawn partly, as the desktop's are where the CPU draws; swap interval control lets the desktop
+pace composited X11 frames without a second vblank wait. These avoid duplicate raster buffers and bound retained GPU
 resources without borrowed Vulkan cover images.
 
 A drawn text reads its text, font, wrap, overflow, alignment and markdown flag itself, so partial

@@ -265,7 +265,7 @@ fn samples(file: &[u8], t: &Track) -> Vec<Sample> {
                     read += 4;
                 }
                 read += if run & 0x400 != 0 { 4 } else { 0 } + if run & 0x800 != 0 { 4 } else { 0 };
-                let ms = if t.timescale > 0 && d > 0 { d as u64 * 1000 / t.timescale as u64 } else { FALLBACK_FRAME_MS };
+                let ms = (d as u64 * 1000).checked_div(t.timescale as u64).filter(|ms| *ms > 0).unwrap_or(FALLBACK_FRAME_MS);
                 out.push(Sample { at: data, size: s as usize, ms });
                 data += s as usize;
             }
@@ -350,15 +350,19 @@ fn decoder() -> Result<Decoder, openh264::Error> {
 /// The widest and tallest frame a moving cover plays: a cover drawn at most a window's width.
 const LARGEST: usize = 4096;
 
+const NO_FRAME: &str = "no frame in time";
+
 /// Decodes `video` over and over until `stop`, writing each frame into `shown` when it is due and then
 /// calling `show`. While the UI hasn't taken the last frame (`busy`), the next is left out but still waited for.
 fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>, show: &(dyn Fn() + Send + Sync)) -> Result<(), Failed> {
     let failed = |e: openh264::Error| Failed::Unplayable(e.to_string());
     let mut unit = Vec::new();
+    let mut unseen = 0;
     while !stop.load(Ordering::Relaxed) {
         let mut decoder = decoder().map_err(failed)?;
         decoder.decode(&video.track.setup).map_err(failed)?;
         let mut due = Instant::now();
+        let mut in_time = false;
         for s in &video.samples {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -371,6 +375,7 @@ fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>
             if Instant::now() > due {
                 continue;
             }
+            in_time = true;
             // The UI hasn't taken the last frame: this one is left out, but its time is still waited out,
             // or the decoder would run flat out and its clock would race ahead of the video.
             if busy.load(Ordering::Relaxed) {
@@ -391,6 +396,12 @@ fn run(video: &Video, stop: &AtomicBool, busy: &AtomicBool, shown: &Mutex<Image>
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             busy.store(true, Ordering::Relaxed);
             show();
+        }
+        // No frame to show, or a machine too slow for any: played on, it would keep a core busy for as long
+        // as the song plays and show nothing. Twice, as one that slept through a pass is late for all of it.
+        unseen = if in_time { 0 } else { unseen + 1 };
+        if unseen == 2 {
+            return Err(Failed::Unplayable(NO_FRAME.into()));
         }
     }
     Ok(())
@@ -447,6 +458,28 @@ mod tests {
         b.extend_from_slice(kind);
         b.extend_from_slice(body);
         b
+    }
+
+    /// A video none of whose frames come: its thread gives up rather than read it over and over.
+    #[test]
+    fn a_video_with_no_frames_ends() {
+        // x264's parameter sets for 160×160 in the baseline profile, and samples past the file's end.
+        let setup = vec![
+            0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x0b, 0xdc, 0x28, 0x56, 0xc0, 0x44, 0, 0, 3, 0, 4, 0, 0, 3, 0, 0xc8, 0x3c, 0x50, 0xae,
+            0, 0, 0, 1, 0x68, 0xce, 0x0f, 0x2c, 0x80,
+        ];
+        let track = Track { setup, length_size: 4, timescale: 1000, default_duration: 40, default_size: 10 };
+        let video = Video { file: vec![0; 8], track, samples: (0..3).map(|i| Sample { at: 100 * i + 100, size: 10, ms: 40 }).collect() };
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (stop, busy) = (AtomicBool::new(false), AtomicBool::new(false));
+            let shown = Mutex::new(Image { width: 0, height: 0, pixels: Box::default() });
+            done.send(match run(&video, &stop, &busy, &shown, &|| {}) {
+                Err(Failed::Unplayable(why)) => why,
+                _ => "played".into(),
+            })
+        });
+        assert_eq!(ended.recv_timeout(nori_testdir::STUCK).unwrap(), NO_FRAME);
     }
 
     #[test]

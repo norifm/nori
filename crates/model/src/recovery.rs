@@ -9,6 +9,9 @@
 //! process ended; a run that ends in a hung step counts as [`STRIKES`] crashes, so the next run goes on to
 //! the next way of drawing at once.
 //!
+//! A run that is ended as asked (quit, a signal, the session's end) says so in the marks ([`ended`],
+//! [`ended_by_signal`]): the step it ended in did nothing wrong, unless it had hung.
+//!
 //! The state is global for the same reason as the log's: steps start on any thread, inside code that
 //! carries no handle (a window procedure, a decoder's thread).
 
@@ -74,6 +77,9 @@ impl Step {
     }
 }
 
+/// The marks' line of a run ended as asked.
+const ENDED: &str = "ended\n";
+
 /// How long a drawing step runs before it is marked hung (it takes well under a second where drawing
 /// works): a run that ends in it now counts as hung.
 pub const SLOW: Duration = Duration::from_secs(10);
@@ -100,6 +106,8 @@ struct Marks {
     hung: Vec<Step>,
     /// Steps this run skips.
     skipped: Vec<Step>,
+    /// This run is ending as asked ([`ended`]).
+    ended: bool,
 }
 
 impl Marks {
@@ -108,7 +116,8 @@ impl Marks {
         let crashes = self.crashes.iter().map(|(s, n)| format!("{}:{n}", s.name())).collect::<Vec<_>>().join(" ");
         let running = names(&mut self.running.iter().map(|(s, _)| *s));
         let hung = names(&mut self.hung.iter().copied());
-        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\nhung {hung}\n", self.version);
+        let ended = if self.ended { ENDED } else { "" };
+        let text = format!("version {}\ncrashed {crashes}\nrunning {running}\nhung {hung}\n{ended}", self.version);
         let written = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(text.as_bytes())).and_then(|()| self.file.set_len(text.len() as u64));
         if let Err(e) = written {
             alog::info(&format!("recovery: the marks were not written: {e}"));
@@ -123,12 +132,12 @@ static STARTED: Condvar = Condvar::new();
 static WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// What an earlier run left, read by a run of `version`: the crashes in each step in this version, that
-/// run's own counted (the step it ended in: the one entered last, as [`STRIKES`] when it had hung), and
-/// the steps this run skips.
+/// run's own counted (the step it ended in: the one entered last, as [`STRIKES`] when it had hung, and
+/// not at all when it was ended as asked), and the steps this run skips.
 fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
     let mut lines = text.lines().map(|l| l.split_once(' ').unwrap_or((l, "")));
     let Some(("version", was)) = lines.next() else { return (Vec::new(), Vec::new()) };
-    let (mut crashes, mut ended_in, mut hung) = (Vec::new(), None, Vec::new());
+    let (mut crashes, mut ended_in, mut hung, mut asked) = (Vec::new(), None, Vec::new(), false);
     for (key, rest) in lines {
         match key {
             "crashed" if was == version => {
@@ -137,9 +146,11 @@ fn read(text: &str, version: &str) -> (Vec<(Step, u32)>, Vec<Step>) {
             }
             "running" => ended_in = rest.split(' ').filter_map(Step::named).next_back(),
             "hung" => hung = rest.split(' ').filter_map(Step::named).collect(),
+            "ended" => asked = true,
             _ => {}
         }
     }
+    let ended_in = ended_in.filter(|s| !asked || hung.contains(s));
     if let Some(step) = ended_in.filter(|s| !s.once()) {
         let strikes = if hung.contains(&step) { STRIKES } else { 1 };
         match crashes.iter_mut().find(|(s, _)| *s == step) {
@@ -174,9 +185,25 @@ pub fn start(dir: &Path, version: &str) {
         alog::info(&format!("recovery: {step:?} is skipped, the last run ended in it"));
         alog::crash(CrashEvent::StepSkipped(step));
     }
-    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), hung: Vec::new(), skipped };
+    let mut marks = Marks { file, version: version.into(), crashes, running: Vec::new(), hung: Vec::new(), skipped, ended: false };
     marks.write();
     *MARKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(marks);
+}
+
+/// The run is ending as asked: the steps still running are no crash.
+pub fn ended() {
+    if let Some(m) = MARKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.ended = true;
+        m.write();
+    }
+}
+
+/// [`ended`] for a signal's handler, which can take no lock: what to `write`, and the descriptor to write it
+/// to, both good for the whole run. The marks are written whole, so it lands behind them.
+#[cfg(unix)]
+pub fn ended_by_signal() -> Option<(std::os::fd::RawFd, &'static [u8])> {
+    use std::os::fd::AsRawFd;
+    MARKS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| (m.file.as_raw_fd(), ENDED.as_bytes()))
 }
 
 /// Marks `step` running until the guard drops; None when this run skips it.
@@ -333,7 +360,11 @@ mod tests {
     fn a_step_a_run_ended_in_is_skipped() {
         use Step::*;
         type Case<'a> = (&'a str, &'a str, &'a [(Step, u32)], &'a [Step]);
-        let cases: [Case; 12] = [
+        let cases: [Case; 16] = [
+            ("version 1\ncrashed opengl:1\nrunning opengl\nhung \nended\n", "1", &[(OpenGl, 1)], &[]),
+            ("version 1\ncrashed \nrunning restore-queue\nhung \nended\n", "1", &[], &[]),
+            ("version 1\ncrashed \nrunning wgpu\nhung wgpu\nended\n", "1", &[(Wgpu, 2)], &[Wgpu]),
+            ("version 1\ncrashed \nrunning wgpu moving-cover\nhung wgpu\nended\n", "1", &[], &[]),
             ("", "1", &[], &[]),
             ("version 1\ncrashed \nrunning wgpu\nhung wgpu\n", "1", &[(Wgpu, 2)], &[Wgpu]),
             ("version 1\ncrashed wgpu:1\nrunning other-gpu\nhung other-gpu\n", "1", &[(Wgpu, 1), (OtherGpu, 2)], &[OtherGpu]),
@@ -360,7 +391,7 @@ mod tests {
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(dir.join("recovery")).unwrap();
         let t0 = Instant::now();
         let running = vec![(Step::MediaControls, None), (Step::Wgpu, Some(t0))];
-        let mut m = Marks { file, version: "1".into(), crashes: Vec::new(), running, hung: Vec::new(), skipped: Vec::new() };
+        let mut m = Marks { file, version: "1".into(), crashes: Vec::new(), running, hung: Vec::new(), skipped: Vec::new(), ended: false };
         let secs = |n| t0 + Duration::from_secs(n);
         assert_eq!(m.overdue(secs(5)), (None, Some(t0 + SLOW)));
         assert_eq!(m.overdue(secs(11)), (Some(Hang::Slow(Step::Wgpu)), None));
@@ -400,6 +431,15 @@ mod tests {
         *MARKS.lock().unwrap() = None;
         start(dir.path(), "2");
         assert!(!skips(Step::MediaCover), "a new version tries again");
+
+        // Quit while a moving cover plays: kept said though another step's end is written after it.
+        std::mem::forget(step(Step::MovingCover).expect("not skipped"));
+        let last = step(Step::MediaCover).expect("not skipped");
+        ended();
+        drop(last);
+        *MARKS.lock().unwrap() = None;
+        start(dir.path(), "2");
+        assert!(!skips(Step::MovingCover), "no crash");
         *MARKS.lock().unwrap() = None;
     }
 }

@@ -28,5 +28,9 @@ to the top in one step, a list with a taller row up there, such as the queue's
 with its captions, stopped short of it by the difference. In
 `model/repeater.rs`, such a step places the first row at the top edge.
 
+A repaint region holds three rectangles. In `partial_renderer.rs`, one more joins the two
+that grow least, whether or not it is one of them. Slint joined the new one alone, so the
+playing bars of a row and of the queue repainted all the page between them.
+
 When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
 Linux and macOS, and `cargo test -p nori-desktop playing_bars_step`. Remove each patch when upstream passes its tests.

@@ -49,6 +49,8 @@ const LARGE_PX: u32 = 800;
 const HERO_PX: u32 = 1600;
 /// Bytes of decoded covers kept per class.
 const SMALL_BYTES: usize = 32 * 1024 * 1024;
+/// The most card covers take while a window shows more of them than [`SMALL_BYTES`] holds (a 4K one).
+const SMALL_BYTES_MOST: usize = 128 * 1024 * 1024;
 const LARGE_BYTES: usize = 24 * 1024 * 1024;
 /// Pending cover requests kept; the oldest beyond this are cancelled.
 const PENDING_KEPT: usize = 1000;
@@ -758,6 +760,10 @@ struct Art {
     missing: HashMap<CoverKey, Instant>,
     /// Covers drawn from a stand-in while their own picture comes.
     standing: HashSet<CoverKey>,
+    /// The card covers looked up since the covers last changed (`covers-rev`), when everything on screen
+    /// looks its own up again: about those on screen.
+    on_screen: HashSet<String>,
+    rev: i32,
 }
 
 enum Mosaic {
@@ -772,6 +778,17 @@ impl Mosaic {
 }
 
 impl Art {
+    /// Notes that card cover `id` is on screen, looked up at `rev`.
+    fn seen(&mut self, id: &str, rev: i32) {
+        if self.rev < rev {
+            self.rev = rev;
+            self.on_screen.clear();
+        }
+        if !self.on_screen.contains(id) {
+            self.on_screen.insert(id.to_string());
+        }
+    }
+
     /// Keeps the covers for profile `id`, letting another profile's go.
     fn of_profile(&mut self, id: &str) {
         if self.profile != id {
@@ -838,7 +855,9 @@ impl Art {
         if let Some(c) = colours {
             self.colours.insert(id.clone(), Rc::from(c));
         }
-        let limit = if large { LARGE_BYTES } else { SMALL_BYTES };
+        // One on screen let go is asked for again as the next comes, and pushes another out in its turn: with
+        // more on screen than fit, that never ends.
+        let limit = if large { LARGE_BYTES } else { ((self.on_screen.len() + 8) * (SMALL_PX * SMALL_PX * 4) as usize).clamp(SMALL_BYTES, SMALL_BYTES_MOST) };
         let class = |k: &CoverKey| (k.size != CoverSize::Card) == large;
         let bytes = |image: &Image| { let size = image.size(); size.width as usize * size.height as usize * 4 };
         let mut kept: usize = self.images.iter().filter(|(k, _)| class(k)).map(|(_, (image, _))| bytes(image)).sum();
@@ -875,6 +894,14 @@ fn cover_px(size: CoverSize) -> u32 {
         CoverSize::Large => LARGE_PX,
         CoverSize::Hero => HERO_PX,
     }
+}
+
+/// [`cover_image`] for the windows, whose covers are all looked up again at each `rev`.
+fn cover_at(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32, rev: i32) -> Image {
+    if cover_size(size) == CoverSize::Card && !id.is_empty() {
+        art.borrow_mut().seen(&id, rev);
+    }
+    cover_image(art, app, id, size)
 }
 
 /// The `art` callback: the cover if decoded, else an empty image and a queued request.
@@ -1451,13 +1478,13 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
 }
 
 /// The player pill's window; its buttons forward to the main window.
-fn player(ui: &AppWindow, art: impl Fn(SharedString, i32) -> Image + 'static) -> Option<PlayerBar> {
+fn player(ui: &AppWindow, art: impl Fn(SharedString, i32, i32) -> Image + 'static) -> Option<PlayerBar> {
     let bar = PlayerBar::new().map_err(|e| nori_core::alog::info(&format!("no player window: {e}"))).ok()?;
     bar.global::<crate::PillHint>().set_elsewhere(true);
     bar.on_hint(pill_hints(ui, HintFrom::Player));
     bar.global::<Motion>().set_move(ui.global::<Motion>().get_move());
     words::bind(bar.global::<crate::L10n>());
-    bar.on_art(move |id, size, _rev| art(id, size));
+    bar.on_art(art);
     bar.on_toggle(to_main(ui, |m| m.invoke_toggle()));
     bar.on_star(to_main(ui, |m| m.invoke_star()));
     bar.on_noise_next(to_main(ui, |m| m.invoke_noise_next()));
@@ -1917,13 +1944,15 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         let me = AppHandle(me.clone());
         let art_cb = |art: &Rc<RefCell<Art>>| {
             let (art, me) = (art.clone(), me.clone());
-            move |id, size| cover_image(&art, &me, id, size)
+            move |id, size, rev| cover_at(&art, &me, id, size, rev)
         };
-        let main_art = art_cb(&art);
-        ui.on_art(move |id, size, _rev| main_art(id, size));
+        ui.on_art(art_cb(&art));
         let (pick_art, pick_app) = (art.clone(), me.clone());
         let pick_compositor = compositor.clone();
-        ui.on_pick_art(move |covers, _rev| pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images)));
+        ui.on_pick_art(move |covers, rev| {
+            covers.iter().take(4).for_each(|id| pick_art.borrow_mut().seen(&id, rev));
+            pick_image(&pick_art, &pick_app, covers, |images| pick_compositor.mosaic(images))
+        });
         let mpris = nori_mpris::Mpris::for_app(crate::APP_ID, Arc::new(compositor.remote())).ok().map(Arc::new);
         #[cfg(target_os = "windows")]
         if let Some(m) = mpris.clone() {
@@ -3452,6 +3481,8 @@ impl App {
             Ok(s) => {
                 self.art.borrow_mut().of_profile(&id);
                 self.show_standing();
+                // What the last profile's player waited for went with it.
+                ui.set_buffering(false);
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
@@ -14133,6 +14164,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// A window showing more covers than the cache usually holds keeps them all: one let go would be asked for
+    /// again as the next comes, and so on without end. With fewer on screen the cache shrinks again.
+    #[test]
+    fn covers_on_screen_are_not_asked_for_twice() {
+        let art = RefCell::new(Art::default());
+        let app = AppHandle(Weak::new());
+        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(SMALL_PX, SMALL_PX));
+        let usual = SMALL_BYTES / (SMALL_PX * SMALL_PX * 4) as usize;
+        let mut asked = Vec::new();
+        for rev in 0..3 * usual as i32 {
+            for i in 0..usual + 60 {
+                cover_at(&art, &app, i.to_string().into(), 0, rev);
+            }
+            let wanted = std::mem::take(&mut art.borrow_mut().wanted);
+            asked.extend(wanted);
+            let Some(next) = asked.get(rev as usize) else { break };
+            art.borrow_mut().insert(next.clone(), image.clone(), None, Instant::now());
+        }
+        assert_eq!(asked.len(), usual + 60, "each once");
+        cover_at(&art, &app, "0".into(), 0, i32::MAX);
+        art.borrow_mut().insert(CoverKey { id: "new".into(), size: CoverSize::Card }, image, None, Instant::now());
+        assert_eq!(art.borrow().images.len(), usual);
+    }
+
     /// Two servers may number their covers alike: another profile's picture of `al-1` is not this one's.
     #[test]
     fn another_profile_draws_its_own_covers() {
@@ -15471,7 +15526,7 @@ pub(crate) mod tests {
         chrome.set_player_x(140.0);
         chrome.set_player_w(1000.0);
         ui.set_has_song(true);
-        let bar = player(&ui, |_, _| Image::default()).unwrap();
+        let bar = player(&ui, |_, _, _| Image::default()).unwrap();
         dressed().paint(&bar);
         bar.window().set_size(slint::PhysicalSize::new(1000, 64));
         bar.set_room(1000.0);
@@ -16475,7 +16530,7 @@ pub(crate) mod tests {
     fn the_album_opens_while_playing_on_another_device() {
         use i_slint_backend_testing::ElementHandle;
         let ui = testing_window();
-        let bar = player(&ui, |_, _| Image::default()).unwrap();
+        let bar = player(&ui, |_, _, _| Image::default()).unwrap();
         dressed().paint(&bar);
         bar.window().set_size(slint::LogicalSize::new(1040.0, 64.0));
         bar.set_room(1040.0);

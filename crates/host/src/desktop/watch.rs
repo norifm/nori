@@ -57,6 +57,42 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
     }
 }
 
+/// Has the signals that end the app (`kill`, the session's end, the terminal closed, Ctrl+C) say so in the
+/// marks first ([`nori_core::recovery::ended`]): the step they end it in is no crash. Those the app was
+/// started to ignore, or that something handles already, are left as they are.
+#[cfg(unix)]
+pub(crate) fn mark_ending_signals() {
+    use std::sync::OnceLock;
+    static MARK: OnceLock<(libc::c_int, &'static [u8])> = OnceLock::new();
+    extern "C" fn ending(signal: libc::c_int) {
+        // SAFETY: async-signal-safe calls. The signal's own end follows as this returns.
+        unsafe {
+            if let Some((to, mark)) = MARK.get() {
+                libc::write(*to, mark.as_ptr().cast(), mark.len());
+            }
+            libc::raise(signal);
+        }
+    }
+    let Some(mark) = nori_core::recovery::ended_by_signal() else { return };
+    if MARK.set(mark).is_err() {
+        return;
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: a handler that only makes async-signal-safe calls, gone once it runs.
+        unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut now) != 0 || now.sa_sigaction != libc::SIG_DFL {
+                continue;
+            }
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ending as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_ONSTACK | libc::SA_RESETHAND;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
 #[cfg(unix)]
 pub use again::{restart_now, restart_on_crash};
 
@@ -723,6 +759,43 @@ mod tests {
         waits();
         waits();
         assert_eq!(TURN.load(Ordering::SeqCst), rest + 2);
+    }
+
+    /// A run ended by a signal ends by it, and the next skips nothing; one that crashed in the same step
+    /// does skip it.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_ended_by_a_signal_did_not_crash() {
+        use nori_core::recovery::{self, Step};
+        use std::os::unix::process::ExitStatusExt;
+        let _turn = crate::spawning();
+        const DIR: &str = "NORI_WATCH_ENDED_DIR";
+        const BY: &str = "NORI_WATCH_ENDED_BY";
+        if let Some(dir) = std::env::var_os(DIR) {
+            recovery::start(std::path::Path::new(&dir), "1");
+            mark_ending_signals();
+            if recovery::skips(Step::OpenGl) {
+                std::process::exit(7);
+            }
+            let _running = recovery::step(Step::OpenGl);
+            let signal = std::env::var(BY).unwrap().parse().unwrap();
+            // SAFETY: a signal to this process.
+            unsafe { libc::raise(signal) };
+            unreachable!("the signal ends it");
+        }
+        let dir = nori_testdir::TempDir::new("host-watch-ended");
+        let run = |signal: libc::c_int| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "desktop::watch::tests::an_app_ended_by_a_signal_did_not_crash", "--nocapture"])
+                .env(DIR, dir.path())
+                .env(BY, signal.to_string())
+                .status()
+                .unwrap()
+        };
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGABRT] {
+            assert_eq!(run(signal).signal(), Some(signal), "it ran the step and ended by its signal");
+        }
+        assert_eq!(run(libc::SIGTERM).code(), Some(7), "skipped after the crash");
     }
 
     /// A watched app that crashes is started again, told how many times; one that ends as it should, or
