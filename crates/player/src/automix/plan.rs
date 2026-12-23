@@ -623,6 +623,19 @@ fn on_its_stop(a: &TrackAnalysis, b: Option<&TrackAnalysis>, room: Room, s: &Aut
     Some(p)
 }
 
+/// `b` turned up or down to `lufs`, its opening's levels with it.
+fn level_to(b: &mut TrackAnalysis, lufs: f32) {
+    if lufs <= -60.0 || b.lufs <= -60.0 {
+        return;
+    }
+    let by = lufs - b.lufs;
+    if let Some(head) = &mut b.head {
+        // Half decibels below full scale.
+        head.levels.iter_mut().for_each(|l| *l = (f32::from(*l) - 2.0 * by).round().clamp(0.0, 255.0) as u8);
+    }
+    b.lufs = lufs;
+}
+
 fn loudness_trim(a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, s: &AutoMixSettings) -> f32 {
     match (a, b) {
         (Some(a), Some(b)) if s.match_loudness => loudness_gap(a, b),
@@ -1055,6 +1068,42 @@ struct Matched {
     plan: TransitionPlan,
 }
 
+/// Whether a DJ cues the incoming song in at `t` (ms), past [`MAX_SKIP_MS`] of it: what goes unheard is a quiet opening
+/// with a sample or two of a voice at most, and not more than [`CUED_PAST_MS`].
+fn cues_past(b: &TrackAnalysis, t: f64) -> bool {
+    let (unheard, heard) = b.intro_bars.split_at(b.intro_bars.partition_point(|x| (x.start_ms as f64) < t));
+    let mean = |bars: &[crate::types::BarProfile], of: fn(&crate::types::BarProfile) -> f32| bars.iter().map(of).sum::<f32>() / bars.len().max(1) as f32;
+    let quiet = mean(unheard, |x| x.level_db);
+    t - b.silence_start_ms as f64 <= CUED_PAST_MS && !unheard.is_empty() && !heard.is_empty()
+        && mean(unheard, |x| x.voice) <= CUED_PAST_SUNG && quiet <= -QUIET_OPENING_DB && quiet <= mean(heard, |x| x.level_db) - QUIET_OPENING_DB
+}
+
+/// The most of a quiet opening a DJ cues past, and how far under the song it is.
+pub(crate) const CUED_PAST_MS: f64 = 45_000.0;
+const CUED_PAST_SUNG: f32 = 0.2;
+const QUIET_OPENING_DB: f32 = 3.0;
+
+/// The mean level of the [`FULL_BARS`] bars from `t`, dB against the song's; None where they are not all profiled.
+fn level_from(bars: &[crate::types::BarProfile], t: f64, bar: f64) -> Option<f32> {
+    let sum = (0..FULL_BARS).map(|i| moves::bar_at(bars, t + (i as f64 + 0.5) * bar).map(|x| x.level_db)).sum::<Option<f32>>()?;
+    Some(sum / FULL_BARS as f32)
+}
+
+/// Where the opening rises to the song's own level and stays there for bars, ms.
+fn fills_out(b: &TrackAnalysis) -> Option<f64> {
+    let bars = &b.intro_bars;
+    let mean = |r: std::ops::Range<usize>| bars.get(r).map(|x| x.iter().map(|b| b.level_db).sum::<f32>() / x.len().max(1) as f32);
+    (2..bars.len()).find(|&i| {
+        mean(i..i + FULL_BARS).zip(mean(i.saturating_sub(8)..i)).is_some_and(|(after, before)| after >= -ENERGY_FREE_DB && bars[i].level_db >= -ENERGY_FREE_DB && after - before >= FULL_RISE_DB)
+    }).map(|i| bars[i].start_ms as f64)
+}
+
+/// Bars a level is taken over, and how far under the song's own is still full.
+const FULL_BARS: usize = 4;
+const ENERGY_FREE_DB: f32 = 2.0;
+/// The rise over the eight bars before that tells filling out from a song already full.
+const FULL_RISE_DB: f32 = 2.5;
+
 /// How long both songs may sing at once, seconds. A DJ lays a short opening under the last line for its drop to land
 /// on the bar after it, and the EQ keeps the voices apart. Not over words whose times are known.
 fn shared_s(landing: Landing, a: &TrackAnalysis, b: &TrackAnalysis, prof: &Profile) -> f64 {
@@ -1140,6 +1189,10 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     // Never more than a third of either track.
     let max_len = max_len.min(out_dur / 3).min(in_dur / 3);
     let (mut a, mut b) = (usable(out, out_dur).map(at_end), usable(inc, in_dur).map(at_start));
+    // Volume leveling plays both songs at one loudness: the incoming one is weighed as it is heard beside the other.
+    if let Some((a, b)) = a.as_ref().zip(b.as_mut()).filter(|_| !s.match_loudness) {
+        level_to(&mut b.0, a.0.lufs);
+    }
     if let Some((b, _)) = b.as_mut().filter(|_| s.filter_effects) {
         bridge::protect_pickup(b);
     }
@@ -1563,6 +1616,10 @@ struct Profile {
     runup_worth: f64,
     /// A phrase, bars: a run-up of whole phrases is worth more.
     phrase: i64,
+    /// A quiet opening may be cued past for the drop ([`cues_past`]).
+    cues_in: bool,
+    /// Per dB the music sinks as the incoming song takes over ([`level_from`]).
+    energy_cost: f64,
     /// A swap on a line of the outgoing sections, or after its last words.
     phrase_worth: f64,
     /// The mix may land where the incoming song starts to sing ([`Landing::Voice`]).
@@ -1608,6 +1665,8 @@ const SMOOTH: Profile = Profile {
     runup_worth_bars: 8,
     runup_worth: RUNUP_WORTH,
     phrase: 4,
+    cues_in: false,
+    energy_cost: 0.15,
     phrase_worth: PHRASE_WORTH,
     lands_on_voice: false,
     most_bars: [16, 8, 8],
@@ -1632,6 +1691,8 @@ const DJ: Profile = Profile {
     runup_worth_bars: 16,
     runup_worth: 1.6 * RUNUP_WORTH,
     phrase: 8,
+    cues_in: true,
+    energy_cost: 0.3,
     phrase_worth: 2.0 * PHRASE_WORTH,
     lands_on_voice: true,
     most_bars: [32, 16, 8],
@@ -1668,6 +1729,8 @@ enum Landing {
     Drop,
     /// The end of the intro, when it is not the drop.
     IntroEnd,
+    /// Where the opening first plays at the song's full level for bars ([`fills_out`]), when neither of them says so.
+    Full,
     /// The bar its singing starts in, after an instrumental opening: the new voice comes as the old song goes.
     Voice,
     /// Where a phrase of the opening starts ([`super::phrase`]), past its first bar and before its singing.
@@ -1682,7 +1745,7 @@ impl Landing {
     fn worth(self) -> f64 {
         match self {
             Landing::Drop => 4.0,
-            Landing::IntroEnd => 3.0,
+            Landing::IntroEnd | Landing::Full => 3.0,
             Landing::Voice => 2.5,
             Landing::Section => 2.0,
             Landing::Phrase => 1.0,
@@ -1694,6 +1757,7 @@ impl Landing {
         match self {
             Landing::Drop => "in on the drop",
             Landing::IntroEnd => "in at the end of the intro",
+            Landing::Full => "in as it fills out",
             Landing::Voice => "in where it starts to sing",
             Landing::Section => "in on a new section",
             Landing::Phrase => "on a phrase line",
@@ -1902,6 +1966,9 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     if let Some(d) = intro_end.filter(|i| drop.is_none_or(|d| (d - i).abs() > 0.5 * bar_in)) {
         landings.push((d, Landing::IntroEnd));
     }
+    if let Some(d) = fills_out(b).map(snap).filter(|d| prof.lands_on_voice && *d > first + 0.5 * bar_in && landings.iter().all(|(t, ..)| (t - d).abs() > 0.5 * bar_in)) {
+        landings.push((d, Landing::Full));
+    }
     if prof.lands_on_voice && b.vocal_end_ms > 0 {
         let d = in_bars.near(b.vocal_start_ms as f64);
         if d >= first + (VOICE_OPENING_BARS - 0.5) * bar_in && landings.iter().all(|(t, ..)| (t - d).abs() > 0.5 * bar_in) {
@@ -1941,6 +2008,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     let out_span = (a.outro_grid_from_ms, if a.outro_grid_to_ms > 0 { fade_end.map_or(a.outro_grid_to_ms, |f| a.outro_grid_to_ms.max(f.round() as i64)) } else { 0 });
     let mut windows: Vec<Window> = Vec::new();
     for &(d, landing) in &landings {
+        let after = level_from(&b.intro_bars, d, bar_in).unwrap_or(0.0);
         let runup_sung = sings_before(b, d - 0.5 * beat_n);
         for &(at, double) in &anchors {
             if double && landing != Landing::Drop {
@@ -1987,9 +2055,13 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                 let (loop_song, loop_wall) = in_loop.map_or((0.0, 0.0), |(l, n)| (l as f64 * bar_in, (l * n) as f64 * bar));
                 let heard_at = |x: f64| (x - in_start) / ratio + if x >= in_start + loop_song { loop_wall } else { 0.0 };
                 let skip_in = (in_start - b.silence_start_ms as f64).max(0.0);
+                let cued = skip_in > MAX_SKIP_MS as f64;
+                if cued && !(prof.cues_in && matches!(landing, Landing::Drop | Landing::Full | Landing::IntroEnd) && cues_past(b, in_start)) {
+                    continue;
+                }
                 // Keep a sung pickup before the first downbeat. Both decks start earlier by the
                 // same wall time so every beat and the landing stay together.
-                let pickup = if sings_before(b, in_start.round()) {
+                let pickup = if !cued && sings_before(b, in_start.round()) {
                     if in_loop.is_some() || in_start > first + 0.5 * beat_n || in_start - b.vocal_start_ms as f64 > bar_in {
                         continue;
                     }
@@ -2001,9 +2073,6 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                 } else {
                     0.0
                 };
-                if skip_in > MAX_SKIP_MS as f64 {
-                    continue;
-                }
                 // The outgoing song under the run-up: its own bars, or the four or eight before the swap looped (what
                 // follows them skipped) from the run-up's start, or after its own bars round two or three times to land
                 // on the swap at the slice's end, when they are not sung (a looped sung line sounds like a broken
@@ -2084,6 +2153,9 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                             continue;
                         }
                         let mut score = landing.worth() - SKIP_COST * (skip_out + skip_in) / 1000.0;
+                        // The energy: how far the next song is under the old one as it takes over.
+                        let before = level_from(&a.outro_bars, start - FULL_BARS as f64 * bar, bar).unwrap_or(0.0);
+                        score -= prof.energy_cost * f64::from(before.min(0.0) - after - ENERGY_FREE_DB).clamp(0.0, 10.0);
                         if let Some(arr) = arrival {
                             let lands = heard_at(arr);
                             if lands > dur {
@@ -2344,7 +2416,8 @@ fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSe
         if neutral { "run-up without chords" } else { "" },
     ];
     let mut p = finish_beat_matched(a, b, s, k, w, short_cause, &bits)?;
-    if sings_before(b, p.in_start_ms as f64) && p.in_start_ms > b.silence_start_ms {
+    let cued = p.in_start_ms - b.silence_start_ms > MAX_SKIP_MS && cues_past(b, p.in_start_ms as f64);
+    if !cued && sings_before(b, p.in_start_ms as f64) && p.in_start_ms > b.silence_start_ms {
         return Err("the beat lock cuts the first line".into());
     }
     if let Some(speeds) = k.split {
@@ -3025,7 +3098,7 @@ mod tests {
     }
 
     fn check_skip(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, out_dur: i64) {
-        assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS, "{p:?}");
+        assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS || cues_past(b, p.in_start_ms as f64), "{p:?}");
         let heard_end = p.out_start_ms as f64 + p.out_held_ms();
         let cap = if p.reason.contains("double drop") { DOUBLE_DROP_MAX_SKIP_MS } else { MAX_SKIP_MS };
         assert!(Ending::of(a, out_dur).skipped(heard_end) <= cap as f64, "{p:?}");
@@ -6687,9 +6760,12 @@ mod tests {
         // Only one sings: the incoming voice is ducked under the outgoing line all the same.
         let p = plan(Some(&a), Some(&TrackAnalysis { vocal_end_ms: 0, ..b }), 240_000, 240_000, &AutoMixSettings::default());
         assert_eq!(p.vocal_duck.map(|d| d.until_ms), Some(p.out_fade_start_ms), "{}", p.reason);
-        // Loudness gap: short.
+        // Loudness gap: short, unless the songs are leveled anyway.
         let b = TrackAnalysis { lufs: -2.0, ..track(128.0) };
-        let p = plan(Some(&track(128.0)), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 40.0, ..Default::default() });
+        let long = AutoMixSettings { max_transition_s: 40.0, ..Default::default() };
+        let leveled = plan(Some(&track(128.0)), Some(&b), 240_000, 240_000, &long);
+        let p = plan(Some(&track(128.0)), Some(&b), 240_000, 240_000, &AutoMixSettings { match_loudness: true, ..long });
+        assert!(leveled.duration_ms > p.duration_ms, "{}", leveled.reason);
         assert_eq!(p.kind, TransitionKind::BeatMatched);
         assert!(p.duration_ms as f64 <= 8.25 * 4.0 * 60_000.0 / 128.0 + 1.0, "{}", p.reason);
         // Timbre mismatch: short.
@@ -6697,6 +6773,44 @@ mod tests {
         let p = plan(Some(&track(128.0)), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 40.0, ..Default::default() });
         assert_eq!(p.kind, TransitionKind::BeatMatched);
         assert!(p.duration_ms as f64 <= 8.25 * 4.0 * 60_000.0 / 128.0 + 1.0, "{}", p.reason);
+    }
+
+    /// A song in four whose first `quiet` bars play 12 dB under the rest, its drop after them.
+    fn quiet_opening(quiet: i64) -> TrackAnalysis {
+        let t = track(128.0);
+        let bar = bar_ms(&t);
+        let bars = (0..32).map(|i| crate::types::BarProfile {
+            start_ms: (120.0 + i as f64 * bar).round() as i64, level_db: if i < quiet { -12.0 } else { 0.0 }, pulse: 1.0, ..Default::default()
+        }).collect();
+        TrackAnalysis { intro_bars: bars, drop_ms: (120.0 + quiet as f64 * bar).round() as i64, intro_end_ms: (120.0 + quiet as f64 * bar).round() as i64, ..t }
+    }
+
+    #[test]
+    fn a_dj_cues_a_long_quiet_opening_in_close_to_its_drop() {
+        // Six bars of mix at most: too few to lead up to the drop from the song's start.
+        let short = AutoMixSettings { max_transition_s: 12.0, ..dj() };
+        let (a, far) = (track(128.0), quiet_opening(20));
+        let p = plan(Some(&a), Some(&far), 240_000, 240_000, &short);
+        assert!(p.reason.contains("in on the drop") && p.in_start_ms > MAX_SKIP_MS, "{}", p.reason);
+        check_skip(&p, &a, &far, 240_000);
+        // Not over singing, not past a longer opening, and not in the smooth style.
+        let mut sung = far.clone();
+        sung.intro_bars.iter_mut().take(12).for_each(|x| x.voice = 0.8);
+        (sung.vocal_start_ms, sung.vocal_end_ms) = (120, 230_000);
+        for (b, s) in [(&sung, short.clone()), (&quiet_opening(30), short.clone()), (&far, AutoMixSettings::default())] {
+            let p = plan(Some(&a), Some(b), 240_000, 240_000, &s);
+            assert!(p.in_start_ms - b.silence_start_ms <= MAX_SKIP_MS, "{}", p.reason);
+        }
+    }
+
+    #[test]
+    fn an_opening_fills_out_where_it_rises_for_bars() {
+        let b = quiet_opening(12);
+        assert_eq!(fills_out(&b), Some(b.intro_bars[12].start_ms as f64));
+        // One quiet bar in a full opening is a break.
+        let mut full = quiet_opening(0);
+        full.intro_bars[16].level_db = -8.0;
+        assert_eq!(fills_out(&full), None);
     }
 
     #[test]

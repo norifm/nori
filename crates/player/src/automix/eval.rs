@@ -1471,7 +1471,7 @@ pub fn mix_totals(scores: &[MixScore]) -> MixTotals {
         t.skip_out_s += s.skip_out_s;
         t.skip_in_s += s.skip_in_s;
         let out_cap = if s.double_drop { plan::DOUBLE_DROP_MAX_SKIP_MS } else { plan::MAX_SKIP_MS } as f64 / 1000.0;
-        t.cap_broken += (s.skip_out_s > out_cap + 0.05 || s.skip_in_s > 15.05) as usize;
+        t.cap_broken += (s.skip_out_s > out_cap + 0.05 || s.skip_in_s > plan::CUED_PAST_MS / 1000.0 + 0.05) as usize;
         t.dead_air_s += s.dead_air_s;
         t.coda_s += s.coda_s;
         t.dead_runup_s += s.dead_runup_s;
