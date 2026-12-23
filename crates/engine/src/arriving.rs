@@ -244,7 +244,7 @@ fn decode(pipe: Arc<Pipe>, hint: Option<String>, mut heard: Box<dyn Heard>) {
             true
         })
     }))
-    .unwrap_or_else(|p| Err(crate::panic_words(&*p).into()));
+    .unwrap_or_else(|p| Err(crate::panic_words(&*p)));
     // Drop the rest (tags after the music) and wait for the fetch's verdict.
     let whole = {
         let mut s = pipe.s.lock();
