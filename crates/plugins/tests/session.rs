@@ -390,7 +390,7 @@ fn timers_fire_only_while_their_gate_is_open_and_never_wait_on_the_clock_otherwi
     r.pass(3000);
     assert!(r.heard().is_empty(), "the player isn't on screen");
     r.plugins.player_shown(true);
-    r.pass(2000);
+    (0..2).for_each(|_| r.pass(1000));
     assert_eq!(r.heard(), ["timer 2", "timer 2"]);
     r.plugins.screen(false);
     r.pass(2000);
