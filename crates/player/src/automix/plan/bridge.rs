@@ -1002,6 +1002,48 @@ pub(super) fn quiet_coda(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &c
     Some(m)
 }
 
+/// How far and how long a mix sinks under both its songs, dB times seconds: a next song that comes in too late for an
+/// ending already dying, or two faders down at once. Three dB of it is a crossfade's own. None without levels.
+pub(super) fn sag(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<f64> {
+    let tail = Levels::outro(a)?;
+    let head = Levels { start: 0, data: &b.head.as_ref()?.levels };
+    let loud = |power: f64| 10.0 * (power + 1e-9).log10();
+    let mean = |levels: &Levels, from: i64, blocks: i64| levels.db(from, blocks).map(f64::from);
+    let after = m.in_start_ms + m.in_song_ms(m.duration_ms as f64) as i64;
+    let want = mean(&tail, m.out_start_ms - 8000, 40)?.min(mean(&head, after, 40).unwrap_or(f64::from(b.lufs)));
+    let gains = deck_gains(m);
+    let mut sunk = 0.0;
+    for t in (STEP / 2..m.duration_ms).step_by(STEP as usize) {
+        let t = t as f64;
+        // Past its recording's end a deck is silent.
+        let out = tail.power(m.out_start_ms + m.out_heard_ms(t) as i64).unwrap_or(0.0);
+        let inc = head.power(m.in_start_ms + m.in_song_ms(t) as i64).unwrap_or(0.0);
+        let (x, y) = gains(t);
+        let y = if t < m.in_delay_ms as f64 { 0.0 } else { y };
+        let short = loud(out.max(inc)).min(want) - loud(x * x * out + y * y * inc) - 3.0;
+        sunk += short.clamp(0.0, 20.0) * STEP as f64 / 1000.0;
+    }
+    Some(sunk)
+}
+
+/// How far under the song a recorded fade-out carries its words before they stop holding up the next song, dB.
+const SUNK_DB: f32 = 12.0;
+
+/// Where a recorded fade-out has sunk [`SUNK_DB`] under the song and only falls further, ms. A coda that drops
+/// and stays there is no fade: its words are heard.
+pub(super) fn sinks_at(a: &TrackAnalysis) -> Option<i64> {
+    let tail = Levels::outro(a)?;
+    let floor = a.lufs - SUNK_DB;
+    let end = a.silence_end_ms;
+    let (mut at, mut under) = (end, None);
+    // Backwards from the end, a second at a time, while each one is under the floor and louder than the one after.
+    while let Some(db) = tail.db(at - 1000, 5).filter(|db| *db < floor && under.is_none_or(|after| *db >= after - 1.0)) {
+        (at, under) = (at - STEP, Some(db));
+    }
+    // Two seconds and 8 dB of it: less is a last chord ringing out.
+    (tail.db(at - 1000, 5)? >= floor && end - at >= 2000 && tail.db(end - 1000, 5)? < floor - 8.0).then_some(at)
+}
+
 /// When the record itself fades beneath a long vocal tail, release the
 /// incoming instrumental as the voice recedes. Holding the full cut
 /// through the reverb would leave a hole followed by a sudden rise.

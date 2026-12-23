@@ -1086,6 +1086,14 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
             a.silence_end_ms = a.vocal_end_ms;
         }
         a.silence_end_ms = a.silence_end_ms.min(out_dur);
+        if let Some(sunk) = bridge::sinks_at(a) {
+            a.mixramp_end_ms = a.mixramp_end_ms.min(sunk);
+            if a.vocal_end_ms > sunk {
+                a.vocal_end_ms = sunk;
+                a.vocals.retain(|v| v.start_ms < sunk);
+                a.outro_bars.iter_mut().filter(|b| b.start_ms >= sunk).for_each(|b| b.voice = 0.0);
+            }
+        }
     }
     let slows = a.as_ref().and_then(|(a, _, curve)| curve.as_ref()?.slows_from(bar_beats(a) as usize));
     let room = Room { out_dur, in_dur, max_len, slows };
@@ -1176,6 +1184,9 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
             }
         }
     }
+    if let Some((a, b)) = a.zip(b).filter(|(a, _)| a.stop_ms <= 0) {
+        leave_sooner(&mut candidates, a, b, room);
+    }
     candidates.extend(locked.map(|plan| Move { plan, worth: LOCKED_WORTH }));
     // Score each finished move once, including the time both leads would sing together.
     let mut best = None;
@@ -1195,7 +1206,8 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
         let mut m = m;
         finish_move(&mut m.plan, a, b, room, s);
         let grooves = a.zip(b).map_or(0.0, |(a, b)| (moves::score_grooves(&mut m, a, b) - GROOVES_FREE_S).max(0.0));
-        let net = m.worth - SUNG_FADE_COST * cut - BOTH_SUNG_COST * (overlap + line) - words - repeat - GROOVES_COST * grooves;
+        let sunk = a.zip(b).and_then(|(a, b)| bridge::sag(&m.plan, a, b)).unwrap_or(0.0);
+        let net = m.worth - SAG_COST * sunk - SUNG_FADE_COST * cut - BOTH_SUNG_COST * (overlap + line) - words - repeat - GROOVES_COST * grooves;
         if best.as_ref().is_none_or(|(score, _)| net > *score) {
             best = Some((net, m.plan));
         }
@@ -1206,6 +1218,29 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
     }
     p.takeover_ms = a.zip(b).and_then(|(a, b)| bridge::takeover(&p, a, b));
     p
+}
+
+/// The same moves a few bars sooner where they sink, for a song whose ending dies before the next one is up. Whole
+/// bars of it, so what lands on its downbeats still does.
+fn leave_sooner(candidates: &mut Vec<Move>, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
+    use TransitionKind as K;
+    let ending = Ending::of(a, room.out_dur);
+    let bar = bar_ms(a);
+    for i in 0..candidates.len() {
+        let m = &candidates[i].plan;
+        if !matches!(m.kind, K::MixRampFade | K::ReverbWash | K::FilterRide | K::FilterOut | K::EchoOut | K::BeatlessBlend) || bridge::sag(m, a, b).is_none_or(|s| s < SAG_FREE) {
+            continue;
+        }
+        for bars in 1..=SOONER_BARS {
+            let m = &candidates[i];
+            let start = m.plan.out_start_ms - (bars as f64 * bar).round() as i64;
+            if start < a.silence_start_ms || ending.skipped(start as f64 + m.plan.out_held_ms()) > MAX_SKIP_MS as f64 {
+                break;
+            }
+            let reason = format!("{}, {bars} bars sooner", m.plan.reason);
+            candidates.push(Move { plan: TransitionPlan { out_start_ms: start, reason, ..m.plan.clone() }, worth: m.worth });
+        }
+    }
 }
 
 /// A scored move made ready to play: its ending played out, the voices' faders, the lead cleared and the levels
@@ -1231,6 +1266,10 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
     }
 }
 
+/// Sinking under both songs, per dB and second ([`bridge::sag`]); less than [`SAG_FREE`] is not worth another try.
+const SAG_COST: f64 = 0.12;
+const SAG_FREE: f64 = 2.0;
+const SOONER_BARS: usize = 6;
 /// A beat-matched mix's worth against the moves: over all of them, unless it lets more of the outgoing song's singing
 /// go than they do.
 const LOCKED_WORTH: f64 = 3.2;
@@ -4925,10 +4964,55 @@ mod tests {
         assert!(p.in_delay_ms == 0 && p.duration_ms <= 12_000);
         assert!((p.in_start_ms + p.in_fade_end_ms - 7400).abs() <= Edge::LEVEL_MS);
         assert_eq!(p.in_high_pass.unwrap().end_ms, p.in_fade_end_ms);
-        // A voice can itself be the attack, just inside the measured block.
+        // A voice can itself be the attack, just inside the measured block: the last song is heard up to it, not less
+        // and less over the quiet intro.
         let sung = mix(&TrackAnalysis { vocal_start_ms: 7430, vocal_end_ms: 90_000, ..b });
-        assert!(sung.duration_ms < 6000, "{}", sung.reason);
-        assert_eq!(sung.out_start_ms + sung.out_fade_end_ms, p.out_start_ms + p.out_fade_end_ms);
+        let word = sung.in_delay_ms + 7430 - sung.in_start_ms;
+        assert!((sung.out_fade_end_ms - word).abs() <= Edge::LEVEL_MS && sung.out_fade_start_ms > word - 2000, "the word at {word}: {sung:?}");
+    }
+
+    /// A song that fades out on the record, singing on: the next one is up by the time it has sunk, whatever it sings.
+    /// Before, the last word was waited for far down in the fade.
+    #[test]
+    fn words_deep_in_a_fade_out_do_not_hold_up_the_next_song() {
+        // Full until 225 s, then 2.4 dB a second down.
+        let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+        for (i, l) in tail.levels[225..].iter_mut().enumerate() {
+            *l = 22 + i as u8;
+        }
+        let a = TrackAnalysis {
+            tail: Some(tail), lufs: -11.0, silence_end_ms: 238_500, mixramp_end_ms: 234_000, vocal_start_ms: 10_000, vocal_end_ms: 237_000, ..track(120.0)
+        };
+        let b = TrackAnalysis { head: Some(Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() }), lufs: -11.0, ..track(90.0) };
+        let sunk = bridge::sinks_at(&a).unwrap();
+        assert!((229_000..=231_500).contains(&sunk), "{sunk}");
+        for s in [dj(), AutoMixSettings::default()] {
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+            let sag = bridge::sag(&p, &a, &b).unwrap();
+            assert!(sag < 6.0, "{sag:.1} dB s under both songs: {p:?}");
+        }
+        // Down and staying there is a coda, not a fade, and a last chord is no fade either.
+        let quiet = |from: usize, level: u8| {
+            let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+            tail.levels[from..].fill(level);
+            TrackAnalysis { tail: Some(tail), ..a.clone() }
+        };
+        assert_eq!(bridge::sinks_at(&quiet(225, 60)), None);
+        assert_eq!(bridge::sinks_at(&quiet(288, 90)), None);
+    }
+
+    /// An ending that dies away before the next song is up is left some bars sooner, where the song still plays.
+    #[test]
+    fn a_dying_ending_is_left_before_it_sinks() {
+        let mut tail = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+        tail.levels[255..].fill(58);
+        let a = TrackAnalysis { tail: Some(tail), lufs: -11.0, ..track(120.0) };
+        let b = TrackAnalysis { head: Some(Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() }), lufs: -11.0, ..track(90.0) };
+        for s in [dj(), AutoMixSettings::default()] {
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
+            let sag = bridge::sag(&p, &a, &b).unwrap();
+            assert!(sag < 4.0, "{sag:.1} dB s under both songs: {p:?}");
+        }
     }
 
     #[test]
