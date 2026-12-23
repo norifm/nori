@@ -1427,6 +1427,18 @@ impl Syncing {
         self.inner().running.as_ref().and_then(|r| r.paired.as_ref()).is_some_and(|p| p.session.synced(&local))
     }
 
+    /// Whether saving `edited`, a profile's form as it would be kept, gives a synced profile an address the
+    /// other devices do not have. The client then asks which devices are to use it, and keeps the answer in
+    /// [`SavedServer::own_address`]: true for this device only.
+    pub fn asks_address(&self, edited: SavedServer) -> bool {
+        let Some(saved) = self.settings.with_prefs(|p| p.servers.iter().find(|s| s.id == edited.id).cloned()).flatten() else { return false };
+        if let Some(p) = self.inner().running.as_ref().and_then(|r| r.paired.as_ref()) {
+            return p.session.asks_address(&saved, &edited);
+        }
+        // Sync turned off for now: the answer counts once it is on again.
+        crate::group::Kept::load(&self.settings).is_some_and(|k| !k.unpaired && k.book.asks_address(&saved, &edited))
+    }
+
     /// Sync this profile off for `local`; with `elsewhere`, it is removed from the other devices too.
     /// The client then keeps the profile's `sync_off`.
     pub fn sync_off(&self, local: String, elsewhere: bool) {

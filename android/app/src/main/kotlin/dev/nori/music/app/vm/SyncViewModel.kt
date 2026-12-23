@@ -295,6 +295,11 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     fun keepApart(offer: MergeOffer) = act { it.keepApart(offer.a, offer.b) }
 
+    /** Saves [form] through [save], or hands it to [ask] first when the other devices do not have its address (the core's `asks_address`). */
+    fun addressed(form: SavedServer, ask: (SavedServer) -> Unit, save: (SavedServer) -> Unit) {
+        viewModelScope.launch { if (sync.call { it.asksAddress(form) }) ask(form) else save(form) }
+    }
+
     /** Sync this profile on or off; off with [elsewhere], the other devices remove it too. */
     fun syncProfile(profile: SavedServer, on: Boolean, elsewhere: Boolean = false) {
         viewModelScope.launch {

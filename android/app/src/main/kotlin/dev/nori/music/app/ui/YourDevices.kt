@@ -427,6 +427,20 @@ fun MergeOffers(settings: SettingsViewModel) {
     }
 }
 
+/** Which devices use [form]'s address, a synced profile about to be saved with one the others do not have; null asks nothing. */
+@Composable
+fun AddressAsked(form: SavedServer?, close: () -> Unit, save: (SavedServer) -> Unit) {
+    val answered = { own: Boolean -> form?.let { close(); save(it.copy(ownAddress = own)) } ?: Unit }
+    NoriDialog(form != null, close) {
+        AlertCard(
+            title = { Text(say.syncAddressTitle) },
+            text = { Text(say.syncAddressText) },
+            confirmButton = { TextAction(say.syncAddressAll, { answered(false) }, Modifier.testTag("address-all")) },
+            dismissButton = { TextAction(say.syncAddressHere, { answered(true) }, Modifier.testTag("address-here")) },
+        )
+    }
+}
+
 /**
  * Sync this profile, among a profile's advanced settings: on by default. Switched off on a profile that
  * syncs, it asks whether the other devices remove it too. [saved] is the profile as kept, null while it

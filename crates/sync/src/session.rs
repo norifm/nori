@@ -480,6 +480,12 @@ impl Session {
         self.kept.book.synced(local)
     }
 
+    /// Whether the other devices are to be asked about: saving `edited` over synced profile `saved` gives
+    /// it an address they do not have.
+    pub fn asks_address(&self, saved: &SavedServer, edited: &SavedServer) -> bool {
+        self.kept.book.asks_address(saved, edited)
+    }
+
     pub(crate) fn libraries_elsewhere(&self) -> Vec<String> {
         self.kept.book.libraries_elsewhere()
     }

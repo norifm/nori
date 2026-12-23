@@ -352,6 +352,23 @@ def check_both_ways(cli, server_binary, work, devices):
         check("after Reset pairing the second is alone", second.until("alone", 20, "devices", r"^devices $"))
         check("the second types the first's short code", pair(second, first, by_short=True))
         check("and both list each other", first.until("the second", 20, "devices", r"Second:online") and second.until("the first", 20, "devices", r"First:online"))
+        # Who uses another address of the profile: this device only, then all devices.
+        check("another address asks who uses it", first.ask("address Home http://10.0.0.2:4533 here").endswith("asks=true"))
+        first.ask("rename Home House")
+        check("the profile's other changes still sync", second.until("the rename", 20, "profiles", r"^profiles House$"))
+        check("an address for one device stays there", second.ask("address House").startswith("address http://music.example - "))
+        first.ask("address House http://nas.example all")
+        check("one for all devices reaches the other", second.until("the address", 20, "address House", r"^address http://nas\.example - "))
+        # One server added on each device at another address, merged.
+        first.ask("add Lan http://192.168.1.5:4533 ann secret")
+        second.ask("add Public https://public.example ann secret")
+        check("both have both", first.until("both", 20, "profiles", r"Public") and second.until("both", 20, "profiles", r"Lan"))
+        second.ask("merge")
+        check("merging leaves one", first.until("one", 20, "profiles", r"^profiles (?!.*Lan).*Public|^profiles (?!.*Public).*Lan"))
+        name = "Public" if "Public" in first.ask("profiles") else "Lan"
+        check("each goes on at its own address, with the other second",
+              first.until("its own", 20, f"address {name}", r"^address http://192\.168\.1\.5:4533 https://public\.example ")
+              and second.until("its own", 20, f"address {name}", r"^address https://public\.example http://192\.168\.1\.5:4533 "))
     finally:
         server.stop()
 

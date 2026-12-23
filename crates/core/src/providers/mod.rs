@@ -944,26 +944,34 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
     if let Some(saved) = list.servers.iter().find(|s| s.id == profile.id) {
         return over_saved(info, saved, profile);
     }
-    let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
     let same = |s: &&SavedServer| {
         s.kind == profile.kind && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
     };
     match list.servers.iter().find(same) {
         Some(saved) => {
             let name = if profile.name.trim().is_empty() { saved.name.clone() } else { profile.name.clone() };
-            SavedServer { name, ..over_saved(info, saved, profile) }
+            SavedServer { name, own_address: saved.own_address, ..over_saved(info, saved, profile) }
         }
         None => profile,
     }
 }
 
+/// An address as two forms may write it.
+fn address(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
 /// pages may have changed it while the form was open: its id (and so its library and downloads), music
 /// folders, bitrate cap, icon and the picture the user picked, account (its user, when the form does not
-/// ask it, and picture), and scrobbling.
+/// ask it, and picture), scrobbling, Sync this profile, and whether its address is this device's own, unless
+/// the form gives it another one.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
+    let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
     SavedServer {
         id: saved.id.clone(),
+        sync_off: saved.sync_off,
+        own_address: if moved { form.own_address } else { saved.own_address },
         user: if info.asks(FormField::User) { form.user } else { saved.user.clone() },
         music_folder_ids: saved.music_folder_ids.clone(),
         alt_max_bit_rate: saved.alt_max_bit_rate,
@@ -1770,6 +1778,8 @@ mod tests {
             picture: Some("https://pictures.example.com/ann".into()),
             scrobble_off: true,
             scrobblers,
+            sync_off: true,
+            own_address: true,
             ..saved("a1", ServerKind::Subsonic, "https://music.example.com", "ann")
         };
         let list = ServerList { servers: vec![now.clone()], active_server_id: "a1".into() };
@@ -1777,6 +1787,10 @@ mod tests {
         let again = SavedServer { password: "new".into(), ..saved("x", ServerKind::Subsonic, "https://music.example.com", "ann") };
         for form in [edited, again] {
             assert_eq!(Kinds::builtin().login_profile(list.clone(), form), SavedServer { password: "new".into(), ..now.clone() });
+        }
+        for own_address in [false, true] {
+            let moved = SavedServer { own_address, ..saved("a1", ServerKind::Subsonic, "https://new.example.com", "ann") };
+            assert_eq!(Kinds::builtin().login_profile(list.clone(), moved).own_address, own_address, "another address is for whom the form says");
         }
         let signs_in = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: vec![SignIn::Paste], identities: None, sign_in_copy: SignInCopy::EachDevice };
         let signed_in = saved("p1", signs_in.kind.clone(), "", "ann");

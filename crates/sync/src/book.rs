@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::keys::{b64, random};
-use crate::profile::{bases, body, guest, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
+use crate::profile::{bases, body, guest, moves, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
 
 /// How long a removal marker stays: a device away longer may bring the profile back.
 pub(crate) const MARKER_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -117,6 +117,16 @@ fn address(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
+/// Fills in a blank second address `alt` beside `first` with the first of `others` that is another one. An
+/// address naming the device it was typed on is no use on this one.
+fn second(alt: &mut String, first: &str, others: [&str; 2]) {
+    if alt.trim().is_empty() {
+        if let Some(other) = others.into_iter().find(|o| !address(o).is_empty() && address(o) != address(first) && !nori_remote::is_this_device(o)) {
+            *alt = other.to_string();
+        }
+    }
+}
+
 /// Only carry device-local secrets over to a profile that can still use them.
 fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -> Option<SavedServer> {
     let mut made = profile.server(Some(local), &local.id)?;
@@ -135,6 +145,18 @@ impl Record {
             // A local plugin may have a session that predates pairing, even with no saved password.
             None => !self.from_sync && matches!(self.shared.kind(), ServerKind::Plugin { .. }),
         }
+    }
+
+    /// `s`, this device's profile, at the address the others know it by.
+    fn at_shared_address(&self, s: &SavedServer) -> SavedServer {
+        SavedServer { url: self.shared.address("url").into(), alt_url: self.shared.address("altUrl").into(), own_address: false, ..s.clone() }
+    }
+
+    /// Whether giving `s`, this device's profile as edited, another address concerns the other devices:
+    /// not when they have that address already.
+    fn asks_address(&self, saved: &SavedServer, s: &SavedServer) -> bool {
+        let at = |s: &SavedServer| (address(&s.url), address(&s.alt_url));
+        at(s) != at(saved) && at(s) != at(&self.at_shared_address(s))
     }
 
     /// Plugins keep sessions by local ID. If two first sign-ins disagree, leave the original
@@ -263,7 +285,7 @@ impl Book {
                 Some(i) if s.sync_off => self.records[i].off = true,
                 None if s.sync_off => {}
                 Some(i) => {
-                    self.records[i].shared.omit_unused_sign_in();
+                    self.records[i].shared.omit_unsent();
                     let before = &self.records[i].shared;
                     let profile = self.members_out(body(s, here, Some(&before.profile)));
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
@@ -273,6 +295,9 @@ impl Book {
                         let base = bases(before.as_base().into_iter().chain(marker.into_iter().flatten()));
                         let stamp = self.next(by);
                         let r = &mut self.records[i];
+                        if !s.own_address && moves(&profile, &r.shared.profile) {
+                            r.shared.moved = Some(stamp.clone());
+                        }
                         (r.off, r.shared.profile, r.shared.plugin, r.shared.stamp, r.shared.base) = (false, profile, plugin, stamp, base);
                         let id = r.shared.id.clone();
                         self.removed.retain(|m| m.id != id);
@@ -281,7 +306,7 @@ impl Book {
                 }
                 None => {
                     let profile = self.members_out(body(s, here, None));
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), profile, account: None, account_name: None, plugin: here.plugin(&s.kind), newer: Default::default() };
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, plugin: here.plugin(&s.kind), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, from_sync: false, off: false });
                 }
@@ -422,7 +447,7 @@ impl Book {
             }
             return changed;
         };
-        let gone = self.records.remove(at);
+        let mut gone = self.records.remove(at);
         let unknown = gone.shared.stamp != Stamp::default() && !m.base.contains(&gone.shared.stamp);
         if unknown && m.into.is_none() {
             notices.push(Notice::Removed { id: m.id.clone(), name: gone.shared.name(), removed: m.stamp.by.clone(), changed: gone.shared.stamp.by.clone() });
@@ -432,7 +457,25 @@ impl Book {
             servers.retain(|s| s.id != gone.local);
             return true;
         };
-        let (drop, keep) = match self.records.iter().position(|r| &r.shared.id == into && !r.off) {
+        let into_here = self.records.iter().position(|r| &r.shared.id == into && !r.off);
+        // One server at two addresses: every device gets the one it did not use as its second.
+        let dropped = [gone.shared.address("url").to_string(), gone.shared.address("altUrl").to_string()];
+        let dropped = [dropped[0].as_str(), dropped[1].as_str()];
+        if let Some(kept) = into_here.map(|t| &mut self.records[t]) {
+            let mut alt = kept.shared.address("altUrl").to_string();
+            second(&mut alt, kept.shared.address("url"), dropped);
+            if alt != kept.shared.address("altUrl") {
+                kept.shared.profile.insert("altUrl".into(), alt.into());
+            }
+            if let Some(s) = servers.iter_mut().find(|s| s.id == kept.local) {
+                if s.own_address {
+                    second(&mut s.alt_url, &s.url, dropped);
+                } else {
+                    s.alt_url = kept.shared.address("altUrl").into();
+                }
+            }
+        }
+        let (drop, keep) = match into_here {
             // Both are here: one goes, and the profile the user added on this device stays as the merged
             // one, with its downloads and history.
             Some(t) if self.records[t].from_sync && !gone.from_sync => {
@@ -446,9 +489,15 @@ impl Book {
                 let dropped = std::mem::replace(&mut kept.local, gone.local);
                 kept.from_sync = false;
                 kept.verified = gone.verified;
-                let made = servers.iter().find(|s| s.id == kept.local).and_then(|s| on_device(&kept.shared, s, notices));
-                if let (Some(made), Some(s)) = (made, servers.iter_mut().find(|s| s.id == kept.local)) {
-                    *s = made;
+                if let Some(s) = servers.iter_mut().find(|s| s.id == kept.local) {
+                    // Added here at an address that works here: this device goes on using it.
+                    s.own_address |= !address(&s.url).is_empty() && address(&s.url) != address(kept.shared.address("url"));
+                    if let Some(mut made) = on_device(&kept.shared, s, notices) {
+                        if made.own_address {
+                            second(&mut made.alt_url, &made.url, [kept.shared.address("url"), kept.shared.address("altUrl")]);
+                        }
+                        *s = made;
+                    }
                 }
                 (dropped, &kept.local)
             }
@@ -458,7 +507,11 @@ impl Book {
                 for group in servers.iter_mut() {
                     merge_member(&mut group.members, into, &gone.local);
                 }
-                self.records.push(Record { shared: Shared { id: into.clone(), stamp: Stamp::default(), base: Vec::new(), ..gone.shared }, ..gone });
+                if let Some(s) = servers.iter_mut().find(|s| s.id == gone.local) {
+                    s.own_address |= !gone.from_sync && !address(&s.url).is_empty();
+                }
+                gone.shared = Shared { id: into.clone(), stamp: Stamp::default(), base: Vec::new(), moved: None, ..gone.shared };
+                self.records.push(gone);
                 return true;
             }
         };
@@ -489,8 +542,12 @@ impl Book {
             return !self.records[i].off && self.lay(i, p, servers, here, notices);
         }
         let Some(theirs) = p.server(None, "") else { return false };
-        let local = |r: &Record| servers.iter().find(|s| s.id == r.local);
-        if let Some(i) = self.records.iter().position(|r| local(r).is_some_and(|s| same(s, r.shared.account.as_deref(), &theirs, p.account.as_deref()))) {
+        let is_theirs = |r: &Record| {
+            let account = r.shared.account.as_deref();
+            let is = |s: &SavedServer| same(s, account, &theirs, p.account.as_deref());
+            servers.iter().find(|s| s.id == r.local).is_some_and(|s| is(s) || s.own_address && is(&r.at_shared_address(s)))
+        };
+        if let Some(i) = self.records.iter().position(is_theirs) {
             // One profile under two sync identities: both devices keep the lower, or theirs when adopting.
             if self.records[i].off {
                 return false;
@@ -551,18 +608,28 @@ impl Book {
         self.apply(i, p, servers, here, notices)
     }
 
-    /// Lays `p` over record `i`'s profile.
+    /// Lays `p` over record `i`'s profile. A device with addresses of its own keeps them, until one is
+    /// given to all devices.
     /// A move to another server drops this device's client certificate for the profile: it was made
     /// for the server before.
     fn apply(&mut self, i: usize, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
         self.records[i].isolate_account(p.account.as_deref(), servers);
         let local = self.records[i].local.clone();
         let at = servers.iter().position(|s| s.id == local);
+        let before = &self.records[i].shared;
+        let moved = p.moved.is_some() && p.moved != before.moved && p.knows(&before.stamp);
         let made = match at {
-            Some(at) => on_device(&p, &servers[at], notices),
+            Some(at) => {
+                let mine = SavedServer { own_address: servers[at].own_address && !moved, ..servers[at].clone() };
+                on_device(&p, &mine, notices)
+            }
             None => p.server(None, &local),
         };
         let Some(mut made) = made else { return false };
+        // The profile a merge made of this one has arrived.
+        if made.own_address && before.stamp == Stamp::default() {
+            second(&mut made.alt_url, &made.url, [p.address("url"), p.address("altUrl")]);
+        }
         self.members_in(&mut made);
         let profile = self.members_out(body(&made, here, Some(&p.profile)));
         let r = &mut self.records[i];
@@ -659,21 +726,26 @@ impl Book {
         offers
     }
 
+    /// Whether saving `edited` over `saved`, a synced profile, moves it to an address the other devices do
+    /// not have: the user says whether they are to use it too ([`SavedServer::own_address`]).
+    pub(crate) fn asks_address(&self, saved: &SavedServer, edited: &SavedServer) -> bool {
+        self.record(&saved.id).is_some_and(|r| r.asks_address(saved, edited))
+    }
+
     /// Merges profile `drop` into `keep` on every device: `keep`'s settings win, and each device keeps
-    /// the profile its user added there.
+    /// the profile its user added there, at the address it used.
     pub(crate) fn merge(&mut self, keep: &str, drop: &str, servers: &mut Vec<SavedServer>, by: &str, now_ms: i64) -> Changes {
         if keep == drop { return Changes::default() }
         let (Some(k), Some(d)) = (self.record(keep).cloned(), self.record(drop).cloned()) else { return Changes::default() };
-        let mut out = Changes::default();
         let stamp = self.next(by);
+        let marker = Marker { base: d.shared.as_base(), id: d.shared.id, stamp: self.next(by), at_ms: now_ms, into: Some(k.shared.id.clone()) };
+        self.fold(&marker, servers, &mut Vec::new());
+        let mut out = Changes { profiles: Vec::new(), removed: vec![marker] };
         if let Some(r) = self.records.iter_mut().find(|r| r.shared.id == k.shared.id) {
             r.shared.base = r.shared.as_base();
             r.shared.stamp = stamp;
             out.profiles.push(r.shared.clone());
         }
-        let marker = Marker { base: d.shared.as_base(), id: d.shared.id, stamp: self.next(by), at_ms: now_ms, into: Some(k.shared.id) };
-        self.fold(&marker, servers, &mut Vec::new());
-        out.removed.push(marker);
         out
     }
 

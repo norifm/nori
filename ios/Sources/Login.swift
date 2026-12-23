@@ -375,8 +375,9 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     }
 
     /// The form as the login JSON has it (`nori_ios_login`).
-    private func formJSON() -> String {
+    private func formJSON(ownAddress: Bool = false) -> String {
         let fields: [String: Any] = [
+            "ownAddress": ownAddress,
             "id": id, "kind": chosen ?? "",
             "url": address.text ?? "", "user": user.text ?? "", "password": password.text ?? "",
             "name": name.text ?? "", "alt": second.text ?? "", "key": key.text ?? "", "headers": headers,
@@ -390,6 +391,20 @@ final class LoginPage: UIViewController, UITextFieldDelegate, UIDocumentPickerDe
     @objc private func submit() {
         view.endEditing(true)
         let form = formJSON()
+        guard form.withCString({ nori_ios_address_asked($0) }) == 0 else {
+            let ask = Sheet(Say.syncAddressTitle, Say.syncAddressText)
+            ask.add(Say.syncAddressAll) { [weak self] in self?.keep(form) }
+            ask.add(Say.syncAddressHere) { [weak self] in
+                guard let self = self else { return }
+                self.keep(self.formJSON(ownAddress: true))
+            }
+            return ask.show(from: self)
+        }
+        keep(form)
+    }
+
+    /// Has the core check the form, as JSON, and keep its profile.
+    private func keep(_ form: String) {
         connect.isEnabled = false
         connect.setTitle(Say.connecting, for: .normal)
         status.text = ""

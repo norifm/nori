@@ -652,6 +652,7 @@
 "This code was already used to pair a device." = "Ten kod został już użyty do sparowania urządzenia.";
 "This code was used, or the other device stopped pairing." = "Ten kod został użyty albo drugie urządzenie przerwało parowanie.";
 "This device" = "To urządzenie";
+"This device only" = "Tylko to urządzenie";
 "This iPod" = "Ten iPod";
 "This iPod isn’t paired with another." = "Ten iPod nie jest sparowany z innym urządzeniem.";
 "This isn’t a .p12 certificate with its key." = "To nie jest certyfikat .p12 z kluczem.";
@@ -696,6 +697,7 @@
 "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "Zaktualizuj nori na każdym urządzeniu. Do Jamu użyj nowego linku. Aby sterować odtwarzaniem na innym urządzeniu, sparuj je kodem w sekcji „twoje urządzenia”.";
 "Use a sync server" = "Użyj serwera synchronizacji";
 "Use the other" = "Użyj drugiej";
+"Use this address on all devices?" = "Używać tego adresu na wszystkich urządzeniach?";
 "Used when the first one doesn’t respond." = "Używany, gdy pierwszy nie odpowiada.";
 "User" = "Użytkownik";
 "User (optional)" = "Użytkownik (opcjonalnie)";
@@ -732,6 +734,7 @@
 "Your devices" = "Twoje urządzenia";
 "Your devices stay paired. Update nori on each one. If you run your own sync server, update it too." = "Urządzenia pozostają sparowane. Zaktualizuj nori na każdym z nich. Jeśli masz własny serwer synchronizacji, też go zaktualizuj.";
 "Your monthly support is in another currency" = "Twoje wsparcie miesięczne jest w innej walucie";
+"Your other devices can also keep the address they have." = "Pozostałe urządzenia mogą też zachować swój obecny adres.";
 "Your other devices can keep it, or remove it too." = "Pozostałe urządzenia mogą go zachować albo też usunąć.";
 "Your other devices keep their data and stop syncing with this one." = "Pozostałe urządzenia zachowają swoje dane i przestaną synchronizować się z tym.";
 "Your picture" = "Twoje zdjęcie";

@@ -537,6 +537,32 @@ fn edits_while_sync_is_off_reach_a_peer_without_a_kept_copy() {
     assert_eq!(desk.names(), ["Away"]);
 }
 
+/// The client asks before it saves an address the group does not have, with sync on or off for now, and
+/// the answer decides whether it reaches the other device.
+#[test]
+fn a_profiles_address_is_asked_about_and_goes_where_the_answer_says() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    let saved = |d: &Device| d.settings.current().unwrap().servers[0].clone();
+    let moved = |own_address| SavedServer { url: "http://10.0.0.2:4533".into(), own_address, ..saved(&desk) };
+    assert!(!desk.syncing.asks_address(moved(false)), "in no group");
+    pair(&desk, &phone);
+    for on in [true, false] {
+        desk.set_sync(on);
+        settle(&[&desk, &phone]);
+        desk.settings.writer.flush();
+        assert!(desk.syncing.asks_address(moved(false)), "sync on: {on}");
+        assert!(!desk.syncing.asks_address(SavedServer { password: "new".into(), ..saved(&desk) }), "sync on: {on}");
+    }
+    desk.set_sync(true);
+    for (own, there) in [(true, "https://music.example"), (false, "http://10.0.0.2:4533")] {
+        desk.settings.put(StoredPrefs { servers: vec![moved(own)], ..desk.settings.current().unwrap() });
+        settle(&[&desk, &phone]);
+        assert_eq!((saved(&desk).url.as_str(), saved(&phone).url.as_str()), ("http://10.0.0.2:4533", there), "this device only: {own}");
+    }
+}
+
 /// Damaged settings lose the profiles while the group beside them still reads: no other device loses
 /// its own for that.
 #[test]

@@ -3167,6 +3167,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         _ if name == crate::settings::SYNC_SERVER_TYPED => a.sync_server_typed(text.trim()),
         _ if name.starts_with(crate::settings::SYNC_OFF_THERE) => a.sync_off(&name[crate::settings::SYNC_OFF_THERE.len()..], true),
         _ if name.starts_with(crate::settings::SYNC_OFF_HERE) => a.sync_off(&name[crate::settings::SYNC_OFF_HERE.len()..], false),
+        _ if name == crate::settings::ADDRESS_ALL => a.save_form(AfterAdding::Remind, Some(false)),
+        _ if name == crate::settings::ADDRESS_HERE => a.save_form(AfterAdding::Remind, Some(true)),
         (Some(act), _) => a.plugin_typed(act, text.to_string()),
         (None, Some(act)) => a.backup_typed(act, text.to_string()),
         (None, None) => a.setting(&name, &text),
@@ -3576,13 +3578,27 @@ impl App {
     }
 
     fn login(&mut self, after: AfterAdding) {
+        self.save_form(after, None);
+    }
+
+    /// Sends the form. One that gives a synced profile an address the other devices do not have asks first
+    /// who uses it: `own`, the answer, is true for this device only.
+    fn save_form(&mut self, after: AfterAdding, own: Option<bool>) {
         let ui = self.ui();
         let Some(form) = &self.form else { return };
         let boxes = [ui.get_login_name(), ui.get_login_url(), ui.get_login_user(), ui.get_login_password()].map(|t| t.to_string());
         let prefs = self.root.app.settings.current().unwrap_or_default();
         // The profile as saved now: its scrobbling and account may have changed on the page since it opened.
         let saved = self.editing.as_ref().and_then(|id| prefs.servers.iter().find(|s| &s.id == id)).cloned();
-        let draft = form.draft(boxes, saved);
+        let mut draft = form.draft(boxes, saved);
+        match own {
+            Some(own) => draft.own_address = own,
+            None if self.sync.asks_address(draft.clone()) => {
+                let (title, note, all, here) = words::address_asked();
+                return self.ask_choice(title, note, (all, crate::settings::ADDRESS_ALL), (here, crate::settings::ADDRESS_HERE));
+            }
+            None => {}
+        }
         let ready = self.kinds().server_ready(draft.clone());
         let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
         let added = self.kinds().adds_profile(list, draft.clone()).then_some(after);
@@ -18872,21 +18888,24 @@ pub(crate) mod tests {
         let typed = Rc::new(RefCell::new(Vec::new()));
         let h = typed.clone();
         ui.on_setting_typed(move |name, _| h.borrow_mut().push(name.to_string()));
-        let (title, note) = words::stop_syncing("Home");
-        for (set, v) in [(AppWindow::set_ask_title as fn(&AppWindow, SharedString), title.as_str()), (AppWindow::set_ask_note, note), (AppWindow::set_ask_button, words::remove_there()), (AppWindow::set_ask_name, "there"), (AppWindow::set_ask_other, words::keep_there()), (AppWindow::set_ask_other_name, "here")] {
-            set(&ui, v.into());
-        }
-        ui.set_ask_open(true);
+        let (stop, keeps) = words::stop_syncing("Home");
+        let (address, note, all, only) = words::address_asked();
         ui.show().unwrap();
-        assert!(shown(&ui, "Stop syncing Home?"));
-        let pane = ui.global::<crate::OverPage>().get_dialog();
-        let remove = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, words::remove_there()).last().unwrap();
-        assert!(remove.absolute_position().x + remove.size().width + 16.0 <= pane.x + pane.width, "both answers fit inside the sheet's padding");
-        click(&ui, "Keep there");
-        assert!(!ui.get_ask_open());
-        ui.set_ask_open(true);
-        click(&ui, "Remove there");
-        assert_eq!(*typed.borrow(), ["here", "there"]);
+        for (title, note, button, other) in [(stop.as_str(), keeps, words::remove_there(), words::keep_there()), (address, note, all, only)] {
+            for (set, v) in [(AppWindow::set_ask_title as fn(&AppWindow, SharedString), title), (AppWindow::set_ask_note, note), (AppWindow::set_ask_button, button), (AppWindow::set_ask_name, "there"), (AppWindow::set_ask_other, other), (AppWindow::set_ask_other_name, "here")] {
+                set(&ui, v.into());
+            }
+            ui.set_ask_open(true);
+            assert!(shown(&ui, title));
+            let pane = ui.global::<crate::OverPage>().get_dialog();
+            let first = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, button).last().unwrap();
+            assert!(first.absolute_position().x + first.size().width + 16.0 <= pane.x + pane.width, "both answers fit inside the sheet's padding");
+            click(&ui, other);
+            assert!(!ui.get_ask_open());
+            ui.set_ask_open(true);
+            click(&ui, button);
+            assert_eq!(typed.borrow_mut().split_off(0), ["here", "there"], "{title}");
+        }
     }
 
     /// A new computer pairs from the welcome, beside restoring a backup: either brings its profiles.

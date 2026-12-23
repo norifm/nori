@@ -455,6 +455,12 @@ pub(crate) fn sync_off(id: &str, elsewhere: bool) {
     }
 }
 
+/// Whether saving `edited` gives a synced profile an address the other devices do not have, so the app asks
+/// who uses it.
+pub(crate) fn asks_address(edited: nori_core::settings::SavedServer) -> bool {
+    SYNC.get().is_some_and(|s| s.asks_address(edited))
+}
+
 /// Sync's settings changed by `edit`, kept at once, and sync told.
 fn change(edit: impl FnOnce(&mut nori_core::settings::StoredPrefs)) {
     let Some(settings) = SETTINGS.get() else { return };

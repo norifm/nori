@@ -1269,6 +1269,10 @@
     <string name="sync_profile_off_text">其他设备可以保留此档案，也可以一起移除。</string>
     <string name="sync_profile_off_remove">从其他设备移除</string>
     <string name="sync_profile_off_keep">在其他设备上保留</string>
+    <string name="sync_address_title">在所有设备上使用此地址？</string>
+    <string name="sync_address_text">其他设备也可以保留现有地址。</string>
+    <string name="sync_address_all">所有设备</string>
+    <string name="sync_address_here">仅此设备</string>
     <string name="sync_remove_everywhere">此档案及 nori 为其保存的数据将从你的所有设备上移除。</string>
     <string name="sync_merge_title">是同一个账号吗？</string>
     <string name="sync_merge">合并</string>

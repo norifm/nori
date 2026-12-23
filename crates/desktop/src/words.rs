@@ -2674,6 +2674,12 @@ pub fn stop_syncing(name: &str) -> (String, &'static str) {
     (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Your other devices can keep it, or remove it too."))
 }
 
+/// Asks which devices use another address given to a profile that syncs: the question, its line, then all
+/// devices and this one only.
+pub fn address_asked() -> (&'static str, &'static str, &'static str, &'static str) {
+    (tr("Use this address on all devices?"), tr("Your other devices can also keep the address they have."), tr("All devices"), tr("This device only"))
+}
+
 /// The Filter's switch, and its chip, narrowing a list to its favorites.
 pub fn favorites_only() -> &'static str {
     tr("Favorites")
@@ -2978,6 +2984,7 @@ mod tests {
             use_sync_server(), sync_address(), noris_own(), keep_copy(), keep_copy_detail(), not_paired(), pairing_not_restored(), sync_this_profile(), advanced(),
             merge(), keep_both(), merge_title(), unavailable(), remove_there(), keep_there(), plugins_needed(), installed_from_file(), pair_reaching_server(), paired(),
             new_code(), use_other(), restore_removed(), reset_pairing().0, reset_pairing().1, stop_syncing("Al").1,
+            address_asked().0, address_asked().1, address_asked().2, address_asked().3,
         ]
         .map(String::from)
         .into();

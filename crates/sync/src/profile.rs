@@ -83,9 +83,13 @@ pub(crate) struct Stamp {
 /// How many versions a profile remembers it was made over.
 const BASES: usize = 32;
 
-/// What stays on each device: its own id for the profile, its client certificate (a file there), and
-/// Sync this profile.
-const LOCAL: [&str; 5] = ["id", "clientCert", "clientCertPassword", "syncOff", "folders"];
+/// What stays on each device: its own id for the profile, its client certificate and folders (files there), how
+/// it reaches the network (its proxy, Wi-Fi only), and its answers to Sync this profile and to which
+/// devices use its address.
+const LOCAL: [&str; 8] = ["id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"];
+/// Where the server is. It travels, unless this device has addresses of its own
+/// ([`SavedServer::own_address`]).
+const ADDRESS: [&str; 2] = ["url", "altUrl"];
 /// The sign-in, sent only where it may go: without it, the account's name stays behind too, so a device
 /// that has not signed in shows none.
 const SIGN_IN: [&str; 3] = ["user", "password", "apiKey"];
@@ -100,6 +104,10 @@ pub(crate) struct Shared {
     /// holds lays over it; two made over one version are a conflict.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub base: Vec<Stamp>,
+    /// The version whose address was given to all devices: one that has addresses of its own takes it
+    /// the first time it hears of it, and any other change leaves its own alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Stamp>,
     /// The profile as the list stores it, without [`LOCAL`]; with its sign-in only where it may go. A
     /// newer nori's keys stay in it unchanged.
     pub profile: Map<String, Value>,
@@ -116,7 +124,8 @@ pub(crate) struct Shared {
     pub newer: Map<String, Value>,
 }
 
-/// `server` as this device sends it, keeping what a newer nori put in `before`.
+/// `server` as this device sends it, keeping what a newer nori put in `before`, and the address there when
+/// this device has its own.
 pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String, Value>>) -> Map<String, Value> {
     let Value::Object(mut map) = server_json(server) else { unreachable!("a server is an object") };
     for key in LOCAL {
@@ -130,13 +139,29 @@ pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String
     for (key, value) in before.into_iter().flatten().filter(|(k, _)| !SERVER_KEYS.contains(&k.as_str())) {
         map.insert(key.clone(), value.clone());
     }
+    if let Some(before) = before.filter(|_| server.own_address) {
+        for key in ADDRESS {
+            match before.get(key) {
+                Some(shared) => map.insert(key.into(), shared.clone()),
+                None => map.remove(key),
+            };
+        }
+    }
     map
 }
 
+/// Whether `a` and `b` name different addresses.
+pub(crate) fn moves(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    ADDRESS.iter().any(|k| a.get(*k) != b.get(*k))
+}
+
 impl Shared {
-    /// Older native clients stored empty sign-in fields on profiles with no sign-in.
-    /// Drop them without advancing the version so the browser and native books agree.
-    pub(crate) fn omit_unused_sign_in(&mut self) {
+    /// Drops what an earlier nori sent and this one does not, without advancing the version, so every
+    /// device's book agrees: a device's own parts, and empty sign-in fields on profiles with no sign-in.
+    pub(crate) fn omit_unsent(&mut self) {
+        for key in LOCAL {
+            self.profile.remove(key);
+        }
         if matches!(self.kind(), ServerKind::Local | ServerKind::Group) {
             for key in SIGN_IN {
                 self.profile.remove(key);
@@ -164,8 +189,13 @@ impl Shared {
         self.profile.get("kind").and_then(Value::as_str).and_then(ServerKind::from_id).unwrap_or_default()
     }
 
-    /// The profile it makes on this device: `local`'s own parts (its id, certificate, Sync this profile,
-    /// and its sign-in when none came) under this, or a new profile as `new_id`.
+    /// The server's address `key` ([`ADDRESS`]) for the devices that have none of their own.
+    pub(crate) fn address(&self, key: &str) -> &str {
+        self.profile.get(key).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    /// The profile it makes on this device: `local`'s own parts ([`LOCAL`], its addresses when it has its
+    /// own, and its sign-in when none came) under this, or a new profile as `new_id`.
     pub(crate) fn server(&self, local: Option<&SavedServer>, new_id: &str) -> Option<SavedServer> {
         let mut map = self.profile.clone();
         // Even a malformed profile cannot claim a local plugin session or certificate.
@@ -180,6 +210,9 @@ impl Shared {
             }
         };
         LOCAL.into_iter().for_each(&mut keep);
+        if local.is_some_and(|l| l.own_address) {
+            ADDRESS.into_iter().for_each(&mut keep);
+        }
         if !SIGN_IN.iter().any(|k| self.profile.contains_key(*k)) {
             SIGN_IN.into_iter().for_each(&mut keep);
         }
@@ -252,13 +285,13 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
     }
 
     #[test]
     fn what_travels_leaves_the_device_s_own_parts_and_a_sign_in_that_may_not_go() {
         let nav = shared(&navidrome("a1", "https://music.example"), &phone());
-        assert!(!["id", "clientCert", "clientCertPassword", "syncOff"].iter().any(|k| nav.profile.contains_key(*k)));
+        assert!(!LOCAL.iter().any(|k| nav.profile.contains_key(*k)));
         assert_eq!(nav.profile["password"], "pw", "a server's sign-in is copied");
         let yt = shared(&SavedServer { user: "Ann".into(), ..youtube("b2") }, &phone());
         assert!(!yt.profile.contains_key("apiKey"), "a plugin that says nothing is signed in on each device");

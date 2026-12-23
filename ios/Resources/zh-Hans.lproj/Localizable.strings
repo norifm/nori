@@ -652,6 +652,7 @@
 "This code was already used to pair a device." = "此配对码已用于配对设备。";
 "This code was used, or the other device stopped pairing." = "配对码已使用，或另一台设备已停止配对。";
 "This device" = "此设备";
+"This device only" = "仅此设备";
 "This iPod" = "此 iPod";
 "This iPod isn’t paired with another." = "此 iPod 尚未与其他设备配对。";
 "This isn’t a .p12 certificate with its key." = "这不是包含密钥的 .p12 证书。";
@@ -696,6 +697,7 @@
 "Update nori on each device. Use a new link for Jams. To control playback on another device, pair it by code in Your devices." = "请更新每台设备上的 nori。加入 Jam 请使用新链接。要控制其他设备上的播放，请在“你的设备”中用配对码配对。";
 "Use a sync server" = "使用同步服务器";
 "Use the other" = "使用另一个版本";
+"Use this address on all devices?" = "在所有设备上使用此地址？";
 "Used when the first one doesn’t respond." = "主地址无响应时使用。";
 "User" = "用户名";
 "User (optional)" = "用户名（可选）";
@@ -732,6 +734,7 @@
 "Your devices" = "你的设备";
 "Your devices stay paired. Update nori on each one. If you run your own sync server, update it too." = "设备仍保持配对。请更新每台设备上的 nori。如果你自建了同步服务器，也请更新它。";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一种货币";
+"Your other devices can also keep the address they have." = "其他设备也可以保留现有地址。";
 "Your other devices can keep it, or remove it too." = "其他设备可以保留此档案，也可以一起移除。";
 "Your other devices keep their data and stop syncing with this one." = "你的其他设备将保留数据并停止与本设备同步。";
 "Your picture" = "你的图片";
