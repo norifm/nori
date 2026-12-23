@@ -112,6 +112,8 @@ pub fn keep_log(data: &std::path::Path) -> Option<String> {
     nori_core::alog::alog_persist(logs.to_string_lossy().into_owned(), offset_min as i32);
     let journaled = nori_core::alog::start_crash_journal(logs);
     nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
+    #[cfg(all(feature = "desktop", unix))]
+    desktop::watch::mark_ending_signals();
     #[cfg(feature = "desktop")]
     let crashed = std::num::NonZeroU32::new(desktop::watch::restarts()).map(|times| {
         let crash = nori_core::alog::last_run_crash();

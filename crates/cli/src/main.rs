@@ -156,6 +156,7 @@ fn run() {
         nori_core::alog::info(&format!("terminal: {} locks no files, so a second app may open on it: {e}", o.data.display()));
     }
     let ran = runner::run(o);
+    nori_core::recovery::ended();
     if let Err(e) = ran {
         term::to_terminal(&format!("nori: {e}\n"));
         std::process::exit(1);

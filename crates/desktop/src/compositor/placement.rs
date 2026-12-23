@@ -161,12 +161,46 @@ impl Placement {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) use x11::Mapped;
+
+#[cfg(target_os = "linux")]
 mod x11 {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::Window;
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask};
+    use std::time::{Duration, Instant};
+
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, MapState};
     use x11rb::rust_connection::RustConnection;
+
+    /// Whether a window is still up, asked at most this often and only as it draws.
+    const ASKED_EVERY: Duration = Duration::from_secs(1);
+
+    /// A window's connection of its own to ask on: a window manager minimizes a window, or leaves it on another
+    /// desktop, by unmapping it, which winit does not pass on, and one drawing on there is seen by no one.
+    pub struct Mapped {
+        connection: RustConnection,
+        window: u32,
+        next: Instant,
+    }
+
+    impl Mapped {
+        pub fn of(window: &Window) -> Option<Mapped> {
+            let window = id(window)?;
+            let (connection, _) = x11rb::connect(None).ok()?;
+            Some(Mapped { connection, window, next: Instant::now() + ASKED_EVERY })
+        }
+
+        /// The window is not up: it draws nothing until winit tells that it shows.
+        pub fn gone(&mut self, now: Instant) -> bool {
+            if now < self.next {
+                return false;
+            }
+            self.next = now + ASKED_EVERY;
+            let state = self.connection.get_window_attributes(self.window).ok().and_then(|asked| asked.reply().ok());
+            state.is_some_and(|w| w.map_state != MapState::VIEWABLE)
+        }
+    }
 
     fn id(window: &Window) -> Option<u32> {
         match window.window_handle().ok()?.as_raw() {
