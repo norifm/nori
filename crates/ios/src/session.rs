@@ -166,6 +166,8 @@ fn deliver_one(said: Said) {
             with_session(|s| crate::pages::warm_around(s, *index));
         }
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
+        // The index's answer to the words typed, for the search page.
+        Said::Search(v) => return crate::pages::search_indexed(v),
         Said::JamCalled(JamCall::Song { .. }) => return,
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
@@ -243,10 +245,6 @@ fn pack(said: Said) -> Packed {
             p.kind = REPORT_LYRICS;
             p.id = c(&now.song().map(|k| k.text().into_owned()).unwrap_or_default());
         }
-        Said::Search(view) => {
-            p.kind = REPORT_SEARCH;
-            p.text = c(&view.query);
-        }
         Said::Note(n) => {
             p.kind = REPORT_NOTE;
             let (code, value, detail) = note(n);
@@ -278,7 +276,7 @@ fn pack(said: Said) -> Packed {
         Said::Starred => p.kind = REPORT_STARRED,
         Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
+        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
         Said::AnalysisOffer(o) => {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;

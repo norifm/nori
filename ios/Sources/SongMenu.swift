@@ -180,6 +180,7 @@ enum SongMenu {
         default:
             // Play next, add to queue and the other downloads: the library says what it did in a note.
             _ = nori_ios_song_act(token, i, Int32(a), 0)
+            NotificationCenter.default.post(name: .noriDownloads, object: nil)
         }
     }
 

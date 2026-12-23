@@ -588,14 +588,40 @@ final class DownloadsPage: PageController {
         if hasWork { headStack.addArrangedSubview(card) }
         if !nextKinds.isEmpty { headStack.addArrangedSubview(chips) }
         underName = headStack.arrangedSubviews.isEmpty ? nil : headStack
+        next(a)
+    }
+
+    /// Looks again in a second, while `a` says that something runs.
+    private func next(_ a: PageAnswer) {
         stopAgain()
         guard a.raw["running"] as? Bool == true, view.window != nil,
               UIApplication.shared.applicationState == .active else { return }
         again = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
             guard let self, !self.swiped else { return }
-            self.reload()
+            self.follow()
         }
         again?.tolerance = 0.2
+    }
+
+    /// The read of what goes on, while one is out.
+    private var following: UInt64 = 0
+
+    /// How far the downloads are, on the card and the rows on their way; the page anew once a song came.
+    private func follow() {
+        Core.shared.forget(following)
+        following = Core.shared.read(NORI_PAGE_DOWNLOADS_NOW, arg) { [weak self] a in
+            guard let self else { return }
+            guard a.raw["same"] as? Bool == true else { return self.took(a, appending: false) }
+            if let w = a.raw["work"] as? [String: Any] { self.card.show(w) }
+            self.repaint(section: "active", (a.raw["active"] as? [[String: Any]] ?? []).map(Item.init))
+            // The card comes and goes with the work.
+            if (a.raw["work"] is [String: Any]) != (self.card.superview != nil) { self.reload() } else { self.next(a) }
+        }
+    }
+
+    override func reload() {
+        Core.shared.forget(following)
+        super.reload()
     }
 
     @objc private func stopAgain() {
@@ -713,12 +739,20 @@ final class SearchPage: PageController, UITextFieldDelegate {
     }
 
     override func reload() {
+        Core.shared.forget(looking)
         pending?.cancel()
         pending = nil
         super.reload()
     }
 
+    /// The words the rows shown are for, and the index's read of those typed.
+    private var shown = ""
+    private var looking: UInt64 = 0
+
     override func took(_ a: PageAnswer, appending: Bool) {
+        // Another query's rows stood in while this one was asked.
+        if a.error != nil, shown != arg { clearAnswer() }
+        if a.error == nil { shown = arg }
         if let previous = answer?.raw, !Motion.plain, let sketch,
            previous["server"] as? Bool == false ||
             (a.raw["kind"] as? String) != (previous["kind"] as? String) ||
@@ -745,9 +779,14 @@ final class SearchPage: PageController, UITextFieldDelegate {
         arg = query
         pending?.cancel()
         tableView.layer.removeAnimation(forKey: "search")
-        showChips(nil)
-        clearAnswer()
-        guard !query.isEmpty else { return reload() }
+        Core.shared.forget(looking)
+        guard !query.isEmpty else {
+            showChips(nil)
+            clearAnswer()
+            return reload()
+        }
+        // What is shown stays until the index or the server has more to say.
+        looking = Core.shared.typed(query) { [weak self] a in self?.took(a, appending: false) }
         let work = DispatchWorkItem { [weak self] in self?.reload() }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)

@@ -82,6 +82,19 @@ pub const PAGE_FOLDERS: i32 = 25;
 pub const PAGE_FOLDER: i32 = 26;
 /// The radio stations, each a song row that plays it alone.
 pub const PAGE_RADIO: i32 = 27;
+/// What the Downloads page shown last changes while songs download: `{same, running, work, active}`, `active`
+/// its rows on their way with how far each is. The whole of [`PAGE_DOWNLOADS`] once a song came, failed or
+/// joined.
+pub const PAGE_DOWNLOADS_NOW: i32 = 28;
+
+/// The Downloads page as last sent: the songs on their way, waiting and failed, and how many are here.
+type DownloadsStamp = ([Vec<nori_core::ItemKey>; 3], u32);
+static DOWNLOADS_SENT: Mutex<Option<DownloadsStamp>> = Mutex::new(None);
+
+fn downloads_stamp(core: &nori_core::Core, active: &[Song], queued: &[Song], failed: &[Song]) -> DownloadsStamp {
+    let keys = |v: &[Song]| v.iter().map(nori_core::Keyed::key).collect();
+    ([keys(active), keys(queued), keys(failed)], core.download_counts().done)
+}
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
 /// `(token, width, height, rgba, len, owner, stand_in)`: the pixels stay valid until `owner` is given to
@@ -294,14 +307,20 @@ fn with_download_marks(s: &nori_host::session::Session, mut v: Value) -> Value {
     let mut rows: Vec<&mut Value> = sections.iter_mut().filter_map(|x| x["items"].as_array_mut()).flatten().filter(|r| r["k"] == "song").collect();
     let ids: Vec<nori_core::ItemKey> = rows.iter().map(|r| row_key(r)).collect();
     let marks = s.download_glyphs(&ids, page);
-    for (row, mark) in rows.iter_mut().zip(marks) {
-        match mark {
-            DownloadGlyph::Done => row["dl"] = json!(2),
-            DownloadGlyph::Ring | DownloadGlyph::Failed => row["dl"] = json!(1),
-            DownloadGlyph::None => {}
-        }
+    for (row, mark) in rows.iter_mut().zip(marks).filter(|(_, m)| *m != DownloadGlyph::None) {
+        row["dl"] = json!(mark_of(&mark));
     }
     v
+}
+
+/// A download mark as the rows have it (`dl`).
+fn mark_of(mark: &nori_core::menus::DownloadGlyph) -> u8 {
+    use nori_core::menus::DownloadGlyph;
+    match mark {
+        DownloadGlyph::Done => 2,
+        DownloadGlyph::Ring | DownloadGlyph::Failed => 1,
+        DownloadGlyph::None => 0,
+    }
 }
 
 /// `v`'s items with the circle of the source `src` names, `mark`: `{icon, letter}` as the profile lists
@@ -1387,6 +1406,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 Ok(s) => (s.active, s.queued, s.failed),
                 Err(e) => return send_error(token, &e.into()),
             };
+            *lock(&DOWNLOADS_SENT) = Some(downloads_stamp(&core, &active, &queued, &failed));
             let mut all = Vec::new();
             let mut out = Vec::new();
             let album_cards = || -> Vec<Value> {
@@ -1473,6 +1493,20 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 "kind": picked.map(kind_name),
                 "sections": out,
                 "list": list,
+            }));
+        }
+        PAGE_DOWNLOADS_NOW => {
+            let now = core.download_sections().ok();
+            let stamp = now.as_ref().map(|s| downloads_stamp(&core, &s.active, &s.queued, &s.failed));
+            let Some(now) = now.filter(|_| *lock(&DOWNLOADS_SENT) == stamp) else { return read(token, PAGE_DOWNLOADS, arg) };
+            let mut rows = songs_section("active", &now.active, 0);
+            with_progress(&core, &mut rows);
+            let work = with_session(|s| s.progress()).flatten();
+            send(token, &json!({
+                "same": true,
+                "running": !now.active.is_empty() || work.is_some(),
+                "work": work.as_ref().map(work_json),
+                "active": rows["items"],
             }));
         }
         PAGE_DOWNLOADED_ALBUM => {
@@ -1750,6 +1784,71 @@ pub unsafe extern "C" fn nori_ios_read(token: u64, kind: i32, arg: *const c_char
     nori_core::door::door(|| {
         let arg = c_text(arg);
         nori_host::spawn("nori-ios-page", move || read(token, kind, arg));
+    })
+}
+
+/// The search field holds `query`: the index's matches come to the page callback with `token` as
+/// [`PAGE_SEARCH`] sends them, at once or as soon as the index has them; nothing when it has none. Of the
+/// queries typed meanwhile only the last is looked up.
+///
+/// # Safety
+/// `query` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_search_typed(token: u64, query: *const c_char) {
+    nori_core::door::door(|| {
+        let query = c_text(query);
+        SEARCH_TOKEN.store(token, std::sync::atomic::Ordering::Relaxed);
+        if let Some(v) = with_session(|s| s.search_typed_soon(&query)).flatten() {
+            search_indexed(&v);
+        }
+    })
+}
+
+/// The read the index's answers go to ([`nori_ios_search_typed`]).
+static SEARCH_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sends what the index has for the words typed last.
+pub(crate) fn search_indexed(v: &nori_core::search::SearchView) {
+    let whole = matches!(v.answer, SearchShown::Found { .. });
+    if !v.query.is_empty() && (whole || v.answer.result().is_some()) {
+        let token = SEARCH_TOKEN.load(std::sync::atomic::Ordering::Relaxed);
+        send(token, &found(token, v, whole));
+    }
+}
+
+/// The download marks as they are now of `count` songs of list `list` from `from` (a row's `dl`: 0 none, 1
+/// on its way, 2 downloaded), into `out`; how many it wrote. `page`: the list is a page with a head, which
+/// marks no row once all of it is here.
+///
+/// # Safety
+/// `out` holds `count` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_list_marks(list: u64, page: i32, from: i32, count: i32, out: *mut u8) -> i32 {
+    nori_core::door::door(|| {
+        let (from, count) = (from.max(0) as usize, count.max(0) as usize);
+        let keys: Vec<nori_core::ItemKey> = {
+            let lists = lock(&LISTS);
+            let Some(l) = lists.iter().find(|l| l.id == list) else { return 0 };
+            let part = if page != 0 { l.songs.get(..) } else { l.songs.get(from..(from + count).min(l.songs.len())) };
+            part.unwrap_or_default().iter().map(nori_core::Keyed::key).collect()
+        };
+        let marks = with_session(|s| s.download_glyphs(&keys, page != 0)).unwrap_or_default();
+        let marks = marks.iter().skip(if page != 0 { from } else { 0 }).take(count);
+        let mut n = 0;
+        for m in marks {
+            unsafe { *out.add(n) = mark_of(m) };
+            n += 1;
+        }
+        n as i32
+    })
+}
+
+/// Whether a song of list `list` is on its way.
+#[no_mangle]
+pub extern "C" fn nori_ios_list_downloading(list: u64) -> i32 {
+    nori_core::door::door(|| {
+        let keys: Vec<nori_core::ItemKey> = lock(&LISTS).iter().find(|l| l.id == list).map(|l| l.songs.iter().map(nori_core::Keyed::key).collect()).unwrap_or_default();
+        with_session(|s| s.core.download_held(&keys).contains(&nori_core::transfers::HeldState::Pending)).unwrap_or(false).into()
     })
 }
 

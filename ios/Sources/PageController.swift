@@ -95,7 +95,8 @@ class PageController: TablePage {
         NotificationCenter.default.addObserver(self, selector: #selector(nowChanged), name: .noriNow, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(favoritesChanged), name: .noriFavorites, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(paintVisibleRows), name: .noriJam, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: .noriDownloads, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .noriDownloads, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(networkBack), name: .noriNetworkBack, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(playlistsSynced), name: .noriPlaylists, object: nil)
         if PageController.libraryPages.contains(kind) {
             NotificationCenter.default.addObserver(self, selector: #selector(filesChanged), name: .noriDevices, object: nil)
@@ -199,7 +200,75 @@ class PageController: TablePage {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if waitsShown != libraryWaits { reload() }
+        if waitsShown != libraryWaits || stale { reload() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        followDownloads()
+    }
+
+    /// What the page lists changed while it was out of sight: it is read again as it comes back.
+    private var stale = false
+
+    private func refresh() {
+        if viewIfLoaded?.window != nil { reload() } else { stale = true }
+    }
+
+    /// The page shows why it could not be read, rather than what it holds.
+    private var failed = false
+
+    @objc private func networkBack() {
+        if failed { refresh() }
+    }
+
+    /// A download was started, stopped or removed: a list of what is here is read again, any other has its
+    /// marks painted again where it stands.
+    @objc private func downloadsChanged() {
+        switch kind {
+        case NORI_PAGE_DOWNLOADS, NORI_PAGE_DOWNLOADED_ALBUM, NORI_PAGE_DOWNLOADED_ARTIST, NORI_PAGE_DOWNLOADED_PLAYLIST: refresh()
+        case NORI_PAGE_HOME where Core.shared.now.offline: refresh()
+        default: followDownloads()
+        }
+    }
+
+    /// Paints the download marks of the rows in sight and of the head, and again each second while a song of the
+    /// page is on its way and the page is on a lit screen.
+    @objc private func followDownloads() {
+        marking?.invalidate()
+        marking = nil
+        guard list != 0, viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
+        paintVisibleRows()
+        if headed, let answer, let acts = headActs(answer.head), acts != actsShown { hero(answer) }
+        guard nori_ios_list_downloading(list) != 0 else { return }
+        marking = Timer.scheduledTimer(timeInterval: 1, target: Weak(self), selector: #selector(Weak.fire), userInfo: nil, repeats: false)
+        marking?.tolerance = 0.3
+    }
+
+    private var marking: Timer?
+
+    /// Fires for a page without keeping it.
+    private final class Weak: NSObject {
+        weak var page: PageController?
+        init(_ page: PageController) { self.page = page }
+        @objc func fire() { page?.followDownloads() }
+    }
+
+    /// `item` with its download mark as it is now.
+    private func marked(_ item: Item) -> Item {
+        guard item.kind == "song", list != 0, !item.station, kind != NORI_PAGE_DOWNLOADS else { return item }
+        var mark: UInt8 = 0
+        guard nori_ios_list_marks(list, headed ? 1 : 0, Int32(item.index), 1, &mark) == 1 else { return item }
+        var item = item
+        item.download = Int(mark)
+        return item
+    }
+
+    /// Puts `items` in the rows of section `key` as they show, as many as it had.
+    func repaint(section key: String, _ items: [Item]) {
+        guard let at = rows.firstIndex(where: { $0.section.key == key }), rows[at].section.items.count == items.count else { return }
+        rows[at].section.items = items
+        paintVisibleRows()
     }
 
     @objc private func filesChanged() {
@@ -211,6 +280,7 @@ class PageController: TablePage {
             return took(PageAnswer(sections: given), appending: false)
         }
         if token != 0 { Core.shared.forget(token) }
+        stale = false
         waitsShown = libraryWaits
         guard Core.shared.isOpen else {
             finishRefresh()
@@ -253,10 +323,15 @@ class PageController: TablePage {
         if let code = a.error {
             if rows.isEmpty {
                 let said = Say.pageFailure(code, a.detail)
-                showEmpty(said.title, said.detail)
+                showEmpty(said.title, said.detail, step: (Say.tryAgain, { [weak self] in
+                    self?.empty.isHidden = true
+                    self?.reload()
+                }))
+                failed = true
             }
             return
         }
+        failed = false
         more = a.raw["more"] as? Bool ?? false
         if appending {
             // A next page with nothing in it (the list ended at a page's edge) leaves what is shown.
@@ -287,6 +362,7 @@ class PageController: TablePage {
         paintedCurrent = Core.shared.now.song?.id
         tableView.reloadData()
         tableView.layoutIfNeeded()
+        followDownloads()
     }
 
     // MARK: the hero
@@ -457,10 +533,18 @@ class PageController: TablePage {
 
     /// The list head's glyphs, the core's (`nori_ios_page_actions`): download, add to the queue, a mix's
     /// new draw, an artist's instant mix, an imported playlist's sync.
-    private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
+    private func headActs(_ head: [String: Any]) -> [[String: Int]]? {
         let flag: Int32 = head[kind == NORI_PAGE_PLAYLIST ? "imported" : "refreshable"] as? Bool == true ? 1 : 0
+        return takenJSON(arg.withCString { nori_ios_page_actions(list, kind, flag, $0) }) as? [[String: Int]]
+    }
+
+    /// What the head's glyphs were drawn from.
+    private var actsShown: [[String: Int]] = []
+
+    private func actionGlyphs(_ head: [String: Any]) -> [UIView] {
         let (kind, arg, list) = (self.kind, self.arg, self.list)
-        guard let lines = takenJSON(arg.withCString { nori_ios_page_actions(list, kind, flag, $0) }) as? [[String: Int]] else { return [] }
+        actsShown = headActs(head) ?? []
+        let lines = actsShown
         return lines.compactMap { line -> UIView? in
             let b: GlyphButton
             switch line["a"] {
@@ -611,10 +695,9 @@ class PageController: TablePage {
     }
 
     @objc private func favoritesChanged() {
-        // A plugin's Artists and Albums are the account's subscriptions and saved releases: a like changes
-        // which it lists.
-        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY || kind == NORI_PAGE_ARTISTS || kind == NORI_PAGE_ALBUMS {
-            reload()
+        // The pages that list favorites or go by them. Any other keeps its rows and where it was scrolled to.
+        if kind == NORI_PAGE_STARRED || kind == NORI_PAGE_HOME || kind == NORI_PAGE_LIBRARY || (kind == NORI_PAGE_ALBUMS && arg == NORI_ALBUMS_FAVORITES) {
+            refresh()
         } else {
             paintVisibleRows()
         }
@@ -626,7 +709,7 @@ class PageController: TablePage {
         for path in tableView.indexPathsForVisibleRows ?? [] {
             guard rows.indices.contains(path.section), rows[path.section].layout == .list,
                   let cell = tableView.cellForRow(at: path) as? ItemCell else { continue }
-            let item = rows[path.section].section.items[path.row]
+            let item = marked(rows[path.section].section.items[path.row])
             cell.show(item, numbered: numbered, current: isCurrent(item), look: look, featured: kind == NORI_PAGE_SEARCH && rows[path.section].section.key == "top")
         }
     }
@@ -750,7 +833,7 @@ class PageController: TablePage {
             return cell
         case .list:
             let cell = tableView.dequeueReusableCell(withIdentifier: ItemCell.id, for: indexPath) as! ItemCell
-            let item = r.section.items[indexPath.row]
+            let item = marked(r.section.items[indexPath.row])
             cell.show(item, numbered: numbered, current: isCurrent(item), look: look, featured: kind == NORI_PAGE_SEARCH && r.section.key == "top")
             return cell
         }
@@ -901,6 +984,7 @@ class PageController: TablePage {
                     self.tableView.reloadRows(at: [indexPath], with: .none)
                 default:
                     nori_ios_download_list(list, index)
+                    NotificationCenter.default.post(name: .noriDownloads, object: nil)
                 }
                 done(true)
             }

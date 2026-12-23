@@ -42,7 +42,7 @@ struct Item {
     /// In a jam's queue: who asked for the song, where someone did.
     let by: String
     /// A song's download mark (`dl`): 0 none, 1 on its way, 2 downloaded.
-    let download: Int
+    var download: Int
     let downloadFailure: (kind: Int32, detail: String?)?
 
     init(_ d: [String: Any]) {
@@ -85,7 +85,7 @@ struct Item {
 struct Section {
     let key: String
     let grid: Bool
-    let items: [Item]
+    var items: [Item]
     /// A source's own title for it (its feed's shelves, an artist's shelf); empty: the key's words.
     var title = ""
     /// The section as answered, for what only some carry (an artist shelf's `artistId`, a release's `kind`).
@@ -323,6 +323,8 @@ extension Notification.Name {
     static let noriPlaylists = Notification.Name("noriPlaylists")
     /// Downloads were removed: pages showing them read again.
     static let noriDownloads = Notification.Name("noriDownloads")
+    /// The device has a network again: what could not be read is asked for once more.
+    static let noriNetworkBack = Notification.Name("noriNetworkBack")
     /// A session opened.
     static let noriOpened = Notification.Name("noriOpened")
     /// The account's other devices changed (remote control): read them again.
@@ -461,6 +463,14 @@ final class Core {
         let t = token ?? self.token()
         pages[t] = answer
         arg.withCString { nori_ios_read(t, kind, $0) }
+        return t
+    }
+
+    /// The search field holds `query`: `answer` gets what the index has for it, if anything.
+    func typed(_ query: String, answer: @escaping (PageAnswer) -> Void) -> UInt64 {
+        let t = token()
+        pages[t] = answer
+        query.withCString { nori_ios_search_typed(t, $0) }
         return t
     }
 
