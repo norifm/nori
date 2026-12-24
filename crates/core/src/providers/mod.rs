@@ -284,8 +284,8 @@ const SYNCED_AT: &str = "index.synced_at";
 const SYNCED_STATE: &str = "index.synced_state";
 /// The music folders the index's last full sync read, as the profile names them; none for all of them.
 const SYNCED_FOLDERS: &str = "index.synced_folders";
-/// Whether the index's last full sync was given any album: not every server lists its library to one, and the
-/// index holds only what was browsed of those.
+/// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
+/// not every server gives its whole library to one.
 const SYNCED_ALBUMS: &str = "index.synced_albums";
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
 const STATE_CHECKED: &str = "index.state_checked_ms";
@@ -1451,11 +1451,25 @@ impl Client {
         if let Some(state) = before.as_ref().and_then(LibraryState::text) {
             self.core.kv_put(SYNCED_STATE, &state);
             self.core.kv_put(SYNCED_FOLDERS, &folders);
-            self.core.kv_put(SYNCED_ALBUMS, if synced.albums > 0 { "1" } else { "0" });
+            match self.lists_as_indexed().await {
+                Ok(same) => self.core.kv_put(SYNCED_ALBUMS, if same { "1" } else { "0" }),
+                Err(_) => crate::db::kv_delete(&self.core.db.lock(), SYNCED_ALBUMS)?,
+            }
             self.core.kv_put(SYNCED_AT, &crate::db::now_ms().to_string());
         }
         self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(synced)
+    }
+
+    /// Whether the source lists as many albums as the index now holds: a server's search, which a sync reads,
+    /// need not find all of what its album pages show. One small request: the last of them, and none after it.
+    pub(crate) async fn lists_as_indexed(&self) -> NetResult<bool> {
+        let albums = self.core.index_size()?.albums as i32;
+        if albums == 0 || !self.core.rules().indexed {
+            return Ok(false);
+        }
+        let last = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: albums - 1, genre: None };
+        Ok(self.read_now_parts(last, None).await?.albums().len() == 1)
     }
 
     /// The music folders the profile reads, the same for the same ones in any order.

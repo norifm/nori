@@ -916,6 +916,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// A sync asks whether the server's own list ends where the index does: one that finds a single album to
+    /// a search and lists many more is asked for its pages.
+    #[test]
+    fn a_sync_tells_whether_the_server_lists_the_albums_it_gave() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let same = |listed: &str| {
+            wire.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{listed}]}}}}}}"#));
+            block(c.lists_as_indexed()).unwrap()
+        };
+        assert!(!block(c.lists_as_indexed()).unwrap(), "nothing indexed");
+        assert!(wire.asked().is_empty(), "nothing to ask of");
+        let album = |id: &str| crate::Album { id: id.into(), name: id.into(), ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &[], &[album("a"), album("b")], &[]).unwrap();
+        assert!(same(r#"{"id":"b","name":"b"}"#), "the last of both");
+        assert!(wire.asked().last().unwrap().contains("offset=1"));
+        assert!(!same(""), "the server lists fewer");
+        assert!(!same(r#"{"id":"b","name":"b"},{"id":"c","name":"c"}"#), "or more");
+    }
+
     /// Playing an artist asks a server for none of the albums the index holds whole, and with the server
     /// out of reach plays what the index has, asking it once, not once an album.
     #[test]
