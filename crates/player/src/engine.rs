@@ -596,7 +596,7 @@ struct DrumInput {
 
 /// How much of a song with a part held back a turn mixes: telling a singer from the band takes seconds of audio before the
 /// first sample, and a slow browser's worker has half a second to hand audio over in.
-const HELD_TURN_US: i64 = 400_000;
+const HELD_TURN_US: i64 = 200_000;
 
 /// Runs of [`DrumInput::paces`] kept: past it the last ones blend.
 const PACES: usize = 256;
@@ -2953,12 +2953,12 @@ mod tests {
             while at < song.len() {
                 e.begin_turn();
                 turns += 1;
-                assert!(turns < 100);
+                assert!(turns < 200);
                 while at < song.len() && !e.spent() {
                     at += e.handle_buffer(&mut d, &mut h, &song[at..(at + step).min(song.len())], 3_000_000 + FMT.us(at)).1;
                 }
                 let now = e.mixer.as_ref().unwrap().0.heard_ahead();
-                assert!(now - read <= RATE as u64 / 2, "{} frames in a turn", now - read);
+                assert!(now - read <= 3 * RATE as u64 / 10, "{} frames in a turn", now - read);
                 read = now;
             }
             assert!(turns > 10 && !e.holds_a_part());

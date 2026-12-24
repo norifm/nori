@@ -47,24 +47,27 @@ and a short song.
 cargo test -j4 -p nori-player --features neural-beats --lib automix::neural
 ```
 
-## The singer held back in a mix
+## The singer told from the band in a mix
 
 While the outgoing song still sings, a DJ's mix plays the incoming one without its singer. The
-[voice hold](../src/automix/voice.rs) does it live, on the spectrum the mixer reads ahead: a small recurrent
-network says for 64 bands, 43 times a second, how much of each is music.
+[runner](../src/automix/solo.rs) does it live, on the spectrum the mixer reads ahead. The network hears
+two seconds of 41 bands at a time, middle and sides, and a quarter of a second of what is to come. Its layers go
+along time and across the bands in turns, and say for every bin what of it is the singer's.
 
-`mute.weights` holds its 355,000 signed bytes, with a scale for each output of a matrix. It was trained on
-the 100 training songs of MUSDB18 and 2,533 more songs that a large separation model had split. On the 50
-test songs it takes the voice down by 12 dB and the music by 3 (its gains to the power of three; the mixer
-uses four). On 45 test mixes the rhythm model hears someone sing in 57 percent of that part of the songs,
-and in 5 percent once they went through it. Where a verse is little more than its voice, little is left.
+`solo.weights` holds its 4.8 million signed bytes, with a scale for each output of a matrix. The web fetches
+the file for the first mix that would go by it. Every other client has it in the program. Until it has come, and
+on an Android phone whose processor cannot multiply bytes, mixes do without.
 
-The same network turned round leaves only the singer: over the next song's band as the outgoing one
-ends, or over the outgoing band before the next song's own comes in. On 12 of the test songs it takes the
-music down by 8 dB for 1 dB of the voice.
+The mix needs 3.3 seconds of the incoming song before its first sample. The engine reads them as
+the song arrives and mixes a fifth of a second at a time, so that a slow browser keeps playing. With the singer
+held the engine takes 5 percent of a fast core of a Galaxy S21 FE, and 22 percent of a slow one.
 
-It takes under 1 percent of a core of a Galaxy S21 FE, only while a song is taken apart. Measure it here:
+The file and the shape, size and share taken out in the runner belong together. To check a new one, put the exporter's
+`solo.input.f32` and `solo.output.f32` of 18 seconds of a song in a folder and compare:
 
 ```sh
-cargo test --release -j4 -p nori-player --features voice-mute --lib automix::voice -- --ignored --nocapture
+SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute --lib \
+  automix::solo::tests::files -- --ignored --nocapture
 ```
+
+Where somebody sings, the difference should be more than 40 dB under the voice.

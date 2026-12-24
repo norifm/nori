@@ -17,7 +17,7 @@ use super::narrow;
 
 /// The trained network: a file of this many bytes. The web fetches it once a mix would go by it (`web/src/worker.ts`), for
 /// nobody else to wait for it; every other client has it in the program.
-const SIZE: usize = 5_274_496;
+const SIZE: usize = 5_268_608;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 static WEIGHTS: &[u8; SIZE] = include_bytes!("../../models/solo.weights");
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -45,8 +45,16 @@ fn weights() -> Option<&'static [u8]> {
     return FETCHED.get().map(|x| &x[..]);
 }
 
-/// Whether a singer can be told from the band by now.
+/// Whether a singer can be told from the band by now, and as fast as the song plays. A phone whose processor has no products
+/// of bytes takes six times as long: more than all of a small core, where its audio may well be made.
 pub(super) fn ready() -> bool {
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    if !narrow::available() {
+        return false;
+    }
+    if cfg!(all(target_os = "android", target_arch = "arm")) {
+        return false;
+    }
     let ready = weights().is_some();
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     if !ready {
@@ -55,7 +63,7 @@ pub(super) fn ready() -> bool {
     ready
 }
 
-const SHAPE: Shape = Shape { hidden: 64, inner: 82, layers: 5 };
+const SHAPE: Shape = Shape { hidden: 72, inner: 64, layers: 6 };
 
 /// Frames of the transform in one step of the network.
 const PATCH: usize = 2;
@@ -82,7 +90,7 @@ const FOLLOWS: f32 = 0.2;
 const QUIET: f32 = 1e-3;
 /// Of the voice that is taken out. The network is a little shy, and what is left of a singer is heard more than what is
 /// missing of the music: on test songs the singer goes down by 8 dB more for 0.3 dB of the music.
-const TAKEN: f32 = 1.2;
+const TAKEN: f32 = 1.1;
 
 struct Shape {
     /// What a layer along time remembers of a band in one direction.
