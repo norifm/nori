@@ -151,16 +151,9 @@ fn transition_effects_are_prepared_with_the_plan() {
         let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
         switch + mixed.iter().filter(|&&(i, _)| i < 8).map(|&(_, a)| a).sum::<u64>()
     };
-    for part in [crate::types::Part::Drums, crate::types::Part::Voice, crate::types::Part::Band] {
+    for part in [crate::types::Part::Drums, crate::types::Part::Voice] {
         assert_eq!(at_start(&effects(part)), at_start(&plain), "{part:?}");
     }
-    // The old band taken out ahead of the mix, from its start to its end.
-    let alone = TransitionPlan { singer_stays: Some(crate::types::SingerStays { at_ms: 1_000, len_ms: 60 }), ..plain.clone() };
-    let all = |t: &TransitionPlan| {
-        let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
-        switch + mixed.iter().map(|&(_, a)| a).sum::<u64>()
-    };
-    assert_eq!(all(&alone), all(&plain));
 }
 
 #[test]

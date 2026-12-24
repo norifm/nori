@@ -96,7 +96,7 @@ pub fn adopt(nori: &TransitionPlan, p: Proposal, out_ms: i64, in_ms: i64, max_te
     t.fader_ride = None;
     t.room_tail_ms = 0;
     t.opening = None;
-    (t.out_loop, t.in_loop, t.vocal_duck, t.highs_in, t.held_back, t.singer_stays) = (None, None, None, None, None, None);
+    (t.out_loop, t.in_loop, t.vocal_duck, t.highs_in, t.held_back) = (None, None, None, None, None);
     t.in_rates.clear();
     t.out_rates.clear();
     if p.kind == Proposed::Gapless {

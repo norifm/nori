@@ -1,5 +1,5 @@
-//! A singer taken out of a song as it plays, or left as all of it: the incoming song without its voice for as long as the
-//! outgoing one still sings ([`Part::Voice`](crate::types::Part)), or a voice alone over the other song's band.
+//! A singer taken out of a song as it plays: the incoming song without its voice for as long as the outgoing one still
+//! sings ([`Part::Voice`](crate::types::Part)).
 //!
 //! Nori's own network hears two seconds of the spectrum at a time and a quarter of a second of what is to come, in 41 bands
 //! of the middle and of the sides, and says for every bin of every frame what of it is the singer's. Its layers follow the
@@ -412,20 +412,12 @@ enum Job {
     Add(usize, usize),
     /// One channel from band to band, at every step.
     Tell(usize, usize),
-    /// What of a band is the singer's, let through or taken out of its frames.
+    /// What of a band is the singer's, taken out of its frames.
     Mask(usize),
-}
-
-/// What is let through of a song.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Keeps {
-    Band,
-    Singer,
 }
 
 pub(crate) struct Solo {
     frames: Frames,
-    keeps: Keeps,
     network: Arc<Network>,
     jobs: Vec<(Job, usize)>,
     /// The next of them, products done of this block and of all of it.
@@ -450,23 +442,21 @@ pub(crate) struct Solo {
     /// Rows for the products of one band or channel.
     rows: [Vec<f32>; 2],
     rounded: Rounded,
-    front: Front,
 }
 
 impl Solo {
     /// None where the network is not [`ready`].
-    pub fn new(rate: f64, ch: usize, keeps: Keeps) -> Option<Self> {
-        Some(Self::with(rate, ch, keeps, Network::shared()?))
+    pub fn new(rate: f64, ch: usize) -> Option<Self> {
+        Some(Self::with(rate, ch, Network::shared()?))
     }
 
-    fn with(rate: f64, ch: usize, keeps: Keeps, network: Arc<Network>) -> Self {
+    fn with(rate: f64, ch: usize, network: Arc<Network>) -> Self {
         let frames = Frames::new(rate, ch, LOOK);
         let hidden = network.hidden;
         let jobs: Vec<_> = network.jobs().map(|j| (j, network.cost(j))).collect();
         let rounded = network.matrices().map(Matrix::room).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let rows = network.matrices().map(|m| m.inputs.max(m.outputs)).max().unwrap_or(0) * STEPS;
         Solo {
-            keeps,
             all: jobs.iter().map(|j| j.1).sum(),
             next: jobs.len(),
             jobs,
@@ -487,7 +477,6 @@ impl Solo {
                 #[cfg(target_arch = "aarch64")]
                 bytes: vec![0; rounded.1],
             },
-            front: Front::new(44_100.0 / 512.0),
             network,
             frames,
         }
@@ -507,24 +496,18 @@ impl Solo {
         self.frames.clear();
         self.kept.iter_mut().for_each(|x| x.fill(0.0));
         (self.next, self.heard, self.from, self.loud) = (self.jobs.len(), 0, 0, 0.0);
-        self.front.clear();
     }
 
     pub fn rescale(&mut self, gain: f32) {
         self.frames.rescale(gain);
         self.loud *= gain;
-        self.front.rescale(gain);
     }
 
-    /// Takes a frame of the song in and gives the one [`Solo::delay`] before it, without its voice or down to it.
+    /// Takes a frame of the song in and gives the one [`Solo::delay`] before it, without its voice.
     #[inline]
     pub fn run(&mut self, frame: &mut [f64]) {
         if self.frames.feed(frame) {
             self.work();
-            if self.keeps == Keeps::Singer {
-                let up = self.front.gain(self.heard % (LOOK + 1));
-                self.frames.earlier_mut(LOOK).flatten().for_each(|x| *x *= up);
-            }
             self.frames.put();
         }
     }
@@ -559,7 +542,6 @@ impl Solo {
             let (left, right) = (self.frames.earlier(0, self.ago(i)), self.frames.earlier(right, self.ago(i)));
             // The same over middle and sides as over left and right.
             power += left.iter().zip(right).take(BINS).map(|(l, r)| l.norm_sqr() + r.norm_sqr()).sum::<f32>();
-            self.front.power[(self.from + i) % (LOOK + 1)] = [0.0; 2];
         }
         let now = power / (2 * BINS * STEPS * PATCH) as f32;
         let begun = self.loud * self.per_full > QUIET;
@@ -661,20 +643,15 @@ impl Solo {
         }
     }
 
-    /// Takes the voice out of a band of the block's frames, or everything else, now that the masks are known.
+    /// Takes the voice out of a band of the block's frames, now that the masks are known.
     fn mask(&mut self, b: usize) {
         let Some((first, bins)) = bands().nth(b) else { return };
         for i in 0..BLOCK * PATCH {
             let row = &self.rows[0][i / PATCH * PER_BIN * bins..][..PER_BIN * bins];
             let at = i % PATCH * 2;
-            let keeps = self.keeps;
-            let of = |x: &[f32; 4]| {
-                let voice = Complex32::new(x[at], x[at + 1]);
-                if keeps == Keeps::Singer { voice } else { Complex32::new(1.0, 0.0) - voice * TAKEN }
-            };
+            let of = |x: &[f32; 4]| Complex32::new(1.0, 0.0) - Complex32::new(x[at], x[at + 1]) * TAKEN;
             let masks = row.as_chunks::<PER_BIN>().0.iter().map(|x| [of(x.first_chunk().expect("four")), of(x.last_chunk().expect("four"))]);
-            let (ago, counts) = (self.ago(i), self.keeps == Keeps::Singer);
-            let power = &mut self.front.power[(self.from + i) % (LOOK + 1)];
+            let ago = self.ago(i);
             let mut channels = self.frames.earlier_mut(ago).map(|x| x.get_mut(first..).unwrap_or_default());
             let (Some(left), right) = (channels.next(), channels.next()) else { return };
             // One channel alone is all middle, and so is what a third one has.
@@ -682,66 +659,13 @@ impl Solo {
                 x.iter_mut().zip(masks.clone()).for_each(|(x, [middle, _])| *x *= middle);
             }
             let mut right = right.map(|x| x.iter_mut());
-            for ((l, [middle, sides]), k) in left.iter_mut().zip(masks).zip(first..) {
+            for (l, [middle, sides]) in left.iter_mut().zip(masks) {
                 let mut same = *l;
                 let r = right.as_mut().and_then(Iterator::next).unwrap_or(&mut same);
-                let counted = |l: Complex32, r: Complex32| if counts && k >= FRONT_FROM_BIN { l.norm_sqr() + r.norm_sqr() } else { 0.0 };
-                power[1] += counted(*l, *r);
                 let (m, s) = ((*l + *r) * middle * 0.5, (*l - *r) * sides * 0.5);
                 (*l, *r) = (m + s, m - s);
-                power[0] += counted(*l, *r);
             }
         }
-    }
-}
-
-/// Keeps a singer alone in front of another song's band: about as far under the song it is taken from, whatever the
-/// recording, and as loud all along.
-struct Front {
-    /// The singer's power and the whole song's in each frame that is yet to play.
-    power: Vec<[f32; 2]>,
-    /// The same, followed, and the most of late.
-    now: [f32; 2],
-    most: [f32; 2],
-    up: f32,
-    follow: f32,
-    fade: f32,
-}
-
-/// Where a voice is wanted against its song without the bass, dB, the most it is turned up for it, and how fast.
-const FRONT_DB: f32 = -3.0;
-const FRONT_UP_DB: f32 = 6.0;
-const FRONT_DB_A_SECOND: f32 = 4.0;
-/// The first bin counted, about 270 Hz: a bass says nothing of how loud a voice is.
-const FRONT_FROM_BIN: usize = 13;
-
-impl Front {
-    fn new(frames_a_second: f32) -> Self {
-        let step = |s: f32| 1.0 - (-1.0 / (s * frames_a_second)).exp();
-        Front { power: vec![[0.0; 2]; LOOK + 1], now: [0.0; 2], most: [0.0; 2], up: 0.0, follow: step(0.3), fade: step(6.0) }
-    }
-
-    fn clear(&mut self) {
-        self.power.fill([0.0; 2]);
-        (self.now, self.most, self.up) = ([0.0; 2], [0.0; 2], 0.0);
-    }
-
-    fn rescale(&mut self, gain: f32) {
-        self.power.iter_mut().chain([&mut self.now, &mut self.most]).flatten().for_each(|x| *x *= gain * gain);
-    }
-
-    /// What the singer is turned up by in the frame kept at `at`.
-    fn gain(&mut self, at: usize) -> f32 {
-        for (i, x) in self.power[at].into_iter().enumerate() {
-            self.now[i] += self.follow * (x - self.now[i]);
-            self.most[i] = self.now[i].max(self.most[i] + self.fade * (self.now[i] - self.most[i]));
-        }
-        if self.most[0] > 0.0 {
-            let wanted = (FRONT_DB - 10.0 * (self.most[0] / self.most[1]).log10()).clamp(0.0, FRONT_UP_DB);
-            let a_step = FRONT_DB_A_SECOND * self.follow * 0.3;
-            self.up += (wanted - self.up).clamp(-a_step, a_step);
-        }
-        10f32.powf(self.up / 20.0)
     }
 }
 
@@ -782,7 +706,7 @@ mod tests {
     fn what_is_kept_whole_is_not_changed() {
         let song = |i: usize| [0.4 * (i as f64 * 0.031).sin() + 0.2 * (i as f64 * 0.21).sin(), 0.3 * (i as f64 * 0.05).sin()];
         for ch in [1, 2] {
-            let mut solo = Solo::new(44_100.0, ch, Keeps::Band).unwrap();
+            let mut solo = Solo::new(44_100.0, ch).unwrap();
             let delay = solo.delay();
             assert_eq!(delay, 2048 + 278 * 512);
             let mut wrong = 0f64;
@@ -803,7 +727,7 @@ mod tests {
     #[test]
     fn silence_before_a_song_changes_nothing() {
         let held = |silence: usize| {
-            let mut solo = Solo::new(44_100.0, 2, Keeps::Band).unwrap();
+            let mut solo = Solo::new(44_100.0, 2).unwrap();
             let silence = silence * 2 * BLOCK * 512;
             let mut power = 0.0;
             for i in 0..silence + solo.delay() + 4 * 44_100 {
@@ -826,7 +750,7 @@ mod tests {
     fn scale_changes_nothing() {
         let song = &example()[..160_000];
         let made = |full: f64, at: usize| {
-            let mut solo = Solo::new(44_100.0, 2, Keeps::Singer).unwrap();
+            let mut solo = Solo::new(44_100.0, 2).unwrap();
             solo.full_scale(full);
             let mut out = Vec::new();
             for i in 0..song.len() + solo.delay() {
@@ -852,7 +776,7 @@ mod tests {
 
     #[test]
     fn silence_and_nonsense_stay_finite() {
-        let mut solo = Solo::new(48_000.0, 2, Keeps::Singer).unwrap();
+        let mut solo = Solo::new(48_000.0, 2).unwrap();
         for i in 0..400_000 {
             let mut frame = if i % 9_001 == 0 { [f64::NAN, 1e300] } else { [0.0, 0.0] };
             solo.run(&mut frame);
@@ -864,7 +788,7 @@ mod tests {
     #[test]
     fn any_format_plays() {
         for (rate, ch) in [(22_050.0, 1), (96_000.0, 2), (48_000.0, 6)] {
-            let mut solo = Solo::new(rate, ch, Keeps::Band).unwrap();
+            let mut solo = Solo::new(rate, ch).unwrap();
             let mut power = [0.0; 2];
             for i in 0..solo.delay() + rate as usize {
                 let v = 0.3 * (i as f64 / rate * 60.0 * std::f64::consts::TAU).sin();
@@ -894,7 +818,7 @@ mod tests {
             let (input, want) = (read("solo.input.f32"), read("solo.output.f32"));
             let song: Vec<[f64; 2]> = (0..input.len() / 2).map(|i| [input[i], input[input.len() / 2 + i]].map(f64::from)).collect();
             for (kind, network) in [("bytes", quick.clone()), ("rows", Arc::new(Network::read(WEIGHTS, &SHAPE, false)))] {
-                let mut solo = Solo::with(44_100.0, 2, Keeps::Band, network);
+                let mut solo = Solo::with(44_100.0, 2, network);
                 let begun = std::time::Instant::now();
                 let got = voice(&mut solo, &song);
                 let took = begun.elapsed().as_secs_f64() / (song.len() + solo.delay()) as f64 * 44_100.0;

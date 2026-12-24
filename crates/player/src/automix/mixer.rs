@@ -9,7 +9,7 @@
 
 use super::drums::DrumHold;
 #[cfg(any(test, feature = "voice-mute"))]
-use super::solo::{Keeps, Solo};
+use super::solo::Solo;
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
 use crate::types::{DeckEq, FadeCurve, Opening, Part, TransitionPlan, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
@@ -34,9 +34,7 @@ const DRUMS_IN_MS: f64 = 30.0;
 const VOICE_IN_MS: f64 = 400.0;
 /// And from itself to its band just before that singer begins.
 const VOICE_OUT_MS: f64 = 200.0;
-/// A band comes in with its first hit.
-const BAND_IN_MS: f64 = 60.0;
-/// A singer or band told apart crosses in from the song over this long where a mix starts or is landed in. What tells
+/// A band told from its singer crosses in from the song over this long where a mix starts or is landed in. What tells
 /// them apart has read seconds ahead by then, so this is only against a click.
 const APART_IN_MS: f64 = 20.0;
 /// Frames of the held song made at a time.
@@ -1259,8 +1257,6 @@ enum Hold {
     Drums(DrumHold),
     #[cfg(any(test, feature = "voice-mute"))]
     Voice(Solo),
-    #[cfg(any(test, feature = "voice-mute"))]
-    Band(Solo),
 }
 
 impl Hold {
@@ -1269,11 +1265,9 @@ impl Hold {
         match part {
             Part::Drums => Some(Hold::Drums(DrumHold::new(rate, ch))),
             #[cfg(any(test, feature = "voice-mute"))]
-            Part::Voice => Solo::new(rate, ch, Keeps::Band).map(Hold::Voice),
-            #[cfg(any(test, feature = "voice-mute"))]
-            Part::Band => Solo::new(rate, ch, Keeps::Singer).map(Hold::Band),
+            Part::Voice => Solo::new(rate, ch).map(Hold::Voice),
             #[cfg(not(any(test, feature = "voice-mute")))]
-            Part::Voice | Part::Band => None,
+            Part::Voice => None,
         }
     }
 
@@ -1282,8 +1276,6 @@ impl Hold {
             Hold::Drums(_) => Part::Drums,
             #[cfg(any(test, feature = "voice-mute"))]
             Hold::Voice(_) => Part::Voice,
-            #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Band(_) => Part::Band,
         }
     }
 
@@ -1291,7 +1283,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.delay(),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) | Hold::Band(h) => h.delay(),
+            Hold::Voice(h) => h.delay(),
         }
     }
 
@@ -1299,7 +1291,7 @@ impl Hold {
     fn covered(&self, rate: f64) -> usize {
         match self.part() {
             Part::Drums => self.delay(),
-            Part::Voice | Part::Band => (APART_IN_MS * rate / 1000.0).round() as usize,
+            Part::Voice => (APART_IN_MS * rate / 1000.0).round() as usize,
         }
     }
 
@@ -1308,7 +1300,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.restart(db),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) | Hold::Band(h) => h.clear(),
+            Hold::Voice(h) => h.clear(),
         }
     }
 
@@ -1316,14 +1308,14 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.clear(),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) | Hold::Band(h) => h.clear(),
+            Hold::Voice(h) => h.clear(),
         }
     }
 
     /// What its samples are at full scale.
     fn full_scale(&mut self, _full: f64) {
         #[cfg(any(test, feature = "voice-mute"))]
-        if let Hold::Voice(h) | Hold::Band(h) = self {
+        if let Hold::Voice(h) = self {
             h.full_scale(_full);
         }
     }
@@ -1332,7 +1324,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.rescale(gain),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) | Hold::Band(h) => h.rescale(gain),
+            Hold::Voice(h) => h.rescale(gain),
         }
     }
 
@@ -1341,7 +1333,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.run(frame),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) | Hold::Band(h) => h.run(frame),
+            Hold::Voice(h) => h.run(frame),
         }
     }
 }
@@ -1624,7 +1616,7 @@ impl Mixer {
         self.held_back = p.held_back.filter(|d| d.db < 0.0 && d.at_ms > 0).zip(self.hold.as_mut()).map(|(d, hold)| {
             hold.restart(d.db.max(-60.0));
             let end = frames(d.at_ms as f64).min(len);
-            let release = Span { start: end.saturating_sub(frames(match d.part { Part::Voice => VOICE_IN_MS, Part::Band => BAND_IN_MS, Part::Drums => DRUMS_IN_MS })), end };
+            let release = Span { start: end.saturating_sub(frames(match d.part { Part::Voice => VOICE_IN_MS, Part::Drums => DRUMS_IN_MS })), end };
             Holding { from: 0, read: 0, release }
         });
         // An incoming deck is filtered from where it comes in: heard whole before its sweep, it would thin as that starts.
@@ -1890,8 +1882,6 @@ impl Mixer {
             let mut held = [0f64; HELD_RUN * MAX_CHANNELS];
             let mut input = inc.chunks_exact(ch).skip((h.read - self.pos) as usize);
             let covered = hold.covered(self.rate) as f64;
-            // Its band is what is not to be heard yet, so the singer comes up from nothing.
-            let alone = hold.part() == Part::Band;
             while at < frames && self.pos < h.release.end {
                 let n = (frames - at).min(HELD_RUN).min((h.release.end - self.pos) as usize);
                 for (k, (frame, live)) in held.chunks_exact_mut(ch).zip(inc[at * ch..].chunks_exact(ch)).take(n).enumerate() {
@@ -1903,11 +1893,8 @@ impl Mixer {
                     let pos = self.pos + k as u64;
                     // The two signals share phase, so the weights must sum to one throughout.
                     let warm = (pos - h.from) as f64 / covered;
-                    if alone && warm < 1.0 {
-                        frame.iter_mut().for_each(|y| *y *= warm);
-                    }
-                    if !alone && (warm < 1.0 || pos < self.hold_enters.end) || pos >= h.release.start {
-                        let dry = if alone { 0.0 } else { (1.0 - warm).max(1.0 - self.hold_enters.progress(pos)) }.max(h.release.progress(pos));
+                    if warm < 1.0 || pos < self.hold_enters.end || pos >= h.release.start {
+                        let dry = (1.0 - warm).max(1.0 - self.hold_enters.progress(pos)).max(h.release.progress(pos));
                         for (y, &x) in frame.iter_mut().zip(live) {
                             *y += dry * (load(x) - *y);
                         }
@@ -2482,7 +2469,6 @@ mod tests {
             bass_swap: None,
             highs_in: None,
             held_back: None,
-            singer_stays: None,
             low_pass: None,
             high_pass: None,
             echo: None,
@@ -3274,48 +3260,46 @@ mod tests {
         assert!(rms(&late[..2048]) > 0.10 && late[2 * 48000..] == whole[3 * 48000..]);
     }
 
-    /// A singer, or the band, is gone from the first moment, landed in or not: only a click's worth of the song itself is
-    /// heard. However the song arrives, and however much of it was heard ahead.
+    /// A singer is gone from the first moment, landed in or not: only a click's worth of the song itself is heard,
+    /// however the song arrives and however much of it was heard ahead.
     #[test]
     fn a_singer_held_back_is_gone_at_once() {
         let mut p = plan();
         p.duration_ms = 4000;
         (p.out_fade_start_ms, p.out_fade_end_ms, p.in_fade_start_ms, p.in_fade_end_ms) = (0, 0, 0, 0);
         let song: Vec<f32> = note_and_clicks(6 * 48000).0.iter().map(|x| 0.4 * x).collect();
-        for (part, keeps) in [(crate::types::Part::Voice, Keeps::Band), (crate::types::Part::Band, Keeps::Singer)] {
-            p.held_back = Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 2000, db: -24.0 });
-            for from in [0, 24_000] {
-                let song = &song[from..];
-                let mut solo = Solo::new(RATE, 1, keeps).unwrap();
-                solo.full_scale(1.0);
-                let delay = solo.delay();
-                let told: Vec<f64> = song[..delay + 80_000].iter().map(|&x| { let mut f = [f64::from(x)]; solo.run(&mut f); f[0] }).skip(delay).collect();
-                let mut m = Mixer::new(RATE as u32, 1);
-                m.configure(&p);
-                m.seek(from as u64);
-                let mut whole = vec![0f32; song.len()];
-                m.process(&mut whole, song);
-                let settled = (APART_IN_MS * RATE / 1000.0) as usize..2 * 48000 - from - (VOICE_IN_MS * RATE / 1000.0) as usize;
-                let off = settled.map(|i| (f64::from(whole[i]) - told[i]).abs()).fold(0.0, f64::max);
-                assert!(off < 1e-3, "{part:?} landed in at {from}: {off} from what was told apart");
-                // In pieces, with some of it heard ahead.
-                m.configure(&p);
-                m.seek(from as u64);
-                let bytes: Vec<u8> = song.iter().flat_map(|x| x.to_le_bytes()).collect();
-                for heard in [1000, 1000, 70_000, 200_000] {
-                    m.hear_ahead(&bytes[..4 * heard], Encoding::Float);
-                }
-                let (mut pieces, mut at) = (vec![0f32; song.len()], 0);
-                for len in [1usize, 63, 64, 65, 1000, 4096, 7].iter().cycle() {
-                    let to = (at + len).min(song.len());
-                    m.process(&mut pieces[at..to], &song[at..(to + m.lookahead_frames()).min(song.len())]);
-                    at = to;
-                    if at == song.len() {
-                        break;
-                    }
-                }
-                assert!(pieces == whole, "{part:?} landed in at {from}");
+        p.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Voice, from_ms: 0, at_ms: 2000, db: -24.0 });
+        for from in [0, 24_000] {
+            let song = &song[from..];
+            let mut solo = Solo::new(RATE, 1).unwrap();
+            solo.full_scale(1.0);
+            let delay = solo.delay();
+            let told: Vec<f64> = song[..delay + 80_000].iter().map(|&x| { let mut f = [f64::from(x)]; solo.run(&mut f); f[0] }).skip(delay).collect();
+            let mut m = Mixer::new(RATE as u32, 1);
+            m.configure(&p);
+            m.seek(from as u64);
+            let mut whole = vec![0f32; song.len()];
+            m.process(&mut whole, song);
+            let settled = (APART_IN_MS * RATE / 1000.0) as usize..2 * 48000 - from - (VOICE_IN_MS * RATE / 1000.0) as usize;
+            let off = settled.map(|i| (f64::from(whole[i]) - told[i]).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-3, "landed in at {from}: {off} from what was told apart");
+            // In pieces, with some of it heard ahead.
+            m.configure(&p);
+            m.seek(from as u64);
+            let bytes: Vec<u8> = song.iter().flat_map(|x| x.to_le_bytes()).collect();
+            for heard in [1000, 1000, 70_000, 200_000] {
+                m.hear_ahead(&bytes[..4 * heard], Encoding::Float);
             }
+            let (mut pieces, mut at) = (vec![0f32; song.len()], 0);
+            for len in [1usize, 63, 64, 65, 1000, 4096, 7].iter().cycle() {
+                let to = (at + len).min(song.len());
+                m.process(&mut pieces[at..to], &song[at..(to + m.lookahead_frames()).min(song.len())]);
+                at = to;
+                if at == song.len() {
+                    break;
+                }
+            }
+            assert!(pieces == whole, "landed in at {from}");
         }
     }
 

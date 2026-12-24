@@ -671,9 +671,6 @@ pub struct TransitionEngine {
     drum_input: DrumInput,
     /// Bytes of a song with a part held back still mixed in this turn ([`TransitionEngine::begin_turn`]).
     held_left: usize,
-    /// Takes the band out of the ending held, for the rate and channels it was made for.
-    #[cfg(any(test, feature = "voice-mute"))]
-    alone: Option<(Box<crate::automix::alone::Alone>, Format)>,
     loop_buf: Vec<u8>,
     /// The outgoing loop's seam ([`Seam`]).
     seam: Vec<u8>,
@@ -758,8 +755,6 @@ impl TransitionEngine {
             mixer: None,
             drum_input: DrumInput::default(),
             held_left: usize::MAX,
-            #[cfg(any(test, feature = "voice-mute"))]
-            alone: None,
             loop_buf: Vec::new(),
             seam: Vec::new(),
             out_stretch: None,
@@ -1049,10 +1044,6 @@ impl TransitionEngine {
             self.held_gain *= ratio;
             // All of it: a looped hold is read again, and so is the seam baked from it as the mix began.
             crate::pcm::scale(&mut self.tail[..held], out.encoding, ratio);
-            #[cfg(any(test, feature = "voice-mute"))]
-            if let Some((alone, _)) = &mut self.alone {
-                alone.rescale(ratio);
-            }
             if matches!(self.flight.phase, Phase::Mix { .. }) {
                 crate::pcm::scale(&mut self.seam, out.encoding, ratio);
             }
@@ -1338,10 +1329,6 @@ impl TransitionEngine {
             self.drum_input.paces.reserve(PACES);
             blocks += delay.div_ceil(MIX_BLOCK);
         }
-        #[cfg(any(test, feature = "voice-mute"))]
-        if p.mixer.singer_stays.is_some() && self.alone.as_ref().is_none_or(|(_, f)| *f != out) {
-            self.alone = crate::automix::alone::Alone::new(out.rate as f64, out.channels).map(|x| (Box::new(x), out));
-        }
         let keep = p.mixer.keep_pitch;
         if p.out_stretching() && !self.out_stretch.as_ref().is_some_and(|(_, k, f)| *k == keep && *f == out) {
             self.out_stretch = Some((ByteStretcher::new(out.rate, out.channels, keep), keep, out));
@@ -1545,15 +1532,6 @@ impl TransitionEngine {
                     if let Some(from) = self.flight.held_from_us {
                         self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
                     }
-                }
-                #[cfg(any(test, feature = "voice-mute"))]
-                if let Some((alone, _)) = self.alone.as_mut().filter(|(_, f)| *f == out) {
-                    let m = &p.mixer;
-                    let song = |wall: i64| frame_of_us(((m.out_song_ms(wall as f64) - m.out_song_ms(late as f64 / 1000.0)) * 1000.0) as i64);
-                    // A song heard whole up to a mix that comes late is let down to its singer, not cut to it.
-                    let least = if late > 0 && h.before == Before::Song { alone.let_down() } else { 1 };
-                    let goes = m.singer_stays.filter(|_| m.out_loop.is_none()).map(|s| (song(s.at_ms), (song(s.at_ms + s.len_ms) - song(s.at_ms)).max(least)));
-                    alone.start(goes, len / out.frame_bytes());
                 }
                 let m = self.ensure_mixer(out);
                 m.configure(&p.mixer);
@@ -1901,9 +1879,6 @@ impl TransitionEngine {
                 MixOut::Bent { read, frame, held, .. } => {
                     let mut c = self.take_pooled(bytes);
                     c.resize(bytes, 0);
-                    // The stretcher reads ahead of what it gives, by more as it takes over.
-                    let ahead = self.out_stretch.as_ref().map_or(0, |(st, ..)| st.latency_frames() + st.entry_frames());
-                    self.leave_the_singer(*read / fb + 2 * frames + ahead, out);
                     self.bent_out(&mut c, read, frame, len, *held, out);
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut c, src, out.encoding);
@@ -1914,7 +1889,6 @@ impl TransitionEngine {
                 }
                 MixOut::Once { read, .. } => {
                     let r = *read;
-                    self.leave_the_singer(r / fb + frames, out);
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut self.tail[r..r + bytes], src, out.encoding);
                     }
@@ -2002,16 +1976,6 @@ impl TransitionEngine {
         if let Some(g) = self.flight.out_glide.as_mut() {
             g.started = started;
         }
-    }
-
-    /// The ending held made ready up to frame `to` of it, down to its singer where the plan says so.
-    fn leave_the_singer(&mut self, to: usize, out: Format) {
-        #[cfg(any(test, feature = "voice-mute"))]
-        if let Some((alone, _)) = self.alone.as_mut().filter(|(_, f)| *f == out) {
-            alone.run(&mut self.tail, out.encoding, to);
-        }
-        #[cfg(not(any(test, feature = "voice-mute")))]
-        let _ = (to, out);
     }
 
     /// Copies looped outgoing audio from output frame `from_frame`, read through `held`; silence past the hold.
@@ -2605,10 +2569,6 @@ impl TransitionEngine {
         self.out_stretch = None;
         self.loop_in = Vec::new();
         self.stash = Vec::new();
-        #[cfg(any(test, feature = "voice-mute"))]
-        {
-            self.alone = None;
-        }
     }
 }
 
@@ -3911,31 +3871,6 @@ mod tests {
             let step = s[passed - 100..passed + RATE as usize / 2].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
             assert!(step < own, "pitch {keep_pitch}: a step of {step:.0} as the mix comes in, the tones' own at most {own:.0}");
         }
-    }
-
-    /// The same for a plan that takes the song down to its singer, come once its band should have gone: it goes over the
-    /// time the network needs to tell the two apart, and what is no singer fades with it.
-    #[test]
-    fn a_song_is_let_down_to_its_singer_where_the_plan_comes_late() {
-        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
-        e.configure(&mut d, &mut h, stream("a", FMT));
-        feed(&mut e, &mut d, &mut h, &sine(55.0, RATE, 1.5, 0), 0);
-        let mut p = fade("b", 1_000_000);
-        p.mixer.singer_stays = Some(crate::types::SingerStays { at_ms: 100, len_ms: 60 });
-        (p.mixer.out_fade_start_ms, p.mixer.out_fade_end_ms) = (1_900, 2_000);
-        h.plans.insert("a".into(), p);
-        e.replan(&mut h);
-        feed(&mut e, &mut d, &mut h, &sine(55.0, RATE, 1.5, RATE as usize * 3 / 2), 1_500_000);
-        assert!(h.log.iter().any(|l| l.contains("late hold")), "{:?}", h.log);
-        let passed = d.samples().len() / 2;
-        e.configure(&mut d, &mut h, stream("b", FMT));
-        e.handle_discontinuity(&mut d, &mut h);
-        feed(&mut e, &mut d, &mut h, &vec![0; RATE as usize * 3 * 4], 3_000_000);
-        let s: Vec<f64> = d.samples().iter().step_by(2).map(|&v| v as f64).collect();
-        let step = s[passed - 100..passed + RATE as usize / 2].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
-        assert!(step < 1.5 * 8000.0 * std::f64::consts::TAU * 55.0 / RATE as f64, "a step of {step:.0}");
-        let level = |from: usize| s[from..from + 4_000].iter().map(|v| v * v).sum::<f64>().sqrt();
-        assert!(level(passed + 1_000) > 0.6 * level(passed - 5_000) && level(passed + 15_000) < 0.1 * level(passed - 5_000));
     }
 
     #[test]

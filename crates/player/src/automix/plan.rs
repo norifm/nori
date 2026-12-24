@@ -24,7 +24,6 @@
 mod bridge;
 mod ear;
 mod moves;
-mod stems;
 mod warp;
 
 use moves::{Move, Pair};
@@ -85,7 +84,6 @@ fn blank(kind: TransitionKind, out_start: i64, in_start: i64, duration: i64, rea
         bass_swap: None,
         highs_in: None,
         held_back: None,
-        singer_stays: None,
         low_pass: None,
         high_pass: None,
         echo: None,
@@ -1771,14 +1769,6 @@ fn finish_move(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&Tra
 /// Seconds of the next song's singing that are not heard for it.
 fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> f64 {
     moves::clear_lead(p, a, b, s);
-    // What follows weighs both songs whole: not for one of which only the singer or the band is heard.
-    if stems::is_sung_over(p) {
-        return 0.0;
-    }
-    if let Some(over) = stems::sung_over(p, a, b, room, s) {
-        *p = over;
-        return 0.0;
-    }
     // Two songs on one beat hold each other up: a room to fill a rest in one of them is a pulsing haze over both, and a
     // fader moved for it opens a hole in the mix.
     let alone = s.style == MixStyle::Smooth || !p.kind.beat_matched();
@@ -2985,7 +2975,7 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
     // Where the beats parted: a window over the same stretch at the same places parts there too.
     let mut parted: Vec<&Window> = Vec::new();
     // What a window may be worth at most, however well it turns out to sound.
-    let most_of = |w: &Window| w.score - w.guess + if prof.layers && holds_singers(s) { SUNG_OVER_WORTH } else { 0.0 };
+    let most_of = |w: &Window| w.score - w.guess;
     for w in windows.iter().take(WINDOWS_TRIED) {
         if best.as_ref().is_some_and(|b| b.0 && b.1 >= most_of(w)) {
             // The rest are sorted by the same.
@@ -3003,9 +2993,6 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
         }
         match finish_window(a, b, room, s, &k, w, short_cause) {
             Ok(p) => {
-                let over = stems::sung_over(&p, a, b, room, s);
-                let special = over.is_some();
-                let p = over.unwrap_or(p);
                 let shared = shared_s(w.landing, a, b, prof);
                 let (shared, cut_s) = if room.loose { (loose_both_s(a, b), LOOSE_CUT_S) } else { (shared, 0.0) };
                 let (cut, overlap) = ((sung_cut_s(&p, a, s.style) - cut_s).max(0.0), (both_sing_s(&p, a, b, s) - shared).max(0.0));
@@ -3013,12 +3000,12 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
                 let words = if heard { 0.0 } else { word_cost(a, b, &p, cut, overlap) };
                 let sunk = (bridge::sag(&p, a, b).unwrap_or(0.0) - SAG_FREE).max(0.0);
                 let clean = cut <= 0.0 && overlap <= 0.0;
-                let most = w.score - w.guess + if special { SUNG_OVER_WORTH } else { 0.0 } - WARP_COST_PER_PCT * warp::strain_pct(&p) - if prof.layers { tempo_cost(&p) } else { 0.0 } - words - if room.loose { LOOSE_SAG_COST } else { SAG_COST } * sunk;
+                let most = w.score - w.guess - WARP_COST_PER_PCT * warp::strain_pct(&p) - if prof.layers { tempo_cost(&p) } else { 0.0 } - words - if room.loose { LOOSE_SAG_COST } else { SAG_COST } * sunk;
                 // How it is heard only ever costs: no need to work it out for one that is behind without.
                 if best.as_ref().is_some_and(|b| (clean, most) <= (b.0, b.1)) {
                     continue;
                 }
-                let side = if prof.layers && !special { heard_cost(a, b, &p, &k, w.dur, cut, s) } else { 0.0 };
+                let side = if prof.layers { heard_cost(a, b, &p, &k, w.dur, cut, s) } else { 0.0 };
                 let net = most - side;
                 if best.as_ref().is_none_or(|b| (clean, net) > (b.0, b.1 + 1e-9)) {
                     best = Some((clean, net, Matched { worth: net, shared_s: shared, cut_s, lands: matches!(w.landing, Landing::Drop | Landing::IntroEnd | Landing::Full | Landing::Voice), bars: w.dur / k.bar, ms: w.dur, plan: p }));
@@ -3113,9 +3100,6 @@ const MISSED_S: f64 = 5.0;
 const MISSED_COST: f64 = 2.0;
 /// More of its singing than this lost, seconds, is a line cut off, not the end of its last word.
 const LINE_LOST_S: f64 = 0.5;
-
-/// What one song's singer over the other's band is worth: what a mix is remembered for ([`stems`]).
-const SUNG_OVER_WORTH: f64 = 6.0;
 
 /// What a mix over a sung coda ([`sung_coda`]) is worth among the windows'.
 const SUNG_CODA_WORTH: f64 = 2.0;
@@ -7665,64 +7649,16 @@ mod tests {
     /// is not gone at full level.
     #[test]
     fn a_song_that_sings_to_its_end_comes_down_before_it() {
-        // Its singer over the other band would be out of tune: they stay with their own.
         let edge = |note: usize| Some(Edge { levels: vec![24; Edge::LEVELS], bass_percent: vec![50; Edge::LEVELS], harmony: (0..12).map(|n| f32::from(u8::from(n == note))).collect(), ..Edge::default() });
         let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, tail: edge(0), ..track(120.0) });
         let b = profiled(TrackAnalysis { vocal_start_ms: 40_000, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, head: edge(6), ..track(120.0) }, band);
         let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
-        assert!(p.kind.beat_matched() && p.singer_stays.is_none(), "{}", p.reason);
+        assert!(p.kind.beat_matched(), "{}", p.reason);
         let gains = super::super::mixer::deck_gains(&p);
         let last = p.wall_of_out_heard((a.vocal_end_ms - 300 - p.out_start_ms) as f64);
         let db = 20.0 * gains(last).0.log10();
         assert!((-13.0..=-3.0).contains(&db), "{db:.1} dB at its last word: {p:?}");
         assert!(20.0 * gains(last - 7_500.0).0.log10() >= -1.0, "{p:?}");
-    }
-
-    /// A line sung on into the next song's band: on the bar that band starts, the old one goes and its singer stays, alone,
-    /// up to the last word, and no other voice with it. A gentle mix never does that.
-    #[test]
-    fn the_old_singer_carries_on_over_the_new_beat() {
-        let edge = || Some(Edge { levels: vec![24; Edge::LEVELS], bass_percent: vec![50; Edge::LEVELS], ..Edge::default() });
-        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, tail: edge(), ..track(120.0) });
-        let b = profiled(TrackAnalysis { vocal_start_ms: 40_000, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, head: edge(), ..track(120.0) }, band);
-        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
-        let stays = p.singer_stays.expect(&p.reason);
-        let swap = p.bass_swap.expect("the bass changes hands");
-        let lands = stays.at_ms + stays.len_ms;
-        assert_eq!(lands, swap.at_ms + swap.len_ms);
-        let bar = (p.in_start_ms as f64 + p.in_song_ms(lands as f64) - 120.0) / 2_000.0;
-        assert!((bar - bar.round()).abs() < 0.03, "on a bar: {bar}");
-        let last = p.wall_of_out_heard((a.vocal_end_ms - p.out_start_ms) as f64);
-        assert!((4_000.0..=20_000.0).contains(&(last - lands as f64)), "{last} after {lands}");
-        let gains = super::super::mixer::deck_gains(&p);
-        assert!(gains(last).0 > 0.97 && gains(lands as f64 + 100.0).1 > 0.97, "{p:?}");
-        assert!(p.duration_ms >= p.out_fade_end_ms && p.low_pass.is_none() && p.out_tail.is_none(), "{p:?}");
-        assert_eq!(moves::lead_overlap(&p, &a, &b), 0.0);
-        assert!(plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).singer_stays.is_none());
-        assert!(plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: false, ..dj() }).singer_stays.is_none());
-        // Sung to the end of the file, with no more of it than there is; and no longer than a mix may be.
-        for (sung_to, most_s) in [(239_300, 40.0), (239_800, 40.0), (240_000, 40.0), (238_000, 14.0)] {
-            let a = sung_bars(TrackAnalysis { vocal_end_ms: sung_to, silence_end_ms: 240_000, ..a.clone() });
-            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: most_s, ..dj() });
-            assert!(p.out_start_ms as f64 + p.out_heard_ms(p.out_heard_until_ms()) <= 240_050.0, "{sung_to}: {p:?}");
-            assert!((p.duration_ms - p.in_delay_ms) as f32 <= most_s * 1_000.0 + 50.0, "{sung_to}: {p:?}");
-            assert!(p.out_fade_end_ms <= p.duration_ms && p.out_fade_start_ms < p.out_fade_end_ms, "{sung_to}: {p:?}");
-        }
-    }
-
-    /// The other way round: a song that sings from its start, after one that has sung its last, comes in with its singer
-    /// alone over the old band, and its own band drops in under it on a bar.
-    #[test]
-    fn the_new_singer_comes_first_over_the_old_beat() {
-        let edge = || Some(Edge { levels: vec![24; Edge::LEVELS], bass_percent: vec![50; Edge::LEVELS], ..Edge::default() });
-        let a = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 200_000, tail: edge(), ..track(120.0) }, band);
-        let b = sung_bars(TrackAnalysis { vocal_start_ms: 120 + 2_000, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, head: edge(), ..track(120.0) });
-        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
-        let held = p.held_back.expect(&p.reason);
-        assert!(held.part == crate::types::Part::Band && p.singer_stays.is_none(), "{}", p.reason);
-        let bar = (p.in_start_ms as f64 + p.in_song_ms(held.at_ms as f64) - 120.0) / 2_000.0;
-        assert!((bar - bar.round()).abs() < 0.03 && held.at_ms - p.in_fade_start_ms >= 4_000, "{bar}: {p:?}");
-        assert!(super::super::mixer::deck_gains(&p)(p.in_fade_end_ms as f64).1 > 0.97);
     }
 
     /// Two voices about as loud as each other are heard as a clash: a DJ's mix over a singer who goes on to the end is one
@@ -7780,7 +7716,8 @@ mod tests {
     }
 
     /// Nothing rings or echoes in a DJ's mix on one beat, whatever the two songs leave open: a room fed by the whole mix
-    /// is heard as a pulsing haze over it. And the old song keeps its level to its last word.
+    /// is heard as a pulsing haze over it. And every word of the old song is heard: let down slowly, it is less than
+    /// halfway down by the last one.
     #[test]
     fn a_mix_on_one_beat_is_the_two_songs_alone() {
         for (quiet, sung_to) in [(8, 0), (8, 234_000), (2, 236_000), (0, 238_000)] {
@@ -7791,7 +7728,8 @@ mod tests {
             assert!(p.reverb.is_none() && p.echo.is_none() && p.room_tail_ms == 0, "{p:?}");
             if sung_to > 0 {
                 let last = p.wall_of_out_heard((sung_to - p.out_start_ms) as f64);
-                assert!(last <= p.out_fade_start_ms as f64 + 1.0 || (p.out_fade_end_ms - p.out_fade_start_ms) <= MIN_FADE_MS && last <= p.out_fade_end_ms as f64 + 300.0, "its last word at {last:.0}: {p:?}");
+                let db = 20.0 * super::super::mixer::deck_gains(&p)(last - 300.0).0.log10();
+                assert!(db >= -6.0 || (p.out_fade_end_ms - p.out_fade_start_ms) <= MIN_FADE_MS && last <= p.out_fade_end_ms as f64 + 300.0, "its last word at {last:.0}, {db:.1} dB: {p:?}");
             }
         }
     }

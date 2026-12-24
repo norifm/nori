@@ -72,13 +72,7 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
             out *= held(swapped * (y / SWAP_HEARD).min(1.0));
             low_cut = (1.0 - swapped) * (x / SWAP_HEARD).min(1.0);
         }
-        // A singer alone is a part of a song only.
-        if m.singer_stays.is_some_and(|s| ms >= s.at_ms) {
-            out *= ALONE;
-        }
-        if m.held_back.is_some_and(|d| d.part == Part::Band && ms < d.at_ms) {
-            inc *= ALONE;
-        } else if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
+        if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
             inc *= held(low_cut) * held(1.0);
         } else {
             // The new bass can already lead while the vocal band is still
@@ -99,9 +93,6 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
     }
     (evidence > 1.5 * STEP as f64).then_some(best)
 }
-
-/// About how much of a song's power its singer is.
-const ALONE: f64 = 0.25;
 
 /// How far the band comes up out of a quiet pickup at a section
 /// marker. Require two seconds of music after it so an isolated
@@ -1249,19 +1240,6 @@ fn heard(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, to: i64) -> O
         let new = if t < m.in_delay_ms { 0.0 } else { y * y * head.power(entry).unwrap_or(0.0) * bass_remaining(m, t, x, bass) * ducked };
         (t, loud(old), loud(new))
     }).collect())
-}
-
-/// How loud the outgoing song is over the `len` ms before `at` ms of `m`, and the incoming one over as many from there, by
-/// their recordings, dB. None without levels.
-pub(super) fn levels_at(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, len: i64) -> Option<(f32, f32)> {
-    let mean = |levels: &Levels, from: i64, to: i64| {
-        let v: Vec<f64> = (from..to).step_by(STEP as usize).filter_map(|t| levels.power(t)).collect();
-        (!v.is_empty()).then(|| 10.0 * (v.iter().sum::<f64>() / v.len() as f64 + 1e-9).log10() as f32)
-    };
-    let (out, inc) = (|t: i64| m.out_start_ms + m.out_heard_ms(t as f64) as i64, |t: i64| m.in_start_ms + m.in_song_ms(t as f64) as i64);
-    let before = mean(&Levels::outro(a)?, out(at) - (len as f64 * m.out_ratio_at(at as f64)) as i64, out(at))?;
-    let after = mean(&Levels { start: 0, data: &b.head.as_ref()?.levels }, inc(at), inc(at + len))?;
-    Some((before, after))
 }
 
 fn power_of(db: f32) -> f64 {

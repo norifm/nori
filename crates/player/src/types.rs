@@ -410,8 +410,6 @@ pub enum Part {
     Drums,
     /// Its singer, while the outgoing one still sings: the song plays as an instrumental.
     Voice,
-    /// All but its singer, who comes in alone over the outgoing band.
-    Band,
 }
 
 /// A part of the incoming song held back. The crossfade to all of it ends at `at_ms` on the transition clock, including
@@ -425,15 +423,6 @@ pub struct HeldBack {
     pub from_ms: i64,
     pub at_ms: i64,
     pub db: f32,
-}
-
-/// The outgoing song down to its singer, who carries on over the incoming band: from `at_ms` on the transition clock, over
-/// `len_ms`, all the rest of it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SingerStays {
-    pub at_ms: i64,
-    pub len_ms: i64,
 }
 
 /// Echo on the outgoing deck. The delay follows the outgoing beat, a
@@ -815,9 +804,6 @@ pub struct TransitionPlan {
     /// Relative.
     #[cfg_attr(feature = "serde", serde(default))]
     pub held_back: Option<HeldBack>,
-    /// Relative.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub singer_stays: Option<SingerStays>,
     /// Relative. Low-pass sweep on the outgoing track.
     pub low_pass: Option<Sweep>,
     /// Relative. High-pass sweep on the outgoing track (DJ "filter open").
@@ -915,9 +901,6 @@ impl TransitionPlan {
             at(&mut d.from_ms);
             at(&mut d.at_ms);
         }
-        if let Some(d) = self.singer_stays.as_mut() {
-            at(&mut d.at_ms);
-        }
         for s in [self.low_pass.as_mut(), self.high_pass.as_mut(), self.in_low_pass.as_mut(), self.in_high_pass.as_mut()].into_iter().flatten() {
             at(&mut s.start_ms);
             at(&mut s.end_ms);
@@ -1006,7 +989,6 @@ impl TransitionPlan {
             bass_swap,
             highs_in,
             held_back,
-            singer_stays,
             low_pass,
             high_pass,
             echo,
@@ -1035,7 +1017,7 @@ impl TransitionPlan {
             && *opening == o.opening
             && *fader_ride == o.fader_ride && *room_tail_ms == o.room_tail_ms
             && (*bass_swap, *low_pass, *high_pass, *echo, *vocal_duck) == (o.bass_swap, o.low_pass, o.high_pass, o.echo, o.vocal_duck)
-            && (*in_loop, *bend, *highs_in, *held_back, *singer_stays) == (o.in_loop, o.bend, o.highs_in, o.held_back, o.singer_stays)
+            && (*in_loop, *bend, *highs_in, *held_back) == (o.in_loop, o.bend, o.highs_in, o.held_back)
             && (*in_low_pass, *in_high_pass, *mid_dip, *reverb) == (o.in_low_pass, o.in_high_pass, o.mid_dip, o.reverb)
             && (*out_eq, *in_eq, *noise) == (o.out_eq, o.in_eq, o.noise)
             && (*in_delay_ms, *out_glide, *brake, *roll, *in_key) == (o.in_delay_ms, o.out_glide, o.brake, o.roll, o.in_key)
