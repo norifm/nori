@@ -508,7 +508,8 @@ Compare the platform implementations before choosing a backend.
 | The iPod app | `nori-host`, behind a C ABI | AURemoteIO | `nori-http` | `MPRemoteCommandCenter` | RGBA, into `CGImage` |
 | The web client | `nori-host`, its engine driven by a worker | AudioWorklet, WebCodecs | `fetch` | The Media Session API | The browser, from addresses |
 
-[iPod internals](ipod-internals.md) describes the iPod app.
+[iPod internals](ipod-internals.md) describes the iPod app. The [iPhone app](iphone.md) shares its row,
+with plugins, widgets and a Live Activity besides.
 
 ### Android around the engine
 

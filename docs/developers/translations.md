@@ -67,7 +67,7 @@ Chinese, with a space between Chinese and Latin text or numbers.
 
 ```sh
 python3 tools/i18n.py extract    # update i18n/en.json from Android XML and client code
-python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web, and iPod artifacts
+python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web, iPod and iPhone artifacts
 python3 tools/i18n.py check      # verify placeholders, plural forms, and generated-file freshness
 ```
 
@@ -80,6 +80,7 @@ Generated artifacts:
 | Terminal | `crates/cli/src/i18n_gen.rs` | Static sorted Rust lookup tables via `tr(...)` |
 | Web | `web/src/i18n/<lang>.json` | Lazy-loaded JSON bundle (`en` loads 0 bytes) |
 | iPod | `ios/Resources/<lang>.lproj/Localizable.strings` and `.stringsdict` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)` |
+| iPhone | `iphone/Resources/<lang>.lproj/` | As the iPod's, with "iPod" turned into "iPhone" in the words both share, and `InfoPlist.strings` and `AppShortcuts.strings` for what the system shows |
 
 ## Adding a language
 

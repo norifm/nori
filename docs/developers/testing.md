@@ -810,6 +810,7 @@ unplugged, over SSH on Wi-Fi. [iPod internals](ipod-internals.md) has the setup.
 | `python3 tools/test-app.py` | `tools/app.sh`'s reply matching and shell quoting |
 | `python3 tools/test-mdns.py` | The remote check takes a live peer, not a cached announcement |
 | `python3 tools/test-release.py` | The bot sends only release files. Publishing pins Flatpak to that commit without pushing a branch. Corrupt artifacts stop publication |
+| `python3 tools/test-altstore.py` | The AltStore source names what the iPhone app asks for, and nothing a free Apple ID can't sign |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |

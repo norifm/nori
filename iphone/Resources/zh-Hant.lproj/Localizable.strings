@@ -73,6 +73,7 @@
 "5 min" = "5 分鐘";
 "96 kHz" = "96 kHz";
 "A day" = "一天";
+"A few albums from your library, shuffled when you want." = "音樂庫中的幾張專輯，可隨時打亂。";
 "A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "群組會合併其中設定檔的音樂庫。要新增設定檔，請在「設定檔」中將其拖到群組上。";
 "A guest needs this library’s plugin to listen" = "客人需要此音樂庫的外掛才能收聽";
 "A month" = "一個月";
@@ -127,6 +128,7 @@
 "Address (optional)" = "位址（選填）";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "位址：ListenBrainz 留空；Maloja、Koito：填其 ListenBrainz API 位址。";
 "Adds it to the queue" = "加入播放佇列";
+"Adds the song playing in nori to your favorites, or removes it." = "將 nori 正在播放的歌曲加入收藏或取消收藏。";
 "Adds to screens" = "新增到介面";
 "Adjusted automatically by %1$+d ms" = "已自動調整 %1$+d ms";
 "Adjusted by you: %1$+d ms" = "由你調整：%1$+d ms";
@@ -268,6 +270,7 @@
 "Close the window without signing out, then paste the request here." = "不要登出，直接關閉視窗，然後將請求貼到這裡。";
 "Code copied" = "代碼已複製";
 "Code or link" = "配對碼或連結";
+"Command" = "指令";
 "Comment" = "註解";
 "Compilation" = "合輯";
 "Compilations" = "合輯";
@@ -321,6 +324,7 @@
 "Couldn’t save the encrypted copy." = "無法儲存加密副本。";
 "Couldn’t save the sound profile." = "無法儲存音效設定檔。";
 "Couldn’t unpair. Check your connection and update nori." = "無法取消配對。請檢查網路並更新 nori。";
+"Cover" = "封面";
 "Covers" = "封面";
 "Create" = "建立";
 "Create group" = "建立群組";
@@ -422,6 +426,7 @@
 "Failed" = "失敗";
 "Favorite" = "收藏";
 "Favorite albums" = "收藏的專輯";
+"Favorite this song" = "收藏這首歌";
 "Favorites" = "收藏";
 "Fetched again when needed." = "需要時重新取得。";
 "File size" = "檔案大小";
@@ -477,6 +482,7 @@
 "Go to %@" = "前往 %@";
 "Go to album" = "前往專輯";
 "Go to artist" = "前往藝人";
+"Goes back a song in nori." = "在 nori 中返回上一首。";
 "Graphic" = "圖形";
 "Group" = "群組";
 "Grouping" = "分組";
@@ -541,6 +547,7 @@
 "It keeps your sign-ins. If it’s lost, change your passwords." = "它會保留你的登入資訊。如果裝置遺失，請更改密碼。";
 "It stops syncing. Nothing is deleted." = "它將停止同步，不會刪除任何內容。";
 "It wasn’t allowed. Get a new code and try again." = "未獲允許。請取得新代碼後再試一次。";
+"Item" = "項目";
 "Its Bluetooth features don’t work on an iPhone." = "其藍牙功能無法在 iPhone 上使用。";
 "Its USB features don’t work on an iPhone." = "其 USB 功能無法在 iPhone 上使用。";
 "Its downloads stay on this iPod until you add it again." = "其下載會保留在此 iPhone 上，直到你再次新增。";
@@ -571,6 +578,7 @@
 "Keep this version" = "保留此版本";
 "Keep up to %1$@ of cache" = "最多保留 %1$@ 快取";
 "Keeps looking past lyrics timed line by line" = "遇到逐行歌詞時繼續尋找";
+"Kind" = "類型";
 "KuGou" = "酷狗";
 "LRCLIB" = "LRCLIB";
 "LUFS, loudness target, −23, −18, −14" = "LUFS、目標響度、−23、−18、−14";
@@ -829,6 +837,7 @@
 "Original" = "原始";
 "Original quality" = "原始音質";
 "Other" = "其他";
+"Other albums" = "其他專輯";
 "Other devices" = "其他裝置";
 "Other output" = "其他輸出";
 "Others" = "其他";
@@ -864,11 +873,14 @@
 "Phone speaker" = "手機喇叭";
 "Play" = "播放";
 "Play downloads when offline" = "離線時播放已下載";
+"Play from search" = "搜尋並播放";
 "Play music as a music source" = "作為音樂來源播放音樂";
 "Play next" = "下一首播放";
 "Play on" = "播放裝置";
+"Play or pause" = "播放或暫停";
 "Playback" = "播放";
 "Played" = "播放";
+"Player" = "播放器";
 "Playing Here" = "正在此處播放";
 "Playing downloads until you’re online" = "連線前先播放已下載的歌曲";
 "Playing next" = "下一首播放";
@@ -892,8 +904,10 @@
 "Plays it next" = "下一首播放";
 "Plays on the server" = "伺服器播放次數";
 "Plays only that song" = "只播放這首歌";
+"Plays or pauses the music in nori." = "播放或暫停 nori 中的音樂。";
 "Plays the list from there" = "從此處播放清單";
 "Plugin" = "外掛";
+"Plugin command" = "外掛指令";
 "Plugins" = "外掛";
 "Plugins add music sources, sounds and more." = "外掛可新增音樂來源、音效等。";
 "Plugins your profiles need" = "設定檔需要的外掛程式";
@@ -910,6 +924,7 @@
 "Presets" = "預設";
 "Prevents clipping. Adds 5 ms of delay." = "防止削波。增加 5 ms 延遲。";
 "Previous" = "上一首";
+"Previous song" = "上一首";
 "Profile" = "設定檔";
 "Profiles" = "設定檔";
 "Proxy" = "Proxy";
@@ -926,6 +941,7 @@
 "Radio" = "電台";
 "Raise by half a dB" = "提高 0.5 dB";
 "Random" = "隨機";
+"Random albums" = "隨機專輯";
 "Rating" = "評分";
 "Reach %@" = "連線到 %@";
 "Reach any website" = "存取任何網站";
@@ -992,6 +1008,8 @@
 "Right only" = "僅右聲道";
 "Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL." = "在出現的請求上按右鍵，選擇「複製 › 以 cURL 格式複製」。Firefox 中：「複製值 › 複製為 cURL」。";
 "Rules" = "規則";
+"Run a plugin's command" = "執行外掛的指令";
+"Runs a command one of your nori plugins offers." = "執行你的某個 nori 外掛提供的指令。";
 "Rust core" = "Rust 核心";
 "SOCKS5 address (host:port)" = "SOCKS5 位址（主機:連接埠）";
 "SQLite with full-text search through rusqlite%1$@ · the Rust core, built in" = "SQLite 全文搜尋，透過 rusqlite%1$@ · 內建 Rust 核心";
@@ -1017,6 +1035,7 @@
 "Search plugins" = "搜尋外掛";
 "Search settings" = "搜尋設定";
 "Search your library" = "搜尋你的音樂庫";
+"Searches your library in nori and plays the best match." = "搜尋 nori 中的音樂庫並播放最佳結果。";
 "Season" = "季節";
 "Second address" = "備用位址";
 "Security" = "安全性";
@@ -1084,6 +1103,7 @@
 "Skip explicit songs" = "略過露骨歌曲";
 "Skipped here" = "已在此跳過";
 "Skips" = "略過次數";
+"Skips to the next song in nori." = "在 nori 中跳到下一首。";
 "Sleep timer" = "睡眠定時";
 "Sleep · %lld min" = "睡眠 · %lld 分鐘";
 "Sleep · end of track" = "睡眠 · 本曲結束";
@@ -1176,6 +1196,7 @@
 "The backup is damaged." = "備份已損毀。";
 "The backup's password" = "備份的密碼";
 "The client certificate could not be saved." = "無法儲存用戶端憑證。";
+"The cover of what’s playing, with play and pause." = "正在播放內容的封面，附播放和暫停。";
 "The definition contains an unrecognized key." = "定義中有無法辨識的鍵。";
 "The device with the files didn’t confirm the change." = "存有檔案的裝置未確認這項變更。";
 "The download timed out." = "下載逾時。";
@@ -1189,6 +1210,7 @@
 "The libraries, fonts and data this app is made of, and their terms" = "構成此應用程式的程式庫、字型和資料及其條款";
 "The license text could not be read." = "無法讀取授權文字。";
 "The limit can't be negative." = "上限不能為負數。";
+"The line being sung, as it’s sung." = "正在演唱的歌詞，隨唱隨顯。";
 "The network request failed." = "網路請求失敗。";
 "The offline index stopped" = "離線索引已停止";
 "The password doesn’t open this certificate." = "密碼無法開啟此憑證。";
@@ -1223,6 +1245,7 @@
 "The server's address and a user name, please." = "請填寫伺服器位址和使用者名稱。";
 "The server's certificate was not accepted." = "伺服器憑證未被接受。";
 "The song on the Lock Screen and in the Dynamic Island" = "在鎖定畫面和動態島顯示歌曲";
+"The song playing and those after it." = "正在播放的歌曲及後續歌曲。";
 "The sound curve has no usable filters." = "音效曲線沒有可用的濾波器。";
 "The support service didn't answer" = "支持服務未回應";
 "The sync server is busy." = "同步伺服器繁忙。";
@@ -1382,6 +1405,7 @@
 "What nori keeps for it on this device goes with it." = "nori 在此裝置上為其保存的資料會一併移除。";
 "What opening a song in a list does" = "在清單中開啟歌曲時的動作";
 "What's new" = "新功能";
+"What’s playing, with its controls. Resize it for a bigger cover." = "正在播放的內容及控制按鈕。調大尺寸可顯示更大封面。";
 "When the queue ends" = "佇列播完後";
 "When you listen" = "收聽時段";
 "When your server has them" = "伺服器有提供時";
@@ -1413,6 +1437,7 @@
 "Your Jam" = "你的 Jam";
 "Your devices" = "你的裝置";
 "Your devices now need to be paired once" = "你的裝置現在需要配對一次";
+"Your favorites and today’s mixes." = "你的收藏和今日合輯。";
 "Your monthly support is in another currency" = "你的每月支持使用的是另一種貨幣";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "你自己的 PaxSenix 金鑰，用於其 Spotify 和 Musixmatch 歌詞。儲存後即啟用該服務。";
 "Your own server" = "自己的伺服器";

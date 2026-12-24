@@ -519,6 +519,20 @@ detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 Run `tools/ipod.sh build` with Docker. To install and run on a connected iPod, follow
 the [device setup instructions](ipod-internals.md#build-and-install-the-app).
 
+## Build the iPhone app
+
+You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
+the Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
+
+```sh
+tools/iphone.sh sim      # nori.app for a simulator
+tools/iphone.sh ipa      # build/iphone/nori-iphone-<version>.ipa
+tools/iphone.sh source   # build/iphone/altstore.json, the AltStore source for that .ipa
+```
+
+The `.ipa` carries no Apple ID. Open it in AltStore on an iPhone, and AltStore signs it with yours.
+[The iPhone client](iphone.md) covers what the app needs from that signature.
+
 ## Check the crates without `std`
 
 nori-player, nori-model and nori-remote also build with their `std` feature off, for firmware on a

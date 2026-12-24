@@ -221,7 +221,7 @@ def ios_sources() -> list[Path]:
 # The iPod's sources the iPhone app compiles too, as iphone/project.yml lists them.
 IPHONE_SHARED = ["Say.swift", "Model.swift"]
 # The files whose words the system looks up.
-IPHONE_SYSTEM = []
+IPHONE_SYSTEM = ["Shared/Intents.swift", "Widgets/Widgets.swift", "App/Core/Glance.swift"]
 # The shared words say "iPod", in each language's own forms; longer forms first.
 IPHONE_FOR_IPOD = {
     "pl": [("iPodzie", "iPhonie"), ("iPodem", "iPhone’em"), ("iPodowi", "iPhone’owi"), ("iPoda", "iPhone’a"), ("iPod", "iPhone")],
@@ -696,6 +696,7 @@ def build_outputs() -> tuple[dict[Path, str], list[str]]:
     for lang, loc in locales.items():
         said = {k: on_iphone(lang, v) for k, v in loc.get("strings", {}).items()}
         outputs[where(lang, "Localizable")] = render_ios_strings({"strings": said}, words)
+        outputs[where(lang, "AppShortcuts")] = render_ios_strings({"strings": said}, phrases)
         outputs[where(lang, "InfoPlist")] = render_ios_strings({"strings": {k: said[v] for k, v in usage.items() if v in said}}, None)
         outputs[ROOT / f"iphone/Resources/{lang}.lproj/Localizable.stringsdict"] = render_ios_stringsdict(
             {"plurals": {k: {q: on_iphone(lang, t) for q, t in forms.items()} for k, forms in loc.get("plurals", {}).items()}}

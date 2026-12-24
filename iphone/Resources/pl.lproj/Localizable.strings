@@ -73,6 +73,7 @@
 "5 min" = "5 min";
 "96 kHz" = "96 kHz";
 "A day" = "Dzień";
+"A few albums from your library, shuffled when you want." = "Kilka albumów z biblioteki, przetasowanych na życzenie.";
 "A group combines the libraries of the profiles in it. To add a profile, drag it onto the group in Profiles." = "Grupa łączy biblioteki profili w niej. Aby dodać profil, przeciągnij go na grupę w Profilach.";
 "A guest needs this library’s plugin to listen" = "Gość potrzebuje wtyczki tej biblioteki, aby słuchać";
 "A month" = "Miesiąc";
@@ -127,6 +128,7 @@
 "Address (optional)" = "Adres (opcjonalnie)";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "Adres: pusty dla ListenBrainz; Maloja, Koito: ich adres API ListenBrainz.";
 "Adds it to the queue" = "Dodaje do kolejki";
+"Adds the song playing in nori to your favorites, or removes it." = "Dodaje utwór grany w nori do ulubionych albo go usuwa.";
 "Adds to screens" = "Dodaje do ekranów";
 "Adjusted automatically by %1$+d ms" = "Dopasowane automatycznie o %1$+d ms";
 "Adjusted by you: %1$+d ms" = "Dopasowane przez ciebie: %1$+d ms";
@@ -268,6 +270,7 @@
 "Close the window without signing out, then paste the request here." = "Zamknij okno bez wylogowania, potem wklej tu żądanie.";
 "Code copied" = "Skopiowano kod";
 "Code or link" = "Kod lub link";
+"Command" = "Polecenie";
 "Comment" = "Komentarz";
 "Compilation" = "Składanka";
 "Compilations" = "Składanki";
@@ -321,6 +324,7 @@
 "Couldn’t save the encrypted copy." = "Nie udało się zapisać zaszyfrowanej kopii.";
 "Couldn’t save the sound profile." = "Nie udało się zapisać profilu dźwięku.";
 "Couldn’t unpair. Check your connection and update nori." = "Nie udało się odłączyć. Sprawdź połączenie i zaktualizuj nori.";
+"Cover" = "Okładka";
 "Covers" = "Okładki";
 "Create" = "Utwórz";
 "Create group" = "Utwórz grupę";
@@ -422,6 +426,7 @@
 "Failed" = "Nieudane";
 "Favorite" = "Ulubione";
 "Favorite albums" = "Ulubione albumy";
+"Favorite this song" = "Dodaj utwór do ulubionych";
 "Favorites" = "Ulubione";
 "Fetched again when needed." = "Pobierane ponownie w razie potrzeby.";
 "File size" = "Rozmiar pliku";
@@ -477,6 +482,7 @@
 "Go to %@" = "Przejdź do: %@";
 "Go to album" = "Przejdź do albumu";
 "Go to artist" = "Przejdź do wykonawcy";
+"Goes back a song in nori." = "Wraca do poprzedniego utworu w nori.";
 "Graphic" = "Graficzny";
 "Group" = "Grupa";
 "Grouping" = "Grupowanie";
@@ -541,6 +547,7 @@
 "It keeps your sign-ins. If it’s lost, change your passwords." = "Zachowa twoje loginy. Jeśli przepadło, zmień hasła.";
 "It stops syncing. Nothing is deleted." = "Przestanie się synchronizować. Nic nie zostanie usunięte.";
 "It wasn’t allowed. Get a new code and try again." = "Nie zezwolono. Pobierz nowy kod i spróbuj ponownie.";
+"Item" = "Element";
 "Its Bluetooth features don’t work on an iPhone." = "Jej funkcje Bluetooth nie działają na iPhonie.";
 "Its USB features don’t work on an iPhone." = "Jej funkcje USB nie działają na iPhonie.";
 "Its downloads stay on this iPod until you add it again." = "Jego pobrane zostają na tym iPhonie, dopóki nie dodasz go ponownie.";
@@ -571,6 +578,7 @@
 "Keep this version" = "Zachowaj tę wersję";
 "Keep up to %1$@ of cache" = "Limit pamięci podręcznej: %1$@";
 "Keeps looking past lyrics timed line by line" = "Szuka dalej, gdy tekst jest zsynchronizowany tylko z początkiem każdego wersu";
+"Kind" = "Rodzaj";
 "KuGou" = "KuGou";
 "LRCLIB" = "LRCLIB";
 "LUFS, loudness target, −23, −18, −14" = "LUFS, docelowa głośność, −23, −18, −14";
@@ -829,6 +837,7 @@
 "Original" = "Oryginalna";
 "Original quality" = "Oryginalna jakość";
 "Other" = "Inna";
+"Other albums" = "Inne albumy";
 "Other devices" = "Inne urządzenia";
 "Other output" = "Inne wyjście";
 "Others" = "Inne";
@@ -864,11 +873,14 @@
 "Phone speaker" = "Głośnik telefonu";
 "Play" = "Odtwórz";
 "Play downloads when offline" = "Odtwarzaj pobrane utwory offline";
+"Play from search" = "Znajdź i odtwórz";
 "Play music as a music source" = "Udostępnianie muzyki do odtwarzania";
 "Play next" = "Odtwórz następny";
 "Play on" = "Odtwarzaj na";
+"Play or pause" = "Odtwórz lub wstrzymaj";
 "Playback" = "Odtwarzanie";
 "Played" = "Odtwarzane";
+"Player" = "Odtwarzacz";
 "Playing Here" = "Gra tutaj";
 "Playing downloads until you’re online" = "Gra z pobranych do powrotu sieci";
 "Playing next" = "Zagra jako następny";
@@ -892,8 +904,10 @@
 "Plays it next" = "Gra jako następny";
 "Plays on the server" = "Odtworzenia na serwerze";
 "Plays only that song" = "Odtwarza tylko ten utwór";
+"Plays or pauses the music in nori." = "Odtwarza lub wstrzymuje muzykę w nori.";
 "Plays the list from there" = "Odtwarza listę od tego miejsca";
 "Plugin" = "Wtyczka";
+"Plugin command" = "Polecenie wtyczki";
 "Plugins" = "Wtyczki";
 "Plugins add music sources, sounds and more." = "Wtyczki dodają źródła muzyki, dźwięki i więcej.";
 "Plugins your profiles need" = "Wtyczki potrzebne twoim profilom";
@@ -910,6 +924,7 @@
 "Presets" = "Presety";
 "Prevents clipping. Adds 5 ms of delay." = "Zapobiega przesterowaniu. Dodaje 5 ms opóźnienia.";
 "Previous" = "Poprzedni";
+"Previous song" = "Poprzedni utwór";
 "Profile" = "Profil";
 "Profiles" = "Profile";
 "Proxy" = "Proxy";
@@ -926,6 +941,7 @@
 "Radio" = "Radio";
 "Raise by half a dB" = "Podnieś o pół dB";
 "Random" = "Losowo";
+"Random albums" = "Losowe albumy";
 "Rating" = "Ocena";
 "Reach %@" = "Połączenia z %@";
 "Reach any website" = "Dostęp do każdej strony";
@@ -992,6 +1008,8 @@
 "Right only" = "Tylko prawy";
 "Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL." = "Kliknij prawym przyciskiem żądanie, które się pojawi, i wybierz Kopiuj › Kopiuj jako cURL. W Firefoksie: Kopiuj wartość › Kopiuj jako cURL.";
 "Rules" = "Reguły";
+"Run a plugin's command" = "Uruchom polecenie wtyczki";
+"Runs a command one of your nori plugins offers." = "Uruchamia polecenie jednej z twoich wtyczek nori.";
 "Rust core" = "Rdzeń w Rust";
 "SOCKS5 address (host:port)" = "Adres SOCKS5 (host:port)";
 "SQLite with full-text search through rusqlite%1$@ · the Rust core, built in" = "SQLite z wyszukiwaniem pełnotekstowym przez rusqlite%1$@ · rdzeń Rust wbudowany";
@@ -1017,6 +1035,7 @@
 "Search plugins" = "Szukaj wtyczek";
 "Search settings" = "Szukaj w ustawieniach";
 "Search your library" = "Przeszukiwać bibliotekę";
+"Searches your library in nori and plays the best match." = "Przeszukuje bibliotekę w nori i odtwarza najlepszy wynik.";
 "Season" = "Pora roku";
 "Second address" = "Drugi adres";
 "Security" = "Bezpieczeństwo";
@@ -1084,6 +1103,7 @@
 "Skip explicit songs" = "Pomijaj utwory z wulgaryzmami";
 "Skipped here" = "Pominięty tutaj";
 "Skips" = "Pominięcia";
+"Skips to the next song in nori." = "Przechodzi do następnego utworu w nori.";
 "Sleep timer" = "Wyłącznik czasowy";
 "Sleep · %lld min" = "Uśpienie · %lld min";
 "Sleep · end of track" = "Uśpienie · koniec utworu";
@@ -1176,6 +1196,7 @@
 "The backup is damaged." = "Kopia jest uszkodzona.";
 "The backup's password" = "Hasło kopii";
 "The client certificate could not be saved." = "Nie udało się zapisać certyfikatu klienta.";
+"The cover of what’s playing, with play and pause." = "Okładka tego, co gra, z odtwarzaniem i pauzą.";
 "The definition contains an unrecognized key." = "Definicja zawiera nieznany klucz.";
 "The device with the files didn’t confirm the change." = "Urządzenie z plikami nie potwierdziło zmiany.";
 "The download timed out." = "Przekroczono czas pobierania.";
@@ -1189,6 +1210,7 @@
 "The libraries, fonts and data this app is made of, and their terms" = "Biblioteki, czcionki i dane, z których składa się aplikacja, oraz ich licencje";
 "The license text could not be read." = "Nie udało się odczytać tekstu licencji.";
 "The limit can't be negative." = "Limit nie może być ujemny.";
+"The line being sung, as it’s sung." = "Śpiewana linia, w rytm śpiewu.";
 "The network request failed." = "Żądanie sieciowe nie powiodło się.";
 "The offline index stopped" = "Indeks offline przerwany";
 "The password doesn’t open this certificate." = "Hasło nie otwiera tego certyfikatu.";
@@ -1223,6 +1245,7 @@
 "The server's address and a user name, please." = "Podaj adres serwera i nazwę użytkownika.";
 "The server's certificate was not accepted." = "Certyfikat serwera nie został przyjęty.";
 "The song on the Lock Screen and in the Dynamic Island" = "Utwór na ekranie blokady i w Dynamic Island";
+"The song playing and those after it." = "Grany utwór i następne.";
 "The sound curve has no usable filters." = "Krzywa dźwięku nie ma użytecznych filtrów.";
 "The support service didn't answer" = "Usługa wsparcia nie odpowiedziała";
 "The sync server is busy." = "Serwer synchronizacji jest zajęty.";
@@ -1382,6 +1405,7 @@
 "What nori keeps for it on this device goes with it." = "Dane, które nori dla niego trzyma na tym urządzeniu, też znikną.";
 "What opening a song in a list does" = "Co robi otwarcie utworu na liście";
 "What's new" = "Co nowego";
+"What’s playing, with its controls. Resize it for a bigger cover." = "Co gra, z przyciskami. Powiększ, by mieć większą okładkę.";
 "When the queue ends" = "Po zakończeniu kolejki";
 "When you listen" = "Kiedy słuchasz";
 "When your server has them" = "Gdy serwer je ma";
@@ -1413,6 +1437,7 @@
 "Your Jam" = "Twój Jam";
 "Your devices" = "Twoje urządzenia";
 "Your devices now need to be paired once" = "Urządzenia trzeba teraz raz sparować";
+"Your favorites and today’s mixes." = "Twoje ulubione i dzisiejsze miksy.";
 "Your monthly support is in another currency" = "Twoje wsparcie miesięczne jest w innej walucie";
 "Your own PaxSenix key, for its Spotify and Musixmatch lyrics. The service is on once it is saved." = "Twój klucz PaxSenix do tekstów ze Spotify i Musixmatch. Usługa włącza się po zapisaniu.";
 "Your own server" = "Własny serwer";

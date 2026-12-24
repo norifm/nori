@@ -94,6 +94,7 @@ Check platform support before choosing an extension point.
 | Android | No local application pipes |
 | Desktop and terminal | No notification buttons or wake events. External commands require Linux. Bluetooth is unavailable on Windows. Linux needs a [udev rule](plugin-host.md#let-a-linux-user-open-a-dac) for USB. |
 | Web | Only `lifecycle`, `hooks`, `sound-stage` and `slots` |
+| iPhone | The same as desktop, interpreted. Nothing over USB or classic Bluetooth ([why](iphone.md#what-an-iphone-cant-do-here)) |
 | iPod | No plugin runtime |
 
 Web plugins can use settings rows, overrides, storage, cache, HTTP, timers, notices and logs.
