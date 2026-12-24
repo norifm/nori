@@ -796,7 +796,7 @@ private fun SungText(
         text, bright, style = style, textAlign = align,
         onTextLayout = { l ->
             val n = text.length
-            d.laid = Laid(l, Array(words.size) { k -> l.getPathForRange(words[k].start.toInt().coerceIn(0, n), words[k].end.toInt().coerceIn(0, n)) })
+            d.laid = Laid(l, Array(words.size) { k -> words[k].start.toInt().coerceIn(0, n).let { from -> l.getPathForRange(from, words[k].end.toInt().coerceIn(from, n)) } })
             slot.poke()
         },
         modifier = modifier.island(slot).drawWithContent {

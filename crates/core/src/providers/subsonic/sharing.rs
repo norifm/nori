@@ -155,11 +155,11 @@ impl Client {
     }
 
     /// Whether the server answers a request for part of the song at `path` as that part: one byte asked
-    /// for, a 206 (or the whole file, from a server that ignores ranges) says yes; octo-fiesta's 200 with
+    /// for, a 206 (or more than it, from a server that ignores ranges) says yes; octo-fiesta's 200 with
     /// that one byte, labeled as the whole file, says no.
     pub(crate) async fn answers_parts(&self, path: &str) -> NetResult<bool> {
         let headers = [("Range".to_string(), "bytes=0-0".to_string())].into();
-        let r = self.transport.send(Exchange { url: self.public_address(path), headers, ..Default::default() }).await?;
+        let r = self.transport.send(Exchange { url: self.public_address(path), headers, most: Some(2), ..Default::default() }).await?;
         match r.status {
             206 => Ok(true),
             200 => Ok(r.body.len() > 1),

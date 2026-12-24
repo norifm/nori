@@ -407,6 +407,7 @@
     <string name="provider_code_asking">Pobieranie kodu…</string>
     <string name="sign_in_open_browser">Otwórz w przeglądarce</string>
     <string name="sign_in_browser_failed">Nie udało się otworzyć przeglądarki. Skopiuj link i otwórz go sam.</string>
+    <string name="sign_in_no_web_view">Android System WebView nie działa</string>
     <string name="sign_in_copy_link_failed">Nie udało się skopiować linku</string>
     <string name="provider_code_copy">Kopiuj kod</string>
     <string name="provider_code_copied">Skopiowano kod</string>

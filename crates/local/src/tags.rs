@@ -106,7 +106,7 @@ pub fn read(source: Box<dyn MediaSource>, extension: &str) -> Result<Read, Left>
     if !decoded(params.codec) {
         return Err(Left::NotPlayable);
     }
-    let (id, sample_rate) = (track.id, params.sample_rate.ok_or(Left::NotPlayable)?);
+    let (id, sample_rate) = (track.id, params.sample_rate.filter(|rate| *rate > 0).ok_or(Left::NotPlayable)?);
     let channels = params.channels.as_ref().map_or(0, |c| c.count() as u32);
     let bit_depth = params.bits_per_sample.or(params.bits_per_coded_sample);
     let mut fingerprint = Fnv::default();

@@ -195,7 +195,7 @@ impl Residue {
                     let ch1 = iter.next().expect("residue_channels.count() == 2");
 
                     // Get references to the channels.
-                    let (a, b) = channels.split_at_mut(ch0).1.split_at_mut(ch1);
+                    let (a, b) = channels.split_at_mut(ch0).1.split_at_mut(ch1 - ch0);
 
                     (&mut a[0], &mut b[0])
                 };

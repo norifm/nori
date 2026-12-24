@@ -182,6 +182,9 @@ pub(crate) fn portable(path: &str) -> bool {
     })
 }
 
+/// The largest file a package unpacks to: a few MB of archive can hold many GB of zeros.
+const UNPACKED_MOST: u64 = if cfg!(test) { 8 << 20 } else { 64 << 20 };
+
 /// Its files by name, each written where its name says: refused if any entry's name is not
 /// [`portable`], or two files would be one where case is ignored.
 pub(crate) fn files(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
@@ -233,7 +236,10 @@ fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
         }
         if f.is_file() && kept(&name) {
             let mut b = Vec::new();
-            f.read_to_end(&mut b).map_err(unreadable)?;
+            (&mut f).take(UNPACKED_MOST + 1).read_to_end(&mut b).map_err(unreadable)?;
+            if b.len() as u64 > UNPACKED_MOST {
+                return Err(Refusal::Unreadable(format!("{name} is too large")));
+            }
             out.push((name, b));
         }
     }
@@ -678,6 +684,16 @@ mod tests {
         let package = zipped(dir.path(), &[("plugin.wasm", &wasm), ("strings/", b""), ("strings/pt-BR.toml", b""), ("strings/en.toml", b""), ("LICENSE", b"")]);
         let names: Vec<String> = files(&package).unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["plugin.wasm", "strings/pt-BR.toml", "strings/en.toml"], "what it keeps of a plain one");
+    }
+
+    /// A small archive can unpack to many GB of zeros: no more of it is read than a package's file has.
+    #[test]
+    fn a_package_that_unpacks_without_end_is_refused() {
+        let dir = nori_testdir::TempDir::new("plugins-bomb");
+        let zeros = vec![0; UNPACKED_MOST as usize + 1];
+        let package = zipped(dir.path(), &[("plugin.wasm", &manifest_only("fm.nori.bomb")), ("README.md", &zeros)]);
+        assert!(fs::metadata(&package).unwrap().len() < 1 << 20);
+        assert!(matches!(files(&package), Err(Refusal::Unreadable(why)) if why.contains("README.md")));
     }
 
     #[test]

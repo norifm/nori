@@ -344,7 +344,64 @@ fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 enum SystemClipboard {
     Arboard(arboard::Clipboard),
     #[cfg(target_os = "linux")]
-    Wayland(smithay_clipboard::Clipboard),
+    Wayland(WaylandClipboard),
+}
+
+/// The Wayland clipboard on a thread of its own: reading it waits for the app that copied, which may be
+/// hung, and that would hold the window with it.
+#[cfg(target_os = "linux")]
+struct WaylandClipboard {
+    asks: std::sync::mpsc::Sender<ClipboardAsk>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "linux")]
+enum ClipboardAsk {
+    Store(String),
+    Load(std::sync::mpsc::Sender<Result<String, String>>),
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandClipboard {
+    /// How long a paste waits for the app that copied.
+    const WAIT: Duration = Duration::from_secs(1);
+
+    fn new(clipboard: smithay_clipboard::Clipboard) -> std::io::Result<Self> {
+        let (asks, asked) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().name("nori-clipboard".into()).spawn(move || {
+            for ask in asked {
+                match ask {
+                    ClipboardAsk::Store(text) => clipboard.store(text),
+                    // An answer after the wait goes nowhere: the next paste asks again.
+                    ClipboardAsk::Load(answer) => {
+                        let _ = answer.send(clipboard.load().map_err(|e| e.to_string()));
+                    }
+                }
+            }
+        })?;
+        Ok(Self { asks, thread })
+    }
+
+    fn load(&self) -> Result<String, String> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        self.asks.send(ClipboardAsk::Load(answer)).map_err(|e| e.to_string())?;
+        answered.recv_timeout(Self::WAIT).unwrap_or_else(|e| Err(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SystemClipboard {
+    /// Ends the clipboard, before the event loop closes the connection it speaks on; false when a paste
+    /// still waits for a hung app, and with it the connection in use.
+    fn end(self) -> bool {
+        let Self::Wayland(WaylandClipboard { asks, thread }) = self else { return true };
+        drop(asks);
+        let until = Instant::now() + WaylandClipboard::WAIT;
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread.is_finished()
+    }
 }
 
 impl SystemClipboard {
@@ -356,17 +413,15 @@ impl SystemClipboard {
         let RawDisplayHandle::Wayland(wayland) = window.display_handle().ok()?.as_raw() else { return None };
         // SAFETY: the display is winit's connection, open while the event loop runs; `Runner::exiting` drops
         // the clipboard before the loop closes it.
-        Some(Self::Wayland(unsafe { smithay_clipboard::Clipboard::new(wayland.display.as_ptr()) }))
+        let clipboard = unsafe { smithay_clipboard::Clipboard::new(wayland.display.as_ptr()) };
+        WaylandClipboard::new(clipboard).ok().map(Self::Wayland)
     }
 
     fn set_text(&mut self, text: String) -> Result<(), String> {
         match self {
             Self::Arboard(c) => c.set_text(text).map_err(|e| e.to_string()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => {
-                c.store(text);
-                Ok(())
-            }
+            Self::Wayland(c) => c.asks.send(ClipboardAsk::Store(text)).map_err(|e| e.to_string()),
         }
     }
 
@@ -374,7 +429,7 @@ impl SystemClipboard {
         match self {
             Self::Arboard(c) => c.get_text().map_err(|e| e.to_string()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.load().map_err(|e| e.to_string()),
+            Self::Wayland(c) => c.load(),
         }
     }
 }
@@ -1787,6 +1842,18 @@ impl Runner {
         self.placement.apply(el, attrs)
     }
 
+    /// The driver gives no window it can draw in (updated under a running system, none for this container).
+    /// It ends as a crash in its drawing step, which the watcher starts again after to draw another way, on
+    /// the CPU at last; with none left, the app ends.
+    fn undrawable(&self, el: &ActiveEventLoop, what: &'static str, error: &str) {
+        nori_core::alog::info(&format!("{what}: {error}"));
+        nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what, error });
+        if self.first_frame.is_some() {
+            nori_host::desktop::watch::end_gpu_lost();
+        }
+        el.exit();
+    }
+
     fn open_window(&mut self, el: &ActiveEventLoop) {
         let attrs = self.attributes(el)
             .with_window_icon(crate::icon::rgba().and_then(|px| winit::window::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()));
@@ -1798,9 +1865,12 @@ impl Runner {
             attrs
         };
         #[cfg(target_os = "linux")]
-        let attrs = match gl::window_attributes(el, attrs) {
-            Ok(attrs) => attrs,
-            Err(e) => { nori_core::alog::info(&format!("no window visual: {e}")); el.exit(); return; }
+        let attrs = {
+            self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+            match gl::window_attributes(el, attrs) {
+                Ok(attrs) => attrs,
+                Err(e) => return self.undrawable(el, "no window visual", &e.to_string()),
+            }
         };
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1811,15 +1881,13 @@ impl Runner {
             }
         };
         nori_core::alog::crash(nori_core::alog::CrashEvent::GpuStage(nori_core::alog::GpuStage::WindowMade));
-        self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+        }
         match Draw::new(&self.shared.gpu, window.clone(), &self.shared.proxy) {
             Ok(d) => self.draw = Some(d),
-            Err(e) => {
-                nori_core::alog::info(&format!("the window cannot be drawn: {e}"));
-                nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the window cannot be drawn", error: &e });
-                el.exit();
-                return;
-            }
+            Err(e) => return self.undrawable(el, "the window cannot be drawn", &e.to_string()),
         }
         #[cfg(target_os = "macos")]
         {
@@ -1982,12 +2050,22 @@ impl ApplicationHandler<Wake> for Runner {
         nori_host::desktop::watch::ending();
         // Steps still running (a moving cover playing) end with the app: no crash of theirs.
         nori_core::recovery::ended();
-        self.shared.clipboard.borrow_mut().take();
+        let clipboard = self.shared.clipboard.borrow_mut().take();
+        #[cfg(target_os = "linux")]
+        let ended = clipboard.is_none_or(SystemClipboard::end);
+        #[cfg(not(target_os = "linux"))]
+        drop(clipboard);
         #[cfg(target_os = "linux")]
         self.wayland.take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();
+        }
+        // The loop closes the connection next, which that clipboard still reads: everything is kept, so it
+        // ends here instead.
+        #[cfg(target_os = "linux")]
+        if !ended {
+            std::process::exit(0);
         }
     }
 

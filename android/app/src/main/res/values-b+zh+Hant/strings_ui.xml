@@ -395,6 +395,7 @@
     <string name="provider_code_asking">正在取得代碼…</string>
     <string name="sign_in_open_browser">在瀏覽器中開啟</string>
     <string name="sign_in_browser_failed">無法開啟瀏覽器。請複製連結自行開啟。</string>
+    <string name="sign_in_no_web_view">Android System WebView 無法使用</string>
     <string name="sign_in_copy_link_failed">無法複製連結</string>
     <string name="provider_code_copy">複製代碼</string>
     <string name="provider_code_copied">代碼已複製</string>

@@ -395,6 +395,7 @@
     <string name="provider_code_asking">正在获取代码…</string>
     <string name="sign_in_open_browser">在浏览器中打开</string>
     <string name="sign_in_browser_failed">无法打开浏览器。请复制链接自行打开。</string>
+    <string name="sign_in_no_web_view">Android System WebView 无法使用</string>
     <string name="sign_in_copy_link_failed">无法复制链接</string>
     <string name="provider_code_copy">复制代码</string>
     <string name="provider_code_copied">代码已复制</string>

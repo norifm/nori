@@ -115,7 +115,12 @@ pub struct Given {
 /// Takes `data` for `client`, this process; a desktop launch finding the desktop app there asks it to
 /// show its window, with `given`.
 pub fn claim(data: &Path, client: Client, given: &Given) -> io::Result<Claim> {
-    claim_waiting(data, client, given, ANSWER_WAIT, LET_GO_WAIT)
+    match claim_waiting(data, client, given, ANSWER_WAIT, LET_GO_WAIT) {
+        // A folder or files another user owns (nori started once with sudo), a read-only home, a full disk:
+        // the app opens and says nothing is saved, rather than end with no window.
+        Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::StorageFull) => Ok(Claim::Unlocked(e)),
+        claimed => claimed,
+    }
 }
 
 /// As [`claim`], a launch waiting `answer` for each answer and `let_go` for a lock; a desktop app holding
@@ -583,15 +588,18 @@ mod tests {
         }
     }
 
-    /// A lock the launch can't open or lock is an error that ends it, never a directory found free: here
-    /// a folder stands where the lock goes.
+    /// A lock the launch can't open or lock never leaves the directory found free: here a folder stands where
+    /// the lock goes, which Windows calls a file this user may not open.
     #[test]
-    fn a_lock_that_cant_be_taken_ends_the_launch() {
+    fn a_lock_that_cant_be_taken_is_never_held() {
         let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         std::fs::create_dir(data.join(LOCK)).unwrap();
-        assert!(launch(&data).is_err(), "a desktop launch");
-        assert!(claim(&data, Client::Terminal, &Given::default()).is_err(), "a terminal launch");
+        for client in [Client::Desktop, Client::Terminal] {
+            let claimed = claim(&data, client, &Given::default());
+            let refused = if cfg!(windows) { matches!(claimed, Ok(Claim::Unlocked(_))) } else { claimed.is_err() };
+            assert!(refused, "{client:?}: {}", outcome(claimed));
+        }
     }
 
     /// The port and token the holder of `data` wrote.

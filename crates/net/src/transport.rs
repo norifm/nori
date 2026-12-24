@@ -224,6 +224,11 @@ pub struct Exchange {
     pub method: Option<HttpMethod>,
     /// As in [`Transport::get`].
     pub timeout_ms: u32,
+    /// Take this many bytes of the answer at most and leave the rest unread. A request for a part of a song sets
+    /// it: a server that ignores `Range` sends the whole file. None: the whole answer, and one too long for
+    /// the platform to hold fails the request.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub most: Option<u64>,
 }
 
 /// The platform's HTTP client.

@@ -916,7 +916,10 @@ const AUDIO_PART: u64 = 1 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, to: Option<u64>) -> NetResult<nori_remote::lan::Audio> {
     let client = client.in_source(&key.source)?;
-    let last = to.unwrap_or(u64::MAX).min(from + AUDIO_PART - 1);
+    let last = to.unwrap_or(u64::MAX).min(from.saturating_add(AUDIO_PART - 1));
+    if last < from {
+        return Err(NetError::Http { status: 416 });
+    }
     let provider = client.core.provider();
     if let Some(file) = provider.file(&client, &key.id) {
         use std::io::{Read, Seek};
@@ -931,7 +934,8 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
     }
     let url = provider.stream(&client, key.id, StreamQuality::default()).url;
     let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
-    let r = client.transport.send(Exchange { url, headers, timeout_ms: SOURCE_TIMEOUT_MS, ..Default::default() }).await?;
+    // A server that ignores ranges is read no further than the part asked for.
+    let r = client.transport.send(Exchange { url, headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last.saturating_add(1)), ..Default::default() }).await?;
     let header = |name: &str| r.headers.iter().find(|h| h.name == name).map(|h| h.value.clone());
     let content_type = header("content-type").unwrap_or_else(|| "application/octet-stream".into());
     match r.status {
@@ -941,11 +945,17 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
             let start = span.split('-').next().and_then(|v| v.parse().ok()).unwrap_or(from);
             Ok(nori_remote::lan::Audio { bytes: r.body, start, total: total.parse().ok(), content_type })
         }
-        // A server that ignores ranges sends the whole file.
+        // A server that ignores ranges sends the file from its start.
         200..=299 => {
-            let total = r.body.len() as u64;
-            let bytes = r.body.get(from.min(total) as usize..(last + 1).min(total) as usize).unwrap_or_default().to_vec();
-            Ok(nori_remote::lan::Audio { bytes, start: from, total: Some(total), content_type })
+            let got = r.body.len() as u64;
+            // Its length, or its end where that came before the part's.
+            let total = header("content-length").and_then(|l| l.parse().ok()).or((got <= last).then_some(got));
+            // Further in than an answer holds: the guest is told, rather than that the song ended here.
+            if got <= from && total.is_none_or(|total| total > got) {
+                return Err(NetError::Http { status: 416 });
+            }
+            let bytes = r.body.get(from.min(got) as usize..(last + 1).min(got) as usize).unwrap_or_default().to_vec();
+            Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type })
         }
         status => Err(NetError::Http { status }),
     }

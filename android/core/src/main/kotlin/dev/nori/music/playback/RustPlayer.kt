@@ -317,7 +317,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     private fun showOnAir() {
         val item = items.getOrNull(current)?.takeIf { it.isRadio }
-        onAir = if (item == null) null else announced?.let { nori.core.onAir(item.key, it.substringBefore('\n'), it.substringAfter('\n', "").ifEmpty { null }) }
+        onAir = if (item == null) null else announced?.let { nori.coreNow?.onAir(item.key, it.substringBefore('\n'), it.substringAfter('\n', "").ifEmpty { null }) }
     }
     /** The lines a plugin shows for a song (the core's `Session::now_playing`), by its id. */
     private var shownAs: Pair<String, dev.nori.music.ffi.model.Shown>? = null

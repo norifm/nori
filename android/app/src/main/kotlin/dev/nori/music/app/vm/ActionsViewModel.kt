@@ -216,7 +216,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** Item [id]'s rating as shown (this session's change over its record's [listed] value). */
-    fun itemRating(id: String, listed: UByte): Int = nori.core.itemRating(id, listed).toInt()
+    fun itemRating(id: String, listed: UByte): Int = (nori.coreNow?.itemRating(id, listed) ?: listed).toInt()
 
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching {
@@ -371,7 +371,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The lists in the picked file [uri] (`m3u::playlist_file_read`), handed to [read]; said when it holds none. */
     fun readImportFile(uri: android.net.Uri, read: (List<dev.nori.music.ffi.library.ImportList>) -> Unit) = attempt(null) {
         val lists = withContext(Dispatchers.IO) {
-            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: ByteArray(0)
             dev.nori.music.ffi.library.playlistFileRead(uri.lastPathSegment, bytes)
         }
         if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)

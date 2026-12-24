@@ -225,6 +225,9 @@ struct Sample {
     ms: u64,
 }
 
+/// The most frames read of a moving cover, a loop of seconds: over ten minutes at 60 a second.
+const MOST_SAMPLES: usize = 40_000;
+
 /// The samples of the fragments of `file`.
 fn samples(file: &[u8], t: &Track) -> Vec<Sample> {
     let mut out = Vec::new();
@@ -255,6 +258,10 @@ fn samples(file: &[u8], t: &Track) -> Vec<Sample> {
             }
             read += if run & 4 != 0 { 4 } else { 0 };
             for _ in 0..count {
+                // The count is the file's word: a damaged one can say four billion.
+                if data >= file.len() || out.len() >= MOST_SAMPLES {
+                    break;
+                }
                 let (mut d, mut s) = (duration, size);
                 if run & 0x100 != 0 {
                     d = be32(trun, read).unwrap_or(d);
@@ -267,7 +274,7 @@ fn samples(file: &[u8], t: &Track) -> Vec<Sample> {
                 read += if run & 0x400 != 0 { 4 } else { 0 } + if run & 0x800 != 0 { 4 } else { 0 };
                 let ms = (d as u64 * 1000).checked_div(t.timescale as u64).filter(|ms| *ms > 0).unwrap_or(FALLBACK_FRAME_MS);
                 out.push(Sample { at: data, size: s as usize, ms });
-                data += s as usize;
+                data = data.saturating_add(s as usize);
             }
         }
     }

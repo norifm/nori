@@ -3759,6 +3759,9 @@ impl App {
         }
         self.lyrics = Words::of(now, self.now.position(Instant::now()));
         self.lyrics_wake = Some(Instant::now());
+        // Better words of the song may have fewer lines than those scrolled through.
+        let lines = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
+        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|at| at.min(lines - 1));
     }
 
     // ---- what comes in ----

@@ -306,7 +306,7 @@ impl Root {
     pub fn restore_backup(&self, path: PathBuf, password: String, done: impl FnOnce(Result<nori_core::backup::Restored, BackupFailure>) + Send + 'static) {
         let (host, settings) = (self.plugins().host.clone(), self.app.settings.clone());
         crate::spawn("nori-restore", move || {
-            let file = std::fs::read(&path).map_err(|e| BackupFailure::ReadFile(e.to_string()));
+            let file = crate::read_picked(&path).map_err(|e| BackupFailure::ReadFile(e.to_string()));
             done(file.and_then(|f| block_on(nori_core::backup::restore(&settings, &host, &f, &password)).map_err(BackupFailure::Backup)));
         });
     }

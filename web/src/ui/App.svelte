@@ -80,7 +80,10 @@
    * nothing old ever runs beside what is new. True then. */
   async function updated(): Promise<boolean> {
     if (!("serviceWorker" in navigator)) return false;
-    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+    // Refused for a certificate the browser was told to accept, or a proxy's sign-in page in its place:
+    // nori runs without it.
+    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => void console.warn("No service worker", e));
+    if (!reg) return false;
     facts.serviceWorker = true;
     // Offline the running build goes on.
     await reg.update().catch(() => {});
@@ -88,7 +91,7 @@
     if (!next || !navigator.serviceWorker.controller || !(await installed(next))) return false;
     const taken = new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }));
     next.postMessage("take over");
-    await taken;
+    if (!(await Promise.race([taken.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), UPDATE_WAIT_MS))]))) return false;
     location.reload();
     return true;
   }
