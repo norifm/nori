@@ -21,6 +21,7 @@ struct SeekBar: View {
                     Text(Say.live).type(14, .semibold, most: 20).foregroundStyle(look.lit).frame(maxWidth: .infinity).frame(minHeight: 32)
                 }
                 .frame(minHeight: 50)
+                .accessibilityElement(children: .ignore).accessibilityLabel(Say.position).accessibilityValue(Say.live)
             } else if let sleeps = now.sleepAt, shown, problem == nil, waits == nil {
                 // The minutes left change once a minute, counted back from its end.
                 TimelineView(.periodic(from: sleeps.addingTimeInterval(-60 * ceil(max(0, sleeps.timeIntervalSinceNow) / 60)), by: 60)) { at in
@@ -30,10 +31,6 @@ struct SeekBar: View {
                 bar(problem.map { .init(words: $0, wrong: true) } ?? (waits ?? (now.sleepEnds ? L("Sleep · end of track") : nil)).map { .init(words: $0) } ?? .init(words: now.mixing ? Say.mixing.uppercased() : "", spaced: true))
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Say.position)
-        .accessibilityValue(live ? Say.live : "\(Fmt.clock(ms: now.position)) / \(Fmt.clock(ms: total))")
-        .accessibilityAdjustableAction { way in if seekable { nori_ios_seek(Int64(max(0, now.position + (way == .increment ? 15_000 : -15_000)))) } }
     }
 
     /// Why the music stopped, and what it waits for: said between the times while it lasts.
@@ -65,6 +62,7 @@ final class SeekView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        isAccessibilityElement = true
         for l in [track, mix, played, head] {
             l.cornerCurve = .circular
             layer.addSublayer(l)
@@ -235,20 +233,43 @@ final class SeekView: UIView {
             (left.text, right.text) = (Fmt.clock(ms: at), "-" + Fmt.clock(ms: max(0, total - at)))
         case .ended:
             held = nil
-            sent = (x, Date())
-            bar = x
-            let at = Int64(x * CGFloat(total))
-            nori_ios_seek(at)
-            if let pace {
-                var s = NoriPaceStep()
-                nori_ios_pace_step(pace, 2, at, Int64(total), 0, Float(max(1, bounds.width)), 0, Float(x), &s)
-            }
-            draw(animated: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.step(0) }
+            seek(x)
         default:
             held = nil
             draw(animated: true)
             step(0)
         }
+    }
+
+    private func seek(_ x: CGFloat) {
+        sent = (x, Date())
+        bar = x
+        let at = Int64(x * CGFloat(total))
+        nori_ios_seek(at)
+        if let pace {
+            var s = NoriPaceStep()
+            nori_ios_pace_step(pace, 2, at, Int64(total), 0, Float(max(1, bounds.width)), 0, Float(x), &s)
+        }
+        draw(animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.step(0) }
+    }
+
+    // Worked out as VoiceOver asks: a value handed to SwiftUI would stay the one the player was last drawn with.
+
+    /// Where the song is, or where it was just sent.
+    private var place: Int {
+        if let sent, sent.since.timeIntervalSinceNow > -3 { return Int(sent.at * CGFloat(total)) }
+        return total > 0 ? min(total, max(0, now.position)) : max(0, now.position)
+    }
+
+    override var accessibilityLabel: String? { get { Say.position } set {} }
+    override var accessibilityValue: String? { get { "\(Fmt.clock(ms: place)) / \(Fmt.clock(ms: total))" } set {} }
+    override var accessibilityTraits: UIAccessibilityTraits { get { isUserInteractionEnabled ? [.adjustable, .updatesFrequently] : .updatesFrequently } set {} }
+    override func accessibilityIncrement() { skip(15_000) }
+    override func accessibilityDecrement() { skip(-15_000) }
+
+    private func skip(_ ms: Int) {
+        guard isUserInteractionEnabled, total > 0 else { return }
+        seek(CGFloat(min(total, max(0, place + ms))) / CGFloat(total))
     }
 }
