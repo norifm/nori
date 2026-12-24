@@ -10,7 +10,7 @@ final class HeroScroll {
 
 /// Where a headed page's parts are: its picture, a little taller than square, going soft into the page as the
 /// player's sleeve does, and the name rising into that.
-struct HeroPlace {
+struct HeroPlace: Equatable {
     private static let deeper: CGFloat = 44
     /// The room the artist's line takes under a name; a page with none lets the name down by it.
     static let line: CGFloat = 28
@@ -83,11 +83,21 @@ struct HeroPicture: View {
     let scroll: HeroScroll
     /// The tile's own picture from the first frame, then a sharp one in its place.
     @State private var picture: SleevePicture?
+    /// What the player's cover comes out of while it is this one.
+    @State private var seat: PageCover
     @Environment(\.look) private var look
+    @Environment(\.tabShows) private var shows
 
     init(page: PageModel, place: HeroPlace, scroll: HeroScroll) {
         (self.page, self.place, self.scroll) = (page, place, scroll)
         _picture = State(initialValue: place.banner || page.kind == NORI_PAGE_MIX ? nil : page.early)
+        _seat = State(initialValue: PageCover(scroll))
+    }
+
+    /// What of the page the player goes by. A band across the page or several covers in one are no song's.
+    private var stands: Stands { Stands(album: page.ofAlbum ? page.arg : "", cover: covers.count == 1 && !place.banner ? page.cover : "", place: place, shows: shows && covers.count == 1 && !place.banner, line: Hero.hasLine(page)) }
+    private struct Stands: Equatable {
+        let album: String, cover: String, place: HeroPlace, shows: Bool, line: Bool
     }
 
     private var covers: [String] {
@@ -106,6 +116,11 @@ struct HeroPicture: View {
                 guard !Task.isCancelled, let found else { return }
                 withAnimation(picture == nil ? Theme.shared.fade : nil) { picture = found }
             }
+            .onChange(of: stands, initial: true) { _, now in
+                (seat.album, seat.cover, seat.place, seat.shows, seat.words) = (now.album, now.cover, now.place.sleeve, now.shows, now.place.head(line: now.line, top: 0))
+            }
+            .onAppear { PlayerSheet.shared.stands(seat, on: true) }
+            .onDisappear { PlayerSheet.shared.stands(seat, on: false) }
             .accessibilityHidden(true)
     }
 

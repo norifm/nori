@@ -704,12 +704,13 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                                     if (b.height > 0f && kotlin.math.abs(b.width - b.height) < 1f) sheet.miniCover = b
                                 }
                             }
-                            .graphicsLayer { alpha = if (sheet.coverInFlight) 0f else 1f }
+                            // Out of the page's cover the player's own comes, and this one stays with the bar.
+                            .graphicsLayer { alpha = if (sheet.coverInFlight && sheet.page == null) 0f else 1f }
                         else standing, radius = MINI_COVER_CORNER,
                     )
                     Column(
                         Modifier.weight(1f).padding(horizontal = 11.dp).graphicsLayer {
-                            alpha = if (real && sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                            alpha = if (real) sheet.barLeft else 1f
                         },
                     ) {
                         // A long title here reads itself out twice when the song comes on and then
@@ -748,7 +749,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
             // jam guest's seal would be the host's; its play is the one its role offers.
             Row(
                 Modifier.graphicsLayer {
-                    alpha = if (sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                    alpha = sheet.barLeft
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {

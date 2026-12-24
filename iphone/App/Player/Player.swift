@@ -34,17 +34,18 @@ struct Player: View {
             let place = place(size, safe, wide)
             ZStack(alignment: .topLeading) {
                 // The page rises first, then the cover on its own way at full strength, then the words and controls.
-                DeckPage(place: place).modifier(Shelf())
-                if panel == .lyrics, !wide { FlyingThumb(song: song) } else { FlyingCover(place: place).modifier(Shelf(solid: true)) }
+                DeckPage(place: place).modifier(Backdrop(place: place))
+                if panel == .lyrics, !wide { FlyingThumb(song: song) } else if let page = PlayerSheet.shared.page { PageFlight(place: place, page: page) } else { FlyingCover(place: place).modifier(Shelf(solid: true)) }
                 ZStack(alignment: .topLeading) {
                     if wide { across(song, now, place, size, safe) } else { upright(song, now, place, size, safe) }
                 }
                 .frame(width: size.width, height: size.height, alignment: .topLeading)
-                .modifier(Shelf())
+                .modifier(Front())
             }
             .background { LoopDirector(art: panel == .art && !flying) }
             .onChange(of: place, initial: true) { deck.placed(place) }
             .onChange(of: panel == .queue || wide, initial: true) { PlayerSheet.shared.fliesCover = !(panel == .queue || wide) }
+            .onChange(of: panel == .art && !wide, initial: true) { PlayerSheet.shared.meetsPage = panel == .art && !wide }
         }
         // A name typed in a sheet over the player leaves it where it is.
         .ignoresSafeArea(.keyboard)
@@ -59,6 +60,25 @@ struct Player: View {
         .onChange(of: PlayerSheet.shared.shown) { _, on in if on { deck.seen() } else { deck.rest() } }
         // A station has no lyrics.
         .onChange(of: now.song?.station == true) { _, station in if station, panel == .lyrics { show(.art) } }
+    }
+
+    /// The player's page on the way: up as a shelf, or in place behind a cover it shares with the page under it. One view
+    /// either way, scaled or moved: the choice falls as a move sets out, and must not build the player anew.
+    private struct Backdrop: ViewModifier {
+        let place: SleevePlace
+        func body(content: Content) -> some View {
+            let page = PlayerSheet.shared.page
+            content
+                .modifier(PageShelf(on: page != nil, foot: { t in page.map { PageFlight.box(t, $0, place).maxY } ?? 0 }, rest: place.rect.maxY))
+                .modifier(Shelf(on: page == nil))
+        }
+    }
+
+    private struct Front: ViewModifier {
+        func body(content: Content) -> some View {
+            let page = PlayerSheet.shared.page
+            content.modifier(PageShelf(on: page != nil)).modifier(Shelf(on: page == nil))
+        }
     }
 
     /// The sleeve's place: at the top, as wide as the screen. Where the controls under it leave too little room it
