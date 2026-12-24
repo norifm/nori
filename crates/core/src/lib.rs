@@ -361,9 +361,11 @@ impl Core {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens the database at `db_path` (empty: in memory) for server profile `server`, over the app's
-    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]).
+    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]), and damage a
+    /// read of an earlier run met is looked for first ([`settings::Settings::check_marked`]).
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(db_path: String, server: String, session: Arc<nori_queue::Session>) -> Result<Arc<Self>> {
+        session.settings.check_marked(&db_path);
         let opened = match open_profile(&session.settings.database(&db_path), &server) {
             Err(e) if db::repair::damaged(&e) => {
                 alog::info(&format!("core: the database is damaged: {e}"));
