@@ -509,6 +509,7 @@ fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
         chroma_step: 0.0,
         pitch: Vec::new(),
         tuning_cs: (0.0, 0.0),
+        tuning_weight: 0.0,
         blocks_k: Vec::new(),
         blocks_raw: Vec::new(),
         duration_s: secs,

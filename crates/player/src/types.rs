@@ -108,6 +108,8 @@ pub struct Edge {
     /// How strongly each of the twelve notes sounds over the music's first or last [`Edge::HARMONY_MS`], a unit vector
     /// from C. Empty for older analyses.
     pub harmony: Vec<f32>,
+    /// How far the song is tuned off A = 440 Hz, semitones; 0 where its notes do not say, and for older analyses.
+    pub tuning: f32,
 }
 
 impl Edge {

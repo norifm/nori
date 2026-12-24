@@ -68,6 +68,8 @@ pub struct Features {
     /// Magnitude-weighted sums of cos and sin of 2π × each spectral peak's offset from equal temperament;
     /// their angle is the tuning.
     pub tuning_cs: (f64, f64),
+    /// The peaks' weight in all: how much of it their mean is, is how surely they are in one tuning.
+    pub tuning_weight: f64,
     /// 100 ms mean squares at the native rate, K-weighted and plain.
     pub blocks_k: Vec<f32>,
     pub blocks_raw: Vec<f32>,
@@ -111,6 +113,7 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
         db: median(&|x| x.0),
         bass_percent: Vec::new(),
         harmony: Vec::new(),
+        tuning: 0.0,
         levels: blocks.chunks(2).map(|p| {
             let mean = p.iter().sum::<f32>() / p.len() as f32;
             (-20.0 * mean.max(1e-12).log10()).round() as u8
@@ -374,6 +377,7 @@ impl Analyzer {
                 chroma_step: (hop * CHROMA_EVERY) as f64 / sr,
                 pitch: vec![0.0; PITCH_SLOTS],
                 tuning_cs: (0.0, 0.0),
+                tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
                 duration_s: 0.0,
@@ -697,7 +701,7 @@ impl Analyzer {
             return;
         }
         let cbin_hz = self.sr / self.cn as f64;
-        let (mut cs, mut sn) = (0.0, 0.0);
+        let (mut cs, mut sn, mut weight) = (0.0, 0.0, 0.0);
         for i in lo..=hi {
             if m[i] > floor && m[i] > m[i - 1] && m[i] >= m[i + 1] {
                 let (a, b, c) = ((m[i - 1] as f64).max(1e-12).ln(), (m[i] as f64).ln(), (m[i + 1] as f64).max(1e-12).ln());
@@ -706,12 +710,14 @@ impl Analyzer {
                 let semis = 12.0 * ((i as f64 + delta) * cbin_hz / 440.0).log2();
                 let frac = semis - semis.round();
                 let w = m[i] as f64;
+                weight += w;
                 cs += w * (2.0 * std::f64::consts::PI * frac).cos();
                 sn += w * (2.0 * std::f64::consts::PI * frac).sin();
             }
         }
         self.f.tuning_cs.0 += cs;
         self.f.tuning_cs.1 += sn;
+        self.f.tuning_weight += weight;
     }
 
     /// Everything measured so far; the analyser is reset.
@@ -735,6 +741,7 @@ impl Analyzer {
                 chroma_step,
                 pitch: vec![0.0; PITCH_SLOTS],
                 tuning_cs: (0.0, 0.0),
+                tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
                 duration_s: 0.0,
@@ -784,6 +791,6 @@ impl Analyzer {
         self.f.timbre.clear();
         self.f.chroma.clear();
         self.f.pitch.iter_mut().for_each(|v| *v = 0.0);
-        self.f.tuning_cs = (0.0, 0.0);
+        (self.f.tuning_cs, self.f.tuning_weight) = ((0.0, 0.0), 0.0);
     }
 }

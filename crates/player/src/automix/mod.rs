@@ -666,7 +666,7 @@ pub fn finish(song_id: &str, f: &Features) -> Analysis {
     };
 
     const HARMONY_S: f64 = crate::types::Edge::HARMONY_MS as f64 / 1000.0;
-    let harmony = |e: crate::types::Edge, from: f64, to: f64| crate::types::Edge { harmony: structure::chroma_between(f, from, to).map(|v| v as f32).to_vec(), ..e };
+    let harmony = |e: crate::types::Edge, from: f64, to: f64| crate::types::Edge { harmony: structure::chroma_between(f, from, to).map(|v| v as f32).to_vec(), tuning: structure::sure_tuning(f) as f32, ..e };
 
     // How far each end holds its level, in bars from the first bar line (two-second blocks without a grid).
     let steady_intro = if silent {

@@ -1042,7 +1042,7 @@ const KEY_RAMP_BEATS: f64 = 32.0;
 /// Play in a compatible key only when the return to the recorded pitch fits before the first
 /// line, except in a DJ's mix. It starts after the tail and follows the incoming deck's clock through loops and bends.
 fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64, style: MixStyle) -> bool {
-    let Some(ramp_ms) = key_returns(p, st, b, duration, style) else { return false };
+    let Some(ramp_ms) = key_returns(p, f64::from(st), b, duration, style) else { return false };
     p.in_key = Some(KeyShift { semitones: st as f32, ramp_ms });
     p.reason += &format!(", in key: {st:+} semitone{}", if st.abs() == 1 { "" } else { "s" });
     true
@@ -1050,11 +1050,11 @@ fn in_key(p: &mut TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64, sty
 
 /// How long the incoming song takes to glide back from `st` semitones off after `p`, ms, where it is back in its
 /// own key in time ([`in_key`]).
-fn key_returns(p: &TransitionPlan, st: i32, b: &TrackAnalysis, duration: i64, style: MixStyle) -> Option<i64> {
+fn key_returns(p: &TransitionPlan, st: f64, b: &TrackAnalysis, duration: i64, style: MixStyle) -> Option<i64> {
     if !b.bpm.is_finite() || b.bpm <= 0.0 {
         return None;
     }
-    let ramp_ms = (KEY_RAMP_BEATS * st.abs() as f64 * 60_000.0 / b.bpm).round() as i64;
+    let ramp_ms = (KEY_RAMP_BEATS * st.abs() * 60_000.0 / b.bpm).round() as i64;
     let restored = p.in_start_ms as f64 + p.in_song_ms(p.duration_ms as f64 + ramp_ms as f64);
     // Reserve the last third for the next mix, plus a bar to settle. Once the actual
     // outgoing cue is known the engine can end the glide earlier if it needs to.
@@ -1273,7 +1273,7 @@ fn let_go_slowly(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, r
     if warp::check(&longer, &beats, swapped).is_err() && warp::check(p, &beats, swapped).is_ok() {
         return;
     }
-    if longer.in_key.is_none_or(|k| key_returns(&longer, k.semitones as i32, b, room.in_dur, s.style).is_some()) {
+    if longer.in_key.is_none_or(|k| key_returns(&longer, f64::from(k.semitones), b, room.in_dur, s.style).is_some()) {
         *p = longer;
     }
 }
@@ -1448,9 +1448,34 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
     let mut p = made(out, inc, out_duration_ms, in_duration_ms, s, &mut None);
     if let Some((a, b)) = out.zip(inc).filter(|_| p.kind.beat_matched()) {
         warp::settle(&mut p, a, b);
+        if s.style == MixStyle::Dj {
+            in_tune(&mut p, a, b, in_duration_ms, s);
+        }
     }
     p
 }
+
+/// The next song tuned to the old one while they play together, on top of any change of key: bands tune by ear, and two
+/// of them 30 cents apart are sour at the same note. It glides back to its own after the mix.
+fn in_tune(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, duration: i64, s: &AutoMixSettings) {
+    let (Some(tail), Some(head)) = (&a.tail, &b.head) else { return };
+    if !p.keep_pitch || !s.filter_effects || tail.tuning == 0.0 || head.tuning == 0.0 {
+        return;
+    }
+    let apart = f64::from(tail.tuning - head.tuning);
+    let off = apart - apart.round();
+    let semitones = p.in_key.map_or(0.0, |k| f64::from(k.semitones)) + off;
+    if off.abs() < OUT_OF_TUNE {
+        return;
+    }
+    if let Some(ramp_ms) = key_returns(p, semitones, b, if duration > 0 { duration } else { b.duration_ms }, s.style) {
+        p.in_key = Some(KeyShift { semitones: semitones as f32, ramp_ms });
+        p.reason += &format!(", tuned by {:+.0} cents", off * 100.0);
+    }
+}
+
+/// Two songs nearer than this in tuning are left as they are, semitones.
+const OUT_OF_TUNE: f64 = 0.08;
 
 /// How good a mix on the beat `out` and `inc` make, in the score of its window: about 6 for sixteen bars into a drop
 /// with one voice at a time, under 0 for a quick one over singing. None where they do not mix on the beat.
@@ -1927,7 +1952,7 @@ fn play_out(p: &mut TransitionPlan, a: &TrackAnalysis, b: Option<&TrackAnalysis>
             return;
         }
         // A song in a matched key stays in it to the end of the mix: not past where it can still glide back in time.
-        if p.in_key.is_some_and(|k| key_returns(&tailed, k.semitones as i32, b, room.in_dur, s.style).is_none()) {
+        if p.in_key.is_some_and(|k| key_returns(&tailed, f64::from(k.semitones), b, room.in_dur, s.style).is_none()) {
             return;
         }
     }
@@ -4027,7 +4052,7 @@ mod tests {
     /// Only a measured seam at the same level and with the same spectrum identifies a continuous recording.
     #[test]
     fn album_seams_run_on_only_where_the_sound_carries_on() {
-        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bass_percent: vec![], harmony: vec![], bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
+        let edge = |db: f32, tilt: f32| Some(Edge { db, levels: vec![], bass_percent: vec![], harmony: vec![], tuning: 0.0, bands: (0..8).map(|i| db - 3.0 - tilt * i as f32).collect(), chroma: vec![1.0 / 12.0_f32.sqrt(); 12] });
         let with = |tail, head| (TrackAnalysis { tail, ..track(120.0) }, TrackAnalysis { head, ..track(120.0) });
         let cases = [
             (edge(-24.0, 2.0), edge(-21.0, 2.5), true),
@@ -4987,8 +5012,8 @@ mod tests {
         let p = blank(TransitionKind::FilterRide, 228_000, 0, 12_000, String::new());
         let b = track(120.0);
         // A two-semitone glide ends at 44 s. The next mix can already need the ending at 36 s.
-        assert_eq!(key_returns(&p, 2, &b, 54_000, MixStyle::Smooth), None);
-        assert_eq!(key_returns(&p, 2, &b, 240_000, MixStyle::Smooth), Some(32_000));
+        assert_eq!(key_returns(&p, 2.0, &b, 54_000, MixStyle::Smooth), None);
+        assert_eq!(key_returns(&p, 2.0, &b, 240_000, MixStyle::Smooth), Some(32_000));
     }
 
     #[test]
@@ -6036,6 +6061,22 @@ mod tests {
         assert_eq!(vari.in_key, None, "{}", vari.reason);
         let near = profiled(TrackAnalysis { key: camelot(7, false), key_confidence: 0.9, ..track(128.0) }, band);
         assert_eq!(plan(Some(&a), Some(&near), 240_000, 240_000, &dj()).in_key, None);
+    }
+
+    /// Two bands tuned apart are brought together the short way round, on top of a change of key; not where one has no
+    /// tuning, nor by a hair, nor in a gentle mix.
+    #[test]
+    fn two_bands_tuned_apart_are_brought_together() {
+        let tuned = |pitch: usize, tuning: f32| profiled(TrackAnalysis { key: camelot(pitch, false), key_confidence: 0.9, head: Some(Edge { tuning, ..Edge::default() }), tail: Some(Edge { tuning, ..Edge::default() }), ..track(128.0) }, band);
+        let by = |a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(b), 240_000, 240_000, s).in_key.map(|k| (f64::from(k.semitones) * 100.0).round() as i32);
+        assert_eq!(by(&tuned(0, 0.25), &tuned(0, -0.1), &dj()), Some(35));
+        assert_eq!(by(&tuned(0, 0.4), &tuned(0, -0.4), &dj()), Some(-20), "the short way round");
+        let keyed = by(&tuned(0, 0.01), &tuned(6, 0.01), &dj()).expect("a change of key");
+        assert_eq!(by(&tuned(0, 0.31), &tuned(6, 0.01), &dj()), Some(keyed + 30));
+        assert_eq!(by(&tuned(0, 0.3), &tuned(0, 0.0), &dj()), None, "no tuning to go by");
+        assert_eq!(by(&tuned(0, 0.3), &tuned(0, 0.25), &dj()), None);
+        assert_eq!(by(&tuned(0, 0.25), &tuned(0, -0.1), &AutoMixSettings::default()), None);
+        assert_eq!(by(&tuned(0, 0.25), &tuned(0, -0.1), &AutoMixSettings { keep_pitch: false, ..dj() }), None);
     }
 
     /// Where the outgoing song sings almost to its exit and the next one almost from its start, no ride keeps the two

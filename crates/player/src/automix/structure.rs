@@ -609,6 +609,14 @@ pub fn tuning(f: &Features) -> f64 {
     }
 }
 
+/// [`tuning`] where the peaks are of one mind about it, else 0: drums and a detuned choir have none.
+pub fn sure_tuning(f: &Features) -> f64 {
+    if f.tuning_cs.0.hypot(f.tuning_cs.1) >= TUNED_SHARE * f.tuning_weight { tuning(f) } else { 0.0 }
+}
+
+/// How much of the peaks' weight their mean is at least in a song with a tuning.
+const TUNED_SHARE: f64 = 0.2;
+
 /// The song's pitch-class profile with its tuning removed: each 10-cent slot goes to its nearest tuned pitch class,
 /// weighted down towards the half-semitone.
 pub(crate) fn tuned_profile(f: &Features) -> [f64; 12] {

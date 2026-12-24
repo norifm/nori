@@ -59,7 +59,11 @@ test songs it takes the voice down by 12 dB and the music by 3 (its gains to the
 uses four). On 45 test mixes the rhythm model hears someone sing in 57 percent of that part of the songs,
 and in 5 percent once they went through it. Where a verse is little more than its voice, little is left.
 
-It takes under 1 percent of a core of a Galaxy S21 FE, only while a singer is held back. Measure it here:
+The same network turned round leaves only the singer: over the next song's band as the outgoing one
+ends, or over the outgoing band before the next song's own comes in. On 12 of the test songs it takes the
+music down by 8 dB for 1 dB of the voice.
+
+It takes under 1 percent of a core of a Galaxy S21 FE, only while a song is taken apart. Measure it here:
 
 ```sh
 cargo test --release -j4 -p nori-player --features voice-mute --lib automix::voice -- --ignored --nocapture
