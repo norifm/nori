@@ -612,7 +612,7 @@ impl Client {
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
         let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        if !self.core.rules().indexed || self.core.owns_local_files() || !self.index_current() {
+        if !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
             return Ok(None);
         }
         Ok(crate::providers::local::reads::page(&self.core, read.clone(), &[])?)
@@ -893,6 +893,27 @@ pub(crate) mod tests {
         assert_eq!(names(Read::ArtistIndex).unwrap(), [vec!["ann", "bob"], vec!["ann", "bob", "cat"]], "the index's at once, then the server's");
         wire.answer(r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":1}]}}}"#);
         assert_eq!(names(Read::GenreList).unwrap().first().unwrap(), &["Rock"]);
+    }
+
+    /// A server that lists nothing of its library to the sync leaves an index of what was browsed alone,
+    /// which says nothing of its albums: it is asked for each page of them. So it is where an older nori
+    /// synced and far fewer songs are here than the server counted.
+    #[test]
+    fn an_index_of_what_was_browsed_lists_no_albums_for_the_server() {
+        use crate::browse::AlbumSort;
+        for older in [false, true] {
+            let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+            c.core.kv_put("index.synced_state", if older { "300 a" } else { "0 a" });
+            if !older {
+                c.core.kv_put("index.synced_albums", "0");
+            }
+            for offset in [0, 2] {
+                let mut ids = Vec::new();
+                wire.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a","name":"a"}]}}}"#);
+                block(c.read_each(Read::AlbumList { kind: AlbumSort::ByName, size: 2, offset, genre: None }, |p| ids = p.albums().into_iter().map(|a| a.id).collect())).unwrap();
+                assert_eq!(ids, ["a"], "from {offset}, synced by an older nori: {older}");
+            }
+        }
     }
 
     /// Playing an artist asks a server for none of the albums the index holds whole, and with the server

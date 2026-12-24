@@ -2489,7 +2489,6 @@ impl Handle {
     /// A queue handed over from another device: `songs` from `index` at `position_ms`, playing or not,
     /// shuffled into `order` under `shuffle`, repeating as `repeat` says.
     #[allow(clippy::too_many_arguments, reason = "the transfer's own fields, as they came")]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn replace(&self, songs: Vec<Song>, index: usize, position_ms: i64, play: bool, order: Option<Vec<u32>>, shuffle: bool, repeat: u8, marks: Option<nori_core::QueueMarks>) {
         if songs.is_empty() {
             return;
