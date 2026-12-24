@@ -4,7 +4,7 @@
 use crate::automix::eval::Rng;
 use crate::automix::plan::plan;
 use crate::transitions::engine_plan;
-use crate::types::{AutoMixSettings, MixStyle, TrackAnalysis};
+use crate::types::{AutoMixSettings, BarProfile, Beat, MixStyle, TrackAnalysis, VocalSpan};
 
 /// One of `xs`, seeded: the same rows every run.
 fn pick<T: Copy>(r: &mut Rng, xs: &[T]) -> T {
@@ -34,6 +34,16 @@ fn row(r: &mut Rng, dur: i64, how: Rows) -> TrackAnalysis {
     };
     let c = |r: &mut Rng| if how == Rows::Absurd { pick(r, &[0.0f32, 1.0, 0.5, 0.9, -1.0, f32::NAN, f32::INFINITY, 2.0]) } else { pick(r, &[0.0f32, 1.0, 0.5, 0.9, 0.1]) };
     let i = |r: &mut Rng| if how == Rows::Absurd { pick(r, &[0i32, 1, 2, 3, 4, 5, 7, -1, 12, 24, 100, i32::MIN, i32::MAX]) } else { pick(r, &[0i32, 1, 2, 3, 4, 5, 7, 12, 24]) };
+    // Every tenth row has bars, beats and lines too: a beat every half second, or anywhere.
+    let filled = r.bits().is_multiple_of(10);
+    let spots = |r: &mut Rng, from: i64, step: i64| -> Vec<i64> {
+        let n = if filled { pick(r, &[0i64, 1, 2, 5, 40]) } else { 0 };
+        (0..n).map(|k| if how == Rows::Sensible { from + k * step } else { ms(r) }).collect()
+    };
+    let at = [(0, 2000), (dur - 80_000, 2000), (0, 500), (dur - 20_000, 500), (10_000, 5000)].map(|(from, step)| spots(r, from, step));
+    let bars = |r: &mut Rng, at: &[i64]| at.iter().map(|&start_ms| BarProfile { start_ms, level_db: c(r) * -12.0, low_db: c(r) * -20.0, pulse: c(r), voice: c(r), change: c(r), repeat1: Some(c(r)), repeat4: Some(c(r)), repeat8: None }).collect();
+    let beats = |at: &[i64]| at.iter().enumerate().map(|(k, &at_ms)| Beat { at_ms, downbeat: k % 4 == 0, sure: k % 9 != 0 }).collect();
+    let (intro_bars, outro_bars) = (bars(r, &at[0]), bars(r, &at[1]));
     TrackAnalysis {
         song_id: "x".into(),
         analysis_version: 99,
@@ -79,16 +89,16 @@ fn row(r: &mut Rng, dur: i64, how: Rows) -> TrackAnalysis {
         last_drop_ms: ms(r),
         vocal_start_ms: ms(r),
         vocal_end_ms: ms(r),
-        vocals: Vec::new(),
+        vocals: at[4].iter().map(|&t| VocalSpan { start_ms: t, end_ms: t.saturating_add(3000) }).collect(),
         steady_intro_ms: ms(r),
         intro_grid_from_ms: ms(r),
         intro_grid_to_ms: ms(r),
         outro_grid_from_ms: ms(r),
         outro_grid_to_ms: ms(r),
-        intro_bars: Vec::new(),
-        outro_bars: Vec::new(),
-        intro_beats: Vec::new(),
-        outro_beats: Vec::new(),
+        intro_bars,
+        outro_bars,
+        intro_beats: beats(&at[2]),
+        outro_beats: beats(&at[3]),
         head: None,
         tail: None,
         analysed_ms: 0,
