@@ -251,7 +251,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
     val nav = LocalNav.current
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.SmartPlaylist?>(null) }
     DeleteQuestion(deleting, { say.smartName(it) }, { vm.delete(it.id) }, { deleting = null })
-    SaidFailures(vm)
+    SaidFailures(vm.failures)
     val scroll = rememberLazyListState()
     LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
         item { ActionRow(say.newSmartPlaylist, Iconoir.Plus, { nav.smartEdit("") }) }
@@ -304,17 +304,17 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
     }
 }
 
-/** What a smart playlist's view model could not do, said in the app's message. */
+/** What a page's view model could not do, said in the app's message. */
 @Composable
-private fun SaidFailures(vm: SmartViewModel) {
+private fun SaidFailures(failures: kotlinx.coroutines.flow.Flow<String>) {
     val tell = LocalMessages.current
-    LaunchedEffect(vm) { vm.failures.collect { tell(it) } }
+    LaunchedEffect(failures) { failures.collect { tell(it) } }
 }
 
 @Composable
 fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
     val saved by vm.saved.collectAsStateWithLifecycle()
-    SaidFailures(vm)
+    SaidFailures(vm.failures)
     val nav = LocalNav.current
     // What the form opens with, and every change to its rules, are the core's (`smart/draft.rs`).
     val opened = remember(id, saved.isEmpty()) { dev.nori.music.ffi.library.smartEditOpen(vm.find(id)?.let { it.copy(name = say.smartName(it)) }) }
@@ -388,6 +388,7 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
 @Composable
 fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
     val history by vm.entries.collectAsStateWithLifecycle()
+    SaidFailures(vm.failures)
     val nav = LocalNav.current
     LoadBox(history, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { entries ->
         val rows = rememberSongListState(actions)

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -279,6 +280,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** A Play whose songs are still being read; what is played next takes its place. */
     private var starting: kotlinx.coroutines.Job? = null
 
+    // Also what is played from elsewhere: a station, the queue offered, a row of the queue, a widget.
+    init { viewModelScope.launch { nori.player.picks.drop(1).collect { startedNow() } } }
+
     /** [attempt] of a Play that reads its songs first: another one, or a song tapped meanwhile, is what the user wants now. */
     private fun starts(block: suspend () -> Unit) {
         starting?.cancel()
@@ -404,8 +408,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** A reviewed import of [list], made the playlist [name] of what [picks] chose, following [link] if it came from one. */
-    fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) =
-        attempt(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }
+    suspend fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>): Boolean =
+        importEnds(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }
+
+    /** [block], after which the import under review is over; failed, it stays with every song chosen. Whether it was done. */
+    private suspend fun importEnds(done: String?, block: suspend () -> Unit): Boolean {
+        var ended = false
+        attempt(done) { block(); nori.imports.close(); ended = true }.join()
+        return ended
+    }
     /**
      * Imported [playlist] synced from its link: what changed is said, and the songs it could not find are
      * handed to [missed] to choose songs for.
@@ -423,8 +434,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
     /** The songs a sync of [playlist] could not find ([asked]) answered with [picks]: those chosen are added to it. */
-    fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>) =
-        attempt(say.addedToPlaylist(playlist.name).takeIf { picks.any { it is dev.nori.music.ffi.library.ImportPick.Found } }) { nori.library.answerImported(playlist, asked, picks) }
+    suspend fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>): Boolean =
+        importEnds(say.addedToPlaylist(playlist.name).takeIf { picks.any { it is dev.nori.music.ffi.library.ImportPick.Found } }) { nori.library.answerImported(playlist, asked, picks) }
     /** [songs] added by hand. */
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)

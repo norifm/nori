@@ -551,7 +551,7 @@ private const val BARS_STEP_MS = 34L
 fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.graphics.Rect? = null) {
     // Read here rather than threaded through every list: these bars exist on exactly one row, so this
     // is one collector on one boolean, not one per song.
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val advancing by player.advancing.collectAsStateWithLifecycle()
     // On an e-ink screen they stand still: every frame there is paid for.
     val moving = advancing && !LocalEinkScreen.current
@@ -627,7 +627,7 @@ data class SongListState(val playing: ItemKey?, val downloaded: Set<ItemKey>, va
 
 @Composable
 fun rememberSongListState(actions: ActionsViewModel): SongListState {
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val playing by player.currentKey.collectAsStateWithLifecycle()
     val done = actions.downloads.collectAsState().value.doneIds
     val selection by actions.selection.collectAsStateWithLifecycle()

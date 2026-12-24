@@ -74,6 +74,9 @@ class SmartViewModel(app: Application) : NoriViewModel(app) {
 class HistoryViewModel(app: Application) : NoriViewModel(app) {
     private val _entries = MutableStateFlow<Load<Grown<HistoryEntry>>>(Load.Loading)
     val entries: StateFlow<Load<List<HistoryEntry>>> = _entries
+    private val _failures = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
+    /** Why the history could not be cleared, to be said. */
+    val failures: kotlinx.coroutines.flow.SharedFlow<String> = _failures
     private val _stats = MutableStateFlow<Load<StatsPage>>(Load.Loading)
     /** The stats with their words and tiles, all the core's. */
     val stats: StateFlow<Load<StatsPage>> = _stats
@@ -121,6 +124,6 @@ class HistoryViewModel(app: Application) : NoriViewModel(app) {
     fun clear() = viewModelScope.launch {
         runCatching { nori.library.clearHistory() }
             .onSuccess { pages.end(); _entries.value = Load.Ready(Grown.empty()) }
-            .onFailure { dev.nori.music.NoriLog.w("history could not be cleared", it) }
+            .onFailure { dev.nori.music.NoriLog.w("history could not be cleared", it); _failures.tryEmit(it.said ?: say.saidFailed) }
     }
 }

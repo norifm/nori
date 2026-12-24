@@ -580,20 +580,33 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     /**
      * [songs] as the player's items, finished by [with], handed to [then] with the controller. A long list is
-     * made off the main thread, which would stand still for as long; a queue picked meanwhile leaves out the
-     * one still being made ([pick]: this is one).
+     * made off the main thread, which would stand still for as long; what comes after it waits for it, so each
+     * lands in the order asked for. A queue picked meanwhile ([pick]: this is one) leaves out what was still
+     * being made for the last.
      */
     private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, then: (MediaController, List<MediaItem>) -> Unit) {
-        val now = if (pick) ++picked else picked
-        if (songs.size <= LONG_LIST) return with { c -> then(c, with(items(songs))) }
-        scope.launch {
+        if (pick) dropMaking()
+        val before = making?.takeIf { it.isActive }
+        if (before == null && songs.size <= LONG_LIST) return with { c -> then(c, with(items(songs))) }
+        making = scope.launch {
             val made = kotlinx.coroutines.withContext(Dispatchers.Default) { with(items(songs)) }
-            if (!pick || now == picked) with { c -> then(c, made) }
+            before?.join()
+            with { c -> then(c, made) }
         }
     }
 
-    /** Counts the queues picked here; main thread. */
-    private var picked = 0
+    private val _picks = MutableStateFlow(0)
+    /** Counts what was picked to play here: a Play still reading its songs gives way to it. */
+    val picks: StateFlow<Int> = _picks
+
+    /** The last list being made, which ends after those before it; main thread. */
+    private var making: kotlinx.coroutines.Job? = null
+
+    /** The queue is another from here on: nothing asked for the last one lands in it. */
+    private fun dropMaking() {
+        making?.cancel()
+        making = null
+    }
 
     // ---- queue ----
 
@@ -605,6 +618,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     fun play(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null, startMs: Long = 0) = with { c ->
         if (songs.isEmpty()) return@with
+        _picks.value++
         mirror?.let { m ->
             remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
@@ -630,6 +644,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * song plays as [play] would.
      */
     fun keepPlaying(songs: List<Song>, at: Int, from: PageOrigin? = null) = with { c ->
+        _picks.value++
         // The device this one controls plays it: the list becomes its queue, and it goes on where it is.
         mirror?.let { m ->
             val playing = m.rows.getOrNull(m.at?.toInt() ?: -1)?.song
@@ -654,6 +669,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     fun playShuffledOrder(songs: List<Song>, order: List<UInt>, from: PageOrigin? = null) = with { c ->
         if (songs.isEmpty() || order.isEmpty()) return@with
+        _picks.value++
         mirror?.let { m ->
             remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
@@ -693,6 +709,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun connected(action: () -> Unit) = with { action() }
 
     fun skipTo(index: Int) = with { c ->
+        _picks.value++
         mirror?.let { m -> remoteIndex(m, index)?.let { press(m, Press.Jump(it)) }; return@with }
         c.seekToDefaultPosition(index); if (c.playbackState == Player.STATE_IDLE) c.prepare(); c.play()
     }
@@ -720,7 +737,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         session.moveMediaItem(from, to)
         publish(c, queueChanged = true)
     }
-    fun clear() = with { it.clearMediaItems() }
+    fun clear() = with { dropMaking(); it.clearMediaItems() }
 
     // ---- transport ----
 

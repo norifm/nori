@@ -103,6 +103,15 @@ private fun Inset(content: @Composable () -> Unit) {
 }
 
 /**
+ * The open pages' sources, as Android keeps them while the app is closed. A list, as a map comes back as a
+ * plain HashMap once the process has ended, whatever it went in as.
+ */
+internal val PageSources = androidx.compose.runtime.saveable.listSaver<LinkedHashMap<String, String>, String>(
+    save = { it.flatMap { (route, source) -> listOf(route, source) } },
+    restore = { kept -> kept.chunked(2).associateTo(LinkedHashMap()) { (route, source) -> route to source } },
+)
+
+/**
  * Navigation as the screens see it; they never touch the NavController. Going anywhere puts the player
  * away first, the way an artist tapped on Apple's player drops it and opens the artist underneath.
  */
@@ -353,7 +362,11 @@ private fun pagesOf(session: Any): androidx.lifecycle.ViewModelStore {
  * What the app's screens are built for: a new one builds them again. [unopened] is why the profile did not
  * open, shown instead of them.
  */
-private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?)
+private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?) {
+    // The open pages are kept under this number: [kind]'s own is another in each process, and the pages would
+    // not be found again once Android had ended the app.
+    override fun hashCode() = java.util.Objects.hash(loggedIn, profile, guest, kind.javaClass.name, unopened)
+}
 
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
@@ -451,7 +464,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             )
         }
         val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
-        val sources = androidx.compose.runtime.saveable.rememberSaveable { LinkedHashMap<String, String>() }
+        val sources = androidx.compose.runtime.saveable.rememberSaveable(saver = PageSources) { LinkedHashMap() }
         val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab, sources) }
         // A jam just joined opens on it: the player, turned to the queue with the jam over it.
         if (guest) {

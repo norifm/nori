@@ -29,6 +29,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
+/** How long a page rests between two tries, as when a network came back that leads nowhere. */
+private const val RETRY_REST_MS = 5_000L
+
 /** What a screen is showing while its data is on the way. */
 sealed interface Load<out T> {
     data object Loading : Load<Nothing>
@@ -109,8 +112,32 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Load.Loading)
     }
 
-    /** Waits until the device gets another network than the one it has now, or is let on it again. */
+    /** [again] once the network is back, as long as [failed] has a failure and [shown], what the page draws, is
+     * on screen: a page left waits for its next visit, and tries again then. */
+    protected fun retryWhenBack(failed: Flow<Load.Failed?>, shown: MutableStateFlow<*>, again: () -> Unit) {
+        var left = false
+        viewModelScope.launch {
+            combine(failed.map { it != null }, shown.subscriptionCount.map { it > 0 }.distinctUntilChanged(), ::Pair).collectLatest { (failing, seen) ->
+                if (!failing || !seen) { left = failing; return@collectLatest }
+                if (!left) networkReturned()
+                left = false
+                again()
+            }
+        }
+    }
+
+    /** When [networkReturned] last said so (elapsed realtime). */
+    private var returnedAt = -RETRY_REST_MS
+
+    /** Waits until the device gets another network than the one it has now, or is let on it again. Asked again
+     * at once, as when that network led nowhere, it rests first. */
     protected suspend fun networkReturned() {
+        kotlinx.coroutines.delay(returnedAt + RETRY_REST_MS - android.os.SystemClock.elapsedRealtime())
+        awaitNetwork()
+        returnedAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private suspend fun awaitNetwork() {
         val had = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork
         kotlinx.coroutines.flow.callbackFlow {
             val follower = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {

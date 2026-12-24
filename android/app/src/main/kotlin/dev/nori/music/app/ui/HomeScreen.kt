@@ -539,11 +539,12 @@ internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.l
 /** A bigger view of one home row: its prints in a grid, paged as it scrolls; songs as rows. */
 @Composable
 fun HomeRowScreen(key: String, actions: ActionsViewModel, vm: dev.nori.music.app.vm.HomeRowViewModel = viewModel()) {
-    val openedShelf = LocalNav.current.filteredShelf
-    LaunchedEffect(key) { vm.open(key, openedShelf) }
+    val nav = LocalNav.current
+    val openedShelf = nav.filteredShelf
+    // A mood's shelf is only there while the app is: brought back after Android ended it, there is none to show.
+    LaunchedEffect(key) { if (vm.opens(key, openedShelf)) vm.open(key, openedShelf) else nav.back() }
     val entries by vm.entries.collectAsStateWithLifecycle()
     val feedTitle by vm.title.collectAsStateWithLifecycle()
-    val nav = LocalNav.current
     val title = remember(key, feedTitle, say) { HomeRow.entries.firstOrNull { it.name == key }?.let(say::homeRow) ?: feedTitle.orEmpty() }
     Column {
         LargeTitle(title)

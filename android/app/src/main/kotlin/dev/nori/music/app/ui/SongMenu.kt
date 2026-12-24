@@ -504,7 +504,8 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
         SheetTitle(say.sleepTimer)
         val running = state.sleep !is dev.nori.music.ffi.queue.Sleep.Off
         // The choices are the core's (`menus::sleep_choices`); "Off" is all zeros.
-        val choices = remember(running) { dev.nori.music.ffi.library.sleepChoices(running) }
+        val elsewhere = state.playingOn != null
+        val choices = remember(running, elsewhere) { dev.nori.music.ffi.library.sleepChoices(running, elsewhere) }
         val words = remember(choices, say) { choices.map(say::sleepChoice) }
         SheetGroup {
             choices.forEachIndexed { n, c -> Item(words[n], divider = n < choices.lastIndex) { player.sleep(c.minutes.toInt(), c.endOfTrack, c.songs.toInt()); onDone() } }

@@ -481,8 +481,15 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     private var albums = Grown.empty<Album>()
     private var songs = Grown.empty<Song>()
     private val pages = Pager(viewModelScope) { e ->
-        if (_entries.value !is Load.Ready) _entries.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(e))
+        if (_entries.value !is Load.Ready) _entries.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(e), ::again)
     }
+
+    init { retryWhenBack(_entries.map { it as? Load.Failed }, _entries, ::again) }
+
+    private fun again() { _entries.value = Load.Loading; loadMore() }
+
+    /** Whether row [key] can be shown: a filtered shelf is handed over ([filtered]) or open already. */
+    fun opens(key: String, filtered: FeedShelf?) = filtered != null || !key.endsWith("-filtered") || key == this.key
 
     fun open(key: String, filtered: FeedShelf? = null) {
         // The same row again: a first page that failed is asked for again.
@@ -628,7 +635,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
     init {
         loadMore()
         resetPagesWhenReopened(_albums, ::reset)
-        viewModelScope.launch { _failed.collectLatest { if (it != null) { networkReturned(); loadMore() } } }
+        retryWhenBack(_failed, _albums, ::loadMore)
         // A sync changed the library the list is read from: what is listed is read again in its place.
         viewModelScope.launch { nori.library.indexVersion.drop(1).collectLatest { relist() } }
         // A heart can change which albums a plugin's library lists (YouTube Music's saved releases): the
@@ -667,7 +674,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
 
     /** The albums listed stay until those found for [text] are read, once the typing rests. Without an index, Find keeps of what is read. */
     fun setFind(text: String) {
-        val asked = nori.rules.indexed && (text.isNotBlank() || _foundFor.value.isNotBlank())
+        val asked = nori.rules.indexed && (text.isNotBlank() || find.value.isNotBlank() || _foundFor.value.isNotBlank())
         handle[FIND] = text
         if (!asked) return
         pages.reset()
@@ -689,8 +696,10 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
             _favorites.value || sort !in INDEXED_ORDERS -> return
             else -> nori.library.albumsIndexed(sort, _reversed.value, 0, listed)
         }
+        // As long as was asked for: the list goes on after it, though it had ended before (a first scan).
+        if (page.size == listed) pages.reset()
         if (page == _albums.value.toList()) return
-        if (sort == AlbumSort.ARTIST_ROWS) { rowStarts = emptyList(); _rows.value = emptyList(); regroup(page, 0) }
+        if (sort == AlbumSort.ARTIST_ROWS) regroup(page, 0)
         _albums.value = Grown.empty<Album>().from(0, page)
         _none.value = page.isEmpty()
     }
@@ -736,7 +745,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
                 // An album the server moved between two pages comes once: its key names one row.
                 val listed = if (offset == 0) emptySet() else before.subList(0, minOf(offset, before.size)).mapTo(HashSet()) { it.source to it.id }
                 val all = before.from(offset, page.filter { (it.source to it.id) !in listed }.distinctBy { it.source to it.id })
-                if (sort == AlbumSort.ARTIST_ROWS) { if (offset == 0) { rowStarts = emptyList(); _rows.value = emptyList() }; regroup(all, offset) }
+                if (sort == AlbumSort.ARTIST_ROWS) regroup(all, offset)
                 anew = false
                 _albums.value = all
                 _foundFor.value = filter.find
@@ -765,11 +774,7 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         if (_reversed.value || _albums.value.size >= pageSize) return
         nori.library.albums(sort, pageSize, 0).collect { page ->
             if (page == _albums.value.toList()) return@collect
-            if (sort == AlbumSort.ARTIST_ROWS) {
-                rowStarts = emptyList()
-                _rows.value = emptyList()
-                regroup(page, 0)
-            }
+            if (sort == AlbumSort.ARTIST_ROWS) regroup(page, 0)
             _albums.value = Grown.empty<Album>().from(0, page)
             _none.value = page.isEmpty()
         }
@@ -1230,7 +1235,7 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
     init {
         loadMore()
         resetPagesWhenReopened(_songs, ::reset)
-        viewModelScope.launch { _failed.collectLatest { if (it != null) { networkReturned(); loadMore() } } }
+        retryWhenBack(_failed, _songs) { loadMore() }
         // Opened while the first sync ran, it ended at the songs there were: read on as more come. A longer
         // list keeps its place, and reads what is new as it is opened again.
         viewModelScope.launch {

@@ -106,13 +106,17 @@ class Nori private constructor(private val context: Context) {
             // connection waits out a drop whether or not anything plays.
             it.watch.hear(object : NetworkWatch.Follower<Network, NetworkCapabilities> {
                 private var metered: Boolean? = null
+                // No network since: the one that comes is looked at as a free one after a metered one is.
+                private var without = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null
+                override fun lost(network: Network) { without = true }
                 override fun available(network: Network) = back()
                 override fun unblocked(network: Network) = back()
                 // A changed library waits for a network that costs nothing: on it now.
                 override fun capabilities(network: Network, caps: NetworkCapabilities) {
                     val was = metered
                     metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    if (was == true && metered == false) syncWhenDue()
+                    if ((was == true || without) && metered == false) syncWhenDue()
+                    without = false
                 }
                 private fun back() {
                     retryPending()
@@ -609,6 +613,7 @@ class Nori private constructor(private val context: Context) {
             }
             dev.nori.music.ffi.sync.ActiveProfile.SWITCHED -> {
                 player.clear()
+                imports.close()
                 downloads.switching()
                 synchronized(lock) { opened = null }
                 http.configure(settings.value.server)
