@@ -335,7 +335,9 @@ class PageController: TablePage {
 
     private(set) lazy var sketch = PageSketch(kind)
 
-    func took(_ a: PageAnswer, appending: Bool) {
+    func took(_ a: PageAnswer, appending next: Bool) {
+        // The first page asked for again takes the place of all of it.
+        let appending = next && a.raw["from"] as? Int != 0
         finishRefresh()
         defer { sketch?.finish([hero as UIView?, empty].compactMap { $0 }) }
         if a.raw["closed"] != nil {

@@ -244,7 +244,7 @@ class Player {
     const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
     // Gone after a crash, the player comes back with the press that starts music.
     if (!rpc.player && !(starts && this.sound)) return;
-    await this.command(call, args, starts && !this.elsewhere && !this.now?.jam);
+    await this.command(call, args, starts && (!rpc.player || (!this.elsewhere && !this.now?.jam)));
   }
 
   /** Takes song `q` out of the queue and offers its undo for as long as the core keeps it. */
@@ -373,6 +373,15 @@ class Player {
   /** The song the worker last crashed on, and when (`performance.now()`). */
   private crashed: { song?: string | null; at: number } = { at: -Infinity };
 
+  /** No worker plays: nothing does until the next press brings one back. */
+  private gone() {
+    this.up = false;
+    this.key = "";
+    const ms = this.position();
+    if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
+    this.anchor = { ...this.anchor, ms, at: performance.now(), pace: 0 };
+  }
+
   /** Listens to the worker: the session's reports, what the sound card heard, a restart. */
   listen() {
     rpc.onPlayerUp(() => {
@@ -381,16 +390,11 @@ class Player {
       if (this.lyricsViews > 0) this.tellLyrics();
       void this.refresh().catch(unlessElsewhere);
     });
+    rpc.onLost(() => this.gone());
     rpc.onRestart((crash) => {
       if (crash) ui.say(W.restarted);
-      if (!rpc.player) {
-        // The library's worker alone came up: nothing plays until the next press brings the player.
-        this.up = false;
-        this.key = "";
-        if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
-        this.anchor = { ...this.anchor, ms: this.position(), at: performance.now(), pace: 0 };
-        return;
-      }
+      // The library's worker alone came up.
+      if (!rpc.player) return this.gone();
       // The player worker crashed and started again over the saved queue: it plays on if it played.
       // A song that crashed it moments ago too stays paused, or it would crash and start again without end.
       const [song, at, now] = [this.now?.id, this.position(), performance.now()];

@@ -643,7 +643,8 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         made(songs, pick = true, { startedFrom(it, from) }) { p, made ->
             // A shuffled start is the core's pick (Controls.setMediaItems). media3 reads an unset index from a
             // controller as the song playing now at its place, so the start is reset rather than left unset.
-            if (p !== c) p.shuffleModeEnabled = shuffle
+            // As it stands by now: Shuffle may have been pressed while a long list was made.
+            if (p !== c) p.shuffleModeEnabled = c.shuffleModeEnabled
             if (shuffle) p.setMediaItems(made, true) else p.setMediaItems(made, startIndex.coerceIn(0, songs.lastIndex), startMs)
             p.prepare()
             p.play()
@@ -670,7 +671,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         c.shuffleModeEnabled = false
         val playing = songs[at].key
         made(songs, pick = true, { all -> startedFrom(all.toMutableList().also { it[at] = it[at].kept() }, from) }) { p, made ->
-            if (p !== c) p.shuffleModeEnabled = false
+            if (p !== c) p.shuffleModeEnabled = c.shuffleModeEnabled
             // The next song came while a long list was made: it starts from the one tapped.
             p.setMediaItems(made, at, if (p.currentMediaItem?.key == playing) p.currentPosition else 0)
         }
@@ -690,7 +691,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         nori.session.playlistShowShuffle(true)
         c.shuffleModeEnabled = true
         made(songs, pick = true, { all -> startedFrom(all.toMutableList().also { it[0] = it[0].shuffled(order.map(UInt::toInt).toIntArray()) }, from) }) { p, made ->
-            if (p !== c) p.shuffleModeEnabled = true
+            if (p !== c) p.shuffleModeEnabled = c.shuffleModeEnabled
             p.setMediaItems(made, order.first().toInt(), 0)
             p.prepare()
             p.play()

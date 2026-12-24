@@ -96,6 +96,13 @@ export let lastCrash = "";
 /** The panic the worker said last, before its module aborted. */
 let panicked = "";
 
+const lost: (() => void)[] = [];
+
+/** `f` runs once no worker is left: the next call tries to start one. */
+export function onLost(f: () => void) {
+  lost.push(f);
+}
+
 const unopened: ((failure: RpcError) => void)[] = [];
 
 /** `f` hears that a worker taking over could not open the profile (`failure.unopened`); that worker stays. */
@@ -283,6 +290,8 @@ async function replace(b: Build, answered: boolean) {
         worker.terminate();
       }
     }
+    // Said once one is up again.
+    if (!answered) crashedMeanwhile = true;
     failed(e);
     throw e;
   }
@@ -322,6 +331,7 @@ function failed(e: unknown) {
   failedAt = performance.now();
   enter("failed");
   dropWaiting(() => e as Error);
+  lost.forEach((f) => f());
 }
 
 let reviving: Promise<void> | undefined;

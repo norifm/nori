@@ -111,7 +111,8 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     // A file kept with its tags is a song.
     let songs_kept = known.iter().any(|k| k.fingerprint.is_some() && !k.gone);
     let mut plan = scan::plan(known, &music);
-    if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) && !lists_unread.iter().any(|l| text(files, l).is_some()) {
+    let lists_back = lists_unread.iter().any(|l| text(files, l).is_some());
+    if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) && !lists_back {
         let size = core.index_size()?;
         if whole(&size, songs_kept) {
             return Ok(size);
@@ -162,7 +163,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         crate::alog::info(&format!("local: {unread} files could not be read, and are read again at the next scan"));
         // Every one that changed: the library is as it was.
         let size = core.index_size()?;
-        if db::kv_get(&core.db.lock(), OTHERS)?.as_deref() == Some(others_now.as_str()) && whole(&size, songs_kept) {
+        if db::kv_get(&core.db.lock(), OTHERS)?.as_deref() == Some(others_now.as_str()) && whole(&size, songs_kept) && !lists_back {
             return Ok(IngestStats { skipped_files, ..size });
         }
     }

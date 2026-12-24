@@ -82,7 +82,8 @@
         if (came.albums?.length && !fresh.length) return;
         read = [...read, ...fresh];
         more = next?.more;
-        if (read.length >= before || !more) rest = read;
+        // One that failed is not the list's end: those after it stay.
+        if (read.length >= before || (next && !more)) rest = read;
       }
     })();
     return () => {

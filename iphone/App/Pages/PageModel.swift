@@ -280,6 +280,8 @@ final class PageModel {
     /// The next page: its first section goes on with the last one shown when it is the same.
     private func appended(_ a: PageAnswer) {
         guard a.error == nil else { more = true; return }
+        // The first page asked for again takes the place of all of it.
+        if a.raw["from"] as? Int == 0 { return took(a) }
         extended = true
         more = a.raw["more"] as? Bool ?? false
         if a.list != 0 { list = a.list }

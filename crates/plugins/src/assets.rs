@@ -98,8 +98,8 @@ fn fetch(transport: &dyn Transport, spec: &AssetSpec, to: &Path, said: &dyn Fn(u
         let r = nori_tasks::block_on(transport.send(Exchange { url: spec.url.clone(), headers, most, ..Default::default() })).map_err(|e| Unfetched::Away(e.to_string()))?;
         let whole = r.status == 200 && r.body.len() as u64 == spec.size;
         let part = r.status == 206 && r.body.len() as u64 == end + 1 - done;
-        // What an earlier try left is no use where the host sends no parts.
-        if !part && done > 0 {
+        // What an earlier try left is no use where the host sends no parts; an error of the moment keeps it.
+        if r.status == 200 && done > 0 {
             (hash, done) = (Sha256::new(), 0);
             file.set_len(0).and_then(|()| file.rewind()).map_err(|e| e.to_string())?;
         }
