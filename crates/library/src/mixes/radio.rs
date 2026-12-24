@@ -270,28 +270,33 @@ pub struct Recording {
     pub title: String,
 }
 
-/// The library's songs of `recordings`, in their order, each found by its MusicBrainz id or else by
-/// its artist and title ([`name_key`]); those the library lacks left out.
-pub fn songs_of(c: &Connection, recordings: &[Recording]) -> rusqlite::Result<Vec<Song>> {
-    let by_id = |cond: &str, args: Vec<Value>| -> rusqlite::Result<Vec<Song>> {
+/// The library's songs of each of `lists`, in their order, each found by its MusicBrainz id or else by
+/// its artist and title ([`name_key`]); those the library lacks left out. All lists at once: no index
+/// has the MusicBrainz ids, so finding them reads every song.
+pub fn songs_of(c: &Connection, lists: &[&[Recording]]) -> rusqlite::Result<Vec<Vec<Song>>> {
+    let recordings = || lists.iter().copied().flatten();
+    let by_id = |index: &str, cond: &str, args: Vec<Value>, order: &str| -> rusqlite::Result<Vec<Song>> {
         if args.is_empty() {
             return Ok(Vec::new());
         }
         let marks = (1..=args.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let songs = super::songs(c)?;
-        let sql = format!("SELECT {} FROM items i WHERE {songs} AND {cond} IN ({marks})", db::items::SONG);
+        let sql = format!("SELECT {} FROM items i {index} WHERE {songs} AND {cond} IN ({marks}) {order}", db::items::SONG);
         let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
         db::decoded(rows, "recordings")
     };
-    let mbids = recordings.iter().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
-    let found_by_id: HashMap<String, Song> = by_id("i.music_brainz_id", mbids)?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
-    let titles = recordings.iter().map(|r| Value::Blob(db::natural_key(&r.title))).collect();
+    let mbids = recordings().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
+    let found_by_id: HashMap<String, Song> = by_id("", "i.music_brainz_id", mbids, "")?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
+    let titles = recordings().map(|r| Value::Blob(db::natural_key(&r.title))).collect();
     let mut by_name: HashMap<(String, String), Song> = HashMap::new();
-    for s in by_id("i.title_key", titles)? {
+    // The planner, without ANALYZE data, would read every song. `kind=2` as the index has it, so it can always
+    // be used; in the order of the ids, so of an artist's songs of one title the same is always taken.
+    for s in by_id("INDEXED BY items_title_key", "i.kind=2 AND i.title_key", titles, "ORDER BY i.server, i.id")? {
         by_name.entry((name_key(&s.artist), name_key(&s.title))).or_insert(s);
     }
-    Ok(recordings.iter().filter_map(|r| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned()).collect())
+    let found = |r: &Recording| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned();
+    Ok(lists.iter().map(|list| list.iter().filter_map(found).collect()).collect())
 }
 
 /// `others` with one of `own` after each `n - 1` of them; the rest of `own` last.
@@ -512,8 +517,15 @@ mod tests {
 
         let recording = |mbid: &str, artist: &str, title: &str| Recording { music_brainz_id: mbid.into(), artist: artist.into(), title: title.into() };
         let wanted = [recording("mb-other", "Band", "dogs"), recording("mb-svefn", "Elsewhere", "Renamed"), recording("mb-none", "Nobody", "Dogs")];
-        let found: Vec<String> = songs_of(&c, &wanted).unwrap().into_iter().map(|s| s.id).collect();
-        assert_eq!(found, ["tb1", "sr1"], "by artist and title, by MusicBrainz id, and not the same title by another artist");
+        let found = |c: &Connection, lists: &[&[Recording]]| songs_of(c, lists).unwrap().into_iter().map(|l| l.into_iter().map(|s| s.id).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(found(&c, &[&wanted]), [["tb1", "sr1"]], "by artist and title, by MusicBrainz id, and not the same title by another artist");
+        assert_eq!(found(&c, &[&wanted[1..], &[], &wanted[..1]]), [vec!["sr1"], vec![], vec!["tb1"]], "each list its own");
+
+        // Two of one title, indexed last first: the first by id. With another source's songs in the mixes too.
+        db::index(&mut c, &[], &[], &[song("tb0", "Dogs", "The Band", "live", "Rock", 1971)]).unwrap();
+        assert_eq!(found(&c, &[&wanted[..1]]), [["tb0"]]);
+        c.execute("INSERT INTO temp.sources(server, mixes) SELECT 'm', 1", []).unwrap();
+        assert_eq!(found(&c, &[&wanted[..1]]), [["tb0"]]);
     }
 
     #[test]
