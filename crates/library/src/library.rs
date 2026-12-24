@@ -106,6 +106,7 @@ pub fn downloaded_playlist(mut playlist: Playlist, songs: Vec<Song>) -> Option<c
     }
     let source = playlist.source.clone();
     let mut detail = crate::pages::PlaylistDetail::new(playlist, songs);
+    detail.downloaded = true;
     detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.playlist.id, source);
     Some(detail)
 }
@@ -343,6 +344,7 @@ mod tests {
         let playlist = downloaded_playlist(pl, tracks[..2].to_vec()).unwrap();
         assert_eq!((playlist.playlist.song_count, playlist.playlist.duration), (Some(2), 240));
         assert_eq!(playlist.queue.origin().kind, nori_model::OriginKind::Downloads);
+        assert!(playlist.downloaded, "its rows are not the playlist's to move or take out");
     }
 
     #[test]

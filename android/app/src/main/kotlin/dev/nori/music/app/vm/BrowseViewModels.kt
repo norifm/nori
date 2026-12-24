@@ -987,6 +987,8 @@ class DownloadedArtistViewModel(app: Application) : ArtistViewModel(app) {
  * playlist's sorting would hold up for each page of songs read.
  */
 class PlaylistShown(val detail: PlaylistDetail, val order: PlaylistSongOrder) {
+    /** Whether its rows can be moved and taken out: a downloaded playlist's are only some of the playlist's. */
+    val rowsEditable: Boolean = !detail.downloaded
     /** In the playlist's own order: its songs can be moved. */
     val own: Boolean = dev.nori.music.ffi.library.playlistSongOrderOwn(order)
     // In its own order the songs are where they are: they need not go over to the core to be told so.
