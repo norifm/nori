@@ -240,3 +240,30 @@ fn a_reader_elsewhere_is_handed_the_ends() {
         assert!(!needs_end(&rig.core.analysis_get(id.clone()).unwrap().unwrap(), end), "looked at");
     }
 }
+
+/// A song measured while AutoMix was off, or whose reading was lost with the page, is listened to again for its ends; one
+/// that was read is not, nor any where the model cannot run.
+#[test]
+fn a_song_never_read_is_listened_to_again() {
+    use nori_core::automix::{beats::{EndRead, MixEnd}, store::AnalysisStream};
+    let rig = Rig::new("reader-again", &["a1"]);
+    rig.analyses.read_ends_by(Box::new(|_, _| ()));
+    let stored = |id: &str| {
+        let mut stream = AnalysisStream::new(22_050, 1, 60_000);
+        let song: Vec<f32> = (0..60 * 22_050).map(|i| if i % 11_025 < 400 { 0.5 } else { 0.05 } * (i as f32 * 0.09).sin()).collect();
+        stream.feed_f32(&song);
+        let id = ItemKey::own(id);
+        rig.core.analysis_finish_whole(&id, stream, 60_000).unwrap().expect("measured");
+        id
+    };
+    let listens = |id: &ItemKey| rig.analyses.measure_as_it_comes(id, None, false).is_some();
+    let id = stored("x1");
+    assert!(listens(&id));
+    for end in [MixEnd::Intro, MixEnd::Outro] {
+        rig.analyses.end_read(&id, end, &EndRead::default());
+    }
+    assert!(!listens(&id), "read");
+    let id = stored("x2");
+    rig.analyses.reads_no_ends();
+    assert!(!listens(&id), "nothing to read it");
+}

@@ -769,6 +769,13 @@ impl Nori {
         }
     }
 
+    /// This browser cannot run the rhythm model: songs' ends are no longer kept for it.
+    pub fn no_reader(&self) {
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            o.driven.borrow().reads_no_ends();
+        }
+    }
+
     /// Fills `out` with interleaved samples for the worklet, as many as the engine has made up to
     /// [`AHEAD_MS`] ahead of what it played; returns the frames written. Nothing while paused or while a
     /// flush is unanswered.

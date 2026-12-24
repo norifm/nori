@@ -37,7 +37,7 @@ export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -USQLIT
   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_EXPR_DEPTH=0 -Oz"
 
 previous=
-if $shell_only && [ ! -f "$dist/pkg/player.wasm" ]; then
+if $shell_only && { [ ! -f "$dist/pkg/player.wasm" ] || [ ! -f "$dist/pkg/rhythm.wasm" ]; }; then
   echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2
   exit 1
 fi

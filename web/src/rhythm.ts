@@ -18,7 +18,7 @@ scope.onmessage = async (e: MessageEvent<End>) => {
   try {
     scope.postMessage({ key, intro, read: (await ready).read(x, rate, intro, from) });
   } catch (err) {
-    // No SIMD here, or the module did not come: songs keep the beats the player's own analysis found.
-    scope.postMessage({ failed: String(err) });
+    // No SIMD here, which stays so, or the module did not come.
+    scope.postMessage({ failed: String(err), never: err instanceof WebAssembly.CompileError });
   }
 };

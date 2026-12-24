@@ -140,7 +140,7 @@ These properties change what the Android build makes:
 | --- | --- | --- |
 | `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
-| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the streaming analysis and omits the [second beat pass](../../crates/player/models/README.md#check-the-second-pass). |
+| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the streaming analysis and omits the [second beat pass](../../crates/player/models/README.md#check-the-second-pass) and the [singer held back in a mix](../../crates/player/models/README.md#the-singer-held-back-in-a-mix). |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 

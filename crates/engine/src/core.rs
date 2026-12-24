@@ -1330,6 +1330,8 @@ pub struct Analyses {
     steps: Option<Steps>,
     /// Who reads the ends of a song measured as it came, where the rhythm model runs outside this module.
     reader: std::sync::OnceLock<EndsReader>,
+    /// It cannot run here after all.
+    no_reader: AtomicBool,
     /// Ends read so and stored.
     read: AtomicU64,
 }
@@ -1344,7 +1346,7 @@ impl Analyses {
     }
 
     fn made(client: Box<dyn Fn() -> Option<Arc<Client>> + Send + Sync>, steps: Option<Steps>) -> Arc<Analyses> {
-        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), read: AtomicU64::new(0) })
+        Arc::new(Analyses { client, arrivals: Mutex::default(), arrived: Condvar::new(), read_back: Default::default(), models: Models::default(), steps, reader: Default::default(), no_reader: AtomicBool::new(false), read: AtomicU64::new(0) })
     }
 
     /// Over `client` for good.
@@ -1366,6 +1368,16 @@ impl Analyses {
     /// Has `reader` read the ends of each song measured as it comes while AutoMix is on. Set once, before the first song.
     pub fn read_ends_by(&self, reader: EndsReader) {
         let _ = self.reader.set(reader);
+    }
+
+    /// The reader ([`Analyses::read_ends_by`]) cannot run here: no more ends are kept for it.
+    pub fn reads_no_ends(&self) {
+        self.no_reader.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the ends of songs are kept for the reader now.
+    fn keeps_ends(&self, core: &Core) -> bool {
+        self.reader.get().is_some() && !self.no_reader.load(Ordering::Relaxed) && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false)
     }
 
     /// What the reader ([`Analyses::read_ends_by`]) found at `end` of `id`.
@@ -1432,14 +1444,16 @@ impl Analyses {
         if !nori_core::queue::analysable(&id.id) || !crate::demux::decodes_as_it_comes(hint) {
             return None;
         }
-        if core.analysis_missing(vec![id.clone()]).ok()?.is_empty() {
+        let ends = self.keeps_ends(&core);
+        // One measured while AutoMix was off, or whose reading was lost with the page, comes again for its ends.
+        let unread = || ends && core.analysis_neural_missing(vec![id.clone()]).is_ok_and(|ids| !ids.is_empty());
+        if core.analysis_missing(vec![id.clone()]).ok()?.is_empty() && !unread() {
             return None;
         }
         if !self.arrivals.lock().begin(id) {
             return None;
         }
         let expected_ms = core.session.song(id).map_or(0, |s| s.duration as i64 * 1000);
-        let ends = self.reader.get().is_some() && core.session.settings.with_effective(|p| p.auto_mix.on()).unwrap_or(false);
         let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, stream: None, keeps_ends: ends, ends: None, cpu_from: None };
         let listening = match &self.steps {
             Some(steps) => Some(Listening::on_turns(hint.map(str::to_string), Box::new(heard), steps)),
@@ -1499,7 +1513,14 @@ impl Heard for AsItComes {
                     None => format!("analysed {id} as it came: not stored: not the whole song, or too short"),
                 });
                 if let Some(((row, mut ends), read)) = a.as_ref().zip(ends).zip(analyses.reader.get()) {
-                    read(&id, ends.cuts(row));
+                    let cuts = ends.cuts(row);
+                    // An end with too little in it to read is done with, or the song would come for it at every play.
+                    for end in [MixEnd::Intro, MixEnd::Outro].into_iter().filter(|&end| beats::needs_end(row, end) && cuts.iter().all(|c| c.end != end)) {
+                        analyses.end_read(&id, end, &beats::EndRead::default());
+                    }
+                    if !cuts.is_empty() {
+                        read(&id, cuts);
+                    }
                 }
                 a.is_some()
             }

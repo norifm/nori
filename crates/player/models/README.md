@@ -12,7 +12,7 @@ estimates.
 The model was trained on 3,968 rhythm examples, 5,956 excerpts with estimated
 vocal activity and 567 practice examples. Beat This! final0 provided additional
 rhythm targets on the vocal excerpts. The compact model can lose the bar
-position on syncopated music. The optional second pass below checks the ends
+position on syncopated music. The second pass below checks the ends
 of the recording.
 
 Run this check from the repository root to verify the packed baseline.

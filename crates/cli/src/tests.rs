@@ -1074,10 +1074,9 @@ fn about_credits_the_libraries_and_data() {
     for heading in ["THE CORE", "THE TERMINAL CLIENT", "DATA"] {
         assert!(s.lines().any(|l| l.trim_start().starts_with(heading)), "{heading} missing:\n{s}");
     }
-    for credit in ["rusqlite", "ratatui and crossterm", "cpal", "Wasmtime and Cranelift", "AutoEQ", "LRCLIB"] {
+    for credit in ["rusqlite", "ratatui and crossterm", "cpal", "Wasmtime and Cranelift", "AutoEQ", "LRCLIB", "Beat This!"] {
         assert!(s.contains(credit), "{credit} not credited:\n{s}");
     }
-    assert_eq!(s.contains("Beat This!"), nori_player::automix::beats::AVAILABLE);
     for absent in ["Literata", "Shippori Mincho", "Iconoir", "Slint"] {
         assert!(!s.contains(absent), "{absent} credited in a terminal:\n{s}");
     }
