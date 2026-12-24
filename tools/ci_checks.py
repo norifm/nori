@@ -1,13 +1,17 @@
 """Select CI jobs for the complete change against the base commit."""
+import hashlib
 import json
 import os
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
 CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "windows"}
 ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
+# Macs are scarce: a job whose files all passed before is not run on them again.
+MAC_JOBS = ("iphone", "macos-widgets")
 
 
 def changed_paths(base):
@@ -86,6 +90,58 @@ def runner_jobs(jobs, tests):
     return jobs, False
 
 
+def fingerprints(dirs, users, revision="HEAD"):
+    """Names each Mac job's record after every file that selects the job, and the workflow."""
+    digests = {job: hashlib.sha256() for job in MAC_JOBS}
+    listing = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision])
+    for entry in filter(None, listing.split(b"\0")):
+        path = os.fsdecode(entry.split(b"\t", 1)[1])
+        jobs = set(MAC_JOBS) if path == CHECKS else select([path], dirs, users)[0]
+        for job in jobs.intersection(MAC_JOBS):
+            digests[job].update(entry + b"\0")
+    return {job: f"passed-{job}-{digest.hexdigest()}" for job, digest in digests.items()}
+
+
+def github(path):
+    """The answer to an Actions API request, or None: the job then runs."""
+    found = subprocess.run(
+        ["gh", "api", f"repos/{os.environ.get('GITHUB_REPOSITORY')}/actions/{path}"], capture_output=True, text=True,
+    )
+    if found.returncode:
+        print(f"::warning::Cannot look up earlier Mac checks: {found.stderr.strip()}")
+        return None
+    return json.loads(found.stdout)
+
+
+def has_passed(record):
+    """Whether a run of this repository left the record. A fork's run could leave any it likes."""
+    found = github(f"artifacts?per_page=100&name={record}")
+    return found is not None and any(
+        artifact["name"] == record and not artifact["expired"]
+        and artifact["workflow_run"]["head_repository_id"] == artifact["workflow_run"]["repository_id"]
+        for artifact in found["artifacts"]
+    )
+
+
+def has_fresh_cache(now):
+    """Whether master saved the iPhone job's Cargo cache in the last day. Only master's runs save it for everyone."""
+    found = github("caches?per_page=100&key=cargo-iphone-sim-&ref=refs/heads/master")
+    return found is not None and any(
+        now - datetime.fromisoformat(cache["created_at"]) < timedelta(days=1) for cache in found["actions_caches"]
+    )
+
+
+def repeated(jobs, records):
+    """The Mac jobs that passed before with the same files."""
+    # Started by hand, everything runs.
+    if os.environ.get("GITHUB_EVENT_NAME") not in ("pull_request", "push"):
+        return set()
+    passed = {job for job in jobs.intersection(MAC_JOBS) if has_passed(records[job])}
+    if "iphone" in passed and os.environ.get("GITHUB_REF") == "refs/heads/master" and not has_fresh_cache(datetime.now(timezone.utc)):
+        passed.remove("iphone")
+    return passed
+
+
 def workflow(revision):
     # The runner already uses Ruby's YAML parser for issue forms.
     source = subprocess.check_output(["git", "show", f"{revision}:{CHECKS}"])
@@ -129,9 +185,17 @@ def plan(base, dirs, users):
 
 
 if __name__ == "__main__":
-    jobs, tests, repository = plan(os.environ.get("BASE"), *workspace())
+    crates = workspace()
+    jobs, tests, repository = plan(os.environ.get("BASE"), *crates)
+    records = fingerprints(*crates)
+    passed = repeated(jobs, records)
+    if passed:
+        print("Passed before with the same files:", ", ".join(sorted(passed)))
+        jobs = jobs - passed
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print("repository=" + json.dumps(repository), file=out)
         print("jobs=" + json.dumps(sorted(jobs)), file=out)
+        for job, record in records.items():
+            print(f"{job}={record}", file=out)
         print("tests=" + " | ".join(f"package({name})" for name in sorted(tests or [])), file=out)

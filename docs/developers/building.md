@@ -973,6 +973,11 @@ unchanged files and directories so Cargo can reuse build scripts that watch a wh
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
+The `iphone` and `macos-widgets` jobs leave a record named after the contents of every file that selects them
+(`tools/ci_checks.py`). A push or pull request with the same files skips the job for a week, so a merge doesn't
+repeat what its pull request built. Master still builds the iPhone app at least daily while it changes, to keep its
+cache fresh. Start Checks by hand to run every job.
+
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master.
 `caches.yml` keeps the newest cache for each job or package separately on master, candidate

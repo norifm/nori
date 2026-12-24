@@ -24,8 +24,13 @@ jobs:
   changes:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       jobs: ${{ steps.touched.outputs.jobs }}
+      iphone: ${{ steps.touched.outputs.iphone }}
+      macos-widgets: ${{ steps.touched.outputs.macos-widgets }}
       tests: ${{ steps.touched.outputs.tests }}
     steps:
       # For a PR, HEAD is GitHub's merge commit and its first parent is the base.
@@ -37,6 +42,7 @@ jobs:
         name: Select checks for the complete change
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # A push can span several commits. If the old tip is gone, run everything.
           if [[ "$BASE" =~ [^0] ]] && ! git cat-file -e "$BASE"; then
@@ -401,6 +407,14 @@ jobs:
           test -f "$app/nori"
           test -f "$app/PlugIns/noriWidgets.appex/noriWidgets"
       - uses: ./.github/actions/cargo-cache-save
+      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: ${{ needs.changes.outputs.iphone }}
+          path: tools/ci_checks.py
+          overwrite: true
+          retention-days: 7
 
   macos-widgets:
     needs: changes
@@ -430,6 +444,14 @@ jobs:
             test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
             test -d "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
           done
+      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: ${{ needs.changes.outputs.macos-widgets }}
+          path: tools/ci_checks.py
+          overwrite: true
+          retention-days: 7
 
   nix:
     needs: changes
