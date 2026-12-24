@@ -1,6 +1,6 @@
 //! What the page asks to read, as the core's reads, and their answers as JSON for it to draw.
 
-use nori_core::browse::{AlbumSort, LibraryFilter};
+use nori_core::browse::{AlbumSort, LibraryFilter, ScopeSummary};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::{Client, Starrable};
 use nori_core::{Album, Artist, Core, Song};
@@ -71,8 +71,12 @@ pub enum Ask {
         #[serde(default)]
         reversed: bool,
     },
-    /// A genre's songs and what its page holds ([`scope_page`]).
-    Genre { name: String },
+    /// A genre's page ([`scope_page`]): its songs too where it lists them alone, or once `songs` asks for them.
+    Genre {
+        name: String,
+        #[serde(default)]
+        songs: bool,
+    },
     /// What an empty search offers to browse: the biggest genres and the decades, from the offline index.
     Browse,
     /// Every decade with songs, in `sort` (`browse::decade_sorts`, by name; by decade if none), the newest first
@@ -83,8 +87,12 @@ pub enum Ask {
         #[serde(default)]
         reversed: bool,
     },
-    /// A decade's songs, by its first year, and what its page holds ([`scope_page`]).
-    Decade { start: u32 },
+    /// A decade's page, by its first year, as a genre's.
+    Decade {
+        start: u32,
+        #[serde(default)]
+        songs: bool,
+    },
     /// The radio stations.
     Stations,
     /// The top-level music folders.
@@ -455,13 +463,15 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask, shown: &mut dyn F
             }
             return Ok(last);
         }
-        Ask::Genre { name } => {
-            let v = client.genre_songs(name.clone()).await.map_err(net_error)?;
-            return scope_page(core, &v, nori_core::browse::genre_scope(name));
+        Ask::Genre { name, songs } => {
+            let (summary, listed) = scope_summary(core, nori_core::browse::genre_scope(name.clone()), songs)?;
+            let v = if listed { client.genre_songs(name.clone()).await.map_err(net_error)? } else { Vec::new() };
+            return Ok(scope_page(core, &v, nori_core::browse::genre_scope(name), summary));
         }
-        Ask::Decade { start } => {
-            let v = core.decade_songs(start).map_err(|e| net_error(e.into()))?;
-            return scope_page(core, &v, nori_core::browse::decade_scope(start));
+        Ask::Decade { start, songs } => {
+            let (summary, listed) = scope_summary(core, nori_core::browse::decade_scope(start), songs)?;
+            let v = if listed { core.decade_songs(start).map_err(|e| net_error(e.into()))? } else { Vec::new() };
+            return Ok(scope_page(core, &v, nori_core::browse::decade_scope(start), summary));
         }
         Ask::Songs { sort, reversed, favorites, filter, offset, scope } => {
             let Some(scope) = scope else {
@@ -630,19 +640,24 @@ pub async fn mixes(client: &Client, warm: bool, taste: bool, papers: &Papers) ->
     Value::from(tiles).to_string()
 }
 
-/// Mix `id`'s page: its name, covers, songs as they play and their length; null for an id no mix has.
-pub async fn mix(client: &Client, id: String) -> Result<String, JsValue> {
+/// Mix `id`'s page: its name, covers, songs as they play and their length; null for an id no mix has. As it
+/// is stored it goes to `shown`, while the server is asked; empty at the end, as the last one shown stands.
+pub async fn mix(client: &Client, id: String, mut shown: impl FnMut(&str)) -> Result<String, JsValue> {
+    client.mix_each(id.clone(), || shown(&mix_now(client, id.clone()))).await.map_err(net_error)?;
+    Ok(String::new())
+}
+
+fn mix_now(client: &Client, id: String) -> String {
     use nori_core::mixes::board::MixLookup;
-    client.mix_songs(id.clone()).await.map_err(net_error)?;
     let core = client.core();
-    Ok(match core.mix_page(id) {
+    match core.mix_page(id) {
         MixLookup::Ready { sheet } => json!({
             "id": sheet.id, "name": format!("{:?}", sheet.name), "favourites": sheet.favourites, "seconds": sheet.seconds,
             "covers": sheet.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>(), "songs": songs(core, &sheet.songs),
         }),
         MixLookup::NotDrawn | MixLookup::Unknown => Value::Null,
     }
-    .to_string())
+    .to_string()
 }
 
 /// A cover's address for `px` square; empty for a source the profile does not have.
@@ -727,10 +742,17 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
 /// A genre's or a decade's page: its songs `v`, the filter it locks on the Library's lists (`scope`), and
 /// what it holds in the offline index (`Core::scope_summary`; null without one, the songs then shown alone):
 /// how many albums, artists and songs, and its picture, its tile's mosaic on the All page.
-fn scope_page(core: &Core, v: &[Song], scope: LibraryFilter) -> Result<Value, JsValue> {
-    let summary = core.scope_summary(scope.clone()).map_err(|e| error(e.to_string()))?;
-    let summary = summary.map(|s| json!({ "albums": s.albums, "artists": s.artists, "songs": s.songs, "covers": s.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>() }));
-    Ok(json!({ "songs": songs(core, v), "scope": scope, "summary": summary }))
+fn scope_page(core: &Core, v: &[Song], scope: LibraryFilter, summary: Option<ScopeSummary>) -> Value {
+    let summary = summary.map(|s| json!({ "albums": s.albums, "artists": s.artists, "songs": s.songs, "seconds": s.seconds, "covers": s.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>() }));
+    json!({ "songs": songs(core, v), "scope": scope, "summary": summary })
+}
+
+/// What `scope` holds, and whether its page needs its songs: `asked` for, or because it has no other lists
+/// (`browse::songs_views`). The lists read their own, and a big genre's songs take seconds to hand over.
+fn scope_summary(core: &Core, scope: LibraryFilter, asked: bool) -> Result<(Option<ScopeSummary>, bool), JsValue> {
+    let summary = core.scope_summary(scope).map_err(|e| error(e.to_string()))?;
+    let listed = asked || summary.as_ref().is_none_or(|s| nori_core::browse::songs_views(s).is_empty());
+    Ok((summary, listed))
 }
 
 /// How many of `v` show until Show all is pressed.

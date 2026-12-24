@@ -1555,7 +1555,7 @@ impl Nori {
             songs: u32,
         }
         let Counts { albums, artists, songs } = serde_json::from_str(&summary).map_err(error)?;
-        let summary = ScopeSummary { albums, artists, songs, covers: Vec::new() };
+        let summary = ScopeSummary { albums, artists, songs, ..Default::default() };
         let mut prefs = self.app.settings.current().unwrap_or_default();
         let saved = match pick {
             Some(name) => {
@@ -1665,10 +1665,13 @@ impl Nori {
         pages::mixes(&client, warm, prefs.taste_model, &papers).await
     }
 
-    /// Mix `id`'s page (`pages::mix`).
-    pub async fn mix_page(&self, id: String) -> Result<String, JsValue> {
+    /// Mix `id`'s page (`pages::mix`), `shown` handed it as it is stored first.
+    pub async fn mix_page_showing(&self, id: String, shown: js_sys::Function) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        pages::mix(&client, id).await
+        pages::mix(&client, id, |json| {
+            let _ = shown.call1(&JsValue::NULL, &JsValue::from_str(json));
+        })
+        .await
     }
 
     /// What the profile plays from, as a bug report says it (`Core::source_report`); empty before one is open.

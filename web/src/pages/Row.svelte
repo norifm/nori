@@ -1,6 +1,7 @@
 <script lang="ts">
   // One of Home's rows in full, as the core pages it (`home_row_page`): first what its shelf shows, in its
   // order, then a page after another once that is in (albums, or songs as a list); or its playlists, whole.
+  import { untrack } from "svelte";
   import { askShowing } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { itemKey, route } from "../state/route.svelte";
@@ -19,10 +20,16 @@
   /** The pages after the first. */
   let rest = $state.raw<Album[]>([]);
   let restSongs = $state.raw<Song[]>([]);
+  /** The row `rest` is of. */
+  let restOf = "";
   $effect(() => {
     const p = first.data;
-    rest = [];
-    restSongs = [];
+    // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
+    // short would lose the place in it.
+    const before = restOf === name && p?.more ? untrack(() => Math.max(rest.length, restSongs.length)) : 0;
+    restOf = name;
+    let [readAlbums, readSongs]: [Album[], Song[]] = [[], []];
+    if (!before) [rest, restSongs] = [readAlbums, readSongs];
     let gone = false;
     void (async () => {
       let offset = p?.albums?.length ?? p?.songs?.length ?? 0;
@@ -38,11 +45,12 @@
         const items = next.songs ?? next.albums ?? [];
         if (items.length && items.every((i) => seen.has(itemKey(i.id, i)))) return;
         items.forEach((i) => seen.add(itemKey(i.id, i)));
-        if (next.songs) restSongs = [...restSongs, ...next.songs];
-        else if (next.albums) rest = [...rest, ...next.albums];
+        if (next.songs) readSongs = [...readSongs, ...next.songs];
+        else if (next.albums) readAlbums = [...readAlbums, ...next.albums];
         else return;
         offset += items.length;
         more = next.more;
+        if (Math.max(readAlbums.length, readSongs.length) >= before || !more) [rest, restSongs] = [readAlbums, readSongs];
       }
     })();
     return () => {

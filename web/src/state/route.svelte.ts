@@ -83,6 +83,11 @@ const keptParts = (): Record<string, unknown> => {
 let parts = keptParts();
 /** Part `name` as the page now shown was left with it; none as it opens anew. */
 export const keptPart = <T>(name: string) => parts[name] as T | undefined;
+/** Drops the parts named, as a page shows another of its lists: what was set for one says nothing of the next. */
+export function dropParts(...names: string[]) {
+  parts = Object.fromEntries(Object.entries(parts).filter(([name]) => !names.includes(name)));
+  keepSoon();
+}
 /** Keeps `value`, plain data, as part `name` of the page shown. */
 export function keepPart(name: string, value: unknown) {
   parts = { ...parts, [name]: value };

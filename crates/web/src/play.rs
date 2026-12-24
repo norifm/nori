@@ -488,8 +488,8 @@ impl Nori {
     /// The sleep timer's choices (JSON): `[{minutes, end, songs}]`, all zeros for "Off" (first, while one
     /// runs).
     pub fn sleep_choices(&self) -> String {
-        let running = self.with(|h| h.sleep() != nori_core::sleep::Sleep::Off).unwrap_or(false);
-        let rows: Vec<Value> = nori_core::menus::sleep_choices(running).iter().map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs })).collect();
+        let (running, elsewhere) = self.with(|h| (h.sleep() != nori_core::sleep::Sleep::Off, h.elsewhere().is_some())).unwrap_or_default();
+        let rows: Vec<Value> = nori_core::menus::sleep_choices(running, elsewhere).iter().map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs })).collect();
         Value::from(rows).to_string()
     }
 
@@ -1203,6 +1203,8 @@ fn whole(kind: &str, id: String, source: Option<String>, mixed: bool) -> Result<
         "playlist" => Ok(nori_host::Fetch::Playlist(id, if mixed { nori_host::PlaylistAt::Device } else { nori_host::PlaylistAt::Source { source } })),
         "artist" => Ok(nori_host::Fetch::Artist(id, source)),
         "mix" => Ok(nori_host::Fetch::Mix(id)),
+        "genre" => Ok(nori_host::Fetch::Genre(id)),
+        "decade" => id.parse().map(nori_host::Fetch::Decade).map_err(|_| error(format!("no such decade: {id}"))),
         _ => Err(error(format!("no such kind: {kind}"))),
     }
 }

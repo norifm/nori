@@ -1,7 +1,7 @@
 <script lang="ts">
   // A mix from "For you": its songs as they play (the core's `mix_page`, drawn for this day or week if it
   // was not yet), under its name and what it is made from, with Play and Shuffle.
-  import { ask } from "../rpc";
+  import { askShowing } from "../rpc";
   import { addToPlaylist, itemMark } from "../state/menus";
   import { reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
@@ -14,7 +14,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id }: { id: string } = $props();
-  const page = reading("mix", () => id, async (mix) => JSON.parse(await ask<string>("mix_page", mix)) as MixPage | null);
+  const page = reading("mix", () => id, (mix, shown: (page: MixPage | null) => void) => askShowing<MixPage | null>("mix_page_showing", [mix], shown));
   const mix = $derived(page.data);
   const songs = $derived(mix?.songs ?? []);
 </script>

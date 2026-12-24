@@ -34,15 +34,25 @@
   $effect(() => {
     if (first.data) onlisted?.();
   });
-  /** The pages after the first. */
+  // As a page's own failure: tried again once the browser is back online.
+  $effect(() => {
+    if (!first.error) return;
+    addEventListener("online", first.again);
+    return () => removeEventListener("online", first.again);
+  });
+  /** The pages after the first, and the question they answer. */
   let rest = $state.raw<Album[]>([]);
+  const question = $derived(JSON.stringify([sort, reversed, favorites, metaJson, scope]));
+  let restOf = "";
   $effect(() => {
     const p = first.data;
     // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
-    // short would lose the place in it.
-    const before = untrack(() => rest.length);
+    // short would lose the place in it. Another order or filter starts over.
+    const same = restOf === untrack(() => question);
+    restOf = untrack(() => question);
+    const before = same ? untrack(() => rest.length) : 0;
     let read: Album[] = [];
-    if (!p?.more) rest = read;
+    if (!same || !p?.more) rest = read;
     let gone = false;
     void (async () => {
       // An album the server moved between two pages comes once.
@@ -96,7 +106,7 @@
 
 {@render head?.()}
 <Reads ready={first.data !== undefined || !!first.error} reading="Albums" />
-{#if first.error}<p class="empty">{W.pageFailed(first.error)}</p>
+{#if first.error}<p class="empty">{W.pageFailed(first.error)}<br /><button class="pill again" onclick={first.again}>{W.tryAgain}</button></p>
 {:else if first.data && !albums.length && (favorites || !filterEmpty(metaFilter))}<Empty icon="filter-list" title={W.nothingMatchesFilter} find={filter} />
 {:else if first.data && !albums.length}<Empty icon="compact-disc" title={W.none.Albums} line={W.noneYet} find={filter} />
 {:else if sort === "artistRows"}
@@ -120,6 +130,9 @@
 {/if}
 
 <style>
+  .again {
+    margin-top: 16px;
+  }
   .artist {
     margin-bottom: 22px;
   }

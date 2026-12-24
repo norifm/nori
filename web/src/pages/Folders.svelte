@@ -194,7 +194,7 @@
 
   // Keep the first root selected on wide windows until another is picked (and reset across profile switches).
   $effect(() => {
-    if (!ui.wide) return;
+    if (!ui.wide || page.data === undefined) return;
     if (!roots.length) {
       if (trail.length) trail = [];
       return;
@@ -203,7 +203,12 @@
     // Come back to: the folders open then, read again.
     if (!reopened && left?.trail.length && roots.some((r) => keyOf(r) === rootKey)) {
       reopened = true;
-      untrack(() => trail.forEach((f) => fetchDir(f)));
+      untrack(() => {
+        trail.forEach((f) => fetchDir(f));
+        // The tree is read level by level: those unfolded beside the trail fold again.
+        const read = new Set(trail.map(keyOf));
+        expanded = Object.fromEntries(Object.entries(expanded).filter(([k]) => read.has(k)));
+      });
       return;
     }
     if (!rootKey || !roots.some((r) => keyOf(r) === rootKey)) {

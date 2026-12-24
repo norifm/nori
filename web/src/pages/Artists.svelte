@@ -24,6 +24,7 @@
   import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
   import { Near } from "../ui/near.svelte";
+  import Reads from "../ui/Reads.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -121,6 +122,7 @@
         </div>
         {#if chosen}
           <div class="caption">{caption}</div>
+          <Reads ready={!!here || !!failed} reading="Artist" known />
           {#if failed && !here}<p class="empty">{failed}<br /><button class="pill again" onclick={() => triedAgain++}>{W.tryAgain}</button></p>{/if}
           {#each shelves as s, n (n)}
             {#if n > 0}<h2 class="shelf">{s.name}</h2>{/if}

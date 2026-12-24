@@ -2,6 +2,7 @@
 // once a plugin is installed, or by the Plugins page.
 
 import { untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { ask, onPlayerUp, onRestart, unlessElsewhere } from "../rpc";
 import { player } from "../state/player.svelte";
 import { refreshTheme } from "../state/theme.svelte";
@@ -147,8 +148,9 @@ class Plugins {
   proxied = $state(false);
   /** The switch over every plugin (`pluginsOff`). */
   allOff = $state(false);
-  /** The workers of the plugins on, starting or started; one that could not start has none. */
-  private running = new Map<string, Running>();
+  /** The workers of the plugins on, starting or started; one that could not start has none. A page open as one
+   * starts shows what it says. */
+  private running = new SvelteMap<string, Running>();
   /** Stages added to the worklet, as `id` at `version`: a worklet can't take a module away. */
   private added = new Set<string>();
   private loaded?: Promise<void>;
@@ -173,7 +175,7 @@ class Plugins {
         });
         $effect(() => {
           const event = player.playing ? "playback-started" : "playback-paused";
-          for (const r of this.withHooks()) void r.call("hooks", "on", { tag: event });
+          for (const r of untrack(() => this.withHooks())) void r.call("hooks", "on", { tag: event });
         });
       });
       // Each on its own: one that hangs holds up no other, nor the page that turns it off.

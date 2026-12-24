@@ -24,7 +24,11 @@ let workerFailure: unknown;
 let worker: Worker;
 let build: Build = { kind: "core" };
 let calls = 0;
-const waiting = new Map<number, { done: (v: unknown) => void; failed: (e: Error) => void; part?: (v: unknown) => void }>();
+type Call = { call: string; args: unknown[]; done: (v: unknown) => void; failed: (e: Error) => void; part?: (v: unknown) => void };
+const waiting = new Map<number, Call>();
+/** Reads a new worker is asked again where the old one had not answered: they change nothing, and stand on
+ * nothing asked before them. */
+const ASKED_AGAIN = new Set(["read", "read_showing", "search_showing", "home_row_page_showing", "mix_page_showing"]);
 let opened!: () => void;
 /** Settles when calls may go on; pending while a worker is on its way. */
 let gate = new Promise<void>((r) => (opened = r));
@@ -53,7 +57,7 @@ export function unlessElsewhere(e: unknown) {
 function dropWaiting(why: () => Error) {
   for (const [, c] of waiting) c.failed(why());
   waiting.clear();
-  quiet.splice(0).forEach((r) => r());
+  answeredOne();
 }
 
 const listeners: ((s: Said) => void)[] = [];
@@ -93,11 +97,19 @@ export function onUnopened(f: (failure: RpcError) => void) {
   unopened.push(f);
 }
 
-/** Who waits for every call to be answered. */
-const quiet: (() => void)[] = [];
+/** Who waits for calls to be answered: every one, or all but those asked again of the next worker. */
+let quiet: { reads: boolean; go: () => void }[] = [];
+const over = (reads: boolean) => [...waiting.values()].every((c) => reads && ASKED_AGAIN.has(c.call));
 
-function settled(): Promise<void> {
-  return waiting.size === 0 ? Promise.resolve() : new Promise((r) => quiet.push(r));
+function settled(reads = false): Promise<void> {
+  return over(reads) ? Promise.resolve() : new Promise((go) => quiet.push({ reads, go }));
+}
+
+/** A call was answered or dropped. */
+function answeredOne() {
+  const go = quiet.filter((q) => over(q.reads));
+  quiet = quiet.filter((q) => !go.includes(q));
+  go.forEach((q) => q.go());
 }
 
 /** Starts a worker over `b`; resolves once it is up. */
@@ -134,7 +146,7 @@ function start(b: Build): Promise<void> {
       } else if (m.id) {
         const c = waiting.get(m.id);
         waiting.delete(m.id);
-        if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
+        answeredOne();
         if (m.error !== undefined) {
           facts.error = m.error;
           c?.failed(new RpcError(m.error));
@@ -147,12 +159,12 @@ function start(b: Build): Promise<void> {
 function send<T>(call: string, args: unknown[], transfer: Transferable[] = [], part?: (v: unknown) => void): Promise<T> {
   const id = ++calls;
   return new Promise((done, failed) => {
-    waiting.set(id, { done: done as (v: unknown) => void, failed, part });
+    waiting.set(id, { call, args, done: done as (v: unknown) => void, failed, part });
     try {
       worker.postMessage({ id, call, args }, transfer);
     } catch (e) {
       waiting.delete(id);
-      if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
+      answeredOne();
       failed(e);
     }
   });
@@ -214,8 +226,14 @@ export async function handFolder(id: string, files: unknown[]) {
   await ask("local_files", id, files);
 }
 
-/** Longest a new worker waits for a moment the old one has nothing left to answer, ms. */
+/** Longest a new worker waits for a moment the old one has nothing left to answer, ms; not at all once a press
+ * waits for it ([`playerUp`]). */
 const SETTLE_MS = 6000;
+/** Longest every call then waits for the old one's answers, ms: the reads left are asked again. */
+const HOLD_MS = 1000;
+const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+let hurry!: () => void;
+const hurried = new Promise<void>((r) => (hurry = r));
 
 /** Replaces the worker with one over `b` while calls wait: the old one answers what it was asked and
  * goes, the new one opens the profile signed in last. */
@@ -225,11 +243,14 @@ async function replace(b: Build, answered: boolean) {
   if (phase !== "core" && phase !== "player") return;
   // Calls go on to the old worker until it has answered them all, or a slow server's answer would hold up
   // every page and press made meanwhile; for a while, as calls may never stop coming.
-  if (answered) await Promise.race([settled(), new Promise((r) => setTimeout(r, SETTLE_MS))]);
+  if (answered) await Promise.race([settled(), after(SETTLE_MS), hurried]);
   if (phase !== "core" && phase !== "player") return replace(b, answered);
   enter(answered ? "switching" : "restarting");
-  if (answered) await settled();
-  else dropWaiting(() => new Error("the worker stopped"));
+  if (answered) {
+    await Promise.race([settled(), after(HOLD_MS)]);
+    await settled(true);
+  } else dropWaiting(() => new Error("the worker stopped"));
+  const left = [...waiting];
   worker.terminate();
   try {
     await start(b);
@@ -241,12 +262,14 @@ async function replace(b: Build, answered: boolean) {
       if (!(e instanceof RpcError && e.failure.unopened !== undefined)) throw e;
       unopened.forEach((f) => f(e));
     }
+    for (const [id, c] of left) if (waiting.get(id) === c) worker.postMessage({ id, call: c.call, args: c.args });
     if (sound && b.kind === "player") await connectSound(sound());
   } catch (e) {
     worker.terminate();
     workerFailure = e;
     player = false;
     enter("failed");
+    dropWaiting(() => e as Error);
     throw e;
   }
   player = b.kind === "player";
@@ -293,8 +316,10 @@ let switching: Promise<void> | undefined;
 
 /** Moves to the player module, once. Its build is downloaded and compiled here while the core worker
  * goes on answering; then the core worker makes way for one over the compiled module. Started in the
- * background once the first page shows; a Play before then waits for the same move. */
-export function playerUp(): Promise<void> {
+ * background once the first page shows (`soon`); a Play before then waits for the same move, which no longer
+ * waits for a quiet moment. */
+export function playerUp(soon = false): Promise<void> {
+  if (!soon) hurry();
   if (switching) return switching;
   switching = (async () => {
     const t0 = performance.now();
