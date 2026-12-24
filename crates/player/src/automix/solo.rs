@@ -702,6 +702,34 @@ mod tests {
         out
     }
 
+    /// The file and its runner belong together: the voice in the made-up music is the one the exporter found there.
+    #[test]
+    fn it_hears_what_the_trained_one_hears() {
+        /// Every 5,000th sample of it from the 10,000th on, both sides, in 1/100,000 of full scale.
+        const WANT: [[i16; 2]; 32] = [
+            [-95, -66], [-89, -100], [-42, -45], [30, -23], [-11, -1], [15, 13], [0, 2], [178, -65],
+            [29, -17], [53, 41], [20, 29], [67, 69], [-26, -10], [9, -6], [-2, -4], [-32, -37],
+            [54, -1325], [5, 181], [261, 217], [-41, -31], [-282, -240], [-452, -825], [2271, 1824], [-351, -171],
+            [-110, -71], [111, 256], [546, 548], [16, 1], [-231, -196], [94, -20], [21, 56], [-44, -82],
+        ];
+        let song = example();
+        for narrow in [true, false] {
+            let mut solo = Solo::with(44_100.0, 2, Arc::new(Network::read(WEIGHTS, &SHAPE, narrow)));
+            let got = voice(&mut solo, &song);
+            let (mut power, mut error) = (0.0, 0.0);
+            for (want, got) in WANT.iter().zip(got.iter().skip(10_000).step_by(5_000)) {
+                for (&want, got) in want.iter().zip(got) {
+                    let want = f64::from(want) / 1e5;
+                    power += want * want;
+                    error += (got - want).powi(2);
+                }
+            }
+            let under = 10.0 * (power / error).log10();
+            // Next to no voice is found in it, so its rounding to bytes shows: 28 to 45 dB under it in songs with a singer.
+            assert!(under > 20.0, "{under:.1} dB under the voice, bytes: {narrow}");
+        }
+    }
+
     /// Let through whole, a song comes out as it went in, a delay later.
     #[test]
     fn what_is_kept_whole_is_not_changed() {
@@ -768,10 +796,11 @@ mod tests {
             out
         };
         let whole = made(1.0, usize::MAX);
-        let level = (song.iter().map(|x| x[0] * x[0]).sum::<f64>() / song.len() as f64).sqrt();
+        let power = song[2048..].iter().map(|x| x[0] * x[0]).sum::<f64>();
         for (full, at) in [(32_768.0, usize::MAX), (1.0, 120_000)] {
-            let off = whole.iter().zip(made(full, at)).skip(2048).fold(0f64, |a, (x, y)| a.max((x - y).abs()));
-            assert!(off < 0.01 * level, "{off} of {level}");
+            // Not to the last bit: what the network adds to a loudness weighs more in a quieter song.
+            let off = whole.iter().zip(made(full, at)).skip(2048).map(|(x, y)| (x - y).powi(2)).sum::<f64>();
+            assert!(off < 1e-4 * power, "{:.1} dB under the song", 10.0 * (power / off).log10());
         }
     }
 
