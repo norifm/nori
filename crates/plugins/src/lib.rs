@@ -266,6 +266,7 @@ impl Plugins {
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
         package::recover(&dir);
+        nori_net::whole::sweep(&dir);
         let index = match std::fs::read(dir.join(INDEX)) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
                 nori_model::alog::info(&format!("the list of plugins can't be read ({e}): it is made again from their folders, each off"));

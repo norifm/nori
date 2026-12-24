@@ -233,8 +233,9 @@ impl Fetched {
     }
 }
 
-/// Fetches a range of a song (`bytes=a-b`) from its server, taking no more than so many bytes of the answer when
-/// given: a server that ignores ranges sends the whole song.
+/// Fetches a range of a song (`bytes=a-b`) from its server, taking no more than so many bytes of the answer: a
+/// server that ignores ranges sends the whole song. Asked without that limit it has the whole song come first,
+/// and answers this range and the next of it.
 pub(crate) type Fetch = std::sync::Arc<dyn Fn(&str, Option<u64>) -> Result<Fetched, String> + Send + Sync>;
 
 /// What DLNA is told of a relayed song, in its DIDL and its answers: it takes byte ranges (OP=01), so a
@@ -275,7 +276,7 @@ pub(crate) fn byte_range(header: &str) -> Option<(u64, Option<u64>)> {
 /// Serves a song to a device as a file server does (HEAD, a range, the whole), fetching it from its
 /// server in pieces through `fetch`. DLNA renderers ask HEAD before they fetch, and a Subsonic API
 /// refuses it (Navidrome: 405), so a renderer given the server's URL plays nothing; some won't follow
-/// a redirect either. A server that ignores ranges sends the whole song at once, and it is cut here.
+/// a redirect either. A server that ignores ranges sends the whole song once, and its parts are read of that.
 pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
     let head_only = request.method.eq_ignore_ascii_case("HEAD");
     let range = request.header("range");

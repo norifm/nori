@@ -948,10 +948,15 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
         let content_type = format!("audio/{}", file.extension());
         return Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type });
     }
+    let id = key.id.clone();
+    let mut held = client.guests_song.lock().await;
+    if held.as_ref().is_some_and(|(song, _)| *song == id) {
+        return part_of(&mut held, from, last);
+    }
     let url = provider.stream(&client, key.id, StreamQuality::default()).url;
     let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
-    // A server that ignores ranges is read no further than the part asked for.
-    let r = client.transport.send(Exchange { url, headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last.saturating_add(1)), ..Default::default() }).await?;
+    // A server that ignores ranges is read no further than a part is long.
+    let r = client.transport.send(Exchange { url: url.clone(), headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last - from + 1), ..Default::default() }).await?;
     let header = |name: &str| r.headers.iter().find(|h| h.name == name).map(|h| h.value.clone());
     let content_type = header("content-type").unwrap_or_else(|| "application/octet-stream".into());
     match r.status {
@@ -961,20 +966,41 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
             let start = span.split('-').next().and_then(|v| v.parse().ok()).unwrap_or(from);
             Ok(nori_remote::lan::Audio { bytes: r.body, start, total: total.parse().ok(), content_type })
         }
-        // A server that ignores ranges sends the file from its start.
-        200..=299 => {
+        // A server that ignores ranges sends the file from its start: its first part is one, and for the next
+        // the whole comes once.
+        200..=299 if from == 0 => {
             let got = r.body.len() as u64;
             // Its length, or its end where that came before the part's.
             let total = header("content-length").and_then(|l| l.parse().ok()).or((got <= last).then_some(got));
-            // Further in than an answer holds: the guest is told, rather than that the song ended here.
-            if got <= from && total.is_none_or(|total| total > got) {
-                return Err(NetError::Http { status: 416 });
-            }
-            let bytes = r.body.get(from.min(got) as usize..(last + 1).min(got) as usize).unwrap_or_default().to_vec();
-            Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type })
+            Ok(nori_remote::lan::Audio { bytes: r.body, start: 0, total, content_type })
+        }
+        200..=299 => {
+            // Beside the database, where one is kept: a phone has no folder for passing files.
+            let kept = client.core.db.lock().path().filter(|p| !p.is_empty()).and_then(|p| Some(std::path::Path::new(p).parent()?.to_path_buf()));
+            let dir = kept.unwrap_or_else(std::env::temp_dir);
+            nori_net::whole::sweep(&dir);
+            let song = nori_net::whole::Whole::fetch(&*client.transport, url, &dir).await?.map_err(|status| NetError::Http { status })?;
+            *held = Some((id, song));
+            part_of(&mut held, from, last)
         }
         status => Err(NetError::Http { status }),
     }
+}
+
+/// The part from `from` to `last` of the song `held` whole, let go of once its end was read.
+#[cfg(not(target_arch = "wasm32"))]
+fn part_of(held: &mut Option<(String, nori_net::whole::Whole)>, from: u64, last: u64) -> NetResult<nori_remote::lan::Audio> {
+    let Some((_, song)) = held.as_mut() else { return Err(NetError::Http { status: 416 }) };
+    if from > 0 && from >= song.len {
+        return Err(NetError::Http { status: 416 });
+    }
+    let bytes = song.read(from, last).map_err(|e| NetError::Transport { kind: crate::transport::FailureKind::Io, detail: Some(e.to_string()) })?;
+    let total = song.len;
+    let content_type = song.content_type.clone().unwrap_or_else(|| "application/octet-stream".into());
+    if last + 1 >= total {
+        *held = None;
+    }
+    Ok(nori_remote::lan::Audio { bytes, start: from, total: Some(total), content_type })
 }
 
 #[cfg(test)]
@@ -995,6 +1021,25 @@ mod tests {
         assert!(block(answer_read(&c, HostRead::Favorites { offset: 0, count: 10 }, false)).is_err());
         assert!(block(answer_read(&c, HostRead::Playlists, false)).is_err());
         assert!(wire.asked().is_empty());
+    }
+
+    /// A guest reads a long song in parts from a server that ignores ranges: it comes whole once, into a file.
+    #[test]
+    fn a_song_its_server_sends_only_whole_is_read_in_parts() {
+        let (c, wire) = crate::client::tests::client(crate::client::NetProfile::default());
+        let song: String = (0..AUDIO_PART * 3 + 10).map(|i| char::from(b'a' + (i % 23) as u8)).collect();
+        wire.route("stream", &song);
+        let key = || ItemKey::from_text("s1");
+        let mut read = String::new();
+        for n in 0..4 {
+            let part = block(answer_audio(&c, key(), n * AUDIO_PART, None)).unwrap();
+            assert_eq!((part.start, part.total), (n * AUDIO_PART, (n > 0).then_some(song.len() as u64)));
+            read.push_str(std::str::from_utf8(&part.bytes).unwrap());
+        }
+        assert!(read == song);
+        assert_eq!(wire.asked().len(), 3, "its first part, the second, and the whole for all others");
+        assert!(wire.sent.lock().iter().all(|x| x.most.is_some() != x.to_file.is_some()), "never whole in memory");
+        assert!(block(c.guests_song.lock()).is_none(), "let go of at its end");
     }
 
     /// Navidrome answers a PNG cover with a PNG, at 320 pixels often more than a guest is sent.

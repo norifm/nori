@@ -90,6 +90,8 @@ pub use nori_devices::{autoeq, onboard_eq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
+#[cfg(not(target_arch = "wasm32"))]
+pub use nori_net::whole;
 
 /// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
 /// start, and the shuffled order and the songs' marks follow the songs kept.
