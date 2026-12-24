@@ -166,10 +166,22 @@ class Release(unittest.TestCase):
         self.environment = dict(os.environ, ANDROID_HOME=str(self.root / "sdk"))
         self.environment.pop("NORI_RELEASE_WORKSPACE", None)
 
-    def stage(self, hosts=False):
+    def stage(self, hosts=False, iphone=False):
         return subprocess.run(["bash", str(self.root / "tools/release.sh"), "--build", "--from", str(self.output),
-                               "--no-ipod", *([] if hosts else ["--no-hosts"])],
+                               "--no-ipod", *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
+
+    def test_stage_iphone_ipa_and_altstore_source(self):
+        ipa = self.output / f"nori-iphone-{VERSION}.ipa"
+        source = self.output / "altstore.json"
+        ipa.write_bytes(b"the worker's iPhone IPA")
+        source.write_text('{"name":"nori"}\n')
+        result = self.stage(iphone=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sums = dict(line.split("  ")[::-1] for line in (self.output / "SHA256SUMS").read_text().strip().splitlines())
+        self.assertEqual(sums[ipa.name], hashlib.sha256(ipa.read_bytes()).hexdigest())
+        self.assertEqual(sums["altstore.json"], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertIn(ipa.name, (self.output / "RELEASE.txt").read_text())
 
     def test_stage_worker_artifacts_without_building(self):
         result = self.stage()
@@ -256,7 +268,7 @@ esac
         out = self.root.parent / "artifacts"
         out.mkdir(exist_ok=True)
         (out / f"nori-music-{version}-arm64-v8a.apk").write_bytes(b"fixture")
-        return self.release("--publish", "--from", str(out), "--no-ipod", "--no-hosts", "--abi", "arm64-v8a")
+        return self.release("--publish", "--from", str(out), "--no-ipod", "--no-iphone", "--no-hosts", "--abi", "arm64-v8a")
 
     def test_stable_release_pins_flatpak_in_the_archive_even_if_master_moves(self):
         version = "99.0.0"
@@ -665,7 +677,7 @@ class MacosWidgetPackaging(unittest.TestCase):
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
         self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())
         self.assertTrue((builder["FONTS_DIR"] / "inter.ttf").is_file())
-        self.assertTrue((builder["ROOT"] / "ios/Sources/Iconoir.swift").is_file())
+        self.assertTrue((builder["ROOT"] / "iphone/Shared/Iconoir.swift").is_file())
         self.assertTrue(builder["HOST_SRC"].is_file())
         self.assertTrue(builder["ICON_SRC"].is_file())
         host_plist = plistlib.loads((builder["HOST_DIR"] / "Info.plist").read_bytes())

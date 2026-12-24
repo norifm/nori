@@ -133,7 +133,7 @@ jobs:
           cores=$!
           ./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease -PrustTargets=arm64-v8a -PrustJniLibs="$(cd ../jniLibs && pwd)" -q
           wait "$cores"
-          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-ipod --no-test --jni-libs ../jniLibs
+          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-iphone --no-ipod --no-test --jni-libs ../jniLibs
           mkdir -p ../android-release
           cp build/release-*/*.apk build/release-*/SHA256SUMS ../android-release/
       - uses: actions/upload-artifact@v7
@@ -187,6 +187,49 @@ jobs:
           name: android-startup-api-${{ matrix.api }}
           path: build/e2e/
           if-no-files-found: ignore
+  iphone:
+    needs: resolve
+    timeout-minutes: 45
+    runs-on: macos-26
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+      - name: Install Rust and XcodeGen
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          brew install --quiet xcodegen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: iphone-ios
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build iPhone app and AltStore source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools/iphone.sh ipa
+          prev=()
+          if gh release download --pattern altstore.json -D "$RUNNER_TEMP" 2>/dev/null && [ -f "$RUNNER_TEMP/altstore.json" ]; then
+            prev=(--previous "$RUNNER_TEMP/altstore.json")
+          fi
+          python3 tools/altstore.py build/iphone/nori-iphone-*.ipa build/iphone/altstore.json "${prev[@]}"
+          (cd build/iphone && shasum -a 256 -- *.ipa altstore.json > SHA256SUMS-iphone)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iphone
+          overwrite: true
+          path: |
+            build/iphone/*.ipa
+            build/iphone/altstore.json
+            build/iphone/SHA256SUMS-iphone
+          if-no-files-found: error
   ipod:
     needs: resolve
     runs-on: ubuntu-22.04
@@ -243,7 +286,7 @@ jobs:
       - run: tools/with-resource.py build cargo test --workspace
   release:
     name: Assemble release
-    needs: [resolve, hosts, android, android-startup, android-search, ipod, test]
+    needs: [resolve, hosts, android, android-startup, android-search, iphone, ipod, test]
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -268,7 +311,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: source/build/workflow-release
-          pattern: '{android,ipod,host-*}'
+          pattern: '{android,iphone,ipod,host-*}'
           merge-multiple: true
       - name: Verify and prepare release artifacts
         env:

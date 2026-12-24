@@ -311,7 +311,7 @@ def xml_part(p, colour):
     return "<path " + " ".join(a) + " />"
 
 
-SWIFT = ROOT / "ios/Sources/Iconoir.swift"
+SWIFT = ROOT / "iphone/Shared/Iconoir.swift"
 SEALS = {"seal": CORE / "seal.xml", "sealOutline": CORE / "seal_outline.xml"}
 KANJI = ROOT / "android/app/src/main/kotlin/dev/nori/music/app/ui/Kanji.kt"
 
@@ -446,7 +446,7 @@ def swift_part(p):
 
 
 def write_swift(shapes):
-    """ios/Sources/Iconoir.swift: every glyph as plain path data for the iPod (Glyphs.swift draws them), with
+    """iphone/Shared/Iconoir.swift: every glyph as plain path data for iOS and macOS widgets, with
     the seal and the seasons' kanji carried from Android's drawables and Kanji.kt."""
     entries = []
     for name, (icon, style, _) in GLYPHS.items():
