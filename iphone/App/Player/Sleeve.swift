@@ -96,7 +96,7 @@ final class SleeveDeck {
     @ObservationIgnored private var asking: Set<String> = []
     /// The still pictures plugins gave in place of songs' covers, by the songs' keys.
     @ObservationIgnored private var dressed: [String: String] = [:]
-    @ObservationIgnored private var place = SleevePlace(rect: .zero)
+    @ObservationIgnored private(set) var place = SleevePlace(rect: .zero)
 
     static let gap: CGFloat = 18
     /// How much of the screen's width a record in the hand takes.
@@ -618,24 +618,52 @@ final class PageCover {
 }
 
 /// The cover between the page under the player and the sleeve. The page already shows it, so it stays where it is and
-/// grows, whole and never dimmed, while the player's page and controls come up under and over it.
+/// grows, whole and never dimmed, while the player's page comes up behind it and the controls in front.
 struct PageFlight: View {
     let place: SleevePlace
     let page: PageCover
+
+    /// The cover's box `t` of the way from the page's.
+    @MainActor static func box(_ t: CGFloat, _ page: PageCover, _ place: SleevePlace) -> CGRect {
+        let from = page.place.rect, y = max(0, page.scroll.y), to = place.rect
+        return CGRect(x: to.minX, y: mix(from.minY - y, to.minY, t), width: to.width, height: mix(from.height, to.height, t))
+    }
 
     var body: some View {
         let sheet = PlayerSheet.shared, t = sheet.progress.value
         if sheet.coverInFlight {
             // The page's picture lags its scroll, as `HeroPicture` has it.
             let from = page.place, y = max(0, page.scroll.y), to = place.rect
-            let box = SleevePlace(rect: CGRect(x: to.minX, y: mix(from.rect.minY - y, to.minY, t), width: to.width, height: mix(from.rect.height, to.height, t)))
             let side = mix(from.side, place.side, t), top = mix(from.rect.minY - y * 0.6, to.minY, t)
-            // The page's words stand over its cover: the flight leaves them alone at first, the same cover being under them.
+            // Short of the page's words once they show: they stand over its cover, and would show through this one.
             let words = max(0.1, min(1, page.words / from.rect.height))
-            FlyingCover.Square(place: box, k: side / place.side, round: 0, center: CGPoint(x: to.midX, y: top + side / 2), blur: 1, dressed: 1, side: place.side, foot: mix(words, 1, smooth(t, 0, 0.3)))
-                // Scrolled, the page's own is paler.
+            FlyingCover.Square(place: SleevePlace(rect: Self.box(t, page, place)), k: side / place.side, round: 0, center: CGPoint(x: to.midX, y: top + side / 2), blur: 1, dressed: 1, side: place.side, foot: mix(words, 1, smooth(t, 0.5, 1)))
+                // Scrolled, the page's own is paler: this one comes in over it while they still lie alike. As one picture,
+                // or the last song's cover would show from under this song's.
+                .compositingGroup()
                 .opacity(y > 1 ? smooth(t, 0, 0.1) : 1)
         }
+    }
+}
+
+/// What scrolls over a headed page's picture stays under the cover's foot while the player takes the cover or
+/// brings it back, so the words are never behind it.
+struct FollowsCover: ViewModifier {
+    let scroll: HeroScroll
+
+    /// Only drawn lower: laid out lower, the list would give up its room for the clock and jump by it at the end.
+    private struct Lower: GeometryEffect {
+        let by: CGFloat
+        func effectValue(size: CGSize) -> ProjectionTransform { ProjectionTransform(CGAffineTransform(translationX: 0, y: by)) }
+    }
+
+    func body(content: Content) -> some View { content.modifier(Lower(by: down).ignoredByLayout()) }
+
+    private var down: CGFloat {
+        // Only the page the cover is of reads the move.
+        guard let page = PlayerSheet.shared.page, page.scroll === scroll else { return 0 }
+        let t = PlayerSheet.shared.progress.value, place = SleeveDeck.shared.place
+        return t > 0 && t < 1 ? PageFlight.box(t, page, place).maxY - PageFlight.box(0, page, place).maxY : 0
     }
 }
 

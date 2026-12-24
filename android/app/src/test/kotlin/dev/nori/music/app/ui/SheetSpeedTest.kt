@@ -181,6 +181,36 @@ class SheetSpeedTest {
         }
     }
 
+    @Test fun `the page's words stay under the cover's foot on its way`() = runBlocking {
+        val sheet = PlayerSheet(CoroutineScope(Dispatchers.Unconfined))
+        val page = PageCover().apply { of = CoverOf(null, "mf-1"); box = Rect(0f, 0f, 1080f, 1201f); front = true }
+        val other = PageCover().apply { of = CoverOf(null, "mf-2"); box = page.box }
+        sheet.sleeve = Rect(0f, -27f, 1080f, 1080f / 0.56f - 27f)
+        sheet.sleeveOf = CoverOf(null, "mf-1")
+        sheet.stands(page, true)
+        sheet.dragStart()
+        assertEquals("at rest", 0f, sheet.follows(page), 0f)
+        for (t in listOf(0.1f, 0.5f, 0.9f)) {
+            sheet.progress.snapTo(t)
+            assertEquals("at $t", pageFlight(t, page.box, 0f, sheet.sleeve!!).first.bottom, page.box.bottom + sheet.follows(page), 0.5f)
+            assertEquals("another page at $t", 0f, sheet.follows(other), 0f)
+        }
+        sheet.progress.snapTo(1f)
+        assertEquals("under the open player", 0f, sheet.follows(page), 0f)
+    }
+
+    @Test fun `the page's words do not show through the cover on its way`() {
+        val words = 0.8f
+        for (step in 0..100) {
+            val t = step / 100f
+            val through = (pageFoot(t, words) - words) * (1f - pageCovered(t))
+            assertTrue("$through of the page shows through the cover's foot at $t", through < 0.01f)
+        }
+        assertEquals("the page is hidden under the open player", 1f, pageCovered(1f), 1e-6f)
+        assertEquals("and whole when it is put away", 0f, pageCovered(0f), 1e-6f)
+        assertEquals("the sleeve's own foot", 1f, pageFoot(1f, words), 1e-6f)
+    }
+
     @Test fun `the player's cover comes out of the page in front while it shows the same one`() {
         val sheet = PlayerSheet(CoroutineScope(Dispatchers.Unconfined))
         fun album(id: String, server: String? = "home") = ItemKey(server, id)

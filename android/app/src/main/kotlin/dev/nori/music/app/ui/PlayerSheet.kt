@@ -80,12 +80,33 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** The cover the sleeve shows, while it shows upright: only then a page's can grow into it. */
     var sleeveOf: CoverOf? = null
 
+    /** Where the sleeve lies, in root coordinates. */
+    var sleeve: Rect? = null
+
     /** The page's cover this move goes out of or back into; null: the mini player's. */
     var page: PageCover? by mutableStateOf(null)
         private set
 
     /** True while the flying cover overlay owns the cover, so the mini player hides its own copy. */
     val coverInFlight: Boolean get() = fliesCover && progress.value > 0f && progress.value < 1f && (miniCover != Rect.Zero || page != null)
+
+    /**
+     * How much of the mini player shows. What the flying cover leaves behind goes at once; behind the player's
+     * page, which comes up in place over a cover both share ([page]), the bar goes and comes back with it.
+     */
+    val barLeft: Float get() = if (coverInFlight && page == null) 1f - smooth(progress.value, 0f, 0.06f) else 1f
+
+    /**
+     * How far what scrolls over [cover]'s page moves down to stay under the cover's foot while the player takes the
+     * cover or brings it back, so the page's words are never behind it.
+     */
+    fun follows(cover: PageCover): Float {
+        val rest = sleeve
+        // Only the page the cover is of reads the move.
+        if (page !== cover || rest == null) return 0f
+        val t = progress.value
+        return if (t > 0f && t < 1f) pageFlight(t, cover.box, 0f, rest).first.bottom - cover.box.bottom else 0f
+    }
 
     /** A headed page came, or left. */
     fun stands(cover: PageCover, on: Boolean) {
@@ -241,6 +262,9 @@ class PageCover {
 
     /** How far of its height the page has scrolled the picture. */
     var scrolled: () -> Float = { 0f }
+
+    /** The picture fades to half as it scrolls off. */
+    val strength: Float get() = 1f - scrolled().coerceIn(0f, 1f) * 0.5f
 
     /** The page shows [cover], and it is in view. */
     fun holds(cover: CoverOf): Boolean = box.height > 0f && scrolled() < MOST_SCROLLED && of same cover

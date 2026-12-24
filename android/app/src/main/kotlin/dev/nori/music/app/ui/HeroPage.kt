@@ -196,9 +196,14 @@ fun HeroPage(
                     stands.words = 1f - (Space.titleRise + overlap).toPx() / placeable.height
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
-                    .onGloballyPositioned { stands.box = Rect(it.positionInRoot(), it.size.toSize()) }
+                    // Where it rests, not where the player's move takes the page.
+                    .onGloballyPositioned { if (sheet.progress.value == 0f || sheet.progress.value == 1f) stands.box = Rect(it.positionInRoot(), it.size.toSize()) }
                     // Fade, read in the draw phase: scrolling never recomposes the hero.
-                    .graphicsLayer { alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f }
+                    .graphicsLayer {
+                        alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f // PageCover.strength
+                        // The words go with the player's cover (below), this one stays under it.
+                        translationY = -sheet.follows(stands)
+                    }
                     .then(held),
             ) {
                 // The parallax, also in the draw phase: the picture lags the page, clipped to its box.
@@ -338,7 +343,7 @@ fun HeroPage(
                 val room = pageRoom
                 val pinned = remember { PinnedHead() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalPinnedHead provides pinned) {
-                LazyColumn(Modifier.remoteRestores(), state = list) {
+                LazyColumn(Modifier.remoteRestores().graphicsLayer { translationY = sheet.follows(stands) }, state = list) {
                     // The artwork takes up less than it draws: the head below lays its status bar room, and over a
                     // picture its title block, over the artwork's last rows.
                     item(key = HERO_KEY, contentType = "hero") {

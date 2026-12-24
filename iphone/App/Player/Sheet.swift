@@ -141,7 +141,11 @@ struct PlayerLayer: View {
     }
 
     private struct Dimmed: View {
-        var body: some View { Color.black.opacity(0.45 * PlayerSheet.shared.progress.value).ignoresSafeArea().allowsHitTesting(false) }
+        var body: some View {
+            let sheet = PlayerSheet.shared
+            // Under a cover both share, the page only fades: darkened, it would flash as it comes back.
+            Color.black.opacity(sheet.page == nil ? 0.45 * sheet.progress.value : 0).ignoresSafeArea().allowsHitTesting(false)
+        }
     }
 
     /// Put away, nothing of it is drawn.
@@ -155,6 +159,7 @@ struct PlayerLayer: View {
 struct Shelf: ViewModifier {
     /// The cover's own way: it never fades.
     var solid = false
+    var on = true
 
     /// Open, the page reaches past the glass: burn-in protection moves it.
     private struct Top: Shape {
@@ -167,11 +172,31 @@ struct Shelf: ViewModifier {
     static func corner(_ t: CGFloat) -> CGFloat { min(14, 14 * (1 - t) * 4) }
 
     func body(content: Content) -> some View {
-        let sheet = PlayerSheet.shared, t = sheet.progress.value, r = Self.corner(t)
+        let sheet = PlayerSheet.shared, t = on ? sheet.progress.value : 1, r = Self.corner(t)
         content
             .clipShape(Top(radius: r, reach: t < 1 ? 0 : Awake.reach))
             .opacity(solid ? 1 : min(1, t / 0.1))
             .offset(y: sheet.travel * (1 - t))
+    }
+}
+
+/// The same out of a page's own cover. The two pages are one color, so nothing slides over the other: the player's
+/// comes up where it lies, its wash kept under the cover's foot, and the controls rise in front of it.
+struct PageShelf: ViewModifier {
+    let on: Bool
+    /// The cover's foot at `t`, and at rest; nil: these are the controls.
+    var foot: ((CGFloat) -> CGFloat)?
+    var rest: CGFloat = 0
+
+    /// How much of the player's page hides the page under it: that one comes in while the controls still leave.
+    static func covers(_ t: CGFloat) -> CGFloat { smooth(t, 0, 0.85) }
+
+    func body(content: Content) -> some View {
+        let sheet = PlayerSheet.shared, t = on ? sheet.progress.value : 1, h = max(sheet.screen.height, rest + 1)
+        content
+            .scaleEffect(x: 1, y: t < 1 ? foot.map { (h - $0(t)) / (h - rest) } ?? 1 : 1, anchor: .bottom)
+            .offset(y: foot == nil ? sheet.travel * (1 - t) : 0)
+            .opacity(foot == nil ? smooth(t, 0.35, 0.75) : Self.covers(t))
     }
 }
 

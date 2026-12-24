@@ -462,15 +462,33 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         androidx.compose.runtime.SideEffect {
             sheet.fliesCover = flies
             sheet.sleeveOf = sleeveOf
+            sheet.sleeve = sleeve
         }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val sheetRadius = with(density) { 14.dp.toPx() }
         val sheetCorners = remember { CornerShapes() }
         // The player shelf (wash and controls) slides up from the mini player's edge with rounded leading
-        // corners, covering the bottom UI immediately and never appearing above the cover.
-        fun Modifier.sheetBody(): Modifier = graphicsLayer {
+        // corners, covering the bottom UI immediately and never appearing above the cover. Out of a page's own cover
+        // nothing slides over the page, which is the same color: the [wash] comes up where it lies, kept under the
+        // cover's foot, and the controls rise in front of it.
+        fun Modifier.sheetBody(wash: Boolean = false): Modifier = graphicsLayer {
             val t = sheet.progress.value.coerceIn(0f, 1f)
             val at = sheet.offset()
+            val page = sheet.page
+            val rest = sleeve
+            if (page != null && rest != null) {
+                if (wash) {
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    val foot = pageFlight(t, page.box, 0f, rest).first.bottom
+                    if (t < 1f && size.height > rest.bottom + 1f) scaleY = (size.height - foot) / (size.height - rest.bottom)
+                    alpha = pageCovered(t)
+                } else {
+                    translationX = at.x
+                    translationY = at.y
+                    alpha = smooth(t, 0.35f, 0.75f)
+                }
+                return@graphicsLayer
+            }
             translationX = at.x
             translationY = at.y
             alpha = (t / 0.1f).coerceIn(0f, 1f)
@@ -513,7 +531,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 }
             }
             // Layer 0: the rising tinted wash, clipped to the shelf's leading corners.
-            Box(Modifier.matchParentSize().sheetBody()) {
+            Box(Modifier.matchParentSize().sheetBody(wash = true)) {
                 // While the colours change, the old page stays underneath and the new one fades in over it.
                 // The page does not travel with the record: it is where the record is going, not a second
                 // thing sliding about behind it.
@@ -1563,6 +1581,21 @@ private fun FlyingCover(sheet: PlayerSheet, rowUrl: String?, art: SleeveArt, sle
     }
 }
 
+/**
+ * How much of the page under the player its page hides, [t] of the way up from a cover both share. That one comes in
+ * while the controls still leave.
+ */
+internal fun pageCovered(t: Float): Float = smooth(t, 0f, 0.85f)
+
+/**
+ * The share of its box a cover's soft foot ends at on that way: short of the page's [words] once they show, as they
+ * stand over the page's cover and would show through this one.
+ */
+internal fun pageFoot(t: Float, words: Float): Float = words + (1f - words) * smooth(t, 0.5f, 1f)
+
+/** This far up, the player's cover has taken over from a scrolled page's paler one. */
+private const val PAGE_TAKEN = 0.1f
+
 /** The box and the square of a cover [t] of the way from the page's ([page], its picture lagging [lag] pixels behind) to the [sleeve], in root coordinates. */
 internal fun pageFlight(t: Float, page: Rect, lag: Float, sleeve: Rect): Pair<Rect, Rect> {
     fun mix(a: Float, b: Float) = a + (b - a) * t
@@ -1576,7 +1609,7 @@ internal fun pageFlight(t: Float, page: Rect, lag: Float, sleeve: Rect): Pair<Re
 
 /**
  * The cover between the page under the player and the sleeve. The page already shows it, so it stays where it is
- * and grows, whole and never dimmed, while the player's page and controls come up under and over it.
+ * and grows, whole and never dimmed, while the player's page comes up behind it and the controls in front.
  *
  * As in [FlyingCover] the picture is laid out once and only moved and grown. The soft foot goes with it here: it stands
  * where the page's does at the one end and where the sleeve's does at the other.
@@ -1591,16 +1624,31 @@ private fun PageFlight(sheet: PlayerSheet, page: PageCover, rowUrl: String?, art
     fun at() = pageFlight(sheet.progress.value.coerceIn(0f, 1f), page.box, page.scrolled() * page.box.height * 0.4f, sleeve)
     Box(
         Modifier.fillMaxSize()
-            // Scrolled, the page's own is paler.
-            .graphicsLayer { alpha = if (page.scrolled() > 0f) smooth(sheet.progress.value, 0f, 0.1f) else 1f }
+            .graphicsLayer {
+                compositingStrategy = if (page.scrolled() > 0f && sheet.progress.value < PAGE_TAKEN) androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                else androidx.compose.ui.graphics.CompositingStrategy.Auto
+            }
             .drawWithContent {
                 if (!flying) return@drawWithContent
-                // The page's words stand over its cover: the flight leaves them alone at first, the same cover being under them.
-                val (box, _) = at()
-                clipRect(bottom = box.top + box.height * (page.words + (1f - page.words) * smooth(sheet.progress.value, 0f, 0.3f))) { this@drawWithContent.drawContent() }
+                drawContent()
+                // Scrolled, the page's own is paler: this one comes in over it while they still lie alike.
+                if (page.scrolled() == 0f || sheet.progress.value >= PAGE_TAKEN) return@drawWithContent
+                val over = smooth(sheet.progress.value, 0f, PAGE_TAKEN)
+                // The page's list, on its way down with the words, cuts this much off the top of its own (HeroPage).
+                // Alone there, this one is as strong as the two together.
+                val cut = sheet.follows(page).coerceIn(0f, size.height)
+                drawRect(Color.Black, size = Size(size.width, cut), alpha = 1f - (1f - over) * (1f - page.strength), blendMode = BlendMode.DstIn)
+                drawRect(Color.Black, Offset(0f, cut), Size(size.width, size.height - cut), alpha = over, blendMode = BlendMode.DstIn)
             },
     ) {
-        SoftSleeve(Modifier.over(sleeve), sleeve = { val (box, _) = at(); box.bottom - sleeve.top to box.height }) {
+        SoftSleeve(
+            Modifier.over(sleeve),
+            sleeve = {
+                val (box, _) = at()
+                val height = box.height * pageFoot(sheet.progress.value.coerceIn(0f, 1f), page.words)
+                box.top + height - sleeve.top to height
+            },
+        ) {
             Box(
                 Modifier.requiredSize(side).align(Alignment.TopStart).graphicsLayer {
                     val (_, square) = at()
