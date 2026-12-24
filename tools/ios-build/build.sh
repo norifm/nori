@@ -80,8 +80,8 @@ ln -s "$swift_ios/iphoneos" "$obj/swift/iphoneos"
 ln -s "$swift_ios/apinotes" "$obj/swift/apinotes"
 ln -s "$swift_ios/darwin" "$obj/clang/lib/darwin"
 
-clang -target arm64-apple-ios$target_os -isysroot "$sdk" -fobjc-arc -O2 -I ios/Sound \
-  -c ios/Sound/NoriAudio.m -o "$obj/NoriAudio.o"
+clang -target arm64-apple-ios$target_os -isysroot "$sdk" -fobjc-arc -O2 -I iphone/Sound \
+  -c iphone/Sound/NoriAudio.m -o "$obj/NoriAudio.o"
 
 # lld, not Apple's new linker, whose binaries crash on iOS 12.5 (docs/developers/ipod-internals.md): dyld info, no chained fixups.
 # No retain sinking or release hoisting: a compiler that is not Apple's moves the releases of the empty array
@@ -91,8 +91,11 @@ swiftc \
   -target arm64-apple-ios$target_os -sdk "$sdk" -resource-dir "$obj/swift" ${NORI_SWIFT_FLAGS:--O -wmo} -num-threads 4 \
   -Xllvm -sil-disable-pass=retain-sinking -Xllvm -sil-disable-pass=release-hoisting \
   -module-name nori \
-  -import-objc-header ios/Sources/nori_ios.h \
+  -import-objc-header iphone/App/nori_ios.h \
   ios/Sources/*.swift \
+  iphone/Shared/Iconoir.swift iphone/Shared/GlyphPath.swift \
+  iphone/App/Core/Say.swift iphone/App/Core/Model.swift iphone/App/Core/Bonjour.swift iphone/App/Core/SystemVolume.swift \
+  iphone/App/Look/Fonts.swift \
   -L "$(dirname "$lib")" -lnori_ios "$obj/NoriAudio.o" -lc++ \
   -framework UIKit -framework Foundation -framework Security \
   -framework AVFoundation -framework AudioToolbox -framework CoreAudio \

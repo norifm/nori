@@ -13,6 +13,7 @@
 #   tools/release.sh --no-hosts        build no desktop and CLI packages (those built already still go)
 #   tools/release.sh --allow-untested-macos  acknowledge skipped Mac execution checks on Linux
 #   tools/release.sh --docker-macos     build Mac packages in Docker even on a Mac
+#   tools/release.sh --no-iphone        leave out the iPhone app (built on macOS)
 #   tools/release.sh --no-ipod          the APK alone, without the iPod app (built in Docker)
 #   tools/release.sh --beta             a beta (0.5.2-beta.1) without asking: a GitHub prerelease, offered in
 #                                       the app only to those who turned on Beta updates. Its notes are the
@@ -31,6 +32,8 @@
 # Leaves one directory holding everything a release page needs:
 #
 #   nori-music-<version>-<abi>.apk   one per ABI (only the --abi one with --abi)
+#   nori-iphone-<version>.ipa   the iPhone app (docs/developers/iphone.md), ad-hoc signed for AltStore
+#   altstore.json               the AltStore source for that .ipa
 #   nori-ipod-<version>.ipa     the iPod touch app (docs/developers/ipod-internals.md), fake-signed for AppSync
 #   SHA256SUMS                  one line per file, as `sha256sum -c` wants it
 #   RELEASE.txt                 version, commit, ABIs, size, signing certificate
@@ -52,6 +55,7 @@ cd "${NORI_RELEASE_WORKSPACE:-$tooling}"
 
 ABI=arm64-v8a,armeabi-v7a,x86_64
 RUN_TESTS=1
+IPHONE=1
 IPOD=1
 HOSTS=1
 PUBLISH=0
@@ -67,6 +71,7 @@ while [ $# -gt 0 ]; do
     --abi) ABI="$2"; shift ;;
     --jni-libs) JNI_LIBS=(-PrustJniLibs="$(cd "$2" && pwd)"); shift ;;
     --no-test) RUN_TESTS=0; HOST_FLAGS+=(--no-test) ;;
+    --no-iphone) IPHONE=0 ;;
     --no-ipod) IPOD=0 ;;
     --no-hosts) HOSTS=0 ;;
     --build) GUIDED=0 ;;
@@ -288,6 +293,8 @@ apks_built() {
   local apk
   for apk in "${apks[@]}"; do [ -f "$out/$apk" ] || return 1; done
 }
+iphone_ipa=""
+if [ "$IPHONE" = 1 ]; then iphone_ipa="nori-iphone-$version.ipa"; fi
 ipa=""
 if [ "$IPOD" = 1 ]; then ipa="nori-ipod-$version.ipa"; fi
 HOST_PLATFORMS="macos-aarch64 macos-x86_64 linux-aarch64 linux-x86_64"
@@ -366,6 +373,9 @@ build_apk() {
     ./gradlew :app:assembleRelease -PrustTargets="$abi" ${JNI_LIBS[@]+"${JNI_LIBS[@]}"} -q && cp android/app/build/outputs/apk/release/app-release.apk "$out/nori-music-$version-$abi.apk" || return 1
   done
 }
+build_iphone() {
+  ./tools/iphone.sh ipa && ./tools/iphone.sh source && cp "build/iphone/$iphone_ipa" "$out/$iphone_ipa" && cp build/iphone/altstore.json "$out/altstore.json"
+}
 build_ipod() {
   ./tools/ipod.sh build && cp "build/ios/$ipa" "$out/$ipa"
 }
@@ -390,6 +400,9 @@ lane_android() {
   apks_built || step apk build_apk || true
 }
 lane_mac() {
+  if [ "$IPHONE" = 1 ] && [ "$(uname -s)" = Darwin ] && [ ! -f "$out/$iphone_ipa" ]; then
+    CARGO_TARGET_DIR="$PWD/target/iphone" step iphone build_iphone || true
+  fi
   CARGO_TARGET_DIR="$PWD/target/hosts" build_hosts macos-aarch64 macos-x86_64
 }
 lane_docker() {
@@ -407,6 +420,7 @@ if [ "$RUN_TESTS" = 1 ] && [ ! -f "$out/.tested" ]; then die "the tests failed: 
 fi
 
 apks_built || die "missing release APKs in $out: ${apks[*]}"
+[ -z "$iphone_ipa" ] || [ -f "$out/$iphone_ipa" ] || die "missing iPhone IPA: $out/$iphone_ipa (tools/iphone.sh ipa, needs macOS; --no-iphone leaves it out)"
 [ -z "$ipa" ] || [ -f "$out/$ipa" ] || die "missing iPod IPA: $out/$ipa (tools/ipod.sh build, needs Docker; --no-ipod releases the APK alone)"
 hosts_missing=""
 if [ "$HOSTS" = 1 ]; then
@@ -441,6 +455,8 @@ fi
 
 {
   for apk in "${apks[@]}"; do echo "$(checksum "$out/$apk")  $apk"; done
+  if [ -n "$iphone_ipa" ]; then echo "$(checksum "$out/$iphone_ipa")  $iphone_ipa"; fi
+  if [ -f "$out/altstore.json" ]; then echo "$(checksum "$out/altstore.json")  altstore.json"; fi
   if [ -n "$ipa" ]; then echo "$(checksum "$out/$ipa")  $ipa"; fi
   if [ -n "$recipe" ]; then echo "$(checksum "$out/$recipe")  $recipe"; fi
 } > "$out/SHA256SUMS"
@@ -458,6 +474,12 @@ fi
     echo "  $(du -h "$f" | cut -f1)  ·  sha256 $(checksum "$f" | cut -c1-16)…"
     echo "  signing certificate SHA-256: $(signer "$f")"
   done
+  if [ -n "$iphone_ipa" ]; then
+    echo
+    echo "$iphone_ipa"
+    echo "  iOS 18.0 and later, arm64; ad-hoc signed for AltStore"
+    echo "  $(du -h "$out/$iphone_ipa" | cut -f1)  ·  sha256 $(checksum "$out/$iphone_ipa" | cut -c1-16)…"
+  fi
   if [ -n "$ipa" ]; then
     echo
     echo "$ipa"
@@ -496,16 +518,17 @@ git push origin "refs/tags/v$version"
 
 host_assets=()
 if [ -n "$recipe" ]; then host_assets+=("$out/$recipe"); fi
+if [ -f "$out/altstore.json" ]; then host_assets+=("$out/altstore.json"); fi
 while IFS= read -r asset; do host_assets+=("$asset"); done < <(find "$out" -type f \( -name 'nori-desktop-*' -o -name 'nori-desktop_*' -o -name 'nori-cli-*' -o -name 'nori-cli_*' -o -name 'SHA256SUMS-macos-*' -o -name 'SHA256SUMS-linux-*' -o -name 'SHA256SUMS-windows-*' \))
 if [ "$existing" = 1 ]; then
   echo "==> adding the files to the release"
-  gh release upload "v$version" "${apks[@]/#/$out/}" ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} --clobber
+  gh release upload "v$version" "${apks[@]/#/$out/}" ${iphone_ipa:+"$out/$iphone_ipa"} ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} --clobber
 else
   echo "==> creating the release${DRAFT:+ (draft)}"
   flags=()
   if [ -n "$DRAFT" ]; then flags+=("$DRAFT"); fi
   if is_beta "$version"; then flags+=(--prerelease); fi
-  gh release create "v$version" "${apks[@]/#/$out/}" ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} \
+  gh release create "v$version" "${apks[@]/#/$out/}" ${iphone_ipa:+"$out/$iphone_ipa"} ${ipa:+"$out/$ipa"} "$out/SHA256SUMS" ${host_assets[@]+"${host_assets[@]}"} \
     --title "nori $version" --notes-file "$notes" ${flags[@]+"${flags[@]}"}
 fi
 
