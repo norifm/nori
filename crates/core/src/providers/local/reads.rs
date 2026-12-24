@@ -89,7 +89,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             v.songs.truncate(s.max(0) as usize);
             v.albums.truncate(a.max(0) as usize);
             v.artists.truncate(r.max(0) as usize);
-            v.playlists = nori_library::search::matching_playlists(playlists(c)?, &query);
+            v.playlists = found_playlists(c, &query)?;
             Page::Found { v }
         }
         Read::SearchMore { query, kind, offset, count } => {
@@ -210,6 +210,12 @@ fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<St
     }
     list.song_count = Some(count);
     list
+}
+
+/// The playlists whose name matches `query`, best first. Only theirs are summed up, which reads every song listed.
+fn found_playlists(c: &Connection, query: &str) -> Result<Vec<Playlist>> {
+    let found = nori_library::search::matching_by_name(playlists::all(c)?, query, |(_, list)| &list.name);
+    Ok(summarize_lists(c, found, None)?.0)
 }
 
 /// Search and the playlist picker need metadata only. Read it once per playlist in

@@ -82,6 +82,11 @@ pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
 /// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
 /// best matches first while keeping ties in their original order.
 pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist> {
+    matching_by_name(playlists, query, |p| &p.name)
+}
+
+/// [`matching_playlists`] over anything with a playlist's `name`.
+pub fn matching_by_name<T>(playlists: Vec<T>, query: &str, name: impl Fn(&T) -> &str) -> Vec<T> {
     let mut q = QueryWords::new(query);
     if q.words.is_empty() {
         return Vec::new();
@@ -91,7 +96,7 @@ pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist
     let mut prefixes = Vec::new();
     let mut substrings = Vec::new();
     for p in playlists {
-        match q.playlist_score(&p.name) {
+        match q.playlist_score(name(&p)) {
             3 => exact.push(p),
             2 => prefixes.push(p),
             1 => substrings.push(p),
