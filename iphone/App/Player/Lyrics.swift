@@ -22,7 +22,7 @@ struct LyricsPanel: View {
             ZStack {
                 let words = found?.song == song.key ? found : nil
                 if let words, !words.lines.isEmpty {
-                    LyricsList(words: words, look: look, now: Nori.shared.now.stamp)
+                    LyricsList(words: words, look: look, now: Nori.shared.now.stamp, shown: PlayerSheet.shared.shown)
                         .mask(LinearGradient(stops: Stage.shared.lyricsMask, startPoint: .top, endPoint: .bottom))
                         .id("\(words.id) \(LyricsController.settings)")
                         .transition(words.finer ? .opacity.animation(.linear(duration: 0.32)) : rising)
@@ -38,7 +38,11 @@ struct LyricsPanel: View {
             .animation(.linear(duration: 0.4), value: "\(song.key) \(found?.id ?? "") \(waits)")
         }
         .onAppear { look(up: song.key) }
-        .onChange(of: song.key) { _, key in look(up: key) }
+        // Looked up while the player shows them: put away, it stays on this panel.
+        .onChange(of: song.key) { _, key in if PlayerSheet.shared.shown { look(up: key) } }
+        .onChange(of: PlayerSheet.shared.shown) { _, shown in
+            if shown { look(up: song.key) } else { nori_ios_lyrics_closed() }
+        }
         .onChange(of: Nori.shared.lyrics.count) { read() }
         .onDisappear { nori_ios_lyrics_closed() }
     }
@@ -192,6 +196,8 @@ private struct LyricsList: UIViewControllerRepresentable {
     let look: Look
     /// Moves with each word on where the song is.
     let now: Date
+    /// The player is up: put away, the words stand still.
+    let shown: Bool
 
     func makeUIViewController(context: Context) -> LyricsController { LyricsController(words, look) }
 
@@ -655,7 +661,7 @@ private final class LyricsController: UITableViewController {
     }
 
     func tick(force: Bool) {
-        guard let clock, viewIfLoaded?.window != nil, measured != .zero, UIApplication.shared.applicationState != .background else { return halt() }
+        guard let clock, PlayerSheet.shared.shown, viewIfLoaded?.window != nil, measured != .zero, UIApplication.shared.applicationState != .background else { return halt() }
         let now = Nori.shared.now
         // On their way out the words stay as they were left: the place is the next song's.
         guard now.song?.key == words.song else { return changing ? () : halt() }

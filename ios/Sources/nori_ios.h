@@ -724,6 +724,8 @@ void nori_ios_search_pick(const char *key);
 /// The field holds `query`: what the index has comes to the page callback with `token`, as NORI_PAGE_SEARCH
 /// answers; nothing when it has none.
 void nori_ios_search_typed(uint64_t token, const char *query);
+/// The page read with `token` is gone or read anew under another: its songs' list may go.
+void nori_ios_forget(uint64_t token);
 void nori_ios_search_library_only(int32_t on);
 void nori_ios_sync(void);
 /// A headed page's Play and Shuffle (album 8, artist 9, playlist 10, mix 15, smart 17) against the queue

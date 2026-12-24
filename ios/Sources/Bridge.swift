@@ -187,6 +187,7 @@ final class Core {
     /// Stops listening for a page's answers.
     func forget(_ token: UInt64) {
         pages[token] = nil
+        nori_ios_forget(token)
     }
 
     /// Cover `id` at `px`: `done` gets the picture the core picks to stand in while it comes (`standIn`),

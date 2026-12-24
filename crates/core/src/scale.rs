@@ -170,7 +170,7 @@ fn run(t: &mut Table, n: usize) {
                 .unwrap()
                 .execute(rusqlite::params![s.id, 1 + k as i64 % 5, k as i64 % 3, now - k as i64 * 300_000, (k % 100) as f64])
                 .unwrap();
-            tx.prepare_cached(&db::items::add_download_sql()).unwrap().execute(rusqlite::params_from_iter(db::items::download_params(s, k as i64))).unwrap();
+            tx.prepare_cached(&db::items::add_download_sql()).unwrap().execute(rusqlite::params_from_iter(db::items::download_params(s, k as i64, None))).unwrap();
         }
         tx.execute("UPDATE downloads SET done=1", []).unwrap();
         tx.commit().unwrap();

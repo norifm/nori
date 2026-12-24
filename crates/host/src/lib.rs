@@ -407,9 +407,24 @@ pub fn forget_profile_later(data: &Path, id: String, settings: Arc<Settings>) {
     });
 }
 
-/// Runs `f` on a named thread.
+/// Runs `f` on a named thread. A system out of threads for a moment is asked again for two seconds: what was
+/// asked for would else never end.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+    let f = Arc::new(std::sync::Mutex::new(Some(f)));
+    for _ in 0..40 {
+        let own = f.clone();
+        let run = move || {
+            let f = own.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(f) = f {
+                f();
+            }
+        };
+        if std::thread::Builder::new().name(name.into()).spawn(run).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    nori_core::alog::info(&format!("no thread for {name}"));
 }
 
 /// The client's volume, 0 to 1. The account's other devices read and set it too (remote control).

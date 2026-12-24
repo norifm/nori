@@ -75,6 +75,9 @@ final class SeekView: UIView {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(touched))
         hold.minimumPressDuration = 0
         addGestureRecognizer(hold)
+        // Behind a locked screen nothing steps; back in front it goes on from where the song is.
+        NotificationCenter.default.addObserver(self, selector: #selector(put), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -170,7 +173,8 @@ final class SeekView: UIView {
 
     /// Steps the core's pace and draws what it says; the next step when it asks for one.
     private func step(_ how: Int32) {
-        guard let pace, shown, window != nil || how == 1 else { return rest() }
+        // Behind a locked screen the music plays on, and a timer would go on with it.
+        guard let pace, shown, window != nil || how == 1, UIApplication.shared.applicationState != .background else { return rest() }
         let t = CACurrentMediaTime(), gap = t - last
         last = t
         var s = NoriPaceStep()
@@ -203,6 +207,10 @@ final class SeekView: UIView {
     }
 
     @objc private func frameCame() { step(0) }
+
+    @objc private func put() { rest() }
+
+    @objc private func back() { step(1) }
 
     private func rest() {
         timer?.invalidate()

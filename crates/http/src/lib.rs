@@ -902,14 +902,15 @@ impl ByteSource for Http {
     }
 
     /// Radio stream with ICY metadata requested; also returns `icy-metaint` (audio bytes between metadata blocks).
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
-        let r = self.get_of(url, &[("Icy-MetaData", "1")]).map_err(|e| e.to_string())?;
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        let request = Arc::new(Request { cancel: cancel.clone() });
+        let r = request.during(|| self.get_of(url, &[("Icy-MetaData", "1")])).map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
         }
         let every = r.headers().get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        let reader: Box<dyn Read + Send> = Box::new(r.into_body().into_reader());
+        let reader = Box::new(CancellableBody { inner: Box::new(r.into_body().into_reader()), request });
         Ok((Body { start: 0, len: None, reader }, every))
     }
 }

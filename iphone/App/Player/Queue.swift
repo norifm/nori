@@ -97,8 +97,17 @@ struct QueuePanel: View {
         }
         .overlay(alignment: .bottom) { undoBar }
         .onAppear { page.reload() }
-        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.song?.key ?? "")") { page.reload() }
-        .onChange(of: nori.changes) { page.reload() }
+        .onChange(of: "\(now.index) \(now.length) \(now.shuffle) \(now.repeatMode) \(now.song?.key ?? "")") { changed() }
+        .onChange(of: nori.changes) { changed() }
+        .onChange(of: PlayerSheet.shared.shown) { _, shown in if shown, stale { changed() } }
+    }
+
+    /// The queue changed while the player was put away: read once it shows again.
+    @State private var stale = false
+
+    private func changed() {
+        stale = !PlayerSheet.shared.shown
+        if !stale { page.reload() }
     }
 
     @State private var scrolled: CGFloat = 0

@@ -1158,6 +1158,9 @@ pub struct App {
     inbox: mpsc::Receiver<Msg>,
     /// Media controls for the process; each session drives them while open.
     mpris: Option<Arc<nori_mpris::Mpris>>,
+    openings: Arc<nori_host::desktop::Openings<Session>>,
+    /// Keeps the volume once it rests.
+    volume_timer: Timer,
     /// The icon in the system tray, while the settings show it.
     tray: Option<nori_mpris::Tray>,
     /// Where sessions play, the command line's; None for the device the settings keep.
@@ -2130,6 +2133,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             look: None,
             fade: Fade::default(),
             tick: Timer::default(),
+            volume_timer: Timer::default(),
+            openings: Arc::default(),
             pace: 1.0,
             hidden: false,
             still: false,
@@ -3534,6 +3539,7 @@ impl App {
     fn open(&mut self, profile: SavedServer, added: Option<AfterAdding>) {
         self.opening = None;
         if let Some(s) = self.session.take() {
+            self.keep_volume(&s);
             s.close_for(Some(&profile));
         }
         self.follow_sync();
@@ -3549,11 +3555,19 @@ impl App {
         self.opening = Some(Opening::new(id, OpenThen { profile: profile.id.clone(), added, view: None }));
         let sync = self.sync.clone();
         let (root, tx, mpris, output) = (self.root.clone(), self.tx.clone(), self.mpris.clone(), self.play_to.clone());
-        nori_host::spawn("nori-open", move || {
-            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
-            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(&root, profile, tx.clone(), mpris, output, id, sync)));
-            tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
+        let (told, settings) = (tx.clone(), self.root.app.settings.clone());
+        self.openings.start(id, move || Session::open(&root, profile, tx, mpris, output, id, sync), move |s| s.close_for(settings.current().and_then(|p| p.active_server().cloned()).as_ref()), move || {
+            told.send(Msg::Opened(id));
         });
+    }
+
+    /// Keeps the volume `s` plays at for the next session. A device's or a jam's it controls is not this
+    /// computer's.
+    fn keep_volume(&self, s: &Session) {
+        self.volume_timer.stop();
+        if !matches!(self.playback, Playback::There(_)) {
+            self.root.app.settings.keep_app_value(session::own::VOLUME, s.volume().to_string());
+        }
     }
 
     /// Session `id` opened, or why it did not: the one waited for is shown with what it said meanwhile, and
@@ -7620,6 +7634,15 @@ impl App {
         self.on_session(|s| s.set_volume(v));
         self.ui().set_volume(v);
         self.mirror();
+        // Kept once it rests: a crash or a logout ends the app without a word.
+        let me = self.me.clone();
+        self.volume_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(1), move || {
+            me.with(|app| {
+                if let Some(s) = &app.session {
+                    app.keep_volume(s);
+                }
+            });
+        });
     }
 
     fn seek(&mut self, fraction: f32) {
@@ -9199,7 +9222,12 @@ impl App {
                 ui.set_analysis_open(true);
             }
             Msg::Reachable(Err(e)) => self.say(&e, true),
-            Msg::Opened(id, opened) => self.opened(id, *opened),
+            Msg::Opened(id) => {
+                if let Some(opened) = self.openings.take(id) {
+                    self.opened(id, opened);
+                }
+            }
+            Msg::ChoreDone => self.on_session(|s| s.facts()),
             Msg::NetworkBack => {
                 self.retry();
                 self.albums_wanted();
@@ -11455,8 +11483,10 @@ impl App {
                 self.settings_shown();
             }
             Some(Act::Chore(c)) => {
-                self.on_session(|s| s.action(c));
-                self.on_session(|s| s.facts());
+                let tx = self.tx.clone();
+                self.on_session(|s| s.action_later(c, move || {
+                    tx.send(Msg::ChoreDone);
+                }));
             }
             None => {}
         }
@@ -11469,6 +11499,11 @@ impl App {
         self.heard = song.as_ref().map(nori_core::Keyed::key);
         self.song = song;
         if changed {
+            #[cfg(target_os = "macos")]
+            if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
+                // The song before it is one more in the journal.
+                w.library_changed();
+            }
             self.ask_player_status();
             match self.song.clone() {
                 Some(one) => self.ask_sleeve(one),

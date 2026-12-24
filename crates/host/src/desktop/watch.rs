@@ -45,6 +45,11 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
         // A watcher that cannot start the app runs it itself.
         let status = app.status().ok()?;
         if !crashed(&status) {
+            // Ended from outside (`kill`, out of memory), it put nothing back itself.
+            #[cfg(unix)]
+            if std::os::unix::process::ExitStatusExt::signal(&status).is_some() {
+                after_crash();
+            }
             return Some(status.code().unwrap_or(1));
         }
         after_crash();

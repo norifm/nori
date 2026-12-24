@@ -106,8 +106,17 @@ final class PageModel {
             return
         }
         token = Nori.shared.token()
+        offline = Setting.offline
         if !answered { asked = Date() }
         Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token) { [weak self] in self?.took($0) }
+    }
+
+    /// The search field changed: what the index has for `arg` comes first, if anything.
+    func typed() {
+        guard Nori.shared.stage == .open else { return }
+        if token != 0 { Nori.shared.forget(token) }
+        token = Nori.shared.token()
+        Nori.shared.typed(arg, token: token) { [weak self] in self?.took($0) }
     }
 
     /// Pulled down: reads again and returns once an answer came.
@@ -169,9 +178,14 @@ final class PageModel {
     func changed(_ was: Changes, _ now: Changes) {
         if was.profile != now.profile { clear() }
         if kind == NORI_PAGE_HOME, was.opened != now.opened { arg = "" }
-        if was.opened != now.opened || was.downloads != now.downloads { return reload() }
+        if was.opened != now.opened { return reload() }
+        if was.downloads != now.downloads {
+            // A list read on past its first page keeps its place: only its marks change.
+            guard extended, offline == Setting.offline else { return reload() }
+            remark()
+        }
         if was.playlists != now.playlists, [NORI_PAGE_PLAYLISTS, NORI_PAGE_PLAYLIST, NORI_PAGE_LIBRARY, NORI_PAGE_SMARTS, NORI_PAGE_HOME, NORI_PAGE_HOME_ROW].contains(kind) { return reload() }
-        if was.favorites != now.favorites, PageModel.followsHearts.contains(kind) || kind == NORI_PAGE_MIX && head["n"] as? Int == 0 { return reload() }
+        if was.favorites != now.favorites, !extended, PageModel.followsHearts.contains(kind) || kind == NORI_PAGE_MIX && head["n"] as? Int == 0 { return reload() }
         if was.devices != now.devices, PageModel.library.contains(kind), waits != nori_ios_library_waits() { reload() }
     }
 
@@ -179,6 +193,30 @@ final class PageModel {
         guard more else { return }
         more = false
         Nori.shared.readMore(kind, arg, token: token) { [weak self] in self?.appended($0) }
+    }
+
+    /// Read on past its first page, and whether offline mode was on as it was read.
+    @ObservationIgnored private var extended = false
+    @ObservationIgnored private var offline = false
+
+    /// The songs' download marks as they are now, the rows staying where they are.
+    private func remark() {
+        let (held, page) = (list, headed ? Int32(1) : 0)
+        let count = sections.reduce(0) { n, s in s.items.reduce(n) { $1.kind == "song" ? max($0, $1.index + 1) : $0 } }
+        guard held != 0, count > 0 else { return }
+        off({
+            var marks = [UInt8](repeating: 0, count: count)
+            let n = nori_ios_list_marks(held, page, 0, Int32(count), &marks)
+            return Array(marks.prefix(Int(n)))
+        }) { (marks: [UInt8]) in
+            guard held == self.list else { return }
+            for s in self.sections.indices {
+                for i in self.sections[s].items.indices {
+                    let item = self.sections[s].items[i]
+                    if item.kind == "song", let mark = marks[safe: item.index], item.download != Int(mark) { self.sections[s].items[i].download = Int(mark) }
+                }
+            }
+        }
     }
 
     private func finish() {
@@ -195,6 +233,7 @@ final class PageModel {
             return
         }
         failure = nil
+        extended = false
         let put = {
             self.sections = a.sections.filter { !$0.items.isEmpty }
             self.head = a.head
@@ -223,6 +262,7 @@ final class PageModel {
     /// The next page: its first section goes on with the last one shown when it is the same.
     private func appended(_ a: PageAnswer) {
         guard a.error == nil else { more = true; return }
+        extended = true
         more = a.raw["more"] as? Bool ?? false
         if a.list != 0 { list = a.list }
         var extra = a.sections.filter { !$0.items.isEmpty }

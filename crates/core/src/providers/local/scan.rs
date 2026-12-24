@@ -7,21 +7,26 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::io::Read as _;
+use std::io::{self, Read as _};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use nori_local::group::{self, Entry};
 use nori_local::scan::{self, Known};
 use nori_local::tags::{self, Tags};
-use nori_local::{DevicePlaylist, FileKind, Files, FoundFile};
+use nori_local::{DevicePlaylist, FileKind, Files, FoundFile, MediaSource};
 use rusqlite::{params, Connection};
 
-use super::SyncProgress;
+use super::{playlists, SyncProgress};
 use crate::client::NetResult;
 use crate::transport::NetError;
 use crate::{db, Core, IngestStats, Result};
 
 /// Files read between writes of what was read: a first sync of a large library fills in parts.
 const BATCH: usize = 256;
+
+/// Items indexed at a time, the database free for others between.
+const INDEXED: usize = 1000;
 
 /// The `kv` key of the playlists found ([`Playlists`]).
 pub(super) const PLAYLISTS: &str = "local_playlists";
@@ -32,6 +37,11 @@ const FOUND: &str = "local_found";
 /// The `kv` key of the highest row a file of the profile was kept as: a song's id is its file's row, so
 /// no row is given again once its file is gone.
 pub(super) const ROWS: &str = "local_rows";
+/// The `kv` key saying the ids made of paths leave the device's folder out ([`Files::root`]).
+const ROOTED: &str = "local_rooted";
+
+/// How long a file that is gone is known again when it comes back.
+const GONE_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 
 /// The platform's answer for an album's picture, asked of a music file as it was then.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -45,6 +55,9 @@ struct Asked {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Playlist {
     pub(super) path: String,
+    /// What it is known by; None as versions before 1.4 kept it, whose id is its whole path's.
+    #[serde(default)]
+    pub(super) id: Option<String>,
     pub(super) name: String,
     pub(super) songs: Vec<String>,
 }
@@ -57,8 +70,11 @@ enum Kept {
     New { found: FoundFile, read: tags::Read },
     /// A file that holds no music nori plays, kept so it is not read again until it changes.
     Left { found: FoundFile },
-    /// Row `row`'s file is gone.
-    Dropped { row: i64 },
+    /// Row `row`'s file is listed again as it was.
+    Back { row: i64 },
+    /// Row `row`'s file is gone: deleted, or on a drive that is not there. A song is kept to be known
+    /// again ([`GONE_MS`]), out of the library meanwhile.
+    Gone { row: i64 },
 }
 
 /// Syncs `core`'s library with what `files` lists under `folders`, telling `progress` how far it is;
@@ -80,11 +96,14 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .collect::<Vec<_>>()
         .join("\u{1e}");
     let (known, others_then) = {
-        let c = core.db.lock();
+        let mut c = core.db.lock();
+        if !files.root().is_empty() {
+            follow_folder(&mut c, files)?;
+        }
         (known(&c)?, db::kv_get(&c, OTHERS)?)
     };
     // A file kept with its tags is a song.
-    let songs_kept = known.iter().any(|k| k.fingerprint.is_some());
+    let songs_kept = known.iter().any(|k| k.fingerprint.is_some() && !k.gone);
     let mut plan = scan::plan(known, &music);
     if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) {
         let size = core.index_size()?;
@@ -98,43 +117,57 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let mut read = 0;
     let mut skipped_files = 0;
     progress(Some(SyncProgress { read, of: Some(of), unit: super::SyncUnit::Files }));
-    let mut batch = Vec::new();
+    let mut batch: Vec<Kept> = std::mem::take(&mut plan.back).into_iter().map(|row| Kept::Back { row }).collect();
+    // A file whose drive failed as it was read stays as it was kept: the next scan reads it.
+    let mut unread = 0;
     let changed = std::mem::take(&mut plan.changed);
     for (row, found) in changed {
-        batch.push(match read_file(files, &found.path) {
-            Some(r) => Kept::Moved { row, found, read: r },
-            None => {
+        match read_file(files, &found.path) {
+            FileRead::Music(r) => batch.push(Kept::Moved { row, found, read: *r }),
+            FileRead::NoMusic => {
                 skipped_files += 1;
-                Kept::Left { found }
+                batch.push(Kept::Left { found });
             }
-        });
+            FileRead::Failed => unread += 1,
+        }
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
         turn(read).await;
     }
     let mut rematcher = scan::Rematcher::new(std::mem::take(&mut plan.gone));
     for found in std::mem::take(&mut plan.new) {
-        batch.push(match read_file(files, &found.path) {
-            Some(r) => match rematcher.take(r.fingerprint) {
-                Some(row) => Kept::Moved { row, found, read: r },
-                None => Kept::New { found, read: r },
-            },
-            None => {
+        match read_file(files, &found.path) {
+            FileRead::Music(r) => batch.push(match rematcher.take(r.fingerprint) {
+                Some(row) => Kept::Moved { row, found, read: *r },
+                None => Kept::New { found, read: *r },
+            }),
+            FileRead::NoMusic => {
                 skipped_files += 1;
-                Kept::Left { found }
+                batch.push(Kept::Left { found });
             }
-        });
+            FileRead::Failed => unread += 1,
+        }
         read += 1;
         flush(core, &mut batch, read, of, &mut progress)?;
         turn(read).await;
     }
-    batch.extend(rematcher.into_remaining().map(|k| Kept::Dropped { row: k.row }));
+    batch.extend(rematcher.into_remaining().filter(|k| !k.gone).map(|k| Kept::Gone { row: k.row }));
     keep(core, std::mem::take(&mut batch))?;
+    skipped_files += unread;
+    if unread > 0 {
+        crate::alog::info(&format!("local: {unread} files could not be read, and are read again at the next scan"));
+        // Every one that changed: the library is as it was.
+        if db::kv_get(&core.db.lock(), OTHERS)?.as_deref() == Some(others_now.as_str()) {
+            return Ok(IngestStats { skipped_files, ..core.index_size()? });
+        }
+    }
     let pictures: Vec<String> = of_kind(FileKind::Picture).map(|f| f.path.clone()).collect();
+    let mut lists_failed = false;
     let mut playlists: Vec<DevicePlaylist> = of_kind(FileKind::Playlist)
         .filter_map(|f| {
             let Some(text) = text(files, &f.path) else {
                 skipped_files += 1;
+                lists_failed = true;
                 return None;
             };
             let m = nori_local::playlist::parse(&f.path, &text);
@@ -143,9 +176,10 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .collect();
     playlists.extend(kept_lists);
     let pictures_failed = index(core, files, &pictures, &playlists)?;
-    // An index missing pictures that failed is made again at the next sync, which asks for those again.
+    // An index missing pictures or playlists that failed is made again at the next sync, which asks for
+    // those again.
     match pictures_failed {
-        0 => db::kv_put(&core.db.lock(), OTHERS, &others_now)?,
+        0 if !lists_failed => db::kv_put(&core.db.lock(), OTHERS, &others_now)?,
         _ => db::kv_delete(&core.db.lock(), OTHERS)?,
     }
     core.cache_stale("page:")?;
@@ -176,28 +210,132 @@ async fn turn(read: u32) {
     let _ = read;
 }
 
-/// The file at `path` read; None for one that is no music nori plays, or that its reader panics on: one
-/// damaged file would end every scan before the rest.
-fn read_file(files: &dyn Files, path: &str) -> Option<tags::Read> {
-    let source = files.open(path).ok()?;
+/// What reading a file came to.
+enum FileRead {
+    Music(Box<tags::Read>),
+    /// No music nori plays, or a file its reader panics on: one damaged file would end every scan before
+    /// the rest.
+    NoMusic,
+    /// The file could not be opened or read to its end: a drive that went, a permission. What it holds is
+    /// not known.
+    Failed,
+}
+
+/// A file that notes when reading it failed, which its readers take for the end of it.
+struct Noted {
+    source: Box<dyn MediaSource>,
+    failed: Arc<AtomicBool>,
+}
+
+impl Noted {
+    fn note<T>(&self, done: io::Result<T>) -> io::Result<T> {
+        if let Err(e) = &done {
+            // Asked for a place outside it, as a damaged file has its reader do: no failure of the drive.
+            if !matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof | io::ErrorKind::Interrupted) {
+                self.failed.store(true, Ordering::Relaxed);
+            }
+        }
+        done
+    }
+}
+
+impl io::Read for Noted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.source.read(buf);
+        self.note(read)
+    }
+}
+
+impl io::Seek for Noted {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let at = self.source.seek(to);
+        self.note(at)
+    }
+}
+
+impl MediaSource for Noted {
+    fn is_seekable(&self) -> bool {
+        self.source.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.source.byte_len()
+    }
+}
+
+/// The file at `path` read.
+fn read_file(files: &dyn Files, path: &str) -> FileRead {
+    let Ok(source) = files.open(path) else { return FileRead::Failed };
+    let failed = Arc::new(AtomicBool::new(false));
+    let source = Box::new(Noted { source, failed: failed.clone() });
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tags::read(source, &nori_local::extension(path)).ok()));
-    read.unwrap_or_else(|_| {
-        crate::alog::info("local files: a damaged file could not be read, and is left out");
-        None
-    })
+    if failed.load(Ordering::Relaxed) {
+        return FileRead::Failed;
+    }
+    match read {
+        Ok(Some(read)) => FileRead::Music(Box::new(read)),
+        Ok(None) => FileRead::NoMusic,
+        Err(_) => {
+            crate::alog::info("local files: a damaged file could not be read, and is left out");
+            FileRead::NoMusic
+        }
+    }
 }
 
 /// The text of the file at `path`.
 fn text(files: &dyn Files, path: &str) -> Option<String> {
     let mut bytes = Vec::new();
     files.open(path).ok()?.read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(nori_library::m3u::playlist_text(bytes))
+}
+
+/// Follows the device's folder where it moved ([`Files::moved`]): its files are kept at their paths of
+/// now, none to be read again. Once, what was named by a whole path takes its id of now
+/// ([`Files::root`]): the seals of albums known by their folder, and the playlists changed in nori.
+fn follow_folder(c: &mut Connection, files: &dyn Files) -> Result<()> {
+    let tx = c.transaction()?;
+    if db::kv_get(&tx, ROOTED)?.is_none() {
+        let sealed = sealed(&tx)?.remove(&(db::ItemKind::Album as i64)).unwrap_or_default();
+        if !sealed.is_empty() {
+            for e in entries(&tx)?.0 {
+                let then = group::album_of(&e, "");
+                if sealed.contains(&then) {
+                    let path = files.moved(&e.path).unwrap_or_else(|| e.path.clone());
+                    let now = group::album_of(&Entry { path, ..e }, files.root());
+                    tx.execute("INSERT OR IGNORE INTO local_sealed(server, kind, id) VALUES(sid(), ?1, ?2)", params![db::ItemKind::Album, now])?;
+                }
+            }
+        }
+        let lists: Vec<Playlist> = db::kv_get(&tx, PLAYLISTS)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for list in lists {
+            let path = files.moved(&list.path).unwrap_or_else(|| list.path.clone());
+            playlists::renamed(&tx, &nori_local::playlist::id(&list.path), &nori_local::playlist::id(rooted(files, &path)))?;
+        }
+        db::kv_put(&tx, ROOTED, "1")?;
+        db::kv_delete(&tx, OTHERS)?;
+    }
+    let moved: Vec<(i64, String)> = known(&tx)?.into_iter().filter_map(|k| Some((k.row, files.moved(&k.path)?))).collect();
+    if !moved.is_empty() {
+        let mut st = tx.prepare("UPDATE OR REPLACE local_files SET path=?2 WHERE rowid=?1")?;
+        for (row, path) in &moved {
+            st.execute(params![row, path])?;
+        }
+        db::kv_delete(&tx, OTHERS)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// `path` as an id is made of it: within the device's folder.
+fn rooted<'a>(files: &dyn Files, path: &'a str) -> &'a str {
+    let root = files.root();
+    if root.is_empty() { path } else { path.strip_prefix(root).unwrap_or(path) }
 }
 
 /// The music files the last sync kept.
 fn known(c: &Connection) -> rusqlite::Result<Vec<Known>> {
-    let mut st = c.prepare_cached("SELECT rowid, path, size, modified, fingerprint FROM local_files WHERE server=sid()")?;
-    let rows = st.query_map([], |r| Ok(Known { row: r.get(0)?, path: r.get(1)?, size: r.get::<_, i64>(2)? as u64, modified_ms: r.get(3)?, fingerprint: r.get::<_, Option<i64>>(4)?.map(|f| f as u64) }))?;
+    let mut st = c.prepare_cached("SELECT rowid, path, size, modified, fingerprint, gone IS NOT NULL FROM local_files WHERE server=sid()")?;
+    let rows = st.query_map([], |r| Ok(Known { row: r.get(0)?, path: r.get(1)?, size: r.get::<_, i64>(2)? as u64, modified_ms: r.get(3)?, fingerprint: r.get::<_, Option<i64>>(4)?.map(|f| f as u64), gone: r.get(5)? }))?;
     rows.collect()
 }
 
@@ -216,7 +354,7 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
                 // A path another row still holds (two files swapped) is that row's no longer.
                 tx.execute("DELETE FROM local_files WHERE server=sid() AND path=?1 AND rowid<>?2", params![found.path, row])?;
                 let tags = serde_json::to_string(&read.tags).expect("tags are plain data");
-                tx.prepare_cached("UPDATE local_files SET path=?2, size=?3, modified=?4, fingerprint=?5, tags=?6 WHERE rowid=?1")?
+                tx.prepare_cached("UPDATE local_files SET path=?2, size=?3, modified=?4, fingerprint=?5, tags=?6, gone=NULL WHERE rowid=?1")?
                     .execute(params![row, found.path, found.size as i64, found.modified_ms, read.fingerprint as i64, tags])?;
             }
             Kept::New { found, read } => {
@@ -228,14 +366,21 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
             Kept::Left { found } => {
                 last += 1;
                 tx.prepare_cached("INSERT INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?5, sid(), ?1, ?2, ?3, NULL, ?4, NULL)
-                     ON CONFLICT(server, path) DO UPDATE SET size=?2, modified=?3, fingerprint=NULL, tags=NULL")?
+                     ON CONFLICT(server, path) DO UPDATE SET size=?2, modified=?3, fingerprint=NULL, tags=NULL, gone=NULL")?
                     .execute(params![found.path, found.size as i64, found.modified_ms, now, last])?;
             }
-            Kept::Dropped { row } => {
-                tx.prepare_cached("DELETE FROM local_files WHERE rowid=?1")?.execute([row])?;
+            Kept::Back { row } => {
+                tx.prepare_cached("UPDATE local_files SET gone=NULL WHERE rowid=?1")?.execute([row])?;
+            }
+            Kept::Gone { row } => {
+                // One that was no music has nothing to be known again by.
+                if tx.prepare_cached("DELETE FROM local_files WHERE rowid=?1 AND tags IS NULL")?.execute([row])? == 0 {
+                    tx.prepare_cached("UPDATE local_files SET gone=?2 WHERE rowid=?1")?.execute(params![row, now])?;
+                }
             }
         }
     }
+    tx.execute("DELETE FROM local_files WHERE server=sid() AND gone<?1", [now - GONE_MS])?;
     db::kv_put(&tx, ROWS, &last.to_string())?;
     // The index is behind the files until it is made again: a sync stopped before then makes it.
     tx.execute("DELETE FROM kv WHERE server=sid() AND key=?1", [OTHERS])?;
@@ -276,23 +421,14 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
 fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[DevicePlaylist]) -> Result<u32> {
     let (entries, modified, found_then) = {
         let c = core.db.lock();
-        let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags, modified FROM local_files WHERE server=sid() AND tags IS NOT NULL")?;
-        let mut modified = HashMap::new();
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?;
-        let entries = rows
-            .map(|r| {
-                let (row, path, size, added, tags, at) = r?;
-                modified.insert(path.clone(), at);
-                Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
-            })
-            .collect::<rusqlite::Result<Vec<Entry>>>()?;
+        let (entries, modified) = entries(&c)?;
         let found_then: HashMap<String, Asked> = db::kv_get(&c, FOUND)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         (entries, modified, found_then)
     };
     let sizes: HashMap<&str, u64> = entries.iter().map(|e| (e.path.as_str(), e.size)).collect();
     let found_now = RefCell::new(HashMap::new());
     let (failed, first_failure) = (Cell::new(0u32), RefCell::new(None));
-    let mut lib = group::group(&entries, pictures, &|music| {
+    let mut lib = group::group(&entries, pictures, files.root(), &|music| {
         let size = sizes.get(music).copied().unwrap_or_default();
         let modified_ms = modified.get(music).copied().unwrap_or_default();
         let asked = match found_then.get(music) {
@@ -313,25 +449,55 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     if let Some(e) = first_failure.into_inner() {
         crate::alog::info(&format!("local: {} album pictures could not be kept, the first: {e}", failed.get()));
     }
-    let mut c = core.db.lock();
-    let sealed = sealed(&c)?;
+    let sealed = sealed(&core.db.lock())?;
     let has = |kind: db::ItemKind, id: &str| sealed.get(&(kind as i64)).is_some_and(|ids| ids.contains(id));
     lib.songs.iter_mut().for_each(|s| s.starred = has(db::ItemKind::Song, &s.id));
     lib.albums.iter_mut().for_each(|a| a.starred = has(db::ItemKind::Album, &a.id));
     lib.artists.iter_mut().for_each(|a| a.starred = has(db::ItemKind::Artist, &a.id));
-    let kept: HashSet<i64> = core.index_page(&mut c, &lib.artists, &lib.albums, &lib.songs)?.into_iter().collect();
-    db::prune(&mut c, &kept)?;
-    // A seal goes with its item: a file's row number, a song's id, is given again once the file is gone.
-    c.execute("DELETE FROM local_sealed WHERE server=sid() AND NOT EXISTS (SELECT 1 FROM items i WHERE i.server=local_sealed.server AND i.kind=local_sealed.kind AND i.id=local_sealed.id)", [])?;
+    // A part at a time, as a server's library is: pages read meanwhile, and other connections write.
+    let mut kept: HashSet<i64> = HashSet::with_capacity(lib.artists.len() + lib.albums.len() + lib.songs.len());
+    for artists in lib.artists.chunks(INDEXED) {
+        kept.extend(core.index_page(&mut core.db.lock(), artists, &[], &[])?);
+    }
+    for albums in lib.albums.chunks(INDEXED) {
+        kept.extend(core.index_page(&mut core.db.lock(), &[], albums, &[])?);
+    }
+    for songs in lib.songs.chunks(INDEXED) {
+        kept.extend(core.index_page(&mut core.db.lock(), &[], &[], songs)?);
+    }
     let by_path: HashMap<&str, &str> = lib.songs.iter().filter_map(|s| Some((s.path.as_deref()?, s.id.as_str()))).collect();
     let lists: Vec<Playlist> = playlists
         .iter()
-        .map(|p| Playlist { path: p.path.clone(), name: p.name.clone(), songs: p.songs.iter().filter_map(|s| by_path.get(s.as_str()).map(|id| id.to_string())).collect() })
+        .map(|p| Playlist { path: p.path.clone(), id: Some(nori_local::playlist::id(rooted(files, &p.path))), name: p.name.clone(), songs: p.songs.iter().filter_map(|s| by_path.get(s.as_str()).map(|id| id.to_string())).collect() })
         .filter(|p| !p.songs.is_empty())
         .collect();
-    db::kv_put(&c, PLAYLISTS, &serde_json::to_string(&lists).expect("playlists are plain data"))?;
-    db::kv_put(&c, FOUND, &serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data"))?;
+    let lists = serde_json::to_string(&lists).expect("playlists are plain data");
+    let found_now = serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data");
+    let mut c = core.db.lock();
+    db::prune(&mut c, &kept)?;
+    // A seal goes with its item for good only once no file it may be of can come back.
+    let gone: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM local_files WHERE server=sid() AND gone IS NOT NULL)", [], |r| r.get(0))?;
+    if !gone {
+        c.execute("DELETE FROM local_sealed WHERE server=sid() AND NOT EXISTS (SELECT 1 FROM items i WHERE i.server=local_sealed.server AND i.kind=local_sealed.kind AND i.id=local_sealed.id)", [])?;
+    }
+    db::kv_put(&c, PLAYLISTS, &lists)?;
+    db::kv_put(&c, FOUND, &found_now)?;
     Ok(failed.get())
+}
+
+/// The music files in the library, as grouping takes them, and each one's time by its path.
+fn entries(c: &Connection) -> rusqlite::Result<(Vec<Entry>, HashMap<String, i64>)> {
+    let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags, modified FROM local_files WHERE server=sid() AND tags IS NOT NULL AND gone IS NULL")?;
+    let mut modified = HashMap::new();
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?;
+    let entries = rows
+        .map(|r| {
+            let (row, path, size, added, tags, at) = r?;
+            modified.insert(path.clone(), at);
+            Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
+        })
+        .collect::<rusqlite::Result<Vec<Entry>>>()?;
+    Ok((entries, modified))
 }
 
 /// The items sealed now, grouped by kind.

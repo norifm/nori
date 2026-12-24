@@ -69,8 +69,8 @@ CREATE TABLE IF NOT EXISTS kept_playlists(server TEXT NOT NULL, id TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS kept_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, song TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, playlist, song)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kept_songs_song ON kept_songs(server, song);
 CREATE TABLE IF NOT EXISTS kept_brought(server TEXT NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, song)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, UNIQUE(server, path));
-CREATE INDEX IF NOT EXISTS local_scan ON local_files(server, path, size, modified, fingerprint);
+CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, gone INTEGER, UNIQUE(server, path));
+CREATE INDEX IF NOT EXISTS local_paths ON local_files(server, path, size, modified, fingerprint, gone);
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_matches(server TEXT NOT NULL, song_source TEXT NOT NULL, song_id TEXT NOT NULL, file_source TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(server, song_source, song_id)) WITHOUT ROWID;
@@ -224,6 +224,7 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;
          CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;",
     )?;
+    add_gone_files(&c)?;
     let new_search = !has_table(&c, "fts")?;
     c.execute_batch(SCHEMA)?;
     if new_search {
@@ -285,6 +286,15 @@ fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     }
     if !have.iter().any(|h| h == "dl_quality") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN dl_quality TEXT;")?;
+    }
+    Ok(())
+}
+
+/// Local files kept once they are gone, by when they went: one that comes back is the song it was.
+fn add_gone_files(c: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = c.prepare("PRAGMA table_info(local_files)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
+    if !have.is_empty() && !have.iter().any(|h| h == "gone") {
+        c.execute_batch("ALTER TABLE local_files ADD COLUMN gone INTEGER; DROP INDEX IF EXISTS local_scan;")?;
     }
     Ok(())
 }
@@ -1202,7 +1212,7 @@ mod tests {
         assert_eq!(indexed, [("a".to_string(), Some("al-1".to_string())), ("b".to_string(), theirs.clone())]);
 
         let song = home.prepare(&format!("SELECT {} FROM items i WHERE i.id='b'", items::SONG)).unwrap().query_row([], |r| items::song(r, 0)).unwrap();
-        home.execute(&items::add_download_sql(), rusqlite::params_from_iter(items::download_params(&song, 1))).unwrap();
+        home.execute(&items::add_download_sql(), rusqlite::params_from_iter(items::download_params(&song, 1, None))).unwrap();
         let kept: String = home.query_row("SELECT cover_art FROM downloads WHERE server='yt' AND id='b'", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, "al-1", "the row keeps the cover's own id");
         assert_eq!(read(format!("SELECT {} FROM downloads i", items::SONG)), [("b".to_string(), theirs)]);

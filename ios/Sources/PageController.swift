@@ -1027,24 +1027,38 @@ class PageController: TablePage {
         case "playlist": kind = NORI_PAGE_PLAYLIST
         default: return
         }
-        // Read the songs and playlist permissions off the main thread.
-        DispatchQueue.global(qos: .userInitiated).async {
-            let offersDownloads = !item.external && Core.shared.rules.downloads
-            let album = (kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM) && Core.shared.rules.playlists
-            let menu: Result<[String: Any], BridgeFailure> = offersDownloads || album || kind == NORI_PAGE_PLAYLIST
-                ? item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
-                : .success([:])
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
-                if !Core.shared.rules.asks {
-                    sheet.add(Say.play, glyph: Glyph.draw(Iconoir.play, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 0) } }
+        let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
+        let first = {
+            if !Core.shared.rules.asks {
+                sheet.add(Say.play, glyph: Glyph.draw(Iconoir.play, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 0) } }
+            }
+            sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
+            sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
+            sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
+        }
+        let last = {
+            if kind != NORI_PAGE_PLAYLIST && !item.external && Core.shared.rules.stars {
+                let on = Core.shared.isFavorite(item)
+                sheet.add(on ? Say.removeFromFavorites : Say.addToFavorites, glyph: Glyph.draw(on ? Iconoir.seal : Iconoir.sealOutline, 20)) {
+                    Core.shared.favorite(item, !on)
                 }
-                sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
-                sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
-                sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
+            }
+        }
+        // What needs nothing read shows at once; the rest joins it as the songs and what the playlist allows
+        // are read, off the main thread.
+        first()
+        last()
+        sheet.show(from: self)
+        let offersDownloads = !item.external && Core.shared.rules.downloads
+        let album = (kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM) && Core.shared.rules.playlists
+        guard offersDownloads || album || kind == NORI_PAGE_PLAYLIST else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let menu: Result<[String: Any], BridgeFailure> = item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, sheet.presentingViewController != nil else { return }
                 switch menu {
-                case .success(let actions):
+                case .success(let actions): sheet.refill {
+                    first()
                     if let list = actions["album"] as? UInt64 {
                         sheet.add(Say.addToPlaylist, glyph: Glyph.draw(Iconoir.plusCircle, 20)) { [weak self] in
                             if let self { SongMenu.pickPlaylist(token: list, index: -1, from: self) }
@@ -1067,16 +1081,11 @@ class PageController: TablePage {
                         }
                         sheet.add(Say.deleteNamed(item.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in self?.delete(playlist: item) }
                     }
+                    last()
+                }
                 case .failure(let error):
                     Toast.show(Say.failure(error, during: Say.couldNotLoadSongs))
                 }
-                if kind != NORI_PAGE_PLAYLIST && !item.external && Core.shared.rules.stars {
-                    let on = Core.shared.isFavorite(item)
-                    sheet.add(on ? Say.removeFromFavorites : Say.addToFavorites, glyph: Glyph.draw(on ? Iconoir.seal : Iconoir.sealOutline, 20)) {
-                        Core.shared.favorite(item, !on)
-                    }
-                }
-                sheet.show(from: self)
             }
         }
     }

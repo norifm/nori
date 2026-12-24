@@ -5273,6 +5273,8 @@ impl App {
                 let line = self.login.focus;
                 self.login_line_pressed(line);
             }
+            // Its answer is on the way, and says what the form was for.
+            KeyCode::Esc if self.login.flow.busy() => {}
             // A saved profile's form goes back to the page it was opened from.
             KeyCode::Esc if self.login.editing.take().is_some() => {
                 self.login.flow = AddFlow::default();

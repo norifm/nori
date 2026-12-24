@@ -111,6 +111,8 @@ static void dispose_unit(void) {
     playing = NO;
 }
 
+/// Watches the session from the first opening on, for as long as the app runs: a long call ends, and the
+/// route moves, with the unit closed too.
 static void watch(void) {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     if (routeObserver) {
@@ -124,6 +126,7 @@ static void watch(void) {
     interruptObserver = [center addObserverForName:AVAudioSessionInterruptionNotification object:session queue:nil usingBlock:^(NSNotification *n) {
         NSUInteger type = [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
         BOOL began = type == AVAudioSessionInterruptionTypeBegan;
+        interrupted = began;
         BOOL resume = NO;
         if (!began) {
             NSUInteger opt = [n.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
@@ -138,18 +141,6 @@ static void watch(void) {
         }
         nori_ios_media_reset();
     }];
-}
-
-static void unwatch(void) {
-    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    for (id obs in @[ routeObserver ?: [NSNull null], interruptObserver ?: [NSNull null], resetObserver ?: [NSNull null] ]) {
-        if (obs != [NSNull null]) {
-            [center removeObserver:obs];
-        }
-    }
-    routeObserver = nil;
-    interruptObserver = nil;
-    resetObserver = nil;
 }
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *list) {
@@ -344,7 +335,15 @@ void nori_audio_close(void) {
     @synchronized(lock) {
         dispose_unit();
     }
-    unwatch();
-    NSError *e = nil;
-    [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+    // Let go only once nothing opened again: a song at another rate closes and opens in one go, and
+    // another app would take the moment between for its turn. While a call holds the session it stays
+    // held, or its end would not be heard.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), rebuilds, ^{
+        @synchronized(lock) {
+            if (!unit && !interrupted) {
+                NSError *e = nil;
+                [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+            }
+        }
+    });
 }

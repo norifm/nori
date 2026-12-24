@@ -1352,6 +1352,27 @@ impl Tracker {
     /// order (oldest first), and this session's finished songs newest first, found in `pending` or `done`
     /// so a just-finished song shows before the index catches up. Each song is listed once, by its key, in
     /// the first list that has it: one saved as `pending` was read may be in `done` too.
+    /// How many of `waiting` downloads not finished are still to come, and how many failed, `held` telling a
+    /// marked song's row: only the marks are gone through, however many wait.
+    pub fn queue_counts(&self, waiting: u32, held: impl Fn(&ItemKey) -> HeldState) -> DownloadQueueCounts {
+        let (mut left, mut failed) = (waiting, 0);
+        for (id, (phase, _)) in &self.marks {
+            match (phase, held(id)) {
+                (Phase::Failed(_), HeldState::Pending) => (left, failed) = (left.saturating_sub(1), failed + 1),
+                (Phase::Done, HeldState::Pending) => left = left.saturating_sub(1),
+                // Saved, and still worked on.
+                (Phase::Processing(_), HeldState::Done) => left += 1,
+                _ => {}
+            }
+        }
+        DownloadQueueCounts { waiting: left, failed }
+    }
+
+    /// Whether each of `ids`, a download not finished, is still to come: not failed.
+    pub fn still_to_come(&self, id: &ItemKey) -> bool {
+        !matches!(self.marks.get(id), Some((Phase::Failed(_) | Phase::Done, _)))
+    }
+
     pub fn sections<T: Clone>(&self, pending: &[T], done: &[T], id: impl Fn(&T) -> ItemKey) -> [Vec<T>; 4] {
         sections(pending, done, &self.marks, id)
     }
@@ -1945,9 +1966,9 @@ pub struct DownloadQueueCounts {
     pub failed: u32,
 }
 
-/// Queues the new `songs` behind everything queued; unfinished ones already queued are returned as
+/// Queues the new `songs` behind everything queued, to be saved at `quality` (as stored); unfinished ones already queued are returned as
 /// `again`, finished ones skipped.
-pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>) -> nori_model::Result<DownloadQueued> {
+pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>, quality: Option<&str>) -> nori_model::Result<DownloadQueued> {
     let tx = c.transaction()?;
     let mut out = DownloadQueued::default();
     {
@@ -1962,7 +1983,7 @@ pub fn queue_rows(c: &mut Connection, songs: impl IntoIterator<Item = Song>) -> 
             match done.query_row(nori_db::key_params(&key), |r| r.get::<_, bool>(0)).optional()? {
                 None => {
                     ts += 1;
-                    add.execute(rusqlite::params_from_iter(nori_db::items::download_params(&song, ts)))?;
+                    add.execute(rusqlite::params_from_iter(nori_db::items::download_params(&song, ts, quality)))?;
                     out.fresh.push(key);
                 }
                 Some(false) => out.again.push(key),
@@ -2385,7 +2406,7 @@ mod tests {
             let c = db.lock();
             for (source, id) in [(None, "o-new"), (Some("s"), "s-new"), (None, "both"), (Some("s"), "both-too"), (Some("t"), "t-1")] {
                 let song = Song { id: id.into(), source: source.map(str::to_string), ..Song::default() };
-                c.execute(&nori_db::items::add_download_sql(), rusqlite::params_from_iter(nori_db::items::download_params(&song, 0))).unwrap();
+                c.execute(&nori_db::items::add_download_sql(), rusqlite::params_from_iter(nori_db::items::download_params(&song, 0, None))).unwrap();
             }
             let before = [("p", "o-old", None), ("p", "o-song", Some(0)), ("s", "s-old", None), ("s", "s-song", Some(0)), ("s", "both", Some(0)), ("p", "both-too", None)];
             for (server, id, named) in before {

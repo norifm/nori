@@ -208,6 +208,8 @@ enum Ask {
     ScopeLeft { albums: bool, scope: Scope, to: Narrowing },
     /// What the downloads are doing: `{now, head, waiting, failed, asks, marks}`, `since` the last answer's `now`.
     Downloading { #[serde(default)] since: i64 },
+    /// The next `n` songs to play, as rows.
+    UpNext { n: usize },
     DownloadsStopAll,
     DownloadsRetryFailed,
     /// The whole problem report under `header`, written to a file: its path.
@@ -404,6 +406,7 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
             crate::pages::marked(&left).unwrap_or(left)
         }
         Ask::Downloading { since } => open(|s| downloading(s, since))?.map_err(unread)?,
+        Ask::UpNext { n } => open(|s| player::up_next(s, n))?,
         Ask::DownloadsStopAll => {
             open(|s| s.downloads_stop_all())?;
             Value::Null

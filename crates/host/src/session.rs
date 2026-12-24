@@ -224,11 +224,11 @@ impl ByteSource for Audio {
         self.http.open_part(url, key, from, end, cancel)
     }
 
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
         if self.offline {
             return Err("offline".into());
         }
-        self.http.open_live(url)
+        self.http.open_live(url, cancel)
     }
 
     /// The platform's HTTP fetches on its own events where nothing may block (the web).
@@ -340,6 +340,9 @@ pub enum MediaControls {}
 /// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
 /// that hangs as it closes): a window waits on it as a profile is switched.
 const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Downloads removed on the caller's thread; more go on one of their own.
+const REMOVED_AT_ONCE: usize = 32;
 
 /// How long a thread that draws waits for the index to answer a search.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1641,17 +1644,18 @@ impl Handle {
         self.core.downloaded_album(id, source)
     }
 
-    /// Where each song's download stands. Only a list with a song still to fetch reads the queue.
+    /// Where each song's download stands, told from memory: a list is drawn again each second while
+    /// downloads run.
     pub fn download_states(&self, ids: &[ItemKey]) -> Vec<nori_core::menus::SongDownload> {
         use nori_core::menus::SongDownload;
         use nori_core::transfers::HeldState;
         let held = self.core.download_held(ids);
-        let waiting = if held.contains(&HeldState::Pending) { self.core.download_waiting().unwrap_or_default() } else { Default::default() };
-        ids.iter()
+        self.core.download_waiting(ids)
+            .into_iter()
             .zip(held)
-            .map(|(id, held)| match held {
+            .map(|(waits, held)| match held {
                 HeldState::Done => SongDownload::Done,
-                HeldState::Pending if waiting.contains(id) => SongDownload::Pending,
+                HeldState::Pending if waits => SongDownload::Pending,
                 HeldState::Pending | HeldState::Absent => SongDownload::None,
             })
             .collect()
@@ -1665,8 +1669,20 @@ impl Handle {
         nori_core::menus::download_glyphs(&self.download_states(ids), page)
     }
 
-    /// Deletes downloads from disk, and the covers no download keeps any more.
+    /// Deletes downloads from disk, and the covers no download keeps any more. More than an album or two go
+    /// on a thread of their own, [`Said::Working`] once they are gone.
     pub fn downloads_remove(&self, ids: &[ItemKey]) {
+        if ids.len() <= REMOVED_AT_ONCE {
+            return self.downloads_removed(ids);
+        }
+        let (me, ids) = (self.clone(), ids.to_vec());
+        crate::spawn("nori-remove", move || {
+            me.downloads_removed(&ids);
+            (me.out)(Said::Working);
+        });
+    }
+
+    fn downloads_removed(&self, ids: &[ItemKey]) {
         if ids.is_empty() {
             return;
         }
@@ -1677,8 +1693,8 @@ impl Handle {
                 return;
             }
         }
-        for id in ids {
-            let _ = self.core.download_remove(id.clone());
+        if let Err(e) = self.core.download_settle(ids.to_vec(), vec![false; ids.len()]) {
+            nori_core::alog::info(&format!("removing downloads: {e}"));
         }
         self.keep_download_covers();
     }
@@ -2090,7 +2106,16 @@ impl Handle {
         }
     }
 
-    /// Runs a settings page's maintenance button.
+    /// [`Handle::action`] on a thread of its own, for a client's drawing thread; `then` once it is done.
+    pub fn action_later(&self, chore: Chore, then: impl FnOnce() + Send + 'static) {
+        let me = self.clone();
+        crate::spawn("nori-chore", move || {
+            me.action(chore);
+            then();
+        });
+    }
+
+    /// Runs a settings page's maintenance button. Reads or deletes much of what is on disk.
     pub fn action(&self, chore: Chore) {
         match chore {
             Chore::SyncLibrary => return self.sync(),
