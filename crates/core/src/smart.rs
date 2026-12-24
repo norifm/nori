@@ -5,7 +5,6 @@ use rusqlite::params;
 use crate::{db, mixes, model::*, Core, Result};
 
 pub use nori_library::smart::*;
-use nori_library::smart::Field::*;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
@@ -48,17 +47,7 @@ impl Core {
     /// One page of the playlist, within its own `limit` / `limitMs`.
     pub(crate) fn smart_evaluate(&self, json: String, offset: u32, limit: u32) -> Result<Vec<Song>> {
         let def = parse(&json)?;
-        let downloaded = self.downloaded_for(&def)?;
-        Ok(run(&self.db.lock(), &def, &downloaded, offset as usize, limit as usize, false, db::now_ms())?.0)
-    }
-
-    /// The finished downloads of the profile's own source (the rows smart playlists read), read only when
-    /// a rule asks about downloads.
-    fn downloaded_for(&self, def: &Def) -> Result<Vec<String>> {
-        if !def.root.asks(IsDownloaded) {
-            return Ok(Vec::new());
-        }
-        Ok(self.download_ids(true)?.iter().filter_map(crate::ItemKey::own_id).map(str::to_string).collect())
+        Ok(run(&self.db.lock(), &def, offset as usize, limit as usize, false, db::now_ms())?.0)
     }
 }
 
@@ -67,8 +56,7 @@ impl Core {
     /// The playlist's song count, caps applied.
     pub(crate) fn smart_count(&self, json: String) -> Result<u32> {
         let def = parse(&json)?;
-        let downloaded = self.downloaded_for(&def)?;
-        Ok(run(&self.db.lock(), &def, &downloaded, 0, 0, true, db::now_ms())?.1 as u32)
+        Ok(run(&self.db.lock(), &def, 0, 0, true, db::now_ms())?.1 as u32)
     }
 }
 
@@ -91,11 +79,15 @@ pub(crate) mod tests {
     /// Evaluates, and asserts that counting agrees with paging.
     fn eval(core: &Core, json: &str, downloaded: &[&str]) -> Vec<String> {
         let def = parse(json).unwrap();
-        let downloaded: Vec<String> = downloaded.iter().map(|s| s.to_string()).collect();
         let c = core.db.lock();
-        let (page, n) = run(&c, &def, &downloaded, 0, 10_000, false, NOW).unwrap();
+        // Downloaded where each song is: a group's in its member's rows.
+        c.execute("DELETE FROM downloads", []).unwrap();
+        for id in downloaded {
+            c.execute("INSERT INTO downloads(server, id, ts, done) SELECT server, id, 1, 1 FROM items WHERE kind=2 AND id=?1", [id]).unwrap();
+        }
+        let (page, n) = run(&c, &def, 0, 10_000, false, NOW).unwrap();
         assert_eq!(n, page.len());
-        assert_eq!(run(&c, &def, &downloaded, 0, 0, true, NOW).unwrap().1, n, "count agrees with evaluate");
+        assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, n, "count agrees with evaluate");
         page.into_iter().map(|s| s.id).collect()
     }
 
@@ -284,6 +276,8 @@ pub(crate) mod tests {
         assert_eq!(eval(&group, &one("lastPlayed", "withinDays", json!(7)), &[]), ["dogs"]);
         assert_eq!(eval(&group, &flag("excludedFromMixes", "isTrue"), &[]), ["pigs"]);
         assert_eq!(eval(&group, &flag("excludedFromMixes", "isFalse"), &[]), ["dogs"]);
+        assert_eq!(eval(&group, &flag("isDownloaded", "isTrue"), &["pigs"]), ["pigs"]);
+        assert_eq!(eval(&group, &flag("isDownloaded", "isFalse"), &["pigs"]), ["dogs"]);
     }
 
     #[test]
@@ -292,7 +286,7 @@ pub(crate) mod tests {
         let c = core.db.lock();
         let plan = |json: &str| -> String {
             let def = parse(json).unwrap();
-            let mut cp = Compiler { args: Vec::new(), downloaded: &[], downloaded_arg: None, now_ms: NOW };
+            let mut cp = Compiler { args: Vec::new(), now_ms: NOW };
             let cond = cp.node(&def.root);
             let sql = format!("EXPLAIN QUERY PLAN SELECT i.rowid {} WHERE {} AND {cond}", tables(&def.root), mixes::SONGS);
             let mut st = c.prepare(&sql).unwrap();
@@ -434,7 +428,7 @@ pub(crate) mod tests {
                 }
             };
             let expected: Vec<&str> = songs.iter().filter(|s| want(s)).map(|s| s.id.as_str()).collect();
-            let mut cp = Compiler { args: Vec::new(), downloaded: &[], downloaded_arg: None, now_ms: NOW };
+            let mut cp = Compiler { args: Vec::new(), now_ms: NOW };
             let cond = cp.node(&def.root);
             let sql = format!("SELECT i.id {} WHERE {} AND {cond} ORDER BY i.rowid", tables(&def.root), mixes::SONGS);
             let c = core.db.lock();

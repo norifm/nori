@@ -75,7 +75,7 @@ impl Client {
             AutoFillBasis::Similar => return self.near(&similar_seeds(seeds), SONGS, left_out, &self.tail(ids), |s| allowed.song(s)).await.unwrap_or_default(),
             AutoFillBasis::Artist => self.artist_top(seed).await,
             AutoFillBasis::Genre => match &seed.genre {
-                Some(g) => self.songs(Read::SongsByGenre { genre: g.clone(), count: 100, offset: 0 }).await.map(shuffled),
+                Some(g) => self.drawn_of_genre(g).await,
                 None => Ok(Vec::new()),
             },
             // From the local index: Subsonic has no songs-by-decade call.
@@ -88,6 +88,14 @@ impl Client {
         let order = self.turns(Picked::Songs, offered.iter().map(Keyed::key).collect());
         let mut by_key: HashMap<ItemKey, Song> = offered.into_iter().map(|s| (s.key(), s)).collect();
         order.into_iter().filter_map(|id| by_key.remove(&id)).take(SONGS).collect()
+    }
+
+    /// Songs of genre `genre` drawn from all of it, in no order; where the server draws none, its first ones.
+    async fn drawn_of_genre(&self, genre: &str) -> Got<Vec<Song>> {
+        match self.songs(Read::RandomSongs { size: 100, genre: Some(genre.into()) }).await {
+            Ok(drawn) if !drawn.is_empty() => Ok(drawn),
+            _ => self.songs(Read::SongsByGenre { genre: genre.into(), count: 100, offset: 0 }).await.map(shuffled),
+        }
     }
 
     /// The top songs of `seed`'s artist, else the songs of its first three albums.
@@ -117,7 +125,11 @@ impl Client {
         Ok(match basis {
             AutoFillBasis::Artist => ids(self.artist_albums(seed).await?),
             AutoFillBasis::Genre => match &seed.genre {
-                Some(g) => shuffled(ids(self.first(Read::AlbumList { kind: crate::browse::AlbumSort::ByGenre, size: 30, offset: 0, genre: Some(g.clone()) }).await?.albums())),
+                Some(g) => {
+                    let mut seen = HashSet::new();
+                    let songs = self.drawn_of_genre(g).await?.into_iter().filter(|s| allowed.song(s));
+                    songs.filter_map(|s| Some(ItemKey { id: s.album_id?, source: s.source })).filter(|a| seen.insert(a.clone())).collect()
+                }
                 None => Vec::new(),
             },
             AutoFillBasis::Era => match era(seed) {
