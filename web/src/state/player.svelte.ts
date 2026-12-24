@@ -387,7 +387,7 @@ class Player {
         // The library's worker alone came up: nothing plays until the next press brings the player.
         this.up = false;
         this.key = "";
-        if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused" };
+        if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
         this.anchor = { ...this.anchor, ms: this.position(), at: performance.now(), pace: 0 };
         return;
       }
