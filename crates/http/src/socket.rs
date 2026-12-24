@@ -677,7 +677,12 @@ mod tests {
             let _ = rustls::Stream::new(&mut tls, &mut c).read_to_end(&mut all);
             let _ = heard.send(all);
         });
-        let conn = Conn { out: Mutex::new(Some(Outbox::start(Writer::Tls(Arc::new(Mutex::new(tls)), stream)).unwrap())), closed: AtomicBool::new(false) };
+        let tls = Arc::new(Mutex::new(tls));
+        // Read meanwhile, as a socket's is: Linux drops what is still on its way out of one closed with
+        // something unread, here the server's session tickets.
+        let mut reader = Reader::Tls(tls.clone(), stream.try_clone().unwrap());
+        std::thread::spawn(move || while let Ok(true) = reader.read_into(&mut Vec::new()) {});
+        let conn = Conn { out: Mutex::new(Some(Outbox::start(Writer::Tls(tls, stream)).unwrap())), closed: AtomicBool::new(false) };
         let frames = [vec![7u8; 65_550], vec![8; 1 << 20], vec![9; 3]];
         for f in &frames {
             conn.write(Op::Binary, f);

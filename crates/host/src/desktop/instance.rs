@@ -588,15 +588,18 @@ mod tests {
         }
     }
 
-    /// A lock the launch can't open or lock is an error that ends it, never a directory found free: here
-    /// a folder stands where the lock goes.
+    /// A lock the launch can't open or lock never leaves the directory found free: here a folder stands where
+    /// the lock goes, which Windows calls a file this user may not open.
     #[test]
-    fn a_lock_that_cant_be_taken_ends_the_launch() {
+    fn a_lock_that_cant_be_taken_is_never_held() {
         let _turn = crate::no_spawns();
         let data = nori_testdir::TempDir::new("instance");
         std::fs::create_dir(data.join(LOCK)).unwrap();
-        assert!(launch(&data).is_err(), "a desktop launch");
-        assert!(claim(&data, Client::Terminal, &Given::default()).is_err(), "a terminal launch");
+        for client in [Client::Desktop, Client::Terminal] {
+            let claimed = claim(&data, client, &Given::default());
+            let refused = if cfg!(windows) { matches!(claimed, Ok(Claim::Unlocked(_))) } else { claimed.is_err() };
+            assert!(refused, "{client:?}: {}", outcome(claimed));
+        }
     }
 
     /// The port and token the holder of `data` wrote.
