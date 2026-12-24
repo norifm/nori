@@ -122,6 +122,9 @@ class PlaybackService : MediaLibraryService() {
          */
         @Volatile var sessionPlayer: Player? = null
             private set
+        /** Takes a skip button's press as the session does; null with no service. Main thread. */
+        internal var skips: ((android.content.Intent, android.view.KeyEvent) -> Unit)? = null
+            private set
         /** The player while the service runs; read by the test bridge and the perf build. */
         @Volatile var rustPlayer: EnginePlayer? = null
             private set
@@ -312,7 +315,13 @@ class PlaybackService : MediaLibraryService() {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         controls = Controls(player)
         sessionPlayer = controls
-        session = MediaLibrarySession.Builder(this, controls, Callback())
+        skips = { intent, key ->
+            val s = session
+            if (s != null && !callback.pressed(s, packageName, android.os.Process.myUid(), intent) && key.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT) s.player.seekToNext() else s.player.seekToPrevious()
+            }
+        }
+        session = MediaLibrarySession.Builder(this, controls, callback)
             // Notification and lock-screen art: same connection pool as everything else, last bitmap kept, decoded no larger than needed.
             // The queue's covers are the app's own content addresses (CarArt), which a car can open too; the
             // server's are fetched by the provider through the same pool.
@@ -518,6 +527,7 @@ class PlaybackService : MediaLibraryService() {
         nori.remotes.onGuestQueue = null
         nori.widgets.onPlaced = null
         sessionPlayer = null
+        skips = null
         rustPlayer = null
         track = null
         observer?.service(false)
@@ -1385,20 +1395,26 @@ class PlaybackService : MediaLibraryService() {
         scope.launch(Dispatchers.IO) { dev.nori.music.logged("plugins: played") { nori.plugins.played(moment) } }
     }
 
+    private val callback = Callback()
+
     private inner class Callback : MediaLibrarySession.Callback {
         /**
          * While a plugin decides, what a media button does is the core's (`Session::media_button`): the
          * press is taken here and acted on once it answers. Otherwise media3 handles it. Another device's
          * playback takes its own (RemoteDevicePlayer.mediaButton).
          */
-        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: android.content.Intent): Boolean {
+        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: android.content.Intent): Boolean =
+            pressed(session, controllerInfo.packageName, controllerInfo.uid, intent)
+
+        /** [onMediaButtonEvent] for the press [by] an app of [uid] sent. */
+        fun pressed(session: MediaSession, by: String, uid: Int, intent: android.content.Intent): Boolean {
             val key = androidx.core.content.IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) ?: return false
             // Another device plays: a headset's press comes from the Bluetooth stack (AVRCP), as its sender.
             if (session.player === elsewhere) {
                 if (key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
-                    dev.nori.music.NoriLog.i("session: ${controllerInfo.packageName} presses ${android.view.KeyEvent.keyCodeToString(key.keyCode)} for ${nori.remotes.mirror.value?.name}")
+                    dev.nori.music.NoriLog.i("session: $by presses ${android.view.KeyEvent.keyCodeToString(key.keyCode)} for ${nori.remotes.mirror.value?.name}")
                 }
-                return elsewhere.mediaButton(key, controllerInfo.uid == android.os.Process.BLUETOOTH_UID)
+                return elsewhere.mediaButton(key, uid == android.os.Process.BLUETOOTH_UID)
             }
             if (nori.plugins.hears(dev.nori.music.ffi.plugins.Hook.MEDIA_BUTTON) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                 val heard = when (key.keyCode) {
@@ -1617,8 +1633,12 @@ class PlaybackService : MediaLibraryService() {
         // Nothing to play fails the request: the car says so, rather than holding an empty item as the queue.
         check(q != null && q.songs.isNotEmpty()) { "nothing to play" }
         // As the app's Play and Shuffle do (PlayerConnection.play): the shuffle light said to the core first.
-        nori.session.playlistShowShuffle(q.shuffle)
-        controls.shuffleModeEnabled = q.shuffle
+        // Another device plays: the queue is its, and this phone's own stays as it is.
+        if (session?.player === elsewhere) elsewhere.startsShuffled = q.shuffle
+        else {
+            nori.session.playlistShowShuffle(q.shuffle)
+            controls.shuffleModeEnabled = q.shuffle
+        }
         return MediaSession.MediaItemsWithStartPosition(startedFrom(items(q.songs), q.origin), if (q.shuffle) C.INDEX_UNSET else q.index.toInt(), C.TIME_UNSET)
     }
 
@@ -1670,6 +1690,10 @@ class PlaybackService : MediaLibraryService() {
             when (action) {
                 CarTree.CMD_ITEM_NEXT, CarTree.CMD_ITEM_QUEUE -> {
                     val how = if (action == CarTree.CMD_ITEM_NEXT) Hand.NEXT else Hand.LAST
+                    if (session?.player === elsewhere) {
+                        nori.remotes.command(dev.nori.music.ffi.remote.Op.Add(songs, how == Hand.NEXT))
+                        return@launch
+                    }
                     controls.addMediaItems(items(songs).map { it.queued(how) })
                     if (player.playbackState == Player.STATE_IDLE) controls.prepare()
                 }
@@ -1687,6 +1711,15 @@ class PlaybackService : MediaLibraryService() {
         val songs = runCatching { withContext(Dispatchers.IO) { dev.nori.music.net.lifted { nori.client.radioIn(from.source, from.id) } } }.getOrNull()?.filter { it.key != from }
         if (songs.isNullOrEmpty() || holder !== asked) return@launch
         dev.nori.music.logged("radio") {
+            // Another device plays the song: the radio goes on from it there.
+            if (session?.player === elsewhere) {
+                val m = nori.remotes.mirror.value ?: return@launch
+                val at = m.at?.toInt() ?: return@launch
+                val heard = m.rows.take(at + 1).map { it.song }
+                if (heard.lastOrNull()?.key != from) return@launch
+                nori.remotes.command(dev.nori.music.ffi.remote.Op.Replace(heard + songs, at.toUInt(), elsewhere.currentPosition, m.playing, null, false, m.repeat, null, null, null, null))
+                return@launch
+            }
             nori.session.playlistShowShuffle(false)
             controls.shuffleModeEnabled = false
             val at = controls.currentMediaItemIndex
@@ -1769,6 +1802,14 @@ class MediaButtons : androidx.media3.session.MediaButtonReceiver() {
      * which may wait on the database. [pending], the broadcast held open meanwhile, is finished after.
      */
     internal fun take(context: android.content.Context, intent: android.content.Intent?, pending: android.content.BroadcastReceiver.PendingResult?) {
+        val key = intent?.let { androidx.core.content.IntentCompat.getParcelableExtra(it, android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java) }
+        // media3 takes only a play button here, which may start the service; a skip has no song without one.
+        if (key != null && (key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || key.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { dev.nori.music.logged("media button") { PlaybackService.skips?.invoke(intent, key) } } finally { pending?.finish() }
+            }
+            return
+        }
         Thread({ try { dev.nori.music.logged("media button") { handleIntentAndMaybeStartTheService(context, intent) } } finally { pending?.finish() } }, "nori-media-button").start()
     }
 
