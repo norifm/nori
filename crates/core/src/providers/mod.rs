@@ -1387,6 +1387,7 @@ impl Client {
             for c in &indexed {
                 c.index_playlists_daily().await;
                 c.index_release_dates().await;
+                c.learn_for_discover().await;
             }
         }
         self.sync_asked.store(asked, std::sync::atomic::Ordering::Relaxed);
@@ -1431,6 +1432,7 @@ impl Client {
                     Scan::Changed if c.index_current() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => {
                         c.index_playlists_daily().await;
                         c.index_release_dates().await;
+                        c.learn_for_discover().await;
                         continue;
                     }
                     Scan::Metered if c.core.index_synced() || !c.library_changed(false).await || !c.first_sync_is_small().await => continue,
@@ -1441,6 +1443,10 @@ impl Client {
                 Ok(s) => {
                     add(&mut total, s);
                     synced = true;
+                    // A server's is learned with the next daily look, which makes nobody wait; files have none.
+                    if r.rescans {
+                        c.learn_for_discover().await;
+                    }
                 }
                 Err(e) => {
                     err.get_or_insert(e);

@@ -249,7 +249,8 @@ fn run(t: &mut Table, n: usize) {
         t.row("mixes: listen again", || mixes::listen_again(&core.db.lock(), 50, 7, now).unwrap());
         t.row("mixes: rewind", || mixes::rewind(&core.db.lock(), 50, 7, now).unwrap());
         t.row("mixes: top", || mixes::top(&core.db.lock(), 50, now).unwrap());
-        t.row("mixes: discover", || mixes::discover(&core.db.lock(), 50, 7, now).unwrap());
+        t.row("mixes: discover", || mixes::discover(&core.db.lock(), 50, 7, now, &Default::default()).unwrap());
+        t.row("mixes: shuffle the library", || core.songs_drawn(("", false), false, &Default::default(), &Default::default(), 600, 7).unwrap());
         t.row("mixes: instant", || mixes::instant(&core.db.lock(), &songs[n / 2].id, 50, 7, now).unwrap());
         t.row("mixes: weighted shuffle", || mixes::weighted_shuffle_order(&songs, 7));
     }

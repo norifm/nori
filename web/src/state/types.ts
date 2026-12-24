@@ -47,7 +47,7 @@ export type Whole = "album" | "playlist" | "artist" | "mix";
  * its card's paper, ink and accent (`mix_card_colours`). */
 export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string; accent: string };
 /** A mix's page (the core's `mix_page`): the songs as they play. */
-export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
+export type MixPage = { id: string; name: string; favourites: boolean; /** A draw, which can be drawn again. */ refreshable: boolean; seconds: number; covers: string[]; songs: Song[] };
 export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; /** A provider's, by its flag or its id (the core's `is_provider`). */ remote?: boolean; source: string | null | undefined };
 export type Playlist = { id: string; name: string; /** Unknown where its source does not count it. */ songCount?: number | null; duration: number; /** Sealed: saved to the account's library, or sealed in this browser where the account can't keep it; unset where it shows no seal. */ starred?: boolean; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */

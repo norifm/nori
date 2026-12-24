@@ -139,7 +139,7 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
     get error() {
       return error?.key === key && data?.key !== key ? error.error : undefined;
     },
-    /** Reads it again, after a failure. */
+    /** Reads it again, after a failure or a change made on the page. */
     again() {
       error = undefined;
       tries++;

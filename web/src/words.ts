@@ -317,6 +317,7 @@ export const W = localized({
   cleared: (n: number) => tp("queue_cleared", n, "Cleared %1$d song", "Cleared %1$d songs"),
   undo: "Undo",
   more: "More",
+  newMix: "New mix",
   less: "Less",
   similarArtists: "Similar artists",
   lastFm: "last.fm",
