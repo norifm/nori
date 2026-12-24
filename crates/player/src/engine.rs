@@ -627,6 +627,9 @@ pub struct TransitionEngine {
     /// The mixer with the rate and channel count it was built for.
     mixer: Option<(Mixer, u32, usize)>,
     drum_input: DrumInput,
+    /// Takes the band out of the ending held, for the rate and channels it was made for.
+    #[cfg(any(test, feature = "voice-mute"))]
+    alone: Option<(Box<crate::automix::alone::Alone>, Format)>,
     loop_buf: Vec<u8>,
     /// The outgoing loop's seam ([`Seam`]).
     seam: Vec<u8>,
@@ -710,6 +713,8 @@ impl TransitionEngine {
             stretch_pace: 1.0,
             mixer: None,
             drum_input: DrumInput::default(),
+            #[cfg(any(test, feature = "voice-mute"))]
+            alone: None,
             loop_buf: Vec::new(),
             seam: Vec::new(),
             out_stretch: None,
@@ -999,6 +1004,10 @@ impl TransitionEngine {
             self.held_gain *= ratio;
             // All of it: a looped hold is read again, and so is the seam baked from it as the mix began.
             crate::pcm::scale(&mut self.tail[..held], out.encoding, ratio);
+            #[cfg(any(test, feature = "voice-mute"))]
+            if let Some((alone, _)) = &mut self.alone {
+                alone.rescale(ratio);
+            }
             if matches!(self.flight.phase, Phase::Mix { .. }) {
                 crate::pcm::scale(&mut self.seam, out.encoding, ratio);
             }
@@ -1283,6 +1292,10 @@ impl TransitionEngine {
             self.drum_input.data.reserve(delay + MIX_BLOCK);
             blocks += delay.div_ceil(MIX_BLOCK);
         }
+        #[cfg(any(test, feature = "voice-mute"))]
+        if p.mixer.singer_stays.is_some() && self.alone.as_ref().is_none_or(|(_, f)| *f != out) {
+            self.alone = Some((Box::new(crate::automix::alone::Alone::new(out.rate as f64, out.channels)), out));
+        }
         let keep = p.mixer.keep_pitch;
         if p.out_stretching() && !self.out_stretch.as_ref().is_some_and(|(_, k, f)| *k == keep && *f == out) {
             self.out_stretch = Some((ByteStretcher::new(out.rate, out.channels, keep), keep, out));
@@ -1486,6 +1499,13 @@ impl TransitionEngine {
                     if let Some(from) = self.flight.held_from_us {
                         self.heard.audible_us = from - self.held_offset_us + self.flight.takeover.outgoing_us;
                     }
+                }
+                #[cfg(any(test, feature = "voice-mute"))]
+                if let Some((alone, _)) = self.alone.as_mut().filter(|(_, f)| *f == out) {
+                    let m = &p.mixer;
+                    let song = |wall: i64| frame_of_us(((m.out_song_ms(wall as f64) - m.out_song_ms(late as f64 / 1000.0)) * 1000.0) as i64);
+                    let goes = m.singer_stays.filter(|_| m.out_loop.is_none()).map(|s| (song(s.at_ms), song(s.at_ms + s.len_ms) - song(s.at_ms)));
+                    alone.start(goes, len / out.frame_bytes());
                 }
                 let m = self.ensure_mixer(out);
                 m.configure(&p.mixer);
@@ -1829,6 +1849,9 @@ impl TransitionEngine {
                 MixOut::Bent { read, frame, held, .. } => {
                     let mut c = self.take_pooled(bytes);
                     c.resize(bytes, 0);
+                    // The stretcher reads ahead of what it gives, by more as it takes over.
+                    let ahead = self.out_stretch.as_ref().map_or(0, |(st, ..)| st.latency_frames() + st.entry_frames());
+                    self.leave_the_singer(*read / fb + 2 * frames + ahead, out);
                     self.bent_out(&mut c, read, frame, len, *held, out);
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut c, src, out.encoding);
@@ -1839,6 +1862,7 @@ impl TransitionEngine {
                 }
                 MixOut::Once { read, .. } => {
                     let r = *read;
+                    self.leave_the_singer(r / fb + frames, out);
                     if let Some((m, ..)) = self.mixer.as_mut() {
                         m.process_bytes(&mut self.tail[r..r + bytes], src, out.encoding);
                     }
@@ -1926,6 +1950,16 @@ impl TransitionEngine {
         if let Some(g) = self.flight.out_glide.as_mut() {
             g.started = started;
         }
+    }
+
+    /// The ending held made ready up to frame `to` of it, down to its singer where the plan says so.
+    fn leave_the_singer(&mut self, to: usize, out: Format) {
+        #[cfg(any(test, feature = "voice-mute"))]
+        if let Some((alone, _)) = self.alone.as_mut().filter(|(_, f)| *f == out) {
+            alone.run(&mut self.tail, out.encoding, to);
+        }
+        #[cfg(not(any(test, feature = "voice-mute")))]
+        let _ = (to, out);
     }
 
     /// Copies looped outgoing audio from output frame `from_frame`, read through `held`; silence past the hold.

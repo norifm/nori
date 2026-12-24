@@ -14,6 +14,8 @@ pub mod analysis;
 pub mod beats;
 mod curve;
 mod detection;
+#[cfg(any(test, feature = "voice-mute"))]
+pub(crate) mod alone;
 mod drums;
 pub mod flow;
 mod frames;

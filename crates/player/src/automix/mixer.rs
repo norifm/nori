@@ -9,7 +9,7 @@
 
 use super::drums::DrumHold;
 #[cfg(any(test, feature = "voice-mute"))]
-use super::voice::VoiceHold;
+use super::voice::{Keeps, VoiceHold};
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
 use crate::types::{DeckEq, FadeCurve, Opening, Part, TransitionPlan, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
@@ -32,6 +32,8 @@ const VOX_Q: f64 = 0.35;
 const DRUMS_IN_MS: f64 = 30.0;
 /// The same for its singer, who may be in the middle of a word.
 const VOICE_IN_MS: f64 = 400.0;
+/// A band comes in with its first hit.
+const BAND_IN_MS: f64 = 60.0;
 /// Frames of the held song made at a time.
 const HELD_RUN: usize = 64;
 /// An echo's or reverb's send window opens and closes over this long, so the repeats do not click.
@@ -1241,6 +1243,8 @@ enum Hold {
     Drums(DrumHold),
     #[cfg(any(test, feature = "voice-mute"))]
     Voice(VoiceHold),
+    #[cfg(any(test, feature = "voice-mute"))]
+    Band(VoiceHold),
 }
 
 impl Hold {
@@ -1249,9 +1253,11 @@ impl Hold {
         match part {
             Part::Drums => Some(Hold::Drums(DrumHold::new(rate, ch))),
             #[cfg(any(test, feature = "voice-mute"))]
-            Part::Voice => Some(Hold::Voice(VoiceHold::new(rate, ch))),
+            Part::Voice => Some(Hold::Voice(VoiceHold::new(rate, ch, Keeps::Band))),
+            #[cfg(any(test, feature = "voice-mute"))]
+            Part::Band => Some(Hold::Band(VoiceHold::new(rate, ch, Keeps::Singer))),
             #[cfg(not(any(test, feature = "voice-mute")))]
-            Part::Voice => None,
+            Part::Voice | Part::Band => None,
         }
     }
 
@@ -1260,6 +1266,8 @@ impl Hold {
             Hold::Drums(_) => Part::Drums,
             #[cfg(any(test, feature = "voice-mute"))]
             Hold::Voice(_) => Part::Voice,
+            #[cfg(any(test, feature = "voice-mute"))]
+            Hold::Band(_) => Part::Band,
         }
     }
 
@@ -1267,7 +1275,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.delay(),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.delay(),
+            Hold::Voice(h) | Hold::Band(h) => h.delay(),
         }
     }
 
@@ -1276,7 +1284,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.restart(db),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.clear(),
+            Hold::Voice(h) | Hold::Band(h) => h.clear(),
         }
     }
 
@@ -1284,14 +1292,14 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.clear(),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.clear(),
+            Hold::Voice(h) | Hold::Band(h) => h.clear(),
         }
     }
 
     /// What its samples are at full scale.
     fn full_scale(&mut self, _full: f64) {
         #[cfg(any(test, feature = "voice-mute"))]
-        if let Hold::Voice(h) = self {
+        if let Hold::Voice(h) | Hold::Band(h) = self {
             h.full_scale(_full);
         }
     }
@@ -1300,7 +1308,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.rescale(gain),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.rescale(gain),
+            Hold::Voice(h) | Hold::Band(h) => h.rescale(gain),
         }
     }
 
@@ -1309,7 +1317,7 @@ impl Hold {
         match self {
             Hold::Drums(h) => h.run(frame),
             #[cfg(any(test, feature = "voice-mute"))]
-            Hold::Voice(h) => h.run(frame),
+            Hold::Voice(h) | Hold::Band(h) => h.run(frame),
         }
     }
 }
@@ -1588,7 +1596,7 @@ impl Mixer {
         self.held_back = p.held_back.filter(|d| d.db < 0.0 && d.at_ms > 0).zip(self.hold.as_mut()).map(|(d, hold)| {
             hold.restart(d.db.max(-60.0));
             let end = frames(d.at_ms as f64).min(len);
-            (0, Span { start: end.saturating_sub(frames(if d.part == Part::Voice { VOICE_IN_MS } else { DRUMS_IN_MS })), end })
+            (0, Span { start: end.saturating_sub(frames(match d.part { Part::Voice => VOICE_IN_MS, Part::Band => BAND_IN_MS, Part::Drums => DRUMS_IN_MS })), end })
         });
         // An incoming deck is filtered from where it comes in: heard whole before its sweep, it would thin as that starts.
         let (comes_in, entry) = (self.in_fade.start, frames(SWEEP_ENTRY_MS).max(1));
@@ -2418,6 +2426,7 @@ mod tests {
             bass_swap: None,
             highs_in: None,
             held_back: None,
+            singer_stays: None,
             low_pass: None,
             high_pass: None,
             echo: None,

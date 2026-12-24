@@ -1242,6 +1242,19 @@ fn heard(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, to: i64) -> O
     }).collect())
 }
 
+/// How loud the outgoing song is over the `len` ms before `at` ms of `m`, and the incoming one over as many from there, by
+/// their recordings, dB. None without levels.
+pub(super) fn levels_at(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, at: i64, len: i64) -> Option<(f32, f32)> {
+    let mean = |levels: &Levels, from: i64, to: i64| {
+        let v: Vec<f64> = (from..to).step_by(STEP as usize).filter_map(|t| levels.power(t)).collect();
+        (!v.is_empty()).then(|| 10.0 * (v.iter().sum::<f64>() / v.len() as f64 + 1e-9).log10() as f32)
+    };
+    let (out, inc) = (|t: i64| m.out_start_ms + m.out_heard_ms(t as f64) as i64, |t: i64| m.in_start_ms + m.in_song_ms(t as f64) as i64);
+    let before = mean(&Levels::outro(a)?, out(at) - (len as f64 * m.out_ratio_at(at as f64)) as i64, out(at))?;
+    let after = mean(&Levels { start: 0, data: &b.head.as_ref()?.levels }, inc(at), inc(at + len))?;
+    Some((before, after))
+}
+
 fn power_of(db: f32) -> f64 {
     10f64.powf(f64::from(db) / 10.0)
 }

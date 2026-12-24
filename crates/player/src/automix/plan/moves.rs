@@ -1481,7 +1481,7 @@ pub(super) fn lead_voice(bars: &[BarProfile], at: f64) -> bool {
 
 /// A short word can leave most of its bar empty. Use the measured bar only on
 /// the deck where no independent phrase timings are available.
-fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
+pub(super) fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
     if song.vocals.is_empty() {
         return lead_voice(bars, at);
     }
