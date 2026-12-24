@@ -538,17 +538,6 @@ impl Core {
         self.downloads.with(|t| ids.iter().zip(held).map(|(id, held)| held == HeldState::Pending && t.still_to_come(id)).collect())
     }
 
-    /// [`Core::download_sections`] as ids.
-    fn download_id_sections(&self) -> crate::Result<[Vec<ItemKey>; 4]> {
-        let pending = self.download_ids(false)?;
-        let recent = self.downloads.with(|t| t.saved_ids());
-        let done: Vec<ItemKey> = {
-            let held = self.downloads.held();
-            recent.into_iter().filter(|id| held.state(id) == HeldState::Done).collect()
-        };
-        Ok(self.downloads.with(|t| t.sections(&pending, &done, ItemKey::clone)))
-    }
-
     fn download_kbps(&self) -> i32 {
         self.session.settings.in_effect(|p| p.download.bit_rate)
     }

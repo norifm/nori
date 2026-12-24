@@ -19,11 +19,22 @@
     .then((j) => (offer = JSON.parse(j)), () => {})
     .then(() => ask<string>("queue_offer", ...shown))
     .then((j) => (offer = JSON.parse(j)), () => {});
+  /** The player's worker that holds the offer; none of them yet while the library's does. */
+  let holder = $state(player.workers);
+  // Another worker took over: it is told what the player shows and holds the offer from then on.
+  $effect(() => {
+    const now = player.workers;
+    if (now === holder) return;
+    void player.refresh()
+      .then(() => ask<string>("queue_offer_kept", player.playing, player.song?.key ?? null))
+      .then((j) => (offer = JSON.parse(j)), () => {})
+      .then(() => (holder = now));
+  });
   // Music started, or the player came to show the offered song: the core lets the offer go.
   $effect(() => {
     const here = player.song?.key ?? null;
     const playing = player.playing;
-    if (offer) void ask<boolean>("queue_offer_still", here, playing).then((s) => !s && (offer = null));
+    if (offer && holder === player.workers) void ask<boolean>("queue_offer_still", here, playing).then((s) => !s && (offer = null));
   });
   const song = $derived(offer?.songs[offer.index]);
 

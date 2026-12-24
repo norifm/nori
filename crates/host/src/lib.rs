@@ -408,7 +408,7 @@ pub fn forget_profile_later(data: &Path, id: String, settings: Arc<Settings>) {
 }
 
 /// Runs `f` on a named thread. A system out of threads for a moment is asked again for two seconds: what was
-/// asked for would else never end.
+/// asked for would else never end. A browser has none, and what needs one is not done there.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let f = Arc::new(std::sync::Mutex::new(Some(f)));
     for _ in 0..40 {
@@ -420,6 +420,9 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
             }
         };
         if std::thread::Builder::new().name(name.into()).spawn(run).is_ok() {
+            return;
+        }
+        if cfg!(target_arch = "wasm32") {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

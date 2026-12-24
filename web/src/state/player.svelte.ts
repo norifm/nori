@@ -7,6 +7,7 @@ import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
+import { held, heldPicture } from "./heldCover";
 import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
@@ -34,6 +35,8 @@ class Player {
   backingSung = $state(0);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
+  /** Counts the player's workers: another starts after a crash. */
+  workers = $state(0);
   /** Offer a manual start only when Data Saver deferred the download or automatic startup failed. */
   onDemand = $state(false);
 
@@ -295,11 +298,24 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      // Internal Jam cover addresses are resolved by the app. MediaMetadata only accepts web URLs.
-      const artwork = s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? [{ src: s.cover, sizes: "300x300" }] : [];
-      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork });
+      // MediaMetadata only accepts web URLs: a cover the worker holds gets one once it is read.
+      const show = (src?: string) => (navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: src ? [{ src, sizes: "300x300" }] : [] }));
+      const was = this.artwork;
+      this.artwork = undefined;
+      if (!s?.cover || !held(s.cover)) show(s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? s.cover : undefined);
+      else {
+        show();
+        void heldPicture(s.cover).then((blob) => {
+          if (!blob || this.now?.id !== s.id || !this.now?.system) return;
+          this.artwork = URL.createObjectURL(blob);
+          show(this.artwork);
+        });
+      }
+      if (was) URL.revokeObjectURL(was);
     }
   }
+  /** The address made for the cover the system shows. */
+  private artwork?: string;
 
   /** The lyrics views in sight: the session looks lyrics up only while one is. */
   private lyricsViews = 0;
@@ -352,6 +368,7 @@ class Player {
   listen() {
     rpc.onPlayerUp(() => {
       this.up = true;
+      this.workers++;
       if (this.lyricsViews > 0) this.tellLyrics();
       void this.refresh().catch(unlessElsewhere);
     });

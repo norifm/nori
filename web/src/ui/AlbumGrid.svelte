@@ -7,6 +7,7 @@
   // the genre or the decade a page locks the grid to.
   import type { Snippet } from "svelte";
   import { untrack } from "svelte";
+  import * as rpc from "../rpc";
   import { ask, askShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
@@ -44,6 +45,8 @@
   let rest = $state.raw<Album[]>([]);
   const question = $derived(JSON.stringify([sort, reversed, favorites, metaJson, scope]));
   let restOf = "";
+  /** The worker the grid was last read anew for. */
+  let of = rpc.workers;
   $effect(() => {
     const p = first.data;
     // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
@@ -61,9 +64,16 @@
       for (let more = p?.more; more && !gone; ) {
         const next = await page(false).catch((e) => {
           if (!gone) ui.say(W.pageFailed(e));
-          return null;
+          return undefined;
         });
-        if (gone || !next) return;
+        if (gone) return;
+        // Another worker took over between two pages, which knows nothing of the place in the list: read from
+        // the top again, those listed staying.
+        if (next === null && of !== rpc.workers) {
+          of = rpc.workers;
+          return first.again();
+        }
+        if (!next) return;
         const fresh = (next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
         // A page of none but those seen: the server ignores the offset, and would send it without end.
         if (next.albums?.length && !fresh.length) return;

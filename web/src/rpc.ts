@@ -28,7 +28,12 @@ type Call = { call: string; args: unknown[]; done: (v: unknown) => void; failed:
 const waiting = new Map<number, Call>();
 /** Reads a new worker is asked again where the old one had not answered: they change nothing, and stand on
  * nothing asked before them. */
-const ASKED_AGAIN = new Set(["read", "read_showing", "search_showing", "home_row_page_showing", "mix_page_showing"]);
+const ASKED_AGAIN = new Set([
+  "read", "read_showing", "search_typed", "search_showing", "home_row_page_showing", "mix_page_showing", "album_page_showing",
+  "mixes", "queue_offer_kept", "queue_offer", "stats", "music_folders", "playlist_link_match",
+]);
+/** Counts the workers started: what a page asked one to keep for it (its place in a list), the next has not. */
+export let workers = 0;
 let opened!: () => void;
 /** Settles when calls may go on; pending while a worker is on its way. */
 let gate = new Promise<void>((r) => (opened = r));
@@ -116,6 +121,7 @@ function answeredOne() {
 function start(b: Build): Promise<void> {
   const w = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: b.kind });
   worker = w;
+  workers++;
   build = b;
   if (b.kind === "player") w.postMessage({ handed: { module: b.module, file: b.file } });
   let up = false;
@@ -177,9 +183,11 @@ export async function ask<T = unknown>(call: string, ...args: unknown[]): Promis
   return send<T>(call, args);
 }
 
-/** Settles once calls may go to a worker; fails when none will come. */
+/** Settles once calls may go to a worker; fails when none will come. One that did not start is tried again:
+ * the network it loads over may be back. */
 async function callable() {
   await gate;
+  if (phase === "failed" && performance.now() - failedAt > REVIVE_MS) await revive();
   if (phase === "lockedOut" || phase === "movedAway") throw new Elsewhere("nori is open in another tab");
   if (phase === "failed") throw workerFailure;
 }
@@ -229,8 +237,8 @@ export async function handFolder(id: string, files: unknown[]) {
 /** Longest a new worker waits for a moment the old one has nothing left to answer, ms; not at all once a press
  * waits for it ([`playerUp`]). */
 const SETTLE_MS = 6000;
-/** Longest every call then waits for the old one's answers, ms: the reads left are asked again. */
-const HOLD_MS = 1000;
+/** Least time between two tries to start a worker after one did not, ms. */
+const REVIVE_MS = 3000;
 const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let hurry!: () => void;
 const hurried = new Promise<void>((r) => (hurry = r));
@@ -242,34 +250,38 @@ async function replace(b: Build, answered: boolean) {
   if (phase === "failed") throw workerFailure;
   if (phase !== "core" && phase !== "player") return;
   // Calls go on to the old worker until it has answered them all, or a slow server's answer would hold up
-  // every page and press made meanwhile; for a while, as calls may never stop coming.
-  if (answered) await Promise.race([settled(), after(SETTLE_MS), hurried]);
+  // every page and press made meanwhile; for a while, as calls may never stop coming. What only reads is
+  // asked again of the next one, so the rest are all it waits for then.
+  if (answered) {
+    await Promise.race([settled(), after(SETTLE_MS), hurried]);
+    while (!over(true)) await settled(true);
+  }
   if (phase !== "core" && phase !== "player") return replace(b, answered);
   enter(answered ? "switching" : "restarting");
-  if (answered) {
-    await Promise.race([settled(), after(HOLD_MS)]);
-    await settled(true);
-  } else dropWaiting(() => new Error("the worker stopped"));
+  if (!answered) dropWaiting(() => new Error("the worker stopped"));
   const left = [...waiting];
   worker.terminate();
   try {
-    await start(b);
-    for (const handed of folderFiles) await send("local_files", handed);
-    try {
-      await send("resume", []);
-    } catch (e) {
-      // The profile did not open here: this worker stays, for Try Again to ask it, and the page says why.
-      if (!(e instanceof RpcError && e.failure.unopened !== undefined)) throw e;
-      unopened.forEach((f) => f(e));
-    }
-    for (const [id, c] of left) if (waiting.get(id) === c) worker.postMessage({ id, call: c.call, args: c.args });
-    if (sound && b.kind === "player") await connectSound(sound());
+    await bring(b, left);
   } catch (e) {
     worker.terminate();
-    workerFailure = e;
     player = false;
-    enter("failed");
-    dropWaiting(() => e as Error);
+    // The next Play loads the player anew.
+    switching = undefined;
+    // The library stays usable without the player.
+    if (b.kind === "player") {
+      try {
+        await bring({ kind: "core" }, left);
+        crashedMeanwhile = false;
+        enter("core");
+        restarted.forEach((f) => f());
+        throw e;
+      } catch (e2) {
+        if (e2 === e) throw e;
+        worker.terminate();
+      }
+    }
+    failed(e);
     throw e;
   }
   player = b.kind === "player";
@@ -283,6 +295,48 @@ async function replace(b: Build, answered: boolean) {
     // Here, not before: this worker stays, where a call on the core's would hold up the move or be cut.
     send("sync_index", []).catch(indexStopped);
   }
+}
+
+/** Starts a worker over `b` with the folders handed and the profile signed in last, and asks it the calls
+ * `left` again. */
+async function bring(b: Build, left: [number, Call][]) {
+  await start(b);
+  for (const handed of folderFiles) await send("local_files", handed);
+  try {
+    await send("resume", []);
+  } catch (e) {
+    // The profile did not open here: this worker stays, for Try Again to ask it, and the page says why.
+    if (!(e instanceof RpcError && e.failure.unopened !== undefined)) throw e;
+    unopened.forEach((f) => f(e));
+  }
+  for (const [id, c] of left) if (waiting.get(id) === c) worker.postMessage({ id, call: c.call, args: c.args });
+  if (sound && b.kind === "player") await connectSound(sound());
+}
+
+let failedAt = 0;
+/** No worker started: calls fail with `e` until one does ([`callable`]). */
+function failed(e: unknown) {
+  workerFailure = e;
+  failedAt = performance.now();
+  enter("failed");
+  dropWaiting(() => e as Error);
+}
+
+let reviving: Promise<void> | undefined;
+/** Starts the library's worker again after none did; [`failed`] again when it can't. */
+function revive(): Promise<void> {
+  return (reviving ??= (async () => {
+    enter("restarting");
+    try {
+      await bring({ kind: "core" }, []);
+      crashedMeanwhile = false;
+      enter("core");
+      restarted.forEach((f) => f());
+    } catch (e) {
+      worker.terminate();
+      failed(e);
+    }
+  })().finally(() => (reviving = undefined)));
 }
 
 let restart: Promise<void> | undefined;
