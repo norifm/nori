@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use nori_db as db;
 use nori_model::model::Song;
-use nori_model::Keyed;
+use nori_model::{ItemKey, Keyed};
 use rusqlite::{types::Value, Connection, OptionalExtension};
 
 use crate::browse::DAY_MS;
@@ -97,30 +97,43 @@ struct Cand {
     taste: f64,
     /// 0 for never.
     last_played_ms: i64,
+    /// [`tier`], under [`Order::Tiers`].
+    tier: u8,
 }
 
 enum Order {
     Shuffled(u64),
+    /// By [`tier`], each shuffled.
+    Tiers(u64),
     Taste,
+    /// The least liked first.
+    Disliked,
     Plays,
+    /// By the server's count of plays.
+    Counted,
 }
 
 /// Up to `n` songs matching `cond` (which numbers its own parameters from ?1), never an excluded one.
 /// `played_only` drives the query from `song_stats`, which is small, instead of from the index.
 fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, order: Order, n: usize, now_ms: i64) -> rusqlite::Result<Vec<Cand>> {
     let from = if played_only { concat!("song_stats s JOIN items i ON s.server ", db::in_mixes!(), " AND i.server=s.server AND i.kind=2 AND i.id=s.song_id") } else { "items i LEFT JOIN song_stats s ON s.server=i.server AND s.song_id=i.id" };
+    let tier = if matches!(order, Order::Tiers(_)) { tier() } else { "0".into() };
     let order = match order {
-        Order::Shuffled(seed) => {
+        Order::Shuffled(seed) | Order::Tiers(seed) => {
             args.extend(shuffled_params(seed));
-            shuffled_order("i.rowid", args.len() - 1, args.len())
+            // A column's number, not the expression again.
+            let first = if matches!(order, Order::Tiers(_)) { "5, " } else { "" };
+            format!("{first}{}", shuffled_order("i.rowid", args.len() - 1, args.len()))
         }
         Order::Taste => "s.taste DESC, i.rowid".to_string(),
+        Order::Disliked => "s.taste, i.rowid".to_string(),
+        Order::Counted => "i.play_count DESC, i.rowid".to_string(),
         Order::Plays => "s.plays DESC, s.heard_ms_total DESC, i.rowid".to_string(),
     };
     args.push(Value::Integer(n as i64));
     let songs = songs(c)?;
     let sql = format!(
-        "SELECT coalesce(s.plays,0), coalesce(s.skips,0), coalesce(s.taste,0), coalesce(s.last_played_ms,0), {} FROM {from}
+        "SELECT coalesce(s.plays,0), coalesce(s.skips,0), coalesce(s.taste,0), coalesce(s.last_played_ms,0), {tier}, {} FROM {from}
          WHERE {songs} AND {cond} AND NOT EXISTS(SELECT 1 FROM mix_excluded e WHERE e.server=i.server AND e.song_id=i.id) ORDER BY {order} LIMIT ?{}",
         db::items::SONG,
         args.len()
@@ -131,9 +144,9 @@ fn pool(c: &Connection, played_only: bool, cond: &str, mut args: Vec<Value>, ord
     let mut left = db::Undecodable::new("mix candidates");
     while let Some(r) = rows.next()? {
         let read = || -> rusqlite::Result<Cand> {
-            let song = db::items::song(r, 4)?;
+            let song = db::items::song(r, 5)?;
             let taste = history::taste(&song, r.get(2)?, now_ms);
-            Ok(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste, last_played_ms: r.get(3)? })
+            Ok(Cand { song, plays: r.get(0)?, skips: r.get(1)?, taste, last_played_ms: r.get(3)?, tier: r.get(4)? })
         };
         out.extend(left.kept(read())?);
     }
@@ -154,15 +167,20 @@ fn album_key(s: &Song) -> Option<String> {
     }
 }
 
-/// Weighted sampling without replacement (Efraimidis-Spirakis: the largest `ln(u)/w` win), at most
-/// `per_artist` songs of one artist so that one discography cannot fill a mix.
-fn sample(cands: Vec<(Song, f64)>, limit: usize, per_artist: usize, rng: &mut Rng) -> Vec<Song> {
+/// `cands`, each once, in a weighted random order (Efraimidis-Spirakis: the largest `ln(u)/w` first).
+fn weighted_order(cands: Vec<(Song, f64)>, rng: &mut Rng) -> impl Iterator<Item = Song> {
     let mut seen = HashSet::new();
     let mut keyed: Vec<(f64, Song)> = cands.into_iter().filter(|(s, _)| seen.insert(s.key())).map(|(s, w)| (rng.unit().ln() / w.max(1e-6), s)).collect();
     keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    keyed.into_iter().map(|(_, s)| s)
+}
+
+/// Weighted sampling without replacement ([`weighted_order`]), at most
+/// `per_artist` songs of one artist so that one discography cannot fill a mix.
+fn sample(cands: Vec<(Song, f64)>, limit: usize, per_artist: usize, rng: &mut Rng) -> Vec<Song> {
     let mut by_artist: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(limit.min(keyed.len()));
-    for (_, s) in keyed {
+    let mut out = Vec::with_capacity(limit.min(cands.len()));
+    for s in weighted_order(cands, rng) {
         if out.len() == limit {
             break;
         }
@@ -325,57 +343,180 @@ pub fn top(c: &Connection, limit: usize, now_ms: i64) -> rusqlite::Result<Vec<So
     Ok(pool(c, true, "s.plays>0", vec![], Order::Plays, limit, now_ms)?.into_iter().map(|c| c.song).collect())
 }
 
-/// Songs never played or played once and never skipped, leaning towards the artists and genres the
-/// user plays. With no history it is a random walk through the library.
-pub fn discover(c: &Connection, limit: usize, seed: u64, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
+/// What a Discover draw knows beside the index.
+#[derive(Debug, Default)]
+pub struct Known {
+    /// Songs of the user's own playlists: found already.
+    pub playlisted: HashSet<ItemKey>,
+    /// Songs of the last draws, not to be offered again so soon.
+    pub shown: HashSet<ItemKey>,
+    /// Artists the sources say are like the user's favorites, by library id, the nearest 1.
+    pub near: HashMap<String, f64>,
+}
+
+/// The tiers a Discover draw takes songs from, the most wanted first: a later one only fills up what the
+/// earlier ones leave short. As SQL over [`pool`]'s rows and `temp.discover_known`, so one read brings them all.
+///
+/// 0: never heard, on any device the server knows of, and in no playlist. 1: the same, offered by a draw not
+/// long ago. 2: heard once, in no playlist. 3: never heard, but in a playlist. 4: heard more.
+fn tier() -> String {
+    const KNOWN: &str = "EXISTS(SELECT 1 FROM temp.discover_known k WHERE k.server=i.server AND k.id=i.id AND k.playlisted=";
+    format!(
+        "CASE WHEN coalesce(s.plays,0)=0 AND coalesce(i.play_count,0)=0 AND i.played IS NULL
+                THEN CASE WHEN {KNOWN}1) THEN 3 WHEN {KNOWN}0) THEN 1 ELSE 0 END
+              WHEN coalesce(s.plays,0)<=1 AND coalesce(i.play_count,0)<=1 AND NOT {KNOWN}1) THEN 2
+              ELSE 4 END"
+    )
+}
+const TIERS: u8 = 5;
+
+/// What no Discover draw brings: a favorite, a song rated or one skipped.
+const UNFOUND: &str = "coalesce(i.starred,0)=0 AND coalesce(i.user_rating,0)=0 AND coalesce(s.skips,0)=0";
+
+/// What the user likes, from what they play here, what the server counted, stars and ratings.
+struct Liking {
+    artists: HashMap<String, f64>,
+    genres: HashMap<String, f64>,
+    decades: HashMap<u32, f64>,
+}
+
+/// The largest of `m`'s values, or 1 where none is above 0: what an affinity is relative to, so weights
+/// mean the same for a light and a heavy listener.
+fn peak<K>(m: &HashMap<K, f64>) -> f64 {
+    let top = m.values().copied().fold(0.0, f64::max);
+    if top > 0.0 { top } else { 1.0 }
+}
+
+/// The `n` best liked of `m`, best first.
+fn best(m: &HashMap<String, f64>, n: usize) -> Vec<String> {
+    let mut l: Vec<(&String, f64)> = m.iter().filter(|(_, &v)| v > 0.0).map(|(k, &v)| (k, v)).collect();
+    l.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    l.into_iter().take(n).map(|(k, _)| k.clone()).collect()
+}
+
+fn genres_of(s: &Song) -> Vec<String> {
+    let all: Vec<String> = if s.genres.is_empty() { s.genre.iter().cloned().collect() } else { s.genres.clone() };
+    all.into_iter().filter(|g| !g.is_empty()).map(|g| g.to_lowercase()).collect()
+}
+
+impl Liking {
+    fn read(c: &Connection, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Liking> {
+        let mut told = pool(c, true, "s.taste>0", vec![], Order::Taste, 500, now_ms)?;
+        told.extend(pool(c, true, "s.taste<0", vec![], Order::Disliked, 200, now_ms)?);
+        told.extend(pool(c, false, "(i.starred=1 OR i.user_rating>=4)", vec![], Order::Shuffled(rng.next_u64()), 300, now_ms)?);
+        // Years of plays the server counted say what a new device can't.
+        told.extend(pool(c, false, "i.play_count>0", vec![], Order::Counted, 300, now_ms)?);
+        let mut l = Liking { artists: HashMap::new(), genres: HashMap::new(), decades: HashMap::new() };
+        let mut seen = HashSet::new();
+        for t in told.into_iter().filter(|t| seen.insert(t.song.key())) {
+            let s = &t.song;
+            let liked = t.taste + 0.5 * (s.play_count as f64).ln_1p();
+            if let Some(id) = s.artist_id.as_ref().filter(|id| !id.is_empty()) {
+                *l.artists.entry(id.clone()).or_default() += liked;
+            }
+            // A song of many genres says as much as a song of one.
+            let genres = genres_of(s);
+            for g in &genres {
+                *l.genres.entry(g.clone()).or_default() += liked / genres.len() as f64;
+            }
+            if s.year > 0 {
+                *l.decades.entry(s.year / 10).or_default() += liked;
+            }
+        }
+        Ok(l)
+    }
+
+    /// How likely a draw takes `c`: near what is liked, and seldom of an artist or genre that is not.
+    fn weight(&self, c: &Cand, near: &HashMap<String, f64>) -> f64 {
+        let s = &c.song;
+        let artist = s.artist_id.as_ref().and_then(|a| self.artists.get(a)).map_or(0.0, |v| v / peak(&self.artists));
+        let genre = genres_of(s).iter().filter_map(|g| self.genres.get(g)).map(|v| v / peak(&self.genres)).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v)))).unwrap_or(0.0);
+        let decade = self.decades.get(&(s.year / 10)).map_or(0.0, |v| v / peak(&self.decades));
+        let near = s.artist_id.as_ref().and_then(|a| near.get(a)).copied().unwrap_or(0.0);
+        let w = 0.3 + 2.5 * artist.clamp(0.0, 1.0) + 2.0 * genre.clamp(0.0, 1.0) + 0.5 * decade.clamp(0.0, 1.0) + 2.5 * near.clamp(0.0, 1.0);
+        if artist < 0.0 || genre < 0.0 { w * 0.2 } else { w }
+    }
+}
+
+/// The `n` artists liked best, each by a song of theirs: whom to ask the sources for others like.
+pub fn favorite_artists(c: &Connection, n: usize, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
+    let liking = Liking::read(c, &mut Rng::new(0), now_ms)?;
+    let mut out = Vec::new();
+    for id in best(&liking.artists, n) {
+        out.extend(pool(c, false, "i.artist_id=?1", vec![text(&id)], Order::Counted, 1, now_ms)?.into_iter().map(|c| c.song));
+    }
+    Ok(out)
+}
+
+/// Fills `temp.discover_known`, which [`Tier::condition`] asks: joined to the pools, as leaving songs out
+/// of a drawn pool afterwards could leave nothing of it.
+fn know(c: &Connection, known: &Known) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS discover_known(server TEXT NOT NULL, id TEXT NOT NULL, playlisted INTEGER NOT NULL, PRIMARY KEY(server, id, playlisted)) WITHOUT ROWID;
+         DELETE FROM temp.discover_known;",
+    )?;
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut add = tx.prepare_cached("INSERT OR IGNORE INTO temp.discover_known(server, id, playlisted) VALUES(coalesce(?1, sid()), ?2, ?3)")?;
+        for (keys, playlisted) in [(&known.playlisted, 1), (&known.shown, 0)] {
+            for k in keys {
+                add.execute(rusqlite::params![k.source, k.id, playlisted])?;
+            }
+        }
+    }
+    tx.commit()
+}
+
+/// Songs new to the user ([`tier`]), near what they like: their artists and genres, and artists `known`
+/// to be like those; few of one artist or album, so that a draw crosses the library. With no history it
+/// is a random walk through the library.
+pub fn discover(c: &Connection, limit: usize, seed: u64, now_ms: i64, known: &Known) -> rusqlite::Result<Vec<Song>> {
     let mut rng = Rng::new(seed);
-    let mut liked = pool(c, true, "1", vec![], Order::Taste, 500, now_ms)?;
-    liked.extend(pool(c, false, "i.starred=1", vec![], Order::Shuffled(rng.next_u64()), 200, now_ms)?);
-    let (mut artists, mut genres): (HashMap<String, f64>, HashMap<String, f64>) = (HashMap::new(), HashMap::new());
-    let mut seen = HashSet::new();
-    for l in liked.iter().filter(|l| seen.insert(l.song.id.clone())) {
-        if let Some(id) = l.song.artist_id.as_deref().filter(|id| !id.is_empty()) {
-            *artists.entry(id.to_string()).or_default() += l.taste;
-        }
-        if let Some(g) = l.song.genre.as_deref().filter(|g| !g.is_empty()) {
-            *genres.entry(g.to_lowercase()).or_default() += l.taste;
-        }
-    }
-    let best = |m: &HashMap<String, f64>, n: usize| {
-        let mut l: Vec<(String, f64)> = m.iter().filter(|(_, &v)| v > 0.0).map(|(k, &v)| (k.clone(), v)).collect();
-        l.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        l.truncate(n);
-        l
-    };
-    let (top_artists, top_genres) = (best(&artists, 8), best(&genres, 4));
-
-    const FRESH: &str = "coalesce(s.plays,0)<=1 AND coalesce(s.skips,0)=0";
+    let liking = Liking::read(c, &mut rng, now_ms)?;
+    let (artists, genres) = (best(&liking.artists, 8), best(&liking.genres, 4));
+    let near: Vec<String> = best(&known.near, 24).into_iter().filter(|a| !artists.contains(a)).take(16).collect();
+    know(c, known)?;
+    let (few, many) = ((limit / 12).max(3), (limit / 5).max(3));
     let mut cands = Vec::new();
-    for (id, _) in &top_artists {
-        cands.extend(pool(c, false, &format!("i.artist_id=?1 AND {FRESH}"), vec![text(id)], Order::Shuffled(rng.next_u64()), limit, now_ms)?);
+    for id in artists.iter().chain(&near) {
+        cands.extend(pool(c, false, &format!("i.artist_id=?1 AND {UNFOUND}"), vec![text(id)], Order::Tiers(rng.next_u64()), many * 2, now_ms)?);
     }
-    for (g, _) in &top_genres {
-        cands.extend(pool(c, false, &format!("{} AND {FRESH}", db::items::has_genre("?1")), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 2, now_ms)?);
+    for g in &genres {
+        cands.extend(pool(c, false, &format!("{} AND {UNFOUND}", db::items::has_genre("?1")), vec![text(g)], Order::Tiers(rng.next_u64()), limit * 2, now_ms)?);
     }
-    cands.extend(pool(c, false, FRESH, vec![], Order::Shuffled(rng.next_u64()), limit * 2, now_ms)?);
+    cands.extend(pool(c, false, UNFOUND, vec![], Order::Tiers(rng.next_u64()), limit * 4, now_ms)?);
+    let mut tiers: Vec<Vec<(Song, f64)>> = (0..TIERS).map(|_| Vec::new()).collect();
+    for c in cands {
+        // Of songs heard more, sooner those heard least.
+        let heard = if c.tier == TIERS - 1 { f64::from(c.plays.max(c.song.play_count)) } else { 0.0 };
+        let weight = liking.weight(&c, &known.near) / (1.0 + heard);
+        tiers[c.tier as usize].push((c.song, weight));
+    }
+    let tiers: Vec<Vec<Song>> = tiers.into_iter().map(|t| weighted_order(t, &mut rng).collect()).collect();
 
-    // Affinity relative to the favourite, so the weights mean the same for a light and a heavy listener.
-    let norm = |m: &HashMap<String, f64>, l: &[(String, f64)], k: Option<String>| -> f64 {
-        let max = l.first().map(|x| x.1).unwrap_or(1.0);
-        k.and_then(|k| m.get(&k).copied()).map(|v| (v / max).clamp(-1.0, 1.0)).unwrap_or(0.0)
-    };
-    let weighted = cands
-        .into_iter()
-        .filter(|c| c.taste >= 0.0)
-        .map(|c| {
-            let a = norm(&artists, &top_artists, c.song.artist_id.clone());
-            let g = norm(&genres, &top_genres, c.song.genre.as_ref().map(|g| g.to_lowercase()));
-            let w = 0.3 + 3.0 * a.max(0.0) + 2.0 * g.max(0.0);
-            (c.song, if a < 0.0 || g < 0.0 { w * 0.2 } else { w })
-        })
-        .collect();
-    let picked = sample(weighted, limit, (limit / 5).max(2), &mut rng);
-    Ok(spread(picked, &mut rng, None))
+    let mut out: Vec<Song> = Vec::with_capacity(limit);
+    let mut taken = HashSet::new();
+    let (mut by_artist, mut by_album): (HashMap<String, usize>, HashMap<String, usize>) = (HashMap::new(), HashMap::new());
+    // Fewer rules rather than fewer songs, in a small library.
+    let rounds = std::iter::once((&tiers[0], few)).chain(tiers.iter().map(|t| (t, many))).chain(tiers.iter().map(|t| (t, usize::MAX)));
+    for (s, most) in rounds.flat_map(|(songs, most)| songs.iter().map(move |s| (s, most))) {
+        if out.len() == limit {
+            break;
+        }
+        let (artist, album) = (artist_key(s), album_key(s));
+        let full = |counts: &HashMap<String, usize>, key: &Option<String>, most: usize| key.as_ref().and_then(|k| counts.get(k)).is_some_and(|n| *n >= most);
+        if taken.contains(&s.key()) || full(&by_artist, &artist, most) || full(&by_album, &album, most.div_ceil(2)) {
+            continue;
+        }
+        taken.insert(s.key());
+        for (counts, key) in [(&mut by_artist, artist), (&mut by_album, album)] {
+            if let Some(k) = key {
+                *counts.entry(k).or_default() += 1;
+            }
+        }
+        out.push(s.clone());
+    }
+    Ok(spread(out, &mut rng, None))
 }
 
 fn affinity(taste: f64, skips: u32) -> f64 {

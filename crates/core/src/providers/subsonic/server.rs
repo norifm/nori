@@ -1183,7 +1183,9 @@ mod tests {
             library_now(&fake, "march");
             answers.iter().for_each(|a| fake.answer(a));
             let asked = fake.asked().len();
-            (block(c.sync_due()), fake.asked()[asked + 2..].to_vec())
+            let due = block(c.sync_due());
+            // Discover's daily look at the playlists aside.
+            (due, fake.asked()[asked + 2..].iter().filter(|a| !a.contains("getPlaylists")).cloned().collect::<Vec<_>>())
         };
         fake.answer(&listed(&[november.clone(), march.clone()]));
         assert_eq!(by_year(), ("november march".into(), 1), "the server's order");

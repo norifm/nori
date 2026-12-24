@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 
 use nori_look::theme::{Dye, Palette};
-use nori_model::Song;
+use nori_model::{Keyed, Song};
 use rusqlite::Connection;
 
-use super::{discover, listen_again, quick_picks, rewind, top};
+use super::{discover, listen_again, quick_picks, rewind, top, Known};
 
 /// The id of the favourites tile and page; every other id names one of [MIXES].
 pub const FAVOURITES_MIX: &str = "favourites";
@@ -183,7 +183,21 @@ pub struct Drawn {
     pub songs: Vec<Song>,
     pub period: i64,
     pub generation: i64,
+    /// The songs of the draws before this one, the latest first, up to [`SHOWN`]: Discover's next draw
+    /// brings others, by key ([`nori_model::ItemKey::text`]). Empty for the other mixes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
 }
+
+impl Drawn {
+    /// The songs of this draw and those before it, by key: what the next draw comes after.
+    pub fn shown(&self) -> impl Iterator<Item = String> + '_ {
+        self.songs.iter().map(|s| s.key().text().into_owned()).chain(self.before.iter().cloned())
+    }
+}
+
+/// How many songs of Discover's earlier draws are remembered: ten draws.
+pub const SHOWN: usize = 10 * DRAW;
 
 /// One core's "For you" row: each mix's draw and the favourites handed over.
 #[derive(Default)]
@@ -207,10 +221,11 @@ impl Board {
 }
 
 /// A draw that fails reads as an empty one, which then falls back to the server's random songs.
-pub fn draw(c: &Connection, kind: Kind, seed: u64, now_ms: i64) -> Vec<Song> {
+/// `known` is for [`Kind::Discover`].
+pub fn draw(c: &Connection, kind: Kind, seed: u64, now_ms: i64, known: &Known) -> Vec<Song> {
     match kind {
         Kind::QuickPicks => quick_picks(c, DRAW, seed, now_ms),
-        Kind::Discover => discover(c, DRAW, seed, now_ms),
+        Kind::Discover => discover(c, DRAW, seed, now_ms, known),
         Kind::ListenAgain => listen_again(c, DRAW, seed, now_ms),
         Kind::Rewind => rewind(c, DRAW, seed, now_ms),
         Kind::Top => top(c, DRAW, now_ms),

@@ -106,10 +106,20 @@ impl Core {
         };
         // Offset so weekly seeds never equal a daily one.
         let seed = period * 1_000 + generation + if spec.weekly { 7_000_000 } else { 0 };
+        // Discover brings what the user hasn't found, so it needs to know what they have.
+        let discover = spec.kind == Kind::Discover;
+        let mut before: Vec<String> = Vec::new();
+        if discover {
+            before = self.board(|b| b.drawn.get(spec.id).map(|d| d.shown().take(SHOWN).collect())).unwrap_or_default();
+        }
+        // A favorite of this session, not in the index yet.
+        let marks = self.stars.lock().clone();
+        let offered = |s: &Song| !s.is_provider() && !(discover && marks.get(crate::client::Starrable::Song, &s.id).unwrap_or(s.starred));
         let songs: Vec<Song> = match fallback {
-            Some(random) => random.into_iter().filter(|s| !s.is_provider()).collect(),
+            Some(random) => random.into_iter().filter(offered).collect(),
             None => {
-                let songs: Vec<Song> = draw(&self.db.lock(), spec.kind, seed as u64, db::now_ms()).into_iter().filter(|s| !s.is_provider()).collect();
+                let known = if discover { self.discover_known(&before) } else { Default::default() };
+                let songs: Vec<Song> = draw(&self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered).collect();
                 // Empty without history: fall back to random server songs.
                 if songs.is_empty() {
                     return MixDraw::NeedsFallback;
@@ -117,7 +127,7 @@ impl Core {
                 songs
             }
         };
-        let drawn = Drawn { songs: distinct(songs, Keyed::key), period, generation };
+        let drawn = Drawn { songs: distinct(songs, Keyed::key), period, generation, before };
         let stored = self.board(|b| {
             b.drawn.insert(spec.id, drawn);
             b.stored()
@@ -175,18 +185,19 @@ pub(crate) mod tests {
         db::index(&mut core.db.lock(), &[], &[], &all).unwrap();
         let today = 20_000;
         // Without history Discover is a seeded walk, so its draw is predictable.
-        let expected = |seed: i64| ids(&discover(&core.db.lock(), DRAW, seed as u64, db::now_ms()).unwrap()).into_iter().map(String::from).collect::<Vec<_>>();
+        let expected = |seed: i64| ids(&discover(&core.db.lock(), DRAW, seed as u64, db::now_ms(), &Default::default()).unwrap()).into_iter().map(String::from).collect::<Vec<_>>();
         assert_eq!(core.mix_draw("discover".into(), today, false, None), MixDraw::Drawn);
         let first = sheet(&core, "discover").songs;
         assert!(!first.is_empty());
         assert_eq!(ids(&first), expected(today * 1000));
         assert_eq!(core.mix_draw("discover".into(), today, false, None), MixDraw::Kept);
         assert_eq!(core.mix_draw("discover".into(), today, true, None), MixDraw::Drawn);
-        assert_eq!(ids(&sheet(&core, "discover").songs), expected(today * 1000 + 1));
-        assert_eq!(core.mix_draw("discover".into(), today, true, None), MixDraw::Drawn);
-        assert_eq!(ids(&sheet(&core, "discover").songs), expected(today * 1000 + 2));
+        let second = sheet(&core, "discover").songs;
+        let left = |shown: &[Song]| all.iter().filter(|s| !ids(shown).contains(&s.id.as_str())).map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!((first.len(), second.len()), (DRAW, DRAW));
+        assert!(left(&first).iter().all(|id| ids(&second).contains(&id.as_str())), "a redraw brings every song the first left out");
         assert_eq!(core.mix_draw("discover".into(), today + 1, false, None), MixDraw::Drawn);
-        assert_eq!(ids(&sheet(&core, "discover").songs), expected((today + 1) * 1000));
+        assert_ne!(sheet(&core, "discover").songs, second, "another day");
         // Rewind is weekly: one draw for the seven days, a new one after.
         assert_eq!(core.mix_draw("rewind".into(), 7 * 3000, false, Some(all[..3].to_vec())), MixDraw::Drawn);
         assert_eq!(core.mix_draw("rewind".into(), 7 * 3000 + 6, false, None), MixDraw::Kept);

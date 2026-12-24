@@ -652,7 +652,7 @@ fn mix_now(client: &Client, id: String) -> String {
     let core = client.core();
     match core.mix_page(id) {
         MixLookup::Ready { sheet } => json!({
-            "id": sheet.id, "name": format!("{:?}", sheet.name), "favourites": sheet.favourites, "seconds": sheet.seconds,
+            "id": sheet.id, "name": format!("{:?}", sheet.name), "favourites": sheet.favourites, "refreshable": sheet.refreshable, "seconds": sheet.seconds,
             "covers": sheet.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>(), "songs": songs(core, &sheet.songs),
         }),
         MixLookup::NotDrawn | MixLookup::Unknown => Value::Null,

@@ -25,6 +25,7 @@ mod similar;
 pub mod car;
 pub mod playlist;
 pub mod library;
+mod discover;
 pub mod home;
 pub mod overview;
 pub mod stage;

@@ -1679,6 +1679,13 @@ impl Nori {
         .await
     }
 
+    /// Draws mix `id` again, whose page is to be read anew after.
+    pub async fn mix_redraw(&self, id: String) {
+        if let Some(client) = self.client() {
+            client.mix_ensure(id, true).await;
+        }
+    }
+
     /// What the profile plays from, as a bug report says it (`Core::source_report`); empty before one is open.
     pub fn source_report(&self) -> String {
         self.client().map(|c| c.core().source_report()).unwrap_or_default()

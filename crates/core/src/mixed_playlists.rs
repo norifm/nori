@@ -117,6 +117,11 @@ impl Core {
 }
 
 impl Core {
+    /// The songs of nori's own playlist `id`, by key.
+    pub(crate) fn mixed_playlist_keys(&self, id: &str) -> Vec<crate::ItemKey> {
+        songs_of(&self.db.lock(), id).unwrap_or_default().iter().map(crate::Keyed::key).collect()
+    }
+
     /// nori's own playlist `id`'s songs changed by `change`, kept in their new order.
     fn mixed_playlist_change(&self, id: &str, change: impl FnOnce(&mut Vec<Song>)) -> Result<()> {
         let mut c = self.db.lock();
