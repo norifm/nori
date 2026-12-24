@@ -704,7 +704,10 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                                     if (b.height > 0f && kotlin.math.abs(b.width - b.height) < 1f) sheet.miniCover = b
                                 }
                             }
-                            .graphicsLayer { alpha = if (sheet.coverInFlight) 0f else 1f }
+                            .graphicsLayer {
+                                // Out of the page's cover the player's own comes, and this one goes with the rest of the bar.
+                                alpha = if (!sheet.coverInFlight) 1f else if (sheet.page == null) 0f else 1f - smooth(sheet.progress.value, 0f, 0.06f)
+                            }
                         else standing, radius = MINI_COVER_CORNER,
                     )
                     Column(

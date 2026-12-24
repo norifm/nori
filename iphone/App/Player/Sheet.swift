@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The player as a sheet over the app: one number, `progress`, from 0 (only the mini player showing) to 1 (the
 /// player filling the screen), and every part of the way is drawn from it. The sheet's edge travels between the
-/// mini player's top and the screen's, and the cover grows out of the mini player's into the sleeve. A drag sets
-/// the number, so it all follows the finger and holds where it is held; let go, it carries on at the finger's
+/// mini player's top and the screen's, and the cover grows out of the mini player's into the sleeve, or out of the
+/// page's own where the page under the player shows the same one. A drag sets the number, so it all follows the finger and holds where it is held; let go, it carries on at the finger's
 /// speed. Closing is the same way back.
 @MainActor @Observable
 final class PlayerSheet {
@@ -28,8 +28,15 @@ final class PlayerSheet {
     /// The panel on screen has a cover for the mini player's to fly to.
     var fliesCover = true
 
+    /// The covers of the headed pages on screen, the one in front last.
+    @ObservationIgnored private var pages: [PageCover] = []
+    /// The player shows its sleeve upright, so a page's cover can grow into it.
+    @ObservationIgnored var meetsPage = false
+    /// The page's cover this move goes out of or back into; nil: the mini player's.
+    private(set) var page: PageCover?
+
     /// The flying cover is the only one drawn.
-    var coverInFlight: Bool { fliesCover && miniCover != .zero && progress.value > 0 && progress.value < 1 }
+    var coverInFlight: Bool { fliesCover && (miniCover != .zero || page != nil) && progress.value > 0 && progress.value < 1 }
     /// How far the sheet's edge goes.
     var travel: CGFloat { max(1, miniTop > 0 ? miniTop : screen.height) }
 
@@ -42,6 +49,12 @@ final class PlayerSheet {
 
     func open() { go(1) }
     func close() { go(0) }
+
+    /// A headed page came on screen, or left it.
+    func stands(_ cover: PageCover, on: Bool) {
+        pages.removeAll { $0 === cover }
+        if on { pages.append(cover) }
+    }
 
     // MARK: under a finger
 
@@ -70,6 +83,11 @@ final class PlayerSheet {
     }
 
     private func show() {
+        // Chosen where the move sets out, and kept if a finger catches it on the way.
+        if progress.value == 0 || progress.value == 1 {
+            let front = meetsPage ? pages.last { $0.shows } : nil, same = front?.holds(SleeveDeck.shared.here.song) == true ? front : nil
+            if page !== same { page = same }
+        }
         if stands { stands = false }
         if !shown { shown = true }
     }

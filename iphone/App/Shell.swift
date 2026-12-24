@@ -654,7 +654,11 @@ struct MiniPlayer: View {
     }
 
     private struct Hidden: ViewModifier {
-        func body(content: Content) -> some View { content.opacity(PlayerSheet.shared.coverInFlight ? 0 : 1) }
+        func body(content: Content) -> some View {
+            let sheet = PlayerSheet.shared
+            // Out of the page's cover the player's own comes, and this one goes with the rest of the bar.
+            content.opacity(!sheet.coverInFlight ? 1 : sheet.page == nil ? 0 : 1 - smooth(sheet.progress.value, 0, 0.06))
+        }
     }
 
     private struct Tracks: View {

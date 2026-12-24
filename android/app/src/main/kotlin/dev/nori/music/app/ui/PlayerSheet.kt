@@ -34,7 +34,8 @@ import kotlinx.coroutines.launch
  * [progress], from 0 (only the mini player showing) to 1 (the player filling the screen), and every
  * part of the transition is drawn from it: the sheet's leading edge travels from the mini player's inner
  * edge to the far side of the screen (up from the bottom, or across from the side the mini player stands
- * on, [edge]), and the cover grows from the mini player's thumbnail into the sleeve. A drag
+ * on, [edge]), and the cover grows from the mini player's thumbnail into the sleeve, or from the
+ * page's own cover where the page under the player shows the same one ([page]). A drag
  * sets the number directly, so the whole thing follows the finger and holds wherever it is held; a
  * release carries on from the finger's own speed on a spring (AppMotion.settle), and a tap moves it from
  * rest (AppMotion.move). Closing is the same path backwards.
@@ -73,8 +74,31 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** Whether the current player panel flies the cover between the mini player and the full player. */
     var fliesCover by mutableStateOf(false)
 
+    /** The covers of the headed pages composed now. */
+    private val pages = ArrayList<PageCover>(2)
+
+    /** The cover the sleeve shows, while it shows upright: only then a page's can grow into it. */
+    var sleeveOf: CoverOf? = null
+
+    /** The page's cover this move goes out of or back into; null: the mini player's. */
+    var page: PageCover? by mutableStateOf(null)
+        private set
+
     /** True while the flying cover overlay owns the cover, so the mini player hides its own copy. */
-    val coverInFlight: Boolean get() = fliesCover && progress.value > 0f && progress.value < 1f && miniCover != Rect.Zero
+    val coverInFlight: Boolean get() = fliesCover && progress.value > 0f && progress.value < 1f && (miniCover != Rect.Zero || page != null)
+
+    /** A headed page came, or left. */
+    fun stands(cover: PageCover, on: Boolean) {
+        pages.remove(cover)
+        if (on) pages.add(cover)
+    }
+
+    /** Chooses where the cover goes from or to: where a move sets out, and kept if a finger catches it on the way. */
+    private fun setsOut() {
+        if (progress.value > 0f && progress.value < 1f) return
+        val cover = sleeveOf
+        page = if (cover == null) null else pages.lastOrNull { it.front }?.takeIf { it.holds(cover) }
+    }
 
     /** The panel the player opens on (the lyrics widget's tap, a jam strip's); the player takes it and clears it. */
     var panelAsked by mutableStateOf<Panel?>(null)
@@ -144,6 +168,7 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
      */
     suspend fun backBy(progress: Float) {
         val eased = 1f - (1f - progress.coerceIn(0f, 1f)).let { it * it }
+        setsOut()
         this.progress.snapTo(1f - BACK_TRAVEL * eased)
     }
 
@@ -156,6 +181,7 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
 
     /** A drag begins. */
     fun dragStart() {
+        setsOut()
         from = if (progress.value > 0.5f) 1f else 0f
     }
 
@@ -173,6 +199,7 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
     /** Goes to [target] (1 open, 0 put away), carrying on at [speed], in sheets a second towards opening; 0 from rest. */
     private fun settle(target: Float, speed: Float) {
         isOpen = target == 1f
+        setsOut()
         val closing = target == 0f
         scope.launch {
             if (speed != 0f) {
@@ -191,6 +218,37 @@ class PlayerSheet(private val scope: CoroutineScope, startOpen: Boolean = false)
         }
     }
 
+}
+
+/**
+ * A cover by its picture's id and the album it is of, null where it is no album's. A server may name an album's
+ * cover and its songs' differently, so covers of one album are the same too.
+ */
+data class CoverOf(val album: dev.nori.music.ffi.model.ItemKey?, val cover: String?) {
+    infix fun same(other: CoverOf): Boolean = cover != null && cover == other.cover || album != null && album == other.album
+}
+
+/** A headed page's cover as it stands on screen. */
+class PageCover {
+    var of = CoverOf(null, null)
+
+    /** The picture's box at the page's top in root coordinates, and the share of it over the page's words. */
+    var box by mutableStateOf(Rect.Zero)
+    var words = 1f
+
+    /** The page the stack shows or is going to. */
+    var front = false
+
+    /** How far of its height the page has scrolled the picture. */
+    var scrolled: () -> Float = { 0f }
+
+    /** The page shows [cover], and it is in view. */
+    fun holds(cover: CoverOf): Boolean = box.height > 0f && scrolled() < MOST_SCROLLED && of same cover
+
+    private companion object {
+        /** Scrolled further than this, too little of the cover is left to come out of. */
+        const val MOST_SCROLLED = 0.6f
+    }
 }
 
 /** Where the mini player stands: along the bottom, or on its side down the right or the left edge. */

@@ -456,9 +456,13 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         val sleeveOnTop = !LocalWide.current
         PlayerBarIcons(live) { sleeveOnTop }
         val across = LocalWide.current
-        val flies = !across && sheet.miniCover != Rect.Zero &&
+        val flies = !across && (sheet.miniCover != Rect.Zero || sheet.page != null) &&
             (panel == Panel.ART && sleeve != null || panel == Panel.LYRICS && sheet.panelCover != Rect.Zero)
-        androidx.compose.runtime.SideEffect { sheet.fliesCover = flies }
+        val sleeveOf = state.current?.takeIf { !across && panel == Panel.ART && sleeve != null }?.let { s -> CoverOf(s.albumId?.let { dev.nori.music.ffi.model.ItemKey(s.source, it) }, s.coverArt) }
+        androidx.compose.runtime.SideEffect {
+            sheet.fliesCover = flies
+            sheet.sleeveOf = sleeveOf
+        }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val sheetRadius = with(density) { 14.dp.toPx() }
         val sheetCorners = remember { CornerShapes() }
@@ -526,7 +530,8 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
             }
             // Layer 1: the single cover in flight at full opacity, moving with the shelf so SoftSleeve's
             // blur band stays aligned behind the sliding title while the mini player hides its own copy.
-            if (panel == Panel.ART && !across) FlyingCover(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
+            if (panel == Panel.ART && !across && sheet.page != null) PageFlight(sheet, sheet.page!!, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
+            else if (panel == Panel.ART && !across) FlyingCover(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
             else if (panel == Panel.LYRICS && !across) FlyingThumb(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW))
             // Layer 2: panels and controls, sliding with the shelf above the cover so the title stays
             // sharp over the sleeve's soft bottom.
@@ -619,7 +624,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 ) {
                     // While the sheet moves, the cover on screen is FlyingCover's; this one takes over
                     // the moment the sheet arrives, in exactly the same place.
-                    Box(Modifier.graphicsLayer { alpha = if (across || !sheet.panelFlight && (sheet.progress.value >= 1f || sheet.miniCover == Rect.Zero)) 1f else 0f }) {
+                    Box(Modifier.graphicsLayer { alpha = if (across || !sheet.panelFlight && (sheet.progress.value >= 1f || sheet.miniCover == Rect.Zero && sheet.page == null)) 1f else 0f }) {
                         val previousSong = state.queue.getOrNull(state.previousIndex)
                         val nextSong = state.queue.getOrNull(state.nextIndex)
                         Artwork(
@@ -1553,6 +1558,65 @@ private fun FlyingCover(sheet: PlayerSheet, rowUrl: String?, art: SleeveArt, sle
                 SleeveImage(art, Modifier.fillMaxSize(), plate = false)
                 motion?.let { MotionStill(it, dressed::read) }
                 SleeveShade(dressed)
+            }
+        }
+    }
+}
+
+/** The box and the square of a cover [t] of the way from the page's ([page], its picture lagging [lag] pixels behind) to the [sleeve], in root coordinates. */
+internal fun pageFlight(t: Float, page: Rect, lag: Float, sleeve: Rect): Pair<Rect, Rect> {
+    fun mix(a: Float, b: Float) = a + (b - a) * t
+    val top = mix(page.top, sleeve.top)
+    val box = Rect(sleeve.left, top, sleeve.right, top + mix(page.height, sleeve.height))
+    // The page's picture is a square as tall as its box, cropped at the sides as the sleeve's is.
+    val side = mix(page.height, sleeve.height)
+    val at = mix(page.top + lag, sleeve.top)
+    return box to Rect(sleeve.center.x - side / 2f, at, sleeve.center.x + side / 2f, at + side)
+}
+
+/**
+ * The cover between the page under the player and the sleeve. The page already shows it, so it stays where it is
+ * and grows, whole and never dimmed, while the player's page and controls come up under and over it.
+ *
+ * As in [FlyingCover] the picture is laid out once and only moved and grown. The soft foot goes with it here: it stands
+ * where the page's does at the one end and where the sleeve's does at the other.
+ */
+@Composable
+private fun PageFlight(sheet: PlayerSheet, page: PageCover, rowUrl: String?, art: SleeveArt, sleeve: Rect?, motion: SleeveMotion?) {
+    if (sleeve == null) return
+    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value > 0f && sheet.progress.value < 1f } }
+    val side = with(androidx.compose.ui.platform.LocalDensity.current) { sleeve.height.toDp() }
+    val whole = FloatReader { 1f }
+    // The page's picture lags its scroll by this share of it (HeroPage).
+    fun at() = pageFlight(sheet.progress.value.coerceIn(0f, 1f), page.box, page.scrolled() * page.box.height * 0.4f, sleeve)
+    Box(
+        Modifier.fillMaxSize()
+            // Scrolled, the page's own is paler.
+            .graphicsLayer { alpha = if (page.scrolled() > 0f) smooth(sheet.progress.value, 0f, 0.1f) else 1f }
+            .drawWithContent {
+                if (!flying) return@drawWithContent
+                // The page's words stand over its cover: the flight leaves them alone at first, the same cover being under them.
+                val (box, _) = at()
+                clipRect(bottom = box.top + box.height * (page.words + (1f - page.words) * smooth(sheet.progress.value, 0f, 0.3f))) { this@drawWithContent.drawContent() }
+            },
+    ) {
+        SoftSleeve(Modifier.over(sleeve), sleeve = { val (box, _) = at(); box.bottom - sleeve.top to box.height }) {
+            Box(
+                Modifier.requiredSize(side).align(Alignment.TopStart).graphicsLayer {
+                    val (_, square) = at()
+                    val k = square.height / sleeve.height
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    scaleX = k; scaleY = k
+                    // Layout has centered the square on the sleeve, as for FlyingCover.
+                    translationX = square.left - sleeve.left - (sleeve.width - size.width) / 2f
+                    translationY = square.top - sleeve.top
+                },
+            ) {
+                Box(Modifier.fillMaxSize().drawBehind { drawRect(art.plate) })
+                if (art.current == null) Cover(rowUrl, 0.dp, Modifier.fillMaxSize(), radius = 0.dp, plate = false)
+                SleeveImage(art, Modifier.fillMaxSize(), plate = false)
+                motion?.let { MotionStill(it, whole::read) }
+                SleeveShade(whole)
             }
         }
     }

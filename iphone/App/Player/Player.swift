@@ -35,7 +35,7 @@ struct Player: View {
             ZStack(alignment: .topLeading) {
                 // The page rises first, then the cover on its own way at full strength, then the words and controls.
                 DeckPage(place: place).modifier(Shelf())
-                if panel == .lyrics, !wide { FlyingThumb(song: song) } else { FlyingCover(place: place).modifier(Shelf(solid: true)) }
+                if panel == .lyrics, !wide { FlyingThumb(song: song) } else if let page = PlayerSheet.shared.page { PageFlight(place: place, page: page) } else { FlyingCover(place: place).modifier(Shelf(solid: true)) }
                 ZStack(alignment: .topLeading) {
                     if wide { across(song, now, place, size, safe) } else { upright(song, now, place, size, safe) }
                 }
@@ -45,6 +45,7 @@ struct Player: View {
             .background { LoopDirector(art: panel == .art && !flying) }
             .onChange(of: place, initial: true) { deck.placed(place) }
             .onChange(of: panel == .queue || wide, initial: true) { PlayerSheet.shared.fliesCover = !(panel == .queue || wide) }
+            .onChange(of: panel == .art && !wide, initial: true) { PlayerSheet.shared.meetsPage = panel == .art && !wide }
         }
         // A name typed in a sheet over the player leaves it where it is.
         .ignoresSafeArea(.keyboard)

@@ -3,11 +3,14 @@ package dev.nori.music.app.ui
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
+import dev.nori.music.ffi.model.ItemKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -156,5 +159,50 @@ class SheetSpeedTest {
             assertTrue("$layout: still ${(horizontalLeft * 100).toInt()}% across at t=0.1", horizontalLeft < 0.1f)
             assertTrue("$layout: still ${(sizeLeft * 100).toInt()}% grown at t=0.1", sizeLeft < 0.06f)
         }
+    }
+
+    @Test fun `a page's own cover stays where it is, only grows and lands on the sleeve as drawn`() {
+        // An album page's picture on a 1080 x 2340 phone, at rest and scrolled a little, and the sleeve above the screen's top.
+        val sleeve = Rect(0f, -27f, 1080f, 1080f / 0.56f - 27f)
+        for (scrolled in listOf(0f, 120f, 600f)) {
+            val page = Rect(0f, -scrolled, 1080f, 1201f - scrolled)
+            val lag = scrolled * 0.4f
+            val (box, square) = pageFlight(0f, page, lag, sleeve)
+            assertEquals("the page's box", page, box)
+            assertEquals("the page's picture, as wide as it is tall", Rect(540f - 1201f / 2f, lag - scrolled, 540f + 1201f / 2f, lag - scrolled + 1201f), square)
+            var last = square
+            for (step in 1..100) {
+                val (_, now) = pageFlight(step / 100f, page, lag, sleeve)
+                assertTrue("only grows", now.height >= last.height)
+                assertTrue("reaches both sides", now.left <= 0f && now.right >= 1080f)
+                last = now
+            }
+            assertEquals("the sleeve's square", Rect(540f - sleeve.height / 2f, sleeve.top, 540f + sleeve.height / 2f, sleeve.bottom), last)
+        }
+    }
+
+    @Test fun `the player's cover comes out of the page in front while it shows the same one`() {
+        val sheet = PlayerSheet(CoroutineScope(Dispatchers.Unconfined))
+        fun album(id: String, server: String? = "home") = ItemKey(server, id)
+        val song = CoverOf(album("al-1"), "mf-1")
+        fun page(album: ItemKey?, cover: String?, down: Float = 0f, shown: Boolean = true) = PageCover().apply {
+            of = CoverOf(album, cover); box = Rect(0f, 0f, 1080f, 1201f); front = shown; scrolled = { down }
+        }
+        fun from(page: PageCover, playing: CoverOf? = song): PageCover? {
+            sheet.sleeveOf = playing
+            sheet.stands(page, true)
+            sheet.dragStart()
+            sheet.stands(page, false)
+            return sheet.page
+        }
+        assertNotNull("the song's album, named another way by the server", from(page(album("al-1"), "al-1")))
+        assertNotNull("a playlist with that very cover", from(page(null, "mf-1")))
+        assertNull("another album", from(page(album("al-2"), "al-2")))
+        assertNull("another server's album of the same id", from(page(album("al-1", "work"), "al-1")))
+        assertNotNull("scrolled, the cover still in view", from(page(album("al-1"), "al-1", down = 0.4f)))
+        assertNull("scrolled out of sight", from(page(album("al-1"), "al-1", down = 0.8f)))
+        assertNull("a page under the one in front", from(page(album("al-1"), "al-1", shown = false)))
+        assertNull("lyrics or the queue instead of the sleeve", from(page(album("al-1"), "al-1"), playing = null))
+        assertNull("a page with no picture and a song with none", from(page(null, null), CoverOf(null, null)))
     }
 }
