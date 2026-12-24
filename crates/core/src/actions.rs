@@ -11,6 +11,17 @@ use crate::{Album, Core, ItemKey, Keyed, Song};
 
 pub use nori_queue::actions::*;
 
+/// How long a song rests before the library's Shuffle would sooner play it than another.
+const RESTS_MS: i64 = 3 * 86_400_000;
+
+/// The songs list's Shuffle: `songs` as they play, and what a queue of them is played from.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ShuffledSongs {
+    pub songs: Vec<Song>,
+    pub from: crate::PageOrigin,
+}
+
 impl Client {
     /// Song `id` of this client's source as the queue or the downloads keep it.
     pub(crate) fn stored_song_of(&self, id: &str) -> Option<Song> {
@@ -67,6 +78,32 @@ impl Client {
     pub async fn shuffle_library(&self, albums: bool) -> NetResult<(Vec<Song>, crate::PageOrigin)> {
         let (songs, kind) = if albums { (self.shuffle_albums().await?, crate::OriginKind::ShuffleAlbums) } else { (self.shuffle_all().await?, crate::OriginKind::ShuffleSongs) };
         Ok((songs, crate::PageOrigin::new(kind, "")))
+    }
+
+    /// Up to `count` songs of the whole library, none `left_out`, those not heard lately first choice. None
+    /// when the offline index can't say: not whole yet, or a source keeps none, or in offline mode, where
+    /// only what is on the device plays.
+    pub(crate) fn library_draw(&self, count: usize, left_out: &HashSet<ItemKey>) -> Option<Vec<Song>> {
+        if self.offline_mode() || !self.core.index_whole() {
+            return None;
+        }
+        let drawn = self.core.songs_drawn(("", false), false, &Default::default(), left_out, count * 3, crate::autofill::seed_now());
+        drawn.ok().filter(|d| !d.is_empty()).map(|d| self.rested_first(d, count))
+    }
+
+    /// `count` of `songs`, shuffled with artists and albums apart; songs heard in the last days only where
+    /// too few others are left.
+    fn rested_first(&self, songs: Vec<Song>, count: usize) -> Vec<Song> {
+        let since = crate::db::now_ms() - RESTS_MS;
+        let heard = nori_library::history::heard_since(&self.core.db.lock(), since).unwrap_or_default();
+        let lately = |s: &Song| heard.contains(&s.key()) || s.played.as_deref().is_some_and(|p| crate::db::iso_ms(p) >= since);
+        let mut songs = nori_library::mixes::weighted_shuffle(songs, crate::autofill::seed_now());
+        if songs.len() > count {
+            songs.sort_by_key(lately);
+            songs.truncate(count);
+            songs = nori_library::mixes::weighted_shuffle(songs, crate::autofill::seed_now());
+        }
+        songs
     }
 }
 
@@ -131,6 +168,17 @@ impl Client {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
+    /// The songs list's Shuffle: random songs of those `starred_only` and `filter` keep; the library's
+    /// ([`Client::shuffle_library`]), which refills follow, when nothing narrows the list.
+    pub async fn shuffle_listed(&self, starred_only: bool, filter: crate::browse::LibraryFilter) -> NetResult<ShuffledSongs> {
+        if (!starred_only && filter.is_empty() && !filter.finds()) || !self.core.rules().indexed {
+            let (songs, from) = self.shuffle_library(false).await?;
+            return Ok(ShuffledSongs { songs, from });
+        }
+        let drawn = self.core.songs_drawn(("", false), starred_only, &filter, &HashSet::new(), SHUFFLE_LIST, crate::autofill::seed_now())?;
+        Ok(ShuffledSongs { songs: self.rested_first(drawn, SHUFFLE_LIST), from: crate::PageOrigin::new(crate::OriginKind::Songs, "") })
+    }
+
     /// A radio from song `id`: the song, then songs drawn near it ([`Client::near`]): one by each artist
     /// the sources find like it while there are enough, filled up from what surrounds it in the index.
     /// Random songs of its genre when nothing is near.
@@ -200,6 +248,9 @@ impl Client {
 
     /// Random library songs.
     pub async fn shuffle_all(&self) -> NetResult<Vec<Song>> {
+        if let Some(songs) = self.library_draw(SHUFFLE_ALL as usize, &HashSet::new()) {
+            return Ok(songs);
+        }
         let mut songs = self.songs(Read::RandomSongs { size: SHUFFLE_ALL, genre: None }).await?;
         songs.retain(|s| !s.is_provider());
         Ok(songs)
@@ -386,5 +437,80 @@ pub(crate) mod tests {
         let asked = fake.asked();
         assert!(asked[0].contains("getAlbumList2") && asked[0].contains("type=random"), "{asked:?}");
         assert_eq!(asked.len(), 2, "{asked:?}");
+    }
+
+    /// 300 songs by 30 artists, half of them jazz, named so that the list by artist starts with ten of "A00".
+    fn big_library(c: &Client) -> Vec<Song> {
+        let songs: Vec<Song> = (0..300).map(|i| Song {
+            id: format!("s{i:03}"),
+            title: format!("T{i:03}"),
+            artist: format!("A{:02}", i / 10),
+            artist_id: Some(format!("a{:02}", i / 10)),
+            genre: Some(if i % 2 == 0 { "Jazz" } else { "Rock" }.into()),
+            ..Default::default()
+        }).collect();
+        db::index(&mut c.core.db.lock(), &[], &[], &songs).unwrap();
+        songs
+    }
+
+    /// A tap on the songs list queues the rows read so far; shuffled, songs of the whole list join them,
+    /// as the list was filtered.
+    #[test]
+    fn a_shuffled_songs_list_reaches_all_of_it() {
+        use crate::browse::LibraryFilter;
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        big_library(&c);
+        let start = |filter: LibraryFilter| {
+            let rows = c.core.songs_filtered("ARTIST".into(), false, false, filter, 0).unwrap();
+            assert!(!rows.exhausted || rows.songs.len() < 200);
+            c.core.session.register(rows.songs.clone());
+            c.core.session.set(rows.songs.iter().map(Keyed::key).collect(), Some(3), false, Some(crate::PageOrigin::new(crate::OriginKind::Songs, "")));
+            rows.songs.len()
+        };
+        assert_eq!(start(LibraryFilter::default()), 200);
+        assert!(c.core.session.shuffle(true).follows);
+        assert_eq!(block(c.queue_follow()).unwrap().edit.songs.len(), 100);
+        let queued = c.core.session.snapshot().1;
+        assert_eq!(queued.iter().collect::<HashSet<_>>().len(), 300, "every song once");
+        assert_eq!(c.core.session.playlist(|p| p.current()), Some(3), "the song playing goes on");
+
+        // Kept over a restart, whichever song went first meanwhile.
+        assert_eq!(start(LibraryFilter::default()), 200);
+        c.core.session.remove(0, 1);
+        c.core.queue_save(&c.core.queue_taken(None), 0).unwrap();
+        c.core.session.set(Vec::new(), None, false, None);
+        let q = c.core.load_queue().unwrap();
+        c.core.session.set(q.songs.iter().map(Keyed::key).collect(), Some(q.index), false, q.origin);
+        assert!(c.core.session.shuffle(true).follows, "restored");
+        assert_eq!(block(c.queue_follow()).unwrap().edit.songs.len(), 101);
+
+        assert_eq!(start(LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }), 150);
+        assert!(!c.core.session.shuffle(true).follows, "all of the filtered list is queued");
+    }
+
+    /// The songs list's Shuffle plays only what its filter keeps; with none it is the library's, from the
+    /// index once that is whole, sooner songs not heard in the last days.
+    #[test]
+    fn shuffle_keeps_to_the_filter_and_rests_songs() {
+        use crate::browse::LibraryFilter;
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let songs = big_library(&c);
+        let jazz = block(c.shuffle_listed(false, LibraryFilter { genre: Some("Jazz".into()), ..Default::default() })).unwrap();
+        assert_eq!((jazz.songs.len(), jazz.from.kind), (150, crate::OriginKind::Songs));
+        assert!(jazz.songs.iter().all(|s| s.genre.as_deref() == Some("Jazz")));
+        assert!(jazz.songs.windows(2).all(|w| w[0].artist != w[1].artist));
+        assert!(fake.asked().is_empty());
+
+        // The index still being filled holds only the start of the library: the server is asked.
+        fake.answer(&songs_json("randomSongs", &["x"]));
+        assert_eq!(block(c.shuffle_listed(false, LibraryFilter::default())).unwrap().songs.len(), 1);
+
+        c.core.kv_put("index.synced_state", "1");
+        for s in &songs[..100] {
+            crate::history::record(&mut c.core.db.lock(), s, db::now_ms() - 3_600_000, 200_000, 0, db::now_ms()).unwrap();
+        }
+        let all = block(c.shuffle_listed(false, LibraryFilter::default())).unwrap();
+        assert_eq!((all.songs.len(), all.from.kind, fake.asked().len()), (200, crate::OriginKind::ShuffleSongs, 1));
+        assert!(all.songs.iter().all(|s| s.id.as_str() >= "s100"), "200 songs rested");
     }
 }

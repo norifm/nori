@@ -290,6 +290,8 @@ class Library(
     suspend fun playlistSongs(playlist: Playlist): List<Song> = withContext(Dispatchers.IO) { lifted { client.playlistSongsAt(playlist.id, dev.nori.music.ffi.playlistAt(playlist)) } }
 
     suspend fun shuffleAll(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAll() } }
+    /** The songs list's Shuffle: random songs of those [starredOnly] and [filter] keep, and what they play from (the core's `shuffle_listed`). */
+    suspend fun shuffleListed(starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter) = withContext(Dispatchers.IO) { lifted { client.shuffleListed(starredOnly, filter) } }
     suspend fun shuffleAlbums(): List<Song> = withContext(Dispatchers.IO) { lifted { client.shuffleAlbums() } }
 
     suspend fun smartPlaylists() = withContext(Dispatchers.IO) { core.smartList() }

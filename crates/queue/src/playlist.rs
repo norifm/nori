@@ -20,13 +20,15 @@ pub(crate) struct Queue {
     /// unchanged ones.
     window: (Vec<ItemKey>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
-    origin: Option<PageOrigin>,
+    pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
-    origin_gen: u32,
+    pub(crate) origin_gen: u32,
     /// When the song an undo would put back was taken out, ms (`undo.rs`).
     pub(crate) taken_at: Option<i64>,
     /// The page the queue waits on for the rest of its songs (`follow.rs`).
     pub(crate) follows: Option<crate::follow::Follow>,
+    /// The songs list whose first rows the queue holds, until it follows it (`follow.rs`).
+    pub(crate) from_list: Option<crate::follow::SongList>,
     /// The pages shown before all their songs came, and how far.
     pub(crate) pages: crate::follow::Pages,
     /// The list last read by [`Session::view_for`].
@@ -63,11 +65,12 @@ impl Queue {
         self.origin.as_ref().is_some_and(|o| o.kind == nori_model::OriginKind::Jam)
     }
 
-    /// A new queue of `given` songs, from page `origin`: it follows the page while the rest of its songs
+    /// A new queue of songs `ids`, from page `origin`: it follows the page while the rest of its songs
     /// are still coming.
-    fn set_origin(&mut self, origin: Option<PageOrigin>, given: usize) {
+    fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
-        self.follows = self.pages.follow(origin.as_ref(), given, self.origin_gen);
+        self.follows = self.pages.follow(origin.as_ref(), ids.len(), self.origin_gen);
+        self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
     }
 
@@ -208,10 +211,10 @@ impl Session {
         f(&self.queue.lock().list)
     }
 
-    /// Lends the queue and the page it was started from to `f`.
-    pub fn playing_from<R>(&self, f: impl FnOnce(&Playlist, Option<&PageOrigin>) -> R) -> R {
+    /// Lends the queue, the page it was started from and the songs list it is to follow to `f`.
+    pub fn playing_from<R>(&self, f: impl FnOnce(&Playlist, Option<&PageOrigin>, Option<&crate::follow::SongList>) -> R) -> R {
         let q = self.queue.lock();
-        f(&q.list, q.origin.as_ref())
+        f(&q.list, q.origin.as_ref(), q.to_follow())
     }
 
     /// The page the queue was started from, if any; saved with the queue (`Core::playlist_save`).
@@ -239,7 +242,9 @@ impl Session {
     /// A queue that may have started shuffling, landed at `at`: a plugin may order it instead.
     fn shuffled(&self, at: Option<usize>) -> QueueChange {
         self.decide_shuffle();
-        self.queue.lock().change(at)
+        let mut q = self.queue.lock();
+        q.follow_list();
+        q.change(at)
     }
 
     fn edit(&self, f: impl FnOnce(&mut Playlist) -> Option<usize>) -> QueueChange {
@@ -435,7 +440,7 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set"))]
     pub fn set(&self, ids: Vec<ItemKey>, start: Option<u32>, shuffle: bool, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(origin, ids.len());
+        q.set_origin(origin, &ids);
         let at = q.list.set(ids, start.map(|s| s as usize), shuffle, seed());
         drop(q);
         self.shuffled(at)
@@ -447,7 +452,7 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set_shuffled"))]
     pub fn set_shuffled(&self, ids: Vec<ItemKey>, order: Vec<u32>, start: Option<u32>, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(origin, ids.len());
+        q.set_origin(origin, &ids);
         let start = start.or(order.first().copied()).map_or(0, |i| i as usize);
         let at = q.list.set_in_order(ids, start, order.into_iter().map(|i| i as usize).collect(), seed());
         drop(q);
@@ -462,9 +467,10 @@ impl Session {
         let mut q = self.queue.lock();
         let marks = marks.unwrap_or_default();
         let hands = queue_saved_hands(ids.len() as u32, marks.queued, marks.auto);
-        q.set_origin(marks.origin, ids.len());
+        q.set_origin(marks.origin, &ids);
         // The queue is the one handed: nothing of its page joins it here.
         q.follows = None;
+        q.from_list = None;
         let at = match (shuffle, order) {
             (true, Some(order)) => q.list.set_in_order(ids, index as usize, order.into_iter().map(|i| i as usize).collect(), seed()),
             (true, None) => q.list.set(ids, None, true, seed()),

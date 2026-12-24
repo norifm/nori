@@ -50,6 +50,9 @@ impl Client {
     /// queue started meanwhile, or the page could not be read.
     pub async fn queue_follow(&self) -> Option<crate::follow::Followed> {
         let follow = self.core.session.follows()?;
+        if let Some(list) = &follow.list {
+            return self.follow_list(&follow, list);
+        }
         let read = crate::cache_policy::Read::PlaylistById { id: follow.origin.id.clone() };
         let whole = match follow.origin.source.as_deref() {
             None => self.read_whole(read).await,
@@ -62,6 +65,22 @@ impl Client {
             Ok(page) => self.core.session.follow_landed(&follow, page.songs()),
             Err(_) => {
                 self.core.session.follow_dropped(&follow);
+                None
+            }
+        }
+    }
+}
+
+impl Client {
+    /// A shuffled queue of the songs list's first rows takes songs drawn from all of the list
+    /// ([`nori_queue::follow::SongList`]), so its shuffle isn't one of neighbors in the list's order.
+    fn follow_list(&self, follow: &crate::follow::Follow, list: &crate::follow::SongList) -> Option<crate::follow::Followed> {
+        let queued = self.core.session.snapshot().1.into_iter().collect();
+        match self.core.songs_drawn((&list.sort, list.reversed), list.starred_only, &list.filter, &queued, crate::actions::SHUFFLE_LIST, crate::autofill::seed_now()) {
+            Ok(songs) => self.core.session.follow_joined(follow, songs),
+            Err(e) => {
+                crate::alog::info(&format!("shuffle: the songs list could not be read: {e}"));
+                self.core.session.follow_dropped(follow);
                 None
             }
         }

@@ -11,7 +11,7 @@ import { held, heldPicture } from "./heldCover";
 import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
-import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
+import type { Kept, LibraryFilter, LyricsNow, Now, Song, Whole } from "./types";
 
 /** Where the song was at a moment of the page's clock, and how fast it runs on from there (0: it holds). */
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
@@ -234,9 +234,9 @@ class Player {
     return this.command("queue_whole", [kind, id, next, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
-  /** The Library's Shuffle: random albums, each whole, or random songs. */
-  shuffleLibrary(albums: boolean) {
-    return this.command("shuffle_library", [albums], true, W.nothingToPlay);
+  /** The Library's Shuffle: random albums, each whole, or random songs of those the songs list keeps (`listed`). */
+  shuffleLibrary(listed?: { favorites: boolean; filter: LibraryFilter }) {
+    return this.command("shuffle_library", [listed ? JSON.stringify(listed) : null], true, W.nothingToPlay);
   }
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */

@@ -647,7 +647,18 @@ fn the_library_has_its_places_and_orders() {
     a.go(View::Albums);
     key(&mut a, KeyCode::Char('g'));
     key(&mut a, KeyCode::Enter);
-    assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleLibrary { albums: true }));
+    assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleAlbums));
+    // The songs list's shuffles what the list keeps.
+    a.go(View::Songs);
+    a.library.lists.songs_favorites = true;
+    let filter = nori_core::browse::LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
+    a.library.lists.songs_filter = filter.clone();
+    key(&mut a, KeyCode::Char('g'));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::ShuffleSongs { starred: true, filter }));
+    a.library.lists.songs_favorites = false;
+    a.library.lists.songs_filter = Default::default();
+    a.go(View::Albums);
     // S: the next of the core's orders, kept, read again; Artist is a shelf per artist.
     let order = |sort| nori_core::browse::AlbumOrder { sort, reversed: false };
     let orders: Vec<nori_core::browse::AlbumSort> = nori_core::browse::album_sorts();

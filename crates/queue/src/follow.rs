@@ -2,10 +2,15 @@
 //! request). The songs shown so far play at once; the rest join the queue once the page is whole
 //! (`Client::queue_follow` reads it). A page's read marks here how far it has shown the page
 //! ([`Session::page_listed`]).
+//!
+//! The songs list is read a page at a time as it is scrolled, so a queue started from it holds only the
+//! rows read so far, neighbors in the list's order. Played in order that is enough; shuffled, the queue
+//! follows the list ([`SongList`]) and songs from all of it join.
 
 use std::collections::HashMap;
 
-use nori_model::{Keyed, PageOrigin, Song};
+use nori_library::browse::LibraryFilter;
+use nori_model::{ItemKey, Keyed, OriginKind, PageOrigin, Song};
 
 use crate::playlist::QueueEdit;
 use crate::Session;
@@ -19,6 +24,23 @@ pub enum Listed {
     Whole(usize),
 }
 
+/// A songs list as it was asked for, from its first page on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SongList {
+    /// Its first page's first song and last, with that one's place: they tell a queue of its rows from
+    /// any other.
+    pub first: ItemKey,
+    pub last: (usize, ItemKey),
+    /// The list's order, by name (`song_sorts`), and whether it is turned around.
+    pub sort: String,
+    pub reversed: bool,
+    pub starred_only: bool,
+    pub filter: LibraryFilter,
+}
+
+/// Songs lists remembered: a screen or two of them, each perhaps listed again since.
+const LISTS: usize = 8;
+
 /// The page a queue was started from while its songs were still coming: the queue was given the first
 /// `given` of them and waits for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,22 +49,34 @@ pub struct Follow {
     given: usize,
     /// The queue it belongs to (its `origin_gen`): a queue started since follows nothing of it.
     queue: u32,
+    /// The songs list it was started from, when it is one: songs from all of it join the shuffled queue.
+    pub list: Option<SongList>,
 }
 
 /// The pages shown before all their songs came, and how far.
 #[derive(Default)]
-pub(crate) struct Pages(HashMap<PageOrigin, Listed>);
+pub(crate) struct Pages {
+    listed: HashMap<PageOrigin, Listed>,
+    /// The songs lists shown lately, the latest last.
+    lists: Vec<SongList>,
+}
 
 impl Pages {
     /// What a queue of `given` songs, numbered `queue`, follows of page `origin`: the page as shown lists
     /// only its first songs, or fewer than came since (Play pressed as the rest arrived).
     pub(crate) fn follow(&self, origin: Option<&PageOrigin>, given: usize, queue: u32) -> Option<Follow> {
         let origin = origin?;
-        let more = match self.0.get(origin)? {
+        let more = match self.listed.get(origin)? {
             Listed::Partly => true,
             Listed::Whole(n) => given < *n,
         };
-        more.then(|| Follow { origin: origin.clone(), given, queue })
+        more.then(|| Follow { origin: origin.clone(), given, queue, list: None })
+    }
+
+    /// The songs list a queue of `ids`, from page `origin`, holds the first rows of.
+    pub(crate) fn list(&self, origin: Option<&PageOrigin>, ids: &[ItemKey]) -> Option<SongList> {
+        origin.filter(|o| o.kind == OriginKind::Songs)?;
+        self.lists.iter().rev().find(|l| ids.first() == Some(&l.first) && ids.get(l.last.0) == Some(&l.last.1)).cloned()
     }
 }
 
@@ -59,7 +93,17 @@ pub struct Followed {
 impl Session {
     /// A read showed page `origin` as far as `listed`.
     pub fn page_listed(&self, origin: PageOrigin, listed: Listed) {
-        self.queue.lock().pages.0.insert(origin, listed);
+        self.queue.lock().pages.listed.insert(origin, listed);
+    }
+
+    /// The songs list `list` was shown, from its start.
+    pub fn songs_listed(&self, list: SongList) {
+        let lists = &mut self.queue.lock().pages.lists;
+        lists.retain(|l| *l != list);
+        if lists.len() == LISTS {
+            lists.remove(0);
+        }
+        lists.push(list);
     }
 
     /// The page the queue waits on for the rest of its songs.
@@ -71,7 +115,11 @@ impl Session {
     /// order, or shuffled in among the songs not played yet), unless another queue started meanwhile. None
     /// when nothing joined.
     pub fn follow_landed(&self, follow: &Follow, songs: Vec<Song>) -> Option<Followed> {
-        let rest: Vec<Song> = songs.into_iter().skip(follow.given).collect();
+        self.follow_joined(follow, songs.into_iter().skip(follow.given).collect())
+    }
+
+    /// [`Session::follow_landed`] with only the songs to join, `rest`.
+    pub fn follow_joined(&self, follow: &Follow, rest: Vec<Song>) -> Option<Followed> {
         let mut q = self.queue.lock();
         if q.follows.as_ref() != Some(follow) {
             return None;
@@ -92,6 +140,23 @@ impl Session {
         let mut q = self.queue.lock();
         if q.follows.as_ref() == Some(follow) {
             q.follows = None;
+        }
+    }
+}
+
+impl crate::playlist::Queue {
+    /// The songs list the queue is to follow once shuffled, or follows and has no songs of yet: saved with it.
+    pub(crate) fn to_follow(&self) -> Option<&SongList> {
+        self.from_list.as_ref().or_else(|| self.follows.as_ref()?.list.as_ref())
+    }
+
+    /// A shuffled queue of a songs list's first rows follows the list, once: its shuffle is to reach all of it.
+    pub(crate) fn follow_list(&mut self) {
+        if self.follows.is_some() || self.list.shuffle_order().is_none() {
+            return;
+        }
+        if let (Some(list), Some(origin)) = (self.from_list.take(), self.origin.clone()) {
+            self.follows = Some(Follow { origin, given: 0, queue: self.origin_gen, list: Some(list) });
         }
     }
 }
@@ -174,5 +239,34 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort();
         assert_eq!(sorted, [0, 1, 2, 3, 4]);
+    }
+
+    fn listed(s: &Session, first: &str, last: (usize, &str)) -> SongList {
+        let list = SongList { first: ItemKey::own(first), last: (last.0, ItemKey::own(last.1)), sort: "ARTIST".into(), reversed: false, starred_only: false, filter: LibraryFilter::default() };
+        s.songs_listed(list.clone());
+        list
+    }
+
+    /// The songs list's first rows, shuffled as they start or later, wait for songs of the whole list.
+    #[test]
+    fn a_shuffled_queue_of_the_songs_list_follows_the_list() {
+        let songs_page = || Some(PageOrigin::new(OriginKind::Songs, ""));
+        let s = Session::default();
+        let list_shown = listed(&s, "a", (1, "b"));
+        assert!(s.set(ids(&["a", "b", "c"]), Some(1), true, songs_page()).follows, "shuffle was on");
+        assert_eq!(s.follows().unwrap().list, Some(list_shown.clone()));
+
+        assert!(!s.set(ids(&["a", "b", "c"]), Some(1), false, songs_page()).follows, "in order, its rows are enough");
+        assert!(s.shuffle(true).follows, "shuffled later");
+        let follow = s.follows().unwrap();
+        s.follow_joined(&follow, songs(&["y", "z"])).unwrap();
+        assert_eq!(list(&s), ["a", "b", "c", "y", "z"]);
+        assert_eq!(s.playlist(|p| p.current()), Some(1), "the song playing stays");
+        s.shuffle(false);
+        assert!(!s.shuffle(true).follows, "once");
+
+        assert!(!s.set(ids(&["b", "c"]), Some(0), true, songs_page()).follows, "rows of no list shown");
+        assert!(!s.set(ids(&["a", "c"]), Some(0), true, songs_page()).follows, "another list of songs, a decade's, starting alike");
+        assert!(!s.set(ids(&["a", "b"]), Some(0), true, Some(page())).follows, "another page's queue");
     }
 }

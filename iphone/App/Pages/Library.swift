@@ -454,7 +454,7 @@ struct LibraryPage: View {
     }
 
     private func shuffle(albums: Bool) {
-        off({ takeAction(nori_ios_shuffle_library(albums ? 1 : 0)) }) { (r: Result<Bool, BridgeFailure>) in
+        off({ takeAction(albums ? nori_ios_shuffle_library(1) : nori_ios_shuffle_listed()) }) { (r: Result<Bool, BridgeFailure>) in
             switch r {
             case .success(let any): if !any, let words = Say.note(NORI_NOTE_NOTHING_TO_PLAY, 0) { Nori.shared.say(words) }
             case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotLoadSongs))

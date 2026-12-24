@@ -509,10 +509,15 @@ impl Core {
         let (stored, len) = (q.stored(), q.songs.len());
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
+        let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
         let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
         // A song whose row did not read has no id. A group's member removed since: its songs can no longer play.
         let q = queue_without(saved, |s| s.id.is_empty() || s.source.as_deref().is_some_and(|id| !self.still_has(id)));
         self.session.register(q.songs.clone());
+        // Set again, the queue follows its songs list as before it was saved.
+        if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
+            self.session.songs_listed(list);
+        }
         if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
             self.queue_loaded(stamp, rows, &q.songs);
         }

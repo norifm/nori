@@ -427,6 +427,8 @@ int32_t nori_ios_history_clear(void);
 void nori_ios_mix_refresh(const char *id);
 /// Plays the library shuffled: whole random albums (1) or random songs. Blocks; JSON action result to free.
 char *nori_ios_shuffle_library(int32_t albums);
+/// Plays random songs of those the Songs page's filter keeps; as nori_ios_shuffle_library.
+char *nori_ios_shuffle_listed(void);
 /// Saves list `list` as a playlist named after `title` (the mix's name); the name it took, to free, or
 /// NULL. Blocks.
 char *nori_ios_save_list(uint64_t list, const char *title);

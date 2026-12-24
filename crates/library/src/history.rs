@@ -58,6 +58,13 @@ pub fn taste(song: &Song, stored: f64, now_ms: i64) -> f64 {
     decayed(stored, now_ms) + if song.starred { 1.5 } else { 0.0 } + rating
 }
 
+/// The profile's songs heard here since `since_ms`, by key.
+pub fn heard_since(c: &Connection, since_ms: i64) -> rusqlite::Result<std::collections::HashSet<nori_model::ItemKey>> {
+    let mut st = c.prepare_cached(concat!("SELECT DISTINCT nullif(server, sid()), song_id FROM plays WHERE server ", db::in_profile!(), " AND started_ms>=?1 AND skipped=0"))?;
+    let rows = st.query_map([since_ms], |r| db::key_of(r, 0))?;
+    Ok(db::decoded(rows, "songs heard")?.into_iter().collect())
+}
+
 /// False when the listen was not worth recording.
 pub fn record(c: &mut Connection, song: &Song, started_ms: i64, heard_ms: i64, tz_offset_ms: i32, now_ms: i64) -> rusqlite::Result<bool> {
     if song.id.is_empty() || song.is_provider() || heard_ms < MIN_HEARD_MS {

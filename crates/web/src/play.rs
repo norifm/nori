@@ -591,11 +591,24 @@ impl Nori {
         Ok(n)
     }
 
-    /// The Library's Shuffle: random albums, each whole (`albums`), or random songs (`Core::shuffle_albums`,
-    /// `shuffle_all`): the songs played (0: none).
-    pub async fn shuffle_library(&self, albums: bool) -> Result<usize, JsValue> {
+    /// The Library's Shuffle: random albums, each whole, or with `listed` (`{ favorites, filter }`, as the
+    /// songs list was asked for) random songs of those it keeps (`Client::shuffle_listed`): the songs
+    /// played (0: none).
+    pub async fn shuffle_library(&self, listed: Option<String>) -> Result<usize, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            favorites: bool,
+            filter: nori_core::browse::LibraryFilter,
+        }
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let (songs, from) = client.shuffle_library(albums).await.map_err(net_error)?;
+        let (songs, from) = match listed {
+            None => client.shuffle_library(true).await.map_err(net_error)?,
+            Some(listed) => {
+                let l: Listed = serde_json::from_str(&listed).map_err(error)?;
+                let s = client.shuffle_listed(l.favorites, l.filter).await.map_err(net_error)?;
+                (s.songs, s.from)
+            }
+        };
         let n = songs.len();
         if n > 0 {
             self.with(|h| h.play(songs, 0, false, Some(from)));

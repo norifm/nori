@@ -458,6 +458,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     // Each shuffle marks its queue, so its refills go on the same way whatever the autoplay setting says.
     fun shuffleAll() = starts { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
+    /** The songs list's own, of the songs its filter keeps. */
+    fun shuffleListed(starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter) = starts { nori.library.shuffleListed(starredOnly, filter).let { start(it.songs, from = it.from) } }
     /** Random albums, each whole and in its own order. */
     fun shuffleAlbums() = starts { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
 

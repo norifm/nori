@@ -18,13 +18,14 @@ impl Core {
     /// The queue as it is now. Its songs are copied only when it is not the one `stored`: a song ending, a
     /// pause or a seek then saves the place alone, however long the queue.
     pub(crate) fn queue_taken(&self, stored: Option<QueueAt>) -> QueueTaken {
-        self.session.playing_from(|p, origin| {
+        self.session.playing_from(|p, origin, list| {
             let (at, index) = (QueueAt::of(p), p.current().unwrap_or(0) as u32);
             let whole = (stored != Some(at)).then(|| QueueWhole {
                 songs: self.session.store(|s| p.ids().iter().map(|id| s.song(id).filter(|_| !is_radio(&id.id)).cloned()).collect()),
                 order: p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect()),
                 hands: (0..p.len()).map(|i| p.hand(i)).collect(),
                 origin: origin.cloned(),
+                list: list.cloned(),
             });
             QueueTaken { at, index, whole }
         })
@@ -60,6 +61,7 @@ impl Core {
             index: s.place(queue.index),
             position: position_ms,
             origin: whole.origin.as_ref(),
+            list: whole.list.as_ref().map(ListAsked::of),
             order: whole.order.as_ref().map(|o| o.iter().filter_map(|&i| s.kept_at(i)).collect()),
             repeat: queue.at.repeat,
             queued: marked(Hand::by_user),
@@ -206,6 +208,29 @@ struct QueueWhole {
     order: Option<Vec<u32>>,
     hands: Vec<Hand>,
     origin: Option<crate::PageOrigin>,
+    /// The songs list it follows once shuffled.
+    list: Option<crate::follow::SongList>,
+}
+
+/// The songs list a queue follows once shuffled, as it was asked for.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ListAsked {
+    sort: String,
+    reversed: bool,
+    starred_only: bool,
+    filter: crate::browse::LibraryFilter,
+}
+
+impl ListAsked {
+    fn of(l: &crate::follow::SongList) -> ListAsked {
+        ListAsked { sort: l.sort.clone(), reversed: l.reversed, starred_only: l.starred_only, filter: l.filter.clone() }
+    }
+
+    /// The list as told by the queue of `songs` saved with it, however that was edited since it was started.
+    pub(crate) fn of_queue(self, songs: &[Song]) -> Option<crate::follow::SongList> {
+        let (first, last) = (songs.first()?.key(), (songs.len() - 1, songs.last()?.key()));
+        Some(crate::follow::SongList { first, last, sort: self.sort, reversed: self.reversed, starred_only: self.starred_only, filter: self.filter })
+    }
 }
 
 /// The queue as it is written to the database, under `queue` in `kv` ([`StoredQueue`] reads it): each song's
@@ -217,6 +242,8 @@ pub(crate) struct QueueList<'a> {
     pub(crate) index: u32,
     pub(crate) position: u64,
     pub(crate) origin: Option<&'a crate::PageOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) list: Option<ListAsked>,
     pub(crate) order: Option<Vec<u32>>,
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
@@ -235,6 +262,8 @@ pub(crate) struct StoredQueue {
     pub(crate) position: u64,
     /// Parsed separately so an unknown origin kind loses only the origin.
     pub(crate) origin: serde_json::Value,
+    /// Parsed separately as well.
+    pub(crate) list: serde_json::Value,
     pub(crate) order: Option<Vec<u32>>,
     pub(crate) repeat: u8,
     pub(crate) queued: Vec<u32>,
