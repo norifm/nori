@@ -502,7 +502,7 @@ struct PageView<Top: View, Lead: View>: View {
             if nori_ios_tap_song(source, Int32(item.index)) == 1 { Nori.shared.playerOpen = true }
             return
         }
-        if let route = Route(item) { push(route) } 
+        if let route = Route(item) { push(route) }
     }
 }
 
