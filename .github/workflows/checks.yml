@@ -377,6 +377,31 @@ jobs:
     with:
       source: ${{ github.sha }}
       playback: true
+  iphone:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'iphone')
+    timeout-minutes: 40
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust and XcodeGen
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios-sim
+          brew install --quiet xcodegen
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: iphone-sim
+      - name: Build iPhone app and widgets for the simulator
+        run: |
+          app=$(tools/iphone.sh sim)
+          test -f "$app/nori"
+          test -f "$app/PlugIns/noriWidgets.appex/noriWidgets"
+      - uses: ./.github/actions/cargo-cache-save
+
   # The iPod's Swift is compiled only here and by the release builds.
   ipod:
     needs: changes
@@ -456,7 +481,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [changes, rust, clippy, desktop, windows, web, android, ipod, macos-widgets, nix]
+    needs: [changes, rust, clippy, desktop, windows, web, android, iphone, ipod, macos-widgets, nix]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
