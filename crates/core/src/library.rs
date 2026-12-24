@@ -608,11 +608,13 @@ impl Client {
 
     /// A page of the albums in an order the offline index knows as well as the server, whose library it was
     /// synced from: no request a page, and the same order as turned around. None for the orders the server
-    /// keeps (what was added or played last), and until the index was filled whole.
+    /// keeps (what was added or played last), and until the index was filled whole, with the albums' dates for
+    /// those by year.
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
         let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        if !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
+        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear, .. }) && !self.core.index_dated();
+        if undated || !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
             return Ok(None);
         }
         Ok(crate::providers::local::reads::page(&self.core, read.clone(), &[])?)
@@ -881,6 +883,7 @@ pub(crate) mod tests {
         assert_eq!(wire.asked().len(), 1, "after asking");
 
         c.core.kv_put("index.synced_state", "1");
+        c.core.kv_put("index.synced_dates", "1");
         let asked = wire.asked().len();
         assert_eq!(names(list(AlbumSort::ByName, 0)).unwrap(), [["a", "b"]]);
         assert_eq!(names(list(AlbumSort::ByName, 2)).unwrap(), [["c"]]);

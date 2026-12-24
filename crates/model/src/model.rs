@@ -98,6 +98,21 @@ pub struct ReleaseDate {
     pub day: Option<u8>,
 }
 
+impl ReleaseDate {
+    /// As one number that orders as the date does, a missing part 0: 2001-06 is 20010600.
+    pub fn number(self) -> i64 {
+        let part = |p: Option<u8>| i64::from(p.unwrap_or(0).min(99));
+        i64::from(self.year) * 10_000 + part(self.month) * 100 + part(self.day)
+    }
+
+    /// The date [`ReleaseDate::number`] made `n` of; None without a year.
+    pub fn from_number(n: i64) -> Option<Self> {
+        let part = |p: i64| Some((p % 100) as u8).filter(|&p| p > 0);
+        let year = u32::try_from(n / 10_000).ok().filter(|&y| y > 0)?;
+        Some(ReleaseDate { year, month: part(n / 100), day: part(n) })
+    }
+}
+
 /// An `ItemDate`, any part of which may be missing; None without a year.
 fn item_date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ReleaseDate>, D::Error> {
     #[derive(Deserialize)]
@@ -506,6 +521,13 @@ impl Album {
     /// When its music came out, as far as the source says: the original release, else this one.
     pub fn released(&self) -> Option<ReleaseDate> {
         self.original_release_date.or(self.release_date)
+    }
+
+    /// Where it goes in a list by year, as a [`ReleaseDate::number`]: the day it came out, by the first of
+    /// its dates in the year it shows, else that year alone. `nori_db::items::ALBUM_YEAR_DAY` is the same in SQL.
+    pub fn year_day(&self) -> i64 {
+        let of_year = [self.original_release_date, self.release_date].into_iter().flatten().find(|d| d.year == self.year);
+        of_year.unwrap_or(ReleaseDate { year: self.year, month: None, day: None }).number()
     }
 
     /// A provider's album, not yet in the library.

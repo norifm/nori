@@ -574,7 +574,7 @@ impl Client {
 const GENRE_PAGE: u32 = 500;
 
 /// The favorite albums, read whole (`Read::StarredItems`), in `sort`'s order as the server orders the
-/// album grid: A–Z by name, by artist (each artist's together, by year), newest year first, last added
+/// album grid: A–Z by name, by artist (each artist's together, by year), newest release first, last added
 /// first, most played first, or shuffled; `reversed` turns an order around.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn favorites_in_order(albums: Vec<crate::Album>, sort: AlbumSort, reversed: bool) -> Vec<crate::Album> {
@@ -592,7 +592,7 @@ fn in_order(mut albums: Vec<crate::Album>, sort: AlbumSort) -> Vec<crate::Album>
         AlbumSort::ByArtist | AlbumSort::ArtistRows => {
             albums.sort_by(|a, b| db::natural_cmp(&a.artist, &b.artist).then_with(|| a.artist_id.cmp(&b.artist_id)).then(a.year.cmp(&b.year)).then_with(|| name(a, b)))
         }
-        AlbumSort::ByYear => albums.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| name(a, b))),
+        AlbumSort::ByYear => albums.sort_by(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| name(a, b))),
         AlbumSort::Newest => albums.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| name(a, b))),
         AlbumSort::Frequent => albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| name(a, b))),
         AlbumSort::Random => return crate::autofill::shuffled(albums),
@@ -681,7 +681,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
     match sort {
         AlbumSort::ByName => format!("{name} {up}, {artist} {up}"),
         AlbumSort::ByArtist | AlbumSort::ArtistRows => format!("{artist} {up}, artist_id {up}, year, {name}"),
-        AlbumSort::ByYear => format!("year {down}, {name}"),
+        AlbumSort::ByYear => format!("{} {down}, {name}", db::items::ALBUM_YEAR_DAY),
         AlbumSort::Newest => format!("created {down}, {name}"),
         AlbumSort::Recent => {
             if reversed {
@@ -1683,6 +1683,39 @@ pub(crate) mod tests {
         let mut shuffled = order(AlbumSort::Random).into_bytes();
         shuffled.sort();
         assert_eq!(shuffled, b"abcd", "a shuffle keeps every favorite once");
+    }
+
+    /// Albums by year go by the whole release date, in a filtered list as in the whole one (#502): the
+    /// original release's where it is of the year shown, and a date with a part missing before those with it.
+    #[test]
+    fn albums_by_year_go_by_release_date_filtered_or_not() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let date = |year, month, day| Some(crate::ReleaseDate { year, month, day });
+        let album = |id: &str, year, release_date, original_release_date| crate::Album {
+            id: id.into(), name: id.into(), artist: "A".into(), year, release_date, original_release_date, starred: true, release_types: vec!["Album".into()], ..Default::default()
+        };
+        let albums = vec![
+            album("March", 2001, date(2001, Some(3), Some(9)), None),
+            album("November", 2001, date(2001, Some(11), Some(2)), None),
+            album("A year", 2001, None, None),
+            album("June", 2001, date(2001, Some(6), None), None),
+            album("June 5", 2001, date(2001, Some(6), Some(5)), None),
+            album("Reissue", 1997, date(2011, Some(5), Some(2)), date(1997, Some(9), Some(1))),
+            album("Reissue too", 1997, date(2020, Some(12), Some(31)), date(1997, Some(8), Some(1))),
+            album("Reissue dated anew", 2011, date(2011, Some(5), Some(2)), date(1997, Some(2), Some(1))),
+            album("January", 2002, date(2002, Some(1), Some(1)), None),
+        ];
+        db::index(&mut core.db.lock(), &[], &albums, &[]).unwrap();
+        let ids = |v: Vec<crate::Album>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        let filter = || LibraryFilter { release_type: Some("Album".into()), ..Default::default() };
+        let mut want = vec!["Reissue dated anew", "January", "November", "June 5", "June", "March", "A year", "Reissue", "Reissue too"];
+        for reversed in [false, true] {
+            let paged = |read: &dyn Fn(u32) -> Vec<crate::Album>| (0..3).flat_map(|page| ids(read(page * 3))).collect::<Vec<_>>();
+            assert_eq!(paged(&|at| core.albums_indexed(AlbumSort::ByYear, reversed, at, 3).unwrap()), want, "the whole list, reversed: {reversed}");
+            assert_eq!(paged(&|at| core.albums_filtered(AlbumSort::ByYear, reversed, false, filter(), at, 3).unwrap()), want, "filtered, reversed: {reversed}");
+            assert_eq!(ids(favorites_in_order(albums.clone(), AlbumSort::ByYear, reversed)), want, "favorites, reversed: {reversed}");
+            want.reverse();
+        }
     }
 
     #[test]

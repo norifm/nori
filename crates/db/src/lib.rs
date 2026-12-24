@@ -299,7 +299,8 @@ fn add_gone_files(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Adds `grouping`, `moods` and `genres` columns to `items` and `downloads` on databases created before they existed.
+/// Adds `grouping`, `moods` and `genres` columns to `items` and `downloads`, and the albums' dates to `items`, on
+/// databases created before they existed.
 fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
     for table in ["items", "downloads"] {
         let have: Vec<String> = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
@@ -311,6 +312,12 @@ fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
         }
         if !have.iter().any(|h| h == "genres") {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN genres TEXT;"))?;
+        }
+        // Empty until the albums are read again (nori-core's `Client::index_release_dates`).
+        for date in ["release_date", "original_release_date"] {
+            if table == "items" && !have.iter().any(|h| h == date) {
+                c.execute_batch(&format!("ALTER TABLE items ADD COLUMN {date} INTEGER;"))?;
+            }
         }
     }
     Ok(())
@@ -1295,6 +1302,8 @@ mod tests {
             created: Some("2020".into()),
             explicit_status: ExplicitStatus::Explicit,
             music_brainz_id: Some("mb".into()),
+            release_date: Some(ReleaseDate { year: 2019, month: Some(11), day: None }),
+            original_release_date: Some(ReleaseDate { year: 1998, month: Some(4), day: Some(20) }),
             ..Album::default()
         }
         .dressed()
@@ -1631,6 +1640,24 @@ mod tests {
         assert_eq!((r.songs, r.albums, r.artists), (vec![song], vec![album], vec![artist]));
         let has_json: bool = c.prepare("PRAGMA table_info(items)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().any(|n| n.unwrap() == "json");
         assert!(!has_json);
+    }
+
+    /// An index from before it kept the albums' dates (#502) opens as it was, and takes them as the albums are read again.
+    #[test]
+    fn an_index_without_release_dates_keeps_its_albums() {
+        let dir = nori_testdir::TempDir::new("db-undated");
+        let path = dir.join("d.db").to_string_lossy().into_owned();
+        let album = full_album();
+        {
+            let mut c = open(&path, "s").unwrap();
+            index(&mut c, &[], std::slice::from_ref(&album), &[]).unwrap();
+            c.execute_batch("ALTER TABLE items DROP COLUMN release_date; ALTER TABLE items DROP COLUMN original_release_date;").unwrap();
+        }
+        let mut c = open(&path, "s").unwrap();
+        let undated = Album { release_date: None, original_release_date: None, ..album.clone() };
+        assert_eq!(search(&c, "massive", 5).unwrap().albums, [undated]);
+        index(&mut c, &[], std::slice::from_ref(&album), &[]).unwrap();
+        assert_eq!(search(&c, "massive", 5).unwrap().albums, [album]);
     }
 
     #[test]

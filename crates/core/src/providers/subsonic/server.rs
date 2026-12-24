@@ -1153,6 +1153,48 @@ mod tests {
         assert_eq!(fake.asked().len(), asked);
     }
 
+    /// A library synced before the index kept release dates (#502) has them filled in from the albums alone,
+    /// once, though nothing changed on its server. Until then the server lists the albums by year.
+    #[test]
+    fn a_library_synced_without_release_dates_gets_them() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let album = |id: &str, month: u32| format!(r#"{{"id":"{id}","name":"{id}","year":2001,"releaseDate":{{"year":2001,"month":{month}}}}}"#);
+        let listed = |albums: &[String]| format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, albums.join(","));
+        let (march, november) = (album("march", 3), album("november", 11));
+        library_now(&fake, "march");
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"album":[{march},{november}],"song":[{{"id":"s","title":"x"}}]}}}}}}"#));
+        fake.answer(EMPTY_PAGE);
+        fake.answer(&listed(std::slice::from_ref(&november)));
+        block(c.sync_library()).unwrap();
+        // As an older nori left it.
+        crate::db::kv_delete(&c.core.db.lock(), "index.synced_dates").unwrap();
+        c.core.db.lock().execute("UPDATE items SET release_date=NULL", []).unwrap();
+
+        // The albums by year, and the requests made for them.
+        let by_year = || {
+            let (mut ids, asked) = (Vec::new(), fake.asked().len());
+            let read = crate::cache_policy::Read::AlbumList { kind: browse::AlbumSort::ByYear, size: 50, offset: 0, genre: None };
+            block(c.read_each(read, |p| ids = p.albums().into_iter().map(|a| a.id).collect())).unwrap();
+            (ids.join(" "), fake.asked().len() - asked)
+        };
+        // Whether a sync is due an hour later, with `answers` after the server's unchanged state, and what was asked.
+        let due = |answers: &[&str]| {
+            crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+            library_now(&fake, "march");
+            answers.iter().for_each(|a| fake.answer(a));
+            let asked = fake.asked().len();
+            (block(c.sync_due()), fake.asked()[asked + 2..].to_vec())
+        };
+        fake.answer(&listed(&[november.clone(), march.clone()]));
+        assert_eq!(by_year(), ("november march".into(), 1), "the server's order");
+        // As an older nori kept that page.
+        c.core.db.lock().execute("UPDATE items SET release_date=NULL", []).unwrap();
+        let (synced, asked) = due(&[&listed(&[march]), &listed(&[november]), &listed(&[])]);
+        assert!(!synced && asked.len() == 3 && asked.iter().all(|a| a.contains("alphabeticalByName")), "the albums alone, a page at a time: {asked:?}");
+        assert_eq!(by_year(), ("november march".into(), 0), "the index's order");
+        assert_eq!(due(&[]), (false, Vec::new()), "once");
+    }
+
     #[test]
     fn sync_drops_what_the_server_no_longer_has() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
