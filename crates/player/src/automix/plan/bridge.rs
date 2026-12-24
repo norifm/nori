@@ -75,8 +75,8 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
         if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
             inc *= held(low_cut) * held(1.0);
         } else {
-            // In a layered mix the new bass can already lead while the
-            // vocal band is still down. The duck doesn't touch the lows.
+            // The new bass can already lead while the vocal band is still
+            // down. The duck doesn't touch the lows.
             let bass = bass_fraction(b, entry).unwrap_or(0.5);
             let duck = m.vocal_duck.map_or(0.0, |d| ((d.until_ms - ms) as f64 / d.release_ms.max(1) as f64).clamp(0.0, 1.0));
             inc *= bass * (1.0 - low_cut).powi(2) + (1.0 - bass) * held(duck);

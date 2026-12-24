@@ -231,8 +231,7 @@ two times give the first and last word.
 both decks early to keep a pickup on the incoming song. It checks where the voices
 meet after a loop or tempo change. A key change needs enough time to return to the
 recorded pitch before the first line and the next transition. If the next cue
-arrives earlier than expected, the engine shortens the return. In a layered mix
-the incoming kick determines when the bass can change hands.
+arrives earlier than expected, the engine shortens the return.
 
 A bar can hide a short rest. During the same analysis pass, the player measures
 stereo power every 200 ms at each end of the song. The planner follows both decks

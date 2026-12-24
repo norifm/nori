@@ -402,7 +402,6 @@ pub enum Part {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HeldBack {
-    #[cfg_attr(feature = "serde", serde(default))]
     pub part: Part,
     pub at_ms: i64,
     pub db: f32,
@@ -785,7 +784,7 @@ pub struct TransitionPlan {
     #[cfg_attr(feature = "serde", serde(default))]
     pub highs_in: Option<HighsIn>,
     /// Relative.
-    #[cfg_attr(feature = "serde", serde(default, alias = "drums_in"))]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub held_back: Option<HeldBack>,
     /// Relative. Low-pass sweep on the outgoing track.
     pub low_pass: Option<Sweep>,
@@ -1079,7 +1078,9 @@ impl TransitionPlan {
     pub fn wall_of_in_song(&self, song_ms: f64) -> f64 {
         let looped = self.in_loop.filter(|l| song_ms >= l.ms as f64 * self.tempo_ratio).map_or(0.0, |_| self.repeats_ms() as f64 * self.tempo_ratio);
         let played = song_ms + looped;
-        let (mut lo, mut hi) = (0.0, self.in_delay_ms.max(0) as f64 + played.max(0.0) / self.tempo_ratio.clamp(0.01, 1.0) + 1.0);
+        // No later than at its slowest all along.
+        let slowest = self.in_rates.iter().map(|r| r.speed).fold(self.tempo_ratio.min(1.0), f64::min).max(0.01);
+        let (mut lo, mut hi) = (0.0, self.in_delay_ms.max(0) as f64 + played.max(0.0) / slowest + 1.0);
         for _ in 0..48 {
             let mid = (lo + hi) / 2.0;
             if self.in_played_ms(mid) < played {
