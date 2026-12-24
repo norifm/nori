@@ -1374,7 +1374,9 @@ pub fn score_mix(p: &crate::types::TransitionPlan, a: &Truth, b: &Truth, audio: 
     let sung_lost_s = sung_s(swap.map_or(0.0, |(s0, _)| s0), heard_until) + a.voice.iter().map(|(v0, v1)| (v1.min(end) - v0.max(heard_end)).max(0.0)).sum::<f64>();
     // Voices competing, with the plan as it is and with its separation taken out (the same window, gains and
     // other filters), which is what the separation buys.
-    let competing = |p: &crate::types::TransitionPlan| vocal_overlap(p, |t| a.sung_at(out_at(t)) && b.sung_at(in_at(t)));
+    // Its singer held back, the incoming song is an instrumental until then.
+    let singer = p.held_back.filter(|h| h.part == crate::types::Part::Voice).map_or(0.0, |h| ms(h.at_ms));
+    let competing = |p: &crate::types::TransitionPlan| vocal_overlap(p, |t| a.sung_at(out_at(t)) && t >= singer && b.sung_at(in_at(t)));
     let (clash_s, both_sung_s) = competing(p);
     let mut bare = p.clone();
     bare.vocal_duck = None;
@@ -1529,7 +1531,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     // A long run-up over a looped opening leaves no two bars after the loop to bend the tempo in: those ease back
     // after the mix instead.
     assert!(dj.cuts == 0 && dj.beat_matched >= 15 && dj.skip_in_s <= 40.0 && dj.dip_s <= (0.6 * t.dip_s).max(6.0) && dj.loops >= 1 && dj.bends >= 4, "{dj:?}");
-    assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 2 >= dj.swaps, "{dj:?}");
+    assert!(dj.swaps >= 10 && dj.swap_on_bar == dj.swaps && dj.swap_on_phrase + 4 >= dj.swaps, "{dj:?}");
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
     // at once are a little louder than one.

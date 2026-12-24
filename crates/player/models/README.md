@@ -46,3 +46,19 @@ and a short song.
 ```sh
 cargo test -j4 -p nori-player --features neural-beats --lib automix::neural
 ```
+
+## The singer held back in a mix
+
+While the outgoing song still sings, a DJ's mix plays the incoming one without its singer. The
+[voice hold](../src/automix/voice.rs) does it live, on the spectrum the mixer reads ahead: a small recurrent
+network says for 64 bands, 43 times a second, how much of each is music.
+
+`mute.weights` holds its 355,000 signed bytes, with a scale for each output of a matrix. It was trained on the 100
+training songs of MUSDB18. On 46 test mixes the rhythm model hears someone sing in 57 percent of that part of the
+songs, and in 7 percent once they went through it. Where a verse is little more than its voice, little is left.
+
+It takes under 1 percent of a core of a Galaxy S21 FE, only while a singer is held back. Measure it here:
+
+```sh
+cargo test --release -j4 -p nori-player --features voice-mute --lib automix::voice -- --ignored --nocapture
+```

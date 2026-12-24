@@ -146,21 +146,29 @@ fn transition_effects_are_prepared_with_the_plan() {
     let plain = short_plan();
     let echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None });
     let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), fill_break: true, low_cut_hz: 200.0 });
-    let drums_in = Some(crate::types::DrumsIn { at_ms: 4_000, db: -24.0 });
-    let effects = TransitionPlan { echo, reverb, drums_in, ..plain.clone() };
+    let effects = |part| TransitionPlan { echo, reverb, held_back: Some(crate::types::HeldBack { part, at_ms: 4_000, db: -24.0 }), ..plain.clone() };
     let at_start = |t: &TransitionPlan| {
         let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
         switch + mixed.iter().filter(|&&(i, _)| i < 8).map(|&(_, a)| a).sum::<u64>()
     };
-    assert_eq!(at_start(&effects), at_start(&plain));
+    for part in [crate::types::Part::Drums, crate::types::Part::Voice] {
+        assert_eq!(at_start(&effects(part)), at_start(&plain), "{part:?}");
+    }
 }
 
 #[test]
-fn releasing_a_high_rate_drum_hold_uses_prepared_buffers() {
+fn releasing_a_high_rate_hold_uses_prepared_buffers() {
+    // Input blocks until each has read far enough ahead.
+    for (part, reads) in [(crate::types::Part::Drums, 16), (crate::types::Part::Voice, 34)] {
+        release_a_high_rate_hold(part, reads);
+    }
+}
+
+fn release_a_high_rate_hold(part: crate::types::Part, reads: usize) {
     let f = Format { rate: 192_000, channels: 2, encoding: Encoding::Float };
     let mixer = TransitionPlan {
         kind: crate::types::TransitionKind::FilterRide,
-        drums_in: Some(crate::types::DrumsIn { at_ms: 350, db: -24.0 }),
+        held_back: Some(crate::types::HeldBack { part, at_ms: 350, db: -24.0 }),
         ..short_plan()
     };
     let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer, awaits_analysis: false };
@@ -177,11 +185,11 @@ fn releasing_a_high_rate_drum_hold_uses_prepared_buffers() {
     e.set_gain(0.75);
     for i in 0..f.bytes(600_000).div_ceil(CHUNK) {
         let n = allocations(|| { e.handle_buffer(&mut d, &mut h, &block, 10_000_000 + f.us(i * CHUNK)); });
-        if i == 16 {
-            assert_eq!(d.bytes, before, "the separator didn't read ahead");
+        if i + 1 == reads {
+            assert_eq!(d.bytes, before, "{part:?} didn't read ahead");
         }
-        if i >= 16 {
-            assert_eq!(n, 0, "input block {i}");
+        if i >= reads {
+            assert_eq!(n, 0, "{part:?}: input block {i}");
         }
     }
     assert!(d.bytes >= before + f.bytes(590_000));
@@ -203,12 +211,13 @@ fn holding_and_mixing() {
     });
     late.room_tail_ms = 1800;
     late.kind = crate::types::TransitionKind::MixRampFade;
-    let held = TransitionPlan {
+    let held = |part| TransitionPlan {
         kind: crate::types::TransitionKind::FilterRide,
-        drums_in: Some(crate::types::DrumsIn { at_ms: 4_000, db: -24.0 }),
+        held_back: Some(crate::types::HeldBack { part, at_ms: 4_000, db: -24.0 }),
         ..short_plan()
     };
-    for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8), (held, 0.5, 0.8)] {
+    let (drums, singer) = (held(crate::types::Part::Drums), held(crate::types::Part::Voice));
+    for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8), (drums, 0.5, 0.8), (singer, 0.5, 0.8)] {
         let (held, _, mixed) = hold_and_mix(&t, a, b, 16);
         assert_eq!(held, 0, "holding");
         // The buffer the mix ends in may allocate a few times, once per transition.
@@ -242,7 +251,7 @@ fn transition_effects() {
     t.room_tail_ms = 1000;
     t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
     t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0, incoming: false });
-    t.drums_in = Some(crate::types::DrumsIn { at_ms: 5_000, db: -24.0 });
+    t.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 5_000, db: -24.0 });
     let mut m = Mixer::new(RATE, 2);
     m.prepare(&t);
     let (inc, mut out) = (tone(8.0, 330.0), tone(8.0, 440.0));

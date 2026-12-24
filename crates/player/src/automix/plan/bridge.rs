@@ -3,7 +3,7 @@
 
 use super::{Room, sings_after, sings_before, vocal_release};
 use crate::automix::mixer::{deck_gains, fader_gains, LIFT_RELEASE_MS, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
-use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
+use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, HeldBack, Opening, Part, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, VocalDuck, Window};
 
 mod lead;
 pub(super) use lead::{across_stop, blend_before_stop};
@@ -72,7 +72,7 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
             out *= held(swapped * (y / SWAP_HEARD).min(1.0));
             low_cut = (1.0 - swapped) * (x / SWAP_HEARD).min(1.0);
         }
-        if m.drums_in.is_some_and(|d| ms < d.at_ms) {
+        if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
             inc *= held(low_cut) * held(1.0);
         } else {
             // In a layered mix the new bass can already lead while the
@@ -707,7 +707,7 @@ fn preroll(m: &mut TransitionPlan, lead: i64) {
     if let Some(s) = &mut m.bass_swap {
         s.at_ms += lead;
     }
-    if let Some(d) = &mut m.drums_in {
+    if let Some(d) = &mut m.held_back {
         d.at_ms += lead;
     }
     let bands = [&mut m.out_eq, &mut m.in_eq].into_iter().flatten().flat_map(DeckEq::windows_mut);
@@ -1129,7 +1129,7 @@ pub(super) fn open_once_alone(m: &mut TransitionPlan, a: &TrackAnalysis, b: &Tra
     let (whole, alone) = (alone(m, false), alone(m, true));
     // Whole bars from `at` back to where it is alone.
     let sooner = |at: i64, alone: i64| (at - alone).max(0) / bar * bar;
-    if let Some(d) = &mut m.drums_in {
+    if let Some(d) = m.held_back.as_mut().filter(|d| d.part == Part::Drums) {
         d.at_ms -= sooner(d.at_ms, whole);
     }
     if let Some(s) = &mut m.bass_swap {
@@ -1318,6 +1318,57 @@ pub(super) fn plays_on(m: &TransitionPlan, a: &TrackAnalysis, end: i64) -> bool 
 const PLAYS_ON_DB: (f32, f32) = (5.0, 10.0);
 const LEAVES_OVER_MS: f64 = 8_000.0;
 
+/// Where both leads sing in `m`, every [`STEP`], ms into it, while the old song is not gone and the new one's singer is
+/// not held back.
+fn sing_together<'m>(m: &'m TransitionPlan, a: &'m TrackAnalysis, b: &'m TrackAnalysis) -> impl Iterator<Item = i64> + 'm {
+    let end = (m.out_fade_start_ms + m.out_fade_end_ms) / 2;
+    let start = m.held_back.filter(|h| h.part == Part::Voice).map_or(m.in_heard_ms(), |h| h.at_ms);
+    (start + STEP / 2..end).step_by(STEP as usize).filter(move |&t| super::moves::both_lead(m, a, b, t as f64))
+}
+
+/// Two singers at one level are heard as a clash, a line of one with the other well under it is not: until the bass
+/// changes hands the new song's voice band is let down for the old one. The old one's never is, or its line is heard cut.
+pub(super) fn keep_voices_apart(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let Some(swap) = m.bass_swap.filter(|_| m.kind.beat_matched()) else { return };
+    let gone = swap.at_ms + swap.len_ms;
+    let both = sing_together(m, a, b).filter(|&t| t < gone).count() as i64 * STEP;
+    if both as f64 > 1000.0 * CROWD_S {
+        let beat = (super::bar_ms(b) / f64::from(b.beats_per_bar.max(1))) as i64;
+        m.vocal_duck = Some(VocalDuck { until_ms: gone, release_ms: beat.max(super::VOCAL_RELEASE_MS).min(gone), db: super::SECOND_VOICE_DB, hz: super::VOCAL_DUCK_HZ });
+    } else if super::moves::lead_overlap(m, a, b) < CROWD_S {
+        // Not from an opening with nobody singing in it.
+        m.vocal_duck = None;
+    }
+}
+
+/// The new song plays without its singer while the old one still sings, up to the bar after the last line of both. Seconds
+/// of its singing that are not heard for it.
+pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    if !super::HOLDS_SINGERS || !m.kind.beat_matched() || m.held_back.is_some() {
+        return 0.0;
+    }
+    let both: Vec<i64> = sing_together(m, a, b).collect();
+    let (Some(&last), true) = (both.last(), both.len() as i64 * STEP > (1000.0 * CROWD_S) as i64) else { return 0.0 };
+    let song = m.in_start_ms as f64 + m.in_song_ms((last + STEP / 2) as f64);
+    let beat = super::bar_ms(b) / f64::from(b.beats_per_bar.max(1));
+    let Some(bar) = b.intro_bars.iter().map(|x| x.start_ms as f64).find(|&t| t >= song - 0.5 * beat) else { return 0.0 };
+    let at_ms = (m.wall_of_in_song(bar - m.in_start_ms as f64).round() as i64).min(m.duration_ms);
+    m.held_back = Some(HeldBack { part: Part::Voice, at_ms, db: -60.0 });
+    m.vocal_duck = None;
+    let sung = |t: &i64| super::moves::lead_voice(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(*t as f64));
+    (m.in_heard_ms()..at_ms).step_by(STEP as usize).filter(sung).count() as f64 * STEP as f64 / 1000.0
+}
+
+/// How near two voices are to clash, dB.
+const CLASH_NEAR_DB: f64 = 8.0;
+
+/// Seconds two leads sing about as loud as each other in `m`.
+pub(super) fn voices_clash(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let heard = heard(m, a, b, m.duration_ms);
+    let near = |t: &i64| heard.as_ref().and_then(|h| h.get((t / STEP) as usize)).is_none_or(|x| (x.1 - x.2).abs() < CLASH_NEAR_DB);
+    sing_together(m, a, b).filter(near).count() as f64 * STEP as f64 / 1000.0
+}
+
 /// How long both songs are heard side by side in `m`, seconds: a second counts whole while they are within
 /// [`SIDE_BY_SIDE_DB`] of each other and not at all from [`HIDDEN_DB`] on. None without levels.
 pub(super) fn together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<f64> {
@@ -1352,11 +1403,7 @@ pub(super) fn present(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
     if !m.kind.beat_matched() || m.opening.is_some() || swap - up < PRESENT_MIN_MS || m.fader_ride.is_some_and(|r| r.outgoing) {
         return;
     }
-    // Room for the old singer is taken from a second one, not from an opening with nobody singing in it.
     let crowd_s = super::moves::lead_overlap(m, a, b);
-    if crowd_s < CROWD_S {
-        m.vocal_duck = None;
-    }
     let before = m.fader_ride.take();
     let beat = (super::bar_ms(b) / f64::from(b.beats_per_bar.max(1)) / m.tempo_ratio) as i64;
     // Held up to the swap: let go any sooner, the new song sinks just before it takes over. A band that comes in there at
@@ -2182,7 +2229,7 @@ mod tests {
     #[test]
     fn moving_the_send_keeps_the_count_in_and_both_sides_of_the_ride_in_sync() {
         let mut m = super::super::blank(TransitionKind::FilterRide, 50_000, 0, 4000, String::new());
-        m.drums_in = Some(crate::types::DrumsIn { at_ms: 3000, db: -24.0 });
+        m.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 3000, db: -24.0 });
         m.in_fade_end_ms = 300;
         m.opening = Some(Opening::Pickup { lift_db: 12.0, end_ms: 1500 });
         m.fader_ride = Some(FaderRide {
@@ -2191,7 +2238,7 @@ mod tests {
         });
         let mut early = m.clone();
         preroll(&mut early, 1000);
-        assert_eq!(early.out_start_ms + early.drums_in.unwrap().at_ms, 53_000);
+        assert_eq!(early.out_start_ms + early.held_back.unwrap().at_ms, 53_000);
         for at in [0.0, 500.0, 1400.0, 1500.0, 1800.0, 2600.0, 3800.0] {
             assert_eq!(deck_gains(&m)(at), deck_gains(&early)(at + 1000.0));
         }

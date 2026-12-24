@@ -388,7 +388,7 @@ pub(super) fn support(
         && m.in_low_pass.is_none()
         && m.in_high_pass.is_none()
         && m.bass_swap.is_none()
-        && m.drums_in.is_none()
+        && m.held_back.is_none()
         && m.mid_dip.is_none()
         && m.highs_in.is_none()
         && m.out_tail.is_none();

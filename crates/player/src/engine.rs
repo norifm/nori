@@ -1278,8 +1278,8 @@ impl TransitionEngine {
         let mixer = self.ensure_mixer(out);
         mixer.prepare(&p.mixer);
         let mut blocks = POOL_BLOCKS;
-        if p.mixer.drums_in.is_some() {
-            let delay = mixer.drum_delay() * out.frame_bytes();
+        if p.mixer.held_back.is_some() {
+            let delay = mixer.hold_delay() * out.frame_bytes();
             self.drum_input.data.reserve(delay + MIX_BLOCK);
             blocks += delay.div_ceil(MIX_BLOCK);
         }
@@ -2761,7 +2761,7 @@ mod tests {
     fn drum_lookahead_keeps_the_incoming_clock_across_fragments_and_eof() {
         let mut p = fade("b", 1_000_000);
         p.mixer.kind = crate::types::TransitionKind::FilterRide;
-        p.mixer.drums_in = Some(crate::types::DrumsIn { at_ms: 1500, db: -24.0 });
+        p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 1500, db: -24.0 });
         let song: Vec<u8> = (0..3 * RATE).flat_map(|i| {
             let t = i as f64 / RATE as f64;
             let v = (6000.0 * (std::f64::consts::TAU * t * (220.0 + 20.0 * t)).sin()) as i16;
@@ -2804,7 +2804,7 @@ mod tests {
     fn seeking_during_a_drum_hold_discards_the_old_lookahead() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        p.mixer.drums_in = Some(crate::types::DrumsIn { at_ms: 1500, db: -24.0 });
+        p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 1500, db: -24.0 });
         h.plans.insert("a".into(), p.clone());
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
@@ -2840,7 +2840,7 @@ mod tests {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
         p.mixer.in_key = Some(crate::types::KeyShift { semitones: 2.0, ramp_ms: 8000 });
-        p.mixer.drums_in = Some(crate::types::DrumsIn { at_ms: 1500, db: -24.0 });
+        p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 1500, db: -24.0 });
         p.mixer.in_delay_ms = 220;
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
@@ -2864,7 +2864,7 @@ mod tests {
     fn a_gain_change_reaches_audio_already_read_by_the_separator() {
         let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
         let mut p = fade("b", 1_000_000);
-        p.mixer.drums_in = Some(crate::types::DrumsIn { at_ms: 1500, db: -24.0 });
+        p.mixer.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, at_ms: 1500, db: -24.0 });
         h.plans.insert("a".into(), p);
         e.configure(&mut d, &mut h, stream("a", FMT));
         feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);

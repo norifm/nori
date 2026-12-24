@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::automix::mixer::fader_gains;
-use crate::types::{Band, BarProfile, Brake, Roll, DrumsIn, Duck, Glide, HighsIn, MidDip, OutLoop, Reverb, Window};
+use crate::types::{Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, OutLoop, Part, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
 pub(super) struct Move {
@@ -716,7 +716,7 @@ const FILTER_OUT_TO_HZ: f32 = 1_200.0;
 /// Three rides, the best kept. The long one ([`Reach::Long`], up to [`RIDE_BARS`]), worth more the longer it runs, is
 /// for an opening with no beat of its own to set against the outgoing one: two grooves heard together unlocked cost
 /// ([`grooves_together`]). Where the opening drives, the same ride holds its drums back until the exit
-/// ([`Reach::Held`], [`DrumsIn`]): its notes come up under the outgoing band, and its band arrives as that one
+/// ([`Reach::Held`], [`HeldBack`]): its notes come up under the outgoing band, and its band arrives as that one
 /// leaves. The tight one ([`Reach::Tight`]) is the same hand-off over the last [`TIGHT_LEAD_MS`], where there is no
 /// room for a long one: a DJ who cannot lock two drummers swaps them at the end of a phrase.
 pub(super) fn filter_ride(p: &Pair) -> Vec<Move> {
@@ -939,7 +939,7 @@ fn ride(p: &Pair, reach: Reach) -> Option<Move> {
         let on_beat = beats.min_by(|x, y| (x - exit).abs().total_cmp(&(y - exit).abs()));
         let at = on_beat.map_or(lead, |t| t - start_in - DRUMS_AHEAD_MS);
         let at = first.map_or(at, |t| at.min(t - start_in - DRUMS_AHEAD_MS));
-        m.drums_in = Some(DrumsIn { at_ms: ms(at), db: DRUMS_HELD_DB });
+        m.held_back = Some(HeldBack { part: Part::Drums, at_ms: ms(at), db: DRUMS_HELD_DB });
     }
     let what = match (downbeat, kicks, tight) {
         (Some(_), _, _) => "downbeat bass hand-off",
@@ -966,11 +966,11 @@ fn ride(p: &Pair, reach: Reach) -> Option<Move> {
 /// under it can change which drummer is louder and whether the hold helps at all.
 pub(super) fn score_grooves(m: &mut Move, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     let (held, whole) = groove_times(&m.plan, a, b);
-    if m.plan.drums_in.is_none() {
+    if m.plan.held_back.is_none() {
         return whole;
     }
     if whole - held < DRUMS_HELD_MIN_S {
-        m.plan.drums_in = None;
+        m.plan.held_back = None;
         return whole;
     }
     m.plan.reason += ", incoming drums held to the handoff";
@@ -982,7 +982,7 @@ pub(super) fn score_grooves(m: &mut Move, a: &TrackAnalysis, b: &TrackAnalysis) 
 const RIDE_BARS: f64 = 8.0;
 const RIDE_MAX_MS: f64 = 20_000.0;
 const RIDE_MIN_MS: f64 = 8_000.0;
-/// The floor a held drum hit is taken to ([`DrumsIn`]).
+/// The floor a held drum hit is taken to ([`HeldBack`]).
 const DRUMS_HELD_DB: f32 = -24.0;
 /// What the hold takes off the opening's beat as it is heard: on 36 library songs its hits fell 12 dB (the middle
 /// half 10 to 13) for 4 dB of level.
@@ -1238,7 +1238,7 @@ pub(super) fn carry_break(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
             swap.at_ms = m.in_fade_start_ms;
             swap.len_ms = m.in_fade_end_ms - m.in_fade_start_ms;
         }
-        if let Some(d) = &mut m.drums_in {
+        if let Some(d) = &mut m.held_back {
             d.at_ms = d.at_ms.min(m.in_fade_end_ms);
         }
     }
@@ -1495,7 +1495,7 @@ fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> bool {
 /// beat-matched mix or a loop ramp, locked by their making. Faders only: a filter thins one side, its beat still
 /// heard. The loudness match is left out: it brings the two songs to one loudness, which is where their bars' levels
 /// are compared already, so the same pair counts the same with it on or off. While the incoming drums are held
-/// ([`DrumsIn`]) its beat is [`DRUMS_HELD_BEAT_DB`] down, and counts where it is still near the outgoing one.
+/// ([`HeldBack`]) its beat is [`DRUMS_HELD_BEAT_DB`] down, and counts where it is still near the outgoing one.
 pub(super) fn grooves_together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     groove_times(m, a, b).0
 }
@@ -1522,7 +1522,7 @@ fn groove_times(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> (f6
         let new = groove(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(mid), inc);
         if let Some((old, new)) = old.zip(new) {
             let near = |db: f64| db >= AUDIBLE_DB as f64 && (old - db).abs() <= GROOVE_NEAR_DB;
-            let held = m.drums_in.is_some_and(|d| mid < d.at_ms as f64);
+            let held = m.held_back.is_some_and(|d| d.part == Part::Drums && mid < d.at_ms as f64);
             if near(new) {
                 whole += step;
             }
@@ -1538,6 +1538,17 @@ fn groove_times(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> (f6
 const GROOVE_NEAR_DB: f64 = 9.0;
 const GROOVE_STEP_MS: f64 = 100.0;
 
+/// Whether both songs' leads sing at `wall` ms of the mix.
+pub(super) fn both_lead(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, wall: f64) -> bool {
+    let x = m.out_start_ms as f64 + m.out_heard_ms(wall);
+    let y = m.in_start_ms as f64 + m.in_song_ms(wall);
+    // If only one deck has checked words, count the other one's
+    // detected pickup or release even in a mostly empty bar.
+    let last = a.vocals.is_empty() && !b.vocals.is_empty() && x >= a.vocal_end_ms as f64 - bar_ms(a);
+    let first = b.vocals.is_empty() && !a.vocals.is_empty() && y < b.vocal_start_ms as f64 + bar_ms(b);
+    sings_after(a, x) && sings_before(b, y) && (last || lead_at(a, &a.outro_bars, x)) && (first || lead_at(b, &b.intro_bars, y))
+}
+
 /// Seconds of simultaneous lead parts on the two decks' playback clocks.
 pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
     // A transient alone can trigger the pickup detector. Look for
@@ -1552,19 +1563,15 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         return 0.0;
     }
     let end = m.out_heard_until_ms().min(m.out_fade_end_ms as f64);
-    let mut t = m.in_heard_ms() as f64;
+    // A singer held back is not heard until then.
+    let from = m.held_back.filter(|h| h.part == Part::Voice).map_or(m.in_heard_ms(), |h| h.at_ms) as f64;
+    let mut t = from;
     let mut both = 0.0;
     let resolution = if a.vocals.is_empty() && b.vocals.is_empty() { 125.0 } else { 50.0 };
     while t < end {
         let step = (end - t).min(resolution);
         let mid = t + step * 0.5;
-        let x = m.out_start_ms as f64 + m.out_heard_ms(mid);
-        let y = m.in_start_ms as f64 + m.in_song_ms(mid);
-        // If only one deck has checked words, count the other one's
-        // detected pickup or release even in a mostly empty bar.
-        let last = a.vocals.is_empty() && !b.vocals.is_empty() && x >= a.vocal_end_ms as f64 - bar_ms(a);
-        let first = b.vocals.is_empty() && !a.vocals.is_empty() && y < b.vocal_start_ms as f64 + bar_ms(b);
-        if sings_after(a, x) && sings_before(b, y) && (last || lead_at(a, &a.outro_bars, x)) && (first || lead_at(b, &b.intro_bars, y)) {
+        if both_lead(m, a, b, mid) {
             both += step;
         }
         t += step;
@@ -1577,7 +1584,7 @@ pub(super) fn lead_overlap(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnaly
         // A pickup over the exposed tail can lead the detected
         // downbeat. Keep one incoming beat clear for it.
         let margin = if exposed { bar_ms(b) / bar_beats(b) as f64 } else { 0.0 };
-        both = both.max(off.min(end) - (on - margin).max(m.in_heard_ms() as f64));
+        both = both.max(off.min(end) - (on - margin).max(from));
     }
     both / 1000.0
 }
