@@ -135,7 +135,7 @@ internal fun ScopeScreen(
             when (view) {
                 SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
                 SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
-                SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
+                SongsView.SONGS -> SongsScreen(actions, vm = scopedViewModel<SongsViewModel>(scope))
             }
         }
     }

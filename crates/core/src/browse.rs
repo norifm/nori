@@ -122,6 +122,56 @@ impl Core {
     }
 }
 
+impl Core {
+    fn songs_filtered_read(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter, offset: u32) -> Result<SongsPage> {
+        let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
+        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
+            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
+            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
+        }
+        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, filter, offset, SONG_PAGE);
+        let c = self.db.lock();
+        let mut st = c.prepare(&sql)?;
+        let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
+        let exhausted = (rows.len() as u32) < SONG_PAGE;
+        Ok(SongsPage { exhausted, songs: db::decoded(rows, "songs")? })
+    }
+
+    /// Up to `count` songs drawn evenly by `seed` from the whole songs list `starred_only` and `filter`
+    /// narrow, none `left_out`, in the order `sort` lists them.
+    pub(crate) fn songs_drawn(&self, (sort, reversed): (&str, bool), starred_only: bool, filter: &LibraryFilter, left_out: &std::collections::HashSet<crate::ItemKey>, count: usize, seed: u64) -> Result<Vec<crate::Song>> {
+        use rusqlite::types::Value;
+        let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
+        let (from, mut args) = songs_filtered_from(&self.indexed_song_rows(), starred_only, filter);
+        let [a, b] = nori_library::mixes::shuffled_params(seed);
+        args.extend([a, b]);
+        let drawn = nori_library::mixes::shuffled_order("i.rowid", args.len() - 1, args.len());
+        // Those left out are drawn too, then dropped: a queue's songs, few beside the list's.
+        let most = push(&mut args, Value::Integer((count + left_out.len()) as i64));
+        let sql = format!(
+            "SELECT {} FROM items i WHERE i.rowid IN (SELECT i.rowid {from} ORDER BY {drawn} LIMIT {most}) ORDER BY {}",
+            db::items::SONG,
+            songs_order(key, descending != reversed)
+        );
+        let c = self.db.lock();
+        let mut st = c.prepare(&sql)?;
+        let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
+        let mut songs = db::decoded(rows, "songs drawn")?;
+        songs.retain(|s| !s.is_provider() && !left_out.contains(&s.key()));
+        // In the list's order: what is over goes from all along it, not from its end.
+        let over = songs.len().saturating_sub(count);
+        if over > 0 {
+            let n = songs.len();
+            let mut i = 0;
+            songs.retain(|_| {
+                i += 1;
+                i * over / n == (i - 1) * over / n
+            });
+        }
+        Ok(songs)
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// What the app offers over this profile, as configured: a jam guest's or the account's.
@@ -142,17 +192,13 @@ impl Core {
 
     /// A page of indexed songs at `offset`, sorted by `sort` and narrowed by `starred_only` and `filter`.
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
-        let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
-        if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
-            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
+        let page = self.songs_filtered_read(&sort, reversed, starred_only, &filter, offset)?;
+        // A queue started from these rows and shuffled takes songs of the whole list (`queue_follow`).
+        if let (0, false, [first, .., last]) = (offset, page.exhausted, page.songs.as_slice()) {
+            let last = (page.songs.len() - 1, last.key());
+            self.session.songs_listed(crate::follow::SongList { first: first.key(), last, sort, reversed, starred_only, filter });
         }
-        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, &filter, offset, SONG_PAGE);
-        let c = self.db.lock();
-        let mut st = c.prepare(&sql)?;
-        let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
-        let exhausted = (rows.len() as u32) < SONG_PAGE;
-        Ok(SongsPage { exhausted, songs: db::decoded(rows, "songs")? })
+        Ok(page)
     }
 
     /// A page of `limit` indexed albums at `offset` in `sort`'s order, `reversed` turning it around: the
@@ -763,19 +809,34 @@ pub(crate) fn add_find(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 
 fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bool, f: &LibraryFilter, offset: u32, limit: u32) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
-    let recent = sort == "played";
-    let key = if recent {
-        SONG_LAST_PLAYED.to_string()
-    } else {
-        match sort {
-            "title" | "artist" | "album" => format!("i.{sort}_key"),
-            "year" | "duration" | "created" => format!("i.{sort}"),
-            "playCount" => "i.play_count".to_string(),
-            "userRating" => "i.user_rating".to_string(),
-            _ => "i.rowid".to_string(),
-        }
+    let (from, mut args) = songs_filtered_from(rows, starred_only, f);
+    let lim = push(&mut args, Value::Integer(limit as i64));
+    let off = push(&mut args, Value::Integer(offset as i64));
+    (format!("SELECT {} {from} ORDER BY {} LIMIT {lim} OFFSET {off}", db::items::SONG, songs_order(sort, descending)), args)
+}
+
+/// The songs list's `ORDER BY` terms. Songs of one key come in the order of their rows, so a page goes on
+/// where the one before ended.
+fn songs_order(sort: &str, descending: bool) -> String {
+    let key = match sort {
+        "played" => SONG_LAST_PLAYED.to_string(),
+        "title" | "artist" | "album" => format!("i.{sort}_key"),
+        "year" | "duration" | "created" => format!("i.{sort}"),
+        "playCount" => "i.play_count".to_string(),
+        "userRating" => "i.user_rating".to_string(),
+        _ => "i.rowid".to_string(),
     };
-    let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND kind={}", db::items::SONG, db::ItemKind::Song as i64);
+    if sort == "played" && !descending {
+        return format!("({key} = 0) ASC, ({key}) ASC, i.rowid ASC");
+    }
+    let way = if descending { "DESC" } else { "ASC" };
+    format!("({key}) {way}, i.rowid {way}")
+}
+
+/// `FROM` and `WHERE` of the songs `starred_only` and `f` keep, with their parameters.
+fn songs_filtered_from(rows: &str, starred_only: bool, f: &LibraryFilter) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut sql = format!("FROM items i WHERE {rows} AND kind={}", db::ItemKind::Song as i64);
     let mut args: Vec<Value> = Vec::new();
     filtered_by_item(&mut sql, &mut args, starred_only, f, false);
     if let Some(grp) = &f.grouping {
@@ -789,15 +850,6 @@ fn songs_filtered_sql(rows: &str, sort: &str, descending: bool, starred_only: bo
     if let Some(mood) = &f.mood {
         let p = push(&mut args, Value::Text(mood.clone()));
         sql.push_str(&format!(" AND instr(lower_text(char(30) || coalesce(i.moods, '') || char(30)), lower_text(char(30) || {p} || char(30))) > 0"));
-    }
-    let lim = push(&mut args, Value::Integer(limit as i64));
-    let off = push(&mut args, Value::Integer(offset as i64));
-    // Songs of one key in the order of their rows, so a page goes on where the one before ended.
-    let way = if descending { "DESC" } else { "ASC" };
-    if recent && !descending {
-        sql.push_str(&format!(" ORDER BY ({key} = 0) ASC, ({key}) ASC, i.rowid ASC LIMIT {lim} OFFSET {off}"));
-    } else {
-        sql.push_str(&format!(" ORDER BY ({key}) {way}, i.rowid {way} LIMIT {lim} OFFSET {off}"));
     }
     (sql, args)
 }

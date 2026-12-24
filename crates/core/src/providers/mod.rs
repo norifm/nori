@@ -1198,6 +1198,13 @@ impl Core {
         self.kv_get(SYNCED_STATE).is_some()
     }
 
+    /// Whether the offline index holds the whole library: every source's, filled once at least.
+    pub(crate) fn index_whole(&self) -> bool {
+        let filled = |c: &Core| c.rules().indexed && c.index_synced();
+        let others = self.others();
+        (self.is_group() || filled(self)) && others.iter().all(|(_, c)| filled(&c.core)) && !(self.is_group() && others.is_empty())
+    }
+
     /// Whether the offline index holds the albums' release dates.
     pub(crate) fn index_dated(&self) -> bool {
         self.kv_get(SYNCED_DATES).is_some()

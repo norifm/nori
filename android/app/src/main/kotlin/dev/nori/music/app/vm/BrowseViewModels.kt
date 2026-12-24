@@ -1302,13 +1302,17 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
     }
     private fun reset() { pages.reset(); anew = false; upTo = 0; _songs.value = Grown.empty(); _read.value = false; loadMore() }
 
+    /** What narrows the list now: the filter, the page's scope and Find's words. */
+    fun narrowed(): LibraryFilter =
+        (scope?.let { dev.nori.music.ffi.library.scoped(it, _filter.value) } ?: _filter.value).copy(find = find.value.takeIf { it.isNotBlank() }.orEmpty())
+
     fun loadMore(afterMs: Long = 0) {
         _failed.value = null
         val s = _sort.value
         val turned = _reversed.value
         val st = _starred.value
-        val words = find.value.takeIf { it.isNotBlank() }.orEmpty()
-        val filter = (scope?.let { dev.nori.music.ffi.library.scoped(it, _filter.value) } ?: _filter.value).copy(find = words)
+        val filter = narrowed()
+        val words = filter.find
         pages.next {
             if (afterMs > 0) kotlinx.coroutines.delay(afterMs)
             val from = if (anew) 0 else _songs.value.size

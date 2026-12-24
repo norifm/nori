@@ -6040,12 +6040,13 @@ impl App {
         self.show_meta_filter_dialog();
     }
 
-    /// The library's Shuffle: random albums, each whole (`albums`), or random songs.
+    /// The library's Shuffle: random albums, each whole (`albums`), or random songs of those the list's filter keeps.
     fn shuffle_library(&self, albums: bool) {
         let Some(s) = &self.session else { return };
         let (h, tx) = (nori_host::session::Handle::clone(s), self.tx.clone());
+        let listed = (!albums).then(|| (self.songs_favorites, self.locked(&self.songs_filter)));
         nori_host::spawn("nori-shuffle", move || {
-            if let Err(text) = play_shuffled(&h, albums) {
+            if let Err(text) = play_shuffled(&h, listed) {
                 tx.send(Msg::Note { text, error: true });
             }
         });
@@ -6782,7 +6783,10 @@ impl App {
         }
         let (songs, origin) = match list {
             0 => (self.page_songs.to_vec(), self.page_fetch.as_ref().map(Fetch::origin)),
-            1 => (self.songs.to_vec(), (self.ui().get_view() == View::Downloads).then(|| nori_core::PageOrigin::new(nori_core::OriginKind::Downloads, ""))),
+            1 => {
+                let kind = if self.ui().get_view() == View::Downloads { nori_core::OriginKind::Downloads } else { nori_core::OriginKind::Songs };
+                (self.songs.to_vec(), Some(nori_core::PageOrigin::new(kind, "")))
+            }
             3 => (self.queue.as_ref().map(|q| q.songs.iter().map(|s| Song::clone(s)).collect()).unwrap_or_default(), None),
             6 => (self.folders.songs.to_vec(), self.folders.selected().map(|(_, id)| nori_core::PageOrigin::new(nori_core::OriginKind::Folder, id.clone()))),
             _ => (self.search_songs.to_vec(), None),
@@ -12070,9 +12074,15 @@ fn song_order_picked(now: &str, reversed: bool, at: usize) -> Option<(String, bo
     Some((chosen.name.clone(), picked.reversed))
 }
 
-/// Plays the library shuffled (`Client::shuffle_library`), or says why it could not. Blocks.
-fn play_shuffled(h: &nori_host::session::Handle, albums: bool) -> Result<(), String> {
-    let (songs, from) = nori_core::transport::block_on(h.client.shuffle_library(albums)).map_err(|e| words::net_error(&e))?;
+/// Plays random albums, or random songs of those `listed` keeps, favorites or not and the filter
+/// (`Client::shuffle_listed`), or says why it could not. Blocks.
+fn play_shuffled(h: &nori_host::session::Handle, listed: Option<(bool, LibraryFilter)>) -> Result<(), String> {
+    use nori_core::transport::block_on;
+    let (songs, from) = match listed {
+        None => block_on(h.client.shuffle_library(true)),
+        Some((favorites, filter)) => block_on(h.client.shuffle_listed(favorites, filter)).map(|s| (s.songs, s.from)),
+    }
+    .map_err(|e| words::net_error(&e))?;
     h.play(songs, 0, false, Some(from));
     Ok(())
 }
@@ -20560,7 +20570,7 @@ pub(crate) mod tests {
         .unwrap();
         let queued = || session.queue_shown(None).songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         for (albums, songs, kind) in [(false, ["r1", "r2", "r3"].as_slice(), nori_core::OriginKind::ShuffleSongs), (true, ["a1", "a2"].as_slice(), nori_core::OriginKind::ShuffleAlbums)] {
-            play_shuffled(&session, albums).unwrap();
+            play_shuffled(&session, (!albums).then(|| (false, LibraryFilter::default()))).unwrap();
             assert_eq!(queued(), songs, "albums={albums}");
             assert_eq!(session.core.session.origin().map(|o| o.kind), Some(kind));
         }

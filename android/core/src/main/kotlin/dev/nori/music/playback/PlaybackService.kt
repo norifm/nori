@@ -1058,8 +1058,9 @@ class PlaybackService : MediaLibraryService() {
         }
         /** Shuffle keeps history, the current song and the hand-added run after it in place. */
         override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
-            nori.session.playlistShuffle(shuffleModeEnabled)
+            val c = nori.session.playlistShuffle(shuffleModeEnabled)
             super.setShuffleModeEnabled(shuffleModeEnabled)
+            if (c.follows) follow()
         }
         override fun setRepeatMode(repeatMode: Int) {
             nori.session.playlistRepeat(repeatMode.toUByte())

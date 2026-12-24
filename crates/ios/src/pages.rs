@@ -1681,7 +1681,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                         "more": more, "from": from, "sections": [rows],
                     });
                     if kept.is_none() {
-                        v = with_list(v, keep_list(token, p.songs, None));
+                        v = with_list(v, keep_list(token, p.songs, Some(PageOrigin::new(OriginKind::Songs, ""))));
                     }
                     send(token, &v);
                 }
@@ -2546,17 +2546,29 @@ pub unsafe extern "C" fn nori_ios_mix_refresh(id: *const c_char) {
 /// plays, false when the request succeeded with no songs.
 #[no_mangle]
 pub extern "C" fn nori_ios_shuffle_library(albums: i32) -> *mut c_char {
+    nori_core::door::door(|| play_shuffled(|client| nori_core::transport::block_on(client.shuffle_library(albums != 0))))
+}
+
+/// Plays random songs of those the Songs page's filter keeps. Blocks; answers as
+/// [`nori_ios_shuffle_library`].
+#[no_mangle]
+pub extern "C" fn nori_ios_shuffle_listed() -> *mut c_char {
     nori_core::door::door(|| {
-        let Some((client, _)) = server() else { return std::ptr::null_mut() };
-        match nori_core::transport::block_on(client.shuffle_library(albums != 0)) {
-            Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
-            Ok((songs, from)) => with_session(|s| {
-                s.play(songs, 0, false, Some(from));
-                action(Ok(true))
-            }).unwrap_or(std::ptr::null_mut()),
-            Err(error) => action(Err::<bool, _>(error)),
-        }
+        let only = narrowed(false);
+        play_shuffled(|client| nori_core::transport::block_on(client.shuffle_listed(only.favorites, only.filter)).map(|s| (s.songs, s.from)))
     })
+}
+
+fn play_shuffled(draw: impl FnOnce(&nori_core::client::Client) -> nori_core::client::NetResult<(Vec<Song>, PageOrigin)>) -> *mut c_char {
+    let Some((client, _)) = server() else { return std::ptr::null_mut() };
+    match draw(&client) {
+        Ok((songs, _)) if songs.is_empty() => action(Ok(false)),
+        Ok((songs, from)) => with_session(|s| {
+            s.play(songs, 0, false, Some(from));
+            action(Ok(true))
+        }).unwrap_or(std::ptr::null_mut()),
+        Err(error) => action(Err::<bool, _>(error)),
+    }
 }
 
 /// Runs download entry `act` on list `list` ([`act_on`]).

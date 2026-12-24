@@ -200,8 +200,10 @@ pub enum Cmd {
     DismissOffer(QueueOffer),
     /// Keeps an order of a list for the next time.
     Keep(nori_core::browse::ListPref),
-    /// Plays the library shuffled: random albums whole, or every song.
-    ShuffleLibrary { albums: bool },
+    /// Plays random albums of the library, each whole.
+    ShuffleAlbums,
+    /// Plays random songs of those the songs list keeps: favorites only (`starred`), and its filter.
+    ShuffleSongs { starred: bool, filter: LibraryFilter },
     DownloadFetch(Fetch),
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
@@ -8478,7 +8480,8 @@ impl App {
             Place::NewStation => {
                 self.overlay = Some(Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName })
             }
-            Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
+            Place::Shuffle if self.view == View::Albums => self.cmds.push(Cmd::ShuffleAlbums),
+            Place::Shuffle => self.cmds.push(Cmd::ShuffleSongs { starred: self.library.lists.songs_favorites, filter: self.library.lists.songs_kept() }),
         }
     }
 

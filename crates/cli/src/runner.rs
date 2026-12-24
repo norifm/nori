@@ -1798,17 +1798,8 @@ impl Runner {
             }
             Cmd::TakeOffer(offer) => s.queue_offer_closed(offer, true),
             Cmd::DismissOffer(offer) => s.queue_offer_closed(offer, false),
-            Cmd::ShuffleLibrary { albums } => {
-                let (h, tx, id) = ((**s).clone(), self.tx.clone(), s.id);
-                nori_host::spawn("nori-shuffle", move || {
-                    match block_on(h.client.shuffle_library(albums)) {
-                        Ok((songs, from)) => h.play(songs, 0, false, Some(from)),
-                        Err(e) => {
-                            let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
-                        }
-                    }
-                });
-            }
+            Cmd::ShuffleAlbums => self.shuffled(s, |c| block_on(c.shuffle_library(true))),
+            Cmd::ShuffleSongs { starred, filter } => self.shuffled(s, move |c| block_on(c.shuffle_listed(starred, filter)).map(|s| (s.songs, s.from))),
             Cmd::DownloadFetch(what) => s.download_later(what),
             Cmd::DownloadRemove(ids) => {
                 s.downloads_remove(&ids);
@@ -2062,6 +2053,17 @@ impl Runner {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
         nori_host::spawn(name, move || {
             let _ = tx.send(Msg::From(id, Box::new(ask(&handle))));
+        });
+    }
+
+    /// Plays what `draw` picks of the library, or says why it could not.
+    fn shuffled(&self, s: &Session, draw: impl FnOnce(&nori_core::client::Client) -> nori_core::client::NetResult<(Vec<nori_core::Song>, nori_core::PageOrigin)> + Send + 'static) {
+        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+        nori_host::spawn("nori-shuffle", move || match draw(&handle.client) {
+            Ok((songs, from)) => handle.play(songs, 0, false, Some(from)),
+            Err(e) => {
+                let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
+            }
         });
     }
 

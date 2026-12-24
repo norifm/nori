@@ -471,7 +471,7 @@ fn matching_audio(host: &Card, guest: &Card, ns: i64) -> Option<(f64, f64)> {
     }
     let g = &all[(REACH + best.1) as usize..][..WINDOW];
     let error = h.iter().zip(g).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / hp;
-    (best.0 > 0.9).then(|| (best.1 as f64 * 1000.0 / RATE as f64, error))
+    (best.0 > 0.9).then_some((best.1 as f64 * 1000.0 / RATE as f64, error))
 }
 
 /// The sums of `h`·`g` and `g`·`g`, kept in four lanes so the loop runs on vectors.

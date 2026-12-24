@@ -551,7 +551,7 @@ impl Totals {
     }
 
     fn jank_pct(&self) -> Option<f64> {
-        (self.frames > 0).then(|| self.janky as f64 * 100.0 / self.frames as f64)
+        (self.frames > 0).then_some(self.janky as f64 * 100.0 / self.frames as f64)
     }
 
     /// The state's summary line (page and report).

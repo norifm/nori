@@ -1016,6 +1016,9 @@ impl Handle {
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
         self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
+        if at.follows {
+            self.follow();
+        }
         if !self.offline {
             let (client, hearts) = (self.client.clone(), self.hearts());
             self.run(async move { client.queue_favourites(hearts).await });
@@ -2492,8 +2495,11 @@ impl Handle {
 
     pub(crate) fn shuffle_here(&self, on: bool) {
         self.core.session.show_shuffle(on);
-        self.core.session.shuffle(on);
+        let change = self.core.session.shuffle(on);
         self.edited();
+        if change.follows {
+            self.follow();
+        }
     }
 
     pub(crate) fn repeat_here(&self, mode: u8) {

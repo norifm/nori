@@ -239,7 +239,10 @@ impl Client {
 
     /// Random library songs, without those `left_out`.
     async fn random_library_songs(&self, left_out: &HashSet<ItemKey>, allowed: Allowed) -> Vec<Song> {
-        let offered = self.songs(Read::RandomSongs { size: 50, genre: None }).await.unwrap_or_default();
+        let offered = match self.library_draw(50, left_out) {
+            Some(songs) => songs,
+            None => self.songs(Read::RandomSongs { size: 50, genre: None }).await.unwrap_or_default(),
+        };
         let fresh: Vec<Song> = offered.into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).take(SONGS).collect();
         self.core.session.register(fresh.clone());
         fresh

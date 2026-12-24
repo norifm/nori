@@ -486,7 +486,7 @@ fun LibraryScreen(actions: ActionsViewModel) {
                         LibrarySection.ALL -> All(actions, { nav.libraryTab = it })
                         LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
                         LibrarySection.ARTISTS -> Artists()
-                        LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
+                        LibrarySection.SONGS -> SongsScreen(actions, shuffles = true)
                         LibrarySection.PLAYLISTS -> Playlists(actions)
                         LibrarySection.GENRES -> Genres()
                         LibrarySection.DECADES -> Decades()
@@ -660,7 +660,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
             LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
-            LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
+            LibrarySection.SONGS -> SongsScreen(actions, shuffles = true)
             LibrarySection.PLAYLISTS -> Playlists(actions)
             LibrarySection.SMART -> SmartList()
             LibrarySection.HISTORY -> HistoryList(actions)
@@ -838,7 +838,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
  * list in its own order where the profile keeps none (a jam guest's).
  */
 @Composable
-fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: SongsViewModel = viewModel()) {
+fun SongsScreen(actions: ActionsViewModel, shuffles: Boolean = false, vm: SongsViewModel = viewModel()) {
     val songs by vm.songs.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
@@ -862,7 +862,7 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
     Column {
         if (indexed) ListBar(
             remember(say) { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
-            shuffle.takeIf { rules.account },
+            { actions.shuffleListed(starred, vm.narrowed()) }.takeIf { shuffles && rules.account },
             metaOffered = rules.stars || described,
             metaChips = chips,
             onMetaOpen = { filterOpen = true },
