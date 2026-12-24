@@ -490,6 +490,47 @@ impl Meter {
     }
 }
 
+/// How loud each song is by itself above the bass, on its way into the faders: two of them at full level are held to one
+/// song's power, but one under a song hardly heard yet has nothing to give way to. Up with a hit at once, down slowly,
+/// so that nothing pumps in time with the music.
+#[derive(Clone, Copy)]
+struct Balance {
+    high: Coef,
+    state: [[[f64; 2]; MAX_CHANNELS]; 2],
+    /// Over a twentieth of a second, and held.
+    power: [f64; 2],
+    held: [f64; 2],
+    k: f64,
+    falls: f64,
+}
+
+impl Balance {
+    fn new(rate: f64, cut: f64) -> Self {
+        let step = |s: f64| 1.0 - (-1.0 / (s * rate)).exp();
+        Balance { high: Coef::pass(rate, cut, false), state: [[[0.0; 2]; MAX_CHANNELS]; 2], power: [0.0; 2], held: [0.0; 2], k: step(BALANCE_S), falls: step(BALANCE_FALLS_S) }
+    }
+
+    /// Feeds one frame of deck `d`.
+    #[inline]
+    fn feed(&mut self, d: usize, x: &[f64]) {
+        let mut energy = 0.0;
+        for (&x, state) in x.iter().zip(&mut self.state[d]) {
+            energy += self.high.run(state, x).powi(2);
+        }
+        self.power[d] += self.k * (energy - self.power[d]);
+        self.held[d] = if self.power[d] > self.held[d] { self.power[d] } else { self.held[d] + self.falls * (self.power[d] - self.held[d]) };
+    }
+
+    /// Each song's power against the louder one's, (outgoing, incoming); alike while there is nothing to tell by.
+    fn shares(&self) -> (f64, f64) {
+        let most = self.held[0].max(self.held[1]);
+        if most > 0.0 && most.is_finite() { (self.held[0] / most, self.held[1] / most) } else { (1.0, 1.0) }
+    }
+}
+
+const BALANCE_S: f64 = 0.05;
+const BALANCE_FALLS_S: f64 = 2.0;
+
 /// How long the meter's power is smoothed over, s.
 const METER_S: f64 = 0.03;
 /// Below this power, in full scale, a deck is too quiet to measure.
@@ -1289,6 +1330,7 @@ pub struct Mixer {
     ride: Option<Ride<Span>>,
     swap: Option<Span>,
     bass: Option<BassCorrelation>,
+    balance: Option<Balance>,
     low_shelf: Shelf,
     /// Two cascaded sections per deck per channel: [deck][section][channel].
     swap_state: [[[[f64; 2]; MAX_CHANNELS]; 2]; 2],
@@ -1360,6 +1402,7 @@ impl Mixer {
             ride: None,
             swap: None,
             bass: None,
+            balance: None,
             low_shelf: Shelf::default(),
             swap_state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2],
             hold_shelf: Shelf::default(),
@@ -1533,6 +1576,7 @@ impl Mixer {
         self.swap = p.bass_swap.map(|s| from(s.at_ms, s.len_ms));
         let cut = p.bass_swap.map_or(180.0, |s| s.cut_hz as f64);
         self.bass = self.swap.filter(|_| p.kind.beat_matched()).map(|swap| BassCorrelation::new(rate, cut, swap));
+        self.balance = p.kind.beat_matched().then(|| Balance::new(rate, cut));
         let closed = if self.bass.is_some() { db_to_gain(SWAP_KILL_DB).sqrt().cbrt() } else { 0.5 };
         (self.low_shelf, self.hold_shelf) = (Shelf::at(rate, cut * closed), Shelf::at(rate, cut));
         self.highs_in = p.highs_in.filter(|h| h.db < 0.0).map(|h| {
@@ -1685,6 +1729,9 @@ impl Mixer {
         if let Some(((from, _), hold)) = self.held_back.as_mut().zip(self.hold.as_mut()) {
             *from = self.pos;
             hold.clear();
+        }
+        if let Some(b) = &mut self.balance {
+            (b.state, b.power, b.held) = ([[[0.0; 2]; MAX_CHANNELS]; 2], [0.0; 2], [0.0; 2]);
         }
         if let Some(bass) = &mut self.bass {
             bass.energy.fill(0.0);
@@ -1893,6 +1940,12 @@ impl Mixer {
                 bass.feed(a, b);
             }
         }
+        if let Some(b) = &mut self.balance {
+            for (x, y) in o.iter().zip(i.iter()) {
+                b.feed(0, x);
+                b.feed(1, y);
+            }
+        }
         let run = self.fades;
         let (from, to) = (run.from, run.to);
         if self.highs_in.is_some() {
@@ -2018,7 +2071,8 @@ impl Mixer {
         let tail = self.out_tail.map(|(floor, s)| (floor, s.progress(p)));
         let (out, inc) = (out_level(self.curve, self.out_fade.progress(p), tail), opening(self.curve, self.in_fade.progress(p), self.opening));
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
-        let held = 1.0 / (out * out * heard_out + inc * inc * heard_in).sqrt().max(1.0);
+        let (loud_out, loud_in) = self.balance.as_ref().map_or((1.0, 1.0), Balance::shares);
+        let held = 1.0 / (out * out * heard_out * loud_out + inc * inc * heard_in * loud_in).sqrt().max(1.0);
         let base = trims(self.gap_db, self.trim_span.progress(p));
         let (trim_out, trim_in) = self.ride.map_or(base, |r| r.trims(base, |span| span.progress(p)));
         // If a fader is down, the other deck keeps the bass.
@@ -2239,6 +2293,10 @@ impl Mixer {
         }
         if let Some(bass) = self.bass.as_mut().filter(|b| (b.active.start..b.active.end).contains(&p)) {
             bass.feed(&o[..ch], &i[..ch]);
+        }
+        if let Some(b) = &mut self.balance {
+            b.feed(0, &o[..ch]);
+            b.feed(1, &i[..ch]);
         }
         // The lows go to one deck at a time, so only the highs are held to one song's power, by a shelf
         // that is no filter at all once nothing is held.

@@ -1257,6 +1257,7 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     let lands = m.in_song_ms((swap.at_ms + swap.len_ms) as f64);
     let up = m.in_fade_end_ms.max(m.in_heard_ms());
     let mut best = (together(m, a, b).unwrap_or(0.0) + SOONER_WORTH_S, swap);
+    let whole = heard(m, a, b, swap.at_ms);
     for bars in SOONER_SWAPS {
         let at = m.wall_of_in_song(lands - bars * bar).round() as i64 - swap.len_ms;
         if at < up {
@@ -1274,7 +1275,13 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
         }
         m.bass_swap = Some(BassSwap { at_ms: at, ..swap });
         let side = together(m, a, b).unwrap_or(0.0);
-        if side > best.0 {
+        // Taken from a song at full level for one still quiet, the bass leaves a hole.
+        let sinks = whole.as_ref().zip(heard(m, a, b, swap.at_ms)).map_or(0.0, |(whole, now)| {
+            let loud = |x: &(i64, f64, f64)| 10.0 * (power_of(x.1 as f32) + power_of(x.2 as f32)).log10();
+            let sunk: Vec<f64> = whole.iter().zip(&now).filter(|(x, _)| x.0 >= at + swap.len_ms).map(|(x, y)| (loud(x) - loud(y)).clamp(0.0, 12.0)).collect();
+            sunk.iter().sum::<f64>() / sunk.len().max(1) as f64
+        });
+        if side > best.0 && sinks <= SOONER_SINKS_DB {
             best = (side, BassSwap { at_ms: at, ..swap });
         }
     }
@@ -1283,6 +1290,8 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
 
 const SOONER_SWAPS: [f64; 3] = [2.0, 4.0, 8.0];
 const SOONER_WORTH_S: f64 = 1.0;
+/// How much quieter the mix may be for it up to the landing, dB.
+const SOONER_SINKS_DB: f64 = 2.5;
 const THIN_BASS_DB: f32 = 5.0;
 
 /// How well the old song leaves `m`, 0 to 1: a DJ takes a song out while it is still going, and slowly, over the next
