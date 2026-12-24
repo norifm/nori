@@ -458,7 +458,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** The page the queue on another device is from, as last announced; null while this phone plays. */
-    private var pageThere: List<PageOrigin?>? = null
+    private var pageThere: List<dev.nori.music.ffi.model.PageOrigin?>? = null
 
     /** A plugin's cast started, its device's state changed, or it ended (null): the session shows its device while it runs. */
     private fun casted(c: dev.nori.music.ffi.plugins.Cast?) {
