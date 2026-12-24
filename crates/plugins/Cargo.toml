@@ -64,6 +64,10 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2", "
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # What a provider plugin's async calls wait on while its thread works.
 futures-channel = "0.3"
+# The repos' indexes read together.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# A plugin's randomness, the system's on every one of them.
+getrandom = "0.4"
 # TLS over a plugin's socket (`sockets.tcp.tls`), ring's crypto as nori-http's ureq has it, and the
 # roots a `system` check trusts.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

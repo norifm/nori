@@ -244,13 +244,24 @@ fn picked(c: &Connection, kind: Picked, now_ms: i64, used: &mut HashMap<String, 
     add_uses(c, "SELECT id, picked_ms FROM autofill_picks WHERE server=sid() AND kind=?1 AND picked_ms>=?2", params![kind as i64, now_ms - LATELY_MS], used)
 }
 
+/// Adds what `sql` reads of the plays, (source, id, time), to `used`, each named with its source as the picks
+/// name it ([`nori_model::ItemKey::text`]): a group's plays are in its members' rows.
+fn played(c: &Connection, sql: &str, now_ms: i64, used: &mut HashMap<String, i64>) -> rusqlite::Result<()> {
+    let mut st = c.prepare_cached(sql)?;
+    let rows = st.query_map(params![now_ms - LATELY_MS], |r| Ok((nori_model::ItemKey { source: r.get(0)?, id: r.get(1)? }, r.get::<_, i64>(2)?)))?;
+    for (key, at) in nori_db::decoded(rows, "plays")? {
+        latest(used, key.text().into_owned(), at);
+    }
+    Ok(())
+}
+
 /// Recent use of each album: picked, or one of its songs played.
 pub fn album_use(c: &Connection, now_ms: i64) -> rusqlite::Result<HashMap<String, i64>> {
     let mut used = HashMap::new();
     picked(c, Picked::Album, now_ms, &mut used)?;
-    let plays = "SELECT i.album_id, max(p.started_ms) FROM plays p JOIN items i ON i.server=sid() AND i.kind=2 AND i.id=p.song_id
-         WHERE p.server=sid() AND p.started_ms>=?1 AND i.album_id IS NOT NULL GROUP BY 1";
-    add_uses(c, plays, params![now_ms - LATELY_MS], &mut used)?;
+    let plays = concat!("SELECT nullif(p.server, sid()), i.album_id, max(p.started_ms) FROM plays p JOIN items i ON i.server=p.server AND i.kind=2 AND i.id=p.song_id
+         WHERE p.server ", nori_db::in_profile!(), " AND p.started_ms>=?1 AND i.album_id IS NOT NULL GROUP BY 1, 2");
+    played(c, plays, now_ms, &mut used)?;
     Ok(used)
 }
 
@@ -258,7 +269,8 @@ pub fn album_use(c: &Connection, now_ms: i64) -> rusqlite::Result<HashMap<String
 pub fn song_use(c: &Connection, now_ms: i64) -> rusqlite::Result<HashMap<String, i64>> {
     let mut used = HashMap::new();
     picked(c, Picked::Songs, now_ms, &mut used)?;
-    add_uses(c, "SELECT song_id, max(started_ms) FROM plays WHERE server=sid() AND started_ms>=?1 GROUP BY song_id", params![now_ms - LATELY_MS], &mut used)?;
+    let plays = concat!("SELECT nullif(server, sid()), song_id, max(started_ms) FROM plays WHERE server ", nori_db::in_profile!(), " AND started_ms>=?1 GROUP BY 1, 2");
+    played(c, plays, now_ms, &mut used)?;
     Ok(used)
 }
 
@@ -345,6 +357,16 @@ mod tests {
         assert_eq!(rank(ids(&["s1", "s2"]), &song_use(&c, NOW).unwrap(), NOW, 0), ids(&["s2", "s1"]));
         assert_eq!(song_use(&c, NOW).unwrap(), HashMap::from([("s1".to_string(), NOW - DAY)]), "the play's start");
         assert_eq!(album_use(&c, NOW + LATELY_MS + DAY).unwrap().get("al-heard"), None);
+
+        // A group's plays are in its members' rows, and named with their member as the picks are.
+        c.execute("INSERT INTO temp.sources(server, mixes) SELECT 'm', 1", []).unwrap();
+        c.execute("UPDATE plays SET server='m'", []).unwrap();
+        c.execute("UPDATE items SET server='m'", []).unwrap();
+        let of = |id: &str| ItemKey { source: Some("m".into()), id: id.into() }.text().into_owned();
+        let _ = nori_db::index(&mut c, &[], &[], &[]);
+        c.execute("INSERT OR IGNORE INTO items(server, kind, id, album_id) VALUES('m', 2, 's1', 'al-heard')", []).unwrap();
+        assert_eq!(song_use(&c, NOW).unwrap().keys().collect::<Vec<_>>(), [&of("s1")]);
+        assert_eq!(album_use(&c, NOW).unwrap().keys().collect::<Vec<_>>(), [&of("al-heard")]);
 
         // Picks expire and are per server.
         let c = nori_db::open("", "t").unwrap();

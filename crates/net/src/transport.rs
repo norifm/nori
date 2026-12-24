@@ -229,6 +229,10 @@ pub struct Exchange {
     /// the platform to hold fails the request.
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub most: Option<u64>,
+    /// Write a successful answer's body, however long, to this new file instead of handing it over; the
+    /// answer comes back with an empty one. A browser has no files and fails the request.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub to_file: Option<String>,
 }
 
 /// The platform's HTTP client.

@@ -32,8 +32,20 @@ fn answer<T: DeserializeOwned>(r: &TransportResponse) -> Option<T> {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Fetches the server account's plays submitted since the last fetch into the database, for
-    /// [`Core::stats_page`]. Asks nothing without a password.
+    /// [`Core::stats_page`]. Asks nothing without a password. A group's are its members', and there as soon
+    /// as one of them is.
     pub async fn server_history_sync(&self) -> ServerHistory {
+        if !self.core.is_group() {
+            return self.own_server_history_sync().await;
+        }
+        let members = self.core.others();
+        let each = futures_util::future::join_all(members.iter().map(|(_, c)| c.own_server_history_sync())).await;
+        [ServerHistory::Current, ServerHistory::Unreached].into_iter().find(|h| each.contains(h)).unwrap_or(ServerHistory::Unavailable)
+    }
+}
+
+impl Client {
+    async fn own_server_history_sync(&self) -> ServerHistory {
         match self.fetch_server_plays().await {
             Ok(true) => ServerHistory::Current,
             Ok(false) => ServerHistory::Unavailable,
@@ -41,9 +53,7 @@ impl Client {
             Err(_) => ServerHistory::Unavailable,
         }
     }
-}
 
-impl Client {
     /// Logs in to Navidrome's own API and keeps the plays with ids above the newest kept, walking the
     /// history newest first; ids, not play times, so plays submitted late are not missed. Kept only once
     /// all arrived, so an interrupted walk leaves no gap. False when the server has no history to give.

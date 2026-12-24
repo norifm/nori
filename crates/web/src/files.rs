@@ -1,6 +1,7 @@
 //! A local profile's files in a browser: those of the folder the page had picked, handed to this worker
 //! as `File`s (the page walks the folder, from its handle or an `<input webkitdirectory>`), read here
-//! through `FileReaderSync`, which a Dedicated Worker may block on. Their covers are blob addresses.
+//! through `FileReaderSync`, which a Dedicated Worker may block on. A picture file's cover is a blob address;
+//! one inside a music file is only named ([`HELD`]), and read once the page draws it.
 //!
 //! Each local profile is a folder of its own, kept by the profile's id for the visit: a group may hold
 //! several, and switching away and back finds it still handed. Each profile reads through its own folder
@@ -17,7 +18,11 @@ use nori_tasks::OneThread;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, File, FileReaderSync, Url};
 
-/// A folder as the page handed it: its files by their path in it, and the blob address of each cover
+/// What the address of a cover inside a music file starts with, the profile's id and the file's path after
+/// it: a list names hundreds, and each is a file to open.
+const HELD: &str = "nori-file://";
+
+/// A folder as the page handed it: its files by their path in it, and the blob address of each picture file
 /// asked for, by its path.
 #[derive(Default)]
 struct Folder {
@@ -68,6 +73,14 @@ impl WebFiles {
             was.let_go();
         }
         Ok(())
+    }
+
+    /// The picture the music file at cover address `address` ([`HELD`]) holds; None for another address, a
+    /// file no longer there or one without a picture.
+    pub fn picture(&self, address: &str) -> Option<Vec<u8>> {
+        let (id, path) = address.strip_prefix(HELD)?.split_once('/')?;
+        let source = WebFolder { handed: self.0.clone(), id: id.into() }.open(path).ok()?;
+        nori_core::local::tags::picture(source, &nori_core::local::extension(path))
     }
 
     /// Whether profile `id`'s folder's files are handed.
@@ -136,17 +149,15 @@ impl Files for WebFolder {
         Ok(Box::new(BlobSource { len: file.size() as u64, blob: OneThread(file.into()), reader: OneThread(reader), pos: 0 }))
     }
 
-    /// A picture file's own blob address, or one made of the picture a music file holds (an image is
-    /// known by its bytes, whatever its type); empty without one.
+    /// A picture file's own blob address, or the name of the picture a music file holds; empty without one.
     fn cover_address(&self, cover: &str) -> String {
+        if nori_core::local::kind_of(cover) != Some(FileKind::Picture) {
+            return if self.file(cover).is_ok() { format!("{HELD}{}/{cover}", self.id) } else { String::new() };
+        }
         if let Some(url) = self.handed.borrow().get(&self.id).and_then(|f| f.covers.get(cover)) {
             return url.clone();
         }
-        let blob: Option<Blob> = match nori_core::local::kind_of(cover) {
-            Some(FileKind::Picture) => self.file(cover).ok().map(Into::into),
-            _ => self.open(cover).ok().and_then(|source| nori_core::local::tags::picture(source, &nori_core::local::extension(cover))).and_then(|bytes| Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&Uint8Array::from(bytes.as_slice()))).ok()),
-        };
-        let Some(url) = blob.and_then(|b| Url::create_object_url_with_blob(&b).ok()) else { return String::new() };
+        let Some(url) = self.file(cover).ok().and_then(|f| Url::create_object_url_with_blob(&f).ok()) else { return String::new() };
         match self.handed.borrow_mut().get_mut(&self.id) {
             Some(folder) => {
                 folder.covers.insert(cover.to_string(), url.clone());

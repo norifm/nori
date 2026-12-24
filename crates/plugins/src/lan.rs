@@ -654,13 +654,20 @@ impl Lan {
         {
             let mut i = self.inner();
             i.serving.remove(id);
-            for p in i.proxied.iter_mut().filter(|p| p.as_ref().is_some_and(|(by, _)| by == id)) {
-                *p = None;
-            }
             self.keep_door(&mut i);
         }
+        self.forget_proxied(id);
         self.stop_sink(id);
         self.end_cast(id);
+    }
+
+    /// The addresses given to `id`'s devices ([`Lan::proxy`]) lead nowhere from now on.
+    pub(crate) fn forget_proxied(&self, id: &str) {
+        let mut i = self.inner();
+        for p in i.proxied.iter_mut().filter(|p| p.as_ref().is_some_and(|(by, _)| by == id)) {
+            *p = None;
+        }
+        self.keep_door(&mut i);
     }
 
     /// Answers a request at the door.

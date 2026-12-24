@@ -694,6 +694,8 @@ class Downloads(
      * or refused it the foreground) get it back, and their notification with it. Main thread.
      */
     fun shown() {
+        // Songs queued while Android let nothing start from the background still wait.
+        resume()
         worker?.let { return it.shown() }
         if (!lazyManager.isInitialized() || manager.isIdle) return
         dev.nori.music.logged("bring the download service back") { DownloadService.start(context, DownloadWorker::class.java) }
@@ -897,8 +899,9 @@ class Downloads(
                 }
                 DownloadSubmission(taken.size, if (gone.isNotEmpty()) DownloadSourceUnavailable() else null)
             } catch (e: Exception) {
-                // Still in the table: found again at the next start ([resume]).
+                // Still in the table: found again as nori comes on screen, or at the next start ([resume]).
                 waiting.drop(taken)
+                io.execute { uncounted(taken) }
                 resumed = false
                 DownloadSubmission(0, e)
             }

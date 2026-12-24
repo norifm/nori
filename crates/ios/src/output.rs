@@ -306,7 +306,6 @@ pub struct IosOutput<C: Clock = HostClock> {
     device: bool,
     card: Card,
     channels: usize,
-    io_ms: u32,
     shallow: bool,
     watch: Option<Arc<DeviceWatch>>,
     failed: Option<String>,
@@ -339,7 +338,6 @@ impl<C: Clock> IosOutput<C> {
             device: false,
             card: Card::Closed,
             channels: 2,
-            io_ms: DEEP_IO_MS,
             shallow: false,
             watch: None,
             failed: None,
@@ -356,6 +354,12 @@ impl<C: Clock> IosOutput<C> {
     /// A media-services reset, for a test. The device sets the same flag from [`nori_ios_media_reset`].
     pub fn note_reset(&mut self) {
         self.reset = true;
+    }
+
+    /// The buffer asked for at each opening, whatever the session granted before: a grant can be shorter,
+    /// and asked for again it would only shrink.
+    fn wanted_io_ms(&self) -> u32 {
+        if self.shallow { SHALLOW_IO_MS } else { DEEP_IO_MS }
     }
 
     fn note_route(&mut self, kind: OutputKind, name: String, latency_us: u64) {
@@ -378,7 +382,7 @@ impl<C: Clock> IosOutput<C> {
             return Ok(());
         };
         self.sink.stop();
-        let g = self.sink.open(fmt.rate, fmt.channels, self.io_ms)?;
+        let g = self.sink.open(fmt.rate, fmt.channels, self.wanted_io_ms())?;
         self.took(g);
         if matches!(self.card, Card::Open { playing: true, .. }) {
             self.sink.start()?;
@@ -388,7 +392,6 @@ impl<C: Clock> IosOutput<C> {
 
     /// The unit opened as `g` grants; a feed started stays.
     fn took(&mut self, g: Grant) {
-        self.io_ms = g.io_ms;
         let format = OutputFormat {
             rate: g.rate,
             channels: self.channels,
@@ -406,8 +409,7 @@ impl<C: Clock> IosOutput<C> {
     }
 
     fn apply_io(&mut self) -> Result<(), String> {
-        let ms = self.sink.set_io_ms(self.io_ms)?;
-        self.io_ms = ms;
+        self.sink.set_io_ms(self.wanted_io_ms())?;
         let (kind, name, latency) = self.sink.route();
         self.note_route(kind, name, latency);
         Ok(())
@@ -428,6 +430,9 @@ impl IosOutput<HostClock> {
 impl<C: Clock> Drop for IosOutput<C> {
     fn drop(&mut self) {
         self.shutdown();
+        if self.device {
+            *WATCH.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
 }
 
@@ -437,9 +442,6 @@ impl<C: Clock> IosOutput<C> {
         self.clear_feed();
         if !matches!(std::mem::replace(&mut self.card, Card::Closed), Card::Closed) {
             self.sink.close();
-        }
-        if self.device {
-            *WATCH.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
     }
 }
@@ -456,7 +458,7 @@ impl<C: Clock> AudioOutput for IosOutput<C> {
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
         // The iPhone plays stereo: the engine folds a surround song.
         self.channels = want.channels.clamp(1, 2);
-        let g = self.sink.open(want.rate, self.channels, self.io_ms)?;
+        let g = self.sink.open(want.rate, self.channels, self.wanted_io_ms())?;
         self.took(g);
         Ok(self.card.format().expect("just opened"))
     }
@@ -519,7 +521,6 @@ impl<C: Clock> AudioOutput for IosOutput<C> {
             return;
         }
         self.shallow = on;
-        self.io_ms = if on { SHALLOW_IO_MS } else { DEEP_IO_MS };
         if !matches!(self.card, Card::Closed) {
             if let Err(e) = self.apply_io() {
                 self.failed = Some(e);
@@ -1040,6 +1041,29 @@ mod tests {
         render.paint(&mut out, 1_000_000, 93_000);
         assert_eq!(crate::counting::n(), before);
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    /// A song at another rate, or a long pause, closes the output and opens it again: the engine still hears
+    /// where the sound goes, and the deep buffer is asked for again however short the last grant was.
+    #[test]
+    fn a_closed_output_still_hears_the_route() {
+        let _turn = WATCHERS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = IosOutput::new(Box::new(Sim::new()), Manual(Arc::new(AtomicU64::new(0))));
+        out.device = true;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let got = seen.clone();
+        out.watch(Box::new(move |d| got.lock().unwrap().push(d.kind)));
+        let want = OutputFormat { rate: 44_100, channels: 2, bits: 0 };
+        out.open(want).unwrap();
+        out.close();
+        out.open(OutputFormat { rate: 48_000, ..want }).unwrap();
+        out.close();
+        seen.lock().unwrap().clear();
+        unsafe { nori_ios_route(PORT_WIRED, std::ptr::null(), 8_000, 0) };
+        assert_eq!(*seen.lock().unwrap(), [OutputKind::Wired]);
+        drop(out);
+        unsafe { nori_ios_route(PORT_BLUETOOTH, std::ptr::null(), 8_000, 0) };
+        assert_eq!(seen.lock().unwrap().len(), 1, "an output let go hears no more");
     }
 
     #[test]

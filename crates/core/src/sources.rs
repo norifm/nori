@@ -14,6 +14,7 @@ use crate::{ItemKey, Keyed};
 use crate::cache_policy::{kept_as, records, Page, Read};
 use crate::client::{Client, NetResult, Starrable};
 use crate::providers::ResolveStream;
+use crate::transport::NetError;
 use crate::settings::SavedServer;
 use crate::transport::Transport;
 use crate::{Core, Genre, Starred};
@@ -407,7 +408,11 @@ impl Client {
         if stored.fresh {
             return Ok(stored.page);
         }
-        let answer = self.read_refresh(read, stored.digest).await?;
+        let answer = match self.read_refresh(read, stored.digest).await {
+            // Out of reach, the page kept of it stands.
+            Err(e) if stored.page.is_some() && e.unserved() => None,
+            answer => answer?,
+        };
         if let (Some(Page::Albums { v: old }), Some(Page::Albums { v: new })) = (&stored.page, &answer) {
             if old.iter().map(|a| &a.id).ne(new.iter().map(|a| &a.id)) {
                 if let Some((key, _)) = kept_as(&from_offset(first, from.saturating_add(size))) {
@@ -420,14 +425,14 @@ impl Client {
 
     /// A page of a list of albums across the sources ([`ListMerge`]): each source read on from where the
     /// list's earlier pages left it, in the list's order. The first page starts the list anew. A source
-    /// that fails is left out, and asked again for a page a while later. An error only when the page is empty
-    /// and a source failed.
+    /// that fails is left out, and asked again for a page a while later. The page comes with why it is short of
+    /// what that source holds, if it is.
     /// Boxed: a source's read may come back here.
-    fn albums_merged(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> futures_util::future::BoxFuture<'_, NetResult<Page>> {
+    fn albums_merged(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> futures_util::future::BoxFuture<'_, NetResult<(Vec<crate::Album>, Option<NetError>)>> {
         Box::pin(self.albums_merged_now(first, offset, size, others))
     }
 
-    async fn albums_merged_now(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> NetResult<Page> {
+    async fn albums_merged_now(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> NetResult<(Vec<crate::Album>, Option<NetError>)> {
         let key = kept_as(&first).map(|(k, _)| k).unwrap_or_default();
         let order = list_order(&first);
         let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
@@ -457,11 +462,11 @@ impl Client {
             }
         }
         let page = list.page(offset, size);
+        let short = page.len() < size && list.away();
         self.core.album_lists.lock().insert(key, list);
-        match failed {
-            Some(e) if page.is_empty() => Err(e),
-            _ => Ok(Page::Albums { v: page }),
-        }
+        // One that failed a page ago rests still, and is why this one is short.
+        let why = short.then(|| failed.unwrap_or(NetError::Transport { kind: crate::transport::FailureKind::Connect, detail: None }));
+        Ok((page, why))
     }
 
     /// What the source `id` holds (None: this one), of `others`.
@@ -495,7 +500,8 @@ impl Client {
     }
 
     /// [`Client::read_each`] over every source of a list read: the pages kept, merged, then the merged
-    /// pages once a source answered anew. An error only when no source has anything to show.
+    /// pages once a source answered anew. An error only when no source has anything to show, or an album
+    /// list would seem to end where a source that is away goes on.
     pub(crate) async fn read_each_merged(&self, read: Read, others: Vec<(String, Arc<Client>)>, mut each: impl FnMut(Page)) -> NetResult<()> {
         if let Some(page) = self.indexed_genres(&read) {
             each(page);
@@ -506,9 +512,18 @@ impl Client {
             if let Some(v) = kept.clone() {
                 each(Page::Albums { v });
             }
-            let page = self.albums_merged(first, offset, size, others).await?;
-            if !matches!(&page, Page::Albums { v } if kept.as_ref() == Some(v)) {
-                each(page);
+            let (v, short) = self.albums_merged(first, offset, size, others).await?;
+            if let Some(e) = short {
+                // What the others hold shows, and is all a shelf is; a longer list asks for the page again.
+                let some = !v.is_empty();
+                if some && kept.as_ref().is_none_or(|k| *k != v && k.len() <= v.len()) {
+                    each(Page::Albums { v });
+                }
+                let shelf = offset == 0 && size < nori_library::browse::ALBUM_PAGE as usize;
+                return if shelf && some { Ok(()) } else { Err(e) };
+            }
+            if kept.as_ref() != Some(&v) {
+                each(Page::Albums { v });
             }
             return Ok(());
         }
@@ -572,7 +587,10 @@ impl Client {
             return Ok(page);
         }
         if let Some((first, offset, size)) = album_pages(&read) {
-            return self.albums_merged(first, offset, size, others).await;
+            return match self.albums_merged(first, offset, size, others).await? {
+                (v, Some(e)) if v.is_empty() => Err(e),
+                (v, _) => Ok(Page::Albums { v }),
+            };
         }
         let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
         let answered = &parking_lot::Mutex::new(std::collections::BTreeMap::new());
@@ -686,8 +704,11 @@ impl Client {
             return self.cached_or_fetched(read).await;
         }
         let mut latest = None;
-        self.read_each(read, |p| latest = Some(p)).await?;
-        Ok(latest)
+        match self.read_each(read, |p| latest = Some(p)).await {
+            Err(e) if latest.is_none() => Err(e),
+            // What the sources in reach hold of it.
+            _ => Ok(latest),
+        }
     }
 
     /// [`Client::cached_or_fetched_merged`] that waits for a slow answer no longer than `SOON` where a whole
@@ -1781,10 +1802,15 @@ pub(crate) mod tests {
             let albums: Vec<_> = names.iter().map(|n| serde_json::json!({"id":n,"name":n,"artist":"Ann"})).collect();
             wire.answer(&serde_json::json!({"subsonic-response":{"status":"ok","albumList2":{"album":albums}}}).to_string());
         };
-        let pages = |offset| {
+        let ask = |g: &Client, size, offset| {
             let mut pages = Vec::new();
-            let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset, genre: None };
-            block(g.read_each(read, |p| pages.push(p.albums().into_iter().map(|a| a.name).collect::<Vec<_>>()))).unwrap();
+            let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size, offset, genre: None };
+            let asked = block(g.read_each(read, |p| pages.push(p.albums().into_iter().map(|a| a.name).collect::<Vec<_>>())));
+            (pages, asked)
+        };
+        let pages = |offset| {
+            let (pages, asked) = ask(&g, 2, offset);
+            asked.unwrap();
             pages
         };
         a.fail(crate::transport::FailureKind::Connect);
@@ -1797,6 +1823,25 @@ pub(crate) mod tests {
         g.core.source("b").unwrap().core.cache_stale("page:albums/").unwrap();
         reply(&b, &["Beech", "Cedar"]);
         assert_eq!(pages(0), [["Birch", "Cedar"], ["Beech", "Cedar"]], "as kept, then as it is");
+
+        // The rest of the list would seem to end where the member that is away goes on: what is held of the page
+        // shows and it fails, to be asked for again, and comes whole once that member answers.
+        let (_dir, g, a, b) = saved_group();
+        reply(&a, &["Ash", "Dogwood"]);
+        reply(&b, &["Birch"]);
+        assert_eq!(ask(&g, 2, 0).0, [["Ash", "Birch"]]);
+        a.fail(crate::transport::FailureKind::Connect);
+        let (shown, asked) = ask(&g, 2, 2);
+        assert!(shown == [["Dogwood"]] && asked.is_err(), "{shown:?}, {asked:?}");
+        reply(&a, &["Elm"]);
+        assert_eq!(ask(&g, 2, 2).0, [["Dogwood", "Elm"]]);
+
+        // At a grid's start what the others have shows, and the failure is said.
+        let (_dir, g, a, b) = saved_group();
+        a.fail(crate::transport::FailureKind::Connect);
+        reply(&b, &["Ivy"]);
+        let (shown, asked) = ask(&g, 60, 0);
+        assert!(shown == [["Ivy"]] && asked.is_err(), "{shown:?}, {asked:?}");
     }
 
     /// Songs go to nori's own playlists in a profile of several sources, and to their one source's own

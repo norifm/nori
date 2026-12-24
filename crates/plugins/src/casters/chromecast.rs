@@ -257,6 +257,8 @@ impl Chromecast {
         }
         if casting.started.is_some() {
             cx.end_cast();
+        } else {
+            cx.no_cast();
         }
     }
 

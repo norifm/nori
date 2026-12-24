@@ -484,6 +484,11 @@ impl<T: OneItem> ListMerge<T> {
         self.lanes[at].out = Some(now_ms);
     }
 
+    /// Whether a source is left out for now: a page that comes short is not the list's end.
+    pub fn away(&self) -> bool {
+        self.lanes.iter().any(|l| l.out.is_some())
+    }
+
     /// The sources that failed at `until_ms` or before are asked again as the list goes on; their items then
     /// follow those shown.
     pub fn again(&mut self, until_ms: i64) {

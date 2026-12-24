@@ -154,9 +154,12 @@ final class Nori {
         Network.start()
         let killed = UserDefaults.standard.bool(forKey: Nori.leftOutOfSight)
         UserDefaults.standard.set(false, forKey: Nori.leftOutOfSight)
+        let unseen = UIApplication.shared.applicationState == .background
         off({
             nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
             Ask.started(killed: killed).send()
+            // Started for a widget or a shortcut: nothing of it is on screen.
+            if unseen { nori_ios_background() }
             let repaired = takenJSON(nori_ios_repair(dir)) as? [String: Any]
             _ = taken(nori_ios_sync_open(dir))
             let active = takenJSON(nori_ios_active(dir)) as? [String: Any]
@@ -355,6 +358,12 @@ final class Nori {
         nori_ios_read_more(token, kind, arg)
     }
 
+    /// The search field holds `query`: `answer` gets what the index has for it, if anything.
+    func typed(_ query: String, token: UInt64, answer: @escaping (PageAnswer) -> Void) {
+        pages[token] = answer
+        nori_ios_search_typed(token, query)
+    }
+
     /// A single answer to come on the page callback (a cover's colors).
     func once(_ ask: (UInt64) -> Void, answer: @escaping (PageAnswer) -> Void) {
         let t = token()
@@ -365,7 +374,13 @@ final class Nori {
         ask(t)
     }
 
-    func forget(_ token: UInt64) { pages[token] = nil }
+    func forget(_ token: UInt64) {
+        mute(token)
+        nori_ios_forget(token)
+    }
+
+    /// Stops listening for a page's answers; the rows it has still play.
+    func mute(_ token: UInt64) { pages[token] = nil }
 
     // MARK: saying
 
@@ -514,8 +529,8 @@ final class Nori {
         } else {
             UserDefaults.standard.set(true, forKey: Nori.leftOutOfSight)
             Glance.shared.shelves()
-            let task = UIApplication.shared.beginBackgroundTask()
-            off({ nori_ios_background() }) { UIApplication.shared.endBackgroundTask(task) }
+            let grace = Grace()
+            off({ nori_ios_background() }) { grace.end() }
             KeepsWorking.shared.left(working: working)
         }
     }

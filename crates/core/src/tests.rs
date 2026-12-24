@@ -42,7 +42,7 @@ fn a_malformed_download_row_leaves_the_others() {
         let c = db::open(&path, "t").unwrap();
         for id in ["good", "bad-done", "bad-duration"] {
             let song = Song { id: id.into(), title: id.into(), ..Song::default() };
-            c.execute(&db::items::add_download_sql(), rusqlite::params_from_iter(db::items::download_params(&song, 0))).unwrap();
+            c.execute(&db::items::add_download_sql(), rusqlite::params_from_iter(db::items::download_params(&song, 0, None))).unwrap();
         }
         c.execute_batch("UPDATE downloads SET done=1; UPDATE downloads SET done='yes' WHERE id='bad-done'; UPDATE downloads SET duration='long' WHERE id='bad-duration';").unwrap();
     }

@@ -3910,6 +3910,10 @@ impl App {
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => {
                 self.cmds.push(Cmd::Load(Req::Work));
+                // Many downloads are removed on a thread of their own, which says so once it is done.
+                if self.view == View::Downloads {
+                    self.cmds.push(Cmd::Load(Req::Downloads));
+                }
                 if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
                     self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
                 }
@@ -5273,6 +5277,8 @@ impl App {
                 let line = self.login.focus;
                 self.login_line_pressed(line);
             }
+            // Its answer is on the way, and says what the form was for.
+            KeyCode::Esc if self.login.flow.busy() => {}
             // A saved profile's form goes back to the page it was opened from.
             KeyCode::Esc if self.login.editing.take().is_some() => {
                 self.login.flow = AddFlow::default();

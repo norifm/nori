@@ -366,16 +366,17 @@ struct Datetime {
     nanoseconds: u32,
 }
 
-fn random(n: u64) -> Vec<u8> {
-    use std::io::Read;
-    let mut b = vec![0; n.min(1 << 20) as usize];
-    // The system's randomness; a plugin seeding a HashMap needs it, never secrets of nori's.
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    b
+/// The system's randomness: a plugin's sign-in and ids are made of it. Without it, or asked for more than a
+/// plugin can hold, the call fails rather than give what is not random.
+fn random(n: u64) -> wasmtime::Result<Vec<u8>> {
+    wasmtime::ensure!(n <= 1 << 20, "{n} random bytes at once");
+    let mut b = vec![0; n as usize];
+    getrandom::fill(&mut b).map_err(|e| wasmtime::Error::msg(e.to_string()))?;
+    Ok(b)
 }
 
-fn u64_random() -> u64 {
-    u64::from_le_bytes(random(8).try_into().expect("8 bytes"))
+fn u64_random() -> wasmtime::Result<u64> {
+    Ok(u64::from_le_bytes(random(8)?.try_into().expect("8 bytes")))
 }
 
 /// What a Rust plugin's std takes of WASI, at the versions `component` imports: randomness, the
@@ -388,15 +389,15 @@ fn wasi(l: &mut Linker<Host>, component: &Component) -> wasmtime::Result<()> {
         let mut i = l.instance(&name)?;
         match iface {
             "wasi:random/random" => {
-                i.func_wrap("get-random-bytes", |_, (n,): (u64,)| Ok((random(n),)))?;
-                i.func_wrap("get-random-u64", |_, ()| Ok((u64_random(),)))?;
+                i.func_wrap("get-random-bytes", |_, (n,): (u64,)| Ok((random(n)?,)))?;
+                i.func_wrap("get-random-u64", |_, ()| Ok((u64_random()?,)))?;
             }
             "wasi:random/insecure" => {
-                i.func_wrap("get-insecure-random-bytes", |_, (n,): (u64,)| Ok((random(n),)))?;
-                i.func_wrap("get-insecure-random-u64", |_, ()| Ok((u64_random(),)))?;
+                i.func_wrap("get-insecure-random-bytes", |_, (n,): (u64,)| Ok((random(n)?,)))?;
+                i.func_wrap("get-insecure-random-u64", |_, ()| Ok((u64_random()?,)))?;
             }
             "wasi:random/insecure-seed" => {
-                i.func_wrap("insecure-seed", |_, ()| Ok(((u64_random(), u64_random()),)))?;
+                i.func_wrap("insecure-seed", |_, ()| Ok(((u64_random()?, u64_random()?),)))?;
             }
             "wasi:clocks/monotonic-clock" => {
                 i.func_wrap("now", |_, ()| Ok((nori_time::device_us().max(0) as u64 * 1000,)))?;

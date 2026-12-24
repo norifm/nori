@@ -153,13 +153,18 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
 
     private fun volume(percent: Int): ListenableFuture<*> = mirror?.let { press(it, Press.Volume(percent.coerceIn(0, 100) / 100f)) } ?: Futures.immediateVoidFuture()
 
+    /** Whether the queue the session sets next starts shuffled, where it was picked so (a car's Shuffle row). */
+    var startsShuffled: Boolean? = null
+
     /** A queue picked in the car or by a controller of this phone: it plays there. */
     override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
         if (mediaItems.isEmpty()) return Futures.immediateVoidFuture()
         val songs = nori.session.queueSongs(mediaItems.keys())
         val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex
         val position = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
-        return send(Op.Replace(songs, start.toUInt(), position, true, null, mirror?.shuffle == true, mirror?.repeat ?: 0u, null, null, null, null))
+        val shuffled = startsShuffled ?: (mirror?.shuffle == true)
+        startsShuffled = null
+        return send(Op.Replace(songs, start.toUInt(), position, true, null, shuffled, mirror?.repeat ?: 0u, null, null, null, null))
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> =

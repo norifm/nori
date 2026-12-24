@@ -454,7 +454,8 @@ pub(crate) fn audio_changed() {
     let interrupt = take_interruption();
     with_session(|s| {
         if lost {
-            s.engine.pause();
+            // At once: a fade would be heard from the speaker.
+            s.engine.pause_now();
         }
         // An interruption is the audio focus: what it does is the engine's focus state.
         use nori_player::focus::Focus;
@@ -1028,6 +1029,7 @@ pub extern "C" fn nori_ios_memory_warning() {
                 covers.trim();
             }
         });
+        crate::pages::trim_lists();
     })
 }
 

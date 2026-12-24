@@ -23,10 +23,15 @@ fn corrupt(e: serde_json::Error) -> CoreError {
 
 fn scanned(c: &Connection) -> Result<impl Iterator<Item = (String, List)>> {
     let files: Vec<scan::Playlist> = db::kv_get(c, scan::PLAYLISTS)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    Ok(files.into_iter().map(|p| (nori_local::playlist::id(&p.path), List { name: p.name, songs: p.songs })))
+    Ok(files.into_iter().map(|p| (p.id.unwrap_or_else(|| nori_local::playlist::id(&p.path)), List { name: p.name, songs: p.songs })))
 }
 
 const PREFIX: &str = "local_list/";
+
+/// Keeps what was changed of the playlist known as `then` under `now`.
+pub(super) fn renamed(c: &Connection, then: &str, now: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE OR IGNORE kv SET key=?2 WHERE server=sid() AND key=?1", [format!("{PREFIX}{then}"), format!("{PREFIX}{now}")]).map(drop)
+}
 
 pub(super) fn all(c: &Connection) -> Result<Vec<(String, List)>> {
     let mut st = c.prepare_cached("SELECT key, value FROM kv WHERE server=sid() AND key GLOB ?1")?;

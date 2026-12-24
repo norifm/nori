@@ -22,8 +22,10 @@ const LIBREFM_KEY: &str = "6e6f72692d6d757369632d6c69627265";
 const LISTENBRAINZ: &str = "https://api.listenbrainz.org";
 /// Plays sent in one request: Last.fm takes at most 50.
 const BATCH: usize = 50;
-/// Age at which a waiting play is dropped: Last.fm refuses older ones.
+/// Age at which a play waiting for Last.fm is dropped: it refuses older ones.
 const OLDEST_MS: i64 = 14 * 24 * 3_600_000;
+/// Age at which one waiting for another service is, which takes plays of any age.
+const OLDEST_ELSEWHERE_MS: i64 = 365 * 24 * 3_600_000;
 
 /// What adding an account asks.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -232,7 +234,9 @@ fn fate(answer: &NetResult<()>) -> Fate {
         // Last.fm's codes: failed, offline, busy, too many requests; the account's sign-in or key refused.
         Err(NetError::Api { code: 4 | 8 | 9 | 10 | 11 | 13 | 16 | 26 | 29, .. }) => Fate::Kept,
         Err(NetError::Api { .. }) => Fate::Refused,
-        Err(NetError::Http { status }) if (400..500).contains(status) && !matches!(status, 401 | 403 | 408 | 429) => Fate::Refused,
+        // Nothing there to take it says nothing of the play: a service of the user's own that is down
+        // behind its proxy.
+        Err(NetError::Http { status }) if (400..500).contains(status) && !matches!(status, 401 | 403 | 404 | 405 | 407 | 408 | 410 | 429) => Fate::Refused,
         Err(_) => Fate::Kept,
     }
 }
@@ -335,10 +339,11 @@ impl Core {
 
     /// Drops plays too old to send and those of accounts no longer on.
     fn waiting_trim(&self, on: &[SavedScrobbler], now_ms: i64) -> rusqlite::Result<()> {
-        let ids = Value::from(on.iter().map(|a| a.id.as_str()).collect::<Vec<_>>()).to_string();
+        let ids = |of: &dyn Fn(ScrobblerKind) -> bool| Value::from(on.iter().filter(|a| of(a.kind)).map(|a| a.id.as_str()).collect::<Vec<_>>()).to_string();
         self.db.lock().execute(
-            "DELETE FROM scrobbles_waiting WHERE server=sid() AND (?1 - at_ms >= ?2 OR account NOT IN (SELECT value FROM json_each(?3)))",
-            params![now_ms, OLDEST_MS, ids],
+            "DELETE FROM scrobbles_waiting WHERE server=sid() AND (account NOT IN (SELECT value FROM json_each(?1))
+               OR ?2 - at_ms >= CASE WHEN account IN (SELECT value FROM json_each(?3)) THEN ?4 ELSE ?5 END)",
+            params![ids(&|_| true), now_ms, ids(&|k| k == ScrobblerKind::LastFm), OLDEST_MS, OLDEST_ELSEWHERE_MS],
         )?;
         Ok(())
     }
@@ -472,18 +477,33 @@ impl Client {
                 Ok(rows) if !rows.is_empty() => rows,
                 _ => return,
             };
-            let answer = match account.kind {
-                ScrobblerKind::LastFm | ScrobblerKind::LibreFm => self.lastfm_scrobble(account, &rows).await,
-                ScrobblerKind::ListenBrainz => self.listenbrainz_listens(account, &rows).await,
-            };
-            let fate = fate(&answer);
-            if let Err(e) = &answer {
-                crate::alog::info(&format!("scrobble, {}: {} plays {fate:?}: {e}", account.kind.id(), rows.len()));
+            let fate = self.send_plays(account, &rows).await;
+            // One play a service takes no part of has all those sent with it refused: each goes alone.
+            if fate == Fate::Refused && rows.len() > 1 {
+                for row in rows.chunks(1) {
+                    if self.send_plays(account, row).await == Fate::Kept || self.core.waiting_done(row).is_err() {
+                        return;
+                    }
+                }
+            } else if fate == Fate::Kept || self.core.waiting_done(&rows).is_err() {
+                return;
             }
-            if fate == Fate::Kept || self.core.waiting_done(&rows).is_err() || rows.len() < BATCH {
+            if rows.len() < BATCH {
                 return;
             }
         }
+    }
+
+    async fn send_plays(&self, account: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> Fate {
+        let answer = match account.kind {
+            ScrobblerKind::LastFm | ScrobblerKind::LibreFm => self.lastfm_scrobble(account, rows).await,
+            ScrobblerKind::ListenBrainz => self.listenbrainz_listens(account, rows).await,
+        };
+        let fate = fate(&answer);
+        if let Err(e) = &answer {
+            crate::alog::info(&format!("scrobble, {}: {} plays {fate:?}: {e}", account.kind.id(), rows.len()));
+        }
+        fate
     }
 
     async fn lastfm_scrobble(&self, a: &SavedScrobbler, rows: &[(i64, Track, i64)]) -> NetResult<()> {
@@ -784,7 +804,25 @@ mod tests {
         let api = |code| fate(&Err(NetError::Api { code, reason: String::new() }));
         let http = |status| fate(&Err(NetError::Http { status }));
         assert_eq!([api(9), api(11), api(29), api(6)], [Fate::Kept, Fate::Kept, Fate::Kept, Fate::Refused]);
-        assert_eq!([http(400), http(401), http(429), http(502)], [Fate::Refused, Fate::Kept, Fate::Kept, Fate::Kept]);
+        assert_eq!([http(400), http(401), http(404), http(429), http(502)], [Fate::Refused, Fate::Kept, Fate::Kept, Fate::Kept, Fate::Kept]);
+    }
+
+    /// One play a service refuses has the others sent with it refused too: each goes alone then, and only that
+    /// one is lost.
+    #[test]
+    fn a_refused_play_takes_no_other_with_it() {
+        let (c, fake) = client(NetProfile::default());
+        profile(&c, vec![listenbrainz()], false);
+        let now = crate::db::now_ms();
+        for (id, answer) in [("a", None), ("b", None), ("c", Some([400, 200, 400, 200]))] {
+            match answer {
+                None => fake.fail(FailureKind::Connect),
+                Some(all) => all.into_iter().for_each(|status| fake.answers.lock().push_back(Ok((status, b"{}".to_vec())))),
+            }
+            block(c.scrobble(played(Some(id), now, None)));
+        }
+        let sent: Vec<usize> = fake.sent.lock().iter().rev().take(4).map(|e| serde_json::from_str::<Value>(e.json.as_deref().unwrap()).unwrap()["payload"].as_array().unwrap().len()).collect();
+        assert_eq!((sent, waiting(&c)), (vec![1, 1, 1, 3], 0), "together, then each alone");
     }
 
     /// Plays waiting too long, or for an account turned off, are dropped; a song without an artist (a

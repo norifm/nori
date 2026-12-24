@@ -4,6 +4,7 @@
 import { tick, untrack } from "svelte";
 import { failure, type Failure } from "../errors";
 import { W } from "../words";
+import * as rpc from "../rpc";
 import { ask, ask as call, facts, onSaid } from "../rpc";
 import { route } from "./route.svelte";
 
@@ -44,10 +45,14 @@ export const library = new Library();
 /** Imported playlists not synced for a day are, while the page is in sight (`imports_update_due`): at a
  * profile's opening and as the page comes back into sight; the pages read again if any changed. */
 export async function syncImports() {
+  // By the player's worker, which stays: looking for many songs takes minutes, and the one before it would hold
+  // up every page and Play until it ended.
+  if (!rpc.player) return;
   const changed = await ask<number>("imports_update_due").catch(() => 0);
   if (changed > 0) library.changed();
 }
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
+rpc.onPlayerUp(() => !document.hidden && void syncImports());
 
 /** Marks changed on another device or when favorites were loaded again. */
 const seals = $state({ rev: 0 });

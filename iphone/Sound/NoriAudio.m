@@ -9,6 +9,7 @@
 // whenever its hardware side changes. Every unit operation holds
 // `lock`: the engine's thread, the notifications and the property listener all reach it.
 
+#include <stdatomic.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #include <mach/mach_time.h>
@@ -22,6 +23,8 @@ static id interruptObserver;
 static id resetObserver;
 static uint32_t openChannels = 2;
 static BOOL playing = NO;
+/// Another app or a call has the session, as far as iOS said: its end is not always said.
+static atomic_bool interrupted = false;
 /// The rate Rust writes at; the unit's input side.
 static double clientRate = 0;
 /// The unit's output side when it was built.
@@ -111,6 +114,8 @@ static void dispose_unit(void) {
     playing = NO;
 }
 
+/// Watches the session from the first opening on, for as long as the app runs: a long call ends, and the
+/// route moves, with the unit closed too.
 static void watch(void) {
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     if (routeObserver) {
@@ -124,6 +129,7 @@ static void watch(void) {
     interruptObserver = [center addObserverForName:AVAudioSessionInterruptionNotification object:session queue:nil usingBlock:^(NSNotification *n) {
         NSUInteger type = [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
         BOOL began = type == AVAudioSessionInterruptionTypeBegan;
+        interrupted = began;
         BOOL resume = NO;
         if (!began) {
             NSUInteger opt = [n.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
@@ -133,23 +139,12 @@ static void watch(void) {
     }];
     resetObserver = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:session queue:nil usingBlock:^(NSNotification *n) {
         (void)n;
+        interrupted = false;
         @synchronized(lock) {
             dispose_unit();
         }
         nori_ios_media_reset();
     }];
-}
-
-static void unwatch(void) {
-    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    for (id obs in @[ routeObserver ?: [NSNull null], interruptObserver ?: [NSNull null], resetObserver ?: [NSNull null] ]) {
-        if (obs != [NSNull null]) {
-            [center removeObserver:obs];
-        }
-    }
-    routeObserver = nil;
-    interruptObserver = nil;
-    resetObserver = nil;
 }
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *list) {
@@ -263,6 +258,7 @@ int nori_audio_open(uint32_t rate, uint32_t channels, uint32_t io_ms, NoriGrant 
         put_err(err, err_len, e.localizedDescription);
         return 1;
     }
+    interrupted = false;
     openChannels = channels ? channels : 2;
     clientRate = rate ? (double)rate : session.sampleRate;
     if (make_unit(openChannels, err, err_len) != 0) {
@@ -286,6 +282,7 @@ int nori_audio_start(char *err, uint32_t err_len) {
         put_err(err, err_len, e.localizedDescription);
         return 1;
     }
+    interrupted = false;
     OSStatus st = AudioOutputUnitStart(unit);
     if (st != noErr) {
         put_err(err, err_len, [NSString stringWithFormat:@"the output would not start (%d)", (int)st]);
@@ -344,7 +341,15 @@ void nori_audio_close(void) {
     @synchronized(lock) {
         dispose_unit();
     }
-    unwatch();
-    NSError *e = nil;
-    [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+    // Let go only once nothing opened again: a song at another rate closes and opens in one go, and
+    // another app would take the moment between for its turn. While a call holds the session it stays
+    // held, or its end would not be heard.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), rebuilds, ^{
+        @synchronized(lock) {
+            if (!unit && !interrupted) {
+                NSError *e = nil;
+                [session setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&e];
+            }
+        }
+    });
 }

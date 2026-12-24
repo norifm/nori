@@ -62,6 +62,20 @@ impl SoundFormat {
 /// How long the server has to answer a piece of a song nori relays, ms.
 const RELAY_WAIT_MS: u32 = 20_000;
 
+/// The part `range` of a song held whole, no more than `most` bytes of it, as its server would answer it.
+fn part_of(song: &mut nori_net::whole::Whole, range: &str, most: Option<u64>, kind: Option<&'static str>) -> Result<crate::door::Fetched, String> {
+    let (from, to) = crate::door::byte_range(range).ok_or("not a byte range")?;
+    let total = song.len;
+    if from >= total {
+        return Ok(crate::door::Fetched { status: 416, headers: vec![("content-range".into(), format!("bytes */{total}"))], body: Vec::new() });
+    }
+    let to = to.unwrap_or(u64::MAX).min(total - 1).min(from.saturating_add(most.unwrap_or(u64::MAX) - 1));
+    let body = song.read(from, to).map_err(|e| e.to_string())?;
+    let kind = kind.map(str::to_string).or_else(|| song.content_type.clone()).unwrap_or_else(|| "application/octet-stream".into());
+    let headers = vec![("content-type".into(), kind), ("content-range".into(), format!("bytes {from}-{to}/{total}"))];
+    Ok(crate::door::Fetched { status: 206, headers, body })
+}
+
 /// A song file on this device, read as its server would answer a range of it: what the door serves.
 /// Each connection's reads take turns on the one file.
 fn file_fetch(file: Box<dyn crate::SongBytes>, content_type: &str) -> crate::door::Fetch {
@@ -396,9 +410,23 @@ impl Cx {
     fn relayed_stream_url(&self, url: String, kind: Option<&'static str>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let plugins = self.plugins.clone();
+        // The song once it came whole, from a server that ignores ranges.
+        let whole: Mutex<Option<nori_net::whole::Whole>> = Mutex::default();
         let fetch: crate::door::Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             let p = plugins.upgrade().ok_or("gone")?;
             let transport = p.transport.lock().expect("not poisoned").clone().ok_or("no transport yet")?;
+            // A read that panicked left only a position behind, which each read sets anew.
+            let mut whole = whole.lock().unwrap_or_else(|e| e.into_inner());
+            if most.is_none() && whole.is_none() {
+                match nori_tasks::block_on(nori_net::whole::Whole::fetch(&*transport, url.clone(), &p.dir)).map_err(|e| e.to_string())? {
+                    Ok(song) => *whole = Some(song),
+                    Err(status) => return Ok(crate::door::Fetched { status, headers: Vec::new(), body: Vec::new() }),
+                }
+            }
+            if let Some(song) = whole.as_mut() {
+                return part_of(song, range, most, kind);
+            }
+            drop(whole);
             let exchange = Exchange {
                 url: url.clone(),
                 headers: [("Range".to_string(), range.to_string())].into(),
@@ -495,12 +523,20 @@ impl Cx {
         }
     }
 
+    /// A cast that did not come about: what its device was to fetch is let go of.
+    pub(crate) fn no_cast(&self) {
+        if let Some(p) = self.plugins() {
+            p.lan.forget_proxied(self.id);
+        }
+    }
+
     pub(crate) fn end_cast(&mut self) {
         let Some(p) = self.plugins() else { return };
         if let Some(at) = self.started.take() {
             self.info(&format!("cast ended after {} s", at.elapsed().as_secs()));
         }
         p.lan.end_cast(self.id);
+        p.lan.forget_proxied(self.id);
         p.casters.casting.store(false, Ordering::Relaxed);
         p.rehear();
     }

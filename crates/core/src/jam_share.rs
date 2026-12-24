@@ -42,6 +42,8 @@ const RETRY_EXTENSION_AFTER: Duration = Duration::from_secs(60);
 const PREPARE_MS: u32 = 150_000;
 /// Before a provider's song is added again after its scan was missed: octo-fiesta's next scan.
 const SCAN_MISSED_WAIT: Duration = Duration::from_secs(35);
+/// The waits before a song is asked for again while the server is away: a minute in all.
+const AWAY_S: [u64; 6] = [1, 2, 4, 8, 15, 30];
 
 /// octo-fiesta's answers to adding a provider's song: it arrived but no scan listed it; the provider
 /// failed.
@@ -325,19 +327,31 @@ impl Shared {
     async fn add(self: Arc<Self>, entry: u64, song: Song) {
         let added = if song.is_provider() {
             self.tell(entry, SharedSong::Preparing);
-            self.prepare(&song.id).await
+            self.prepare(entry, &song.id).await
         } else {
-            let _edit = self.edits.lock().await;
-            if self.ended() {
-                return;
-            }
-            Some(match self.client.add_to_playlist(&self.playlist, &song.id, 0).await {
-                Ok(()) => Ok(song),
-                Err(e) => {
-                    crate::alog::info(&format!("jam share: {} not added: {e}", song.id));
-                    Err(Skip::Failed)
+            // Tried before, it may have been added though the answer was lost.
+            let tried = AtomicBool::new(false);
+            let add = || async {
+                let _edit = self.edits.lock().await;
+                // The queue can hold the song twice, the playlist a copy for each.
+                let others = || self.state.lock().entries.values().filter(|e| e.song.as_ref().is_some_and(|(id, _)| *id == song.id)).count();
+                let added = tried.swap(true, Ordering::Relaxed) && self.client.playlist_song_ids(&self.playlist).await?.iter().filter(|id| **id == song.id).count() > others();
+                if !added {
+                    self.client.add_to_playlist(&self.playlist, &song.id, 0).await?;
                 }
-            })
+                if let Some(e) = self.state.lock().entries.get_mut(&entry) {
+                    e.song = Some((song.id.clone(), song.album_id.clone()));
+                }
+                Ok(())
+            };
+            match self.reached(|| self.shares(entry), add).await {
+                None => return,
+                Some(Ok(())) => Some(Ok(song)),
+                Some(Err(e)) => {
+                    crate::alog::info(&format!("jam share: {} not added: {e}", song.id));
+                    Some(Err(Skip::Failed))
+                }
+            }
         };
         let library = match added {
             None => return,
@@ -359,13 +373,30 @@ impl Shared {
         }
     }
 
+    /// Whether `entry` is in the queue still.
+    fn shares(&self, entry: u64) -> bool {
+        self.state.lock().entries.contains_key(&entry)
+    }
+
+    /// What `ask` answers, asked again while the server is away and what it is for is `wanted` ([`AWAY_S`]): a
+    /// phone changes networks in the middle of a jam. None once the share ended.
+    async fn reached<T, F: Future<Output = NetResult<T>>>(&self, wanted: impl Fn() -> bool, ask: impl Fn() -> F) -> Option<NetResult<T>> {
+        for wait in AWAY_S.map(Duration::from_secs) {
+            match self.unless_ended(ask()).await? {
+                Err(e) if e.unserved() && wanted() => self.unless_ended(self.tasks.sleep(wait)).await?,
+                answer => return Some(answer),
+            }
+        }
+        self.unless_ended(ask()).await
+    }
+
     /// Adds provider song `id` to the playlist, which has octo-fiesta fetch it into the library: the
     /// library song it became, or why guests skip it. Its scan missed, it is added once more after
     /// octo-fiesta's next scan. None once the share ended.
-    async fn prepare(&self, id: &str) -> Option<Result<Song, Skip>> {
+    async fn prepare(&self, entry: u64, id: &str) -> Option<Result<Song, Skip>> {
         let mut missed = false;
         loop {
-            let why = match self.unless_ended(self.client.add_to_playlist(&self.playlist, id, PREPARE_MS)).await? {
+            let why = match self.reached(|| self.shares(entry), || self.client.add_to_playlist(&self.playlist, id, PREPARE_MS)).await? {
                 Ok(()) => break,
                 Err(NetError::Api { code: NOT_FOUND, .. }) if !missed => {
                     missed = true;
@@ -382,7 +413,7 @@ impl Shared {
             return Some(Err(why));
         }
         // octo-fiesta answers a provider's id it fetched with the library song.
-        let song = self.unless_ended(self.client.song_now(id)).await?;
+        let song = self.reached(|| self.shares(entry), || self.client.song_now(id)).await?;
         Some(match song {
             Ok(s) if !s.is_provider() => Ok(s),
             Ok(_) => Err(Skip::NotInLibrary),
@@ -414,13 +445,15 @@ impl Shared {
     /// Reads what the share holds now and tells the jam each entry's address and cover; learns how
     /// guests fetch from the first song.
     async fn refresh(&self) {
-        let _edit = self.edits.lock().await;
-        if self.ended() {
-            return;
-        }
-        let paths = match self.client.shared_paths(&self.share).await {
-            Ok(paths) => paths,
-            Err(e) => return crate::alog::info(&format!("jam share: not read: {e}")),
+        // Read under the edits' turn, which is let go of while the server is away.
+        let read = || async {
+            let edit = self.edits.lock().await;
+            Ok((edit, self.client.shared_paths(&self.share).await?))
+        };
+        let (_edit, paths) = match self.reached(|| true, read).await {
+            None => return,
+            Some(Ok(read)) => read,
+            Some(Err(e)) => return crate::alog::info(&format!("jam share: not read: {e}")),
         };
         // Each address names the song it streams: guests are told an address only for its own song.
         let at: HashMap<String, &str> = paths.iter().filter_map(|p| Some((shared_song(p)?, p.as_str()))).collect();

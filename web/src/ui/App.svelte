@@ -119,7 +119,7 @@
   onPlayerUp(() => void repairAsked());
   onRestart(() => void repairAsked());
   // The worker crashed and another took over: its report, a new issue on GitHub, offered once.
-  onRestart(() => ui.offer(W.crashClosed, W.crashReport, () => void reportCrash(lastCrash)));
+  onRestart((crash) => crash && ui.offer(W.crashClosed, W.crashReport, () => void reportCrash(lastCrash)));
   /** Opens the report of `crash` in a new tab, opened at the click so the browser lets it through. */
   async function reportCrash(crash: string) {
     const tab = window.open("about:blank", "_blank");

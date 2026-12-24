@@ -12,7 +12,7 @@ pub mod tags;
 pub mod testing;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use symphonia::core::io::MediaSource;
@@ -97,6 +97,17 @@ pub trait Files: Send + Sync {
     /// The file at `path`, to read.
     fn open(&self, path: &str) -> io::Result<Box<dyn MediaSource>> {
         Ok(Box::new(std::fs::File::open(path)?))
+    }
+
+    /// Where the file kept as `path` is now, where the system gave the device's folder another name since
+    /// (iOS does at each update of the app); None for one that stands where it did.
+    fn moved(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    /// The device's folder, left out of the ids made of paths: its name is not the user's to keep.
+    fn root(&self) -> &str {
+        ""
     }
 
     /// The address a client loads cover `cover` at: a picture file, or a music file holding one.
@@ -195,6 +206,17 @@ impl Files for Disk {
         Ok(Box::new(std::fs::File::open(&*self.here(path))?))
     }
 
+    fn moved(&self, path: &str) -> Option<String> {
+        match self.here(path) {
+            std::borrow::Cow::Owned(now) => Some(now),
+            std::borrow::Cow::Borrowed(_) => None,
+        }
+    }
+
+    fn root(&self) -> &str {
+        self.device.as_deref().unwrap_or_default()
+    }
+
     fn cover_address(&self, cover: &str) -> String {
         cover_address(&self.here(cover))
     }
@@ -208,8 +230,13 @@ impl Files for Disk {
             Some(folder) => std::slice::from_ref(folder),
             None => folders,
         };
+        let real: Vec<Option<PathBuf>> = roots.iter().map(|root| std::fs::canonicalize(root).ok()).collect();
         let mut found = Vec::new();
-        for root in roots {
+        for (i, root) in roots.iter().enumerate() {
+            // A folder inside another, or named twice, is read with that one.
+            if real[i].as_deref().is_some_and(|inner| real.iter().enumerate().any(|(j, outer)| i != j && outer.as_deref().is_some_and(|outer| holds(outer, inner) && (inner != outer || j < i)))) {
+                continue;
+            }
             if let Err(e) = std::fs::read_dir(root).and_then(|entries| walk(entries, &mut found)) {
                 nori_model::alog::info(&format!("Could not list the local music folder {root}: {e}"));
                 return None;
@@ -219,8 +246,14 @@ impl Files for Disk {
     }
 }
 
+/// Whether a walk of `outer` reads `inner`: a folder in it, by a path none of which is hidden.
+fn holds(outer: &Path, inner: &Path) -> bool {
+    inner.strip_prefix(outer).is_ok_and(|rest| !rest.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')))
+}
+
 /// Adds the files of a [`FileKind`] among `entries` to `found`, its subfolders' too; hidden entries and
-/// folders reached through a link are left out, so a loop of links ends.
+/// folders reached through a link are left out, so a loop of links ends. So is what this user may not
+/// read, or what went meanwhile: a disk's `lost+found` is no reason to read none of its music.
 fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) -> std::io::Result<()> {
     for entry in entries {
         let entry = entry?;
@@ -230,7 +263,11 @@ fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) -> std::io::Resul
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            walk(std::fs::read_dir(&path)?, found)?;
+            match std::fs::read_dir(&path) {
+                Ok(entries) => walk(entries, found)?,
+                Err(e) if out_of_reach(&e) => nori_model::alog::info(&format!("local: {} is left out: {e}", path.display())),
+                Err(e) => return Err(e),
+            }
             continue;
         }
         let Some(text) = path.to_str() else { continue };
@@ -239,7 +276,7 @@ fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) -> std::io::Resul
         }
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            Err(e) if kind.is_symlink() && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if out_of_reach(&e) => continue,
             Err(e) => return Err(e),
         };
         if !meta.is_file() {
@@ -249,6 +286,11 @@ fn walk(entries: std::fs::ReadDir, found: &mut Vec<FoundFile>) -> std::io::Resul
         found.push(FoundFile { path: text.to_string(), size: meta.len(), modified_ms });
     }
     Ok(())
+}
+
+/// Whether `e` says this one entry can't be read, and nothing of the drive it is on.
+fn out_of_reach(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound)
 }
 
 /// What the address of a local cover starts with.
@@ -329,6 +371,42 @@ mod tests {
         let gone = dir.join("gone").to_string_lossy().into_owned();
         assert_eq!(Disk::folders().list(&[dir.to_string_lossy().into(), gone.clone()]), None, "a folder that can't be read tells nothing");
         assert_eq!(Disk::device(gone).list(&[]), None);
+    }
+
+    /// A folder named beside the one it is in, or twice, is read once.
+    #[test]
+    fn a_folder_in_another_is_read_once() {
+        let dir = nori_testdir::TempDir::new("local-nested");
+        for file in ["Rock/01.mp3", "02.mp3", ".hidden/03.mp3"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let at = |rel: &str| dir.join(rel).to_string_lossy().into_owned();
+        let all = dir.to_string_lossy().into_owned();
+        let read = |folders: &[String]| Disk::folders().list(folders).unwrap().len();
+        assert_eq!(read(&[all.clone(), at("Rock"), all.clone()]), 2);
+        assert_eq!(read(&[at("Rock"), all.clone()]), 2);
+        assert_eq!(read(&[all, at(".hidden")]), 3, "one a walk passes over is read when named");
+    }
+
+    /// A folder this user may not read (a disk's `lost+found`) leaves the rest to be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_folder_leaves_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = nori_testdir::TempDir::new("local-closed");
+        std::fs::write(dir.join("01.mp3"), b"x").unwrap();
+        let closed = dir.join("lost+found");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(closed.join("02.mp3"), b"x").unwrap();
+        let mode = |m| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        // root reads it all the same.
+        let open = std::fs::read_dir(&closed).is_ok();
+        let listed = Disk::folders().list(&[dir.to_string_lossy().into()]);
+        mode(0o700);
+        assert_eq!(listed.unwrap().len(), if open { 2 } else { 1 });
     }
 
     /// An update moves an iOS app's folder: what was kept by its old path is read in the new one.

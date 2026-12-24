@@ -73,7 +73,9 @@ pub enum Msg {
     Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
-    Opened(u64, Box<Result<Session, String>>),
+    Opened(u64),
+    /// A settings chore ended: the sizes Settings shows are read again.
+    ChoreDone,
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
     PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),

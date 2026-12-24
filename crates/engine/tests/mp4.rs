@@ -76,6 +76,56 @@ fn mp4_aac_keeps_exact_length() {
     assert!(worst <= 4, "a seek into an MP4 lands where the song's time says: {worst}");
 }
 
+/// Reads a file, counting its bytes.
+struct Counted(std::fs::File, Arc<std::sync::atomic::AtomicU64>);
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl symphonia::core::io::MediaSource for Counted {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.0.metadata().ok().map(|m| m.len())
+    }
+}
+
+/// A song of a provider's in WebM entered an hour in reads a little around that place, not the hour.
+#[test]
+fn a_long_webm_opens_without_what_lies_before() {
+    if !ffmpeg() {
+        return;
+    }
+    let dir = nori_testdir::TempDir::new("webm");
+    let webm = dir.join("long.webm");
+    run(&["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1200", "-ac", "2", "-c:a", "libopus", "-b:a", "96k", webm.to_str().unwrap()]);
+    let len = std::fs::metadata(&webm).unwrap().len();
+    let opened = |ms: i64| {
+        let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let file = Counted(std::fs::File::open(&webm).unwrap(), read.clone());
+        let mut d = Demuxed::open(Box::new(file), Some("webm"), ms, None, Encoding::Pcm16, Platform::default()).unwrap();
+        assert!(d.fill());
+        assert_eq!(d.at_us(), ms * 1000);
+        read.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    // A file on disk is looked through for its padding either way.
+    let (start, far) = (opened(0), opened(1_100_000));
+    assert!(len > 5_000_000 && far.saturating_sub(start) < len / 20, "{far} of {len} bytes read, {start} from the start");
+}
+
 /// A platform HE-AAC decoder that hands each packet's samples out with the next packet, as some phones'
 /// MediaCodec does (here the AAC core decodes).
 struct Lagging {

@@ -212,6 +212,7 @@ struct Runner {
     jams_looked: bool,
     /// Media controls for the process; each session drives them while open.
     mpris: Option<Arc<nori_mpris::Mpris>>,
+    openings: Arc<nori_host::desktop::Openings<Session>>,
     art: Option<Art>,
     picker: Option<Picker>,
     /// Pending cover requests; dropping a ticket cancels the fetch.
@@ -329,7 +330,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
     let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
     let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-    let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
     r.sync_read(&mut app);
@@ -410,11 +411,9 @@ impl Runner {
         };
         let id = Session::next_id();
         self.opening = Some(Opening::new(id, OpenThen { added, view, here: None, welcomed: None }));
-        nori_host::spawn("nori-open", move || {
-            let tx = o.tx.clone();
-            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
-            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(o, id)));
-            let _ = tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
+        let (told, settings) = (o.tx.clone(), self.root.app.settings.clone());
+        self.openings.start(id, move || Session::open(o, id), move |s| s.close_for(settings.current().and_then(|p| p.active_server().cloned()).as_ref()), move || {
+            let _ = told.send(Msg::Opened(id));
         });
     }
 
@@ -965,7 +964,12 @@ impl Runner {
         crate::term::debug!("took {}", m.brief());
         let Some(m) = current(self.session.as_ref().map(|s| s.id), &mut self.opening, m) else { return };
         let m = match m {
-            Msg::Opened(id, opened) => return self.opened(app, id, *opened),
+            Msg::Opened(id) => {
+                if let Some(opened) = self.openings.take(id) {
+                    self.opened(app, id, opened);
+                }
+                return;
+            }
             m => m,
         };
         match &m {
@@ -1901,7 +1905,7 @@ impl Runner {
                 };
                 sound_edited(s, app, effect);
             }
-            Cmd::Action(c) => s.action(c),
+            Cmd::Action(c) => s.action_later(c, || {}),
             Cmd::Curve => s.curve_answer(),
             Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
             Cmd::SaveSoundProfile(name) => {
@@ -2198,7 +2202,7 @@ mod tests {
         let (tx, rx) = channel();
         let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
         let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
-        let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

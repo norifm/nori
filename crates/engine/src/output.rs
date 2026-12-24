@@ -1257,6 +1257,10 @@ impl Track for RingTrack {
         o.resampler = converts
             .then(|| Resampler::new(&mut self.tables, format.rate as i32, format.channels.min(2) as i32, d.rate as i32, d.channels.min(2) as i32))
             .flatten();
+        // Written as it is, it would play at the wrong speed.
+        if converts && o.resampler.is_none() {
+            self.failed = Some(format!("a song at {} Hz can't be played on an output at {} Hz", format.rate, d.rate));
+        }
     }
 
     fn queued_bytes(&self) -> usize {

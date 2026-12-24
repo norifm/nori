@@ -96,6 +96,9 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
     for (k, v) in headers {
         let _ = req.headers().set(k, v);
     }
+    if x.to_file.is_some() {
+        return Err(failed(FailureKind::Other, "The browser keeps no files"));
+    }
     let deadline_us = (x.timeout_ms > 0).then(|| Local.now_us() + i64::from(x.timeout_ms) * 1000);
     let stall = Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into());
     let wait = || deadline_us.map_or(stall, |d| Duration::from_micros((d - Local.now_us()).max(0) as u64));
