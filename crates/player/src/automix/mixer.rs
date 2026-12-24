@@ -122,7 +122,7 @@ pub(super) const SOLO_RELEASE_MS: i64 = 2800;
 
 /// The most the incoming song is turned up, dB, and how long after the overlap it may take to let that go: slowly enough
 /// that nobody hears a fader move.
-pub(super) const RIDE_MOST_DB: f32 = 15.0;
+pub(super) const RIDE_MOST_DB: f32 = 8.0;
 pub(super) const LIFT_RELEASE_MS: i64 = 20_000;
 
 /// Only the gain continues. The next song can change sample rate at
@@ -180,9 +180,6 @@ impl MixRelease {
         self.ringing() || self.gain.is_some()
     }
 }
-
-/// The most a band of the outgoing song is turned up, dB: what its bass took with it, for its mids to still be heard.
-pub(super) const EQ_LIFT_DB: f32 = 8.0;
 
 /// Validate in milliseconds so the planner and the live mixer agree
 /// even after a late start squeezes the plan.
@@ -671,7 +668,7 @@ impl Default for Knobs {
 impl Equalizer {
     fn new(eq: DeckEq, other: Option<DeckEq>, incoming: bool, span: impl Fn(crate::types::Window) -> Span) -> Option<Self> {
         let [low, mid, high] = eq.bands();
-        let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0 || b.db > 0.0 && b.db <= EQ_LIFT_DB).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
+        let band = |b: Option<crate::types::BandMove>, kill: f64| b.filter(|b| b.db < 0.0).map(|b| (span(b.window), db_to_gain((b.db as f64).max(kill))));
         let bands = [band(low, EQ_KILL_DB[0]), band(mid, EQ_KILL_DB[1]), band(high, EQ_KILL_DB[2])];
         bands.iter().any(Option::is_some).then_some(Equalizer { bands, handed: other.map_or([false; 3], |o| o.bands().map(|b| b.is_some())), incoming, state: [[[[0.0; 2]; MAX_CHANNELS]; 2]; 2] })
     }

@@ -2,7 +2,7 @@
 //! forecast here. The mixer listens for the actual drop and recovery.
 
 use super::{Room, sings_after, sings_before, vocal_release};
-use crate::automix::mixer::{deck_gains, fader_gains, EQ_LIFT_DB, LIFT_RELEASE_MS, LONG_BREAK_DECAY_S, RIDE_MOST_DB, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
+use crate::automix::mixer::{deck_gains, fader_gains, LIFT_RELEASE_MS, LONG_BREAK_DECAY_S, ROOM_TAIL_MS, SOLO_RELEASE_MS, SWAP_HEARD};
 use crate::types::{AutoMixSettings, BassSwap, DeckEq, Edge, FadeCurve, FaderRide, Opening, Reverb, TrackAnalysis, TransitionKind, TransitionPlan, Window};
 
 mod lead;
@@ -412,6 +412,16 @@ fn left_without_bass(m: &TransitionPlan, a: &TrackAnalysis, t: f64) -> f64 {
     let Some(&pct) = usize::try_from(at).ok().and_then(|i| tail.bass_percent.get(i)) else { return 1.0 };
     let gone = ((t - swap.at_ms as f64) / swap.len_ms.max(1) as f64).clamp(0.0, 1.0);
     1.0 - gone * if pct <= 100 { f64::from(pct) / 100.0 } else { 0.0 }
+}
+
+/// The bass's share of the outgoing song's power at `ms` of it; a third unmeasured.
+fn out_bass(a: &TrackAnalysis, ms: i64) -> f64 {
+    let Some(tail) = a.tail.as_ref() else { return 1.0 / 3.0 };
+    let at = (ms - (a.duration_ms - tail.levels.len() as i64 * STEP).max(0)).div_euclid(STEP);
+    match usize::try_from(at).ok().and_then(|i| tail.bass_percent.get(i)) {
+        Some(&pct) if pct <= 100 => f64::from(pct) / 100.0,
+        _ => 1.0 / 3.0,
+    }
 }
 
 fn bass_remaining(m: &TransitionPlan, t: i64, outgoing: f64, share: f64) -> f64 {
@@ -1221,8 +1231,11 @@ fn heard(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, to: i64) -> O
         let (x, y) = if t < m.duration_ms { gains(wall) } else { (0.0, 1.0) };
         // Counted for a little less than measured: the cut has a slope, and what is left is turned up by this.
         let bass = bass_fraction(b, entry).unwrap_or(0.5).min(BASS_GONE);
-        let lifted = m.out_eq.and_then(|e| e.mid).filter(|e| e.db > 0.0 && t >= e.window.end_ms).map_or(1.0, |e| power_of(e.db));
-        let old = x * x * tail.power(m.out_start_ms + m.out_heard_ms(wall) as i64).unwrap_or(0.0) * left_without_bass(m, a, wall) * lifted;
+        let at = m.out_start_ms + m.out_heard_ms(wall) as i64;
+        // Its mids and highs let down ([`present`]) leave the bass, for as long as it has it.
+        let (whole, body) = (left_without_bass(m, a, wall), 1.0 - out_bass(a, at));
+        let let_down = m.out_eq.and_then(|e| e.mid).map_or(0.0, |e| 1.0 - power_of(e.db * ((t - e.window.start_ms) as f32 / (e.window.end_ms - e.window.start_ms).max(1) as f32).clamp(0.0, 1.0)));
+        let old = x * x * tail.power(at).unwrap_or(0.0) * (whole - let_down * body.min(whole));
         let ducked = m.vocal_duck.filter(|d| t < d.until_ms).map_or(1.0, |d| 1.0 - VOICE_SHARE * (1.0 - 10f64.powf(f64::from(d.db) / 10.0)));
         let new = if t < m.in_delay_ms { 0.0 } else { y * y * head.power(entry).unwrap_or(0.0) * bass_remaining(m, t, x, bass) * ducked };
         (t, loud(old), loud(new))
@@ -1232,29 +1245,6 @@ fn heard(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, to: i64) -> O
 fn power_of(db: f32) -> f64 {
     10f64.powf(f64::from(db) / 10.0)
 }
-
-/// Its bass gone, a song that lives on it is heard as switched off, however long its fader stays up. A DJ turns up what
-/// is left of it until it stands [`STAYS_UNDER_DB`] under the next one.
-pub(super) fn keep_up(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
-    let Some(swap) = m.bass_swap.filter(|_| m.kind.beat_matched() && m.out_eq.is_none()) else { return };
-    let (from, to) = (swap.at_ms + swap.len_ms, m.out_fade_start_ms.max(swap.at_ms + swap.len_ms + 5 * STEP).min(m.duration_ms));
-    let Some(heard) = heard(m, a, b, to) else { return };
-    let (old, new) = heard.iter().filter(|x| x.0 >= from).fold((0.0, 0.0), |(x, y), &(_, o, n)| (x + 10f64.powf(o / 10.0), y + 10f64.powf(n / 10.0)));
-    // An ending that has sunk by itself is let sink.
-    let own = Levels::outro(a).and_then(|tail| tail.db(m.out_start_ms + m.out_heard_ms(from as f64) as i64, (to - from) / STEP));
-    if old <= 0.0 || new <= 0.0 || own.is_none_or(|db| db < a.lufs - SINKING_DB) {
-        return;
-    }
-    let db = ((10.0 * (new / old).log10()) as f32 - STAYS_UNDER_DB).min(EQ_LIFT_DB);
-    if db >= 1.5 {
-        let window = Window { start_ms: swap.at_ms, end_ms: (swap.at_ms + swap.len_ms.max(STEP)).min(m.duration_ms) };
-        let lift = Some(crate::types::BandMove { window, db });
-        m.out_eq = Some(DeckEq { mid: lift, high: lift, ..DeckEq::default() });
-    }
-}
-
-const STAYS_UNDER_DB: f32 = 7.0;
-const SINKING_DB: f32 = 6.0;
 
 /// How long both songs are heard side by side in `m`, seconds: a second counts whole while they are within
 /// [`SIDE_BY_SIDE_DB`] of each other and not at all from [`HIDDEN_DB`] on. None without levels.
@@ -1276,8 +1266,8 @@ pub(super) fn together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
 const BASS_GONE: f64 = 0.8;
 /// About how much of a song without its bass is in the band a voice is turned down in.
 const VOICE_SHARE: f64 = 0.8;
-const SIDE_BY_SIDE_DB: f64 = 7.0;
-const HIDDEN_DB: f64 = 14.0;
+const SIDE_BY_SIDE_DB: f64 = 6.0;
+const HIDDEN_DB: f64 = 12.0;
 /// This far under its loudness a song is not heard, whatever the other one does.
 const SILENT_DB: f64 = 22.0;
 
@@ -1289,6 +1279,11 @@ pub(super) fn present(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
     let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms + s.len_ms);
     if !m.kind.beat_matched() || m.opening.is_some() || swap - up < PRESENT_MIN_MS || m.fader_ride.is_some_and(|r| r.outgoing) {
         return;
+    }
+    // Room for the old singer is taken from a second one, not from an opening with nobody singing in it.
+    let crowd_s = super::moves::lead_overlap(m, a, b);
+    if crowd_s < CROWD_S {
+        m.vocal_duck = None;
     }
     let before = m.fader_ride.take();
     let beat = (super::bar_ms(b) / f64::from(b.beats_per_bar.max(1)) / m.tempo_ratio) as i64;
@@ -1308,28 +1303,75 @@ pub(super) fn present(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
     // As far as its peaks have room all the way.
     let room = heard.iter().filter(|x| held(x.0) > 0.05).map(|&(t, _, n)| (f64::from(-LIFT_CREST_DB + PRESENT_OVER_DB) - n) / held(t)).fold(f64::INFINITY, f64::min);
     // Two singers at one level are a crowd.
-    let crowd = (super::moves::lead_overlap(m, a, b) * 1000.0 / (swap - up) as f64).min(1.0);
+    let crowd = (crowd_s * 1000.0 / (swap - up) as f64).min(1.0);
     let under = PRESENT_UNDER_DB + crowd * (PRESENT_CROWD_DB - PRESENT_UNDER_DB);
     // A build climbs: no second of it over the old song, however quiet it began.
     let n = heard.iter().filter(|x| (up..swap).contains(&x.0)).count().max(1) as f64;
     let loudest = heard.windows(5).filter(|w| w[0].0 >= up && w[4].0 < window.start_ms).map(|w| w.iter().map(|x| power(x.2)).sum::<f64>() / 5.0).fold(1e-9, f64::max);
     let climbs = 10.0 * (old / n / loudest).log10();
-    let db = (10.0 * (old / new.max(1e-9)).log10() - under).min(climbs).min(room).min(f64::from(RIDE_MOST_DB)) as f32;
+    // What plays on past the landing must not sink there with the fader: a flute turned up over the old song and back down
+    // as its own drums come in is heard leaving. As far up, then, as what is above its bass comes up by itself, the
+    // loudest two seconds before against the quietest after.
+    let above = |from: i64, to: i64| {
+        let of: Vec<f64> = (from..to).step_by(STEP as usize).filter_map(|t| {
+            let at = m.in_start_ms + m.in_song_ms(t as f64) as i64;
+            Some(Levels { start: 0, data: &b.head.as_ref()?.levels }.power(at)? * (1.0 - bass_fraction(b, at).unwrap_or(0.5).min(BASS_GONE)))
+        }).collect();
+        of.windows(10.min(of.len().max(1))).map(|w| 10.0 * (w.iter().sum::<f64>() / w.len() as f64 + 1e-9).log10()).collect::<Vec<_>>()
+    };
+    let loudest_before = above(up, swap).into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let quietest_after = above(swap, swap + LANDED_MS).into_iter().fold(f64::INFINITY, f64::min);
+    let comes_up = (quietest_after - loudest_before).clamp(0.0, TURNED_UP_DB - SINKS_UNHEARD_DB) + SINKS_UNHEARD_DB;
+    let short = 10.0 * (old / new.max(1e-9)).log10() - under;
+    let db = short.min(climbs).min(comes_up).min(room) as f32;
     m.fader_ride = if db >= 1.0 && before.is_none_or(|r| db > r.db) { Some(FaderRide { outgoing: false, approach: None, window, db }) } else { before };
+    // The rest of the room the old song makes: its mids and highs come down while the new one's come up, its bass stays
+    // until it changes hands. Less while it sings, and never so far that the mix sinks.
+    let missing = short - m.fader_ride.filter(|r| r.db > 0.0).map_or(0.0, |r| f64::from(r.db));
+    if missing < 1.0 || m.out_eq.is_some() {
+        return;
+    }
+    let sung = super::sings_after(a, m.out_start_ms as f64 + m.out_heard_ms(up as f64));
+    let window = Window { start_ms: m.in_heard_ms(), end_ms: up + (swap - up) / 2 };
+    // It stays down once the new one has taken over, where that is the louder one: as far, then, as keeps the two side by
+    // side for longest.
+    let mut best = (together(m, a, b).unwrap_or(0.0), None);
+    for db in LET_DOWN_DB.into_iter().take_while(|db| f64::from(-db) <= missing.min(if sung { LET_DOWN_SUNG_DB } else { MIX_SINKS_DB })) {
+        let band = Some(crate::types::BandMove { window, db });
+        m.out_eq = Some(DeckEq { mid: band, high: band, ..DeckEq::default() });
+        let side = together(m, a, b).unwrap_or(0.0);
+        if side > best.0 + LET_DOWN_WORTH_S {
+            best = (side, m.out_eq);
+        }
+    }
+    m.out_eq = best.1;
 }
 
 /// How far under the old song the new one is to be before the swap, and under one still singing while it sings itself,
 /// what of its peaks the mixer's guard may take, dB, how
 /// long a run-up is worth it and the least the gain takes back after the swap, ms.
-const PRESENT_UNDER_DB: f64 = 4.0;
-const PRESENT_CROWD_DB: f64 = 9.0;
+const PRESENT_UNDER_DB: f64 = 2.5;
+const PRESENT_CROWD_DB: f64 = 6.0;
 const PRESENT_OVER_DB: f32 = 3.0;
+/// What of its mids and highs may go back after the landing unheard and the most it is turned up at all, dB, and how long
+/// after it they are listened to, ms.
+const SINKS_UNHEARD_DB: f64 = 4.0;
+const TURNED_UP_DB: f64 = 7.0;
+const LANDED_MS: i64 = 8_000;
+/// How far the old song's mids and highs may be let down for the new one, dB, at most, while it sings at most, and for how
+/// many seconds more side by side.
+const LET_DOWN_DB: [f32; 4] = [-1.5, -3.0, -4.5, -6.0];
+const MIX_SINKS_DB: f64 = 6.0;
+const LET_DOWN_SUNG_DB: f64 = 3.0;
+const LET_DOWN_WORTH_S: f64 = 0.4;
+/// Seconds two singers may be heard over each other before one gives way.
+const CROWD_S: f64 = 1.0;
 const PRESENT_MIN_MS: i64 = 1_000;
 const PRESENT_BACK_MS: i64 = 3_000;
 
 /// The most a quiet opening alone is turned up, dB, and a DJ's share of what is missing and most.
 const LIFT_DB: f32 = 5.0;
-const DJ_LIFT: (f32, f32) = (0.8, 9.0);
+const DJ_LIFT: (f32, f32) = (0.6, 5.0);
 /// What an opening may be under the last song untouched, dB, and the share of the rest made up for.
 const LIFT_FREE_DB: f32 = 3.0;
 const LIFT_SHARE: f32 = 0.6;
