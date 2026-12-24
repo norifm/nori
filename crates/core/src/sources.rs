@@ -359,10 +359,10 @@ fn from_offset(first: &Read, offset: u32) -> Read {
 const FAILED_REST_MS: i64 = if cfg!(test) { 0 } else { 30_000 };
 
 /// How long a search waits for all of a group's sources before what the others found shows.
-const LATE: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 50 } else { 1_500 });
+pub(crate) const LATE: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 50 } else { 1_500 });
 
 /// How long a screen that shows nothing meanwhile waits for a list that is kept (a car's).
-const SOON: nori_time::Duration = nori_time::Duration::from_secs(2);
+const SOON: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 50 } else { 2_000 });
 
 /// Ends `wait` from when it is first waited for: on a thread of its own, where there is no loop to ask.
 pub(crate) async fn after(wait: nori_time::Duration) {
@@ -690,22 +690,46 @@ impl Client {
         Ok(latest)
     }
 
-    /// [`Client::cached_or_fetched_merged`] that waits for a slow answer no longer than `SOON`: the page as
-    /// kept stands in then. Without one it is waited for.
+    /// [`Client::cached_or_fetched_merged`] that waits for a slow answer no longer than `SOON` where a whole
+    /// page can stand in for it. The read goes on then, so the next one has its answer. Without such a page
+    /// it is waited for: what came so far would play as all there is.
     pub(crate) async fn read_soon(&self, read: Read) -> NetResult<Option<Page>> {
         use futures_util::future::{select, Either};
-        let latest = parking_lot::Mutex::new(None);
-        let asked = std::pin::pin!(self.read_each(read, |p| *latest.lock() = Some(p)));
-        let done = match select(asked, std::pin::pin!(after(SOON))).await {
-            Either::Left((done, _)) => Some(done),
-            Either::Right((_, asked)) if latest.lock().is_none() => Some(asked.await),
-            Either::Right(_) => None,
-        };
-        let page = latest.lock().take();
-        match (done, page) {
-            (Some(Err(e)), None) => Err(e),
-            (_, page) => Ok(page),
+        use nori_tasks::Tasks;
+        let (Some(whole), Some(me)) = (self.stand_in(&read)?, self.me.upgrade()) else { return self.cached_or_fetched_merged(read).await };
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let tasks = nori_tasks::Local;
+        // Its thread ends with the read.
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let Ok(tasks) = nori_tasks::Native::new("nori-soon") else { return Ok(Some(whole)) };
+        let (answered, answer) = futures_channel::oneshot::channel();
+        tasks.spawn(Box::pin(async move {
+            let _ = answered.send(me.cached_or_fetched_merged(read).await);
+        }));
+        match select(answer, tasks.sleep(SOON)).await {
+            Either::Left((Ok(answer), _)) => Ok(answer?.or(Some(whole))),
+            _ => Ok(Some(whole)),
         }
+    }
+
+    /// The whole page that can stand in for `read`'s answer: every source's as kept, or what the offline
+    /// index holds whole.
+    fn stand_in(&self, read: &Read) -> NetResult<Option<Page>> {
+        let others = self.others_for(read);
+        for (_, c) in &others {
+            if c.read_stored(read.clone())?.page.is_none() {
+                return Ok(None);
+            }
+        }
+        if !self.core.is_group() {
+            match self.read_stored(read.clone())?.page {
+                Some(page) if others.is_empty() => return Ok(Some(page)),
+                Some(_) => {}
+                None if others.is_empty() => return Ok(self.page_ahead(read)?.filter(|p| !matches!(p, Page::ArtistPage { v } if v.filling))),
+                None => return Ok(None),
+            }
+        }
+        self.read_kept(read.clone())
     }
 
     /// The profile's sources whose rules have a Home of their own (a service's feed), its own first (not
@@ -1081,18 +1105,29 @@ pub enum PlaylistChange {
 
 impl PlaylistChange {
     fn row(&self) -> Option<nori_remote::wire::PlaylistRow> {
-        use crate::menus::PlaylistEdit;
         use nori_remote::wire::PlaylistRow;
-        let (songs, from, to) = match self {
-            Self::Edit { songs, index, edit } => (songs, *index, match edit {
+        let (songs, from, to) = self.moved()?;
+        Some(PlaylistRow { from, to, order: PlaylistRow::order(songs.iter().map(String::as_str)) })
+    }
+
+    /// The change of a row as it was meant, for a list that may be another by now.
+    fn edit(&self) -> Option<crate::providers::RowEdit> {
+        let (songs, from, to) = self.moved()?;
+        crate::providers::RowEdit::new(songs, from, to)
+    }
+
+    /// The songs as they were shown, the row changed and the one it moves to, None when taken out.
+    fn moved(&self) -> Option<(&[String], u32, Option<u32>)> {
+        use crate::menus::PlaylistEdit;
+        Some(match self {
+            Self::Edit { songs, index, edit } => (songs.as_slice(), *index, match edit {
                 PlaylistEdit::Remove => None,
                 PlaylistEdit::MoveUp => Some(index.checked_sub(1)?),
                 PlaylistEdit::MoveDown => Some(index.checked_add(1)?),
             }),
-            Self::Move { songs, from, to } => (songs, *from, Some(*to)),
+            Self::Move { songs, from, to } => (songs.as_slice(), *from, Some(*to)),
             _ => return None,
-        };
-        Some(PlaylistRow { from, to, order: PlaylistRow::order(songs.iter().map(String::as_str)) })
+        })
     }
 }
 
@@ -1121,6 +1156,26 @@ impl Client {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// [`Client::playlist_row`] of a source that takes no edit later: made in the list as this device last
+    /// knew it, which has the edits before this one. `shown` is the same edit in the list on screen.
+    async fn kept_row(&self, id: &str, edit: crate::providers::RowEdit, shown: &crate::client::Write) -> NetResult<()> {
+        use crate::client::Write;
+        let _one = self.row_edits.lock().await;
+        let kept = match self.read_stored(Read::PlaylistById { id: id.into() })?.page {
+            Some(Page::PlaylistPage { v }) if !v.filling => v.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(),
+            _ => return self.write(shown.clone()).await,
+        };
+        let Some((from, to)) = edit.within(&kept) else { return Ok(()) };
+        let row = nori_remote::wire::PlaylistRow { from, to, order: nori_remote::wire::PlaylistRow::order(kept.iter().map(String::as_str)) };
+        let write = match to {
+            None => Write::RemoveFromPlaylist { id: id.into(), index: from as i32 },
+            Some(to) => crate::menus::playlist_move_write(id.into(), kept, from, to).ok_or_else(|| crate::providers::nowhere("such row"))?,
+        };
+        self.write(write).await?;
+        if let Some(key) = self.playlist_key(id) { self.core.playlist_updated(&key, false, Some(row))?; }
+        Ok(())
     }
 
     pub(crate) fn edit_local_row(&self, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<()> {
@@ -1246,7 +1301,9 @@ impl Client {
                 return Ok(PlaylistChanged::Done { kept: Default::default() });
             }
         }
-        let row = if c.core.kind() == crate::settings::ServerKind::Local { change.row() } else { None };
+        let local = c.core.kind() == crate::settings::ServerKind::Local;
+        let row = if local { change.row() } else { None };
+        let edit = if local { None } else { change.edit() };
         let write = match change {
             PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
             PlaylistChange::Edit { songs, index, edit } => match crate::menus::playlist_edit_write(id, songs, index, edit) {
@@ -1260,9 +1317,17 @@ impl Client {
             PlaylistChange::Details { name, .. } => Write::RenamePlaylist { id, name },
             PlaylistChange::Delete => Write::DeletePlaylist { id },
         };
-        let applied = match row {
-            Some(row) => c.edit_row(&playlist.id, row).await?,
-            None => false,
+        let applied = match (row, edit) {
+            (Some(row), _) => c.edit_row(&playlist.id, row).await?,
+            (_, Some(edit)) if c.core.provider().subsonic_api() => {
+                c.playlist_row(&playlist.id, edit).await?;
+                true
+            }
+            (_, Some(edit)) => {
+                c.kept_row(&playlist.id, edit, &write).await?;
+                true
+            }
+            _ => false,
         };
         if !applied { c.write(write.clone()).await?; }
         // The write stands; a kept playlist not brought up to date now is at the next look.

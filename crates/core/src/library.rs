@@ -146,8 +146,7 @@ impl Client {
     /// asked of the server now.
     pub async fn album_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
         let page = Read::AlbumById { id: id.clone() };
-        let stored = self.read_stored(page.clone())?;
-        if let (true, Some(Page::AlbumPage { v })) = (stored.fresh, stored.page) {
+        if let Some(Page::AlbumPage { v }) = self.read_lately(page.clone())? {
             return Ok(v.songs);
         }
         if let Some(Page::AlbumPage { v }) = self.page_ahead(&page)? {
@@ -346,8 +345,7 @@ impl Client {
 
     /// What playing playlist `id` plays: its page read a moment ago, else asked of the server now.
     pub async fn playlist_songs_of(&self, id: String) -> NetResult<Vec<Song>> {
-        let stored = self.read_stored(Read::PlaylistById { id: id.clone() })?;
-        if let (true, Some(Page::PlaylistPage { v })) = (stored.fresh, stored.page) {
+        if let Some(Page::PlaylistPage { v }) = self.read_lately(Read::PlaylistById { id: id.clone() })? {
             return Ok(v.songs);
         }
         Ok(playlist_songs(self.read_now(Read::PlaylistSongs { id }).await?))
@@ -389,17 +387,36 @@ impl Client {
         if !self.core.is_group() {
             return Ok(self.offer_of(self.queue_pulled().await?, playing, shown, None));
         }
-        let asks = self.core.others().into_iter().map(|(id, c)| async move {
-            let page = c.queue_pulled().await;
-            (id, c, page)
-        });
-        for (id, c, page) in futures_util::future::join_all(asks).await {
-            let Ok(page) = page else { continue };
-            if let Some(offer) = c.offers(playing).then(|| self.offer_of(page, playing, shown.clone(), Some((&id, &c)))).flatten() {
-                return Ok(Some(offer));
+        // The first member's that has one, as soon as those before it said they have none; a member that does
+        // not answer is not waited for.
+        let others = self.core.others();
+        let mut asks: futures_util::stream::FuturesUnordered<_> = others.iter().enumerate().map(|(at, (_, c))| async move { (at, c.queue_pulled().await) }).collect();
+        let mut waited = std::pin::pin!(crate::sources::after(crate::sources::LATE));
+        let mut came: Vec<Option<Option<Page>>> = vec![None; others.len()];
+        loop {
+            let answer = match futures_util::future::select(asks.next(), waited.as_mut()).await {
+                Either::Left((answer, _)) => answer,
+                Either::Right(_) => None,
+            };
+            let last = answer.is_none();
+            if let Some((at, page)) = answer {
+                came[at] = Some(page.unwrap_or_default());
+            }
+            for ((id, c), page) in others.iter().zip(&mut came) {
+                match page {
+                    None if !last => break,
+                    None => {}
+                    Some(page) => {
+                        if let Some(offer) = c.offers(playing).then(|| self.offer_of(page.take(), playing, shown.clone(), Some((id, c)))).flatten() {
+                            return Ok(Some(offer));
+                        }
+                    }
+                }
+            }
+            if last {
+                return Ok(None);
             }
         }
-        Ok(None)
     }
 
     /// [`Client::queue_offer`] as the servers last answered, without asking them: at once.
@@ -566,13 +583,13 @@ impl Client {
     /// comes (an artist's takes octo-fiesta several seconds, which searches its provider for more): an
     /// artist's releases, and an album the index holds whole. None where the page would come and go or
     /// play too little: an album with songs missing, or one the server may add a provider's songs to.
-    fn page_ahead(&self, read: &Read) -> NetResult<Option<Page>> {
+    pub(crate) fn page_ahead(&self, read: &Read) -> NetResult<Option<Page>> {
         if self.core.owns_local_files() {
             return Ok(None);
         }
         // The library's artists and genres, which each client puts in order itself.
         if matches!(read, Read::ArtistIndex | Read::GenreList) {
-            return if self.core.index_synced() { self.indexed_page(read) } else { Ok(None) };
+            return if self.index_current() { self.indexed_page(read) } else { Ok(None) };
         }
         if !matches!(read, Read::ArtistById { .. } | Read::AlbumById { .. }) {
             return Ok(None);
@@ -581,7 +598,7 @@ impl Client {
             Some(Page::ArtistPage { mut v }) if !v.albums.is_empty() => {
                 // The server lists no songs on others' albums.
                 v.songs.clear();
-                v.filling = !self.core.index_synced() || self.core.adds_provider_items();
+                v.filling = !self.index_current() || self.core.adds_provider_items();
                 Some(Page::ArtistPage { v })
             }
             Some(Page::AlbumPage { v }) if !v.songs.is_empty() && v.album.song_count as usize == v.songs.len() && !self.core.adds_provider_items() => Some(Page::AlbumPage { v }),
@@ -595,7 +612,7 @@ impl Client {
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
         let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        if !self.core.rules().indexed || self.core.owns_local_files() || !self.core.index_synced() {
+        if !self.core.rules().indexed || self.core.owns_local_files() || !self.index_current() {
             return Ok(None);
         }
         Ok(crate::providers::local::reads::page(&self.core, read.clone(), &[])?)
@@ -626,12 +643,35 @@ impl Client {
         Ok(page.map(|p| self.overlaid(read, p)))
     }
 
-    /// Hands the starred songs to the favourites mix: the stored ones at once, the server's when they
-    /// are not fresh.
+    /// Hands the starred songs to the favourites mix: the server's, or the stored ones when it is slow to
+    /// answer ([`Client::read_soon`]).
     pub async fn mix_hand_favourites(&self) -> NetResult<()> {
+        if let Some(Page::StarredPage { v }) = self.read_soon(Read::StarredItems).await? {
+            self.core.mix_favourites(v.songs);
+        }
+        Ok(())
+    }
+
+    /// Makes mix `id` ready for its page (`Core::mix_page`): `shown` once it can be, the favourites as they are
+    /// stored, and again when the server's are others.
+    pub async fn mix_each(&self, id: String, mut shown: impl FnMut()) -> NetResult<()> {
+        if id != FAVOURITES_MIX {
+            self.mix_ensure(id, false).await;
+            shown();
+            return Ok(());
+        }
         let stored = self.mix_favourites_stored()?;
-        if !stored.fresh {
-            self.mix_favourites_refresh(stored.digest).await?;
+        let had = stored.fresh || matches!(self.core.mix_page(id), MixLookup::Ready { sheet } if stored.handed && !sheet.songs.is_empty());
+        if had {
+            shown();
+        }
+        if stored.fresh {
+            return Ok(());
+        }
+        match self.mix_favourites_refresh(stored.digest).await {
+            Err(e) if !had => return Err(e),
+            Ok(changed) if changed || !had => shown(),
+            _ => {}
         }
         Ok(())
     }

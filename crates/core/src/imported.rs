@@ -202,9 +202,6 @@ impl Client {
         let entries: Vec<(M3uEntry, bool)> = plan.look.iter().zip(&plan.new).map(|(&i, new)| (plan.kept[i].entry.clone(), all || *new)).collect();
         let at_once = if asking { crate::m3u::SEARCHES_AT_ONCE } else { 1 };
         let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|(e, search)| self.find_imported_in(e, search)).buffered(at_once).try_collect().await?;
-        if all {
-            owner.core.kv_put(&searched_key, &db::now_ms().to_string());
-        }
         let found = found.into_iter().map(|s| s.filter(takes)).collect();
         let added = imported::looked(&mut plan.kept, &plan.look, found);
         let mut ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
@@ -221,6 +218,10 @@ impl Client {
         }
         let ask = if asking { imported::asking(&mut plan.kept) } else { Vec::new() };
         owner.core.import_keep(mixed, &playlist.id, &kept.link, &plan.kept, db::now_ms())?;
+        // Only now: songs found that could not be added are looked for again the next time.
+        if all {
+            owner.core.kv_put(&searched_key, &db::now_ms().to_string());
+        }
         Ok(ImportUpdated::Done { added: added_n, removed: plan.removed.len() as u32, ask })
     }
 }
@@ -295,7 +296,7 @@ mod tests {
         assert!(!c.clone().playlist_imported(crate::Playlist { id: "old".into(), ..Default::default() }));
 
         // B left the list, New and Nowhere came; the playlist holds a song added by hand.
-        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), OK.into(), OK.into()] {
+        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), playlist_songs(&["a", "mine", "b"]), OK.into(), OK.into()] {
             fake.answer(&answer);
         }
         let done = block(c.clone().playlist_import_update(p1.clone())).unwrap();

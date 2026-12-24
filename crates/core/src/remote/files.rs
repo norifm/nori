@@ -455,7 +455,7 @@ impl Remote {
     fn library_addresses(&self, member: &Option<String>, once: bool) -> Vec<LibraryDoor> {
         let doors = self.libraries(member, once);
         if doors.is_empty() { return doors }
-        let nets = (self.client.nets)();
+        let nets = (self.client.nets.lock())();
         let mut routes = Vec::<LibraryDoor>::new();
         for door in doors {
             let ip = door.address.ip();

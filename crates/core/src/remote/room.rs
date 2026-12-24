@@ -38,6 +38,11 @@ const GONE_ENDS: Duration = Duration::from_secs(5 * 60);
 /// just came in.
 const GONE_TOLD: Duration = Duration::from_secs(3);
 
+/// How long the start of a jam's share rests after its server could not be reached, doubled each time, and
+/// the longest.
+const SHARE_REST: Duration = Duration::from_secs(2);
+const SHARE_REST_MOST: Duration = Duration::from_secs(60);
+
 /// How often a guest asks the host again for the key of state it cannot open.
 const KEY_ASK_EVERY: Duration = Duration::from_secs(30);
 
@@ -546,10 +551,26 @@ impl Remote {
         if self.client.core.kind() != ServerKind::Subsonic {
             return;
         }
-        let me = self.clone();
+        let (weak, tasks) = (Arc::downgrade(self), self.tasks.clone());
         self.spawn(async move {
-            let heard = Arc::new(ShareHeard { remote: Arc::downgrade(&me), room });
-            let started = me.client.start_jam_share(&me.id, me.tasks.clone(), heard.clone()).await;
+            let heard = Arc::new(ShareHeard { remote: weak.clone(), room });
+            let mut rest = SHARE_REST;
+            let (me, started) = loop {
+                let Some(me) = weak.upgrade() else { return };
+                if !me.inner.lock().hosted().is_some_and(|h| h.jam.room == heard.room.as_str()) {
+                    return;
+                }
+                match me.client.start_jam_share(&me.id, me.tasks.clone(), heard.clone()).await {
+                    // Out of reach, the server has not said whether it shares: it is asked again.
+                    Err(crate::jam_share::ShareError::Failed(e)) if e.outcome() != crate::transport::Outcome::Refused => {
+                        crate::alog::info(&format!("remote: the jam's share waits for the server: {e}"));
+                    }
+                    started => break (me, started),
+                }
+                drop(me);
+                tasks.sleep(rest).await;
+                rest = (rest * 2).min(SHARE_REST_MOST);
+            };
             let ended = {
                 let mut i = me.inner.lock();
                 match (i.hosted_mut().filter(|h| h.jam.room == heard.room.as_str()), started) {

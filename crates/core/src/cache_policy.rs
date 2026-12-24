@@ -639,6 +639,17 @@ impl Client {
             // session starred is added there, once.
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
+            // Without the songs taken out here that the server still has, in the order made here.
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+                if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
+                    v = crate::providers::hosted::playlist_detail(v.playlist, v.songs);
+                }
+                Page::PlaylistPage { v }
+            }
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+                self.core.rows_edited(id, &mut v, |s| &s.id);
+                Page::Songs { v }
+            }
             (Read::PlaylistList, Page::Playlists { v }) if self.lists_hold_favorites(Starrable::Playlist) => Page::Playlists { v: self.marked_playlists(v) },
             (_, page) => page,
         };
@@ -937,6 +948,22 @@ impl Client {
     /// [`Client::read_stored`] with a custom freshness window (for kept reads only).
     pub(crate) fn read_stored_within(&self, read: Read, fresh_ms: i64) -> NetResult<Stored> {
         self.stored(read, Some(fresh_ms))
+    }
+
+    /// The page kept for `read` when it was read within its window: to play from, also one that lists a
+    /// provider's items, which a screen asks for again each time it opens.
+    pub(crate) fn read_lately(&self, read: Read) -> NetResult<Option<Page>> {
+        let stored = self.read_stored(read.clone())?;
+        if stored.fresh || stored.page.is_none() {
+            return Ok(stored.page);
+        }
+        let Some((key, window)) = self.kept_key(&read) else { return Ok(None) };
+        let kept = self.core.kept.lock().get(&key).map(|k| k.at);
+        let at = match kept {
+            Some(at) => Some(at),
+            None => self.core.db.lock().prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?.query_row([&key], |r| r.get(0)).optional()?,
+        };
+        Ok(stored.page.filter(|_| at.is_some_and(|at| crate::db::now_ms() - at < window)))
     }
 
     /// Whether a page is kept for `read`, in memory or on disk; its songs are not read.

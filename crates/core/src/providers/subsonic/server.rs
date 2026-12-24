@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use rusqlite::params;
 
-use super::wire;
+use super::{rows, wire};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
@@ -22,6 +22,9 @@ const MOST_TRIES: i64 = 10;
 const TRY_SPACING_MS: i64 = 3_600_000;
 /// Age at which a queued write the server puts off is dropped: Last.fm refuses scrobbles older than this.
 const OLDEST_MS: i64 = 14 * 86_400_000;
+
+/// The queued write sent without an answer, by its row: the server may have it.
+const UNSURE: &str = "pending.unsure";
 
 /// Longer requests are POSTed as a form (OpenSubsonic's `formPost`, which Navidrome takes): proxies
 /// refuse long URLs with 414, some from 4 KB.
@@ -274,7 +277,10 @@ impl Core {
     }
 
     pub(crate) fn pending_done(&self, row_id: i64) -> Result<()> {
-        self.db.lock().execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
+        let c = self.db.lock();
+        c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
+        // The number is used again.
+        crate::db::kv_delete(&c, UNSURE)?;
         Ok(())
     }
 }
@@ -379,13 +385,7 @@ impl Client {
         let repeatable = w.repeatable();
         let Some((endpoint, params)) = request(w) else { return Err(crate::providers::nowhere("place for a saved playlist")) };
         if self.core.pending_any()? {
-            let row = {
-                let _replaying = self.replaying.lock();
-                self.core.pending_add(endpoint, &params)?
-            };
-            if let Some(refused) = self.replay(Some(row)).await? {
-                return Err(refused);
-            }
+            self.queue_behind(endpoint, &params).await?;
         } else {
             match self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await) {
                 Ok(()) => {}
@@ -398,8 +398,34 @@ impl Client {
         Ok(())
     }
 
+    /// Queues a change behind those waiting and sends them all; how the server refused this one, if it did.
+    pub(super) async fn queue_behind(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
+        let row = {
+            let _replaying = self.replaying.lock();
+            self.core.pending_add(endpoint, params)?
+        };
+        self.replay(Some(row)).await?.map_or(Ok(()), Err)
+    }
+
+    /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
+    /// try got no answer.
+    async fn send_queued(&self, p: &PendingCall) -> NetResult<()> {
+        if p.endpoint == rows::ROW {
+            return self.row_sent(&p.params).await;
+        }
+        let twice = rows::made_twice(&p.endpoint, &p.params);
+        if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, &p.params).await? {
+            return Ok(());
+        }
+        let sent = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params, 0).await);
+        if matches!(&sent, Err(e) if twice && !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+            self.core.kv_put(UNSURE, &p.row_id.to_string());
+        }
+        sent
+    }
+
     /// A refusal to change an existing playlist is final for that write.
-    fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
+    pub(super) fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
         let result = response.and_then(|body| self.core.parse_status(body).map(drop).map_err(NetError::from));
         match result {
             Err(NetError::Api { code: 50, .. } | NetError::Http { status: 403 })
@@ -429,7 +455,7 @@ impl Client {
             return false;
         }
         let (first, second) = (self.core.server.read().rebased(&url), self.core.server.read().rebased(&alt));
-        let nets = (self.nets)();
+        let nets = (self.nets.lock())();
         let first_answers = first_answers(&*self.transport, &first, &second).await;
         *self.chosen_on.lock() = Some(nets);
         self.core.use_address(if first_answers { url } else { alt });
@@ -462,11 +488,11 @@ impl Client {
     /// address asked from elsewhere answers nothing until its connecting times out, 10 s later. Requests
     /// made meanwhile wait for the one choice.
     async fn address_chosen(&self) {
-        if blank(&self.profile.read().alt_url) || self.chosen_on.lock().as_ref() == Some(&(self.nets)()) {
+        if blank(&self.profile.read().alt_url) || self.chosen_on.lock().as_ref() == Some(&(self.nets.lock())()) {
             return;
         }
         let _one = self.choosing.lock().await;
-        if self.chosen_on.lock().as_ref() != Some(&(self.nets)()) {
+        if self.chosen_on.lock().as_ref() != Some(&(self.nets.lock())()) {
             self.choose_address().await;
         }
     }
@@ -514,7 +540,7 @@ impl Client {
                 queued
             };
             for p in queued {
-                if let Err(e) = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params, 0).await) {
+                if let Err(e) = self.send_queued(&p).await {
                     match e.outcome() {
                         Outcome::Offline => return Ok(refused),
                         Outcome::Later => {
@@ -944,8 +970,8 @@ mod tests {
 
     #[test]
     fn the_first_address_is_tried_again_once_the_network_changes() {
-        let (mut c, fake) = client(two_addresses());
-        Arc::get_mut(&mut c).unwrap().nets = || NETS.with(|n| n.borrow().clone());
+        let (c, fake) = client(two_addresses());
+        *c.nets.lock() = || NETS.with(|n| n.borrow().clone());
         join_network([10, 0, 0, 5]);
         fake.fail(FailureKind::Timeout);
         assert!(block(c.choose_address()));
@@ -1109,6 +1135,26 @@ mod tests {
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
         assert_eq!(asked.len(), 2);
+    }
+
+    /// The index lists the albums of the music folders it was filled from alone: with others picked the
+    /// server is asked, and the library read again.
+    #[test]
+    fn the_index_does_not_list_other_music_folders() {
+        let folders = |ids: &[&str]| NetProfile { url: "h".into(), music_folder_ids: ids.iter().map(|id| id.to_string()).collect(), ..Default::default() };
+        let (c, fake) = client(folders(&["2", "1"]));
+        library_now(&fake, "al1");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"album":[{"id":"al1","name":"B"}],"song":[{"id":"s1","title":"x","albumId":"al1"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+        let listed = || c.read_stored(crate::cache_policy::Read::AlbumList { kind: browse::AlbumSort::ByName, size: 50, offset: 0, genre: None }).unwrap().fresh;
+        assert!(listed());
+        c.set_profile(folders(&["1", "2"]));
+        assert!(listed(), "the same folders");
+        c.set_profile(folders(&["1"]));
+        assert!(!listed());
+        library_now(&fake, "al1");
+        assert!(block(c.sync_due()), "nothing changed on the server, but what the index is of did");
     }
 
     /// A sync says how many songs it listed of those the server said it has, page by page; of none where

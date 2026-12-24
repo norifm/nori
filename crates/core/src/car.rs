@@ -677,4 +677,33 @@ pub(crate) mod tests {
         assert_eq!(all.songs.len(), 3);
         assert!(fake.asked().is_empty(), "browsing and playing downloads works offline");
     }
+
+    /// A list kept from before shows while its source is slow, whose answer the next look has. One never read
+    /// is waited for, as part of it would pass for the whole.
+    #[test]
+    fn a_slow_source_shows_what_is_kept() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let has = |name: &str| fake.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#));
+        let listed = || block(c.browse_children("playlists".into(), 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        let slow = || *fake.held_route.lock() = Some("getPlaylists".into());
+        has("Road");
+        slow();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                fake.release();
+            });
+            assert_eq!(listed(), ["Road"], "waited for");
+        });
+        c.core.cache_stale("page:playlists").unwrap();
+        fake.unroute("getPlaylists");
+        has("Trip");
+        slow();
+        assert_eq!(listed(), ["Road"], "as kept");
+        fake.release();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while listed() != ["Trip"] {
+            assert!(std::time::Instant::now() < until, "the read went on");
+        }
+    }
 }

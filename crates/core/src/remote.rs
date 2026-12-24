@@ -112,6 +112,8 @@ const SWITCH_WAIT_US: i64 = 20_000_000;
 /// How long a command sent to the mirrored device shows as foreseen while the device does not say it
 /// carried it out: an older device never says, and one that could not hear it falls back to its state.
 const FORESEEN_US: i64 = 3_000_000;
+/// Pages of a mirrored queue asked for in vain before no more are, until the queue changes.
+const PAGES_LOST: u8 = 3;
 
 /// How long a device whose connection to the group's room ended, or every device when this one's did,
 /// stays listed as last heard, µs. A reconnect takes from under a second to a few (crates/sync's link
@@ -910,8 +912,14 @@ struct Mirrored {
     before: Option<(u64, Vec<Entry>)>,
     /// The rows last built for [`Mirrored::view`], and what they were built of.
     built: Option<Built>,
-    /// The turn the page asked for and not answered yet starts at.
-    asking: Option<u32>,
+    /// The turn the page asked for and not answered yet starts at, until when it is waited for (this
+    /// device's clock), and how many went without an answer before it.
+    asking: Option<(u32, i64)>,
+    lost: u8,
+    /// The last song this device took out: by which command, the queue's revision then and its list index.
+    removed: Option<(u64, u64, u32)>,
+    /// Presses on rows of `before` whose songs the newer queue is not known to have yet, oldest first.
+    held: Vec<Held>,
     /// Songs this device removed there, and the list index each had, for [`Remote::put_back`].
     taken: Vec<(Song, u32)>,
     /// This device cleared the queue there, for [`Remote::put_back_cleared`].
@@ -921,6 +929,15 @@ struct Mirrored {
     /// Its state (instance, seq) when playback was handed to it: a hand-off said in that state or an
     /// older one came before, and is not followed.
     handed_at: Option<(Option<u64>, u64)>,
+}
+
+/// A press on a row of a mirrored queue from before an edit, waiting for the queue after it.
+struct Held {
+    id: u64,
+    op: Op,
+    /// The rows it names, as they were then.
+    row: Entry,
+    to: Option<Entry>,
 }
 
 /// A mirrored queue's rows as built from `window` (the state's entries) and the pages as of `pages_rev`.
@@ -996,7 +1013,7 @@ fn song_at(state: &DeviceState) -> Option<&str> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), pages_rev: 0, before: None, built: None, asking: None, taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), pages_rev: 0, before: None, built: None, asking: None, lost: 0, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
     }
 
     /// A state arrived from the device at `at` on this device's clock. `offset` is the difference
@@ -1027,6 +1044,8 @@ impl Mirrored {
                 self.before = None;
                 self.pages_rev += 1;
                 self.asking = None;
+                self.lost = 0;
+                self.removed = None;
                 self.shown = None;
             }
         }
@@ -1049,9 +1068,20 @@ impl Mirrored {
             let whole = self.whole();
             let pages = std::mem::replace(&mut self.pages, vec![None; state.len as usize]);
             if let (true, Some((rev, _))) = (whole, rev) {
-                self.before = Some((rev, pages.into_iter().flatten().collect()));
+                let ours = self.removed.filter(|(_, of, _)| *of == rev);
+                let mut rows: Vec<Entry> = pages.into_iter().flatten().collect();
+                if let Some((_, _, index)) = ours {
+                    rows.retain(|e| e.index != index);
+                }
+                let done = ours.is_some_and(|(id, _, _)| state.obeyed.iter().any(|o| o.from == me && o.id >= id));
+                match ours.filter(|_| done && state.rev == rev + 1).and_then(|(_, _, index)| without(&rows, index, state)) {
+                    // Nothing but this device's own removal happened there: the queue is known already.
+                    Some(now) => self.pages = now,
+                    None => self.before = Some((rev, rows)),
+                }
             }
             self.asking = None;
+            self.lost = 0;
             self.pages_rev += 1;
         }
         for e in &state.entries {
@@ -1103,18 +1133,86 @@ impl Mirrored {
 
     /// Drops a refused command or an unanswered command past its deadline; whether anything shown changed.
     fn forget(&mut self, id: Option<u64>, now: i64) -> bool {
+        if id.is_some() && self.removed.map(|(id, _, _)| id) == id {
+            self.removed = None;
+        }
+        // A page that did not come: the songs around the one playing show meanwhile, which are the queue's now.
+        let lost = self.asking.is_some_and(|(_, until)| until <= now);
+        if lost {
+            self.asking = None;
+            self.lost = self.lost.saturating_add(1);
+            self.before = None;
+            self.pages_rev += 1;
+        }
         let before = self.foreseen.len();
         self.foreseen.retain(|f| Some(f.id) != id && f.until.is_none_or(|until| until > now));
         let changed = self.foreseen.len() != before;
         if changed {
             self.show();
         }
-        changed
+        changed || lost
     }
 
-    /// When the oldest unanswered command expires.
+    /// When the oldest unanswered command or page expires.
     fn foreseen_until(&self) -> Option<i64> {
-        self.foreseen.iter().filter_map(|f| f.until).min()
+        self.foreseen.iter().filter_map(|f| f.until).chain(self.asking.map(|(_, until)| until)).min()
+    }
+
+    /// Row `row` of an earlier queue in the one there is now: the nearest one of its song. None while it may
+    /// still be on a page to come, or once it is not there.
+    fn row_now(&self, row: &Entry) -> Option<u32> {
+        let same = |e: &&Entry| e.id == row.id && e.source == row.source;
+        let twice = || self.before.as_ref().is_some_and(|(_, rows)| rows.iter().filter(same).count() > 1);
+        if !self.whole() && twice() {
+            return None;
+        }
+        self.pages.iter().flatten().filter(same).min_by_key(|e| e.turn.abs_diff(row.turn)).map(|e| e.index)
+    }
+
+    /// `op` with the row it names, one of a queue from before an edit, as it is now; None when it is not
+    /// known there.
+    fn renamed(&self, op: &Op, row: &Entry, to: Option<&Entry>) -> Option<Op> {
+        let rev = self.shown.as_ref()?.rev;
+        let index = self.row_now(row)?;
+        Some(match op {
+            Op::Jump { .. } => Op::Jump { index, rev },
+            Op::Remove { .. } => Op::Remove { index, rev },
+            Op::Move { .. } => Op::Move { from: index, to: self.row_now(to?)?, rev },
+            _ => return None,
+        })
+    }
+
+    /// Press `id`, `op`, for the queue there is now: the rows shown may be the ones from before an edit
+    /// there, whose numbers the device refuses. None when it waits for that queue's pages. A song taken out
+    /// leaves the rows at once.
+    fn placed(&mut self, id: u64, op: Op) -> Option<Op> {
+        let (Op::Jump { index: from, rev } | Op::Remove { index: from, rev } | Op::Move { from, rev, .. }) = op else { return Some(op) };
+        let Some((_, rows)) = self.before.as_ref().filter(|(of, _)| *of == rev) else { return Some(op) };
+        let row = |index: u32| rows.iter().find(|e| e.index == index).cloned();
+        let to = match op { Op::Move { to, .. } => row(to), _ => None };
+        let Some(row) = row(from) else { return Some(op) };
+        let now = self.renamed(&op, &row, to.as_ref());
+        if let (Op::Remove { .. }, Some((_, rows))) = (&op, &mut self.before) {
+            rows.retain(|e| e.index != from);
+            self.pages_rev += 1;
+        }
+        if now.is_none() {
+            self.held.push(Held { id, op, row, to });
+        }
+        now
+    }
+
+    /// The presses held whose rows are known now, and those whose never will be (None).
+    fn released(&mut self) -> Vec<(u64, Option<Op>)> {
+        let over = self.before.is_none();
+        let mut out = Vec::new();
+        for h in std::mem::take(&mut self.held) {
+            match self.renamed(&h.op, &h.row, h.to.as_ref()) {
+                None if !over => self.held.push(h),
+                op => out.push((h.id, op)),
+            }
+        }
+        out
     }
 
     fn put(&mut self, change: &Change) {
@@ -1186,6 +1284,7 @@ impl Mirrored {
             return;
         }
         self.asking = None;
+        self.lost = 0;
         for (k, e) in entries.into_iter().enumerate() {
             if let Some(slot) = self.pages.get_mut(from as usize + k) {
                 *slot = Some(e);
@@ -1214,9 +1313,10 @@ impl Mirrored {
         }
     }
 
-    /// The page to ask for next: where the first song not known yet is, unless one is being asked for.
+    /// The page to ask for next: where the first song not known yet is, unless one is being asked for, or
+    /// [`PAGES_LOST`] in a row did not come.
     fn wanted(&self) -> Option<u32> {
-        if self.asking.is_some() {
+        if self.asking.is_some() || self.lost >= PAGES_LOST {
             return None;
         }
         self.pages.iter().position(Option::is_none).map(|p| p as u32)
@@ -1304,7 +1404,7 @@ impl Mirrored {
             rows.iter().position(|r| Some(r.index) == st.index)
         } else {
             // From before an edit: the song playing, where it stood closest to where it is now.
-            st.entries.iter().find(|e| Some(e.index) == st.index).and_then(|now| {
+            st.entries.iter().chain(self.pages.iter().flatten()).find(|e| Some(e.index) == st.index).and_then(|now| {
                 rows.iter().enumerate().filter(|(_, r)| r.song.id == now.id && r.song.source == now.source).map(|(k, _)| k).min_by_key(|k| k.abs_diff(now.turn as usize))
             })
         };
@@ -1339,6 +1439,18 @@ impl Mirrored {
         };
         Some((mirror, rows))
     }
+}
+
+/// A queue's pages after this device alone took out the song at list index `index`: `rows` are the others as
+/// they were before. None when `state`'s part of the queue says something else happened there too.
+fn without(rows: &[Entry], index: u32, state: &DeviceState) -> Option<Vec<Option<Entry>>> {
+    if rows.len() != state.len as usize {
+        return None;
+    }
+    let shifted = |(turn, e): (usize, &Entry)| Some(Entry { index: e.index - u32::from(e.index > index), turn: turn as u32, ..e.clone() });
+    let now: Vec<Option<Entry>> = rows.iter().enumerate().map(shifted).collect();
+    let same = |e: &Entry| now.get(e.turn as usize).and_then(Option::as_ref).is_some_and(|n| n.index == e.index && n.id == e.id && n.source == e.source);
+    state.entries.iter().all(same).then_some(now)
 }
 
 /// How a device becomes the active one.
@@ -3780,6 +3892,8 @@ impl Remote {
                 }
                 let changed = me.inner.lock().active.mirror_mut().is_some_and(|m| m.forget(None, me.now()));
                 if changed {
+                    // A page that did not come is asked for again.
+                    me.follow_active();
                     me.shown.changed();
                 }
             }
@@ -4717,6 +4831,8 @@ impl Remote {
             self.keep_polling();
         }
         let mut page = None;
+        let mut pressed = Vec::new();
+        let mut gone = false;
         let mut liked = Vec::new();
         let next = {
             let mut i = self.inner.lock();
@@ -4751,8 +4867,17 @@ impl Remote {
             };
             if moved.is_none() {
                 if let Some(from) = m.wanted() {
-                    m.asking = Some(from);
-                    page = Some((id, from));
+                    m.asking = Some((from, self.now() + FORESEEN_US));
+                    page = Some((id.clone(), from));
+                }
+                for (press, op) in m.released() {
+                    match op {
+                        Some(op) => pressed.push((press, id.clone(), op)),
+                        None => gone = true,
+                    }
+                }
+                if gone {
+                    i.refused.insert(id, Refusal::Stale);
                 }
             }
             moved
@@ -4763,6 +4888,12 @@ impl Remote {
         }
         if let Some((id, from)) = page {
             self.clone().send(id, Op::Page { from, count: PAGE });
+        }
+        for (press, id, op) in pressed {
+            self.clone().command(press, id, op);
+        }
+        if gone {
+            self.shown.changed();
         }
     }
 
@@ -4998,6 +5129,11 @@ impl Remote {
 
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
+        let placed = match self.inner.lock().active.mirror_mut().filter(|m| m.id == device) {
+            Some(m) => m.placed(id, op),
+            None => Some(op),
+        };
+        let Some(op) = placed else { return self.shown.changed() };
         // Foreseen as named here, sent as the device names it.
         let mut sent = op.clone();
         each_song(&mut sent, |s| self.prepare_song(s));
@@ -5013,9 +5149,10 @@ impl Remote {
             let mut i = self.inner.lock();
             if let Some(m) = i.active.mirror_mut().filter(|m| m.id == device) {
                 match op {
-                    Op::Remove { index, .. } => {
-                        let song = m.rows().into_iter().find(|e| e.index == index).map(Entry::song);
+                    Op::Remove { index, rev } => {
+                        let song = m.pages.iter().flatten().find(|e| e.index == index).map(Entry::song);
                         m.taken.extend(song.map(|s| (s, index)));
+                        m.removed = Some((id, rev, index));
                     }
                     Op::Clear => m.cleared = true,
                     _ => {}
@@ -6361,8 +6498,8 @@ mod tests {
 
     #[test]
     fn a_library_on_the_previous_network_is_unavailable_as_soon_as_the_relay_route_goes() {
-        let (mut client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
-        Arc::get_mut(&mut client).unwrap().nets = || vec![lan::Net { ip: [10, 0, 0, 2].into(), prefix: 24 }];
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        *client.nets.lock() = || vec![lan::Net { ip: [10, 0, 0, 2].into(), prefix: 24 }];
         let remote = Remote::new(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None, None);
         {
             let mut i = remote.inner.lock();
@@ -6870,16 +7007,44 @@ mod tests {
         m.heard(&edited, 0, "me", None);
         let kept = view(&mut m);
         assert_eq!((kept.rows.len(), kept.rev, kept.at), (300, 1, Some(1)), "the song playing found among them");
+        // A row pressed meanwhile is that song as the queue has it now, at once where that is known.
+        assert_eq!(m.placed(8, Op::Jump { index: 20, rev: 1 }), Some(Op::Jump { index: 20, rev: 2 }));
+        assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None, "not known yet");
+        assert!(view(&mut m).rows.iter().all(|r| r.song.id != "s250"), "gone from the rows at once");
+        assert!(m.released().is_empty());
         m.page(2, 41, entries(&fewer, 41..299));
+        assert_eq!(m.released(), [(9, Some(Op::Remove { index: 249, rev: 2 }))]);
         let now = view(&mut m);
         assert_eq!((now.rows.len(), now.rev), (299, 2));
         assert!(now.rows_rev != whole.rows_rev && now.rows.iter().all(|r| r.song.id != "s200"));
 
+        // Its removal is all that happened there: the queue is known without reading it again.
+        m.removed = Some((9, 2, 249));
+        let fewest: Vec<u32> = fewer.iter().copied().filter(|&n| n != 250).collect();
+        let edited = DeviceState { seq: 4, rev: 3, len: 298, obeyed: vec![Obeyed { from: "me".into(), id: 9 }], entries: entries(&fewest, 0..41), ..edited };
+        m.heard(&edited, 0, "me", None);
+        let now = view(&mut m);
+        assert_eq!((now.rows.len(), now.rev, m.wanted()), (298, 3, None));
+        assert!(now.rows.iter().zip(&fewest).enumerate().all(|(at, (r, n))| r.song.id == format!("s{n}") && r.index == at as u32));
+
+        // A page that never comes: the songs known now show, and it is asked for again, a few times.
+        let more: Vec<u32> = fewest.iter().copied().chain([900]).collect();
+        let edited = DeviceState { seq: 5, rev: 4, len: 299, entries: entries(&more, 0..41), ..edited };
+        m.heard(&edited, 0, "me", None);
+        assert_eq!(view(&mut m).rows.len(), 298);
+        for ask in 0..PAGES_LOST {
+            assert_eq!(m.wanted(), Some(41));
+            m.asking = Some((41, 100));
+            assert_eq!(m.foreseen_until(), Some(100));
+            assert!(m.forget(None, 100), "ask {ask}");
+        }
+        assert_eq!((view(&mut m).rows.len(), view(&mut m).rev, m.wanted()), (41, 4, None));
+
         // Another queue started there: nothing of the old one stays.
         let other: Vec<u32> = (1_000..1_400).collect();
-        m.heard(&DeviceState { seq: 4, rev: 3, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
+        m.heard(&DeviceState { seq: 6, rev: 5, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
         let new = view(&mut m);
-        assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 3, "s1000"));
+        assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 5, "s1000"));
     }
 
     #[test]

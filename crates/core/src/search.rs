@@ -185,9 +185,14 @@ impl SearchSession {
         if s.query() != query || found_nothing(&v) {
             return None;
         }
-        let Answer::Asking(shown) = &mut s.answer else { return None };
-        let found = match shown.take() {
-            Some(index) => added_below(index, search_ranked(v, query)),
+        let shown = match &mut s.answer {
+            Answer::Asking(shown) => shown.take(),
+            // A first part of it shows already: the rest goes under it.
+            Answer::Preview(shown) => Some(std::mem::take(shown)),
+            _ => return None,
+        };
+        let found = match shown {
+            Some(shown) => added_below(shown, search_ranked(v, query)),
             None => search_ranked(v, query),
         };
         s.answer = Answer::Preview(found);

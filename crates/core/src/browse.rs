@@ -339,7 +339,7 @@ impl Core {
         let c = self.db.lock();
         let _scope = ScopeItems::fill(&c, &selects)?;
         let count = |sql: String| c.query_row(&sql, [], |r| r.get::<_, u32>(0));
-        let songs = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={song}"))?;
+        let (songs, seconds) = c.query_row(&format!("SELECT count(*), coalesce(sum(duration), 0) FROM items i WHERE {IN_SCOPE} AND kind={song}"), [], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
         let albums = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={album}"))?;
         let artists = artists_in_scope(&c, &album_rows)?.len() as u32;
         // Its picture is its tile's on the All page (`overview::mosaic`): its albums' covers, the most played first.
@@ -351,7 +351,7 @@ impl Core {
         let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?)))?;
         let albums_of = db::decoded(rows, "scope covers")?.into_iter().filter_map(|(plays, n, cover)| Some((plays, n, cover?))).collect();
         let covers = crate::overview::mosaic(albums_of);
-        Ok(Some(ScopeSummary { albums, artists, songs, covers }))
+        Ok(Some(ScopeSummary { albums, artists, songs, seconds, covers }))
     }
 
     /// The artists of a page locked to `scope` as the index keeps them, for its Artists view, which orders

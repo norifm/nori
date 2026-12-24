@@ -920,6 +920,8 @@ pub struct ScopeSummary {
     pub albums: u32,
     pub artists: u32,
     pub songs: u32,
+    /// How long its songs are together.
+    pub seconds: u64,
     pub covers: Vec<String>,
 }
 
@@ -1949,7 +1951,7 @@ mod tests {
     #[test]
     fn a_page_of_songs_opens_on_albums_until_left_on_songs() {
         use std::collections::HashMap;
-        let held = ScopeSummary { albums: 2, artists: 1, songs: 3, covers: Vec::new() };
+        let held = ScopeSummary { albums: 2, artists: 1, songs: 3, ..ScopeSummary::default() };
         let loose = ScopeSummary { songs: 3, ..ScopeSummary::default() };
         let unfiled = ScopeSummary { artists: 1, songs: 3, ..ScopeSummary::default() };
         assert_eq!(songs_views(&held), [SongsView::Albums, SongsView::Artists, SongsView::Songs]);

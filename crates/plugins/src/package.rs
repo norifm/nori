@@ -184,6 +184,8 @@ pub(crate) fn portable(path: &str) -> bool {
 
 /// The largest file a package unpacks to: a few MB of archive can hold many GB of zeros.
 const UNPACKED_MOST: u64 = if cfg!(test) { 8 << 20 } else { 64 << 20 };
+/// The most all its files unpack to together.
+const PACKAGE_MOST: u64 = UNPACKED_MOST * 2;
 
 /// Its files by name, each written where its name says: refused if any entry's name is not
 /// [`portable`], or two files would be one where case is ignored.
@@ -228,6 +230,7 @@ fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
     }
     let mut zip = zip::ZipArchive::new(fs::File::open(from).map_err(unreadable)?).map_err(|e| Refusal::Unreadable(format!("Invalid plugin archive: {e}")))?;
     let mut out = Vec::new();
+    let mut left = PACKAGE_MOST;
     for k in 0..zip.len() {
         let mut f = zip.by_index(k).map_err(|e| Refusal::Unreadable(format!("Could not read plugin archive entry {}: {e}", k + 1)))?;
         let name = f.name().map_err(|e| Refusal::Unreadable(format!("Could not read the name of plugin archive entry {}: {e}", k + 1)))?.into_owned();
@@ -236,10 +239,12 @@ fn listed(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
         }
         if f.is_file() && kept(&name) {
             let mut b = Vec::new();
-            (&mut f).take(UNPACKED_MOST + 1).read_to_end(&mut b).map_err(unreadable)?;
-            if b.len() as u64 > UNPACKED_MOST {
+            let most = UNPACKED_MOST.min(left);
+            (&mut f).take(most + 1).read_to_end(&mut b).map_err(unreadable)?;
+            if b.len() as u64 > most {
                 return Err(Refusal::Unreadable(format!("{name} is too large")));
             }
+            left -= b.len() as u64;
             out.push((name, b));
         }
     }
