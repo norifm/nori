@@ -251,15 +251,19 @@ fn missed(playlist: Playlist, asked: Vec<ImportAsk>) {
     });
 }
 
-/// Answers the songs a sync asked about with what the review chose for them. Blocks. The action's value
-/// is how many were added; null with no such review or no profile open.
+/// Answers the songs a sync asked about with what the review chose for them, which stays until that is
+/// done. Blocks. The action's value is how many were added; null with no such review or no profile open.
 #[no_mangle]
 pub extern "C" fn nori_ios_import_done() -> *mut c_char {
     nori_core::door::door(|| {
-        let Some((playlist, asked, picks)) = with_import(|i| Some((i.answering.take()?, i.review.take()?))).map(|((p, a), r)| (p, a, r.picks)) else { return std::ptr::null_mut() };
+        let Some((playlist, asked, picks)) = with_import(|i| i.answering.clone().zip(i.review.as_ref().map(|r| r.picks.clone()))).map(|((p, a), picks)| (p, a, picks)) else { return std::ptr::null_mut() };
         let Some(h) = handle() else { return std::ptr::null_mut() };
         let added = picks.iter().filter(|p| matches!(p, ImportPick::Found { .. })).count();
-        action(h.playlist_import_answer(playlist, asked, picks).map(|()| added))
+        let answered = h.playlist_import_answer(playlist, asked, picks);
+        if answered.is_ok() {
+            with_import(|i| (i.answering, i.review) = (None, None));
+        }
+        action(answered.map(|()| added))
     })
 }
 

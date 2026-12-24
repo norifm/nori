@@ -24,7 +24,7 @@ use nori_core::transfers::DownloadFailure;
 use nori_core::transport::{HttpStatus, NetError};
 use nori_core::menus::{download_entries, page_actions, playlist_edits, DownloadAct, PageAction, PageKind, PlaylistEdit, SongDownload};
 use nori_core::pages::release_groups;
-use nori_core::mixes::board::{MixLookup, MixTile, FAVOURITES_MIX};
+use nori_core::mixes::board::{MixLookup, MixTile};
 use nori_core::stage::QueueRows;
 use nori_core::{Album, Artist, Lyrics, OriginKind, PageOrigin, Playlist, Song};
 use nori_core::lyrics_follow::LyricsNow;
@@ -866,20 +866,6 @@ fn artist_shelves(albums: &[Album]) -> Vec<Value> {
         .collect()
 }
 
-/// Hands the server's starred songs to the favourites mix when the stored copy (already handed over) is
-/// stale or missing. True when they changed.
-fn refresh_favourites(
-    client: &nori_core::client::Client,
-    stored: nori_core::client::NetResult<nori_core::library::FavouritesHanded>,
-) {
-    let digest = match stored {
-        Ok(f) if f.fresh => return,
-        Ok(f) => f.digest,
-        Err(_) => None,
-    };
-    let _ = nori_core::transport::block_on(client.mix_favourites_refresh(digest));
-}
-
 /// Each Home row with its shelf's key, which the app words and opens the row's full view by.
 const SHELVES: [(HomeRow, &str); 7] = [
     (HomeRow::Playlists, "playlists"),
@@ -1133,12 +1119,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
         }
         PAGE_MIX => {
-            if arg == FAVOURITES_MIX {
-                refresh_favourites(&client, client.mix_favourites_stored());
-            } else {
-                nori_core::transport::block_on(client.mix_ensure(arg.clone(), false));
-            }
-            match core.mix_page(arg.clone()) {
+            let shown = || match core.mix_page(arg.clone()) {
                 MixLookup::Ready { sheet } => {
                     let list = keep_list(
                         token,
@@ -1158,6 +1139,9 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                     );
                 }
                 _ => send(token, &json!({ "sections": [] })),
+            };
+            if let Err(e) = nori_core::transport::block_on(client.mix_each(arg.clone(), shown)) {
+                send_error(token, &e);
             }
         }
         PAGE_SMARTS => {
@@ -1509,6 +1493,11 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             let Some(now) = now.filter(|_| *lock(&DOWNLOADS_SENT) == stamp) else { return read(token, PAGE_DOWNLOADS, arg) };
             let mut rows = songs_section("active", &now.active, 0);
             with_progress(&core, &mut rows);
+            // With their sources' circles, as the whole page has them.
+            let marked = with_session(|s| with_source_marks(s, json!({ "sections": [rows.clone()] })));
+            if let Some(mut marked) = marked {
+                rows = marked["sections"][0].take();
+            }
             let work = with_session(|s| s.progress()).flatten();
             send(token, &json!({
                 "same": true,

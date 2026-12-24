@@ -232,35 +232,52 @@ class PageController: TablePage {
         }
     }
 
-    /// Paints the download marks of the rows in sight and of the head, and again each second while a song of the
-    /// page is on its way and the page is on a lit screen.
-    @objc private func followDownloads() {
+    /// Reads the download marks of the page's songs, off the main thread, and paints the rows in sight and the
+    /// head by them; again each second while a song of the page is on its way and the page is on a lit screen.
+    @objc private func followDownloads() { readMarks(ticking: false) }
+
+    private func readMarks(ticking: Bool) {
         marking?.invalidate()
         marking = nil
-        guard list != 0, viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
-        paintVisibleRows()
-        if headed, let answer, let acts = headActs(answer.head), acts != actsShown { hero(answer) }
-        guard nori_ios_list_downloading(list) != 0 else { return }
+        guard list != 0, kind != NORI_PAGE_DOWNLOADS, viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
+        let (list, page) = (list, headed ? Int32(1) : 0)
+        let count = rows.reduce(0) { most, row in row.section.items.reduce(most) { $1.kind == "song" ? max($0, $1.index + 1) : $0 } }
+        PageController.marksQueue.async { [weak self] in
+            var read = [UInt8](repeating: 0, count: count)
+            let n = nori_ios_list_marks(list, page, 0, Int32(count), &read)
+            let going = nori_ios_list_downloading(list) != 0
+            DispatchQueue.main.async { self?.took(marks: Array(read.prefix(Int(n))), of: list, going: going, ticking: ticking) }
+        }
+    }
+
+    private func took(marks now: [UInt8], of list: UInt64, going: Bool, ticking: Bool) {
+        guard list == self.list else { return }
+        let moved = now != marks
+        marks = now
+        if moved { paintVisibleRows() }
+        if moved || !ticking, headed, let answer, let acts = headActs(answer.head), acts != actsShown { hero(answer) }
+        guard going, marking == nil, viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else { return }
         marking = Timer.scheduledTimer(timeInterval: 1, target: Weak(self), selector: #selector(Weak.fire), userInfo: nil, repeats: false)
         marking?.tolerance = 0.3
     }
 
+    private static let marksQueue = DispatchQueue(label: "nori.marks", qos: .userInitiated)
+    /// The marks as last read, by the songs' places in the list; empty until then, the rows as they came.
+    private var marks: [UInt8] = []
     private var marking: Timer?
 
     /// Fires for a page without keeping it.
     private final class Weak: NSObject {
         weak var page: PageController?
         init(_ page: PageController) { self.page = page }
-        @objc func fire() { page?.followDownloads() }
+        @objc func fire() { page?.readMarks(ticking: true) }
     }
 
     /// `item` with its download mark as it is now.
     private func marked(_ item: Item) -> Item {
-        guard item.kind == "song", list != 0, !item.station, kind != NORI_PAGE_DOWNLOADS else { return item }
-        var mark: UInt8 = 0
-        guard nori_ios_list_marks(list, headed ? 1 : 0, Int32(item.index), 1, &mark) == 1 else { return item }
+        guard item.kind == "song", !item.station, marks.indices.contains(item.index) else { return item }
         var item = item
-        item.download = Int(mark)
+        item.download = Int(marks[item.index])
         return item
     }
 
@@ -350,7 +367,10 @@ class PageController: TablePage {
             rows = a.sections.filter { !$0.items.isEmpty }.map { ($0, layout(for: $0)) }
             if !a.head.isEmpty { hero(a) }
         }
-        if a.list != 0 { list = a.list }
+        if a.list != 0 {
+            if a.list != list { marks = [] }
+            list = a.list
+        }
         if tableView.isEditing && a.head["reorderable"] as? Bool != true {
             tableView.setEditing(false, animated: false)
         }
