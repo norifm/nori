@@ -420,10 +420,11 @@ pub(crate) struct Solo {
     frames: Frames,
     network: Arc<Network>,
     jobs: Vec<(Job, usize)>,
-    /// The next of them, products done of this block and of all of it.
+    /// The next of them, products done of this block and of all of it: billions, too many to share out in the 32 bits a
+    /// browser counts in.
     next: usize,
-    done: usize,
-    all: usize,
+    done: u64,
+    all: u64,
     /// Frames heard since the start, and the first one of the block in work.
     heard: usize,
     from: usize,
@@ -457,7 +458,7 @@ impl Solo {
         let rounded = network.matrices().map(Matrix::room).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         let rows = network.matrices().map(|m| m.inputs.max(m.outputs)).max().unwrap_or(0) * STEPS;
         Solo {
-            all: jobs.iter().map(|j| j.1).sum(),
+            all: jobs.iter().map(|j| j.1 as u64).sum(),
             next: jobs.len(),
             jobs,
             done: 0,
@@ -521,10 +522,10 @@ impl Solo {
             self.settle();
         }
         let frames = self.heard - (self.from + STEPS * PATCH).min(self.heard) + 1;
-        while self.next < self.jobs.len() && (frames >= SPREAD || self.done * SPREAD < self.all * frames) {
+        while self.next < self.jobs.len() && (frames >= SPREAD || self.done * (SPREAD as u64) < self.all * frames as u64) {
             let (job, cost) = self.jobs[self.next];
             self.next += 1;
-            self.done += cost;
+            self.done += cost as u64;
             self.work_on(job);
         }
     }
