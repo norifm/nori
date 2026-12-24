@@ -1538,7 +1538,7 @@ impl Loader {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
             fetching.loading(true);
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("nori-load".into())
                 .spawn(move || {
                     // A panicking loader fails its song rather than leaving readers waiting.
@@ -1546,8 +1546,11 @@ impl Loader {
                         l.gave_up("the song's loader failed");
                     }
                     l.ended();
-                })
-                .expect("a thread for loading");
+                });
+            if let Err(e) = spawned {
+                loaded.gave_up(&format!("no thread to load the song on: {e}"));
+                loaded.ended();
+            }
         }
         Arc::new(Loader(loaded, source, url))
     }
@@ -1580,14 +1583,15 @@ impl Loader {
         if let Some(tuning) = source.push_live(tuning) {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
-        fetching.loading(true);
-        std::thread::Builder::new()
-            .name("nori-live".into())
-            .spawn(move || {
-                    l.run_live(tuning, &*from);
+            fetching.loading(true);
+            let spawned = std::thread::Builder::new().name("nori-live".into()).spawn(move || {
+                l.run_live(tuning, &*from);
                 l.ended();
-            })
-            .expect("a thread for loading");
+            });
+            if let Err(e) = spawned {
+                loaded.gave_up(&format!("no thread to load the station on: {e}"));
+                loaded.ended();
+            }
         }
         Arc::new(Loader(loaded, source, url))
     }

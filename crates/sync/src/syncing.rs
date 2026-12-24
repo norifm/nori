@@ -1391,7 +1391,7 @@ impl Syncing {
 impl Syncing {
     /// Sync for a native client, on a thread of its own made only when sync starts.
     pub fn native(settings: Arc<Settings>, sockets: Arc<dyn Sockets>, client: Arc<dyn SyncClient>, reach: Reach) -> Arc<Syncing> {
-        Syncing::new(settings, sockets, client, reach, Box::new(|| Arc::new(nori_tasks::Native::new("nori-sync").expect("a thread for sync")) as Arc<dyn Tasks>))
+        Syncing::new(settings, sockets, client, reach, Box::new(|| Arc::new(nori_tasks::Native::lasting("nori-sync")) as Arc<dyn Tasks>))
     }
 }
 

@@ -2554,7 +2554,7 @@ impl Remote {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(client: Arc<Client>, me: RemoteMe, player: Arc<dyn RemotePlayer>, shown: Arc<dyn RemoteShown>, discovery: Option<Arc<dyn Discovery>>, group: Option<Arc<Syncing>>) -> Arc<Remote> {
         #[cfg(not(target_arch = "wasm32"))]
-        let tasks = Arc::new(nori_tasks::Native::new("nori-remote").expect("a thread for the remote"));
+        let tasks = Arc::new(nori_tasks::Native::lasting("nori-remote"));
         #[cfg(target_arch = "wasm32")]
         let tasks = Arc::new(nori_tasks::Local);
         Remote::with_tasks(client, me, player, shown, discovery, group, tasks)

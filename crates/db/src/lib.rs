@@ -30,8 +30,9 @@ impl rusqlite::ToSql for ItemKind {
 }
 
 /// One database for the app. Per-server rows carry the profile id in `server`; a connection filters by
-/// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read mapped,
-/// not copied in by a system call each. 8 KiB leaf pages reduce index page splits
+/// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read
+/// into a cache, never mapped: a page the disk can't give is an error then, not a signal that ends the app, and
+/// with this cache a library of 100,000 songs is read and searched as fast. 8 KiB leaf pages reduce index page splits
 /// during imports. Existing databases retain their original page size.
 const PRAGMAS: &str = "
 PRAGMA page_size=8192;
@@ -39,7 +40,8 @@ PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
 PRAGMA busy_timeout=5000;
-PRAGMA mmap_size=268435456;
+PRAGMA mmap_size=0;
+PRAGMA cache_size=-16000;
 ";
 
 pub(crate) const SCHEMA: &str = "

@@ -455,7 +455,7 @@ impl Plugins {
     }
 
     pub(crate) fn tasks(&self) -> Arc<dyn nori_tasks::Tasks> {
-        self.tasks.get_or_init(|| Arc::new(nori_tasks::Native::new("nori-plugin-timers").expect("a thread for the plugins' timers"))).clone()
+        self.tasks.get_or_init(|| Arc::new(nori_tasks::Native::lasting("nori-plugin-timers"))).clone()
     }
 
     pub fn installed(&self) -> Vec<Installed> {

@@ -530,7 +530,7 @@ impl Fetch {
 /// parked while nothing is ready. Requests answer from nori-http's own threads.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn tasks() -> Arc<dyn Tasks> {
-    Arc::new(nori_tasks::Native::new("nori-tasks").expect("a thread for the session's tasks"))
+    Arc::new(nori_tasks::Native::lasting("nori-tasks"))
 }
 
 /// Saves the queue and playback position.
