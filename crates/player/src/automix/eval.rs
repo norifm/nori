@@ -916,7 +916,7 @@ pub fn score(a: &Analysis, truth: &Truth, with_key: bool) -> SongScore {
     // The singing found must hold every sung note, to a bar: a mix laid over a note it missed is two voices.
     let bar = truth.meter as f64 * beat;
     let notes = truth.voice.first().zip(truth.voice.last()).map(|(f, l)| (f.0, l.1));
-    let span = (t.vocal_end_ms > 0).then(|| (t.vocal_start_ms as f64 / 1000.0, t.vocal_end_ms as f64 / 1000.0));
+    let span = (t.vocal_end_ms > 0).then_some((t.vocal_start_ms as f64 / 1000.0, t.vocal_end_ms as f64 / 1000.0));
     let vocal = (notes.is_some(), match (notes, span) {
         (Some(n), Some(s)) => s.0 <= n.0 + bar && s.1 >= n.1 - bar,
         (None, None) => true,
@@ -1515,7 +1515,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
         let (a, truth) = analysed(song.name);
         let t = &a.track;
         let beat = 60.0 / truth.bpm.max(1.0);
-        let at = |ms: i64| (ms > 0).then(|| ms as f64 / 1000.0);
+        let at = |ms: i64| (ms > 0).then_some(ms as f64 / 1000.0);
         for (k, (want, got)) in [(truth.drop, at(t.drop_ms)), (truth.exit, at(t.exit_ms))].into_iter().enumerate() {
             tally[k].1 += want.is_some() as usize;
             tally[k].0 += want.zip(got).is_some_and(|(d, g)| (d - g).abs() <= beat) as usize;
@@ -1540,7 +1540,7 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
         let bar = truth.meter as f64 * 60.0 / truth.bpm.max(1.0);
         let end = truth.exit.filter(|_| !truth.gaps.is_empty()).unwrap_or(truth.music.1);
         let last = truth.voice.iter().map(|v| v.1).filter(|&t| t <= end).reduce(f64::max);
-        let got = (a.track.vocal_end_ms > 0).then(|| a.track.vocal_end_ms as f64 / 1000.0);
+        let got = (a.track.vocal_end_ms > 0).then_some(a.track.vocal_end_ms as f64 / 1000.0);
         match (last, got) {
             (Some(t), Some(g)) => {
                 assert!(g >= t - bar, "{}: the singing ends at {t:.1} s, not {g:.1} s", song.name);

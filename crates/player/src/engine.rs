@@ -544,7 +544,7 @@ impl TransitionEngine {
             Some(p) if p.serial == serial => self.plan(),
             _ => self.flight.made.as_ref().filter(|(m, _)| *m == serial).and_then(|(_, p)| p.as_ref()),
         }?;
-        (plan.duration_us() > 0 && !plan.awaits_analysis).then(|| MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
+        (plan.duration_us() > 0 && !plan.awaits_analysis).then_some(MixSpan { start_ms: plan.mixer.out_start_ms, length_ms: plan.held_us() / 1000 })
     }
 
     /// How the ending of stream `serial` was made: `Some(plan)` once its hold began or its last buffer

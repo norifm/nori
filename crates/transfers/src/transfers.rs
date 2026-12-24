@@ -1260,7 +1260,7 @@ impl Tracker {
         let download_s = if remaining < 1.0 {
             Some(0.0)
         } else {
-            (rate > 0.0 && self.rate.settled()).then(|| remaining / rate)
+            (rate > 0.0 && self.rate.settled()).then_some(remaining / rate)
         };
         self.eta_s = self.countdown.next(if waiting { -1.0 } else { time_left(download_s, &after) }, now);
         // The notification says how long the bytes take; the lyrics and analysis after them have their own.

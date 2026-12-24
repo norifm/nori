@@ -58,7 +58,7 @@ impl Review {
     /// The share of the songs looked for while they are; None once all were.
     pub fn progress(&self) -> Option<f32> {
         let (looked, songs) = (self.review.looked(), self.review.picks.len());
-        (looked < songs).then(|| looked as f32 / songs as f32)
+        (looked < songs).then_some(looked as f32 / songs as f32)
     }
 
     pub fn rows(&self) -> Vec<ImportLine> {
