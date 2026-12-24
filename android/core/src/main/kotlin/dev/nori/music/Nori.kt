@@ -115,7 +115,10 @@ class Nori private constructor(private val context: Context) {
                 override fun capabilities(network: Network, caps: NetworkCapabilities) {
                     val was = metered
                     metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    if ((was == true || without) && metered == false) syncWhenDue()
+                    if ((was == true || without) && metered == false) {
+                        syncWhenDue()
+                        pluginScope.launch { logged("plugins: a free network") { plugins.networkChanged() } }
+                    }
                     without = false
                 }
                 private fun back() {

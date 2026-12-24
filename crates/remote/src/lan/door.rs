@@ -118,7 +118,12 @@ struct Shared {
 impl Shared {
     /// Whether `target` was signed with `secret` within the signature's window of now.
     fn signed_with(&self, secret: &str, method: &str, target: &str, body: &[u8]) -> bool {
-        verified(secret, method, target, body, self.tasks.unix_ms())
+        self.signed_by(self.tasks.unix_ms(), secret, method, target, body)
+    }
+
+    /// [`Shared::signed_with`] for a request that arrived at `came_ms`: one held since is no older for it.
+    fn signed_by(&self, came_ms: i64, secret: &str, method: &str, target: &str, body: &[u8]) -> bool {
+        verified(secret, method, target, body, came_ms)
     }
 }
 
@@ -497,13 +502,14 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         "/rest/noriRemote.poll" => {
             let since = query(target, "since").and_then(|v| v.parse::<u64>().ok());
             let hold = query(target, "hold") == Some("1");
+            let came_ms = s.tasks.unix_ms();
             let mut i = s.inside.lock();
             if let (Some(since), true) = (since, hold) {
                 let mine = guest.is_none().then(|| dev.clone());
                 hold_poll(s, &mut i, conn, since, mine)?;
             }
             // A new key or a revoked membership can wake a held poll.
-            if guest.is_none() && !s.signed_with(&s.secret.lock(), method, target, body) {
+            if guest.is_none() && !s.signed_by(came_ms, &s.secret.lock(), method, target, body) {
                 return Some(("401 Unauthorized", "{}".into()));
             }
             let events = i
@@ -515,7 +521,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let (room, members) = if guest.is_some() {
                 let jam = s.jam.lock();
                 let Some(jam) = jam.as_ref() else { return Some(("401 Unauthorized", "{}".into())) };
-                if !jam.members.iter().any(|(key, member)| member.id == dev && s.signed_with(key, method, target, body)) {
+                if !jam.members.iter().any(|(key, member)| member.id == dev && s.signed_by(came_ms, key, method, target, body)) {
                     return Some(("401 Unauthorized", "{}".into()));
                 }
                 let mut host = i.me.clone();

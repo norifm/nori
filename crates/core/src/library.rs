@@ -1083,6 +1083,30 @@ pub(crate) mod tests {
         assert_eq!(offline_songs("p3"), Some(vec!["three".to_string()]));
     }
 
+    /// The playlists kept for offline are gone through once a day while the library stays as it is, and one
+    /// the server fills by its rules is read again then, changed or not.
+    #[test]
+    fn kept_playlists_are_looked_at_daily() {
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let listed = |id: &str, read_only: bool| format!(r#"{{"id":"{id}","name":"{id}","changed":"2026-12-01T00:00:00Z","readonly":{read_only}}}"#);
+        wire.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{},{}]}}}}}}"#, listed("own", false), listed("rules", true)));
+        for id in ["own", "rules"] {
+            wire.route(&format!("id={id}"), &format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"{id}","entry":[]}}}}}}"#));
+        }
+        let asked = |part: &str| wire.asked().iter().filter(|u| u.contains(part)).count();
+        block(c.index_playlists_daily());
+        assert_eq!(asked("getPlaylists"), 0, "the first sync brings them");
+        c.core.kv_put("index.synced_state", "1");
+        block(c.index_playlists_daily());
+        block(c.index_playlists_daily());
+        assert_eq!((asked("getPlaylists"), asked("id=own"), asked("id=rules")), (1, 1, 1), "once");
+        c.core.kv_put("indexed_playlists_at", "1");
+        c.core.kept.lock().clear();
+        c.core.db.lock().execute("UPDATE cache SET ts=1", []).unwrap();
+        block(c.index_playlists_daily());
+        assert_eq!((asked("getPlaylists"), asked("id=own"), asked("id=rules")), (2, 1, 2));
+    }
+
     /// Keeping a playlist downloaded follows only what the server answers: one that can't be read now
     /// leaves its downloads as they are, never following the copy kept for the offline index, which can
     /// be older than them.

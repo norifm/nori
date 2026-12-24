@@ -249,7 +249,7 @@ impl<L: Library> Sources<L> {
         let budget = packets.filter(|&ahead| ahead).map(|_| self.left_for(id));
         // A transcode opened mid-way is asked for from there, not read from its start up to there.
         let cached = matches!(&at.source, Source::Cached { store, key, .. } if store.cached(key).is_some());
-        if let (Some(f), None, false, None) = (&at.from_second, packets, cached, self.loading(id)) {
+        if let (Some(f), None, false, None) = (&at.from_second, packets, cached, self.whole(id)) {
             let secs = from_ms / 1000;
             if secs > 0 {
                 let fallback = self.library.fallback(id);
@@ -286,7 +286,7 @@ impl<L: Library> Sources<L> {
                 Ok(load(self.loader(id, url, bytes, at.duration_ms, None, budget, Some(patience), fail_fast, || taker), from_ms, at.duration_ms, at.estimated, fallback))
             }
             Source::Cached { url, bytes, store, key } => {
-                if let Some(path) = self.loading(id).is_none().then(|| store.cached(key)).flatten() {
+                if let Some(path) = self.whole(id).is_none().then(|| store.cached(key)).flatten() {
                     if let Some(d) = cached_file(&[path], &mut || store.drop_cached(std::slice::from_ref(key)))? {
                         return Ok(d);
                     }
@@ -308,7 +308,7 @@ impl<L: Library> Sources<L> {
 
     /// Drops `id`'s bytes in memory and its cache entry ([`Library::forget`]).
     pub fn forget(&mut self, id: &ItemKey) {
-        self.loaders.retain(|(i, _)| !i.is(id));
+        self.loaders.retain(|(i, _)| i.song != *id);
         self.library.forget(id);
     }
 
@@ -320,14 +320,19 @@ impl<L: Library> Sources<L> {
         self.loaders.iter().map(|(id, l)| format!("{id}: {}", l.words())).collect::<Vec<_>>().join("; ")
     }
 
-    /// The loader of `id`, if kept.
+    /// The loader `id` was last opened on, if kept: of the whole song, or of a transcode from part way in.
     pub fn loading(&self, id: &ItemKey) -> Option<&Arc<Loader>> {
+        self.loaders.iter().rev().find(|(i, _)| i.song == *id).map(|(_, l)| l)
+    }
+
+    /// The loader of `id`'s bytes from its start, if kept.
+    fn whole(&self, id: &ItemKey) -> Option<&Arc<Loader>> {
         self.loaders.iter().find(|(i, _)| i.is(id)).map(|(_, l)| l)
     }
 
     /// The library's taker for `id`, asked only when a new loader starts.
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
-        self.loading(id).is_none().then(|| self.library.taker(id, hint)).flatten()
+        self.whole(id).is_none().then(|| self.library.taker(id, hint)).flatten()
     }
 
     /// What the other kept songs leave of the memory cap for `id`, fetched ahead. At least a sixth of

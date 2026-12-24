@@ -97,6 +97,7 @@ struct Ask {
     static func libraryNarrow(albums: Bool, _ to: Narrowing) -> Ask { Ask(name: "libraryNarrow", fields: ["albums": albums, "to": to.sent]) }
     static func scopeLeft(albums: Bool, scope: [String: Any], _ to: Narrowing) -> Ask { Ask(name: "scopeLeft", fields: ["albums": albums, "scope": scope, "to": to.sent]) }
 
+    static func upNext(_ n: Int) -> Ask { Ask(name: "upNext", fields: ["n": n]) }
     static func downloading(since: Int64) -> Ask { Ask(name: "downloading", fields: ["since": since]) }
     static let downloadsStopAll = Ask(name: "downloadsStopAll")
     static let downloadsRetryFailed = Ask(name: "downloadsRetryFailed")

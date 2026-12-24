@@ -1,7 +1,7 @@
 // A cover's page, as Android's album, artist and playlist pages and its player wear one: the page decodes a
 // small copy of the cover, the core works out its colors on the season's paper and the wash (`cover_look`).
 // Midnight wears no cover colors: then there is none.
-import { jamPicture } from "./jamCover";
+import { held, heldPicture } from "./heldCover";
 import { ask } from "../rpc";
 import { today } from "./theme.svelte";
 
@@ -27,8 +27,8 @@ type Colors = {
 /** The look for the cover at `src`, or null when it cannot be read or the appearance wears none. */
 export async function coverLook(src: string): Promise<CoverLook | null> {
   try {
-    const blob = src.startsWith("nori-jam://")
-      ? await jamPicture(src)
+    const blob = held(src)
+      ? await heldPicture(src)
       : await fetch(src).then((answer) => answer.ok ? answer.blob() : null);
     if (!blob) return null;
     const bitmap = await createImageBitmap(blob, { resizeWidth: SIDE, resizeHeight: SIDE, resizeQuality: "medium" });

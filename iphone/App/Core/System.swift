@@ -55,7 +55,8 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
 
     func netServiceDidResolveAddress(_ s: NetService) {
         guard let host = (s.addresses ?? []).lazy.compactMap(Services.ipv4).first else { return }
-        let txt = NetService.dictionary(fromTXTRecord: s.txtRecordData() ?? Data()).compactMapValues { String(data: $0, encoding: .utf8) }
+        // The system's own reading ends the app on a field without a value.
+        let txt = Bonjour.fields(s.txtRecordData() ?? Data())
         Ask.serviceFound(kind: kind, name: s.name, host: host, port: s.port, txt: txt).go()
     }
 
@@ -149,7 +150,14 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
             art = (song.cover, nil)
             let id = song.cover
             Task {
-                guard let image = await Covers.load(id, px: 1000), art.id == id else { return }
+                var found = await Covers.load(id, px: 1000)
+                // Asked for again twice: the network was away, or the server.
+                for wait in [15, 120] where found == nil {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard art.id == id else { return }
+                    found = await Covers.load(id, px: 1000)
+                }
+                guard art.id == id, let image = found else { return }
                 art.image = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 show(Nori.shared.now)
             }
@@ -206,6 +214,22 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
                 .padding(.bottom, 10)
             }
         }
+    }
+}
+
+/// A moment iOS gives to finish something out of sight, given back once it is done or iOS asks: one held longer
+/// ends the app.
+@MainActor final class Grace {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { self.end() } }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

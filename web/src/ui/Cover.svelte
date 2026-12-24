@@ -7,7 +7,7 @@
   // covers drawn as a mix's in its place, for an item with no picture of its own (the core's).
   import type { Profile } from "../state/types";
   import { covers } from "../state/covers.svelte";
-  import { jamCover } from "../state/jamCover";
+  import { held, heldCover } from "../state/heldCover";
   import Icon from "./Icon.svelte";
   import Mosaic from "./Mosaic.svelte";
   import ProfileMark from "./ProfileMark.svelte";
@@ -22,9 +22,9 @@
 <div class="cover" style:border-radius={round ? "50%" : radius} style:--corner={round ? "11px" : radius}>
   {#if mosaic.length}
     <Mosaic covers={mosaic} />
-  {:else if src?.startsWith("nori-jam://")}
+  {:else if src && held(src)}
     <Icon name={fallback} />
-    {#key src}<img use:jamCover={src} hidden alt="" decoding="async" />{/key}
+    {#key src}<img use:heldCover={src} hidden alt="" decoding="async" />{/key}
   {:else if src && !gone}
     <img {src} alt="" loading="lazy" decoding="async" onerror={(e) => (failed = { src: (e.currentTarget as HTMLImageElement).getAttribute("src") ?? "", at: covers.tries })} />
   {:else}

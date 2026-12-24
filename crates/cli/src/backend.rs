@@ -115,7 +115,7 @@ pub enum Msg {
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
     /// Session id opened on its own thread ([`Session::open`]), or why it did not.
-    Opened(u64, Box<Result<Session, String>>),
+    Opened(u64),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// This guest left its jam, or the jam ended: what to say.
@@ -232,7 +232,7 @@ impl Msg {
             Msg::Overridden => "overrides".into(),
             Msg::Rules => "rules".into(),
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
-            Msg::Opened(id, r) => format!("session {id} opened: {}", r.is_ok()),
+            Msg::Opened(id) => format!("session {id} opened"),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]

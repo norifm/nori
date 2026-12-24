@@ -229,6 +229,8 @@ async function makeGroup(name, ids) {
 await page.goto(url, { waitUntil: "load" });
 await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page);
+// A server just started answers its first shelf a moment later.
+await page.waitForFunction(() => window.nori.albums > 0, { timeout: 10000 }).catch(() => {});
 const start = await facts();
 report.start = { coreMs: start.coreMs, loginMs: start.loginMs, homeAlbums: start.albums };
 expect(start.albums > 0, "the home page shows albums");

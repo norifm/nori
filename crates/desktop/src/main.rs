@@ -60,7 +60,17 @@ fn main() -> Result<(), String> {
     }
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
     nori_host::desktop::watch::restart_on_crash();
-    finish(run)
+    finish(run).inspect_err(|e| unopened(e))
+}
+
+/// Says why nori does not open, where it was started with no terminal to read it in: opened from a menu it
+/// would just not appear.
+fn unopened(why: &str) {
+    use std::io::IsTerminal;
+    if cfg!(feature = "test-control") || std::io::stderr().is_terminal() {
+        return;
+    }
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("nori").set_description(why).show();
 }
 
 /// Runs `body`; on macOS a panic starts the process again in place, elsewhere it unwinds so the

@@ -1683,7 +1683,7 @@ impl ByteSource for Station {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, _: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, _: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
         let mut header = wav(44_100, 16, &[]);
         // Endless: the largest WAV length.
         header[4..8].copy_from_slice(&u32::MAX.to_le_bytes());

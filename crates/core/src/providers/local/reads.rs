@@ -278,14 +278,13 @@ fn folder(path: &str, sep: char) -> Artist {
     Artist { id: format!("{FOLDER}{path}"), name: name.into(), ..Default::default() }
 }
 
+/// The library's music files: `local_paths` answers for their paths alone, no song's row read.
+const FILES: &str = "local_files WHERE server=sid() AND fingerprint IS NOT NULL AND gone IS NULL";
+
 /// The deepest folder every song is under; None without songs.
 fn common_folder(c: &Connection) -> rusqlite::Result<Option<String>> {
-    let (Some(first), Some(last)) = (
-        c.query_row("SELECT min(path) FROM items WHERE server=sid() AND kind=2", [], |r| r.get::<_, Option<String>>(0))?,
-        c.query_row("SELECT max(path) FROM items WHERE server=sid() AND kind=2", [], |r| r.get::<_, Option<String>>(0))?,
-    ) else {
-        return Ok(None);
-    };
+    let end = |order: &str| c.prepare_cached(&format!("SELECT path FROM {FILES} ORDER BY path {order} LIMIT 1"))?.query_row([], |r| r.get::<_, String>(0)).optional();
+    let (Some(first), Some(last)) = (end("ASC")?, end("DESC")?) else { return Ok(None) };
     let (a, b) = (Path::new(&first), Path::new(&last));
     let common: std::path::PathBuf = a.components().zip(b.components()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect();
     // A file's own path is no folder: one song's folder is its parent.
@@ -306,7 +305,7 @@ fn under(dir: &str, sep: char) -> (String, String) {
 /// before reading them. Also how many songs `dir` holds itself.
 fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<(Vec<Artist>, u32)> {
     let (from, to) = under(dir.trim_end_matches(sep), sep);
-    let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
+    let paths: Vec<String> = db::decoded(c.prepare_cached(&format!("SELECT path FROM {FILES} AND path >= ?1 AND path < ?2"))?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
     // Each folder in it: the folders in that one, and its own songs.
     let mut below: BTreeMap<&str, (BTreeSet<&str>, u32)> = BTreeMap::new();
     let mut own = 0;
@@ -332,7 +331,8 @@ fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory
     let (folders, _) = folders_in(c, dir, sep)?;
     let (from, to) = under(dir, sep);
     // SQLite counts a text's characters, not its bytes.
-    let mut own = songs(c, "AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0 ORDER BY disc_number, track, path", params![from, to, sep.to_string()])?;
+    let own = format!("AND id IN (SELECT 'local-'||rowid FROM {FILES} AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0)");
+    let mut own = songs(c, &own, params![from, to, sep.to_string()])?;
     own.sort_by(|a, b| (a.disc_number, a.track, &a.path).cmp(&(b.disc_number, b.track, &b.path)));
     Ok(Directory { id: format!("{FOLDER}{dir}"), name: folder(dir, sep).name, folders, songs: own })
 }
@@ -365,6 +365,17 @@ pub(super) fn path(core: &Core, id: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The rows a scan leaves of `songs`: their files, and the index.
+    fn scanned(songs: &[Song]) -> Connection {
+        let mut c = db::open("", "l").unwrap();
+        for s in songs {
+            let row = nori_local::group::song_row(&s.id).unwrap();
+            c.execute("INSERT INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?1, 'l', ?2, 1, 1, ?1, 1, '{}')", params![row, s.path]).unwrap();
+        }
+        db::index(&mut c, &[], &[], songs).unwrap();
+        c
+    }
+
     /// A folder's listing counts what each of its folders holds in the same pass over its paths: as many
     /// statements for a hundred folders as for one, where a read of each would be a hundred more.
     #[test]
@@ -372,10 +383,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
         let statements = |folders: usize| {
-            let mut c = db::open("", "l").unwrap();
             let song = |n: usize, path: String| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(path), ..Song::default() };
             let songs: Vec<Song> = (0..folders).flat_map(|n| [song(2 * n, format!("/m/f{n}/a.flac")), song(2 * n + 1, format!("/m/f{n}/deep/b.flac"))]).collect();
-            db::index(&mut c, &[], &[], &songs).unwrap();
+            let c = scanned(&songs);
             STATEMENTS.store(0, Ordering::Relaxed);
             // nori-db builds rusqlite with its `trace` feature.
             c.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, Ordering::Relaxed)));
@@ -392,10 +402,9 @@ mod tests {
     #[test]
     fn a_folder_holds_its_folders_and_songs() {
         for (sep, dir) in [('/', "/music/日本"), ('\\', r"C:\Music\日本")] {
-            let mut c = db::open("", "l").unwrap();
             let at = |rest: &str| format!("{dir}{sep}{}", rest.replace('/', &sep.to_string()));
             let song = |n: u32, rest: &str| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(at(rest)), ..Song::default() };
-            db::index(&mut c, &[], &[], &[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]).unwrap();
+            let c = scanned(&[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]);
             // Each folder with whether it holds folders in turn, so a tree marks only those as opening.
             let shown = |d: Directory| (d.name, d.folders.iter().map(|f| (f.name.clone(), f.holds_folders(), f.folder_items())).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
             let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();

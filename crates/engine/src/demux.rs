@@ -37,6 +37,9 @@ use crate::mpeg::{Frame, Frames};
 use crate::panic_words;
 use crate::source::{Loader, Tried};
 
+/// A WebM is read from its start up to a place within this of it, ms, not entered near the place.
+const WEBM_COUNTED_MS: i64 = 5_000;
+
 /// Opus decodes at 48 kHz even when the input rate in the header differs.
 const OPUS_RATE: u32 = 48_000;
 /// Decode at least 80 ms before an Opus seek target (RFC 7845).
@@ -526,6 +529,11 @@ struct Stream {
     /// The song time the source starts at ([`Spec::offset_ms`]).
     offset_us: i64,
     ticks: Ticks,
+    /// Frames each of an MP4's stamps counts, as a ratio: its decoder may give more than the container
+    /// states.
+    stamps: (i64, i64),
+    /// Its cues say where to enter it ([`crate::webm::cues_open_clusters`]).
+    cued: bool,
 }
 
 /// Converts float audio from one rate and channel count to another.
@@ -568,6 +576,7 @@ impl Stream {
         // An MP4's gapless boxes are read wherever they are: a song still arriving asks for them there.
         let gapless = if sized { crate::mp4::gapless(&mut source).ok().flatten() } else { None };
         let padded = if whole && gapless.is_none() { crate::webm::discards(&mut source).ok().flatten() } else { None };
+        let cued = sized && from_ms > WEBM_COUNTED_MS && crate::webm::cues_open_clusters(&mut source).unwrap_or(false);
         source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let (source, id3_bytes) = past_id3(source, sized && from_ms > 0).map_err(|e| e.to_string())?;
         // Asked once the first bytes are read: a song still arriving learns its length with them.
@@ -720,6 +729,8 @@ impl Stream {
             download: None,
             offset_us: offset_ms * 1000,
             ticks,
+            stamps: (1, 1),
+            cued,
         };
         match landed {
             Some(ts) => (d.skip_to, d.frame) = (ts as i64, None),
@@ -764,9 +775,18 @@ impl Stream {
             let before = ms - OPUS_PRE_ROLL_MS;
             let reader = self.reader.container().ok_or("missing Opus container")?;
             if reader.format_info().format == FORMAT_ID_MKV {
-                // A WebM cue with a relative block position can land in the next cluster.
                 // Count compressed packets, leaving room for the packet crossing the cut.
                 let limit = before.saturating_mul(frames_per_ms) - Codec::Opus.max_frames() as i64;
+                if self.cued && limit > WEBM_COUNTED_MS * frames_per_ms {
+                    match self.enter_webm(limit)? {
+                        Some(at) => start = at,
+                        None => {
+                            self.ended = true;
+                            self.frame = None;
+                            return Ok(());
+                        }
+                    }
+                }
                 while start <= limit {
                     let Some(packet) = self.reader.next_packet(self.track).map_err(|e| e.to_string())? else {
                         self.ended = true;
@@ -807,6 +827,33 @@ impl Stream {
             self.frame = Some(start - delay);
         }
         Ok(())
+    }
+
+    /// Enters a WebM a little before frame `limit`, reading none of what lies before; the frame its next
+    /// packet starts at, or None past its end. A cue can land in the next cluster, so the packet landed on
+    /// says where it is, and one too far on is tried again from further back. A block's stamp counts milliseconds, less the pre-skip the first one starts at: every Opus
+    /// packet starts at a multiple of 2.5 from there.
+    fn enter_webm(&mut self, limit: i64) -> Result<Option<i64>, String> {
+        const STEP: i64 = OPUS_RATE as i64 / 400;
+        let Some(first) = self.reader.next_packet(self.track).map_err(|e| e.to_string())? else { return Ok(None) };
+        let zero = self.ticks.frames(first.pts);
+        for back_ms in [500, 10_000, 40_000, i64::MAX] {
+            let ms = (limit * 1000 / i64::from(OPUS_RATE)).saturating_sub(back_ms).max(0);
+            let to = SeekTo::Time { time: Time::from_millis(ms), track_id: Some(self.track) };
+            match self.reader.container().ok_or("missing Opus container")?.seek(SeekMode::Accurate, to) {
+                Ok(_) => {}
+                Err(e) if past_end(&e) => return Ok(None),
+                Err(_) if ms > 0 => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+            let Some(packet) = self.reader.next_packet(self.track).map_err(|e| e.to_string())? else { continue };
+            let first = (self.ticks.frames(packet.pts) - zero + STEP / 2) / STEP * STEP;
+            if first <= limit {
+                let padding = packet.trim_end + crate::webm::discarded(&self.discards, packet.pts) as i64;
+                return Ok(Some(first + (crate::offload::opus_samples(packet.data) as i64 - padding).max(0)));
+            }
+        }
+        Err("The song's place could not be found".into())
     }
 
     fn seek(&mut self, ms: i64, mode: SeekMode) -> Result<(), String> {
@@ -912,6 +959,7 @@ impl Stream {
                 return true;
             }
             idle += 1;
+            let coded = matches!(self.inner, Inner::Coded(_));
             let (packet, samples, pcm, ch, rate) = if let Inner::Later(l) = &mut self.inner {
                 l.feed(&mut self.reader, self.track, self.format.rate);
                 match l.take() {
@@ -965,6 +1013,18 @@ impl Stream {
                     Inner::Raw | Inner::Later(_) => return false,
                 }
             };
+            // The decoder's own rate, where the container states another (HE-AAC's core): what was
+            // counted at the stated one is counted at this one.
+            if coded && !self.settled && rate != self.format.rate {
+                let (now, stated) = (rate as i64, self.format.rate as i64);
+                let at = |frames: i64| if frames == i64::MAX { frames } else { (frames as i128 * now as i128 / stated as i128) as i64 };
+                self.frame = self.frame.map(at);
+                self.skip_to = at(self.skip_to);
+                self.mp4 = self.mp4.map(|(delay, end)| (at(delay), at(end)));
+                self.ticks.rate = now;
+                self.stamps = (self.stamps.0 * now, self.stamps.1 * stated);
+                self.format.rate = rate;
+            }
             let mut at = match self.frame {
                 Some(f) => f,
                 None if pcm.is_some() => self.ticks.frames(packet.pts),
@@ -982,7 +1042,7 @@ impl Stream {
             let (mut trim_start, mut trim_end) = if self.codec == Some(Codec::Opus) || self.frame.is_none() { (0, packet_end) } else { (packet.trim_start as usize, packet_end) };
             if let Some((delay, end)) = self.mp4 {
                 // An MP4 stamp counts decoder frames, delay included.
-                let raw = packet.pts;
+                let raw = packet.pts * self.stamps.0 / self.stamps.1;
                 trim_start = (delay - raw).clamp(0, n as i64) as usize;
                 trim_end = (raw + n as i64 - end).clamp(0, n as i64) as usize;
                 at = raw + trim_start as i64 - delay;
@@ -1913,6 +1973,60 @@ mod tests {
         let ogg = decoded(open(include_bytes!("../../player/testdata/tone440.opus"), "opus"));
         assert!(!ogg.is_empty());
         assert!(webm == ogg, "{} bytes from WebM, {} from Ogg", webm.len(), ogg.len());
+    }
+
+    /// A WebM entered far in, by its cues, is heard where it says it is.
+    #[test]
+    fn a_long_webm_is_entered_in_its_place() {
+        // A tone rising by 40 Hz a second for 20 s.
+        let bytes = include_bytes!("../testdata/rising.webm").as_slice();
+        let opened = |ms| decoded(Demuxed::open(Box::new(io::Cursor::new(bytes)), Some("webm"), ms, None, Encoding::Pcm16, Platform::default()).unwrap());
+        let whole = opened(0);
+        let samples = |b: &[u8]| b.as_chunks::<2>().0.iter().map(|&b| i32::from(i16::from_le_bytes(b))).collect::<Vec<_>>();
+        for ms in [4_000, 9_990, 15_003, 19_500] {
+            let part = opened(ms);
+            let from = &whole[ms as usize * 48 * 2..];
+            assert_eq!(part.len(), from.len(), "at {ms} ms");
+            // Once the decoder settled, the same place of the same tone.
+            let (ours, theirs) = (samples(&part[48_000 / 5 * 2..]), samples(&from[48_000 / 5 * 2..]));
+            let mean = ours.iter().zip(&theirs).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() / ours.len() as u64;
+            assert!(mean < 300, "at {ms} ms: mean sample error {mean}");
+        }
+    }
+
+    /// HE-AAC whose container states its core's rate is placed by the rate it is heard at.
+    #[test]
+    fn he_aac_opened_part_way_keeps_its_place() {
+        struct Doubled;
+        impl nori_player::decode::PlatformDecoder for Doubled {
+            fn decode(&mut self, _: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), nori_player::decode::Fault> {
+                out.resize(out.len() + 2048 * 2, 0.1);
+                Ok((2, 44_100))
+            }
+
+            fn drain(&mut self, _: &mut Vec<f32>) -> Result<(usize, u32), nori_player::decode::Fault> {
+                Ok((2, 44_100))
+            }
+
+            fn reset(&mut self) {}
+        }
+        let platform = Platform { aac: Some(|_| Some(Box::new(Doubled))), later: None };
+        let bytes = include_bytes!("../testdata/he-aac-32k.aac").as_slice();
+        for ms in [0, 2_000] {
+            let mut d = Demuxed::open(Box::new(io::Cursor::new(bytes)), Some("aac"), ms, None, Encoding::Pcm16, platform).unwrap();
+            let mut last = 0;
+            for k in 0..10 {
+                assert!(d.fill());
+                let at = d.at_us();
+                if k == 0 {
+                    assert!((at - ms * 1000).abs() < 1_000, "opened at {ms} ms, heard at {at} us");
+                } else {
+                    assert!((at - last - 46_440).abs() < 47_000 && at > last, "{last} us, then {at}");
+                }
+                last = at;
+            }
+            assert!((last - ms * 1000 - 9 * 46_440).abs() < 47_000, "from {ms} ms, ten packets on at {last} us");
+        }
     }
 
     /// Seeking into the pre-roll or the last packet must keep the requested audio too.

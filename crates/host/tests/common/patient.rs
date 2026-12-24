@@ -76,8 +76,8 @@ impl ByteSource for Patient {
         self.0.open_part(url, key, from, end, cancel)
     }
 
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
-        self.0.open_live(url)
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        self.0.open_live(url, cancel)
     }
 }
 

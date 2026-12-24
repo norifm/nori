@@ -9,15 +9,29 @@ use crate::{db, Core, Playlist, PlaylistDetail, Result, Song};
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// nori's own playlists, the one changed last first.
+    /// nori's own playlists, the one changed last first. Search asks for them with each letter: how many
+    /// songs one holds, how long and its cover are worked out once per change of it.
     pub fn mixed_playlists(&self) -> Result<Vec<Playlist>> {
-        let ids: Vec<String> = {
+        let listed: Vec<(String, String, i64)> = {
             let c = self.db.lock();
-            let mut st = c.prepare_cached("SELECT id FROM mixed_playlists WHERE server=sid() ORDER BY changed_ms DESC, id")?;
-            let ids = crate::db::decoded(st.query_map([], |r| r.get(0))?, "nori's playlists")?;
-            ids
+            let mut st = c.prepare_cached("SELECT id, name, changed_ms FROM mixed_playlists WHERE server=sid() ORDER BY changed_ms DESC, id")?;
+            let listed = crate::db::decoded(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?, "nori's playlists")?;
+            listed
         };
-        Ok(ids.into_iter().filter_map(|id| self.mixed_playlist(id).ok().flatten()).map(|d| d.playlist).collect())
+        let mut out = Vec::with_capacity(listed.len());
+        for (id, name, changed_ms) in listed {
+            let known = self.mixed.lock().get(&id).filter(|p| p.changed_ms == Some(changed_ms) && p.name == name).cloned();
+            let p = match known {
+                Some(p) => p,
+                None => {
+                    let Some(p) = self.mixed_playlist(id.clone()).ok().flatten().map(|d| d.playlist) else { continue };
+                    self.mixed.lock().insert(id, p.clone());
+                    p
+                }
+            };
+            out.push(p);
+        }
+        Ok(out)
     }
 
     /// nori's own playlist `id` with its songs; None when there is none.
@@ -106,6 +120,8 @@ impl Core {
     /// nori's own playlist `id`'s songs changed by `change`, kept in their new order.
     fn mixed_playlist_change(&self, id: &str, change: impl FnOnce(&mut Vec<Song>)) -> Result<()> {
         let mut c = self.db.lock();
+        // Two changes within one millisecond are told apart too.
+        self.mixed.lock().remove(id);
         let tx = c.transaction()?;
         let mut held = songs_of(&tx, id)?;
         change(&mut held);

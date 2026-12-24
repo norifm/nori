@@ -965,7 +965,7 @@ impl ByteSource for JavaBytes {
     }
 
     /// A radio stream through `RustBridge.openLive` (uncached, ICY metadata on); also returns `icy-metaint`.
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, _cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
         let (java, mut env) = env().ok_or("no JVM")?;
         let body = env.with_local_frame(4, |env| -> jni::errors::Result<Option<(JavaBody, i32)>> {
             let url = env.new_string(url)?;

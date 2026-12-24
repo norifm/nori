@@ -116,16 +116,18 @@ pub fn copy_revisions(c: &rusqlite::Connection, members: &mut [CopyMember]) -> r
 }
 
 /// The statement that adds a download to the rows of its song's source, its file named by its id and
-/// that source: id ?1, queued at ?2, the source ?3 (NULL: the connection's own), then the song's columns.
+/// that source: id ?1, queued at ?2, the source ?3 (NULL: the connection's own), then the song's columns
+/// and the quality asked for.
 pub fn add_download_sql() -> String {
-    let marks = (0..Song::COLUMNS.len()).map(|k| format!("?{}", k + 4)).collect::<Vec<_>>().join(", ");
-    format!("INSERT INTO downloads(server, id, ts, named, {}) VALUES(coalesce(?3, sid()), ?1, ?2, 1, {marks})", Song::COLUMNS.join(", "))
+    let marks = (0..=Song::COLUMNS.len()).map(|k| format!("?{}", k + 4)).collect::<Vec<_>>().join(", ");
+    format!("INSERT INTO downloads(server, id, ts, named, {}, dl_quality) VALUES(coalesce(?3, sid()), ?1, ?2, 1, {marks})", Song::COLUMNS.join(", "))
 }
 
-/// [`add_download_sql`]'s parameters for `song` queued at `ts`.
-pub fn download_params(song: &Song, ts: i64) -> Vec<Value> {
+/// [`add_download_sql`]'s parameters for `song` queued at `ts` to be saved at `quality`.
+pub fn download_params(song: &Song, ts: i64, quality: Option<&str>) -> Vec<Value> {
     let mut p = vec![Value::Text(song.id.clone()), Value::Integer(ts), song.source.clone().map_or(Value::Null, Value::Text)];
     p.extend(song.values());
+    p.push(quality.map_or(Value::Null, |q| Value::Text(q.into())));
     p
 }
 

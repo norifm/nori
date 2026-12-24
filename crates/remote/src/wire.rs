@@ -203,7 +203,15 @@ pub enum Body {
     /// None: done.
     Ack { id: u64, refusal: Option<Refusal> },
     /// The answer to [`Op::Page`]: the queue at revision `rev`, in play order from turn `from`.
-    Page { id: u64, rev: u64, from: u32, entries: Vec<Entry> },
+    /// `waits` (known here alone): the asker takes an empty one for a wait ([`Op::Page`]).
+    Page {
+        id: u64,
+        rev: u64,
+        from: u32,
+        entries: Vec<Entry>,
+        #[serde(skip)]
+        waits: bool,
+    },
     /// The answer to [`Op::Clock`]: the device received it at `t2` and answered at `t3`, on its clock
     /// ([`crate::clock`]). A door answers its time endpoint with it too.
     Clock { t1: i64, t2: i64, t3: i64 },
@@ -303,7 +311,13 @@ pub enum Op {
         source: Option<String>,
     },
     /// Asks for `count` songs of the queue from turn `from` of its play order; answered with [`Body::Page`].
-    Page { from: u32, count: u32 },
+    /// `waits`: an empty answer has the asker wait (1.4 on); an older one would ask again at once.
+    Page {
+        from: u32,
+        count: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waits: bool,
+    },
     /// A time exchange sent at `t1` on the sender's clock; answered with [`Body::Clock`].
     Clock { t1: i64 },
     /// A jam member asks for a song.
@@ -1238,7 +1252,7 @@ mod tests {
         assert!(json.contains(r#""t":"event""#), "{json}");
         assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);
 
-        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)] };
+        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)], waits: false };
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), page);
         assert!(Entry::of(3, 40, &song, None).song().is_external, "the provider flag goes both ways");

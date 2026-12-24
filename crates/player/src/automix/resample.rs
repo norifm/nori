@@ -134,9 +134,12 @@ pub struct Resampler {
     dither: Dither,
 }
 
+/// The highest rate converted: DXD's double, the highest a song comes in.
+const MOST_HZ: i32 = 768_000;
+
 impl Resampler {
     pub fn new(tables: &mut Tables, in_rate: i32, in_ch: i32, out_rate: i32, out_ch: i32) -> Option<Resampler> {
-        if in_rate <= 0 || out_rate <= 0 || in_rate > 384_000 || out_rate > 384_000 {
+        if in_rate <= 0 || out_rate <= 0 || in_rate > MOST_HZ || out_rate > MOST_HZ {
             return None;
         }
         if !matches!(in_ch, 1 | 2) || !matches!(out_ch, 1 | 2) {

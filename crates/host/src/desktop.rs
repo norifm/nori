@@ -3,7 +3,8 @@
 //! opened over them.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nori_core::settings_store::Settings;
 
@@ -700,6 +701,60 @@ impl<M, T> Opening<M, T> {
             Some(o) => Opened::Taken { session, then: o.then, early: o.early },
             None => Opened::Stale(session),
         }
+    }
+}
+
+/// The client's openings, one at a time: every session shares the app's queue, media keys and plugins, so one
+/// that another took the place of is closed before the next opens.
+pub struct Openings<S> {
+    /// The last asked for.
+    wanted: AtomicU64,
+    turn: Mutex<()>,
+    /// The one that opened, until the client takes it.
+    done: Mutex<Option<(u64, Result<S, String>)>>,
+}
+
+impl<S> Default for Openings<S> {
+    fn default() -> Self {
+        Openings { wanted: AtomicU64::new(0), turn: Mutex::new(()), done: Mutex::new(None) }
+    }
+}
+
+impl<S: Send + 'static> Openings<S> {
+    /// Opens session `id` with `open` on a thread of its own and calls `told` once [`Openings::take`] has it;
+    /// one that another was asked for after is given to `close`.
+    pub fn start(self: &Arc<Self>, id: u64, open: impl FnOnce() -> Result<S, String> + Send + 'static, close: impl Fn(S) + Send + 'static, told: impl FnOnce() + Send + 'static) {
+        fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+            m.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        self.wanted.store(id, Ordering::SeqCst);
+        let me = self.clone();
+        crate::spawn("nori-open", move || {
+            let _turn = lock(&me.turn);
+            let left = lock(&me.done).take();
+            if let Some((_, Ok(left))) = left {
+                close(left);
+            }
+            let wanted = || me.wanted.load(Ordering::SeqCst) == id;
+            if !wanted() {
+                return;
+            }
+            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)).unwrap_or_else(|_| Err("it stopped opening".into()));
+            match opened {
+                Ok(s) if !wanted() => return close(s),
+                opened => *lock(&me.done) = Some((id, opened)),
+            }
+            told();
+        });
+    }
+
+    /// Session `id`, or why it did not open; None where another was asked for since, which closes it.
+    pub fn take(&self, id: u64) -> Option<Result<S, String>> {
+        if self.wanted.load(Ordering::SeqCst) != id {
+            return None;
+        }
+        self.done.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(at, _)| *at == id).map(|(_, opened)| opened)
     }
 }
 

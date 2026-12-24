@@ -30,10 +30,11 @@ pub struct DownloadedLibrary {
     pub all_songs: Vec<Song>,
     /// Kept playlists (and device playlists) with finished downloads.
     pub playlists: Vec<Playlist>,
+    /// The kinds of these there are any of ([`download_kinds`]).
+    pub kinds: Vec<DownloadKind>,
 }
 
 /// The kinds `library` holds, in their chips' order.
-#[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn download_kinds(library: &DownloadedLibrary) -> Vec<DownloadKind> {
     DOWNLOAD_KINDS
         .into_iter()
@@ -60,7 +61,9 @@ pub fn downloaded_library_with_playlists(all_songs: Vec<Song>, playlists: Vec<Pl
     let artists = group_download_artists(&all_songs);
     let (albums, loose) = group_downloads(&all_songs);
     let songs = loose.into_iter().map(|at| all_songs[at].clone()).collect();
-    DownloadedLibrary { albums: albums.into_iter().map(|g| g.album).collect(), artists, songs, all_songs, playlists }
+    let mut library = DownloadedLibrary { albums: albums.into_iter().map(|g| g.album).collect(), artists, songs, all_songs, playlists, kinds: Vec::new() };
+    library.kinds = download_kinds(&library);
+    library
 }
 
 pub fn downloaded_album(songs: Vec<Song>) -> Option<crate::pages::AlbumDetail> {

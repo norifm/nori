@@ -476,12 +476,17 @@ fn unsatisfied_range(v: &str) -> Option<u64> {
     v.strip_prefix("bytes ")?.trim().strip_prefix("*/")?.trim().parse().ok()
 }
 
-/// The answer with its whole body, or no more than `most` bytes of it.
-fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>) -> Result<TransportResponse, TransportError> {
+/// The answer with its whole body, no more than `most` bytes of it, or, a successful one, its body in `to_file`.
+fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>, to_file: Option<&str>) -> Result<TransportResponse, TransportError> {
     let r = r?;
     let status = r.status().as_u16();
     let headers = r.headers().iter().filter_map(|(name, value)| Some(HttpHeader { name: name.as_str().to_string(), value: value.to_str().ok()?.to_string() })).collect();
     let body = match most {
+        _ if to_file.is_some() && (200..300).contains(&status) => {
+            let mut file = std::fs::File::create_new(to_file.unwrap_or_default()).map_err(|e| failure(ureq::Error::Io(e)))?;
+            io::copy(&mut r.into_body().into_reader(), &mut file).map_err(|e| failure(ureq::Error::Io(e)))?;
+            Vec::new()
+        }
         Some(most) => {
             let mut body = Vec::new();
             r.into_body().into_reader().take(most.min(MAX_ANSWER)).read_to_end(&mut body).map_err(|e| failure(ureq::Error::Io(e)))?;
@@ -497,7 +502,7 @@ fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>) 
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         let agents = self.agents_for(&url);
-        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }), None)).await
+        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }), None, None)).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
@@ -516,7 +521,7 @@ impl Transport for Http {
                 Method::POST | Method::PUT | Method::PATCH => Some(request.payload().unwrap_or((&[], None))),
                 _ => None,
             };
-            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }), request.most)
+            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }), request.most, request.to_file.as_deref())
         })
         .await
     }
@@ -902,14 +907,15 @@ impl ByteSource for Http {
     }
 
     /// Radio stream with ICY metadata requested; also returns `icy-metaint` (audio bytes between metadata blocks).
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
-        let r = self.get_of(url, &[("Icy-MetaData", "1")]).map_err(|e| e.to_string())?;
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        let request = Arc::new(Request { cancel: cancel.clone() });
+        let r = request.during(|| self.get_of(url, &[("Icy-MetaData", "1")])).map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
         }
         let every = r.headers().get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        let reader: Box<dyn Read + Send> = Box::new(r.into_body().into_reader());
+        let reader = Box::new(CancellableBody { inner: Box::new(r.into_body().into_reader()), request });
         Ok((Body { start: 0, len: None, reader }, every))
     }
 }
@@ -1000,7 +1006,7 @@ mod tests {
 
         let accepting = TlsConfig::builder().disable_verification(true).build();
         let http = Http::with_config(Agent::config_builder().tls_config(accepting));
-        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }), None);
+        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }), None, None);
         nori_core::transport::block_on(Call::run(STUCK, post.clone())).expect("an answer, its connection now at rest");
 
         let (given_up, go) = channel();
@@ -1269,6 +1275,39 @@ mod tests {
         assert_eq!((got.status, got.body.len()), (200, 1000));
         assert!(got.headers.iter().any(|h| h.name.eq_ignore_ascii_case("content-length") && h.value == (300u64 << 20).to_string()), "{:?}", got.headers);
         assert!(sent.join().unwrap() < 64 << 20, "the rest was not read");
+    }
+
+    /// A song that comes whole is written to a file as it comes, and that file is gone with its reader.
+    #[test]
+    fn a_whole_song_comes_in_a_file() {
+        use nori_core::whole::Whole;
+        let dir = nori_testdir::TempDir::new("http-whole");
+        let song: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/stream", server.local_addr().unwrap());
+        let sent = song.clone();
+        let answering = std::thread::spawn(move || {
+            for (status, body) in [("200 OK", &sent[..]), ("404 Not Found", b"none"), ("200 OK", &sent[..10])] {
+                let (mut socket, _) = server.accept().unwrap();
+                head(&mut socket);
+                // The last one ends before the length it said.
+                let length = if body.len() == 10 { 20 } else { body.len() };
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: audio/flac\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n").unwrap();
+                socket.write_all(body).unwrap();
+            }
+        });
+        let http = Http::new();
+        let fetch = || nori_core::transport::block_on(Whole::fetch(&*http, url.clone(), dir.path()));
+        let left = || std::fs::read_dir(dir.path()).unwrap().count();
+        let mut whole = fetch().unwrap().unwrap();
+        assert_eq!((whole.len, whole.content_type.as_deref()), (song.len() as u64, Some("audio/flac")));
+        assert_eq!(whole.read(2_000_000, 2_000_099).unwrap(), song[2_000_000..2_000_100]);
+        assert_eq!(whole.read(2_999_990, 9_000_000).unwrap(), song[2_999_990..], "to its end");
+        assert_eq!(left(), 0, "no name left");
+        assert_eq!(fetch().unwrap().err(), Some(404));
+        assert!(fetch().is_err(), "cut short");
+        assert_eq!(left(), 0);
+        answering.join().unwrap();
     }
 
     const PROXY_CERT: &[u8] = include_bytes!("../tests/data/proxy-cert.der");

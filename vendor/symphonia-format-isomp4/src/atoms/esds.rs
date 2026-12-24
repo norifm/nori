@@ -80,6 +80,10 @@ impl EsdsAtom {
             if let Ok(asc) = AudioSpecificConfig::read(&ds_config.extra_data) {
                 entry.profile = get_audio_codec_profile(&asc);
                 entry.channels = asc.channels;
+                // A rate the entry's 16 bits can't hold (88.2 kHz and up) is left 0 there.
+                if entry.sample_rate == 0.0 {
+                    entry.sample_rate = f64::from(asc.sample_rate);
+                }
             }
 
             entry.extra_data = Some(ds_config.extra_data);

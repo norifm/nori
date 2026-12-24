@@ -124,7 +124,7 @@ impl Client {
         } else {
             match self.row_sent(&params).await {
                 // Sent again, it finds out whether the first was taken.
-                Err(e) if e.outcome() != Outcome::Refused => {
+                Err(e) if self.outcome_of(&e).await != Outcome::Refused => {
                     self.core.pending_add(ROW, &params)?;
                 }
                 sent => sent?,

@@ -118,10 +118,10 @@ fn ranked(map: HashMap<String, TopEntry>, top: usize) -> (u32, Vec<TopEntry>) {
 fn device_plays() -> String {
     format!("SELECT rowid row, server, song_id, skipped, heard_ms, completed, hour, day, started_ms at FROM plays WHERE server {} AND started_ms>=?1 AND started_ms<?2", db::IN_PROFILE)
 }
-/// The server account's plays as [`device_plays`] reads them, at local offset ?3. The server keeps no
+/// The server accounts' plays, every source's of the profile, as [`device_plays`] reads them, at local offset ?3. The server keeps no
 /// skips or time heard.
-const SERVER_PLAYS: &str = "SELECT id row, server, song_id, 0 skipped, 0 heard_ms, 0 completed, ((at_ms+?3) % 86400000 + 86400000) % 86400000 / 3600000 hour,
-    (at_ms+?3) / 86400000 day, at_ms at FROM server_plays WHERE server=sid() AND at_ms>=?1 AND at_ms<?2";
+const SERVER_PLAYS: &str = concat!("SELECT id row, server, song_id, 0 skipped, 0 heard_ms, 0 completed, ((at_ms+?3) % 86400000 + 86400000) % 86400000 / 3600000 hour,
+    (at_ms+?3) / 86400000 day, at_ms at FROM server_plays WHERE server ", db::in_profile!(), " AND at_ms>=?1 AND at_ms<?2");
 
 /// The listening statistics of this device's plays between `from_ms` and `to_ms`, with the `top` songs,
 /// artists and albums.

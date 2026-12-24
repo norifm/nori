@@ -1,6 +1,10 @@
+// Covers only the worker can read: a jam's, from its host, and those inside music files of a local folder.
+// Their addresses name them, and are nothing the browser could load.
 import { ask } from "../rpc";
 
-// A jam has a small number of simultaneous reads. Leave room for navigation and search.
+export const held = (address: string) => /^nori-(jam|file):/.test(address);
+
+// A jam has a small number of simultaneous reads, and a file is read on the thread that also plays.
 const queue = new Set<() => Promise<void>>();
 let active = 0;
 function pump() {
@@ -18,10 +22,10 @@ function pump() {
 // A player, its backdrop and a queue row often show the same art. Share the in-flight
 // request and keep a small, session-scoped set of compressed images in memory.
 const images = new Map<string, Promise<Blob | null>>();
-export function jamPicture(address: string): Promise<Blob | null> {
+export function heldPicture(address: string): Promise<Blob | null> {
   const cached = images.get(address);
   if (cached) return cached;
-  const image = ask<Uint8Array | undefined>("jam_cover", address)
+  const image = ask<Uint8Array | undefined>("held_cover", address)
     .then((bytes) => bytes?.length ? new Blob([new Uint8Array(bytes)]) : null)
     .catch(() => null);
   images.set(address, image);
@@ -32,13 +36,13 @@ export function jamPicture(address: string): Promise<Blob | null> {
   return image;
 }
 
-/** Ask for a thumbnail only once it scrolls into view. Never pass a jam address to the browser. */
-export function jamCover(node: HTMLImageElement, address: string) {
+/** Asks for the picture only once it scrolls into view. */
+export function heldCover(node: HTMLImageElement, address: string) {
   let disposed = false;
   let url: string | undefined;
   async function load() {
     try {
-      const blob = await jamPicture(address);
+      const blob = await heldPicture(address);
       if (disposed || !blob) return;
       url = URL.createObjectURL(blob);
       node.src = url;

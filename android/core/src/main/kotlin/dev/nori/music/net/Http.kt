@@ -519,10 +519,10 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
         // OkHttp wants a body, if empty, for the methods that carry one.
         val carries = method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH
         request.method(method.name, body ?: if (carries) ByteArray(0).toRequestBody(type) else null)
-        return exchange(request.build(), e.timeoutMs.toLong(), over, e.most?.toLong())
+        return exchange(request.build(), e.timeoutMs.toLong(), over, e.most?.toLong(), e.toFile)
     }
 
-    private suspend fun exchange(request: Request, timeoutMs: Long, overOf: (okhttp3.HttpUrl) -> OkHttpClient, most: Long? = null): TransportResponse = suspendCancellableCoroutine { cont ->
+    private suspend fun exchange(request: Request, timeoutMs: Long, overOf: (okhttp3.HttpUrl) -> OkHttpClient, most: Long? = null, toFile: String? = null): TransportResponse = suspendCancellableCoroutine { cont ->
         checkNetwork()
         val over = overOf(request.url)
         // A request's own timeout is the whole wait, reading too: a held poll answers only when there is news.
@@ -537,7 +537,13 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
             override fun onResponse(call: Call, response: Response) {
                 try {
                     // The headers of an answer to HEAD are those of a body it doesn't have.
-                    val body = response.use { if (request.method == "HEAD") ByteArray(0) else it.body.answer(most) }
+                    val body = response.use {
+                        when {
+                            request.method == "HEAD" -> ByteArray(0)
+                            toFile != null && it.isSuccessful -> ByteArray(0).also { _ -> it.body.byteStream().use { from -> java.io.File(toFile).outputStream().use(from::copyTo) } }
+                            else -> it.body.answer(most)
+                        }
+                    }
                     val headers = response.headers.map { (name, value) -> HttpHeader(name.lowercase(), value) }
                     cont.resume(TransportResponse(response.code.toUShort(), body, headers))
                 } catch (e: Throwable) {

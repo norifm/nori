@@ -90,6 +90,8 @@ pub use nori_devices::{autoeq, onboard_eq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
+#[cfg(not(target_arch = "wasm32"))]
+pub use nori_net::whole;
 
 /// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
 /// start, and the shuffled order and the songs' marks follow the songs kept.
@@ -259,6 +261,8 @@ pub struct Core {
     import_files: Mutex<Option<copies::ImportFiles>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// nori's own playlists as last listed (mixed_playlists.rs).
+    mixed: Mutex<std::collections::HashMap<String, Playlist>>,
     /// Playlists offered to add songs to before they could be read ([`client::Client::without_held`]).
     unread_lists: Mutex<std::collections::HashSet<String>>,
     /// The artists of a group found to be one, by the one a page was opened for ([`Client::read_each_artist`]).
@@ -410,6 +414,7 @@ impl Core {
             first_songs: Mutex::default(),
             import_files: Mutex::default(),
             album_lists: Mutex::default(),
+            mixed: Mutex::default(),
             unread_lists: Mutex::default(),
             artist_twins: Mutex::default(),
             imports_updating: Mutex::default(),

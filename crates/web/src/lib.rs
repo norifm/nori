@@ -1260,7 +1260,12 @@ impl Nori {
         client.queue_offer_done(o);
     }
 
-    pub async fn jam_cover(&self, address: String) -> Option<Vec<u8>> {
+    /// The bytes of a cover only this worker can read, by its address: a jam's, asked of its host, or the one
+    /// a local profile's music file holds.
+    pub async fn held_cover(&self, address: String) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.files.picture(&address) {
+            return Some(bytes);
+        }
         self.client()?.jam_cover(&address).await
     }
 

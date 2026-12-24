@@ -624,6 +624,8 @@ struct SearchPage: View {
         page.arg = query
         pending?.cancel()
         guard !query.isEmpty else { return page.reload() }
+        // What the index has shows with each letter; the server is asked once the typing rests.
+        page.typed()
         pending = Task {
             try? await Task.sleep(for: .milliseconds(Int(nori_ios_search_delay_ms())))
             if !Task.isCancelled { page.reload() }

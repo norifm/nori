@@ -299,6 +299,13 @@ impl Cancel {
         }
     }
 
+    /// Nothing is asked of the request for now: it may not stall meanwhile.
+    fn rests(&self) {
+        if let Request::Asking { deadline, .. } = &mut self.0.lock().request {
+            *deadline = None;
+        }
+    }
+
     /// The request is over (its body dropped).
     pub(crate) fn end(&self) {
         let mut s = self.0.lock();
@@ -602,6 +609,54 @@ pub(crate) fn open_watched(source: &dyn ByteSource, url: &str, key: Option<&str>
     }
 }
 
+/// Opens the live stream at `url` as `cancel`'s request, watched for stalls as [`open_watched`]'s, but
+/// only while a read waits: a station is read no further than what is wanted ahead, its body kept open.
+fn open_live_watched(source: &dyn ByteSource, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+    if cancel.closed() {
+        return Err("the station is no longer wanted".into());
+    }
+    cancel.begin();
+    let opened = source.open_live(url, cancel);
+    let stalled = cancel.timed_out();
+    match opened {
+        Ok((mut b, every)) if !cancel.cancelled() => {
+            cancel.rests();
+            b.reader = Box::new(LiveWatched { inner: b.reader, cancel: cancel.clone() });
+            Ok((b, every))
+        }
+        _ if stalled => Err(OpenError::TimedOut.to_string()),
+        Ok(_) => Err("called off".into()),
+        Err(e) => {
+            cancel.end();
+            Err(e)
+        }
+    }
+}
+
+/// A live stream's body under watch ([`open_live_watched`]).
+struct LiveWatched {
+    inner: Box<dyn Read + Send>,
+    cancel: Cancel,
+}
+
+impl Read for LiveWatched {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.cancel.stalls(Progress::Headers);
+        let got = self.inner.read(buf);
+        self.cancel.rests();
+        match got {
+            Err(_) if self.cancel.timed_out() => Err(io::Error::new(io::ErrorKind::TimedOut, OpenError::TimedOut.to_string())),
+            got => got,
+        }
+    }
+}
+
+impl Drop for LiveWatched {
+    fn drop(&mut self) {
+        self.cancel.end();
+    }
+}
+
 /// A body under watch: each read re-arms the stall; the end disarms it.
 struct Watched {
     inner: Box<dyn Read + Send>,
@@ -652,7 +707,8 @@ pub trait ByteSource: Send + Sync {
     }
 
     /// A live stream with `Icy-MetaData: 1`: the body and the answer's `icy-metaint`, if any.
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
+    /// `cancel` can abort it, as [`ByteSource::open_cancellable`]'s.
+    fn open_live(&self, url: &str, _cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
         self.open(url, 0).map(|b| (b, None)).map_err(|e| e.to_string())
     }
 
@@ -1538,7 +1594,7 @@ impl Loader {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
             fetching.loading(true);
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("nori-load".into())
                 .spawn(move || {
                     // A panicking loader fails its song rather than leaving readers waiting.
@@ -1546,8 +1602,11 @@ impl Loader {
                         l.gave_up("the song's loader failed");
                     }
                     l.ended();
-                })
-                .expect("a thread for loading");
+                });
+            if let Err(e) = spawned {
+                loaded.gave_up(&format!("no thread to load the song on: {e}"));
+                loaded.ended();
+            }
         }
         Arc::new(Loader(loaded, source, url))
     }
@@ -1580,14 +1639,15 @@ impl Loader {
         if let Some(tuning) = source.push_live(tuning) {
             loaded.state.lock().pushed = false;
             let (l, from) = (loaded.clone(), source.clone());
-        fetching.loading(true);
-        std::thread::Builder::new()
-            .name("nori-live".into())
-            .spawn(move || {
-                    l.run_live(tuning, &*from);
+            fetching.loading(true);
+            let spawned = std::thread::Builder::new().name("nori-live".into()).spawn(move || {
+                l.run_live(tuning, &*from);
                 l.ended();
-            })
-            .expect("a thread for loading");
+            });
+            if let Err(e) = spawned {
+                loaded.gave_up(&format!("no thread to load the station on: {e}"));
+                loaded.ended();
+            }
         }
         Arc::new(Loader(loaded, source, url))
     }
@@ -2313,7 +2373,7 @@ impl Loaded {
                 }
             };
             let rest = match next {
-                Next::Open(_) => tuning.opened(source.open_live(&tuning.url).map(|(b, every)| {
+                Next::Open(_) => tuning.opened(open_live_watched(source, &tuning.url, &self.cancel).map(|(b, every)| {
                     body = Some(b.reader);
                     every
                 })),
@@ -2325,10 +2385,10 @@ impl Loaded {
             };
             if !tuning.open() {
                 body = None;
-                }
+            }
             if rest.is_some_and(|d| !self.rest(d)) {
                 return;
-        }
+            }
         }
     }
 
@@ -3495,7 +3555,7 @@ mod tests {
                 Err("live only".into())
             }
 
-            fn open_live(&self, _: &str) -> Result<(Body, Option<usize>), String> {
+            fn open_live(&self, _: &str, _: &Cancel) -> Result<(Body, Option<usize>), String> {
                 *self.0.lock() += 1;
                 Ok((Body { start: 0, len: None, reader: Box::new(Short(self.1, self.2)) }, None))
             }

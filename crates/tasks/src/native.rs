@@ -24,7 +24,10 @@ pub struct Native {
 
 struct Shared {
     state: Mutex<State>,
+    name: String,
     thread: OnceLock<Thread>,
+    /// Held while the thread is made, so there is one.
+    starting: Mutex<()>,
     /// Told when the executor goes idle or outside work ends ([`Native::settle`]).
     settled: Condvar,
 }
@@ -81,10 +84,23 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn unpark(&self) {
-        if let Some(t) = self.thread.get() {
-            t.unpark();
+    fn unpark(self: &Arc<Self>) {
+        match self.thread.get() {
+            Some(t) => t.unpark(),
+            // None could be made yet ([`Native::lasting`]): what is there to do now is a reason to try again.
+            None => _ = self.start(),
         }
+    }
+
+    /// Makes the executor's thread, unless it has one.
+    fn start(self: &Arc<Self>) -> std::io::Result<()> {
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if self.thread.get().is_none() {
+            let running = self.clone();
+            let thread = std::thread::Builder::new().name(self.name.clone()).spawn(move || run(&running))?;
+            let _ = self.thread.set(thread.thread().clone());
+        }
+        Ok(())
     }
 }
 
@@ -124,18 +140,28 @@ impl Native {
         Native::started(name, None)
     }
 
+    /// [`Native::new`] for one that lives as long as the app does: where the system gives no thread now, its
+    /// tasks wait for it to give one, asked again with each thing there is to do.
+    pub fn lasting(name: &str) -> Native {
+        let native = Native::made(name, None);
+        let _ = native.shared.start();
+        native
+    }
+
     /// An executor whose clock starts at `now_us` and moves only by [`Native::advance`].
     pub fn simulated(name: &str, now_us: i64) -> std::io::Result<Native> {
         Native::started(name, Some(now_us))
     }
 
     fn started(name: &str, simulated: Option<i64>) -> std::io::Result<Native> {
+        let native = Native::made(name, simulated);
+        native.shared.start()?;
+        Ok(native)
+    }
+
+    fn made(name: &str, simulated: Option<i64>) -> Native {
         let state = State { simulated, ..State::default() };
-        let shared = Arc::new(Shared { state: Mutex::new(state), thread: OnceLock::new(), settled: Condvar::new() });
-        let running = shared.clone();
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(&running))?;
-        let _ = shared.thread.set(thread.thread().clone());
-        Ok(Native { shared })
+        Native { shared: Arc::new(Shared { state: Mutex::new(state), name: name.into(), thread: OnceLock::new(), starting: Mutex::new(()), settled: Condvar::new() }) }
     }
 
     /// Work on another thread that the executor's tasks will hear of: a simulated clock does not move
@@ -271,7 +297,9 @@ impl Drop for Waiting {
 impl Drop for Native {
     fn drop(&mut self) {
         self.shared.state().closed = true;
-        self.shared.unpark();
+        if let Some(t) = self.shared.thread.get() {
+            t.unpark();
+        }
     }
 }
 

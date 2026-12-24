@@ -9,7 +9,7 @@ pub use nori_settings::settings::LibrarySection;
 pub const DAY_MS: i64 = 86_400_000;
 
 /// Albums per page of the album grid (a server request each).
-const ALBUM_PAGE: u32 = 60;
+pub const ALBUM_PAGE: u32 = 60;
 /// Songs per page of the "all songs" list (the offline index).
 pub const SONG_PAGE: u32 = 200;
 /// Listens per page of the history.
