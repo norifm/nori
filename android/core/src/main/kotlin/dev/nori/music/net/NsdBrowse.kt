@@ -40,12 +40,16 @@ class NsdBrowse(private val nsd: NsdManager, private val type: String, private v
 
     /**
      * What waits to be resolved, whichever browser found it: before Android 14 the app has one resolve at a
-     * time, and one asked for beside it is refused.
+     * time, and one asked for beside it is refused. One of a service gone meanwhile may never answer, and
+     * gives its turn up after [ANSWERS_MS].
      */
     private object Resolves {
         private val waiting = ArrayDeque<Resolve>()
-        private var running = false
+        private var running: Resolve? = null
+        private val clock by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
         private const val REFUSED_MOST = 5
+        private const val REFUSED_RESTS_MS = 1_500L
+        private const val ANSWERS_MS = 8_000L
 
         fun add(r: Resolve) {
             synchronized(this) { waiting.addLast(r) }
@@ -57,14 +61,16 @@ class NsdBrowse(private val nsd: NsdManager, private val type: String, private v
 
         private fun go() {
             val r = synchronized(this) {
-                if (running) return
-                waiting.removeFirstOrNull()?.also { running = true }
+                if (running != null) return
+                waiting.removeFirstOrNull()?.also { running = it }
             } ?: return
+            androidx.core.os.HandlerCompat.postDelayed(clock, { ended(r) }, r, ANSWERS_MS)
             val answer = object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, error: Int) {
-                    // Another of this app's still ends: this one takes its turn again.
-                    if (error == NsdManager.FAILURE_ALREADY_ACTIVE && ++r.refused < REFUSED_MOST && !r.of.stopped) synchronized(Resolves) { waiting.addLast(r) }
-                    ended()
+                    if (error != NsdManager.FAILURE_ALREADY_ACTIVE || r.of.stopped || ++r.refused >= REFUSED_MOST) return ended(r)
+                    // One that gave its turn up still ends: this one takes its turn again, a moment on.
+                    synchronized(Resolves) { waiting.addLast(r) }
+                    clock.postDelayed({ ended(r) }, REFUSED_RESTS_MS)
                 }
 
                 override fun onServiceResolved(info: NsdServiceInfo) {
@@ -74,15 +80,20 @@ class NsdBrowse(private val nsd: NsdManager, private val type: String, private v
                         val hosts = addresses.mapNotNull { it.hostAddress }
                         if (hosts.isNotEmpty() && !r.of.stopped) r.of.found(Found(info.serviceName, hosts, info.port, info.attributes.map { (k, v) -> k to v?.toString(Charsets.UTF_8).orEmpty() }))
                     }
-                    ended()
+                    ended(r)
                 }
             }
             @Suppress("DEPRECATION")
-            if (dev.nori.music.logged("nsd: resolve on ${r.of.type}") { r.of.nsd.resolveService(r.info, answer) } == null) ended()
+            if (dev.nori.music.logged("nsd: resolve on ${r.of.type}") { r.of.nsd.resolveService(r.info, answer) } == null) ended(r)
         }
 
-        private fun ended() {
-            synchronized(this) { running = false }
+        /** [r]'s turn is over, unless it was already. */
+        private fun ended(r: Resolve) {
+            clock.removeCallbacksAndMessages(r)
+            synchronized(this) {
+                if (running !== r) return
+                running = null
+            }
             go()
         }
     }

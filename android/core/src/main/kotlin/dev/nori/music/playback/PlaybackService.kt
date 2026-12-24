@@ -122,6 +122,12 @@ class PlaybackService : MediaLibraryService() {
          */
         @Volatile var sessionPlayer: Player? = null
             private set
+        /**
+         * The player the session shows, in this process: what a controller asks of it is copied there and back,
+         * song by song, on the main thread, which a long queue is spared. Null with no service. Main thread.
+         */
+        internal var near: (() -> Player)? = null
+            private set
         /** Takes a skip button's press as the session does; null with no service. Main thread. */
         internal var skips: ((android.content.Intent, android.view.KeyEvent) -> Unit)? = null
             private set
@@ -315,6 +321,7 @@ class PlaybackService : MediaLibraryService() {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         controls = Controls(player)
         sessionPlayer = controls
+        near = { session?.player ?: controls }
         skips = { intent, key ->
             val s = session
             if (s != null && !callback.pressed(s, packageName, android.os.Process.myUid(), intent) && key.action == android.view.KeyEvent.ACTION_DOWN) {
@@ -537,6 +544,7 @@ class PlaybackService : MediaLibraryService() {
         nori.widgets.onPlaced = null
         sessionPlayer = null
         skips = null
+        near = null
         rustPlayer = null
         track = null
         observer?.service(false)
