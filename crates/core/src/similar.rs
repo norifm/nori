@@ -98,13 +98,15 @@ impl Client {
             true => Some(LibraryArtists::read(&c)?),
             false => None,
         };
-        for said in said {
+        let heard: Vec<&[Recording]> = said.iter().map(|s| &s.heard_songs[..]).collect();
+        let heard = songs_of(&c, &heard)?;
+        for (said, heard) in said.into_iter().zip(heard) {
             n.similar_artists(said.artists);
             n.similar_songs(said.songs.into_iter().filter(|s| allowed(s)).collect());
             if let Some(library) = &library {
                 n.similar_artists(said.heard_artists.iter().filter_map(|(name, score)| Some((library.named(name)?.to_string(), *score))).collect());
             }
-            n.similar_songs(songs_of(&c, &said.heard_songs)?);
+            n.similar_songs(heard);
             failed = failed.or(said.failed);
         }
         let drawn = n.draw(&c, Draw { count, left_out, allowed: &allowed, tail, seed: seed_now(), now_ms: db::now_ms() })?;

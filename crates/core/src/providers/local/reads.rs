@@ -68,8 +68,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::AlbumSongs { id } => Page::Songs { v: album_songs(c, &id)? },
         Read::ArtistById { id } => {
-            let Some(artist) = artists(c, "AND id=?1", [&id])?.pop() else { return Ok(None) };
-            let own = albums(c, "AND artist_id=?1 ORDER BY year, name_key", [&id])?;
+            let Some((artist, own)) = artist_albums(c, &id)? else { return Ok(None) };
             // Songs on others' albums: a compilation's, or as a guest. `artists` packs each as its id and
             // name after a record separator (30) and before a unit separator (31): match the whole id.
             let elsewhere = songs(
@@ -90,7 +89,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             v.songs.truncate(s.max(0) as usize);
             v.albums.truncate(a.max(0) as usize);
             v.artists.truncate(r.max(0) as usize);
-            v.playlists = nori_library::search::matching_playlists(playlists(c)?, &query);
+            v.playlists = found_playlists(c, &query)?;
             Page::Found { v }
         }
         Read::SearchMore { query, kind, offset, count } => {
@@ -140,6 +139,17 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         _ => return Ok(None),
     };
     Ok(Some(page))
+}
+
+/// Artist `id` and the albums of their own.
+fn artist_albums(c: &Connection, id: &str) -> rusqlite::Result<Option<(Artist, Vec<Album>)>> {
+    let Some(artist) = artists(c, "AND id=?1", [id])?.pop() else { return Ok(None) };
+    Ok(Some((artist, albums(c, "AND artist_id=?1 ORDER BY year, name_key", [id])?)))
+}
+
+/// Artist `id`'s page without their songs on others' albums, which only a look at every song finds.
+pub(crate) fn artist_releases(core: &Core, id: &str) -> Result<Option<ArtistDetail>> {
+    Ok(artist_albums(&core.db.lock(), id)?.map(|(artist, own)| ArtistDetail::new(artist, own, Vec::new())))
 }
 
 pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {
@@ -200,6 +210,12 @@ fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<St
     }
     list.song_count = Some(count);
     list
+}
+
+/// The playlists whose name matches `query`, best first. Only theirs are summed up, which reads every song listed.
+fn found_playlists(c: &Connection, query: &str) -> Result<Vec<Playlist>> {
+    let found = nori_library::search::matching_by_name(playlists::all(c)?, query, |(_, list)| &list.name);
+    Ok(summarize_lists(c, found, None)?.0)
 }
 
 /// Search and the playlist picker need metadata only. Read it once per playlist in
