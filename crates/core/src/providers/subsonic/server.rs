@@ -1134,7 +1134,8 @@ mod tests {
         let asked: Vec<String> = fake.asked()[2..].iter().filter(|u| !u.contains("getPlaylist")).cloned().collect();
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
-        assert_eq!(asked.len(), 2);
+        assert!(asked[2].contains("getAlbumList2") && asked[2].contains("&offset=1"), "whether its list ends there too: {}", asked[2]);
+        assert_eq!(asked.len(), 3);
     }
 
     /// The index lists the albums of the music folders it was filled from alone: with others picked the
@@ -1146,6 +1147,7 @@ mod tests {
         library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"album":[{"id":"al1","name":"B"}],"song":[{"id":"s1","title":"x","albumId":"al1"}]}}}"#);
         fake.answer(EMPTY_PAGE);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"B"}]}}}"#);
         block(c.sync_library()).unwrap();
         let listed = || c.read_stored(crate::cache_policy::Read::AlbumList { kind: browse::AlbumSort::ByName, size: 50, offset: 0, genre: None }).unwrap().fresh;
         assert!(listed());
