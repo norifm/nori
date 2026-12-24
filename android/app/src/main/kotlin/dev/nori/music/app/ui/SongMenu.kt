@@ -226,7 +226,8 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
             else withLink(androidx.compose.ui.text.LinkAnnotation.Clickable(piece.text, link) { open(go) }) { append(piece.text) }
         }
     }
-    if (line.isNotEmpty()) Text(line, style = style, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    // As many lines as the names take: one cut off could not be opened.
+    if (line.isNotEmpty()) Text(line, style = style)
     val album = names.firstOrNull { it is dev.nori.music.ffi.library.SongAction.GoToAlbum }
     // A link, not a clickable: a clickable's touch area would reach up over the line above.
     val albumLine = androidx.compose.ui.text.buildAnnotatedString {
