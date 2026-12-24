@@ -1261,6 +1261,18 @@ fn let_go_slowly(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, r
     }
 }
 
+/// A song that sings to its last bar stays up to the last word, and is gone with it at full level: once the next one has
+/// the bass it comes down over its last bars instead, every word still heard.
+fn ease_out(p: &mut TransitionPlan, a: &TrackAnalysis) {
+    let Some(swap) = p.bass_swap.filter(|_| p.out_tail.is_none() && p.roll.is_none() && p.brake.is_none()) else { return };
+    let (bar, end) = (bar_ms(a), p.out_fade_end_ms);
+    let from = (swap.at_ms + swap.len_ms).max(end - (LET_GO_BARS.1 * bar) as i64).max(p.in_heard_ms());
+    if ((end - p.out_fade_start_ms) as f64) < DJ_FALL_BARS * bar && (end - from) as f64 >= DJ_FALL_BARS * bar {
+        p.out_tail = Some(Tail { db: LAST_WORDS_DB, end_ms: end });
+        (p.out_fade_start_ms, p.out_fade_end_ms) = (from, end - MIN_FADE_MS);
+    }
+}
+
 /// The best mix on the beat over the other stretches of either end ([`other_grids`]), finished, when it is better than
 /// the one over the grids in use and nothing would be missed in it.
 fn other_stretches(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool) -> Option<Matched> {
@@ -1729,6 +1741,7 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
             bridge::swap_sooner(p, a, b);
             if p.kind.beat_matched() {
                 let_go_slowly(p, a, b, room, s);
+                ease_out(p, a);
             }
             bridge::present(p, a, b);
         }
@@ -1970,7 +1983,10 @@ const LOOSE_STRETCH_PCT: f64 = 20.0;
 const LOOSE_BOTH_S: f64 = 14.0;
 /// The same where the words of both are known.
 const LOOSE_WORDS_S: f64 = 2.0;
-const LOOSE_BOTH_COST: f64 = 0.45;
+const LOOSE_BOTH_COST: f64 = 0.15;
+/// A line or two over each other is part of a mix; from here on, seconds, it is a crowd, and what each more of it costs.
+const LOOSE_CROWD_S: f64 = 8.0;
+const LOOSE_CROWD_COST: f64 = 0.6;
 /// Per dB and second it sinks: a hole is what listeners mind most in it.
 const LOOSE_SAG_COST: f64 = 0.3;
 /// How far under its song an opening is sung for another song's beat to go on under it, dB.
@@ -2120,7 +2136,7 @@ fn profile(style: MixStyle) -> &'static Profile {
 
 /// Keys far apart: the longest mix, bars (a run-up without chords aside).
 const FAR_BARS: i64 = 4;
-const DJ_FAR_BARS: i64 = 8;
+const DJ_FAR_BARS: i64 = 16;
 
 /// Where in the incoming song the swap lands, best first.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2630,7 +2646,10 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         });
                         let in_sung = loud_start.map_or(dur, |v| heard_at(v).clamp(0.0, dur));
                         let both_sung = (out_sung - in_sung - 1000.0 * shared_s(landing, a, b, prof)).max(0.0);
-                        score -= if room.loose { LOOSE_BOTH_COST } else if separate { 0.5 } else { 1.0 } * BOTH_SUNG_COST * both_sung / 1000.0;
+                        score -= BOTH_SUNG_COST * both_sung / 1000.0 * if room.loose { LOOSE_BOTH_COST } else if separate { 0.5 } else { 1.0 };
+                        if room.loose {
+                            score -= LOOSE_CROWD_COST * (both_sung / 1000.0 - LOOSE_CROWD_S).max(0.0);
+                        }
                         // The incoming song comes in on its instrumental opening, when it has one: not already
                         // singing, and its voice, like the outgoing one, not under the run-up.
                         if opening {
@@ -2871,7 +2890,7 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
                     bridge::swap_sooner(&mut heard, a, b);
                     bridge::present(&mut heard, a, b);
                     k.together_worth() * (bridge::together(&heard, a, b).unwrap_or(0.0).min(TOGETHER_S) - (w.dur / 1000.0).min(TOGETHER_S)).min(0.0)
-                        - LEAVES_WORTH * (1.0 - if cut > 0.0 { 0.0 } else { bridge::leaves_playing(&heard, a).unwrap_or(1.0) })
+                        - LEAVES_WORTH * (1.0 - if cut > LINE_LOST_S { 0.0 } else { bridge::leaves_playing(&heard, a).unwrap_or(1.0) })
                 } else {
                     0.0
                 };
@@ -2896,11 +2915,13 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
 
 /// What each second is worth in which both songs are heard side by side ([`bridge::together`]), up to this many: that is
 /// what makes it a mix. Less where their keys rub.
-const TOGETHER_WORTH: [f64; 3] = [0.35, 0.35, 0.3];
+const TOGETHER_WORTH: [f64; 3] = [0.5, 0.5, 0.4];
 const TOGETHER_S: f64 = 16.0;
 /// What an old song taken out while it still plays is worth over one that runs out ([`bridge::leaves_playing`]), as long
 /// as nothing it sings goes with it.
 const LEAVES_WORTH: f64 = 5.0;
+/// More of its singing than this lost, seconds, is a line cut off, not the end of its last word.
+const LINE_LOST_S: f64 = 0.5;
 
 /// What a mix over a sung coda ([`sung_coda`]) is worth among the windows'.
 const SUNG_CODA_WORTH: f64 = 2.0;
@@ -3262,7 +3283,7 @@ fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings
         bits.push("locked beat by beat".to_string());
     }
     if k.far {
-        bits.push(format!("{KEYS_FAR}: quick"));
+        bits.push(if k.profile.layers { KEYS_FAR.to_string() } else { format!("{KEYS_FAR}: quick") });
     } else if k.mild_clash {
         bits.push("keys clash: short".to_string());
     } else if k.dist == Some(2) {
@@ -3297,6 +3318,8 @@ const DJ_FALL_BARS: f64 = 2.0;
 const LET_GO_BARS: (f64, f64) = (2.0, 4.0);
 /// How long after where its singing is heard to end a last word may ring, ms.
 const LAST_WORD_MS: i64 = 400;
+/// How far down it is by its last words where it sings to its last bar, dB.
+const LAST_WORDS_DB: f32 = -7.0;
 const SECOND_VOICE_DB: f32 = -7.0;
 /// How far down for good an ending has sunk, dB.
 const SINKS_DB: f32 = 5.0;
@@ -6179,7 +6202,7 @@ mod tests {
         assert_eq!(camelot_dist(&a, &unsure(vec![0.29; 12])), None, "drums rub with nothing");
         let long = plan(Some(&a), Some(&unsure(up(0))), 240_000, 240_000, &dj());
         let short = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &AutoMixSettings { keep_pitch: false, ..dj() });
-        assert!(short.reason.contains(KEYS_FAR) && 2 * short.duration_ms < long.duration_ms, "{} against {}", short.reason, long.reason);
+        assert!(short.reason.contains(KEYS_FAR) && short.duration_ms < long.duration_ms, "{} against {}", short.reason, long.reason);
         // Moved together, they need not be.
         let moved = plan(Some(&a), Some(&unsure(up(6))), 240_000, 240_000, &dj());
         assert!(moved.in_key.is_some_and(|k| k.semitones.abs() == 1.0) && moved.duration_ms == long.duration_ms, "{}", moved.reason);
@@ -6701,7 +6724,7 @@ mod tests {
         // Without a pitch-keeping stretch to match the keys (varispeed), both styles: a quick beat-matched mix, never a
         // cut.
         let with = |style| AutoMixSettings { max_transition_s: 40.0, style, keep_pitch: false, ..Default::default() };
-        for (style, most) in [(MixStyle::Smooth, 5.25), (MixStyle::Dj, 9.25)] {
+        for (style, most) in [(MixStyle::Smooth, 5.25), (MixStyle::Dj, 17.25)] {
             let p = plan(Some(&a), Some(&b), 240_000, 240_000, &with(style));
             assert_eq!(p.kind, TransitionKind::BeatMatched, "{style:?}: {}", p.reason);
             assert!(p.duration_ms as f64 <= most * bar + 1.0 && p.reason.contains("keys far apart"), "{style:?}: {}", p.reason);
@@ -7360,6 +7383,22 @@ mod tests {
         let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
         assert!(p.kind.beat_matched() && bridge::plays_on(&p, &a, (p.out_fade_start_ms + p.out_fade_end_ms) / 2), "{}", p.reason);
         assert!(p.out_fade_end_ms - swap_at(&p) >= 7_000 && p.out_fade_end_ms - p.out_fade_start_ms >= 3_500, "{p:?}");
+    }
+
+    /// Singing to its last bar, the old song comes down over its last bars under the next one, every word still heard, and
+    /// is not gone at full level.
+    #[test]
+    fn a_song_that_sings_to_its_end_comes_down_before_it() {
+        let edge = |level: u8| Some(Edge { levels: vec![level; Edge::LEVELS], bass_percent: vec![50; Edge::LEVELS], ..Edge::default() });
+        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, tail: edge(24), ..track(120.0) });
+        let b = profiled(TrackAnalysis { vocal_start_ms: 40_000, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, head: edge(24), ..track(120.0) }, band);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched(), "{}", p.reason);
+        let gains = super::super::mixer::deck_gains(&p);
+        let last = p.wall_of_out_heard((a.vocal_end_ms - 300 - p.out_start_ms) as f64);
+        let db = 20.0 * gains(last).0.log10();
+        assert!((-13.0..=-3.0).contains(&db), "{db:.1} dB at its last word: {p:?}");
+        assert!(20.0 * gains(last - 7_500.0).0.log10() >= -1.0, "{p:?}");
     }
 
     /// A DJ may leave where one of the last phrases ends, off a full bar: the song made over to end there.

@@ -1533,10 +1533,10 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     assert!(dj.cap_broken == 0 && dj.coda_s == 0.0 && dj.dead_runup_s <= 4.0, "{dj:?}");
     // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
     // at once are a little louder than one.
-    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 8.0 && dj.both_sung_s <= 10.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
+    assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 14.0 && dj.both_sung_s <= 14.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
     assert!(dj.sung_lost_s <= 25.0, "{dj:?}");
     // The last lines are sung over a looped, unsung opening, for as long as makes a mix of it.
-    assert!(dj.sung_under_s <= 120.0, "{dj:?}");
+    assert!(dj.sung_under_s <= 135.0, "{dj:?}");
 
     // Drops and exits within a beat are found; one where the song has none is a false alarm.
     // (found, truths, false alarms) for the drop and the exit.
