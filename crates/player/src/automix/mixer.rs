@@ -521,10 +521,12 @@ impl Balance {
         self.held[d] = if self.power[d] > self.held[d] { self.power[d] } else { self.held[d] + self.falls * (self.power[d] - self.held[d]) };
     }
 
-    /// Each song's power against the louder one's, (outgoing, incoming); alike while there is nothing to tell by.
-    fn shares(&self) -> (f64, f64) {
-        let most = self.held[0].max(self.held[1]);
-        if most > 0.0 && most.is_finite() { (self.held[0] / most, self.held[1] / most) } else { (1.0, 1.0) }
+    /// Each song's power against the louder one's, (outgoing, incoming), both turned by `trims` dB as they are heard;
+    /// alike while there is nothing to tell by.
+    fn shares(&self, trims: (f64, f64)) -> (f64, f64) {
+        let (out, inc) = (self.held[0] * db_to_gain(trims.0).powi(2), self.held[1] * db_to_gain(trims.1).powi(2));
+        let most = out.max(inc);
+        if most > 0.0 && most.is_finite() { (out / most, inc / most) } else { (1.0, 1.0) }
     }
 }
 
@@ -2071,10 +2073,10 @@ impl Mixer {
         let tail = self.out_tail.map(|(floor, s)| (floor, s.progress(p)));
         let (out, inc) = (out_level(self.curve, self.out_fade.progress(p), tail), opening(self.curve, self.in_fade.progress(p), self.opening));
         let (heard_out, heard_in) = self.meter.as_ref().map_or((1.0, 1.0), Meter::shares);
-        let (loud_out, loud_in) = self.balance.as_ref().map_or((1.0, 1.0), Balance::shares);
-        let held = 1.0 / (out * out * heard_out * loud_out + inc * inc * heard_in * loud_in).sqrt().max(1.0);
         let base = trims(self.gap_db, self.trim_span.progress(p));
         let (trim_out, trim_in) = self.ride.map_or(base, |r| r.trims(base, |span| span.progress(p)));
+        let (loud_out, loud_in) = self.balance.as_ref().map_or((1.0, 1.0), |b| b.shares((trim_out, trim_in)));
+        let held = 1.0 / (out * out * heard_out * loud_out + inc * inc * heard_in * loud_in).sqrt().max(1.0);
         // If a fader is down, the other deck keeps the bass.
         let swap = self.swap.map(|s| {
             let correlation = self.bass.as_ref().map_or(0.0, BassCorrelation::correlation);
