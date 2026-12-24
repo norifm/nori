@@ -41,7 +41,7 @@
   $effect(() => {
     if (v && v.state !== "asking") facts.searched = { query: v.query, artists: v.artists.length, albums: v.albums.length, songs: v.songs.length };
   });
-  const busy = $derived(!error && v?.state === "asking");
+  const busy = $derived(!error && !!v && (v.state === "asking" || v.query !== query));
   // Before a search, ways in that need no words, as Android's: the library's biggest genres and its decades
   // (the core's `genre_tiles` and `browse_decades`).
   let browse = $state.raw<{ genres: Genre[]; decades: Decade[] } | null>();

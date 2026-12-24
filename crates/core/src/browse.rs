@@ -339,7 +339,7 @@ impl Core {
         let c = self.db.lock();
         let _scope = ScopeItems::fill(&c, &selects)?;
         let count = |sql: String| c.query_row(&sql, [], |r| r.get::<_, u32>(0));
-        let songs = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={song}"))?;
+        let (songs, seconds) = c.query_row(&format!("SELECT count(*), coalesce(sum(duration), 0) FROM items i WHERE {IN_SCOPE} AND kind={song}"), [], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
         let albums = count(format!("SELECT count(*) FROM items i WHERE {IN_SCOPE} AND kind={album}"))?;
         let artists = artists_in_scope(&c, &album_rows)?.len() as u32;
         // Its picture is its tile's on the All page (`overview::mosaic`): its albums' covers, the most played first.
@@ -351,7 +351,7 @@ impl Core {
         let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?)))?;
         let albums_of = db::decoded(rows, "scope covers")?.into_iter().filter_map(|(plays, n, cover)| Some((plays, n, cover?))).collect();
         let covers = crate::overview::mosaic(albums_of);
-        Ok(Some(ScopeSummary { albums, artists, songs, covers }))
+        Ok(Some(ScopeSummary { albums, artists, songs, seconds, covers }))
     }
 
     /// The artists of a page locked to `scope` as the index keeps them, for its Artists view, which orders
@@ -449,7 +449,7 @@ impl Client {
     /// The album grid, with indexed orders applied before paging and favorites sorted as a whole.
     pub async fn read_album_grid(&self, order: AlbumOrder, favorites: bool, filter: LibraryFilter, offset: u32, size: u32, mut each: impl FnMut(Page)) -> NetResult<()> {
         let AlbumOrder { sort, reversed } = order;
-        if !filter.is_empty() {
+        if !filter.is_empty() || filter.finds() {
             each(Page::Albums { v: self.core.albums_filtered(sort, reversed, favorites, filter, offset, size)? });
         } else if favorites {
             self.each_favorite_album(sort, reversed, each).await?;
@@ -525,8 +525,12 @@ impl Client {
         let mut lists = Vec::new();
         let mut failed = None;
         let own = std::iter::once((None, self)).filter(|(_, c)| !c.core.is_group());
-        for (id, c) in own.chain(others.iter().map(|(id, c)| (Some(id.clone()), &**c))) {
-            match c.genre_songs_own(genre.clone()).await {
+        let asks = own.chain(others.iter().map(|(id, c)| (Some(id.clone()), &**c))).map(|(id, c)| {
+            let ask = c.genre_songs_own(genre.clone());
+            async move { (id, c, ask.await) }
+        });
+        for (id, c, answer) in futures_util::future::join_all(asks).await {
+            match answer {
                 Ok(songs) => lists.push(Sourced { kind: c.core.holds(), items: crate::sources::songs_of_source(songs, &id) }),
                 Err(e) => failed = failed.or(Some(e)),
             }
@@ -804,6 +808,10 @@ fn albums_filtered_sql(rows: &str, sort: AlbumSort, reversed: bool, starred_only
     let mut sql = format!("SELECT {} FROM items i WHERE {rows} AND i.kind={}", db::items::ALBUM, db::ItemKind::Album as i64);
     let mut args: Vec<Value> = Vec::new();
     filtered_by_item(&mut sql, &mut args, starred_only, f, true);
+    if f.finds() {
+        let p = push(&mut args, Value::Text(f.find.clone()));
+        sql.push_str(&format!(" AND found_in({p}, i.name, i.artist)"));
+    }
     if let Some(grp) = &f.grouping {
         let p = push(&mut args, Value::Text(grp.clone()));
         sql.push_str(&format!(
@@ -1229,7 +1237,7 @@ impl Core {
                 }
                 if let Some(packed) = packed {
                     for part in packed.split('\u{1e}') {
-                        let (id, name) = part.split_once('\u{1f}').unwrap_or((part, ""));
+                        let (id, name) = part.rsplit_once('\u{1f}').unwrap_or((part, ""));
                         if !id.is_empty() && !ids.iter().any(|s| s == id) {
                             ids.push(id.to_string());
                         }

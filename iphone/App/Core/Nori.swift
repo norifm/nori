@@ -124,7 +124,6 @@ final class Nori {
     var wantsSearch = false
     /// Asked once, after the update that made devices pair.
     var asksToPair = false
-    private(set) var searched: (query: String, count: Int) = ("", 0)
 
     private var linkWaiting: String?
     private var toastEnds: Task<Void, Never>?
@@ -567,7 +566,6 @@ final class Nori {
         case NORI_REPORT_LYRICS:
             lyrics = (id, lyrics.count + 1)
             Glance.shared.lyricsCame(id)
-        case NORI_REPORT_SEARCH: searched = (text, searched.count + 1)
         case NORI_REPORT_STARRED:
             refresh()
             changes.favorites += 1

@@ -83,7 +83,8 @@ the entries the import added. See `nori_library::imported` and `crates/core/src/
   removals. Editable imported playlists expose **Sync** through `PageAction::Update`.
 - **Automatic sync** runs on foreground entry (`in_sight(true)`) when `updateImports` is enabled
   and at least a day has passed since the last sync. `Handle::imports_update` adds matches and
-  defers unresolved entries to the next manual sync. Before applying an answer from
+  defers unresolved entries to the next manual sync. It looks for songs missed before in the offline
+  index each time, and searches the source for them once a week. Before applying an answer from
   `ImportUpdated::Done::ask`, check that the entry at that index hasn't changed.
 
 ### Radios and autofill
@@ -136,7 +137,7 @@ support prefix search and update the index in the same transaction as the item.
 
 #### Startup checks and checkpoints
 
-`Settings::open` calls `nori_db::repair::ready` before a profile opens. The fast check reads
+`Settings::open` calls `nori_db::repair::first` before a profile opens, often on the main thread. The fast check reads
 the schema and runs `PRAGMA quick_check` on `settings`, `app_kv`, `profiles`, `favorites_here`,
 `kv` and `downloads`. It also compares the file length with the page count in the header.
 A shorter file can be valid after an interrupted checkpoint if the write-ahead log (WAL)
@@ -159,8 +160,9 @@ to flush, the cost is two syncs plus the changed pages.
 
 #### Recovering a damaged database
 
-A SQLite error during normal use marks the file with `nori.db-check` for a full check at the
-next launch. Damage during profile startup can trigger immediate recovery through
+A SQLite error during normal use marks the file with `nori.db-check`. At the next launch the first
+profile's core checks every page, off the main thread and beside the open settings
+(`Settings::check_marked`), and repairs the file only when it is damaged. Damage during profile startup can trigger immediate recovery through
 `Settings::repair_now`. See `crates/db/src/repair.rs`.
 
 1. **Read recoverable rows.** `salvage.rs` reads database pages directly and overlays the latest

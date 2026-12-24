@@ -22,6 +22,39 @@ mod web;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::{Local, OneThread};
 
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `work` nobody looks at while it goes on (an update by itself): what it asks of a source that answers one
+/// call at a time waits behind what a page asks ([`in_background`]).
+pub fn background<F: Future>(work: F) -> Background<F> {
+    Background(Box::pin(work))
+}
+
+/// [`background`]'s work.
+pub struct Background<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for Background<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        struct Back(bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                BACKGROUND.set(self.0);
+            }
+        }
+        let _back = Back(BACKGROUND.replace(true));
+        self.0.as_mut().poll(cx)
+    }
+}
+
+/// Whether what runs on this thread now is [`background`] work.
+pub fn in_background() -> bool {
+    BACKGROUND.get()
+}
+
 /// A spawned piece of work.
 pub type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 

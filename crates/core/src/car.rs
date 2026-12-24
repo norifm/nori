@@ -116,7 +116,7 @@ impl Client {
             _ => Default::default(),
         };
         let playlists = match ask.focus {
-            VoiceFocus::Any | VoiceFocus::Playlist => match self.cached_or_fetched_merged(Read::PlaylistList).await {
+            VoiceFocus::Any | VoiceFocus::Playlist => match self.read_soon(Read::PlaylistList).await {
                 Ok(Some(Page::Playlists { v })) => v,
                 _ => Vec::new(),
             },
@@ -177,7 +177,7 @@ impl Client {
             },
             "albums" => match crate::browse::AlbumSort::of_name(arg) {
                 Some(crate::browse::AlbumSort::ByName) => self.a_to_z(parent, AzPart::Whole).await,
-                Some(sort) => match self.cached_or_fetched_merged(Read::AlbumList { kind: sort, size: 100, offset: 0, genre: None }).await {
+                Some(sort) => match self.read_soon(Read::AlbumList { kind: sort, size: 100, offset: 0, genre: None }).await {
                     Ok(Some(Page::Albums { v })) => BrowsePage { folders: album_folders(&v, None, 100), ..Default::default() },
                     _ => failed(),
                 },
@@ -192,11 +192,11 @@ impl Client {
                 Some(Page::ArtistPage { v }) => BrowsePage { folders: album_folders(&v.albums, None, usize::MAX), actions: whole(), ..Default::default() },
                 _ => failed(),
             },
-            "playlists" => match self.cached_or_fetched_merged(Read::PlaylistList).await {
+            "playlists" => match self.read_soon(Read::PlaylistList).await {
                 Ok(Some(Page::Playlists { v })) => BrowsePage { folders: v.iter().map(playlist_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
-            "genres" => match self.cached_or_fetched_merged(Read::GenreList).await {
+            "genres" => match self.read_soon(Read::GenreList).await {
                 Ok(Some(Page::Genres { v })) => BrowsePage { folders: v.iter().filter(|g| g.song_count > 0).map(genre_folder).collect(), ..Default::default() },
                 _ => failed(),
             },
@@ -204,7 +204,7 @@ impl Client {
                 p if p.failed => p,
                 p => BrowsePage { actions: whole(), ..p },
             },
-            "starred" => match self.cached_or_fetched_merged(Read::StarredItems).await {
+            "starred" => match self.read_soon(Read::StarredItems).await {
                 Ok(Some(Page::StarredPage { v })) => {
                     let mut p = self.songs_page(library_songs(v.songs), true);
                     p.folders = album_folders(&v.albums, Some(CarGroup::Albums), usize::MAX);
@@ -256,7 +256,7 @@ impl Client {
                 Some(v) => album_folders(&v, None, usize::MAX),
                 None => return failed(),
             },
-            None if list == "artists" => match self.cached_or_fetched_merged(Read::ArtistIndex).await {
+            None if list == "artists" => match self.read_soon(Read::ArtistIndex).await {
                 Ok(Some(Page::Artists { v })) => v.iter().filter(|a| !a.is_external).map(|a| artist_folder(a, None)).collect(),
                 _ => return failed(),
             },
@@ -271,7 +271,7 @@ impl Client {
         let mut all = Vec::new();
         loop {
             let read = Read::AlbumList { kind, size: ALBUMS_PER_READ as i32, offset: all.len() as i32, genre: genre.map(Into::into) };
-            match self.cached_or_fetched_merged(read).await {
+            match self.read_soon(read).await {
                 Ok(Some(Page::Albums { v })) if crate::browse::album_page_repeats(&all, &v) => return Some(all),
                 Ok(Some(Page::Albums { v })) => {
                     let more = v.len() == ALBUMS_PER_READ;
@@ -336,7 +336,7 @@ impl Client {
         let mut folders: Vec<BrowseFolder> = self.core.mix_cards(taste).iter().filter(|t| !t.covers.is_empty()).map(mix_folder).collect();
         let mut read = false;
         for (kind, group) in [(crate::browse::AlbumSort::Recent, CarGroup::RecentlyPlayed), (crate::browse::AlbumSort::Newest, CarGroup::RecentlyAdded)] {
-            if let Ok(Some(Page::Albums { v })) = self.cached_or_fetched_merged(Read::AlbumList { kind, size: SHELF as i32, offset: 0, genre: None }).await {
+            if let Ok(Some(Page::Albums { v })) = self.read_soon(Read::AlbumList { kind, size: SHELF as i32, offset: 0, genre: None }).await {
                 read = true;
                 folders.extend(album_folders(&v, Some(group), SHELF));
             }
@@ -361,7 +361,7 @@ impl Client {
                     _ => return None,
                 }
             }
-            "starred" => self.cached_or_fetched_merged(Read::StarredItems).await.ok()??.songs(),
+            "starred" => self.read_soon(Read::StarredItems).await.ok()??.songs(),
             "random" => self.songs(Read::RandomSongs { size: 50, genre: None }).await.ok()?,
             "downloads" => self.core.downloads(true).ok()?,
             "downloaded" => {
@@ -384,8 +384,8 @@ impl Client {
     /// items say that source. None when it cannot be read, or the profile no longer has the source.
     async fn read_in(&self, key: ItemKey, read: impl FnOnce(String) -> Read) -> Option<Page> {
         match key.source {
-            None => self.cached_or_fetched(read(key.id)).await.ok()?,
-            Some(source) => self.core.source(&source)?.cached_or_fetched(read(key.id)).await.ok()?.map(|p| crate::sources::stamped(p, &source)),
+            None => self.read_soon(read(key.id)).await.ok()?,
+            Some(source) => self.core.source(&source)?.read_soon(read(key.id)).await.ok()?.map(|p| crate::sources::stamped(p, &source)),
         }
     }
 
@@ -676,5 +676,47 @@ pub(crate) mod tests {
         let all = block(c.car_queue(car_action_row("downloads".into(), CarAction::Play))).unwrap();
         assert_eq!(all.songs.len(), 3);
         assert!(fake.asked().is_empty(), "browsing and playing downloads works offline");
+    }
+
+    /// A list kept from before shows while its source is slow, whose answer the next look has. One never read
+    /// is waited for, as part of it would pass for the whole.
+    #[test]
+    fn a_slow_source_shows_what_is_kept() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let has = |name: &str| fake.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{{"id":"p","name":"{name}","songCount":1}}]}}}}}}"#));
+        let listed = || block(c.browse_children("playlists".into(), 0, 100)).folders.into_iter().map(|f| f.title).collect::<Vec<_>>();
+        let slow = || *fake.held_route.lock() = Some("getPlaylists".into());
+        has("Road");
+        slow();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                fake.release();
+            });
+            assert_eq!(listed(), ["Road"], "waited for");
+        });
+        c.core.cache_stale("page:playlists").unwrap();
+        fake.unroute("getPlaylists");
+        has("Trip");
+        slow();
+        assert_eq!(listed(), ["Road"], "as kept");
+        fake.release();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while listed() != ["Trip"] {
+            assert!(std::time::Instant::now() < until, "the read went on");
+        }
+    }
+
+    /// Out of the server's reach, an album never opened here lists and plays as the offline index has it.
+    #[test]
+    fn the_index_answers_the_car_out_of_reach() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let album = crate::Album { id: "al".into(), name: "Blue".into(), song_count: 3, ..Default::default() };
+        let song = |id: &str| crate::Song { id: id.into(), title: id.into(), album_id: Some("al".into()), ..Default::default() };
+        // One of its songs is not in the index: no whole page of it.
+        crate::db::index(&mut c.core.db.lock(), &[], &[album], &[song("a"), song("b")]).unwrap();
+        fake.fail(crate::transport::FailureKind::Connect);
+        let page = block(c.browse_children("album:al".into(), 0, 100));
+        assert_eq!((page.failed, page.songs.len()), (false, 2), "{page:?}");
     }
 }

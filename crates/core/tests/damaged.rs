@@ -53,11 +53,12 @@ fn session(path: &str) -> Arc<Session> {
     Arc::new(Session::new(settings))
 }
 
-/// What the next start's repair said.
+/// What the next start's repair said, which may come as late as the core opens: the settings alone wait
+/// for no check of the whole file.
 fn next_start(path: &str) -> Option<Repair> {
-    let settings = Settings::new();
-    settings.open(path).unwrap();
-    settings.repair()
+    let session = session(path);
+    drop(Core::new(path.into(), "s".into(), session.clone()).unwrap());
+    session.settings.repair()
 }
 
 #[test]

@@ -1259,6 +1259,9 @@ pub fn album_caption(d: &AlbumDetail) -> String {
 
 /// An artist page's caption: "14 releases · 162 songs", or its songs where it lists no albums.
 pub fn artist_caption(d: &nori_core::ArtistDetail) -> String {
+    if d.filling {
+        return String::new();
+    }
     let songs = d.release_songs.unwrap_or_default();
     let mut parts = Vec::with_capacity(2);
     if !d.albums.is_empty() {

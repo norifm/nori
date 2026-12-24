@@ -21,6 +21,7 @@ import dev.nori.music.core.R
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.queue.NextAction
 import dev.nori.music.ffi.model.PageOrigin
+import dev.nori.music.ffi.model.QueueMarks
 import dev.nori.music.ffi.model.RadioStation
 import dev.nori.music.ffi.model.stationSong
 import dev.nori.music.ffi.model.Song
@@ -29,6 +30,7 @@ import dev.nori.music.ffi.Press
 import dev.nori.music.ffi.mirrorOp
 import dev.nori.music.ffi.remote.Op
 import dev.nori.music.ffi.remote.Reach
+import dev.nori.music.remote.bare
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +77,8 @@ data class PlayerState(
      * queue is its own (`playlist_from`) only then.
      */
     val origin: Int = 0,
+    /** The page the queue of the device playing elsewhere was started from, if it says. */
+    val originThere: PageOrigin? = null,
     /** The device playing while it is not this phone: the page shows and controls that one. */
     val playingOn: String? = null,
     /** What [playingOn] is, for its icon. */
@@ -111,6 +115,9 @@ data class PlayerState(
  * that a pause or another device's command leaves nothing bound.
  */
 private const val HIDDEN_HOLD_MS = 5_000L
+
+/** A list longer than this is made into the player's items off the main thread. */
+private const val LONG_LIST = 300
 
 @UnstableApi
 class PlayerConnection(private val context: Context, private val nori: Nori) {
@@ -162,6 +169,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     /** Moves whenever a new queue is set (nori-queue `playlist_origin_gen`): when to ask again which page it came from. */
     val queueOrigin: Int get() = PlaylistJni.origin(nori.sessionHandle)
 
+    /** Whether the queue the player shows, here or on the device this one controls, was started from [page]. */
+    fun playsFrom(page: PageOrigin): Boolean = nori.remotes.mirror.value?.takeUnless { nori.remotes.isGuest() }?.let { it.page == page }
+        ?: nori.session.playlistFrom(dev.nori.music.ffi.library.PageQueue(page))
+
     /**
      * The device playing elsewhere (Remotes.mirror), which the page shows and every control here acts on
      * while there is one, or the host of a jam this phone is a guest in (Remotes.jamPlaying), shown only;
@@ -206,7 +217,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             order = if (old.order.size == queue.size && old.order.withIndex().all { (k, v) -> k == v }) old.order else queue.indices.toList(),
             queued = emptySet(), onAir = null, playing = jam?.playing ?: m.playing, advancing = m.playing && !m.buffering, buffering = m.buffering && m.playing, shuffle = m.shuffle,
             repeat = when (m.repeat.toInt()) { Player.REPEAT_MODE_ALL -> Repeat.ALL; Player.REPEAT_MODE_ONE -> Repeat.ONE; else -> Repeat.OFF },
-            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind,
+            durationMs = (queue.getOrNull(at)?.duration?.toLong() ?: 0L) * 1000, error = null, bridging = false, playingOn = m.name, playingOnKind = m.kind, originThere = m.page,
             jamGuest = guest, jam = jam, waiting = jam?.waiting == true,
         )
         val length = _state.value.durationMs
@@ -232,7 +243,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     /** [press] as the core asks it of the mirrored device [m] (`Mirror::op`). */
     private fun press(m: Mirror, press: Press) {
-        mirrorOp(m, press)?.let(::remote)
+        mirrorOp(m.bare(), press)?.let(::remote)
     }
 
     /** The mirrored device's list index for the page's row [row]. */
@@ -454,6 +465,16 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
     }
 
+    /** The core's kind of [error], from the code RustPlayer gave it (stoppedByItself; media3's audio output codes are the 5000s); the page says it in its words, not the exception's. */
+    private fun kindOf(error: PlaybackException): dev.nori.music.ffi.model.PlaybackError = when {
+        error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
+        error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
+        error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
+        error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK
+        else -> dev.nori.music.ffi.model.PlaybackError.OTHER
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             followSeek()
@@ -461,17 +482,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // The core's kind, from the code RustPlayer gave it (stoppedByItself; media3's audio output
-            // codes are the 5000s); the page says it in its words, not the exception's.
-            val kind = when {
-                error.errorCode in 5000 until 6000 -> dev.nori.music.ffi.model.PlaybackError.OUTPUT
-                error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> dev.nori.music.ffi.model.PlaybackError.MISSING_FILE
-                error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> dev.nori.music.ffi.model.PlaybackError.SOURCE
-                error.errorCode in 3000 until 5000 -> dev.nori.music.ffi.model.PlaybackError.AUDIO
-                error.isNetworkish() -> dev.nori.music.ffi.model.PlaybackError.NETWORK
-                else -> dev.nori.music.ffi.model.PlaybackError.OTHER
-            }
-            _state.value = _state.value.copy(error = kind)
+            _state.value = _state.value.copy(error = kindOf(error))
         }
     }
 
@@ -528,10 +539,11 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
             // The heard song's length while the ear is a song behind the player, else the player's, else
             // the tags' (nori_player::heard::shown_duration_ms).
             durationMs = PlayheadJni.durationMs(heardIndex?.let { queue[it].duration.toLong() } ?: -1, p.duration, item?.mediaMetadata?.durationMs ?: 0),
-            error = if (p.playerError == null) null else old.error,
+            // Asked of the player, which still has it after the page was away as the music stopped.
+            error = p.playerError?.let { old.error ?: kindOf(it) },
             bridging = view?.bridging ?: old.bridging,
             waiting = p.playWhenReady && PlaybackService.rustPlayer?.waiting == true,
-            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null,
+            origin = PlaylistJni.origin(nori.sessionHandle), playingOn = null, playingOnKind = null, originThere = null,
             // Nothing of a jam left behind; a guest whose jam is not seen yet still only shows its queue.
             jamGuest = nori.remotes.isGuest(), jam = null,
             sleep = nori.session.sleep(),
@@ -566,6 +578,36 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     private fun items(songs: List<Song>): List<MediaItem> = songs.toMediaItems(nori.session) { CarArt.cover(context, it.coverArt, NOTIFICATION_ART)?.toString() }
         .map { if (it.isRadio) it.asStation() else it }
 
+    /**
+     * [songs] as the player's items, finished by [with], handed to [then] with the controller. A long list is
+     * made off the main thread, which would stand still for as long; what comes after it waits for it, so each
+     * lands in the order asked for. A queue picked meanwhile ([pick]: this is one) leaves out what was still
+     * being made for the last.
+     */
+    private fun made(songs: List<Song>, pick: Boolean, with: (List<MediaItem>) -> List<MediaItem>, then: (MediaController, List<MediaItem>) -> Unit) {
+        if (pick) dropMaking()
+        val before = making?.takeIf { it.isActive }
+        if (before == null && songs.size <= LONG_LIST) return with { c -> then(c, with(items(songs))) }
+        making = scope.launch {
+            val made = kotlinx.coroutines.withContext(Dispatchers.Default) { with(items(songs)) }
+            before?.join()
+            with { c -> then(c, made) }
+        }
+    }
+
+    private val _picks = MutableStateFlow(0)
+    /** Counts what was picked to play here: a Play still reading its songs gives way to it. */
+    val picks: StateFlow<Int> = _picks
+
+    /** The last list being made, which ends after those before it; main thread. */
+    private var making: kotlinx.coroutines.Job? = null
+
+    /** The queue is another from here on: nothing asked for the last one lands in it. */
+    private fun dropMaking() {
+        making?.cancel()
+        making = null
+    }
+
     // ---- queue ----
 
     /**
@@ -576,8 +618,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     fun play(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null, startMs: Long = 0) = with { c ->
         if (songs.isEmpty()) return@with
+        _picks.value++
         mirror?.let { m ->
-            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null))
+            remote(Op.Replace(songs, startIndex.coerceIn(0, songs.lastIndex).toUInt(), startMs, true, null, shuffle, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
         }
         // Shuffle lit when this start asked for shuffle; cleared on a plain Play, so the album
@@ -586,12 +629,13 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         // core at once, so the page does not flicker while the queue's own change is on its way.
         nori.session.playlistShowShuffle(shuffle)
         c.shuffleModeEnabled = shuffle
-        val made = startedFrom(items(songs), from)
-        // A shuffled start is the core's pick (Controls.setMediaItems). media3 reads an unset index from a
-        // controller as the song playing now at its place, so the start is reset rather than left unset.
-        if (shuffle) c.setMediaItems(made, true) else c.setMediaItems(made, startIndex.coerceIn(0, songs.lastIndex), startMs)
-        c.prepare()
-        c.play()
+        made(songs, pick = true, { startedFrom(it, from) }) { p, made ->
+            // A shuffled start is the core's pick (Controls.setMediaItems). media3 reads an unset index from a
+            // controller as the song playing now at its place, so the start is reset rather than left unset.
+            if (shuffle) p.setMediaItems(made, true) else p.setMediaItems(made, startIndex.coerceIn(0, songs.lastIndex), startMs)
+            p.prepare()
+            p.play()
+        }
     }
 
     /**
@@ -600,12 +644,23 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * song plays as [play] would.
      */
     fun keepPlaying(songs: List<Song>, at: Int, from: PageOrigin? = null) = with { c ->
+        _picks.value++
+        // The device this one controls plays it: the list becomes its queue, and it goes on where it is.
+        mirror?.let { m ->
+            val playing = m.rows.getOrNull(m.at?.toInt() ?: -1)?.song
+            if (playing != null && playing.key == songs.getOrNull(at)?.key) {
+                remote(Op.Replace(songs, at.toUInt(), mirrorPosition(m), m.playing, null, false, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
+                return@with
+            }
+        }
         if (mirror != null || c.currentMediaItem?.key != songs.getOrNull(at)?.key) return@with play(songs, at, from = from)
         nori.session.playlistShowShuffle(false)
         c.shuffleModeEnabled = false
-        val made = items(songs).toMutableList()
-        made[at] = made[at].kept()
-        c.setMediaItems(startedFrom(made, from), at, c.currentPosition)
+        val playing = songs[at].key
+        made(songs, pick = true, { all -> startedFrom(all.toMutableList().also { it[at] = it[at].kept() }, from) }) { p, made ->
+            // The next song came while a long list was made: it starts from the one tapped.
+            p.setMediaItems(made, at, if (p.currentMediaItem?.key == playing) p.currentPosition else 0)
+        }
     }
 
     /**
@@ -614,31 +669,35 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     fun playShuffledOrder(songs: List<Song>, order: List<UInt>, from: PageOrigin? = null) = with { c ->
         if (songs.isEmpty() || order.isEmpty()) return@with
+        _picks.value++
         mirror?.let { m ->
-            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null))
+            remote(Op.Replace(songs, order.first(), 0, true, order, true, m.repeat, null, null, null, QueueMarks(from, emptyList(), emptyList())))
             return@with
         }
         nori.session.playlistShowShuffle(true)
         c.shuffleModeEnabled = true
-        val made = items(songs).toMutableList()
-        made[0] = made[0].shuffled(order.map { it.toInt() }.toIntArray())
-        c.setMediaItems(startedFrom(made, from), order.first().toInt(), 0)
-        c.prepare()
-        c.play()
+        made(songs, pick = true, { all -> startedFrom(all.toMutableList().also { it[0] = it[0].shuffled(order.map(UInt::toInt).toIntArray()) }, from) }) { p, made ->
+            p.setMediaItems(made, order.first().toInt(), 0)
+            p.prepare()
+            p.play()
+        }
     }
 
     // Where these land is the core's (nori_player::playlist::Playlist::take): after the playing song, and
     // for "last" after the songs added by hand before them, whatever the shuffle order says.
-    fun playNext(songs: List<Song>) = with { c ->
+    fun playNext(songs: List<Song>) = with {
         if (mirror != null) return@with run { remote(Op.Add(songs, true)) }
-        c.addMediaItems(items(songs).map { it.queued(Hand.NEXT) })
-        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        added(songs, Hand.NEXT)
     }
 
-    fun enqueue(songs: List<Song>) = with { c ->
+    private fun added(songs: List<Song>, how: Hand) = made(songs, pick = false, { all -> all.map { it.queued(how) } }) { p, made ->
+        p.addMediaItems(made)
+        if (p.playbackState == Player.STATE_IDLE) p.prepare()
+    }
+
+    fun enqueue(songs: List<Song>) = with {
         if (mirror != null) return@with run { remote(Op.Add(songs, false)) }
-        c.addMediaItems(items(songs).map { it.queued(Hand.LAST) })
-        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        added(songs, Hand.LAST)
     }
 
     /** [station] as the queue, on the device playing; a jam guest's listening is the host's. */
@@ -650,6 +709,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
     fun connected(action: () -> Unit) = with { action() }
 
     fun skipTo(index: Int) = with { c ->
+        _picks.value++
         mirror?.let { m -> remoteIndex(m, index)?.let { press(m, Press.Jump(it)) }; return@with }
         c.seekToDefaultPosition(index); if (c.playbackState == Player.STATE_IDLE) c.prepare(); c.play()
     }
@@ -677,7 +737,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         session.moveMediaItem(from, to)
         publish(c, queueChanged = true)
     }
-    fun clear() = with { it.clearMediaItems() }
+    fun clear() = with { dropMaking(); it.clearMediaItems() }
 
     // ---- transport ----
 

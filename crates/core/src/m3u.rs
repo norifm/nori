@@ -16,6 +16,11 @@ pub use nori_library::m3u::*;
 /// Searches a link import runs at once.
 pub(crate) const SEARCHES_AT_ONCE: usize = 4;
 
+/// How long a link import's search rests after a failure that may pass, doubled each time, and the longest:
+/// about a minute in all.
+const SEARCH_REST: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 1 } else { 2_000 });
+const SEARCH_REST_MOST: nori_time::Duration = nori_time::Duration::from_millis(if cfg!(test) { 2 } else { 32_000 });
+
 /// Songs offered to stand in for an entry's ([`Client::playlist_import_candidates`]).
 const CANDIDATES: i32 = 20;
 
@@ -74,7 +79,7 @@ impl Client {
         let from = (from as usize).min(songs.len());
         let to = (from + MATCH_PAGE).min(songs.len());
         let page = songs[from..to].iter().cloned();
-        let found = futures_util::stream::iter(page).map(|e| self.find_imported(e)).buffered(SEARCHES_AT_ONCE).try_collect().await?;
+        let found = futures_util::stream::iter(page).map(|e| self.find_imported_yet(e)).buffered(SEARCHES_AT_ONCE).try_collect().await?;
         Ok(LinkMatches { found, next: (to < songs.len()).then_some(to as u32) })
     }
 
@@ -86,6 +91,21 @@ impl Client {
 }
 
 impl Client {
+    /// [`Client::find_imported`], asked again through a network or a server that goes for a moment: looking for
+    /// a long list's songs takes minutes, and one of them failing would end it for all.
+    async fn find_imported_yet(&self, e: M3uEntry) -> NetResult<Option<Song>> {
+        let mut rest = SEARCH_REST;
+        loop {
+            match self.find_imported(e.clone()).await {
+                Err(e) if e.outcome() != crate::transport::Outcome::Refused && rest <= SEARCH_REST_MOST => {
+                    crate::sources::after(rest).await;
+                    rest *= 2;
+                }
+                answer => return answer,
+            }
+        }
+    }
+
     /// The page at `url` as text; an error status fails.
     async fn text_at(&self, url: String) -> NetResult<String> {
         let page = self.transport.get(url, 0).await?;
@@ -143,6 +163,11 @@ impl Client {
 
     /// The song of this profile an imported entry names: the index's, else the search's pick.
     pub(crate) async fn find_imported(&self, e: M3uEntry) -> NetResult<Option<Song>> {
+        self.find_imported_in(e, true).await
+    }
+
+    /// [`Client::find_imported`], asking the profile's search only with `search`.
+    pub(crate) async fn find_imported_in(&self, e: M3uEntry, search: bool) -> NetResult<Option<Song>> {
         if !e.path.is_empty() && self.core.holds() == nori_library::merged::SourceKind::Device {
             use rusqlite::OptionalExtension;
             let id = self.core.db.lock().query_row(
@@ -156,7 +181,7 @@ impl Client {
             }
         }
         let indexed = resolve(&self.core.db.lock(), &e)?;
-        if indexed.is_some() {
+        if indexed.is_some() || !search {
             return Ok(indexed);
         }
         if let Some(found) = pick(self.searched(import_query(e.clone()), 10).await?, &e) {

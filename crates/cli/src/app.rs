@@ -168,11 +168,11 @@ pub enum Cmd {
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
     /// Makes a playlist called `name` of what `picks` chose for `list`, following `link` if it came from one.
-    ImportPlaylist { name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportPlaylist { serial: u32, name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the imported `playlist` again from its link.
     SyncPlaylist(nori_core::Playlist),
     /// The songs a sync of `playlist` asked about, answered with `picks`.
-    ImportAnswer { playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportAnswer { serial: u32, playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the public Spotify playlist or album a link names, for import `serial`.
     ImportLink { serial: u32, link: String },
     /// Reads the lists of the playlist file at a path.
@@ -606,6 +606,17 @@ impl<T> Load<T> {
         match self {
             Load::Ready(t) | Load::Replacing(t) => Some(t),
             _ => None,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(self, Load::Failed(_))
+    }
+
+    /// The read failed with `e`: said in its place, unless what was read before still stands there.
+    fn fail(&mut self, e: String) {
+        if !matches!(self, Load::Ready(_)) {
+            *self = Load::Failed(e);
         }
     }
 }
@@ -1107,7 +1118,7 @@ impl Lists {
                 self.album_pages.failed(&offset);
                 // A later page's failure keeps what is listed; scrolling on asks for it again.
                 if offset == 0 {
-                    self.albums = Load::Failed(e);
+                    self.albums.fail(e);
                 }
                 Took::Kept
             }
@@ -1116,7 +1127,7 @@ impl Lists {
                 Took::Listed(View::Artists, Vec::new())
             }
             (Req::Artists, Err(e)) => {
-                self.artists = Load::Failed(e);
+                self.artists.fail(e);
                 Took::Kept
             }
             (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_kept()) => Took::Stale,
@@ -1134,7 +1145,7 @@ impl Lists {
             (Req::Songs { offset, .. }, Err(e)) => {
                 self.song_pages.failed(&offset);
                 if offset == 0 {
-                    self.songs = Load::Failed(e);
+                    self.songs.fail(e);
                 }
                 Took::Kept
             }
@@ -2835,6 +2846,8 @@ pub struct App {
     pub pages: Vec<Page>,
     /// Counts the imports opened: an answer for one no longer shown is dropped.
     pub(crate) import_serial: u32,
+    /// The import whose playlist is being made.
+    import_sending: Option<u32>,
     pub focus: Focus,
     pub home: Home,
     pub library: Library,
@@ -3278,10 +3291,26 @@ impl App {
         self.dirty = true;
     }
 
-    /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
+    /// Reads what `view` shows, its filter left as it is. A list read before shows meanwhile, its cursor
+    /// where it was; one that failed starts again.
     fn read_view(&mut self, view: View) {
         if view.needs_library(self.home.offline) && self.devices.library_waits.is_some() {
             return;
+        }
+        if self.view_failed(view) {
+            let l = &mut self.library;
+            match view {
+                View::Home => self.home.shelves = Load::Idle,
+                View::Playlists => l.playlists = Load::Idle,
+                View::All => l.all = Load::Idle,
+                View::Genres => l.genres = Load::Idle,
+                View::Folders => l.folders = Load::Idle,
+                View::Radio => l.stations = Load::Idle,
+                View::Favorites => l.favorites = Load::Idle,
+                view => l.lists.forget(view),
+            }
+        } else if self.view_ready(view) {
+            self.read_list(view);
         }
         let l = &mut self.library;
         match view {
@@ -3487,6 +3516,7 @@ impl App {
     }
 
     pub(crate) fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, String>) {
+        let mut failed = None;
         let Some(Page::Import { review, started, left, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)) else { return };
         let next = match (page, review) {
             (Ok(page), Load::Ready(r)) => {
@@ -3494,13 +3524,18 @@ impl App {
                 *left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, started.elapsed().as_millis() as u64);
                 page.next.map(|next| Cmd::ImportMatch { serial, songs: r.list.songs.clone(), from: next })
             }
-            (Err(e), review) => {
-                *review = Load::Failed(e);
+            // What was found and chosen stays.
+            (Err(e), Load::Ready(r)) => {
+                r.cut_short();
+                failed = Some(e);
                 None
             }
             _ => None,
         };
         self.cmds.extend(next);
+        if let Some(e) = failed {
+            self.say(e, true);
+        }
         self.dirty = true;
     }
 
@@ -3563,20 +3598,39 @@ impl App {
     /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with;
     /// the songs a sync asked about are answered with those chosen.
     fn import_create(&mut self) {
-        let Some(Page::Import { review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        let Some(Page::Import { serial, review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        if self.import_sending == Some(*serial) {
+            return;
+        }
         if let ImportTo::Missed { playlist, asked } = to {
-            self.cmds.push(Cmd::ImportAnswer { playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
-            self.back();
+            self.import_sending = Some(*serial);
+            self.cmds.push(Cmd::ImportAnswer { serial: *serial, playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
         } else if r.ready() {
             self.overlay = Some(Overlay::Input { title: crate::text::new_playlist().into(), text: crate::text::import_name(&r.list), secret: false, target: Target::ImportName });
         }
     }
 
-    /// The import made a playlist named `name` of the songs chosen.
+    /// The import made a playlist named `name` of the songs chosen; its page goes once that is done
+    /// ([`App::import_made`]).
     fn import_named(&mut self, name: String) {
-        let Some(Page::Import { review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
-        self.cmds.push(Cmd::ImportPlaylist { name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
-        self.back();
+        let Some(Page::Import { serial, review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
+        self.import_sending = Some(*serial);
+        self.cmds.push(Cmd::ImportPlaylist { serial: *serial, name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
+    }
+
+    /// Import `serial` was made a playlist, or its songs added to one: its page goes. Failed (not `made`), it
+    /// stays with every song chosen.
+    fn import_made(&mut self, serial: u32, made: bool) {
+        self.import_sending = self.import_sending.filter(|s| *s != serial);
+        let Some(at) = self.pages.iter().rposition(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)).filter(|_| made) else { return };
+        // Not as Back does, which leaves the full player first.
+        let shown = at + 1 == self.pages.len();
+        self.pages.remove(at);
+        if shown {
+            self.end_sketch();
+            self.reveal_library();
+        }
+        self.dirty = true;
     }
 
     /// What a nori link names is shown: its album or playlist where the open profile's library has it,
@@ -3844,6 +3898,7 @@ impl App {
                 self.cmds.extend(shown.into_iter().map(Cmd::Load));
             }
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportMade(serial, made) => self.import_made(serial, made),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
             Msg::Cast(c) => self.update_devices(|d| d.cast = c),
@@ -3912,6 +3967,8 @@ impl App {
                 }
             }
             Msg::Reachable(r) => self.unreachable = r.err(),
+            Msg::NetworkBack if self.failing() && !self.lyrics_focused() => self.refresh(),
+            Msg::NetworkBack => {}
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
@@ -4170,7 +4227,11 @@ impl App {
                 self.home.mixes = tiles;
                 self.home.settle(true);
             }
-            (Req::Home, Err(e)) => self.home.shelves = Load::Failed(e),
+            // Its shelves come empty first: with nothing on them, the page says why.
+            (Req::Home, Err(e)) => match self.home.shelves.ready() {
+                Some(rows) if rows.iter().flatten().any(|s| !s.items.is_empty()) => {}
+                _ => self.home.shelves = Load::Failed(e),
+            },
             // The Library's Albums, Artists and Songs lists, and those of the genre's or the decade's page asking.
             (req @ (Req::Albums { .. } | Req::Artists | Req::Songs { .. } | Req::LibraryFacets { .. }), r) => {
                 let orders = self.library.orders();
@@ -4205,28 +4266,28 @@ impl App {
                 self.library.playlists = Load::Ready(mine);
                 self.onto_entries(View::Playlists);
             }
-            (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
+            (Req::Playlists, Err(e)) => self.library.playlists.fail(e),
             (Req::Library { sort, reversed, seed }, _) if (sort, reversed, seed) != (self.library.library_sort, self.library.library_reversed, self.library.all_seed) => self.dirty = false,
             (Req::Library { .. }, Ok(Data::Library(v))) => {
                 self.library.all = Load::Ready(all_shelves(v));
                 self.onto_entries(View::All);
             }
-            (Req::Library { .. }, Err(e)) => self.library.all = Load::Failed(e),
+            (Req::Library { .. }, Err(e)) => self.library.all.fail(e),
             (Req::Genres, Ok(Data::Genres(v))) => {
                 self.library.genres = Load::Ready(v);
                 self.onto_entries(View::Genres);
             }
-            (Req::Genres, Err(e)) => self.library.genres = Load::Failed(e),
+            (Req::Genres, Err(e)) => self.library.genres.fail(e),
             (Req::Folders, Ok(Data::Folders(v))) => {
                 self.library.folders = Load::Ready(v);
                 self.onto_entries(View::Folders);
             }
-            (Req::Folders, Err(e)) => self.library.folders = Load::Failed(e),
+            (Req::Folders, Err(e)) => self.library.folders.fail(e),
             (Req::Stations, Ok(Data::Stations(v))) => {
                 self.library.stations = Load::Ready(v);
                 self.onto_entries(View::Radio);
             }
-            (Req::Stations, Err(e)) => self.library.stations = Load::Failed(e),
+            (Req::Stations, Err(e)) => self.library.stations.fail(e),
             (Req::Browse, Ok(Data::Browse(b))) => {
                 self.search.browse = Some(b);
                 self.search.settle(true);
@@ -4260,7 +4321,7 @@ impl App {
                 }
             }
             (Req::Favorites, Ok(Data::Favorites(v))) => self.library.favorites = Load::Ready(v),
-            (Req::Favorites, Err(e)) => self.library.favorites = Load::Failed(e),
+            (Req::Favorites, Err(e)) => self.library.favorites.fail(e),
             (Req::History(after), Ok(Data::History(page))) => {
                 let l = &mut self.library;
                 if !l.history_pages.answered(&after, page.next.map(Some)) {
@@ -6379,6 +6440,58 @@ impl App {
         (l.lists.albums_facets, l.lists.songs_facets) = (None, None);
         if let Some(view) = open {
             self.read_list(view);
+        }
+    }
+
+    /// Whether what is in view could not be read.
+    fn failing(&self) -> bool {
+        if let Some(p) = self.pages.last() {
+            return match p {
+                Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.failed(),
+                Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.failed(),
+                Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.failed(),
+                Page::Mix { detail, .. } => detail.failed(),
+                Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.failed(),
+                Page::Folder { detail, .. } => detail.failed(),
+                Page::Row { .. } | Page::Import { .. } => false,
+            };
+        }
+        self.view_failed(self.view)
+    }
+
+    /// Whether list `view` is read and shows.
+    fn view_ready(&self, view: View) -> bool {
+        let l = &self.library;
+        match view {
+            View::Home => self.home.shelves.ready().is_some(),
+            View::Albums | View::Artists | View::Songs => l.lists.read(view),
+            View::Playlists => l.playlists.ready().is_some(),
+            View::All => l.all.ready().is_some(),
+            View::Genres => l.genres.ready().is_some(),
+            View::Folders => l.folders.ready().is_some(),
+            View::Radio => l.stations.ready().is_some(),
+            View::Favorites => l.favorites.ready().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether list `view` could not be read.
+    fn view_failed(&self, view: View) -> bool {
+        let l = &self.library;
+        match view {
+            View::Home => self.home.shelves.failed(),
+            View::Albums => l.lists.albums.failed(),
+            View::Artists => l.lists.artists.failed(),
+            View::Songs => l.lists.songs.failed(),
+            View::Playlists => l.playlists.failed(),
+            View::All => l.all.failed(),
+            View::Genres => l.genres.failed(),
+            View::Folders => l.folders.failed(),
+            View::Radio => l.stations.failed(),
+            View::Favorites => l.favorites.failed(),
+            View::History => l.history.failed(),
+            View::Stats => self.stats.page.failed(),
+            _ => false,
         }
     }
 

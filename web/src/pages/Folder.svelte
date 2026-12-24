@@ -1,7 +1,7 @@
 <script lang="ts">
   // One level of the folder tree (`Read::FolderById`): used on narrow windows and direct `#/folder/...` links.
   // Playback and queue actions live on the folder's long-press / right-click menu; tapping a song plays from it.
-  import { read } from "../rpc";
+  import { readShowing } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { folderMark } from "../state/menus";
   import { itemHref, itemKey } from "../state/route.svelte";
@@ -13,7 +13,7 @@
   import SongList from "../ui/SongList.svelte";
 
   let { id, source }: { id: string; source?: string } = $props();
-  const page = reading("folder", () => ({ kind: "folder", id, source }), (asked) => read<Directory>(asked));
+  const page = reading("folder", () => ({ kind: "folder", id, source }), (asked, shown: (part: Directory) => void) => readShowing<Directory>(asked, shown));
   const dir = $derived(page.data);
   const folders = $derived(dir?.folders ?? []);
   const songs = $derived(dir?.songs ?? []);
@@ -21,7 +21,7 @@
   const caption = $derived(dir ? W.folderCaption(folders.length, songs.length, seconds) : "");
 </script>
 
-<Page libraryPage title={dir ? W.folderTitle(dir.name) : ""} back sketch="Songs" ready={!!dir} error={page.error}>
+<Page libraryPage title={dir ? W.folderTitle(dir.name) : ""} back sketch="Songs" ready={!!dir} error={page.error} again={page.again}>
   {#if caption}
     <div class="caption" {...folderMark(id, dir ? W.folderTitle(dir.name) : "", { source })}>{caption}</div>
   {/if}

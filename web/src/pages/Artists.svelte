@@ -8,12 +8,14 @@
   // page's (ScopePage): the artists of its songs and albums (the core's `artists_in`), in the same orders,
   // after the page's `lead`; `top` names the page for a check.
   import { itemMark } from "../state/menus";
-  import { ask, read } from "../rpc";
+  import { untrack } from "svelte";
+  import { failure } from "../errors";
+  import { ask, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { reading } from "../state/library.svelte";
+  import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { sources } from "../state/sources.svelte";
-  import { goItem, href, itemHref, itemKey } from "../state/route.svelte";
+  import { goItem, href, itemHref, itemKey, keepPart, keptPart } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
   import type { Album, Artist, LibraryFilter } from "../state/types";
   import { W } from "../words";
@@ -22,6 +24,7 @@
   import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
   import { Near } from "../ui/near.svelte";
+  import Reads from "../ui/Reads.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
@@ -39,28 +42,38 @@
 
   // The page's name for a check: it does not change while the page is shown.
   // svelte-ignore state_referenced_locally
-  const page = reading(top, () => "artists", () => {
+  const page = reading(top, () => "artists", (_, shown: (part: Artist[]) => void) => {
     const [by, locked] = [sort, scope];
     if (!by) return new Promise<Artist[]>(() => {});
-    return read<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed, scope: locked }).then((p) => p.artists ?? []);
+    return readShowing<{ artists: Artist[] }>({ kind: "artists", sort: by.name, reversed: by.reversed, scope: locked }, (p) => shown(p.artists ?? [])).then((p) => p.artists ?? []);
   });
   let filter = $state("");
   const kept = found(() => page.data ?? [], (a) => [a.name], () => filter);
   const shown = $derived(kept.rows);
 
   /** The artist picked, by `itemKey`. */
-  let picked = $state<string | null>(null);
+  let picked = $state<string | null>(keptPart<string>("picked") ?? null);
+  $effect(() => keepPart("picked", picked));
   /** The artist on the right: the one picked while it is listed, else the first listed. */
   const chosen = $derived(shown.find((a) => itemKey(a.id, a) === picked) ?? shown[0]);
   const near = new Near(() => shown.length, "li[data-piece]", () => (chosen ? [shown.indexOf(chosen)] : []));
   type Group = { kind: string; albums: number[] };
   let detail = $state.raw<{ of: string; albums: Album[]; groups: Group[] } | null>(null);
+  /** Why the artist on the right could not be read, and the tries since. */
+  let failed = $state<string>();
+  let triedAgain = $state(0);
   $effect(() => {
     const a = ui.wide ? chosen : undefined;
     if (!a) return;
     const of = itemKey(a.id, a);
     let gone = false;
-    void read<{ albums: Album[]; groups: Group[] }>({ kind: "artist", id: a.id, source: a.source }).then((d) => !gone && (detail = { of, albums: d.albums ?? [], groups: d.groups ?? [] }));
+    void library.rev;
+    void triedAgain;
+    failed = undefined;
+    const got = (d: { albums: Album[]; groups: Group[] }) => !gone && (detail = { of, albums: d.albums ?? [], groups: d.groups ?? [] });
+    void readShowing<{ albums: Album[]; groups: Group[] }>({ kind: "artist", id: a.id, source: a.source }, got).then(got, (e) => {
+      if (!gone && untrack(() => detail?.of) !== of) failed = W.pageFailed(failure(e));
+    });
     return () => {
       gone = true;
     };
@@ -75,7 +88,7 @@
   });
 </script>
 
-<Page bind:find={filter} findLabel={W.findIn(W.artists)} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error}>
+<Page bind:find={filter} findLabel={W.findIn(W.artists)} section={scope ? undefined : "Artists"} inner={!!scope} {lead} sketch="Artists" ready={!!page.data} error={page.error} again={page.again}>
   {#if !ui.wide}{@render bar()}{/if}
   {#if !shown.length && !ui.wide}
     <Empty icon="user" title={W.none.Artists} line={W.noneYet} find={filter} />
@@ -109,6 +122,8 @@
         </div>
         {#if chosen}
           <div class="caption">{caption}</div>
+          <Reads ready={!!here || !!failed} reading="Artist" known />
+          {#if failed && !here}<p class="empty">{failed}<br /><button class="pill again" onclick={() => triedAgain++}>{W.tryAgain}</button></p>{/if}
           {#each shelves as s, n (n)}
             {#if n > 0}<h2 class="shelf">{s.name}</h2>{/if}
             <Cards albums={s.albums} row />
@@ -144,6 +159,7 @@
 {/snippet}
 
 <style>
+  .again { margin-top: 16px; }
   ul {
     list-style: none;
     margin: 0;

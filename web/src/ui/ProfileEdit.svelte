@@ -89,7 +89,7 @@
   }
 </script>
 
-<Page title={page.data?.profile ? sourceLabel(page.data.profile) : W.subsonic} back narrow ready={!!page.data} error={page.error}>
+<Page title={page.data?.profile ? sourceLabel(page.data.profile) : W.subsonic} back narrow ready={!!page.data} error={page.error} again={page.again}>
   {#if page.data}
     {@const p = page.data.profile}
     <div class="head">

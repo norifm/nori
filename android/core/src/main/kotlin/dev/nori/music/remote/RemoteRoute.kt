@@ -49,7 +49,7 @@ object RemoteRoute {
     /** Shows the device mirrored now and the account's other devices. Main thread. */
     fun show(context: Context, device: Mirror?, devices: List<RemoteDevice> = emptyList()) {
         if (Build.VERSION.SDK_INT < 30) return
-        val next = device?.let { Shown(it.id, it.name, mirrorVolumeStep(it)?.toInt(), it.refused, devices.map { d -> d.id to d.name }) }
+        val next = device?.let { Shown(it.id, it.name, mirrorVolumeStep(it.bare())?.toInt(), it.refused, devices.map { d -> d.id to d.name }) }
         if (next == shown && settled) return
         settled = true
         shown = next

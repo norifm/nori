@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nori_db::repair::{now, ready, Disk, Files, Repair, UserData};
+use nori_db::repair::{first, marked, now, ready, sound, Disk, Files, Repair, UserData};
 use rusqlite::Connection;
 
 const DOWNLOADS: usize = 600;
@@ -266,6 +266,31 @@ fn damage_met_later_is_repaired_at_the_next_open() {
     assert!(plays(&next.connection).len() > PLAYS / 2);
     drop(next);
     assert!(!std::path::Path::new(&format!("{path}-check")).exists(), "checked once");
+}
+
+/// As the app starts, a marked file opens with what is read then checked alone; the rest is checked beside the
+/// connections open: a sound file loses its mark, a damaged one keeps it for a repair.
+#[test]
+fn a_marked_file_opens_at_once_and_is_checked_beside_it() {
+    let _alone = alone();
+    let dir = nori_testdir::TempDir::new("repair-beside");
+    let path = fixture(&dir);
+    let pages = leaves(&path, "plays");
+    let mark = format!("{path}-check");
+    fs::File::create(&mark).unwrap();
+    let open = first(&path, &Disk::default()).unwrap();
+    assert!(marked(&path, &Disk::default()), "opening did not look at all of it");
+    assert!(sound(&path, &Disk::default()) && !marked(&path, &Disk::default()));
+    drop(open);
+
+    scribble(&path, (pages[pages.len() / 2] - 1) * 4096, 4096);
+    fs::File::create(&mark).unwrap();
+    let open = first(&path, &Disk::default()).unwrap();
+    assert_eq!((said(&open.connection), aside(&dir).len()), (None, 0), "it opens as it is");
+    assert!(!sound(&path, &Disk::default()) && marked(&path, &Disk::default()));
+    drop(open);
+    let repaired = now(&path, &Disk::default()).unwrap().unwrap();
+    assert_eq!(said(&repaired.connection), Some(Repair { lost: vec![UserData::History], saved: true }));
 }
 
 #[cfg(unix)]

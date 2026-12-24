@@ -359,7 +359,7 @@ private val SHEET_ROOM = 48.dp
 /** The devices sheet, opened from the player's output button and the bar's speaker ([LocalDevices]). */
 @Composable
 fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
-    val settings: dev.nori.music.app.vm.SettingsViewModel = viewModel()
+    val settings: dev.nori.music.app.vm.SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
     val context = LocalContext.current

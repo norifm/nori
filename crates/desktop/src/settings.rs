@@ -113,6 +113,8 @@ fn appearance_pick(p: &StoredPrefs) -> i32 {
 #[derive(Default, Clone)]
 pub struct Facts {
     pub indexed: (u32, u32, u32),
+    /// Whether the server was asked for `folders`; before, those known last stay.
+    pub asked: bool,
     pub stream_bytes: u64,
     pub cover_bytes: u64,
     pub lyrics_bytes: u64,

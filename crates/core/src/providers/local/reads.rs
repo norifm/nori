@@ -29,7 +29,7 @@ pub(super) fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Re
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
 }
 
-pub(super) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
+pub(crate) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
 }

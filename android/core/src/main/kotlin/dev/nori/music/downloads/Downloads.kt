@@ -152,10 +152,12 @@ class Downloads(
     /** The index's bookkeeping. Downloads never run here: see [TrackedDownloaders]. */
     private val io = Executors.newFixedThreadPool(2)
     /**
-     * Held while the downloads' covers are made the ones kept, one pass at a time: a pass that read the
-     * downloads before another's change would let go of its covers.
+     * Fetches the downloads' covers, which can take minutes: apart from [io], whose work marks and removes songs,
+     * and one pass at a time, as one that read the downloads before another's change would let go of its covers.
      */
-    private val coversKept = Any()
+    private val covering = Executors.newSingleThreadExecutor()
+    /** A pass over the covers waits already, and will see what is downloaded by then. */
+    private val coversDue = java.util.concurrent.atomic.AtomicBoolean()
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(DownloadState())
     val state: StateFlow<DownloadState> = _state
@@ -226,6 +228,67 @@ class Downloads(
         }
     }
 
+    /** The songs still to be handed to media3. Main thread. */
+    private val waiting = Feed<ItemKey>()
+    /** How many taken out of [waiting] have their requests being made. Main thread. */
+    private var making = 0
+
+    /** The next songs of [waiting] to hand over now, their requests to be made off the main thread. Main thread. */
+    private fun due(): List<ItemKey> =
+        waiting.next(making + manager.currentDownloads.count { it.stopReason == Download.STOP_REASON_NONE }).also { making += it.size }
+
+    /** Hands media3 the next of [waiting] once it runs low. Main thread. */
+    private fun feed() {
+        val next = due()
+        if (next.isEmpty()) return
+        val h = DownloadsJni.h
+        io.execute {
+            // Made here: their addresses are the client's, which the main thread does not ask.
+            val made = runCatching { requests(next) }.onFailure { Log.w(TAG, "could not ask for ${next.size} songs", it); resumed = false }.getOrDefault(emptyList())
+            main.post {
+                making -= next.size
+                if (h != DownloadsJni.h) return@post
+                runCatching {
+                    if (manager.isIdle) DownloadService.start(context, DownloadWorker::class.java)
+                    hand(made)
+                }.onFailure { Log.w(TAG, "could not go on with the downloads", it); resumed = false }
+                feed()
+            }
+        }
+    }
+
+    /** Adds [made] to media3's queue, but for songs taken out meanwhile. Main thread. */
+    private fun hand(made: List<Pair<ItemKey, DownloadRequest>>) {
+        for ((id, request) in made) {
+            if (DownloadsJni.held(DownloadsJni.h, id.source, id.id) != DownloadsJni.PENDING) continue
+            add(request)
+            unmark(listOf(id))
+        }
+    }
+
+    /** Counts [ids] into the batch, as media3 will say each queued: those that wait are part of it. Off the main thread. */
+    private fun counted(ids: List<ItemKey>) {
+        val h = DownloadsJni.h
+        var flags = 0
+        for (id in ids) flags = flags or DownloadsJni.followed(h, id.source, id.id, Download.STATE_QUEUED, SystemClock.elapsedRealtime())
+        if (flags == 0) return
+        main.post {
+            if (flags and DownloadsJni.NEW_BATCH != 0) cancelResult()
+            if (flags and DownloadsJni.MARKS != 0) refreshMarks()
+        }
+    }
+
+    /** Takes [ids], which media3 was never handed, out of the batch: it says nothing of them. */
+    private fun uncounted(ids: List<ItemKey>) {
+        val h = DownloadsJni.h
+        var flags = 0
+        for (id in ids) flags = flags or DownloadsJni.removed(h, id.source, id.id)
+        main.post {
+            if (flags and DownloadsJni.MARKS != 0) refreshMarks()
+            if (flags and DownloadsJni.DRAINED != 0) summarise()
+        }
+    }
+
     /** Adds [request] to media3's queue, the network required before it can start. Main thread. */
     private fun add(request: DownloadRequest) {
         needs.added(request.id)
@@ -282,11 +345,13 @@ class Downloads(
                     val id = d.request.keyIn(h) ?: return
                     follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(h, id, true)
+                    if (d.isTerminalState) feed()
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
                     needs.said(d.request.id)
                     followWhileBusy(m)
+                    feed()
                     val h = DownloadsJni.h
                     val id = d.request.keyIn(h) ?: return
                     val flags = DownloadsJni.removed(h, id.source, id.id)
@@ -362,7 +427,8 @@ class Downloads(
      */
     fun use(core: Core) {
         DownloadsJni.use(core)
-        main.post { progress.clear(); _marks.value = emptyMap() }
+        // What still waited is found again as its profile opens ([reconcile]).
+        main.post { progress.clear(); _marks.value = emptyMap(); waiting.clear() }
     }
 
     /**
@@ -381,9 +447,13 @@ class Downloads(
      * Keeps the covers of the profile's downloads and lets go of the others, on the pool: which covers is the
      * core's (`Core::download_covers`), a cover not on the device yet is fetched.
      */
-    private fun keepCovers() = io.execute {
-        runCatching { synchronized(coversKept) { dev.nori.music.data.CoverLoader.get(context).keepOnly(core.downloadCovers()) } }
-            .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
+    private fun keepCovers() {
+        if (coversDue.getAndSet(true)) return
+        covering.execute {
+            coversDue.set(false)
+            runCatching { dev.nori.music.data.CoverLoader.get(context).keepOnly(core.downloadCovers()) }
+                .onFailure { Log.w(TAG, "could not keep the downloads' covers", it) }
+        }
     }
 
     /** Off the main thread. Remove or defer the files before letting the core forget their names. */
@@ -392,11 +462,16 @@ class Downloads(
         dev.nori.music.logged("remove download files") {
             sources.removeDownloads(names.map { dev.nori.music.ffi.net.downloadKey(it) })
         } ?: return false
-        main.post {
+        // Of a long queue media3 was handed only the start ([Feed]), and looks up each name it is asked about.
+        val known = if (names.size <= waiting.most) names else {
+            val held = dev.nori.music.logged("media3's downloads") { DefaultDownloadIndex(sources.database).getDownloads().use { d -> buildSet { while (d.moveToNext()) add(d.download.request.id) } } }
+            if (held == null) names else names.filter(held::contains)
+        }
+        if (known.isNotEmpty()) main.post {
             runCatching {
                 DownloadService.start(context, DownloadWorker::class.java)
-                for (name in names) manager.removeDownload(name)
-            }.onFailure { Log.w(TAG, "could not remove ${names.size} downloads", it) }
+                for (name in known) manager.removeDownload(name)
+            }.onFailure { Log.w(TAG, "could not remove ${known.size} downloads", it) }
         }
         return true
     }
@@ -646,12 +721,14 @@ class Downloads(
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }
         Log.i(TAG, "resuming: ${pending.size} pending, ${r.lost.size} asked for again, ${r.failed.size} failed")
         // Made here: their addresses are the client's, which the main thread does not ask.
-        val lost = runCatching { requests(r.lost) }
+        val first = runCatching { requests(r.lost.take(waiting.most)) }
+        counted(r.lost)
         main.post {
             resumed = runCatching {
                 // Starting the service brings the manager and its restored queue up; the lost go straight to it.
                 DownloadService.start(context, DownloadWorker::class.java)
-                for ((_, request) in lost.getOrThrow()) add(request)
+                hand(first.getOrThrow())
+                waiting.add(r.lost.drop(waiting.most))
             }.onFailure { Log.w(TAG, "could not start the download service yet", it) }.isSuccess
         }
     }
@@ -796,27 +873,34 @@ class Downloads(
 
     private suspend fun queued(q: DownloadQueued): DownloadSubmission {
         if (q.fresh.isNotEmpty()) publish()
-        val fresh = requests(q.fresh.distinct())
-        val retries = requests(q.again.distinct())
-        val missing = fresh.size < q.fresh.toSet().size || retries.size < q.again.toSet().size
+        val asked = (q.fresh + q.again).distinct()
+        // The songs of a source the profile no longer has get no request.
+        val gone = asked.distinctBy { it.source }.filter { requests(listOf(it)).isEmpty() }.mapTo(HashSet()) { it.source }
+        val again = q.again.associateWith(::name)
+        val (taken, next) = withContext(Dispatchers.Main.immediate) {
+            // Asked for again, one that media3 still works on or that waits its turn is left as it is.
+            val working = if (again.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
+            val taken = asked.filter { it.source !in gone && it !in waiting && (it !in again || again[it] !in working) }
+            waiting.add(taken)
+            taken to due()
+        }
+        // Its requests first: the service stops by itself while nothing is asked of it.
+        val made = runCatching { requests(next) }
+        counted(taken)
         return withContext(Dispatchers.Main.immediate) {
-            var accepted = 0
+            making -= next.size
             try {
-                // media3 hands out a fresh copy of its active queue each time it is asked.
-                val working = if (retries.isEmpty()) emptySet() else manager.currentDownloads.mapTo(HashSet()) { it.request.id }
-                val submissions = fresh + retries.filter { (_, request) -> request.id !in working }
-                if (submissions.isNotEmpty()) {
+                if (next.isNotEmpty()) {
                     val service = Intent(context, DownloadWorker::class.java)
                     checkNotNull(context.startService(service)) { "download service not found" }
-                    for ((id, request) in submissions) {
-                        add(request)
-                        accepted++
-                        unmark(listOf(id))
-                    }
+                    hand(made.getOrThrow())
                 }
-                DownloadSubmission(accepted, if (missing) DownloadSourceUnavailable() else null)
+                DownloadSubmission(taken.size, if (gone.isNotEmpty()) DownloadSourceUnavailable() else null)
             } catch (e: Exception) {
-                DownloadSubmission(accepted, e)
+                // Still in the table: found again at the next start ([resume]).
+                waiting.drop(taken)
+                resumed = false
+                DownloadSubmission(0, e)
             }
         }.also { if (it.accepted > 0) keepCovers() }
     }
@@ -846,6 +930,7 @@ class Downloads(
         if (ids.isEmpty()) return
         val h = DownloadsJni.h
         val names = ids.mapNotNull { DownloadsJni.name(h, it.source, it.id) }
+        main.post { waiting.drop(ids).takeIf { it.isNotEmpty() }?.let(::uncounted) }
         io.execute {
             if (!forget(names)) return@execute
             for (id in ids) settle(h, id, false)
@@ -874,7 +959,8 @@ class Downloads(
         for (id in ids) progress.remove(id)
         publish()
         keepCovers()
-        main.post { refreshMarks() }
+        main.post { waiting.clear(); refreshMarks() }
+        uncounted(ids)
         forget(names)
     }
 
@@ -1398,13 +1484,17 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
         override fun onInitialized(m: DownloadManager) { awake(); if (m.currentDownloads.any(::moves)) move() }
         override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
             awake()
-            if (moves(d)) move() else if (shows) show()
+            // While songs move, the second's turn draws it: a library of small ones changes many times in one.
+            if (moves(d)) move() else if (shows && !moving) show()
         }
-        override fun onDownloadRemoved(m: DownloadManager, d: Download) { if (shows) show() }
+        override fun onDownloadRemoved(m: DownloadManager, d: Download) { if (shows && !moving) show() }
         override fun onIdle(m: DownloadManager) {
             awake()
             moving = false
             clock.removeCallbacks(tick)
+            // Only while the service stays, for a network or the saved songs' work: else its notification goes
+            // with it, and one drawn now would be left behind.
+            if (shows && (m.isWaitingForRequirements || Nori.get(this@DownloadWorker).downloads.processingNow() != null)) show()
         }
         override fun onDownloadsPausedChanged(m: DownloadManager, paused: Boolean) = awake()
         override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = awake()
@@ -1423,6 +1513,7 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
     private fun moves(d: Download) = d.state == Download.STATE_DOWNLOADING || d.state == Download.STATE_REMOVING || d.state == Download.STATE_RESTARTING
 
     private fun move() {
+        if (moving && shows) return
         moving = true
         show()
     }

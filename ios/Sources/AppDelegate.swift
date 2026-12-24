@@ -28,7 +28,9 @@ enum NetworkWatch {
         }
         guard let route else { return }
         SCNetworkReachabilitySetCallback(route, { _, flags, _ in
-            if flags.contains(.reachable), !flags.contains(.connectionRequired) { nori_ios_network_back() }
+            guard flags.contains(.reachable), !flags.contains(.connectionRequired) else { return }
+            nori_ios_network_back()
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .noriNetworkBack, object: nil) }
         }, nil)
         SCNetworkReachabilitySetDispatchQueue(route, DispatchQueue.global(qos: .utility))
     }

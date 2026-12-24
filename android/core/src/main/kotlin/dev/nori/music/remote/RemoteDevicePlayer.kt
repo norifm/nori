@@ -83,7 +83,7 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
             .setShuffleModeEnabled(m.shuffle)
             .setRepeatMode(m.repeat.toInt())
             .setContentPositionMs(PositionSupplier.getExtrapolating(m.positionMs + elapsed, if (m.playing) m.rate.toFloat() else 0f))
-            .setDeviceVolume(mirrorVolumeStep(m)?.toInt() ?: 0)
+            .setDeviceVolume(mirrorVolumeStep(m.bare())?.toInt() ?: 0)
             .build()
     }
 
@@ -129,12 +129,12 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
         // A key's release and its repeats while held go with its press.
         if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount > 0) return true
         val m = mirror ?: return true
-        mirrorSystemPress(m, press, if (bluetooth) PressedOn.BLUETOOTH else PressedOn.THIS_DEVICE)?.let(::send)
+        mirrorSystemPress(m.bare(), press, if (bluetooth) PressedOn.BLUETOOTH else PressedOn.THIS_DEVICE)?.let(::send)
         return true
     }
 
     /** [press] as the core asks it of the device [m] (`Mirror::op`). */
-    private fun press(m: Mirror, press: Press): ListenableFuture<*> = mirrorOp(m, press)?.let(::send) ?: Futures.immediateVoidFuture()
+    private fun press(m: Mirror, press: Press): ListenableFuture<*> = mirrorOp(m.bare(), press)?.let(::send) ?: Futures.immediateVoidFuture()
 
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> = send(Op.Shuffle(shuffleModeEnabled))
 
@@ -149,7 +149,7 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
 
     override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> = volumeKey(false)
 
-    private fun volumeKey(up: Boolean): ListenableFuture<*> = mirror?.let { m -> mirrorVolumeKey(m, up)?.let { volume(it.toInt()) } } ?: Futures.immediateVoidFuture()
+    private fun volumeKey(up: Boolean): ListenableFuture<*> = mirror?.let { m -> mirrorVolumeKey(m.bare(), up)?.let { volume(it.toInt()) } } ?: Futures.immediateVoidFuture()
 
     private fun volume(percent: Int): ListenableFuture<*> = mirror?.let { press(it, Press.Volume(percent.coerceIn(0, 100) / 100f)) } ?: Futures.immediateVoidFuture()
 
@@ -159,7 +159,7 @@ class RemoteDevicePlayer(private val context: Context, private val nori: Nori) :
         val songs = nori.session.queueSongs(mediaItems.keys())
         val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex
         val position = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs
-        return send(Op.Replace(songs, start.toUInt(), position, true, null, mirror?.shuffle == true, mirror?.repeat ?: 0u, null, null, null))
+        return send(Op.Replace(songs, start.toUInt(), position, true, null, mirror?.shuffle == true, mirror?.repeat ?: 0u, null, null, null, null))
     }
 
     override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> =

@@ -48,8 +48,6 @@ pub const REPORT_NOTE: i32 = 9;
 pub const REPORT_REACHABLE: i32 = 10;
 /// Lyrics arrived for [`Report::id`]. The record itself is a later call.
 pub const REPORT_LYRICS: i32 = 11;
-/// A search answer. [`Report::text`] is the query.
-pub const REPORT_SEARCH: i32 = 12;
 /// A live stream's title. [`Report::text`].
 pub const REPORT_TITLE: i32 = 13;
 /// A mix became audible (`flag` 1) or ended (`flag` 0).
@@ -166,6 +164,8 @@ fn deliver_one(said: Said) {
             with_session(|s| crate::pages::warm_around(s, *index));
         }
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
+        // The index's answer to the words typed, for the search page.
+        Said::Search(v) => return crate::pages::search_indexed(v),
         #[cfg(not(feature = "iphone"))]
         Said::JamCalled(JamCall::Song { .. }) => return,
         #[cfg(feature = "iphone")]
@@ -183,7 +183,7 @@ fn deliver_one(said: Said) {
         // The state events say what these do to the music; the app draws nothing of them. The Downloads
         // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
         // it has no plugins, whose rules come late.
-        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Update(_) | Said::OnboardEq(_) => return,
+        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) | Said::OnboardEq(_) => return,
         #[cfg(not(feature = "iphone"))]
         Said::Working | Said::Pictured | Said::Overridden | Said::Rules | Said::Syncing => return,
         _ => {}
@@ -264,10 +264,6 @@ fn pack(said: Said) -> Packed {
             p.kind = REPORT_LYRICS;
             p.id = c(&now.song().map(|k| k.text().into_owned()).unwrap_or_default());
         }
-        Said::Search(view) => {
-            p.kind = REPORT_SEARCH;
-            p.text = c(&view.query);
-        }
         Said::Note(n) => {
             p.kind = REPORT_NOTE;
             let (code, value, detail) = note(n);
@@ -299,7 +295,7 @@ fn pack(said: Said) -> Packed {
         Said::Starred => p.kind = REPORT_STARRED,
         Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
-        Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
+        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
         Said::AnalysisOffer(o) => {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;
@@ -1034,9 +1030,7 @@ pub extern "C" fn nori_ios_foreground() {
 pub extern "C" fn nori_ios_network_back() {
     nori_core::door::door(|| {
         crate::sync::network_back();
-        if let Some(remote) = with_session(|s| s.remote()).flatten() {
-            remote.network_back();
-        }
+        with_session(|s| s.network_back());
     })
 }
 
@@ -1826,7 +1820,7 @@ mod tests {
 
         // A queue handed over paused: the place shown is the iPod's word alone, and stands still.
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
+        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None });
         // The song moves only while the test steps the clock: it steps while a command travels only with the
         // iPod paused, and while playing only up to what it waits for.
         unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
@@ -1874,7 +1868,7 @@ mod tests {
         let heard_before = unit.heard_ms();
         let at = mark();
         phone.clone().send(ipod.clone(), Op::Replace {
-            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
+            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
         });
         unit.play_until("the new remote album heard after the old one ended", || {
             seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500

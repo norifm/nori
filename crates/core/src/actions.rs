@@ -117,6 +117,18 @@ impl Core {
     }
 }
 
+impl Client {
+    /// Album `a`'s songs in their order as the offline index holds them: when it holds as many as the
+    /// server says the album has, or, with `any`, those it has. None without an index of a server's library.
+    fn album_indexed(&self, a: &Album, any: bool) -> Option<Vec<Song>> {
+        if !self.core.rules().indexed || self.core.owns_local_files() {
+            return None;
+        }
+        let Page::AlbumPage { v } = self.indexed_page(&Read::AlbumById { id: a.id.clone() }).ok()?? else { return None };
+        (any || !v.songs.is_empty() && v.songs.len() == a.song_count as usize).then_some(v.songs)
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// A radio from song `id`: the song, then songs drawn near it ([`Client::near`]): one by each artist
@@ -150,10 +162,26 @@ impl Client {
 
     /// The library songs of `albums` in order, skipping provider and unreadable albums.
     pub async fn artist_songs(&self, albums: Vec<Album>) -> Vec<Song> {
-        let reads = albums.into_iter().filter(|a| !a.is_provider()).map(|a| self.cached_or_fetched(Read::AlbumById { id: a.id }));
+        // Nothing more is asked of a server that can't be reached: the index has what it has.
+        let away = std::sync::atomic::AtomicBool::new(false);
+        let (this, away) = (self, &away);
+        let reads = albums.into_iter().filter(|a| !a.is_provider()).map(|a| async move {
+            use std::sync::atomic::Ordering::Relaxed;
+            // An album the index holds whole needs no server: an artist with forty would wait for forty.
+            if let Some(songs) = this.album_indexed(&a, false) {
+                return songs;
+            }
+            if !away.load(Relaxed) {
+                match this.cached_or_fetched(Read::AlbumById { id: a.id.clone() }).await {
+                    Ok(page) => return page.map(Page::songs).unwrap_or_default(),
+                    Err(e) => away.fetch_or(e.unserved(), Relaxed),
+                };
+            }
+            this.album_indexed(&a, true).unwrap_or_default()
+        });
         // A few at a time: an artist can have dozens of albums.
-        let pages: Vec<_> = futures_util::stream::iter(reads).buffered(4).collect().await;
-        let mut songs: Vec<Song> = pages.into_iter().filter_map(|p| p.ok().flatten()).flat_map(Page::songs).collect();
+        let pages: Vec<Vec<Song>> = futures_util::stream::iter(reads).buffered(4).collect().await;
+        let mut songs: Vec<Song> = pages.into_iter().flatten().collect();
         songs.retain(|s| !s.is_provider());
         songs
     }

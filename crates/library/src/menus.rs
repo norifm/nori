@@ -232,17 +232,20 @@ pub struct SleepChoice {
     pub songs: u32,
 }
 
-/// The sleep timer's choices, "Off" first while one is running.
+/// The sleep timer's choices, "Off" first while one is running. With the music `elsewhere`, on another device,
+/// only the times: the songs that end there are not counted here.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn sleep_choices(running: bool) -> Vec<SleepChoice> {
+pub fn sleep_choices(running: bool, elsewhere: bool) -> Vec<SleepChoice> {
     let c = |minutes, end_of_track, songs| SleepChoice { minutes, end_of_track, songs };
     let mut out = Vec::with_capacity(10);
     if running {
         out.push(c(0, false, 0));
     }
     out.extend([15, 30, 45, 60].map(|m| c(m, false, 0)));
-    out.push(c(0, true, 0));
-    out.extend([2, 3, 5, 10].map(|n| c(0, false, n)));
+    if !elsewhere {
+        out.push(c(0, true, 0));
+        out.extend([2, 3, 5, 10].map(|n| c(0, false, n)));
+    }
     out
 }
 
@@ -986,10 +989,11 @@ mod tests {
     #[test]
     fn sleep_offers_off_only_while_running() {
         let off = SleepChoice { minutes: 0, end_of_track: false, songs: 0 };
-        let (running, idle) = (sleep_choices(true), sleep_choices(false));
+        let (running, idle) = (sleep_choices(true, false), sleep_choices(false, false));
         assert_eq!(running[0], off);
         assert_eq!(running[1..], idle);
         assert!(!idle.contains(&off));
+        assert_eq!(sleep_choices(false, true), idle[..4], "another device's songs are not counted here");
     }
 
     #[test]

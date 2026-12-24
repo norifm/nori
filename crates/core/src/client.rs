@@ -22,17 +22,21 @@ pub struct Client {
     pub(crate) profile: RwLock<NetProfile>,
     /// Requests go to the profile's second address (stream quality is capped then).
     pub(crate) second: AtomicBool,
-    /// This device's networks when requests moved to the second address: once they are others, the first
-    /// is tried again.
-    pub(crate) second_on: parking_lot::Mutex<Vec<nori_remote::lan::Net>>,
+    /// This device's networks when the address was last chosen ([`Client::choose_address`]): once they are
+    /// others it is chosen again. None before the first request.
+    pub(crate) chosen_on: parking_lot::Mutex<Option<Vec<nori_remote::lan::Net>>>,
+    /// Held while an address is chosen: the requests of an opening page wait for one choice.
+    pub(crate) choosing: futures_util::lock::Mutex<()>,
     /// This device's networks ([`crate::remote::own_nets`]).
-    pub(crate) nets: fn() -> Vec<nori_remote::lan::Net>,
+    pub(crate) nets: parking_lot::Mutex<fn() -> Vec<nori_remote::lan::Net>>,
     /// State shared between lyrics lookups (failing services, YouTube matches).
     pub(crate) lyrics: nori_lyrics::services::LyricsMemory,
     pub(crate) prefetch: parking_lot::Mutex<crate::race::Prefetch>,
     /// A replay of the queued writes is running; a second one would send them twice. Queuing a write and
     /// a replay finding nothing left happen under it, so a write queued as a replay ends is never left.
     pub(crate) replaying: parking_lot::Mutex<bool>,
+    /// Held by an edit of a playlist's row until the server has it: the next is made in the list it leaves.
+    pub(crate) row_edits: futures_util::lock::Mutex<()>,
     /// Queued writes dropped unsent since this client opened.
     pub(crate) dropped: AtomicU32,
     /// The car's folders last listed, for their later pages and the list a picked row plays (car.rs).
@@ -50,8 +54,15 @@ pub struct Client {
     pub(crate) favourites_missed: parking_lot::Mutex<Vec<Option<String>>>,
     /// A sync of the offline index is running ([`Client::sync_library`]); [`Client::sync_due`] waits for it.
     pub(crate) syncing: AtomicBool,
+    /// This source's library was found changed since its index's last sync, and is read at the next.
+    pub(crate) sync_wanted: AtomicBool,
+    /// The user asked for what is new ([`Client::sync_asked`]): the next automatic sync reads the servers
+    /// found changed on any network.
+    pub(crate) sync_asked: AtomicBool,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
+    /// This client, for work that goes on after the call that started it ([`Client::read_soon`]).
+    pub(crate) me: std::sync::Weak<Client>,
     /// Told the profile's second address, so covers are keyed alike through both.
     pub(crate) covers: Arc<crate::covers::CoverNet>,
 }
@@ -127,7 +138,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new(Client { core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), second_on: Default::default(), nets: crate::remote::own_nets, lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.
@@ -136,6 +147,7 @@ impl Client {
             self.covers.alike(&profile.url, &profile.alt_url);
         }
         *self.profile.write() = profile;
+        *self.chosen_on.lock() = None;
     }
 
     /// Whether requests go to the second address.
@@ -143,15 +155,16 @@ impl Client {
         self.second.load(Ordering::Relaxed)
     }
 
-    /// Evicts kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`]),
-    /// here and in each of a group's members, which keep the pages a group shows: a manual refresh.
+    /// Makes the kept pages whose key starts with one of `prefixes` ([`crate::browse::home_refresh_drops`])
+    /// old, a random draw's too, here and in each of a group's members, which keep the pages a group shows:
+    /// a manual refresh. They show until the source answers, and stay when it can't be reached.
     pub fn drop_cached(&self, prefixes: Vec<String>) -> NetResult<()> {
         let members = self.core.others();
-        for p in prefixes {
+        for p in &prefixes {
             for (_, c) in &members {
-                c.core.cache_evict(p.clone())?;
+                c.core.cache_over(p)?;
             }
-            self.core.cache_evict(p)?;
+            self.core.cache_over(p)?;
         }
         Ok(())
     }
@@ -301,6 +314,8 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::default());
         let c = Client::new(core, fake.clone(), Default::default());
         c.set_profile(profile);
+        // As after its first request: no ping before a test's own.
+        *c.chosen_on.lock() = Some((c.nets.lock())());
         (c, fake)
     }
 

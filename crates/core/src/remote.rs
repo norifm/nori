@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use futures_util::future::{select, Either};
 use nori_tasks::{Notify, Tasks};
@@ -64,7 +65,7 @@ const ENTRIES_BEFORE: usize = 10;
 const ENTRIES_AFTER: usize = 40;
 
 /// Songs a controller asks for at a time beyond that window, and the most a device answers with.
-const PAGE: u32 = 100;
+const PAGE: u32 = 200;
 const PAGE_MAX: u32 = 200;
 
 /// Back this far into a song, a controller's previous restarts it rather than going to the song before
@@ -111,6 +112,8 @@ const SWITCH_WAIT_US: i64 = 20_000_000;
 /// How long a command sent to the mirrored device shows as foreseen while the device does not say it
 /// carried it out: an older device never says, and one that could not hear it falls back to its state.
 const FORESEEN_US: i64 = 3_000_000;
+/// Pages of a mirrored queue asked for in vain before no more are, until the queue changes.
+const PAGES_LOST: u8 = 3;
 
 /// How long a device whose connection to the group's room ended, or every device when this one's did,
 /// stays listed as last heard, µs. A reconnect takes from under a second to a few (crates/sync's link
@@ -257,6 +260,50 @@ fn reached(own: &[CastOutput], devices: &[RemoteDevice], active: Option<&str>) -
     out
 }
 
+/// A mirrored queue's rows, shared by everything that reads them.
+#[derive(Debug, Clone)]
+pub struct MirrorRows(Arc<[MirrorRow]>);
+
+impl std::ops::Deref for MirrorRows {
+    type Target = [MirrorRow];
+
+    fn deref(&self) -> &[MirrorRow] {
+        &self.0
+    }
+}
+
+impl PartialEq for MirrorRows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl From<Vec<MirrorRow>> for MirrorRows {
+    fn from(rows: Vec<MirrorRow>) -> Self {
+        MirrorRows(rows.into())
+    }
+}
+
+impl Remote {
+    /// [`Remote::active`] with the queue's rows apart, shared by every reader rather than copied.
+    pub fn mirrored(&self) -> Option<(Mirror, MirrorRows)> {
+        let mut i = self.inner.lock();
+        let id = i.active.mirror()?.id.clone();
+        let (name, kind) = i.who(&id)?;
+        let refused = i.refused.get(&id).copied();
+        i.active.mirror_mut()?.view(name, kind, refused)
+    }
+}
+
+impl MirrorRows {
+    /// Rows built just now, with their number for [`Mirror::rows_rev`].
+    fn made<'a>(entries: impl Iterator<Item = &'a Entry>) -> (MirrorRows, u64) {
+        static MADE: AtomicU64 = AtomicU64::new(1);
+        let rows: Vec<MirrorRow> = entries.map(|e| MirrorRow { index: e.index, song: e.song() }).collect();
+        (rows.into(), MADE.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// The account's active device while it is another one: what this device mirrors in its own player.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -264,8 +311,13 @@ pub struct Mirror {
     pub id: String,
     pub name: String,
     pub kind: DeviceKind,
-    /// The queue in play order, as far as it is known here: the whole of it once its pages are in.
+    /// The queue in play order, as far as it is known here: the whole of it once its pages are in, and
+    /// until then the whole it had before an edit. Empty from [`Remote::mirrored`], which shares them.
     pub rows: Vec<MirrorRow>,
+    /// Another number whenever the rows are others ([`Remote::active_since`]).
+    pub rows_rev: u64,
+    /// The page its queue was started from; None if unknown.
+    pub page: Option<nori_model::PageOrigin>,
     /// The row playing.
     pub at: Option<u32>,
     /// Songs in the device's queue.
@@ -278,6 +330,8 @@ pub struct Mirror {
     pub mix_out: Option<wire::MixRange>,
     /// Where the song was at `at_us`; it runs on at `rate` from there while `playing`.
     pub position_ms: i64,
+    /// How long the song playing is, s (0 unknown).
+    pub duration: u32,
     /// Song ms per real ms there; zero while paused or waiting for audio.
     pub rate: f64,
     /// When the device's listener heard `position_ms`, on this device's clock (`nori_remote::clock::now_us`,
@@ -310,11 +364,15 @@ fn skips(at: Option<u32>, rows: u32, len: u32, repeat: u8) -> (Option<u32>, Opti
 }
 
 impl Mirror {
+    /// This with its queue's rows.
+    fn with(self, rows: &[MirrorRow]) -> Mirror {
+        Mirror { rows: rows.to_vec(), ..self }
+    }
+
     /// Where the song is at `now_us` on this device's clock, within the song.
     pub fn position_at(&self, now_us: i64) -> i64 {
         let pace = if self.playing { self.rate } else { 0.0 };
-        let duration = self.at.and_then(|a| self.rows.get(a as usize)).map_or(0, |r| r.song.duration);
-        nori_remote::run_on(self.position_ms, (now_us - self.at_us) as f64 / 1000.0, pace, duration)
+        nori_remote::run_on(self.position_ms, (now_us - self.at_us) as f64 / 1000.0, pace, self.duration)
     }
 
     /// Where the song is now: what the device's listener hears at this moment.
@@ -848,8 +906,20 @@ struct Mirrored {
     offset: Option<i64>,
     /// The queue by turn, at `shown`'s revision, as its pages arrive.
     pages: Vec<Option<Entry>>,
-    /// The turn the page asked for and not answered yet starts at.
-    asking: Option<u32>,
+    /// Goes up with every change of `pages` or `before`.
+    pages_rev: u64,
+    /// The last whole queue known and its revision, shown while the pages of a newer one come.
+    before: Option<(u64, Vec<Entry>)>,
+    /// The rows last built for [`Mirrored::view`], and what they were built of.
+    built: Option<Built>,
+    /// The turn the page asked for and not answered yet starts at, until when it is waited for (this
+    /// device's clock), and how many went without an answer before it.
+    asking: Option<(u32, i64)>,
+    lost: u8,
+    /// The last song this device took out: by which command, the queue's revision then and its list index.
+    removed: Option<(u64, u64, u32)>,
+    /// Presses on rows of `before` whose songs the newer queue is not known to have yet, oldest first.
+    held: Vec<Held>,
     /// Songs this device removed there, and the list index each had, for [`Remote::put_back`].
     taken: Vec<(Song, u32)>,
     /// This device cleared the queue there, for [`Remote::put_back_cleared`].
@@ -859,6 +929,27 @@ struct Mirrored {
     /// Its state (instance, seq) when playback was handed to it: a hand-off said in that state or an
     /// older one came before, and is not followed.
     handed_at: Option<(Option<u64>, u64)>,
+}
+
+/// A press on a row of a mirrored queue from before an edit, waiting for the queue after it.
+struct Held {
+    id: u64,
+    op: Op,
+    /// The rows it names, as they were then.
+    row: Entry,
+    to: Option<Entry>,
+    /// Their songs stood once in that queue: the first found in the newer one is the one meant.
+    once: bool,
+}
+
+/// A mirrored queue's rows as built from `window` (the state's entries) and the pages as of `pages_rev`.
+struct Built {
+    rows: MirrorRows,
+    rows_rev: u64,
+    /// The queue's revision the rows' list indexes are of.
+    rev: u64,
+    pages_rev: u64,
+    window: Vec<Entry>,
 }
 
 /// What is known of the mirrored device's own state.
@@ -924,7 +1015,7 @@ fn song_at(state: &DeviceState) -> Option<&str> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), asking: None, taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), pages_rev: 0, before: None, built: None, asking: None, lost: 0, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
     }
 
     /// A state arrived from the device at `at` on this device's clock. `offset` is the difference
@@ -952,7 +1043,11 @@ impl Mirrored {
                 }
                 self.foreseen.clear();
                 self.pages.clear();
+                self.before = None;
+                self.pages_rev += 1;
                 self.asking = None;
+                self.lost = 0;
+                self.removed = None;
                 self.shown = None;
             }
         }
@@ -972,14 +1067,32 @@ impl Mirrored {
         }
         let rev = self.shown.as_ref().map(|s| (s.rev, s.len));
         if rev != Some((state.rev, state.len)) {
-            self.pages = vec![None; state.len as usize];
+            let whole = self.whole();
+            let pages = std::mem::replace(&mut self.pages, vec![None; state.len as usize]);
+            if let (true, Some((rev, _))) = (whole, rev) {
+                let ours = self.removed.filter(|(_, of, _)| *of == rev);
+                let mut rows: Vec<Entry> = pages.into_iter().flatten().collect();
+                if let Some((_, _, index)) = ours {
+                    rows.retain(|e| e.index != index);
+                }
+                let done = ours.is_some_and(|(id, _, _)| state.obeyed.iter().any(|o| o.from == me && o.id >= id));
+                match ours.filter(|_| done && state.rev == rev + 1).and_then(|(_, _, index)| without(&rows, index, state)) {
+                    // Nothing but this device's own removal happened there: the queue is known already.
+                    Some(now) => self.pages = now,
+                    None => self.before = Some((rev, rows)),
+                }
+            }
             self.asking = None;
+            self.lost = 0;
+            self.pages_rev += 1;
         }
         for e in &state.entries {
             if let Some(slot @ None) = self.pages.get_mut(e.turn as usize) {
                 *slot = Some(e.clone());
+                self.pages_rev += 1;
             }
         }
+        self.settle_pages(&state.entries);
         self.offset = offset;
         self.known = Known::Heard { state: state.clone(), arrived: at };
         self.show();
@@ -1022,18 +1135,99 @@ impl Mirrored {
 
     /// Drops a refused command or an unanswered command past its deadline; whether anything shown changed.
     fn forget(&mut self, id: Option<u64>, now: i64) -> bool {
+        if id.is_some() && self.removed.map(|(id, _, _)| id) == id {
+            self.removed = None;
+        }
+        // A page that did not come: the songs around the one playing show meanwhile, which are the queue's now.
+        let lost = self.asking.is_some_and(|(_, until)| until <= now);
+        if lost {
+            self.asking = None;
+            self.lost = self.lost.saturating_add(1);
+            self.before = None;
+            self.pages_rev += 1;
+        }
         let before = self.foreseen.len();
         self.foreseen.retain(|f| Some(f.id) != id && f.until.is_none_or(|until| until > now));
         let changed = self.foreseen.len() != before;
         if changed {
             self.show();
         }
-        changed
+        changed || lost
     }
 
-    /// When the oldest unanswered command expires.
+    /// When the oldest unanswered command or page expires.
     fn foreseen_until(&self) -> Option<i64> {
-        self.foreseen.iter().filter_map(|f| f.until).min()
+        self.foreseen.iter().filter_map(|f| f.until).chain(self.asking.map(|(_, until)| until)).min()
+    }
+
+    /// Row `row` of an earlier queue in the one there is now: the nearest one of its song.
+    fn row_now(&self, row: &Entry) -> Option<u32> {
+        self.pages.iter().flatten().filter(|e| same_song(e, row)).min_by_key(|e| e.turn.abs_diff(row.turn)).map(|e| e.index)
+    }
+
+    /// Press `h` with the row it names, one of a queue from before an edit, as it is now. None while that may
+    /// still be on a page to come, or once it is not there.
+    fn renamed(&self, h: &Held) -> Option<Op> {
+        if !h.once && !self.whole() {
+            return None;
+        }
+        let rev = self.shown.as_ref()?.rev;
+        let index = self.row_now(&h.row)?;
+        Some(match h.op {
+            Op::Jump { .. } => Op::Jump { index, rev },
+            Op::Remove { .. } => Op::Remove { index, rev },
+            Op::Move { .. } => Op::Move { from: index, to: self.row_now(h.to.as_ref()?)?, rev },
+            _ => return None,
+        })
+    }
+
+    /// Press `id`, `op`, for the queue there is now: the rows shown may be the ones from before an edit
+    /// there, whose numbers the device refuses. None when it waits for that queue's pages. A song taken out
+    /// leaves the rows at once.
+    fn placed(&mut self, id: u64, op: Op) -> Option<Op> {
+        let (Op::Jump { index: from, rev } | Op::Remove { index: from, rev } | Op::Move { from, rev, .. }) = op else { return Some(op) };
+        let Some((_, rows)) = self.before.as_ref().filter(|(of, _)| *of == rev) else { return Some(op) };
+        let row = |index: u32| rows.iter().find(|e| e.index == index).cloned();
+        let to = match op { Op::Move { to, .. } => row(to), _ => None };
+        let Some(row) = row(from) else { return Some(op) };
+        let once = [Some(&row), to.as_ref()].into_iter().flatten().all(|named| rows.iter().filter(|e| same_song(e, named)).count() == 1);
+        let removes = matches!(op, Op::Remove { .. });
+        let held = Held { id, op, row, to, once };
+        let now = self.renamed(&held);
+        if let (true, Some((_, rows))) = (removes, &mut self.before) {
+            rows.retain(|e| e.index != from);
+            self.pages_rev += 1;
+        }
+        if now.is_none() {
+            self.held.push(held);
+        }
+        now
+    }
+
+    /// Song `key`'s removal taken back while it is still held: its row stands where it was. False when none is.
+    fn keeps(&mut self, key: &crate::ItemKey) -> bool {
+        let Some(at) = self.held.iter().rposition(|h| matches!(h.op, Op::Remove { .. }) && h.row.id == key.id && h.row.source == key.source) else { return false };
+        let row = self.held.remove(at).row;
+        if let Some((_, rows)) = &mut self.before {
+            let place = rows.partition_point(|e| e.turn < row.turn);
+            rows.insert(place, row);
+            self.pages_rev += 1;
+        }
+        true
+    }
+
+    /// The presses held whose rows are known now, and those whose never will be (None): the queue is whole
+    /// without them, or no more of it comes.
+    fn released(&mut self) -> Vec<(u64, Option<Op>)> {
+        let over = self.before.is_none() && (self.whole() || self.asking.is_none() && self.wanted().is_none());
+        let mut out = Vec::new();
+        for h in std::mem::take(&mut self.held) {
+            match self.renamed(&h) {
+                None if !over => self.held.push(h),
+                op => out.push((h.id, op)),
+            }
+        }
+        out
     }
 
     fn put(&mut self, change: &Change) {
@@ -1071,7 +1265,9 @@ impl Mirrored {
             Change::Repeat(mode) => return st.repeat = mode,
             Change::Volume(percent) => return st.volume = Some(percent),
             Change::Star { ref key, on } => {
-                for e in st.entries.iter_mut().chain(self.pages.iter_mut().flatten()).filter(|e| e.id == key.id && e.source == key.source) {
+                self.pages_rev += 1;
+                let before = self.before.iter_mut().flat_map(|(_, rows)| rows);
+                for e in st.entries.iter_mut().chain(self.pages.iter_mut().flatten()).chain(before).filter(|e| e.id == key.id && e.source == key.source) {
                     e.starred = on;
                 }
                 return;
@@ -1103,41 +1299,79 @@ impl Mirrored {
             return;
         }
         self.asking = None;
+        self.lost = 0;
         for (k, e) in entries.into_iter().enumerate() {
             if let Some(slot) = self.pages.get_mut(from as usize + k) {
                 *slot = Some(e);
             }
         }
+        self.pages_rev += 1;
+        self.settle_pages(&[]);
     }
 
-    /// The page to ask for next: where the first song not known yet is, unless one is being asked for.
+    /// Whether every song of the queue is known at `shown`'s revision.
+    fn whole(&self) -> bool {
+        !self.pages.is_empty() && self.pages.iter().all(Option::is_some)
+    }
+
+    /// Lets go of the queue from before an edit once the newer one is whole, or when it is no longer the
+    /// queue `window` shows part of (another one was started).
+    fn settle_pages(&mut self, window: &[Entry]) {
+        let Some((_, before)) = &self.before else { return };
+        let there = || {
+            let known: HashSet<(&str, Option<&str>)> = before.iter().map(|e| (e.id.as_str(), e.source.as_deref())).collect();
+            window.iter().filter(|e| known.contains(&(e.id.as_str(), e.source.as_deref()))).count()
+        };
+        if self.whole() || (!window.is_empty() && there() * 2 < window.len()) {
+            self.before = None;
+            self.pages_rev += 1;
+        }
+    }
+
+    /// The page to ask for next: where the first song not known yet is, unless one is being asked for, or
+    /// [`PAGES_LOST`] in a row did not come.
     fn wanted(&self) -> Option<u32> {
-        if self.asking.is_some() {
+        if self.asking.is_some() || self.lost >= PAGES_LOST {
             return None;
         }
         self.pages.iter().position(Option::is_none).map(|p| p as u32)
     }
 
     /// The queue in play order: every page once all are in, the published window (newer) over them.
-    fn rows(&self) -> Vec<Entry> {
+    fn rows(&self) -> Vec<&Entry> {
         let Some(st) = &self.shown else { return Vec::new() };
-        if self.pages.is_empty() || self.pages.iter().any(Option::is_none) {
-            return st.entries.clone();
+        if !self.whole() {
+            return st.entries.iter().collect();
         }
-        let mut all: Vec<Entry> = self.pages.iter().flatten().cloned().collect();
+        let mut all: Vec<&Entry> = self.pages.iter().flatten().collect();
         for e in &st.entries {
             if let Some(slot) = all.get_mut(e.turn as usize).filter(|slot| slot.index == e.index) {
-                *slot = e.clone();
+                *slot = e;
             }
         }
         all
+    }
+
+    /// The rows the player shows, their number and the revision their indexes are of: [`Mirrored::rows`],
+    /// or while those are not whole the ones from before the edit. Built again only when they changed.
+    fn rows_shown(&mut self) -> (MirrorRows, u64, u64) {
+        let Some(st) = &self.shown else { return (Vec::new().into(), 0, 0) };
+        if let Some(b) = self.built.as_ref().filter(|b| b.pages_rev == self.pages_rev && b.window == st.entries && (self.before.is_some() || b.rev == st.rev)) {
+            return (b.rows.clone(), b.rows_rev, b.rev);
+        }
+        let (rev, (rows, rows_rev)) = match &self.before {
+            Some((rev, rows)) => (*rev, MirrorRows::made(rows.iter())),
+            None => (st.rev, MirrorRows::made(self.rows().into_iter())),
+        };
+        self.built = Some(Built { rows: rows.clone(), rows_rev, rev, pages_rev: self.pages_rev, window: st.entries.clone() });
+        (rows, rows_rev, rev)
     }
 
     /// Song `key`'s star as [`Mirrored::rows`] has it, without copying them; None when it is not there.
     fn starred(&self, key: &crate::ItemKey) -> Option<bool> {
         let st = self.shown.as_ref()?;
         let is = |e: &&Entry| e.id == key.id && e.source == key.source;
-        if self.pages.is_empty() || self.pages.iter().any(Option::is_none) {
+        if !self.whole() {
             return st.entries.iter().find(is).map(|e| e.starred);
         }
         let newer = |turn: usize, page: &Entry| st.entries.iter().find(|e| e.turn as usize == turn && e.index == page.index);
@@ -1147,12 +1381,15 @@ impl Mirrored {
     /// Command `id`, `op`, as expected: until the player reports it, it is refused, or an unanswered
     /// command expires.
     fn foresee(&mut self, id: u64, op: &Op, here: i64) {
-        let rows = self.rows();
         let at = self.shown_at();
         let Some(st) = &self.shown else { return };
         let now = nori_remote::position_now(st, (here - at) / 1000);
-        let at = rows.iter().position(|e| Some(e.index) == st.index);
-        let to = |k: Option<usize>| k.and_then(|k| rows.get(k)).map(|e| e.index);
+        // The list indexes in play order, as [`Mirrored::rows`] has them.
+        let whole = self.whole();
+        let index_at = |k: usize| if whole { self.pages.get(k)?.as_ref().map(|e| e.index) } else { st.entries.get(k).map(|e| e.index) };
+        let len = if whole { self.pages.len() } else { st.entries.len() };
+        let at = (0..len).find(|&k| index_at(k) == st.index && st.index.is_some());
+        let to = |k: Option<usize>| k.and_then(index_at);
         let place = |index: Option<u32>, ms: i64| Change::Place { index, ms, at: here };
         let change = match *op {
             Op::Play => Change::Playing { playing: true, ms: now, at: here },
@@ -1175,35 +1412,65 @@ impl Mirrored {
         self.foreseen.push(Foreseen { id, until: Some(here + FORESEEN_US), change });
     }
 
-    fn view(&self, name: String, kind: DeviceKind, refused: Option<Refusal>) -> Option<Mirror> {
+    fn view(&mut self, name: String, kind: DeviceKind, refused: Option<Refusal>) -> Option<(Mirror, MirrorRows)> {
+        let (rows, rows_rev, rev) = self.rows_shown();
         let st = self.shown.as_ref()?;
-        let rows = self.rows();
-        let at = rows.iter().position(|e| Some(e.index) == st.index).map(|p| p as u32);
+        let at = if rev == st.rev {
+            rows.iter().position(|r| Some(r.index) == st.index)
+        } else {
+            // From before an edit: the song playing, where it stood closest to where it is now.
+            st.entries.iter().chain(self.pages.iter().flatten()).find(|e| Some(e.index) == st.index).and_then(|now| {
+                rows.iter().enumerate().filter(|(_, r)| r.song.id == now.id && r.song.source == now.source).map(|(k, _)| k).min_by_key(|k| k.abs_diff(now.turn as usize))
+            })
+        };
+        let at = at.map(|p| p as u32);
         let (next, previous) = skips(at, rows.len() as u32, st.len, st.repeat);
-        Some(Mirror {
+        let duration = at.and_then(|a| rows.get(a as usize)).map_or(0, |r| r.song.duration);
+        let mirror = Mirror {
             id: self.id.clone(),
             name,
             kind,
             at,
             next,
             previous,
-            rows: rows.iter().map(|e| MirrorRow { index: e.index, song: e.song() }).collect(),
+            rows: Vec::new(),
+            rows_rev,
+            page: st.page.clone(),
             len: st.len,
-            rev: st.rev,
+            rev,
             playing: st.playing,
             buffering: st.buffering,
 
             mixing: st.mixing,
             mix_out: st.mix_out,
             position_ms: st.position_ms,
+            duration,
             rate: nori_remote::pace(st),
             at_us: self.shown_at(),
             shuffle: st.shuffle,
             repeat: st.repeat,
             volume: st.volume,
             refused,
-        })
+        };
+        Some((mirror, rows))
     }
+}
+
+/// Whether `a` and `b` are the same song.
+fn same_song(a: &Entry, b: &Entry) -> bool {
+    a.id == b.id && a.source == b.source
+}
+
+/// A queue's pages after this device alone took out the song at list index `index`: `rows` are the others as
+/// they were before. None when `state`'s part of the queue says something else happened there too.
+fn without(rows: &[Entry], index: u32, state: &DeviceState) -> Option<Vec<Option<Entry>>> {
+    if rows.len() != state.len as usize {
+        return None;
+    }
+    let shifted = |(turn, e): (usize, &Entry)| Some(Entry { index: e.index - u32::from(e.index > index), turn: turn as u32, ..e.clone() });
+    let now: Vec<Option<Entry>> = rows.iter().enumerate().map(shifted).collect();
+    let same = |e: &Entry| now.get(e.turn as usize).and_then(Option::as_ref).is_some_and(|n| n.index == e.index && n.id == e.id && n.source == e.source);
+    state.entries.iter().all(same).then_some(now)
 }
 
 /// How a device becomes the active one.
@@ -2436,10 +2703,13 @@ impl Remote {
     /// The account's active device while it is another one, as this device mirrors it; None while this
     /// one is the active device.
     pub fn active(&self) -> Option<Mirror> {
-        let i = self.inner.lock();
-        let m = i.active.mirror()?;
-        let (name, kind) = i.who(&m.id)?;
-        m.view(name, kind, i.refused.get(&m.id).copied())
+        self.mirrored().map(|(m, rows)| m.with(&rows))
+    }
+
+    /// [`Remote::active`] for a reader that holds the rows numbered `rows_rev`: without them while they are
+    /// the same ones.
+    pub fn active_since(&self, rows_rev: u64) -> Option<Mirror> {
+        self.mirrored().map(|(m, rows)| if m.rows_rev == rows_rev { m } else { m.with(&rows) })
     }
 
     /// Whether [`Remote::active`] has a device, without building its mirror.
@@ -2537,6 +2807,11 @@ impl Remote {
         let taken = {
             let mut i = self.inner.lock();
             let Some(m) = i.active.mirror_mut().filter(|m| m.id == device) else { return false };
+            if m.keeps(&key) {
+                drop(i);
+                self.shown.changed();
+                return true;
+            }
             let Some(at) = m.taken.iter().rposition(|(s, _)| crate::Keyed::is(s, &key)) else { return false };
             m.taken.remove(at)
         };
@@ -2563,7 +2838,7 @@ impl Remote {
     /// (that device stars it in the song's source and shows it), so the source hears it once. False when
     /// this device stars it itself: nothing is mirrored, or the song is not in that queue.
     pub fn star_where_playing(self: Arc<Self>, key: crate::ItemKey, on: bool) -> bool {
-        let device = self.inner.lock().active.mirror().filter(|m| m.rows().iter().any(|e| e.id == key.id && e.source == key.source)).map(|m| m.id.clone());
+        let device = self.inner.lock().active.mirror().filter(|m| m.starred(&key).is_some()).map(|m| m.id.clone());
         let Some(device) = device else { return false };
         self.clone().send(device, Op::Star { id: key.id.clone(), on, source: key.source.clone() });
         self.marked(vec![wire::LibraryMark { kind: crate::client::Starrable::Song, id: key.id, on, source: key.source }]);
@@ -2987,6 +3262,8 @@ impl Remote {
             name: host.name.clone(),
             kind: host.kind,
             rows: st.entries.iter().map(|e| MirrorRow { index: e.index, song: e.song() }).collect(),
+            rows_rev: 0,
+            page: None,
             at,
             next,
             previous,
@@ -2998,6 +3275,7 @@ impl Remote {
             mixing: st.mixing,
             mix_out: st.mix_out,
             position_ms: st.position_ms,
+            duration: at.and_then(|a| st.entries.get(a as usize)).map_or(0, |e| e.duration),
             rate: nori_remote::pace(st),
             at_us: i.jam_at(host, self.now()),
             shuffle: st.shuffle,
@@ -3639,6 +3917,8 @@ impl Remote {
                 }
                 let changed = me.inner.lock().active.mirror_mut().is_some_and(|m| m.forget(None, me.now()));
                 if changed {
+                    // A page that did not come is asked for again.
+                    me.follow_active();
                     me.shown.changed();
                 }
             }
@@ -4576,6 +4856,8 @@ impl Remote {
             self.keep_polling();
         }
         let mut page = None;
+        let mut pressed = Vec::new();
+        let mut gone = None;
         let mut liked = Vec::new();
         let next = {
             let mut i = self.inner.lock();
@@ -4610,8 +4892,14 @@ impl Remote {
             };
             if moved.is_none() {
                 if let Some(from) = m.wanted() {
-                    m.asking = Some(from);
-                    page = Some((id, from));
+                    m.asking = Some((from, self.now() + FORESEEN_US));
+                    page = Some((id.clone(), from));
+                }
+                for (press, op) in m.released() {
+                    match op {
+                        Some(op) => pressed.push((press, id.clone(), op)),
+                        None => gone = Some(id.clone()),
+                    }
                 }
             }
             moved
@@ -4622,6 +4910,14 @@ impl Remote {
         }
         if let Some((id, from)) = page {
             self.clone().send(id, Op::Page { from, count: PAGE });
+        }
+        for (press, id, op) in pressed {
+            self.clone().command(press, id, op);
+        }
+        // Last: a command sent takes the refusal before it away.
+        if let Some(id) = gone {
+            self.inner.lock().refused.insert(id, Refusal::Stale);
+            self.shown.changed();
         }
     }
 
@@ -4850,12 +5146,23 @@ impl Remote {
         crate::providers::hosted::remote_art(&self.client.core, &song.source, crate::db::ItemKind::Song, &song.id, &mut song.cover_art);
     }
 
+    /// How many bytes of songs reach another device in one command ([`fitted`]).
+    fn songs_most(&self) -> usize {
+        if self.sync_clock().is_some() { SONGS_MOST } else { SONGS_MOST_AT_DOOR }
+    }
+
     /// Sends `op` to device `device` as command `id`.
     fn command(self: Arc<Self>, id: u64, device: String, op: Op) {
+        let placed = match self.inner.lock().active.mirror_mut().filter(|m| m.id == device) {
+            Some(m) => m.placed(id, op),
+            None => Some(op),
+        };
+        let Some(op) = placed else { return self.shown.changed() };
         // Foreseen as named here, sent as the device names it.
         let mut sent = op.clone();
         each_song(&mut sent, |s| self.prepare_song(s));
         if let Some(n) = self.naming() { sent = n.out_op(sent); }
+        sent = fitted(sent, self.songs_most());
         if let Op::Add { songs, .. } | Op::Replace { songs, .. } = &sent {
             if self.refuse_other_source(&device) || self.refuse_sources_songs(&device, songs) {
                 return;
@@ -4866,10 +5173,10 @@ impl Remote {
             let mut i = self.inner.lock();
             if let Some(m) = i.active.mirror_mut().filter(|m| m.id == device) {
                 match op {
-                    Op::Remove { index, .. } => {
-                        if let Some(e) = m.rows().into_iter().find(|e| e.index == index) {
-                            m.taken.push((e.song(), index));
-                        }
+                    Op::Remove { index, rev } => {
+                        let song = m.pages.iter().flatten().find(|e| e.index == index).map(Entry::song);
+                        m.taken.extend(song.map(|s| (s, index)));
+                        m.removed = Some((id, rev, index));
                     }
                     Op::Clear => m.cleared = true,
                     _ => {}
@@ -5050,6 +5357,7 @@ impl Remote {
         let session = &self.client.core.session;
         // A weighted shuffle's list is already in play order: shown shuffled, it goes as that order.
         let (ids, index, order, shuffle, repeat) = session.playlist(|p| (p.ids().to_vec(), p.current(), p.lit().then(|| p.play_order().map(|i| i as u32).collect()), p.lit(), p.repeat()));
+        let mut marks = session.marks();
         let Some(current) = index else { return Ok(()) };
         let naming = self.naming();
         let songs: Vec<Song> = ids
@@ -5092,7 +5400,11 @@ impl Remote {
                 .any(|m| m.id == to && m.state.as_ref().is_some_and(|s| s.listen_handoff))
         };
         let listen = accepts_listen.then(|| session.hand_listen(self.now() / 1_000)).flatten();
-        let op = Op::Replace { songs, index, position_ms, play: playing, order, shuffle, repeat, transfer, listen, mix };
+        if let (Some(n), Some(page)) = (&naming, &mut marks.origin) {
+            n.page(page, Naming::out_source);
+        }
+        let op = Op::Replace { songs, index, position_ms, play: playing, order, shuffle, repeat, transfer, listen, mix, marks: Some(marks) };
+        let op = fitted(op, self.songs_most());
         let id = self.next_id();
         let command = Body::Command { id, op: Box::new(op) };
         if to == from {
@@ -5186,6 +5498,7 @@ impl Remote {
             library_sources: Vec::new(),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
+            page: self.client.core.session.origin(),
         };
         let now = self.now();
         st.position_ms = nori_remote::position_now(&st, i.since_played_ms(now));
@@ -5680,7 +5993,7 @@ fn songs_of_guest_state(s: &mut DeviceState) {
 
 fn entry_of_guest(e: &mut Entry) {
     let song = crate::providers::hosted::guest_song(e.song());
-    (e.id, e.album_id, e.artist_id, e.source) = (song.id, song.album_id, song.artist_id, None);
+    (e.id, e.album_id, e.artist_id, e.artists, e.source) = (song.id, song.album_id, song.artist_id, song.artists, None);
 }
 
 /// A jam guest's command with the songs it names of their sources here ([`hosted::host_song`]).
@@ -5688,7 +6001,10 @@ fn songs_of_host(op: Op) -> Op {
     let host = |songs: Vec<Song>| songs.into_iter().map(crate::providers::hosted::host_song).collect();
     match op {
         Op::Add { songs, next } => Op::Add { songs: host(songs), next },
-        Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix } => Op::Replace { songs: host(songs), index, position_ms, play, order, shuffle, repeat, transfer, listen, mix },
+        // A page of the guest's is none of the host's.
+        Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks: _ } => {
+            Op::Replace { songs: host(songs), index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks: None }
+        }
         Op::Restore { song, index } => Op::Restore { song: crate::providers::hosted::host_song(song), index },
         Op::Request { song } => Op::Request { song: crate::providers::hosted::host_song(song) },
         op => op,
@@ -5735,6 +6051,13 @@ impl Naming {
         Self::art(&mut song.cover_art, &song.source);
     }
 
+    /// Names the source of the item `page` is of. A page of no one item keeps having none.
+    fn page(&self, page: &mut nori_model::PageOrigin, rename: fn(&Self, &mut Option<String>)) {
+        if page.source.is_some() || page.kind.of_item() {
+            rename(self, &mut page.source);
+        }
+    }
+
     fn out_song(&self, song: &mut Song) {
         self.song(song, Self::out_source);
     }
@@ -5758,6 +6081,11 @@ impl Naming {
         each_song(&mut op, |s| self.song(s, rename));
         match &mut op {
             Op::Star { source, .. } => rename(self, source),
+            Op::Replace { marks: Some(marks), .. } => {
+                if let Some(page) = &mut marks.origin {
+                    self.page(page, rename);
+                }
+            }
             Op::LibraryMarks { marks } => marks.iter_mut().for_each(|m| rename(self, &mut m.source)),
             _ => {}
         }
@@ -5790,6 +6118,9 @@ impl Naming {
             entry.source = entry.source.as_ref().and_then(published);
             Self::art(&mut entry.cover_art, &entry.source);
         }
+        if let Some(page) = &mut state.page {
+            page.source = page.source.as_ref().and_then(published);
+        }
         state
     }
 
@@ -5800,6 +6131,12 @@ impl Naming {
             }
         }
         self.in_entries(&mut state.entries);
+        if let Some(page) = &mut state.page {
+            if let Some(source) = state.sources.iter().find(|s| s.source == page.source && (page.source.is_some() || page.kind.of_item())) {
+                page.source = Some(source.shared.clone());
+            }
+            self.page(page, Naming::in_source);
+        }
     }
 
     /// The queues the account's other devices listed in `a`, as their songs are here.
@@ -5812,6 +6149,49 @@ impl Naming {
                 self.in_entries(entries);
             }
         }
+    }
+}
+
+/// The most bytes of songs one command carries: what the sync server passes on, and a device's door
+/// takes, with room for the rest of it.
+const SONGS_MOST: usize = 3 << 20;
+const SONGS_MOST_AT_DOOR: usize = 900 << 10;
+/// A queue this long fits whatever its songs say.
+const SONGS_FIT: usize = 200;
+
+/// `op` with no more songs than fit in `most` bytes, or the other device never gets it: of a queue the song
+/// it starts at, those after it in play order, then those closest before it.
+fn fitted(op: Op, most: usize) -> Op {
+    let size = |s: &Song| serde_json::to_vec(s).map_or(0, |t| t.len() + 1);
+    match op {
+        Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks } if songs.len() > SONGS_FIT => {
+            let sizes: Vec<usize> = songs.iter().map(size).collect();
+            let mut kept = vec![true; songs.len()];
+            if sizes.iter().sum::<usize>() > most {
+                kept.fill(false);
+                let turns: Vec<usize> = order.as_ref().map_or_else(|| (0..songs.len()).collect(), |o| o.iter().map(|&i| i as usize).collect());
+                let at = turns.iter().position(|&i| i == index as usize).unwrap_or(0);
+                let mut left = most;
+                for &i in turns[at..].iter().chain(turns[..at].iter().rev()) {
+                    let Some(rest) = sizes.get(i).and_then(|&n| left.checked_sub(n)) else { break };
+                    (left, kept[i]) = (rest, true);
+                }
+            }
+            let marked = marks.is_some();
+            let marks = marks.unwrap_or_default();
+            let q = crate::queue_of(crate::PlayQueue { songs, index, position_ms: 0, origin: marks.origin, order, repeat, queued: marks.queued, auto: marks.auto }, kept);
+            let marks = marked.then_some(nori_model::QueueMarks { origin: q.origin, queued: q.queued, auto: q.auto });
+            // A mix is out of the song it starts at.
+            let mix = mix.map(|m| Mix { from: q.index, ..m });
+            Op::Replace { songs: q.songs, index: q.index, position_ms, play, order: q.order, shuffle, repeat, transfer, listen, mix, marks }
+        }
+        Op::Add { mut songs, next } if songs.len() > SONGS_FIT => {
+            let mut left = most;
+            let fit = songs.iter().take_while(|s| left.checked_sub(size(s)).map(|rest| left = rest).is_some()).count();
+            songs.truncate(fit);
+            Op::Add { songs, next }
+        }
+        op => op,
     }
 }
 
@@ -5882,7 +6262,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, packed_library_max, library_sources, outputs, lyrics } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, packed_library_max, library_sources, outputs, lyrics, page } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -5915,6 +6295,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *outputs == now.outputs
         && *entries == now.entries
         && *lyrics == now.lyrics
+        && *page == now.page
 }
 
 /// Whether jam state `now` is `last` with only its mix's position run on, `ran(rate)` ms at the mix's rate.
@@ -5961,7 +6342,8 @@ mod tests {
     fn a_lan_guest_names_its_group_hosts_songs_by_member() {
         use nori_remote::wire::{Answer, DeviceState, Entry, Member, Op, Room};
         use nori_remote::wire::{JamLyrics, JamState};
-        let entry = Entry { id: "1".into(), album_id: Some("al".into()), source: Some("a".into()), ..Default::default() };
+        let credit = |id: &str| nori_model::ArtistRef { id: id.into(), name: "A".into() };
+        let entry = Entry { id: "1".into(), album_id: Some("al".into()), artists: vec![credit("x"), credit("y"), credit("")], source: Some("a".into()), ..Default::default() };
         let jam = JamState { lyrics: Some(JamLyrics { song: "1".into(), service: "lrclib".into() }), ..Default::default() };
         let state = DeviceState { entries: vec![entry], index: Some(0), jam: Some(jam), ..Default::default() };
         let mut heard = Answer { rooms: vec![Room { members: vec![Member { state: Some(state), ..Default::default() }], ..Default::default() }], ..Default::default() };
@@ -5969,9 +6351,11 @@ mod tests {
         let state = heard.rooms[0].members[0].state.as_ref().expect("its state");
         let guest = state.entries[0].song();
         assert_eq!((guest.id.as_str(), guest.album_id.as_deref(), guest.source.as_deref()), ("1\u{1f}a", Some("al\u{1f}a"), None));
+        assert_eq!(guest.artists, [credit("x\u{1f}a"), credit("y\u{1f}a"), credit("")], "each artist opens at its member");
         assert_eq!(state.jam.as_ref().and_then(|j| j.lyrics.as_ref()).map(|l| l.song.as_str()), Some("1\u{1f}a"), "the lyrics of the song it plays");
         let Op::Add { songs, .. } = super::songs_of_host(Op::Add { songs: vec![guest], next: false }) else { panic!("an add") };
         assert_eq!(songs.iter().map(|s| (s.id.as_str(), s.album_id.as_deref(), s.source.as_deref())).collect::<Vec<_>>(), [("1", Some("al"), Some("a"))]);
+        assert_eq!(songs[0].artists, [credit("x"), credit("y"), credit("")]);
     }
 
     #[test]
@@ -6045,7 +6429,7 @@ mod tests {
 
     #[test]
     fn the_players_controls_become_the_devices_commands() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
         let pressed = [
             (Press::Toggle, Some(Op::Pause)),
             (Press::Play, Some(Op::Play)),
@@ -6069,7 +6453,7 @@ mod tests {
 
     #[test]
     fn a_bluetooth_play_or_pause_leaves_the_device_playing_and_its_skips_reach_it() {
-        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
+        let m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, duration: 0, at: None, len: 3, rev: 7, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: Some(40), refused: None };
         // press: from this device, from Bluetooth
         let table = [
             (Press::Pause, Some(Op::Pause), None),
@@ -6086,7 +6470,7 @@ mod tests {
 
     #[test]
     fn a_volume_key_steps_the_devices_volume_by_fives_within_its_range() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_key(true), None, "a volume the device does not offer");
         // volume now: up, down
         let table = [(40, 45, 35), (42, 45, 40), (98, 100, 95), (100, 100, 95), (3, 5, 0), (0, 5, 0)];
@@ -6098,7 +6482,7 @@ mod tests {
 
     #[test]
     fn a_system_volume_panel_sees_the_devices_volume_one_key_step_a_notch() {
-        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
+        let mut m = Mirror { id: "desk".into(), name: "Desk".into(), kind: DeviceKind::Desktop, rows: Vec::new(), rows_rev: 0, page: None, duration: 0, at: None, len: 0, rev: 0, playing: true, buffering: false, mixing: false, mix_out: None, position_ms: 0, rate: 1.0, at_us: 0, shuffle: false, repeat: 0, next: None, previous: None, volume: None, refused: None };
         assert_eq!(m.volume_step(), None, "a volume the device does not offer");
         // volume now: the notch shown, the volume of the notch above
         for (now, step, above) in [(0, 0, 5), (2, 0, 5), (3, 1, 10), (45, 9, 50), (47, 9, 50), (100, 20, 100)] {
@@ -6138,8 +6522,8 @@ mod tests {
 
     #[test]
     fn a_library_on_the_previous_network_is_unavailable_as_soon_as_the_relay_route_goes() {
-        let (mut client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
-        Arc::get_mut(&mut client).unwrap().nets = || vec![lan::Net { ip: [10, 0, 0, 2].into(), prefix: 24 }];
+        let (client, _) = crate::client::tests::client(crate::client::NetProfile { url: "http://test".into(), ..Default::default() });
+        *client.nets.lock() = || vec![lan::Net { ip: [10, 0, 0, 2].into(), prefix: 24 }];
         let remote = Remote::new(client, RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone }, Arc::new(Quiet), Arc::new(Quiet), None, None);
         {
             let mut i = remote.inner.lock();
@@ -6601,6 +6985,102 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_too_long_to_send_goes_as_the_part_around_its_song() {
+        let songs: Vec<Song> = (0..1_000).map(|n| Song { id: format!("s{n}"), title: "t".repeat(100), ..Default::default() }).collect();
+        let one = serde_json::to_vec(&songs[999]).unwrap().len() + 1;
+        let replace = |order: Option<Vec<u32>>, index: u32| Op::Replace {
+            shuffle: order.is_some(), songs: songs.clone(), index, position_ms: 7, play: true, order, repeat: 0, transfer: None, listen: None, mix: None,
+            marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], origin: None }),
+        };
+        assert_eq!(fitted(replace(None, 950), usize::MAX), replace(None, 950), "one that fits goes whole");
+        let Op::Replace { songs: sent, index, position_ms: 7, marks: Some(marks), .. } = fitted(replace(None, 950), one * 100) else { panic!() };
+        assert_eq!((sent[index as usize].id.as_str(), sent.last().unwrap().id.as_str()), ("s950", "s999"), "all that is still to come");
+        assert!((100..=102).contains(&sent.len()) && sent[0].id == format!("s{}", 1_000 - sent.len()));
+        assert_eq!((marks.queued, marks.auto), (vec![index + 1], vec![index + 49]));
+        // Shuffled: by turn, not by place.
+        let order: Vec<u32> = (0..1_000).rev().collect();
+        let Op::Replace { songs: sent, index, order: Some(order), .. } = fitted(replace(Some(order), 500), one * 100) else { panic!() };
+        assert_eq!((sent[index as usize].id.as_str(), order.len()), ("s500", sent.len()));
+        assert!(sent.iter().any(|s| s.id == "s405") && !sent.iter().any(|s| s.id == "s501"), "what plays after it, not what played before");
+        let Op::Add { songs: sent, .. } = fitted(Op::Add { songs: songs.clone(), next: false }, one * 10) else { panic!() };
+        assert!((10..=11).contains(&sent.len()) && sent[0].id == "s0");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_whole_queue_shown_until_its_pages_are_in() {
+        let entry = |turn: u32, n: u32| Entry { index: turn, turn, id: format!("s{n}"), ..Default::default() };
+        let entries = |ids: &[u32], turns: Range<usize>| turns.map(|t| entry(t as u32, ids[t])).collect::<Vec<_>>();
+        let ids: Vec<u32> = (0..300).collect();
+        let state = DeviceState { seq: 1, index: Some(0), rev: 1, len: 300, entries: entries(&ids, 0..41), ..Default::default() };
+        let mut m = Mirrored::new("desk".into(), 0);
+        let view = |m: &mut Mirrored| m.view("Desk".into(), DeviceKind::Desktop, None).map(|(m, rows)| m.with(&rows)).unwrap();
+        m.heard(&state, 0, "me", None);
+        assert_eq!((view(&mut m).rows.len(), m.wanted()), (41, Some(41)), "the window alone at first");
+        m.page(1, 41, entries(&ids, 41..300));
+        let whole = view(&mut m);
+        assert_eq!((whole.rows.len(), whole.rev, whole.at), (300, 1, Some(0)));
+
+        // The song moves on: the same rows, not built again.
+        let state = DeviceState { seq: 2, position_ms: 9_000, playing: true, ..state };
+        m.heard(&state, 0, "me", None);
+        assert_eq!(view(&mut m).rows_rev, whole.rows_rev);
+
+        // One song far down removed: the rows from before stay, with the revision their places are of.
+        let fewer: Vec<u32> = ids.iter().copied().filter(|&n| n != 200).collect();
+        let edited = DeviceState { seq: 3, rev: 2, len: 299, index: Some(1), entries: entries(&fewer, 0..41), ..state };
+        m.heard(&edited, 0, "me", None);
+        let kept = view(&mut m);
+        assert_eq!((kept.rows.len(), kept.rev, kept.at), (300, 1, Some(1)), "the song playing found among them");
+        // A row pressed meanwhile is that song as the queue has it now, at once where that is known.
+        assert_eq!(m.placed(8, Op::Jump { index: 20, rev: 1 }), Some(Op::Jump { index: 20, rev: 2 }));
+        assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None, "not known yet");
+        assert!(view(&mut m).rows.iter().all(|r| r.song.id != "s250"), "gone from the rows at once");
+        assert!(m.released().is_empty());
+        // Taken back before it was sent, the song stands where it was; and is taken out again.
+        assert!(m.keeps(&crate::ItemKey::own("s250")) && !m.keeps(&crate::ItemKey::own("s250")));
+        assert_eq!(view(&mut m).rows.iter().position(|r| r.song.id == "s250"), Some(250));
+        assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None);
+        m.page(2, 41, entries(&fewer, 41..299));
+        assert_eq!(m.released(), [(9, Some(Op::Remove { index: 249, rev: 2 }))]);
+        let now = view(&mut m);
+        assert_eq!((now.rows.len(), now.rev), (299, 2));
+        assert!(now.rows_rev != whole.rows_rev && now.rows.iter().all(|r| r.song.id != "s200"));
+
+        // Its removal is all that happened there: the queue is known without reading it again.
+        m.removed = Some((9, 2, 249));
+        let fewest: Vec<u32> = fewer.iter().copied().filter(|&n| n != 250).collect();
+        let edited = DeviceState { seq: 4, rev: 3, len: 298, obeyed: vec![Obeyed { from: "me".into(), id: 9 }], entries: entries(&fewest, 0..41), ..edited };
+        m.heard(&edited, 0, "me", None);
+        let now = view(&mut m);
+        assert_eq!((now.rows.len(), now.rev, m.wanted()), (298, 3, None));
+        assert!(now.rows.iter().zip(&fewest).enumerate().all(|(at, (r, n))| r.song.id == format!("s{n}") && r.index == at as u32));
+
+        // A page that never comes: the songs known now show, and it is asked for again, a few times.
+        let more: Vec<u32> = fewest.iter().copied().chain([900]).collect();
+        let edited = DeviceState { seq: 5, rev: 4, len: 299, entries: entries(&more, 0..41), ..edited };
+        m.heard(&edited, 0, "me", None);
+        assert_eq!(view(&mut m).rows.len(), 298);
+        for ask in 0..PAGES_LOST {
+            assert_eq!(m.wanted(), Some(41));
+            m.asking = Some((41, 100));
+            assert_eq!(m.foreseen_until(), Some(100));
+            // A press far down waits while the page is asked for again, and no longer.
+            if ask == 0 {
+                assert_eq!(m.placed(10, Op::Jump { index: 200, rev: 3 }), None);
+            }
+            assert!(m.forget(None, 100), "ask {ask}");
+            assert_eq!(m.released().len(), usize::from(ask + 1 == PAGES_LOST), "ask {ask}");
+        }
+        assert_eq!((view(&mut m).rows.len(), view(&mut m).rev, m.wanted()), (41, 4, None));
+
+        // Another queue started there: nothing of the old one stays.
+        let other: Vec<u32> = (1_000..1_400).collect();
+        m.heard(&DeviceState { seq: 6, rev: 5, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
+        let new = view(&mut m);
+        assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 5, "s1000"));
+    }
+
+    #[test]
     fn acknowledged_seeks_wait_for_the_latest_position() {
         let old = DeviceState { seq: 1, index: Some(0), position_ms: 10_000, playing: true, ..Default::default() };
         let mut m = Mirrored::new("phone".into(), 0);
@@ -6740,15 +7220,15 @@ mod tests {
         let st = DeviceState { seq: 1, rev: 7, index: Some(1), len: 4, entries: window, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), clock::now_us());
         m.heard(&st, 0, "me", None);
-        let from_rows = |m: &Mirrored, id: &str| m.view("Desk".into(), DeviceKind::Desktop, None).unwrap().rows.iter().find(|r| r.song.id == id).map(|r| r.song.starred);
+        let from_rows = |m: &mut Mirrored, id: &str| m.view("Desk".into(), DeviceKind::Desktop, None).map(|(m, rows)| m.with(&rows)).unwrap().rows.iter().find(|r| r.song.id == id).map(|r| r.song.starred);
         let ids = ["a", "b", "c", "d", "e"];
         for id in ids {
-            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, the window only");
+            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&mut m, id), "{id}, the window only");
         }
         m.page(7, 0, vec![entry(0, 0, "a", true), entry(1, 1, "b", false), entry(2, 2, "c", true), entry(3, 3, "d", true)]);
         m.foresee(1, &Op::Star { id: "c".into(), on: true, source: None }, clock::now_us());
         for id in ids {
-            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&m, id), "{id}, every page in, the window over them");
+            assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&mut m, id), "{id}, every page in, the window over them");
         }
         let own = |id: &str| m.starred(&crate::ItemKey::own(id));
         assert_eq!((own("a"), own("b"), own("c")), (Some(true), Some(true), Some(true)));
@@ -6760,32 +7240,32 @@ mod tests {
         let entries = vec![Entry { index: 0, duration: 300, ..Default::default() }];
         let st = DeviceState { seq: 4, playing: true, position_ms: 10_000, index: Some(0), len: 1, entries, at_us: Some(50_000_000), ..Default::default() };
         let mut m = Mirrored::new("desk".into(), clock::now_us());
-        let view = |m: &Mirrored| m.view("Desk".into(), DeviceKind::Desktop, None).unwrap();
+        let view = |m: &mut Mirrored| m.view("Desk".into(), DeviceKind::Desktop, None).map(|(m, rows)| m.with(&rows)).unwrap();
         // The sync server's clock not known here yet: as of when the state arrived.
         assert!(m.heard(&st, 2_000_000, "me", None));
-        assert_eq!((view(&m).position_ms, view(&m).at_us), (10_000, 2_000_000));
+        assert_eq!((view(&mut m).position_ms, view(&mut m).at_us), (10_000, 2_000_000));
         // The same state read again (every poll answer carries it) does not start the clock again.
         assert!(!m.heard(&st, 3_000_000, "me", None));
-        assert_eq!(view(&m).at_us, 2_000_000);
+        assert_eq!(view(&mut m).at_us, 2_000_000);
         // The clock arrives after the state. The device is 49.2 s ahead, so it was heard at 0.8 s here.
         let here = Some(49_200_000);
         assert!(!m.heard(&st, 3_000_000, "me", here));
-        let v = view(&m);
+        let v = view(&mut m);
         assert_eq!(v.at_us, 800_000);
         assert_eq!(v.position_at(1_800_000), 11_000);
         assert_eq!(v.position_at(400_000_000), 300_000, "held at the song's end");
         // Playing at 1.25 times: a second there is a second and a quarter of the song.
         assert!(m.heard(&DeviceState { seq: 6, rate: Some(1.25), ..st.clone() }, 3_500_000, "me", here));
-        assert_eq!(view(&m).position_at(1_800_000), 11_250);
+        assert_eq!(view(&mut m).position_at(1_800_000), 11_250);
         let stalled = DeviceState { seq: 7, buffering: true, ..st.clone() };
         assert!(m.heard(&stalled, 4_000_000, "me", here));
-        assert_eq!(view(&m).position_at(9_000_000), 10_000, "waiting for audio holds the playhead");
-        assert_eq!(view(&m).rate, 0.0, "client clocks hold while buffering");
+        assert_eq!(view(&mut m).position_at(9_000_000), 10_000, "waiting for audio holds the playhead");
+        assert_eq!(view(&mut m).rate, 0.0, "client clocks hold while buffering");
         assert!(m.heard(&DeviceState { seq: 8, position_ms: 12_000, at_us: Some(55_000_000), ..st }, 6_000_000, "me", here));
-        assert_eq!(view(&m).position_at(6_800_000), 13_000, "the playhead resumes from the next heard position");
+        assert_eq!(view(&mut m).position_at(6_800_000), 13_000, "the playhead resumes from the next heard position");
         // A command foreseen here runs on from when it was sent.
         m.foresee(1, &Op::Pause, clock::now_us());
-        assert!(!view(&m).playing && view(&m).position_at(900_000_000) == view(&m).position_ms);
+        assert!(!view(&mut m).playing && view(&mut m).position_at(900_000_000) == view(&mut m).position_ms);
     }
 
     #[test]
@@ -6952,6 +7432,7 @@ mod tests {
         assert!(
             mirrored
                 .view("Host".into(), DeviceKind::Phone, None)
+                .map(|(m, _)| m)
                 .unwrap()
                 .mixing
         );

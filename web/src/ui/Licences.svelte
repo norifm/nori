@@ -26,7 +26,7 @@
   }
 </script>
 
-<Page title={W.licences} back narrow ready={!!page.data} error={page.error}>
+<Page title={W.licences} back narrow ready={!!page.data} error={page.error} again={page.again}>
   {#each page.data?.credits ?? [] as g (g.group)}
     <div class="group-label">{W.creditGroups[g.group] ?? g.group}</div>
     <div class="group" data-credits={g.group}>

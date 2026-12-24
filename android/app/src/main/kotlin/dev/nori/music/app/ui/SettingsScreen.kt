@@ -349,7 +349,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
  */
 @Composable
 private fun CompressionMeter(enabled: Boolean, divider: Boolean) {
-    val db = meterReading(viewModel<SettingsViewModel>().compressionDb)
+    val db = meterReading(appViewModel<SettingsViewModel>().compressionDb)
     val active = db > 0.05f
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 8.dp).alpha(if (enabled) 1f else DIMMED)) {

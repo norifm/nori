@@ -2,7 +2,7 @@
   // An album: its head (what the list holds and what the core offers for its songs, `page_actions`), and its
   // songs by number, a disc at a time as the core laid them out. Its head shows at once from what the card that
   // opened it knew (`known`).
-  import { ask, read } from "../rpc";
+  import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
   import { reading, sealed } from "../state/library.svelte";
@@ -22,12 +22,17 @@
 
   let { id, source }: { id: string; source?: string } = $props();
   type Disc = { disc: number; headed: boolean; title: string; songs: number[]; lines: string[] };
+  type AlbumRead = { album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null };
+  type Shown = AlbumRead & { tools: string[] };
   const page = reading(
     "album",
     () => ({ kind: "album", id, source }),
-    async (asked) => {
-      const d = await read<{ album: Album; songs: Song[]; seconds: number; discs: Disc[]; quality: string | null }>(asked);
-      return { ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length, null, null, !d.album.remote)) as string[] };
+    async (asked, shown: (part: Shown) => void): Promise<Shown> => {
+      const tools = async (d: AlbumRead) => ({ ...d, tools: JSON.parse(await ask<string>("page_actions", "Album", d.songs.length, null, null, !d.album.remote)) as string[] });
+      let whole = false;
+      const d = await tools(await readShowing<AlbumRead>(asked, (part) => void tools(part).then((t) => !whole && shown(t))));
+      whole = true;
+      return d;
     },
   );
   const data = $derived(page.data);
@@ -48,7 +53,7 @@
   );
 </script>
 
-<Page libraryPage back narrow sketch="Album" ready={!!a} error={page.error}>
+<Page libraryPage back narrow sketch="Album" ready={!!a} error={page.error} again={page.again}>
   {#if a}
     <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} page={{ kind: "Album", id: a.id, source: a.source }} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id, a.source)}>
       {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}

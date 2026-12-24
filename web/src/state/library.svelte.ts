@@ -1,7 +1,7 @@
 // The library as the pages read it: each page's read, done again on every visit and after every change
 // (a playlist edited, a heart, another profile opened); the changes themselves are the core's.
 
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import { failure, type Failure } from "../errors";
 import { W } from "../words";
 import { ask, ask as call, facts, onSaid } from "../rpc";
@@ -77,27 +77,37 @@ export function bound<T>(read: () => Promise<T>): Promise<{ value: T } | null> {
   return Promise.all([before, value]).then(async ([b, v]) => ((await call<string | undefined>("open_profile")) === b ? { value: v } : null));
 }
 
+/** A page as read ([`reading`]). */
+export type Reading<T> = { readonly data: T | undefined; readonly error: Failure | undefined; again(): void };
+
 /** A page's read: `asks` names what the page shows, from its props (a plain value, its JSON the key), and
  * `reader` reads it. `data` is the answer to what `asks` names now, once in: an answer to another ask, or
  * read while another profile was open, is not shown, while one read again (every visit and change) stays
  * until the newer comes. What the reader reads besides (an order picked on the page) reads it again, the last answer kept meanwhile.
  * What the reader hands `shown` before its answer (a long playlist's first pages) shows until the answer comes.
  * Called while a component starts. */
-export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown: (part: T) => void) => Promise<T>): { readonly data: T | undefined; readonly error: Failure | undefined } {
+export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown: (part: T) => void) => Promise<T>): Reading<T> {
   const ask = $derived(asks());
   const key = $derived(JSON.stringify([library.opened, ask]));
   let data = $state.raw<{ key: string; data: T }>();
   let error = $state.raw<{ key: string; error: Failure }>();
+  /** Counts the page's own tries after a failure. */
+  let tries = $state(0);
   $effect(() => {
     void route.visit;
     // An album's tracks don't change with favorites. Its own seal and the songs'
     // seals update in place. Lists still refresh their membership.
     void (top === "album" ? library.edits : library.rev);
+    void tries;
     const of = key;
     let gone = false;
-    // What the page shows before its answer (`readShowing`), until the answer comes.
+    // What the page shows before its answer (`readShowing`), until the answer comes; none over an answer it
+    // shows already, which one read again stands for until the newer comes.
+    const had = untrack(() => data?.key === of);
     const shownPart = (part: T) => {
-      if (!gone) data = { key: of, data: part };
+      if (gone || had) return;
+      data = { key: of, data: part };
+      void shown(top);
     };
     bound(() => reader(ask, shownPart)).then(
       (got) => {
@@ -120,8 +130,14 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
     get data() {
       return data?.key === key ? data.data : undefined;
     },
+    // One shown already stays, though the server could not be asked for a newer.
     get error() {
-      return error?.key === key ? error.error : undefined;
+      return error?.key === key && data?.key !== key ? error.error : undefined;
+    },
+    /** Reads it again, after a failure. */
+    again() {
+      error = undefined;
+      tries++;
     },
   };
 }
@@ -129,17 +145,18 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
 type CollectionOrder = { name: string; reversed: boolean; way: string; all: string[] };
 
 /** Read the order and rows together, keeping the previous rows while the order changes. */
-export function collections<T>(top: "all" | "playlists" | "genres", kind: "library" | "playlists" | "genres", rows: (order: CollectionOrder) => Promise<T[]>) {
+export function collections<T>(top: "all" | "playlists" | "genres", kind: "library" | "playlists" | "genres", rows: (order: CollectionOrder, shown: (rows: T[]) => void) => Promise<T[]>) {
   let order = $state.raw<CollectionOrder>();
   const menu = async (name?: string): Promise<CollectionOrder> => JSON.parse(await ask<string>("collection_order", kind, name));
-  const page = reading(top, () => kind, async () => {
+  const page = reading(top, () => kind, async (_, shown: (part: { order: CollectionOrder; rows: T[] }) => void) => {
     const current = order ?? await menu();
-    return { order: current, rows: await rows(current) };
+    return { order: current, rows: await rows(current, (rows) => shown({ order: current, rows })) };
   });
   return {
     get data() { return page.data?.rows; },
     get order() { return page.data?.order; },
     get error() { return page.error; },
+    again: page.again,
     async choose(name: string) { order = await menu(name); },
   };
 }

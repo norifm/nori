@@ -219,6 +219,13 @@ impl Session {
         self.queue.lock().origin.clone()
     }
 
+    /// What a queue handed to another device keeps besides its songs and order.
+    pub fn marks(&self) -> nori_model::QueueMarks {
+        let q = self.queue.lock();
+        let marked = |by: fn(Hand) -> bool| (0..q.list.len()).filter(|&i| by(q.list.hand(i))).map(|i| i as u32).collect();
+        nori_model::QueueMarks { origin: q.origin.clone(), queued: marked(Hand::by_user), auto: marked(|h| h == Hand::Auto) }
+    }
+
     /// Changes with every new queue (`PlaylistJni.origin`).
     pub fn origin_gen(&self) -> u32 {
         self.queue.lock().origin_gen
@@ -448,16 +455,22 @@ impl Session {
     }
 
     /// A queue handed over from another device: from list index `index`, under `shuffle` in `order`
-    /// (shuffled here, from wherever that starts, when there is none), repeating as `repeat` says.
+    /// (shuffled here, from wherever that starts, when there is none), repeating as `repeat` says. `marks`:
+    /// the page it was started from there, and the songs added to it by hand or by itself.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_handed"))]
-    pub fn handed(&self, ids: Vec<ItemKey>, index: u32, order: Option<Vec<u32>>, shuffle: bool, repeat: u8) -> QueueChange {
+    pub fn handed(&self, ids: Vec<ItemKey>, index: u32, order: Option<Vec<u32>>, shuffle: bool, repeat: u8, marks: Option<nori_model::QueueMarks>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(None, ids.len());
+        let marks = marks.unwrap_or_default();
+        let hands = queue_saved_hands(ids.len() as u32, marks.queued, marks.auto);
+        q.set_origin(marks.origin, ids.len());
+        // The queue is the one handed: nothing of its page joins it here.
+        q.follows = None;
         let at = match (shuffle, order) {
             (true, Some(order)) => q.list.set_in_order(ids, index as usize, order.into_iter().map(|i| i as usize).collect(), seed()),
             (true, None) => q.list.set(ids, None, true, seed()),
             (false, _) => q.list.set(ids, Some(index as usize), false, seed()),
         };
+        q.list.mark(hands);
         q.list.set_repeat(repeat);
         q.change(at)
     }

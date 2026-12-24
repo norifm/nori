@@ -583,7 +583,7 @@ impl Settings {
 
     /// [`Settings::open`] over `files`, where the platform keeps them.
     pub fn open_in(&self, db_path: &str, files: Arc<dyn db::repair::Files>) -> nori_model::Result<StoredPrefs> {
-        let ready = db::repair::ready(db_path, &*files)?;
+        let ready = db::repair::first(db_path, &*files)?;
         let store = match SettingsStore::over(ready.connection, db_path, ready.path, files.clone(), self.writer.clone()) {
             Ok(store) => store,
             Err(e) => {
@@ -603,6 +603,32 @@ impl Settings {
     /// reads is copied into memory for the core instead, held open until the core has opened it, and the
     /// next start repairs the file.
     pub fn repair_now(&self, db_path: &str) -> nori_model::Result<Option<db::repair::Ready>> {
+        self.repair_in(db_path, true)
+    }
+
+    /// Checks all of the app database at `db_path` where a read of an earlier run met damage, and repairs it when
+    /// it is damaged ([`Settings::repair_now`]); held open elsewhere, it stays as it is until a start finds it
+    /// free. The settings are held only for a repair, not while every page is read. Not for the main thread: a
+    /// profile's core does this as it opens.
+    pub fn check_marked(&self, db_path: &str) {
+        // Several cores open together (a group's members): one checks, the rest find it done.
+        static CHECKING: Mutex<()> = Mutex::new(());
+        let _checking = CHECKING.lock();
+        let files = match self.kept.read().as_ref() {
+            Some(s) if s.asked == db_path && s.at == s.asked => s.files.clone(),
+            Some(s) if s.asked == db_path => return,
+            _ => Arc::new(db::repair::Disk::default()) as Arc<dyn db::repair::Files>,
+        };
+        if !db::repair::marked(db_path, &*files) || db::repair::sound(db_path, &*files) {
+            return;
+        }
+        if let Err(e) = self.repair_in(db_path, false) {
+            alog::info(&format!("db: not repaired: {e}"));
+        }
+    }
+
+    /// Repairs the file at `db_path`; where another connection holds it, a copy in memory with `copy`, else None.
+    fn repair_in(&self, db_path: &str, copy: bool) -> nori_model::Result<Option<db::repair::Ready>> {
         // The writes queued hold the connection.
         self.writer.flush();
         let copy = self.write(|kept| {
@@ -636,8 +662,8 @@ impl Settings {
                 *kept = Some(SettingsStore { db: Arc::new(Mutex::new(c)), pending: Arc::default(), asked, at, files: files.clone(), writer, prefs, writes, written });
             }
             Ok::<_, rusqlite::Error>(match moved? {
-                Some(_) => None,
-                None => Some(db::repair::unsaved(db_path, &*files)?),
+                None if copy => Some(db::repair::unsaved(db_path, &*files)?),
+                _ => None,
             })
         })?;
         // Kept once the settings are let go: no lock is taken while another is held.
@@ -1575,6 +1601,28 @@ mod tests {
         }
         assert_eq!(s.repair(), Some(db::repair::Repair { lost: vec![], saved: false }));
         drop(elsewhere);
+    }
+
+    /// A file marked by a read that failed once opens without all of it being read; checked as a profile opens
+    /// and found sound, its mark goes, and the settings never closed for it.
+    #[test]
+    fn a_marked_file_that_is_sound_is_only_checked() {
+        let dir = nori_testdir::TempDir::new("settings-marked");
+        let path = dir.join("nori.db").display().to_string();
+        let mark = format!("{path}-check");
+        Settings::new().open(&path).unwrap();
+        std::fs::File::create(&mark).unwrap();
+        let s = Settings::new();
+        s.open(&path).unwrap();
+        assert!(std::path::Path::new(&mark).exists(), "opening looked at no more than it reads");
+        let reading = s.kept.read();
+        std::thread::scope(|t| {
+            let (s, path) = (s.clone(), path.clone());
+            t.spawn(move || s.check_marked(&path)).join().unwrap();
+        });
+        assert!(reading.is_some() && !std::path::Path::new(&mark).exists());
+        drop(reading);
+        assert_eq!(s.repair(), None);
     }
 
     #[test]

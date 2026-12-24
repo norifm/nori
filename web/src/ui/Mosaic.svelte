@@ -6,7 +6,7 @@
 </script>
 
 <span class="mosaic" class:four={shown.length === 4}>
-  {#each shown as c (c)}<img src={c} alt="" loading="lazy" decoding="async" />{/each}
+  {#each shown as c (c)}<img src={c} alt="" loading="lazy" decoding="async" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "hidden")} />{/each}
 </span>
 
 <style>

@@ -18,7 +18,6 @@ import dev.nori.music.app.MainActivity
 import dev.nori.music.app.R
 import dev.nori.music.app.ui.CoverSize
 import dev.nori.music.data.CoverLoader
-import dev.nori.music.ffi.library.PageQueue
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.playback.MediaButtons
@@ -201,7 +200,7 @@ object Widgets {
     private const val EXTRA_SOURCE = "source"
 
     /** Whether the queue is the one page [origin] started (nori-queue `playlist_from`), playing or paused. */
-    fun playsFrom(context: Context, origin: PageOrigin): Boolean = runCatching { Nori.get(context).session.playlistFrom(PageQueue(origin)) }.getOrDefault(false)
+    fun playsFrom(context: Context, origin: PageOrigin): Boolean = runCatching { Nori.get(context).player.playsFrom(origin) }.getOrDefault(false)
 
     /**
      * A shelf tile's tap: the page's queue started from the home screen, or when it is the queue already, the
@@ -253,7 +252,8 @@ object Widgets {
 
     /** Whether a new queue was set since shelf [key] last asked: its tiles' taps are then decided again. */
     fun queueMoved(context: Context, key: String): Boolean {
-        val now = Nori.get(context).player.queueOrigin
+        val nori = Nori.get(context)
+        val now = nori.remotes.mirror.value?.let { it.page.hashCode() } ?: nori.player.queueOrigin
         return origins.put(key, now) != now
     }
 

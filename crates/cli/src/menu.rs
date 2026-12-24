@@ -326,7 +326,7 @@ impl App {
     /// The sleep timer's choices ("Off" first while one runs).
     fn pick_sleep(&mut self) {
         let running = self.shared.sleep() != nori_core::sleep::Sleep::Off;
-        let choices = nori_core::menus::sleep_choices(running);
+        let choices = nori_core::menus::sleep_choices(running, self.devices.active.is_some());
         let options = choices.iter().enumerate().map(|(i, c)| (crate::text::sleep_choice(c), i.to_string())).collect();
         self.overlay = Some(Overlay::Picker { title: crate::text::sleep_timer().into(), options, sel: Sel::default(), target: Target::Sleep(choices) });
     }
