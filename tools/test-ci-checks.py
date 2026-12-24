@@ -127,14 +127,14 @@ class Checks(unittest.TestCase):
             jobs, tests = self.plan(path)
             self.assertIn("nori-host", tests)
             self.assertIn("windows", jobs)
-            self.assertFalse({"android", "iphone", "ipod"} & jobs)
+            self.assertFalse({"android", "iphone"} & jobs)
 
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
             self.assertEqual(self.plan(path)[0], {"nix"})
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
         self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
-        self.assertEqual(self.plan("iphone/Shared/Iconoir.swift")[0], {"iphone", "ipod", "macos-widgets"})
+        self.assertEqual(self.plan("iphone/Shared/Iconoir.swift")[0], {"iphone", "macos-widgets"})
         for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
@@ -147,9 +147,8 @@ class Checks(unittest.TestCase):
         self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
         self.assertIn("web", self.plan("tools/check.sh")[0])
-        self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
         self.assertEqual(self.plan("iphone/App/Shell.swift")[0], {"iphone"})
-        self.assertTrue({"iphone", "ipod", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+        self.assertTrue({"iphone", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):

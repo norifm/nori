@@ -22,10 +22,10 @@ body:
       multiple: true
       options:
         - Android
+        - iPhone
         - Desktop
         - Web
         - Terminal
-        - iPod
         - All clients
   - type: textarea
     id: examples

@@ -59,7 +59,7 @@ repository). `wire.rs` encodes it, and its tests pin the bytes.
 
 `Link` is the `Relay` for a real server. Each room is one WebSocket, which the platform opens, reads and
 writes through `Sockets`. Android uses OkHttp, the web worker the browser's WebSocket, and the desktop,
-the terminal and the iPod `nori-http`'s `WebSockets`.
+the terminal and the iPhone `nori-http`'s `WebSockets`.
 
 Use HTTPS for a public relay. HTTP is available for local addresses, including private and shared
 IPv4 ranges, local IPv6 addresses and names such as `nas.local`. Even with encrypted payloads, a
@@ -91,7 +91,7 @@ network you do not trust. A path prefix works. Credentials, queries and fragment
 - A meeting room's end (`room_closed`) is `Heard::Closed`.
 - A keep-alive goes out after 50 seconds of silence, or after 100 seconds with only outgoing
   traffic. If the socket has not answered within 12 seconds, the next keep-alive wake closes it
-  and starts normal recovery. A network change (Android's callback, the iPod's reachability, a browser's `online` event, a computer's address list
+  and starts normal recovery. A network change (Android's callback, the iPhone's reachability, a browser's `online` event, a computer's address list
   through `nori-host`'s `netwatch`, which also covers waking from sleep onto the network) ends
   a transport backoff early and probes apparently open sockets on active devices. So does opening
   the app on a phone (`Syncing::foreground`), whose connection may have died in a pocket. Neither
@@ -121,7 +121,7 @@ handle over the database keeps its own copy and writes it back over sync's chang
 | Device | Connected | Keep-alive |
 |---|---|---|
 | A computer (desktop, terminal, web) | While nori runs | A timer of its own |
-| A phone (Android, iPod), in the foreground | Yes | A timer of its own |
+| A phone (Android, iPhone), in the foreground | Yes | A timer of its own |
 | A phone playing in the background | Yes | When the audio wakes the device (`Syncing::woke`) |
 | A phone paused in the background | 15 minutes, or until the connection drops | None |
 
@@ -231,11 +231,11 @@ so the pairing screen can say why.
 
 ### A short code to type
 
-A TV, an iPod or a terminal has no camera, and a link is long to type. So the code screen also shows a
+A TV or a terminal has no camera, and a link is long to type. So the code screen also shows a
 short code beside the QR code, such as `K7M-2QX-9HD` (`PairingView::Code { short }`). The device with
 the profiles takes it where it takes a link (`pair_take`), with spaces, dashes and either case. The
 short code carries nothing itself: it only finds the device showing it, which hands over its link.
-Pairing then goes on from the link, the three words included. On the iPod and the terminal it is the
+Pairing then goes on from the link, the three words included. On a TV and the terminal it is the
 main way in.
 
 The nine characters come from 31 letters and digits without 0, O, 1, I and L. The first four name a
@@ -292,7 +292,7 @@ on that network; sync and remote control away from it need the server.
 Nothing is announced or looked for outside a pairing screen, so no device is prompted by another. The
 client hands sync its mDNS as a `Nearby` (`announce` and `browse` for each `NearbyService`); the door is
 the same Rust on every client. The desktop and the terminal use mdns-sd (`nori_host::sync::computer`),
-Android NsdManager (`sync/NsdNearby.kt`), and the iPod Bonjour (`Devices.swift`, over
+Android NsdManager (`sync/NsdNearby.kt`), and the iPhone Bonjour (`iphone/App/Core/Bonjour.swift`, over
 `nori_ios_sync_on_nearby`). A browser has no local network and lists nothing.
 
 ### A server with an auth key
@@ -521,8 +521,8 @@ profiles (`SyncClient::profiles`) and the plugins installed here.
 
 ### Every paired device is trusted alike
 
-Every device of the group gets every profile with its copied sign-in, including a browser and the iPod,
-which play servers only (`Plays::Servers`). They list a plugin's profile, which waits as
+Every device of the group gets every profile with its copied sign-in, including a browser,
+which plays servers only (`Plays::Servers`). It lists a plugin's profile, which waits as
 `ProfileWait::NoPlugins`. A sign-in that is not copied stays on its device, and the account check above
 holds everywhere.
 
@@ -1025,8 +1025,8 @@ expires after 30 minutes without renewal. The host deletes it when the jam ends.
 from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
 Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
 (`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
-withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch,
-and the iPod, which can't host, has only the list. On Android 17, Join a Jam asks for the local network
+withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch.
+On Android 17, Join a Jam asks for the local network
 first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
 
 ## Links to a song, album or playlist
@@ -1117,7 +1117,7 @@ These calls never come while sync holds its lock, so they may call it back. None
 | Android | OkHttp, `Http.sockets` (the one pool, no profile's TLS) | Phone | `sync/Sync.kt`, started in `Nori.warmUp` | uniffi, and `RustPlayerJni.syncWakes` lends the engine's wakes |
 | Desktop | `nori_http::WebSockets` | Computer | `App::sync` in `crates/desktop/src/app.rs` | Rust |
 | Terminal | `nori_http::WebSockets` | Computer | `Runner::sync` in `crates/cli/src/runner.rs`, and `nori-cli --sync` (`sync_control.rs`) for scripts | Rust |
-| iPod | `nori_http::WebSockets` | Phone | `crates/ios/src/sync.rs` | `nori_ios_sync_*` in `nori_ios.h` |
+| iPhone | `nori_http::WebSockets` | Phone | `crates/ios/src/sync.rs` | `nori_ios_sync_*` in `nori_ios.h` |
 | Web | The browser's WebSocket in the worker | Computer | `crates/web/src/sync.rs` | The worker's `sync_*` calls |
 
 The keep-alive differs where the platform forces it. `nori-http` sends a WebSocket ping. OkHttp sends
@@ -1133,7 +1133,7 @@ player 750 ms to take over its connection. If the tab stays on the startup worke
 the group itself. The player, new pairings and user commands skip that wait.
 
 A client tells sync whether nori is on screen and playing. Android does it from `MainActivity` and the
-playback service. The iPod does it from its foreground and background calls and its engine's state.
+playback service. The iPhone does it from its foreground and background calls and its engine's state.
 
 Every client has the pairing screens: Your devices, Pair a device, Sync this profile and the merge
 offers. Their first run ends with Pair a device while the device is in no group:
@@ -1162,9 +1162,8 @@ The web client's are `pages/Devices.svelte`, `ui/PairDevice.svelte` and `ui/Sync
 A browser has no local network, so its sheet lists no device waiting nearby. It runs no plugins, so Your
 devices lists none that profiles need. A plugin's profile shows as unavailable there.
 
-The iPod's are in `ios/Sources/Sync.swift` over `nori_ios_sync_*`. Its Settings › Devices leads to Your
-devices, and a swipe on a profile sets Sync this profile. Like a browser, it runs no
-plugins, so its Your devices lists none that profiles need. Its Bonjour lists devices waiting nearby.
+The iPhone's are in `iphone/App/Settings/Devices.swift` over `nori_ios_sync_*`. Its Settings › Devices leads to Your
+devices, and a swipe on a profile sets Sync this profile. Its Bonjour lists devices waiting nearby.
 
 After the update that made devices pair, the app asks once, as it opens, to pair this device: which sync
 server, the encrypted copy, and Pair a device or Later. The migration decides who is asked and records

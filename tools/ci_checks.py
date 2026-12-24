@@ -6,7 +6,7 @@ import subprocess
 
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
-CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "ipod", "windows"}
+CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "windows"}
 ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
 
 
@@ -72,20 +72,10 @@ def select(paths, dirs, users):
         "tools/lying-proxy.py", "tools/UiDump.java", "tools/test-avd.sh", "tools/emulator.sh", *build_tools,
     ):
         jobs.add("android")
-    iphone_shared = (
-        "iphone/Shared/Iconoir.swift", "iphone/Shared/GlyphPath.swift",
-        "iphone/App/Core/Say.swift", "iphone/App/Core/Model.swift",
-        "iphone/App/Core/Bonjour.swift", "iphone/App/Core/SystemVolume.swift",
-        "iphone/App/Look/Fonts.swift", "iphone/App/nori_ios.h", "iphone/Sound/",
-    )
     if "nori-ios" in builds or touches(
         "iphone/", "tools/iphone.sh", "tools/altstore.py", "android/app/src/main/assets/licences/", fonts, *build_tools,
     ):
         jobs.add("iphone")
-    if "nori-ios" in builds or touches(
-        "ios/", *iphone_shared, "tools/ipod.sh", "tools/ios-build/", "android/app/src/main/assets/licences/", fonts, *build_tools,
-    ):
-        jobs.add("ipod")
     return jobs, tests
 
 

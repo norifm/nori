@@ -3,8 +3,8 @@
 Install the [prerequisites](#prerequisites) for your platform. Run the commands from the
 repository root.
 
-- Build a client for [Android](#build-the-android-app), [desktop](#build-the-desktop-app),
-  [terminal](#build-the-terminal-app), [web](#build-the-web-client) or [iPod](#build-the-ipod-app).
+- Build a client for [Android](#build-the-android-app), [iPhone](#build-the-iphone-app), [desktop](#build-the-desktop-app),
+  [terminal](#build-the-terminal-app) or [web](#build-the-web-client).
 - [Build the Rust workspace](#build-and-test-the-rust-workspace) or [choose a test](testing.md).
   If you have other builds running, [queue the work](#share-the-machine-with-other-worktrees).
 - [Make a release](#make-a-release) or [check what CI builds](#ci-workflows).
@@ -28,7 +28,8 @@ Each client needs more. Install only what you build:
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
 | Web client | The tools in [Build the web client](#build-the-web-client) |
-| iPod app, Linux release packages | Docker |
+| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`) |
+| Linux release packages | Docker |
 
 For Android, add the targets and `cargo-ndk`:
 
@@ -78,7 +79,7 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 For a fresh build where compile time matters more than runtime, try
@@ -308,8 +309,7 @@ panic or fault first.
 Android 11 and later use the previous process's exit reason. For a crash, native crash or
 unresponsive app, `crash_first_offer` offers the report once and includes any trace saved by the
 uncaught exception handler. On web, a replacement worker can report the panic the previous
-worker sent before aborting. The iPod app can't offer a report because iOS 12 doesn't tell it
-how the previous process ended.
+worker sent before aborting.
 
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
@@ -514,11 +514,6 @@ The container requires both credentials and at least one server URL. `NORI_DANGE
 overrides the address for automatic sign-in only. Otherwise the client uses `NORI_SERVER_URL` or
 detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
-## Build the iPod app
-
-Run `tools/ipod.sh build` with Docker. To install and run on a connected iPod, follow
-the [device setup instructions](ipod-internals.md#build-and-install-the-app).
-
 ## Build the iPhone app
 
 You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
@@ -563,7 +558,7 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh web` | CI's wasm clippy of both web modules |
-| `tools/check.sh ipod` | Clippy of nori-ios alone, without the desktop parts |
+| `tools/check.sh iphone` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
@@ -575,8 +570,8 @@ On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands 
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
 alone, so switching between the two compiles the dependencies twice.
 
-`tools/check.sh web` and `tools/check.sh ipod` catch what a workspace build misses. Natively, nori-web is
-empty, and a workspace build turns on the desktop parts of nori-host that the iPod app leaves out.
+`tools/check.sh web` and `tools/check.sh iphone` catch what a workspace build misses. Natively, nori-web is
+empty, and a workspace build turns on the desktop parts of nori-host that the iPhone app leaves out.
 
 ### Worktrees and disk space
 
@@ -625,7 +620,7 @@ python3 tools/measure-dev.py --name rust-edit tools/check.sh android
 ## Native builds with Bazel (optional)
 
 Bazel is an optional backend for cached native builds and tests across worktrees. Cargo manifests and
-`Cargo.lock` stay the source of truth. APKs, the iPod app, release packages, doctests and device checks
+`Cargo.lock` stay the source of truth. APKs, the iPhone app, release packages, doctests and device checks
 keep their own tools.
 
 ```sh
@@ -706,7 +701,7 @@ publishes the tag and assets with its own token.
 
 ### Build or publish locally
 
-A local build produces signed APKs, the iPod app and the macOS and Linux desktop and terminal packages.
+A local build produces signed APKs, the iPhone app (on macOS) and the macOS and Linux desktop and terminal packages.
 Use Full release for Windows. To publish locally, check out the release app’s commit with a clean tree
 and the release signing key.
 
@@ -726,7 +721,7 @@ tools/with-resource.py build tools/release.sh --publish  # publish a draft from 
 | `--jni-libs DIR` | Builds the APK around a core already built, in `DIR/<abi>/` |
 | `--no-test` | Skips the tests |
 | `--no-hosts` | Skips the desktop and terminal packages |
-| `--no-ipod` | Skips the iPod app |
+| `--no-iphone` | Skips the iPhone app |
 | `--check-notes` | Only checks that `CHANGELOG.md` has this version's section |
 | `--docker-macos` | Builds the Mac packages in Docker, even on a Mac |
 | `--allow-untested-macos` | On Linux, accepts that the Mac packages cannot run there |
@@ -979,7 +974,7 @@ Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so co
 code shared by test executables compress together.
 
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
-the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
+the caches from master.
 `caches.yml` keeps the newest cache for each job or package separately on master, candidate
 branches and each open PR, and the newest two of each that Gradle's action saves. Caches expire
 after a week of inactivity on master and a day elsewhere. All of them share the repository's 10 GB,

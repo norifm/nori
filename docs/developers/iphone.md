@@ -1,8 +1,9 @@
 # The iPhone client
 
-The iPhone app (`iphone/`) is a SwiftUI client for iOS 18 and later. It calls `crates/ios`, the same C
-interface as the [iPod app](ipod-internals.md), built with the `iphone` feature. People install it with
-AltStore, which signs it with their own Apple ID, usually a free one.
+The iPhone app (`iphone/`) is a SwiftUI client for iOS 18 and later. It calls `crates/ios` through a C
+interface (`iphone/App/nori_ios.h` and `iphone/App/nori_iphone.h`) and drives `AURemoteIO` through
+`iphone/Sound/NoriAudio.m`. People install it with AltStore, which signs it with their own Apple ID,
+usually a free one.
 
 This page holds what the app must do, how it compares with Android, and why it is built this way.
 
@@ -44,7 +45,7 @@ Nothing has run on an iPhone yet.
 | R16 | Nori Seasons: seasons, four appearances, motion setting; VoiceOver and Dynamic Type | simulator; VoiceOver labels only read through the accessibility tree |
 | R17 | English, Spanish, Polish, Simplified and Traditional Chinese | simulator |
 | R18 | Updates offered from GitHub, a crash or a problem to report | the pages: simulator; an update found, and a crash offered, built |
-| R19 | Shared behavior tested in Rust; the iPod build and other clients unchanged | workspace tests pass; the iPod's Docker build not run |
+| R19 | Shared behavior tested in Rust; other clients unchanged | workspace tests pass |
 | R20 | A support card on Home after nori is signed again, until it is closed, in place of the queue left to continue (`crates/ios/src/phone/signed.rs`) | simulator, with a stand-in provisioning profile and history |
 
 To check on a phone first: the widgets after AltStore signs them, sound during a call and after it, AirPods and CarPlay controls, a
@@ -52,33 +53,48 @@ downloads run with the screen off, and battery use over an hour of playback.
 
 ## Decisions
 
-1. **The C interface, not UniFFI.** The iPod's interface already covers paging, lyric timing, sync and
-   sound, and has tests. The UniFFI generator in this tree is patched for Kotlin over JNI. What the iPhone has
-   besides goes through one more function, `nori_ios_phone`, which takes a typed request as JSON.
-2. **A separate app from the iPod's.** The iPod stays on UIKit and iOS 12. The two share the Rust library, the
-   audio unit (`ios/Sound`), a few files of `ios/Sources` and the translation catalogs. `iphone/project.yml` lists them.
-3. **iOS 18.** It covers iPhones from 2018 and gives interactive widgets and audio intents.
-4. **nori's own chrome instead of Liquid Glass.** iOS supplies behavior: swiping back, the share sheet, haptics,
+1. **The C interface, not UniFFI.** `crates/ios` already covers paging, lyric timing, sync, audio render
+   callbacks and sound with tests, while the UniFFI generator in this tree is patched for Kotlin over JNI.
+   Phone-specific requests go through `nori_ios_phone`, which takes a typed JSON `Ask`.
+2. **iOS 18.** It covers iPhones from 2018 and gives interactive widgets and audio intents.
+3. **nori's own chrome instead of Liquid Glass.** iOS supplies behavior: swiping back, the share sheet, haptics,
    Dynamic Type and the system volume. Pages change as Android's do (`Turns`), a finger carrying the way back.
    No page draws a back arrow, as on Android. Only steps inside a page or sheet do.
-5. **Plugins run in Wasmtime's Pulley interpreter.** iOS refuses to run code compiled on the device.
-6. **One extension** holds the widgets and the Live Activity, because each extension takes an App ID.
-7. **The app group is looked up at runtime.** AltStore renames it for the account it signs with (`GlanceStore.names`).
+4. **Plugins run in Wasmtime's Pulley interpreter.** iOS refuses to run code compiled on the device.
+5. **One extension** holds the widgets and the Live Activity, because each extension takes an App ID.
+6. **The app group is looked up at runtime.** AltStore renames it for the account it signs with (`GlanceStore.names`).
    Without a group the app works, and only the widgets stay empty.
-8. **The Live Activity is off by default** (`liveActivity`). iOS already shows the song on the Lock Screen and in the
+7. **The Live Activity is off by default** (`liveActivity`). iOS already shows the song on the Lock Screen and in the
    Dynamic Island.
-9. **A widget's play and pause are separate views** (`.id(state.playing)`). iOS kept drawing the running progress bar and
+8. **A widget's play and pause are separate views** (`.id(state.playing)`). iOS kept drawing the running progress bar and
    the old button when they were one.
-10. **Android's motion, from the core's numbers.** Colors, timings, curves and gradient stops come from `nori_ios_stage` and
+9. **Android's motion, from the core's numbers.** Colors, timings, curves and gradient stops come from `nori_ios_stage` and
     `nori_ios_dress`, not from Swift. The player is drawn from one number, `PlayerSheet.progress`, which a drag sets and `Mover`
     carries on at the finger's speed. SwiftUI's own animations can't be caught halfway like that.
-11. **Lyrics on the Home Screen are a timeline.** The app hands the Lyrics widget every line with its time, once per song,
+10. **Lyrics on the Home Screen are a timeline.** The app hands the Lyrics widget every line with its time, once per song,
     and iOS turns them over (`LyricsProvider`). Nothing wakes the app between lines, but iOS may show a line late.
-12. **An update is another `.ipa`.** nori looks for a file with `iphone` in its name among a release's (`nori_core::update`)
+11. **An update is another `.ipa`.** nori looks for a file with `iphone` in its name among a release's (`nori_core::update`)
     and hands it to AltStore or SideStore, or to Safari without them. It can't install one itself.
-13. **Releases don't include the app yet.** `release.yml` and `nightly.yml` are unchanged, and no CI job builds `iphone/`.
-    Adding it takes a macOS runner, the `.ipa` among the release files and a place to publish `altstore.json`. Until then an
-    update has no file, and its row opens the release's page.
+12. **CI and releases.** `checks.yml` builds the simulator app and widgets on `macos-26`; `release.yml` and `nightly.yml`
+    build `nori-iphone-<version>.ipa` (and `altstore.json` on releases).
+
+## C interface and audio rules
+
+- **Return pages as JSON in one callback.** Only `nori_ios_render` runs per audio buffer; it pulls samples
+  and records timing without locks or allocations (tested in `crates/ios/src/output.rs`).
+- **Memory ownership.** Release returned strings with `nori_ios_free`. Cover pixels stay valid until Swift
+  calls `nori_ios_cover_release` on their owner.
+- **Reports and blocking calls.** `nori_ios_on_report` runs on `nori-ios-out` (see `REPORT_` constants in
+  `crates/ios/src/session.rs`). Call blocking network functions off the main thread; never hold a session
+  lock across network I/O.
+- **Keep C headers in sync by hand.** Match `NoriGrant` in `iphone/Sound/NoriAudio.h` with `AudioGrant` in
+  `crates/ios/src/output.rs`, and keep `iphone/App/nori_ios.h` and `nori_iphone.h` aligned with `crates/ios`.
+- **Fail cleanly on panic.** `nori_core::door::door` returns zero or `NULL`; use `door_or` when zero would
+  signal success (`nori_ios_login`, `nori_ios_open`). Serialize session switches with `Turns` in `session.rs`.
+- **AURemoteIO buffers and routes.** `IosOutput` uses the `playback` session category, requests 93 ms buffers
+  (`DEEP_IO_MS`) and drops to 10 ms (`SHALLOW_IO_MS`) only while the equalizer/sound screen is open. It
+  sends Float32 directly, pauses on headphone unplug, pauses/resumes through `Engine::focus` on interruptions,
+  rebuilds the unit once on media services reset, and deactivates the session after 5 minutes paused.
 
 ## What an iPhone can't do here
 

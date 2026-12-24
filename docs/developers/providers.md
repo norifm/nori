@@ -414,7 +414,7 @@ and downloads, use `db::Profile::rows` with `db::of_key!` or `db::key_params`.
 | --- | --- |
 | FFI | Pass `source` and `id` as fields. Kotlin converts whole lists with `item_key_texts` and `item_keys_of`. |
 | Media3, cache, download IDs | Use `ItemKey::text` and `ItemKey::from_text`. Preserve the original ID for the profile's own tracks. |
-| iPod and web | Treat `key` as an opaque string. |
+| iPhone and web | Treat `key` as an opaque string. |
 | Download filenames | Call `Core::download_name`. The same file must work in the source profile and its group. |
 | Server queue, jam lyrics and transitions | Use `ItemKey::own_id` for the profile's own songs. [Favorites](#favorite-marks) also carry the source. |
 
@@ -489,7 +489,7 @@ page background behind it and keep it inside circular artwork.
 |---|---|
 | Android | `SourceCorner` in `Cover` (`ui/Components.kt`) |
 | The desktop app | the `Art` component's corner, its mark from the `SourceMarks` global |
-| The iPod app | `CoverView.showSource`, from an item's `mark` |
+| The iPhone app | `Cover` source mark, from an item's `mark` |
 | The terminal app | the source profile's letter before the name, as `‹N›` |
 
 ## What a client does
@@ -536,7 +536,7 @@ Each client supplies translated labels for the provider kinds it supports.
 | Android | `providerWords` in `android/app/src/main/kotlin/dev/nori/music/app/ui/Say.kt` |
 | The desktop app | `words::provider` in `crates/desktop/src/words.rs` |
 | The terminal app | `text::provider` in `crates/cli/src/text.rs` |
-| The iPod app | `Say.provider` in `ios/Sources/Say.swift` |
+| The iPhone app | `Say.provider` in `iphone/App/Core/Say.swift` |
 
 ## Local files
 
@@ -553,7 +553,7 @@ for files selected in a browser.
 |---|---|---|
 | Android | `MediaLibrary` (MediaStore, behind the music permission) through `DeviceMusic` | `Device` |
 | The desktop app, the terminal app | `Disk::folders`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
-| The iPod app, the iPhone app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
+| The iPhone app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
 | The web client | `WebFiles` in `crates/web/src/files.rs`: the files of a folder the page picked, read with `FileReaderSync` | `Device` |
 
 Local profiles need no credentials, so the first setup step is `AddNow`.

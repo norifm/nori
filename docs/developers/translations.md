@@ -67,7 +67,7 @@ Chinese, with a space between Chinese and Latin text or numbers.
 
 ```sh
 python3 tools/i18n.py extract    # update i18n/en.json from Android XML and client code
-python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web, iPod and iPhone artifacts
+python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web and iPhone artifacts
 python3 tools/i18n.py check      # verify placeholders, plural forms, and generated-file freshness
 ```
 
@@ -79,8 +79,7 @@ Generated artifacts:
 | Desktop | `crates/desktop/src/i18n_gen.rs` | Static sorted Rust lookup tables + Slint `L10n.t(...)` |
 | Terminal | `crates/cli/src/i18n_gen.rs` | Static sorted Rust lookup tables via `tr(...)` |
 | Web | `web/src/i18n/<lang>.json` | Lazy-loaded JSON bundle (`en` loads 0 bytes) |
-| iPod | `ios/Resources/<lang>.lproj/Localizable.strings` and `.stringsdict` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)` |
-| iPhone | `iphone/Resources/<lang>.lproj/` | As the iPod's, with "iPod" turned into "iPhone" in the words both share, and `InfoPlist.strings` and `AppShortcuts.strings` for what the system shows |
+| iPhone | `iphone/Resources/<lang>.lproj/` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)`, plus `InfoPlist.strings` and `AppShortcuts.strings` for what the system shows |
 
 ## Adding a language
 
@@ -90,7 +89,7 @@ Generated artifacts:
 2. Add the language’s native name to each client’s language picker. On Android,
    update `strings.xml` and `SettingsPages.kt`. For the other clients, use
    `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs` (also its
-   `localized_groups`), `web/src/words.ts`, `web/src/ui/Look.svelte` and `ios/Sources/Say.swift`.
+   `localized_groups`), `web/src/words.ts`, `web/src/ui/Look.svelte` and `iphone/App/Core/Say.swift`.
 3. Include the locale in `androidResources.localeFilters` in `android/app/build.gradle.kts`
    and register the web loader in `web/src/state/i18n.svelte.ts`. Android TV words live in
    hand-written `values-<lang>-television` files in `android/app` and `android/core`; add the

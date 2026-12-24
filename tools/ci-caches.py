@@ -31,7 +31,7 @@ def family(key):
         return None  # One per runner image. Two images are in use while GitHub rolls out the next.
     if key.startswith(("v0-rust-", "cargo-", "rust-fixtures-", "plugin-fixture-")):
         return "-".join(parts[:-2])
-    if key.startswith(("apt-", "ipod-", "dev-music-", "registry-", "nix-", "nextest-", "tested-")):
+    if key.startswith(("apt-", "dev-music-", "registry-", "nix-", "nextest-", "tested-")):
         return "-".join(parts[:-1])
     return None
 

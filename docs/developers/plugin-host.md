@@ -4,7 +4,8 @@
 no code compiled on the device, so the iPhone builds it with the `interpreted` feature: the same
 components, in Wasmtime's Pulley interpreter.
 The client provides the active profile's network transport, settings and a platform `Client`.
-The [web host](#the-web-host) has its own implementation. iPod doesn't load plugins.
+The [web host](#the-web-host) has its own implementation. The iPhone app runs plugins in
+Wasmtime's Pulley interpreter (`nori-plugins`'s `interpreted` feature).
 
 For an installation failure, follow the [validation and recovery steps](#how-a-plugin-is-installed).
 For a runtime failure, check the [worker's execution budget](#how-a-call-runs) and

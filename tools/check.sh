@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
 # With a nightly Cargo, every crate selection gets the workspace's features, as in CI. Otherwise `-p nori-core`
-# and `-p nori-host` resolve different features and rebuild each other's dependencies. Web, iPod and release
+# and `-p nori-host` resolve different features and rebuild each other's dependencies. Web, iPhone and release
 # builds keep their own features.
 workspace_features() {
   case "$(cargo --version)" in
@@ -23,9 +23,9 @@ case "${1:-}" in
     for f in "" --no-default-features; do
       python3 "$here/with-resource.py" build cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings
     done ;;
-  # The iPod's host, without the desktop parts a workspace build turns on.
-  ipod) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --all-targets -- -D warnings ;;
+  # The iPhone's host, with its features and without the desktop parts a workspace build turns on.
+  iphone) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --features iphone --all-targets -- -D warnings ;;
   android) shift; exec python3 "$here/with-resource.py" build ./gradlew :app:assembleDebug "$@" ;;
   bazel) shift; exec python3 "$here/with-resource.py" build bazel "$@" ;;
-  *) echo "usage: check.sh changed|rust [--workspace|-p CRATE ...]|clippy [--workspace|-p CRATE ...]|rust-doc [...]|web|ipod|android [GRADLE OPTIONS]|bazel COMMAND [...]" >&2; exit 2 ;;
+  *) echo "usage: check.sh changed|rust [--workspace|-p CRATE ...]|clippy [--workspace|-p CRATE ...]|rust-doc [...]|web|iphone|android [GRADLE OPTIONS]|bazel COMMAND [...]" >&2; exit 2 ;;
 esac

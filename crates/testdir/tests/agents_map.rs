@@ -49,7 +49,7 @@ fn crate_map_matches_workspace() {
 #[test]
 fn paths_named_in_agents_md_exist() {
     const TOP: [&str; 7] = [
-        "crates/", "tools/", "docs/", "android/", "ios/", "web/", "vendor/",
+        "crates/", "tools/", "docs/", "android/", "iphone/", "web/", "vendor/",
     ];
     let text = fs::read_to_string(root().join("AGENTS.md")).expect("AGENTS.md");
     let missing: Vec<_> = text
