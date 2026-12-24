@@ -86,6 +86,12 @@ impl ImportReview {
         }
     }
 
+    /// Looking for the songs ended early: those not looked for yet are as good as not found, to be chosen by
+    /// hand or found as the playlist is synced.
+    pub fn cut_short(&mut self) {
+        self.picks.iter_mut().filter(|p| **p == ImportPick::Looking).for_each(|p| *p = ImportPick::Missing);
+    }
+
     /// Song `i` takes `song`, or is left out.
     pub fn choose(&mut self, i: usize, song: Option<Song>) {
         if let Some(pick) = self.picks.get_mut(i) {

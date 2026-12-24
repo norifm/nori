@@ -120,10 +120,50 @@ impl HomeChoices {
     }
 }
 
+/// A plugin's calls, in turn: first those something waits for, then those made in the background.
+enum Queued {
+    Now(Job),
+    Later(Job),
+}
+
+/// The calls that came, for the plugin's thread.
+struct Turns {
+    came: mpsc::Receiver<Queued>,
+    now: std::collections::VecDeque<Job>,
+    later: std::collections::VecDeque<Job>,
+}
+
+impl Iterator for Turns {
+    type Item = Job;
+
+    /// The next call, waited for; None once no handle is left.
+    fn next(&mut self) -> Option<Job> {
+        loop {
+            while let Ok(q) = self.came.try_recv() {
+                self.take(q);
+            }
+            if let Some(job) = self.now.pop_front().or_else(|| self.later.pop_front()) {
+                return Some(job);
+            }
+            let q = self.came.recv().ok()?;
+            self.take(q);
+        }
+    }
+}
+
+impl Turns {
+    fn take(&mut self, q: Queued) {
+        match q {
+            Queued::Now(job) => self.now.push_back(job),
+            Queued::Later(job) => self.later.push_back(job),
+        }
+    }
+}
+
 /// The handle the core calls a plugin through.
 #[derive(Clone)]
 pub struct Worker {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Queued>,
     home: Option<Arc<HomeChoices>>,
     /// The profile the instance served last: a fresh one opens it before its calls.
     opening: Arc<Mutex<Option<Arc<Opening>>>>,
@@ -155,7 +195,7 @@ impl Worker {
     pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
         let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
-        let (jobs, rx) = mpsc::channel::<Job>();
+        let (jobs, came) = mpsc::channel::<Queued>();
         let name = format!("plugin {}", manifest.id);
         let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
         let told = opening.clone();
@@ -185,7 +225,7 @@ impl Worker {
                 };
                 let mut running: Option<Running> = None;
                 let mut starts = Starts::default();
-                for job in rx {
+                for job in (Turns { came, now: Default::default(), later: Default::default() }) {
                     mark.calling(|| {
                         if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
@@ -213,9 +253,9 @@ impl Worker {
     fn ask_info(&self) -> Arc<InfoAsked> {
         let asked = Arc::new(InfoAsked::new());
         let reply = InfoReply(asked.clone());
-        let _ = self.jobs.send(Box::new(move |running| {
+        let _ = self.jobs.send(Queued::Now(Box::new(move |running| {
             reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
-        }));
+        })));
         asked
     }
 
@@ -276,9 +316,9 @@ impl Worker {
 
     /// Runs `f` on the plugin's thread without waiting for it.
     pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + 'static) {
-        let _ = self.jobs.send(self.job(move |running| {
+        let _ = self.jobs.send(Queued::Now(self.job(move |running| {
             attempt(running, f);
-        }));
+        })));
     }
 
     /// Runs `f` on the plugin's thread; None when it isn't running or its call failed (a trap, its
@@ -316,7 +356,7 @@ impl Worker {
                 let _ = tx.send(v);
             }
         });
-        self.jobs.send(job).ok()?;
+        self.jobs.send(if nori_tasks::in_background() { Queued::Later(job) } else { Queued::Now(job) }).ok()?;
         let _leaves = Leaves(caller);
         rx.await.ok()
     }
@@ -388,7 +428,7 @@ impl Worker {
             }
             let _ = answer.send(attempt(running, f));
         });
-        self.jobs.send(job).ok()?;
+        self.jobs.send(Queued::Now(job)).ok()?;
         answered.await.ok().flatten()
     }
 }
@@ -415,6 +455,32 @@ fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page's call goes before those an update by itself still has waiting, each kind in its own order.
+    #[test]
+    fn a_pages_call_goes_before_the_background_ones() {
+        let (jobs, came) = mpsc::channel();
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let call = |n: u32| -> Job {
+            let ran = ran.clone();
+            Box::new(move |_| ran.lock().unwrap().push(n))
+        };
+        for n in 0..3 {
+            jobs.send(Queued::Later(call(n))).unwrap();
+        }
+        let mut turns = Turns { came, now: Default::default(), later: Default::default() };
+        turns.next().unwrap()(&mut None);
+        for n in 10..12 {
+            jobs.send(Queued::Now(call(n))).unwrap();
+        }
+        drop(jobs);
+        turns.for_each(|job| job(&mut None));
+        assert_eq!(*ran.lock().unwrap(), [0, 10, 11, 1, 2]);
+        assert!(!nori_tasks::in_background());
+        let mut work = std::pin::pin!(nori_tasks::background(async { nori_tasks::in_background() }));
+        assert_eq!(std::future::Future::poll(work.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(true));
+        assert!(!nori_tasks::in_background(), "only while it runs");
+    }
 
     #[test]
     fn a_plugin_that_cant_start_is_tried_ever_more_rarely() {

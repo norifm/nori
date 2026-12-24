@@ -152,16 +152,18 @@ ignore late responses for it.
 A full sync can cost about 100 requests for 50,000 tracks. Use `Client::sync_due` when the app
 returns to the foreground or playback fails. The host checks from `in_sight` and the engine
 error handler. Android uses `Nori.syncWhenDue`. Call `Client::sync_automatic` for these checks.
-A group can rescan files without walking every server. Offline or on a metered network, that
+A group can rescan files without walking every server, and reads only the servers whose library changed. Offline or on a metered network, that
 rescan uses the existing server indexes. An explicit refresh uses `Client::sync_library` for all members.
 
 For indexed servers, compare `library_state` against the value in `kv` from the start of the
 last full sync. Skip checks during sync and on metered networks. Check at most once an hour,
-except after a playback failure (`Session::index_doubted`). If the server is scanning,
+except after a playback failure (`Session::index_doubted`), while no full sync has finished, and
+when the user pulls to refresh (`Client::sync_asked`). If the server is scanning,
 retry later. A sync during a scan doesn't save a state snapshot.
 
 Subsonic combines `getScanStatus` with the newest album from `getAlbumList2`. Navidrome
-provides a scan timestamp. gonic provides a count and dates albums by file creation or modification
+provides a scan timestamp, which moves with every scheduled scan. When only that moved, the
+library is read again at most once a day: a retag changes neither the count nor the newest album. gonic provides a count and dates albums by file creation or modification
 time. A move on the same disk can change gonic IDs without changing either signal. Using the last
 `search3` result as an additional signal would trigger unnecessary syncs because servers don't
 guarantee stable ordering. [Local profiles](#local-files) rescan files separately.

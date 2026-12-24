@@ -1,7 +1,7 @@
 <script lang="ts">
   // Every playlist, and a new one.
   import { ui } from "../state/ui.svelte";
-  import { ask, read } from "../rpc";
+  import { ask, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { collections } from "../state/library.svelte";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
@@ -17,8 +17,8 @@
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
 
-  const page = collections("playlists", "playlists", (by) =>
-    read<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }).then((p) => p.playlists ?? []),
+  const page = collections<Playlist>("playlists", "playlists", (by, shown) =>
+    readShowing<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }, (p) => shown(p.playlists ?? [])).then((p) => p.playlists ?? []),
   );
   // Spotify's page is read through this page's server, which a browser needs for another site's page.
   let linkable = $state(false);
@@ -64,7 +64,7 @@
   const shared = $derived(kept.rows.filter((p) => p.shared));
 </script>
 
-<Page bind:find section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error}>
+<Page bind:find section="Playlists" sketch="Playlists" ready={!!page.data} error={page.error} again={page.again}>
   <input type="file" hidden bind:this={filePicker} onchange={() => void fileChosen()} />
   <CollectionOrder {page}>
     <button aria-label={W.importPlaylist} title={W.importPlaylist} class="chip list-action import" id="import-playlist" onclick={importFrom}><Icon name="download" /><span>{W.importPlaylist}</span></button>

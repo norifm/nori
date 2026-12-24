@@ -103,12 +103,24 @@ private fun Inset(content: @Composable () -> Unit) {
 }
 
 /**
+ * The open pages' sources, as Android keeps them while the app is closed. A list, as a map comes back as a
+ * plain HashMap once the process has ended, whatever it went in as.
+ */
+internal val PageSources = androidx.compose.runtime.saveable.listSaver<LinkedHashMap<String, String>, String>(
+    save = { it.flatMap { (route, source) -> listOf(route, source) } },
+    restore = { kept -> kept.chunked(2).associateTo(LinkedHashMap()) { (route, source) -> route to source } },
+)
+
+/**
  * Navigation as the screens see it; they never touch the NavController. Going anywhere puts the player
  * away first, the way an artist tapped on Apple's player drops it and opens the artist underneath.
  */
 class Nav(
     private val c: NavHostController, private val sheet: PlayerSheet, private val pages: Pages,
     section: MutableState<dev.nori.music.ffi.settings.LibrarySection?>,
+    /** The profile's source each open page came from, by its route (`ON_DEVICE` for a playlist of nori's own);
+     * saved with the pages, which Android restores after a change of theme or font, or once it ended the app. */
+    private val sources: LinkedHashMap<String, String> = LinkedHashMap(),
 ) {
     // Switching tabs pops the detail pages. Keep the library's own choices with the tab controller.
     var libraryTab by section
@@ -136,49 +148,55 @@ class Nav(
     fun playlistHint(id: String): dev.nori.music.ffi.model.Playlist? = playlists[id]
 
     /** The profile's source the page of [route] opens in (null: the profile's own), as it was opened. */
-    private val sources = object : LinkedHashMap<String, String?>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>?) = size > 32
-    }
     fun sourceOf(route: String): String? = sources[route]
+
+    private fun from(route: String, source: String?) {
+        sources.remove(route)
+        if (source != null) sources[route] = source
+        while (sources.size > 64) sources.remove(sources.keys.first())
+    }
 
     fun album(id: String, hint: dev.nori.music.ffi.model.Album? = null, source: String? = hint?.source) {
         if (hint != null) albums[id] = hint
-        go("album/${Uri.encode(id)}".also { sources[it] = source })
+        go("album/${Uri.encode(id)}".also { from(it, source) })
     }
     fun downloadedAlbum(id: String, hint: dev.nori.music.ffi.model.Album) {
         albums[id] = hint
-        go("downloaded/${Uri.encode(id)}".also { sources[it] = hint.source })
+        go("downloaded/${Uri.encode(id)}".also { from(it, hint.source) })
     }
     fun downloadedArtist(id: String, hint: dev.nori.music.ffi.model.Artist) {
         val key = id.ifEmpty { hint.name }
         artists[key] = hint
-        go("downloaded-artist/${Uri.encode(key)}".also { sources[it] = hint.source })
+        go("downloaded-artist/${Uri.encode(key)}".also { from(it, hint.source) })
     }
     fun downloadedPlaylist(id: String, hint: dev.nori.music.ffi.model.Playlist) {
         playlists[id] = hint
-        go("downloaded-playlist/${Uri.encode(id)}".also { route -> kept[route] = dev.nori.music.ffi.playlistAt(hint) })
+        go("downloaded-playlist/${Uri.encode(id)}".also { from(it, dev.nori.music.ffi.playlistAt(hint)) })
     }
     fun artist(id: String, hint: dev.nori.music.ffi.model.Artist? = null, source: String? = hint?.source) {
         if (hint != null) artists[id] = hint
-        go("artist/${Uri.encode(id)}".also { sources[it] = source })
+        go("artist/${Uri.encode(id)}".also { from(it, source) })
     }
     /** One shelf of an artist's page in full: [group] is its place among the page's shelves. */
-    fun artistReleases(id: String, group: Int) = go("artist/${Uri.encode(id)}/releases/$group")
+    fun artistReleases(id: String, group: String) = go("artist/${Uri.encode(id)}/releases/$group")
+    /** The same shelf of a downloaded artist, whose page's key is [key]. */
+    fun downloadedReleases(key: String, group: String) = go("downloaded-artist/${Uri.encode(key)}/releases/$group")
     /** Where the playlist of [route] is kept, as it was opened. */
-    private val kept = object : LinkedHashMap<String, dev.nori.music.ffi.PlaylistAt>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, dev.nori.music.ffi.PlaylistAt>?) = size > 32
+    fun playlistAt(route: String): dev.nori.music.ffi.PlaylistAt = when (val at = sources[route]) {
+        ON_DEVICE -> dev.nori.music.ffi.PlaylistAt.Device
+        else -> dev.nori.music.ffi.PlaylistAt.Source(at)
     }
-    fun playlistAt(route: String): dev.nori.music.ffi.PlaylistAt = kept[route] ?: dev.nori.music.ffi.PlaylistAt.Source(null)
+    private fun from(route: String, at: dev.nori.music.ffi.PlaylistAt) = from(route, if (at is dev.nori.music.ffi.PlaylistAt.Source) at.source else ON_DEVICE)
 
     /** Playlist [id], kept where [hint] says (nori's own on this device, else in its source); without one, in [source]. */
     fun playlist(id: String, hint: dev.nori.music.ffi.model.Playlist? = null, source: String? = null) {
         if (hint != null) playlists[id] = hint
-        go("playlist/${Uri.encode(id)}".also { route -> kept[route] = hint?.let { dev.nori.music.ffi.playlistAt(it) } ?: dev.nori.music.ffi.PlaylistAt.Source(source) })
+        go("playlist/${Uri.encode(id)}".also { from(it, hint?.let { p -> dev.nori.music.ffi.playlistAt(p) } ?: dev.nori.music.ffi.PlaylistAt.Source(source)) })
     }
     fun genre(name: String) = go("genre/${Uri.encode(name)}")
     fun decade(year: Int) = go("decade/$year")
     fun folder(id: String, source: String? = null) {
-        go("folder/${Uri.encode(id)}".also { sources[it] = source })
+        go("folder/${Uri.encode(id)}".also { from(it, source) })
     }
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
@@ -238,6 +256,9 @@ class Nav(
     }
 }
 
+/** What [Nav] keeps as the source of a playlist of nori's own, which no profile's id is. */
+private const val ON_DEVICE = "\u0000device"
+
 /** Counts taps on the search tab; the search field takes focus again on each one. */
 /** How long the chrome's glyphs take to stand upright after a turn of the phone: about as long as the system's dissolve. */
 private const val TURN_MS = 400
@@ -261,6 +282,10 @@ val LocalSongRowMenu = staticCompositionLocalOf<(Song, dev.nori.music.app.vm.Row
 private fun UnknownPage(controller: NavHostController, entry: androidx.navigation.NavBackStackEntry) {
     if (controller.currentBackStackEntryAsState().value == entry) LaunchedEffect(entry) { controller.popBackStack() }
 }
+
+/** The shelf of releases [entry] names; null for one of an older version, which named its place. */
+private fun releaseGroup(entry: androidx.navigation.NavBackStackEntry): dev.nori.music.ffi.library.ReleaseKind? =
+    entry.arguments?.getString("group").let { name -> dev.nori.music.ffi.library.ReleaseKind.entries.firstOrNull { it.name == name } }
 
 /** The album or artist page [entry] shows, as the song menu is told it. */
 private fun pageOf(entry: androidx.navigation.NavBackStackEntry?): dev.nori.music.ffi.model.PageOrigin? {
@@ -308,6 +333,26 @@ val LocalAsked = staticCompositionLocalOf<androidx.compose.runtime.State<Set<Str
 /** Whether the lyrics keep the screen on (LyricsView), so burn-in protection covers them too. */
 val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.MutableState<Boolean>> { androidx.compose.runtime.mutableStateOf(false) }
 
+/** The view models of each session's pages, apart: another profile opened, the last one's go with its pages. */
+internal class SessionPages : androidx.lifecycle.ViewModel() {
+    private val stores = HashMap<Any, androidx.lifecycle.ViewModelStore>()
+
+    fun of(session: Any) = stores.getOrPut(session) { androidx.lifecycle.ViewModelStore() }
+
+    fun end(session: Any) { stores.remove(session)?.clear() }
+
+    override fun onCleared() = stores.keys.toList().forEach(::end)
+}
+
+/** Where [session]'s pages keep their view models: through a change of configuration, and no longer than it shows. */
+@Composable
+private fun pagesOf(session: Any): androidx.lifecycle.ViewModelStore {
+    val pages: SessionPages = viewModel()
+    val activity = androidx.activity.compose.LocalActivity.current
+    androidx.compose.runtime.DisposableEffect(session) { onDispose { if (activity?.isChangingConfigurations != true) pages.end(session) } }
+    return remember(session) { pages.of(session) }
+}
+
 /**
  * [launchRoute] is what the activity was asked for from outside - a tap on the download notification, or
  * a launcher shortcut: a screen, or a shuffle to start - set on launch or on a new intent, and cleared
@@ -317,7 +362,11 @@ val LocalLyricsKeepOn = staticCompositionLocalOf<androidx.compose.runtime.Mutabl
  * What the app's screens are built for: a new one builds them again. [unopened] is why the profile did not
  * open, shown instead of them.
  */
-private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?)
+private data class Session(val loggedIn: Boolean, val profile: String?, val guest: Boolean, val kind: dev.nori.music.ffi.settings.ServerKind, val unopened: String?) {
+    // The open pages are kept under this number: [kind]'s own is another in each process, and the pages would
+    // not be found again once Android had ended the app.
+    override fun hashCode() = java.util.Objects.hash(loggedIn, profile, guest, kind.javaClass.name, unopened)
+}
 
 @Composable
 fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.LaunchRoute?>? = null) {
@@ -344,7 +393,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 .padding(top = with(LocalDensity.current) { noticeRoom.intValue.toDp() }),
             animationSpec = AppMotion.fadeIn(),
             label = "session",
-        ) { (loggedIn, _, guest, kind, unopened) ->
+        ) { session ->
+        val (loggedIn, _, guest, kind, unopened) = session
         if (!loggedIn) {
             WelcomePages(settings, launchRoute)
             return@Crossfade
@@ -368,6 +418,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         if (guest) androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { remote.watch(true); onPauseOrDispose { remote.watch(false) } }
         val asked = remote.asked.collectAsStateWithLifecycle()
 
+        val pagesKept = pagesOf(session)
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
         val sheetScope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
@@ -413,7 +464,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             )
         }
         val libraryTab = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<dev.nori.music.ffi.settings.LibrarySection?>(null) }
-        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab) }
+        val sources = androidx.compose.runtime.saveable.rememberSaveable(saver = PageSources) { LinkedHashMap() }
+        val nav = remember(controller) { Nav(controller, sheet, pages, libraryTab, sources) }
         // A jam just joined opens on it: the player, turned to the queue with the jam over it.
         if (guest) {
             var arrived by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -690,11 +742,11 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               ) {
                 // One for every plugin page: an install asked for on one is the same install on the others.
                 val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
-                PageStack(controller, pages, home) {
+                PageStack(controller, pages, home, pagesKept) {
                     page("home") { HomeScreen(actions, settings) }
                     page("home/{row}") { entry ->
                         val row = entry.arguments!!.getString("row")!!
-                        if (row.startsWith("feed-") || dev.nori.music.ffi.settings.HomeRow.entries.any { it.name == row }) HomeRowScreen(row, actions)
+                        if (row.startsWith("feed-") || dev.nori.music.ffi.settings.HomeRow.entries.any { it.name == row }) HomeRowScreen(row, actions, { UnknownPage(controller, entry) })
                         else UnknownPage(controller, entry)
                     }
                     page("search") { SearchScreen(actions) }
@@ -734,8 +786,12 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     }
                     page("artist/{id}", inset = false) { ArtistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("artist/{id}/releases/{group}") { entry ->
-                        val group = entry.arguments!!.getString("group")!!.toIntOrNull()
+                        val group = releaseGroup(entry)
                         if (group != null) ArtistReleasesScreen(entry.arguments!!.getString("id")!!, group) else UnknownPage(controller, entry)
+                    }
+                    page("downloaded-artist/{id}/releases/{group}") { entry ->
+                        val group = releaseGroup(entry)
+                        if (group != null) DownloadedReleasesScreen(entry.arguments!!.getString("id")!!, group) else UnknownPage(controller, entry)
                     }
                     page("playlist/{id}", inset = false) { PlaylistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("mix/{id}", inset = false) { MixScreen(it.arguments!!.getString("id")!!, actions) }

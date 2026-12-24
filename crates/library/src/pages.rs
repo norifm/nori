@@ -536,6 +536,9 @@ pub struct ArtistDetail {
     /// not), so a part is never shown as the whole.
     pub release_songs: Option<u32>,
     pub queue: std::sync::Arc<PageQueue>,
+    /// What this device knows of the artist, shown while the source answers, which may add releases: no
+    /// count of them stands yet.
+    pub filling: bool,
 }
 
 impl ArtistDetail {
@@ -550,7 +553,7 @@ impl ArtistDetail {
         let groups = release_groups(&albums);
         let release_songs = albums.iter().try_fold(0u32, |n, a| (a.song_count > 0).then(|| n.saturating_add(a.song_count)));
         let queue = PageQueue::of(OriginKind::Artist, &artist.id, artist.source.clone());
-        ArtistDetail { artist, albums, songs, groups, release_songs, queue }
+        ArtistDetail { artist, albums, songs, groups, release_songs, queue, filling: false }
     }
 }
 

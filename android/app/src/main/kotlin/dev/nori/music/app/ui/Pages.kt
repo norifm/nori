@@ -37,7 +37,6 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavGraphBuilder
@@ -324,13 +323,12 @@ private enum class Role { TOP, HIDDEN, OVER, UNDER }
 
 /**
  * Draws [pages]' stack of the graph [build] makes, from [start]: the page on top, and, hidden, the page under
- * it; while the page changes, the two the change moves. See [Pages].
+ * it; while the page changes, the two the change moves. The pages' view models are kept in [store]. See [Pages].
  */
 @Composable
-fun PageStack(controller: NavHostController, pages: Pages, start: String, modifier: Modifier = Modifier, build: NavGraphBuilder.() -> Unit) {
-    val owner = checkNotNull(LocalViewModelStoreOwner.current)
+fun PageStack(controller: NavHostController, pages: Pages, start: String, store: androidx.lifecycle.ViewModelStore, modifier: Modifier = Modifier, build: NavGraphBuilder.() -> Unit) {
     val lifecycle = LocalLifecycleOwner.current
-    controller.setViewModelStore(owner.viewModelStore)
+    controller.setViewModelStore(store)
     controller.graph = remember(controller) { controller.createGraph(start, builder = build) }
     androidx.compose.runtime.DisposableEffect(lifecycle) { controller.setLifecycleOwner(lifecycle); onDispose {} }
     val stack by pages.navigator.backStack.collectAsState()

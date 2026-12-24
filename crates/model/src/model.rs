@@ -917,6 +917,22 @@ pub struct PlayQueue {
     pub auto: Vec<u32>,
 }
 
+/// What a queue handed to another device keeps besides its songs and order, as [`PlayQueue`] has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default)]
+pub struct QueueMarks {
+    /// The page the queue was started from; None if unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PageOrigin>,
+    /// Indexes of the songs added by hand (Play next, Add to queue).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<u32>,
+    /// Indexes of the songs the queue added itself (autofill).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto: Vec<u32>,
+}
+
 /// A song's download state. `Queued` is shown for a waiting song with no stored mark; the last three are
 /// post-download processing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -960,6 +976,13 @@ pub enum OriginKind {
     ShuffleAlbums,
     /// A jam's host's queue, played along with it: the host's to fill, never refilled here.
     Jam,
+}
+
+impl OriginKind {
+    /// Whether its pages are each of one item, which a group's member has.
+    pub fn of_item(self) -> bool {
+        matches!(self, OriginKind::Album | OriginKind::Artist | OriginKind::ArtistTop | OriginKind::Playlist | OriginKind::Folder)
+    }
 }
 
 /// The page a queue was started from. A page is "playing" only when this matches it (nori-queue `playlist_from`).

@@ -67,6 +67,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
     /// The songs found for the page of import `.0` from `.1` on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, String>),
+    /// Whether an import was made a playlist, or its songs added to one.
+    ImportMade(u32, bool),
     /// The lists of a picked file.
     ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
     /// What may stand in for row `.1` of import `.0`.
@@ -84,6 +86,8 @@ pub enum Msg {
     LoggedIn(Result<SavedServer, String>),
     /// Result of the reachability check made when a session opens.
     Reachable(Result<(), String>),
+    /// The network is back: what failed to load is read again.
+    NetworkBack,
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// The playing device's own equalizer changed (`Said::OnboardEq`).
@@ -200,6 +204,7 @@ impl Msg {
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
             Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
             Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
+            Msg::ImportMade(serial, made) => format!("import {serial} made: {made}"),
             Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::Indexed(text) => format!("indexed: {text}"),
@@ -209,6 +214,7 @@ impl Msg {
             Msg::Reload(r) => format!("read {r:?} again"),
             Msg::LoggedIn(r) => format!("logged in: {}", r.is_ok()),
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),
+            Msg::NetworkBack => "network back".into(),
             Msg::Volume(v) => format!("volume {v}"),
             Msg::OnboardEq(v) => format!("onboard eq {:?} {:?}", v.read, v.save),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
@@ -595,7 +601,13 @@ impl Session {
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
                 let covers_bytes = self.covers.as_ref().and_then(|l| l.disk().map(|d| d.bytes())).unwrap_or(0);
-                nori_host::spawn("nori-read", move || send(Ok(Data::Facts(Box::new(facts(&core, &client, store.as_deref(), &db, covers_bytes, offline))))));
+                nori_host::spawn("nori-read", move || {
+                    // What this computer knows shows at once; the server's part once it answers.
+                    let known = facts(&core, &client, store.as_deref(), &db, covers_bytes);
+                    send(Ok(Data::Facts(Box::new(known.clone()))));
+                    let (folders, identities) = if offline { Default::default() } else { asked_facts(&client) };
+                    send(Ok(Data::Facts(Box::new(Facts { folders, identities, asked: true, ..known }))));
+                });
             }
             _ => {}
         }
@@ -653,6 +665,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Syncing => Msg::Reload(Req::Sync),
         // The terminal draws no account pictures.
         Said::Pictured => return None,
+        Said::NetworkBack => Msg::NetworkBack,
         Said::Volume(v) => Msg::Volume(v),
         Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
@@ -787,18 +800,24 @@ fn unreachable(e: &NetError) -> String {
     }
 }
 
+/// The settings' facts the server knows: its music folders and the account's identities.
+fn asked_facts(client: &nori_core::client::Client) -> (Vec<nori_core::MusicFolder>, Vec<nori_core::providers::Identity>) {
+    let folders = match block_on(client.read_now(Read::MusicFolders)) {
+        Ok(Page::Folders { v }) => v,
+        _ => Vec::new(),
+    };
+    (folders, block_on(client.identities()).unwrap_or_default())
+}
+
 /// Library, storage and device facts for the settings page.
-fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Option<&nori_engine::Store>, db: &PathBuf, cover_bytes: u64, offline: bool) -> Facts {
+fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Option<&nori_engine::Store>, db: &PathBuf, cover_bytes: u64) -> Facts {
     let index = core.index_size().unwrap_or_default();
     // Every profile's: they share this computer's download folder.
     let listed = core.downloads_by_profile().unwrap_or_default();
     let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
     let download_profiles: Vec<(String, i64)> = listed.into_iter().map(|p| { let b = store.map_or(0, |s| s.download_bytes_of(&p.files)) as i64; (p.profile, b) }).collect();
-    let folders = match (!offline).then(|| block_on(client.read_now(Read::MusicFolders))) {
-        Some(Ok(Page::Folders { v })) => v,
-        _ => Vec::new(),
-    };
     Facts {
+        asked: false,
         indexed: (index.songs, index.albums, index.artists),
         storage: Storage {
             stream: store.map_or(0, |s| s.cache_bytes()) as i64,
@@ -809,11 +828,11 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
             download_profiles,
             database: std::fs::metadata(db).map(|m| m.len() as i64).unwrap_or(0),
         },
-        folders,
+        folders: Vec::new(),
         devices: CpalOutput::devices(),
         unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
         rules: core.rules(),
-        identities: if offline { Vec::new() } else { block_on(client.identities()).unwrap_or_default() },
+        identities: Vec::new(),
         // The view's own, kept as the facts come (`SettingsView::set_facts`).
         folded: Vec::new(),
         syncing: false,

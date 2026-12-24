@@ -1941,7 +1941,7 @@ fn taking_the_playback_here_shows_no_pause_on_the_way() {
     assert_eq!(desk.remote.active().map(|m| m.playing), Some(true), "the phone is still shown playing while its queue is on the way");
     let queue = Body::Command { id: 7, op: Box::new(Op::Replace {
         songs: vec![Song::only_id("a".into())], index: 0, position_ms: 5_000,
-        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None,
+        play: true, order: None, shuffle: false, repeat: 0, transfer: request(), listen: None, mix: None, marks: None,
     }) };
     phone.say(Some(&desk), GroupSaid::Event { from: "phone".into(), to: desk.remote.id(), body: queue, at: None });
     assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
@@ -1997,7 +1997,7 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         // A late answer, from a device that came back, must respect what happened here.
         let late = Body::Command { id: 999, op: Box::new(Op::Replace {
             songs: vec![Song::only_id("remote".into())], index: 0, position_ms: 5_000,
-            play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None,
+            play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None, marks: None,
         }) };
         ghost.say(Some(&desk), GroupSaid::Event { from: "ghost".into(), to: desk.remote.id(), body: late, at: None });
         if action == "wait" {
@@ -4645,7 +4645,7 @@ fn jam_controls_reach_by_role() {
         order: None,
         shuffle: false,
         repeat: 0,
-        transfer: None, listen: None, mix: None,
+        transfer: None, listen: None, mix: None, marks: None,
     };
     assert_eq!(dee.remote.clone().jam_press(replace.clone()), Reach::Jam);
     assert_eq!(

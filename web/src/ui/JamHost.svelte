@@ -78,7 +78,7 @@
 <div class="jam" id="jam-host">
   {#if !player.up || !j}
     <!-- The player module runs the remote: it loads in the background, or now. -->
-    <PanelRow icon="community" title={W.jamStart} onclick={act(playerUp)} />
+    <PanelRow icon="community" title={W.jamStart} onclick={act(() => playerUp())} />
   {:else if j.hosting && inviting}
     <div class="line">
       <button class="glyph back" aria-label={W.back} title={W.back} onclick={() => (inviting = false)}><Icon name="arrow-left" /></button>

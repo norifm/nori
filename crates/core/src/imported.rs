@@ -19,6 +19,8 @@ use crate::{db, Core};
 
 /// How often an imported playlist follows its link by itself.
 const UPDATE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How often such an update asks the source for the songs it did not find before.
+const SEARCH_EVERY_MS: i64 = 7 * UPDATE_EVERY_MS;
 
 /// What updating an imported playlist did ([`Client::playlist_import_update`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -160,7 +162,7 @@ impl Client {
         for (source, owner) in owners {
             for (mixed, id) in owner.core.imports_due(before).unwrap_or_default() {
                 let playlist = crate::Playlist { id, mixed, source: (!mixed).then(|| source.clone()).flatten(), ..Default::default() };
-                match self.clone().import_update(playlist, false).await {
+                match nori_tasks::background(self.clone().import_update(playlist, false)).await {
                     Ok(ImportUpdated::Done { added, removed, .. }) if added + removed > 0 => changed += 1,
                     Ok(_) => {}
                     Err(e) => crate::alog::info(&format!("imported playlist not updated: {e}")),
@@ -192,8 +194,14 @@ impl Client {
         let mut plan = imported::update_plan(kept.songs, &songs, list.songs, whole);
         // A source's playlist takes only that source's songs.
         let takes = |s: &Song| playlist.mixed || s.source == playlist.source;
-        let entries: Vec<M3uEntry> = plan.look.iter().map(|&i| plan.kept[i].entry.clone()).collect();
-        let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|e| self.find_imported(e)).buffered(crate::m3u::SEARCHES_AT_ONCE).try_collect().await?;
+        // By itself, a song missed before is looked for in the index each time, and asked of the source once a
+        // week: a list with a hundred of them would keep a slow source busy as the app opens, every day.
+        let searched_key = format!("import_searched:{mixed}:{}", playlist.id);
+        let searched = owner.core.kv_get(&searched_key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        let all = asking || db::now_ms() - searched >= SEARCH_EVERY_MS;
+        let entries: Vec<(M3uEntry, bool)> = plan.look.iter().zip(&plan.new).map(|(&i, new)| (plan.kept[i].entry.clone(), all || *new)).collect();
+        let at_once = if asking { crate::m3u::SEARCHES_AT_ONCE } else { 1 };
+        let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|(e, search)| self.find_imported_in(e, search)).buffered(at_once).try_collect().await?;
         let found = found.into_iter().map(|s| s.filter(takes)).collect();
         let added = imported::looked(&mut plan.kept, &plan.look, found);
         let mut ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
@@ -210,6 +218,10 @@ impl Client {
         }
         let ask = if asking { imported::asking(&mut plan.kept) } else { Vec::new() };
         owner.core.import_keep(mixed, &playlist.id, &kept.link, &plan.kept, db::now_ms())?;
+        // Only now: songs found that could not be added are looked for again the next time.
+        if all {
+            owner.core.kv_put(&searched_key, &db::now_ms().to_string());
+        }
         Ok(ImportUpdated::Done { added: added_n, removed: plan.removed.len() as u32, ask })
     }
 }
@@ -284,7 +296,7 @@ mod tests {
         assert!(!c.clone().playlist_imported(crate::Playlist { id: "old".into(), ..Default::default() }));
 
         // B left the list, New and Nowhere came; the playlist holds a song added by hand.
-        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), OK.into(), OK.into()] {
+        for answer in [embed(&["A", "New", "Nowhere"]), playlist_songs(&["a", "mine", "b"]), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#.into(), playlist_songs(&["a", "mine", "b"]), OK.into(), OK.into()] {
             fake.answer(&answer);
         }
         let done = block(c.clone().playlist_import_update(p1.clone())).unwrap();
@@ -319,6 +331,37 @@ mod tests {
         let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
         assert_eq!(block(c.clone().playlist_import_update(p1)).unwrap(), ImportUpdated::Unreadable);
         assert_eq!(fake.asked().len(), 1);
+    }
+
+    /// By itself, a song missed before is looked for in the index alone until a week is over; a song new to
+    /// the list is searched for at once.
+    #[test]
+    fn songs_missed_before_are_searched_for_weekly() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let missed = |title: &str| Imported { entry: entry(title), stands: imported::Stands::Missing { asked: true } };
+        c.core.import_keep(false, "p1", LINK, &[missed("Gone"), missed("Lost")], 0).unwrap();
+        let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
+        let nothing = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+        fake.route("search3", nothing);
+        let searches = |titles: &[&str]| {
+            let before = fake.asked().iter().filter(|u| u.contains("search3")).count();
+            fake.answer(&embed(titles));
+            fake.answer(&playlist_songs(&[]));
+            block(c.clone().import_update(p1.clone(), false)).unwrap();
+            fake.asked().iter().filter(|u| u.contains("search3")).count() - before
+        };
+        assert_eq!(searches(&["Gone", "Lost"]), 4, "each by its artist and title, then its title alone");
+        assert_eq!(searches(&["Gone", "Lost"]), 0, "a day later");
+        assert_eq!(searches(&["Gone", "Lost", "New"]), 2);
+        c.core.kv_put("import_searched:false:p1", &(db::now_ms() - SEARCH_EVERY_MS).to_string());
+        assert_eq!(searches(&["Gone", "Lost", "New"]), 6, "a week later");
+        // Indexed since: found without a search.
+        let mut lost = song("l", "Lost", "Band", "", "", 0);
+        lost.duration = 200;
+        db::index(&mut c.core.db.lock(), &[], &[], &[lost]).unwrap();
+        fake.route("updatePlaylist", OK);
+        assert_eq!(searches(&["Gone", "Lost", "New"]), 0);
+        assert!(fake.asked().iter().any(|u| u.contains("songIdToAdd=l")));
     }
 
     /// Coming to the front updates only what wasn't updated for a day, and nothing with the switch off.

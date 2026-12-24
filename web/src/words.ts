@@ -717,6 +717,7 @@ export const W = localized({
   } as Record<string, string>,
   /** What this browser keeps, by part, and what clears it. */
   storedHere: "Stored in this browser",
+  storesNothing: "This browser keeps nothing. You'll sign in each time.",
   storedParts: { lyrics: "Lyrics", index: "Library index" } as Record<string, string>,
   clearLyrics: "Lyrics",
   clearLyricsLine: (size: string) => tf("%1$s from the web. Fetched again when needed.", size),

@@ -294,8 +294,12 @@ class Library(
 
     suspend fun smartPlaylists() = withContext(Dispatchers.IO) { core.smartList() }
     fun smartDefaults() = dev.nori.music.ffi.library.smartDefaults()
-    suspend fun smartSave(id: String, name: String, json: String): String = withContext(Dispatchers.IO) { core.smartSave(id, name, json) }
-    suspend fun smartDelete(id: String) = withContext(Dispatchers.IO) { core.smartDelete(id) }
+    private val _smartVersion = MutableStateFlow(0)
+    /** Bumped as a smart playlist is made, changed or deleted, so each page of them reads again. */
+    val smartVersion: StateFlow<Int> = _smartVersion.asStateFlow()
+    suspend fun smartSave(id: String, name: String, json: String): String =
+        withContext(Dispatchers.IO) { core.smartSave(id, name, json) }.also { _smartVersion.update { it + 1 } }
+    suspend fun smartDelete(id: String) = withContext(Dispatchers.IO) { core.smartDelete(id) }.also { _smartVersion.update { it + 1 } }
     suspend fun smartPage(json: String): dev.nori.music.ffi.library.SmartPage =
         withContext(Dispatchers.IO) { core.smartPage(json, sizes.smartSongs) }
 
@@ -527,6 +531,8 @@ class Library(
 
     /** Whether the offline index should be synced now (the core's `Client::sync_due`). */
     suspend fun syncDue(): Boolean = withContext(Dispatchers.IO) { client.syncDue() }
+    /** [syncDue] as the user asks for what is new (the core's `sync_asked`). */
+    suspend fun syncAsked(): Boolean = withContext(Dispatchers.IO) { client.syncAsked() }
 
     /** What the last [sync] counted in the offline index. */
     private var indexed: IngestStats? = null

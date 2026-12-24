@@ -44,7 +44,7 @@
   });
 </script>
 
-<Page bind:find section="Decades" ready={!!page.data} error={page.error}>
+<Page bind:find section="Decades" ready={!!page.data} error={page.error} again={page.again}>
   <div class="bar list-bar">
     {#if order}<SortButton name={order.name} way={order.way} orders={order.all} labels={W.decadeSorts} ways={W.decadeWays} choose={() => void turn()} />{/if}
   </div>

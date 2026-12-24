@@ -3163,6 +3163,7 @@
     "⏎ let in · d no": "⏎ dejar entrar · d no",
     "⏎ listen": "⏎ escuchar",
     "⏎ stop": "⏎ detener",
-    "Android System WebView isn’t working": "Android System WebView no funciona"
+    "Android System WebView isn’t working": "Android System WebView no funciona",
+    "This browser keeps nothing. You'll sign in each time.": "Este navegador no guarda nada. Iniciarás sesión cada vez."
   }
 }

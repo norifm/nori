@@ -148,6 +148,7 @@ mod tests {
             shuffle: false,
             repeat: 0,
             transfer: None,
+            marks: None,
             listen: None,
             mix: None,
         };

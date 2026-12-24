@@ -35,6 +35,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
+/** This without its queue's rows, for a question to the core they do not matter to: they would all cross over. */
+internal fun Mirror.bare(): Mirror = copy(rows = emptyList())
+
 /**
  * The core's remote control and jams (nori-core remote.rs) for the profile in use. A [Remote] exists only
  * while remote control or jams are switched on, or the profile is a jam guest's; otherwise every call here
@@ -168,9 +171,16 @@ class Remotes(private val context: Context, private val nori: Nori) {
 
     /** Reads the mirrored device again (on the worker) and shows it; [then] once it is shown. */
     private fun mirrorNow(then: () -> Unit = {}) {
-        val m = remote?.active()
+        val shown = rowsShown
+        val read = remote?.activeSince(shown?.rowsRev ?: 0u)
+        // The queue's rows cross over only when they changed.
+        val m = if (read != null && shown != null && read.rowsRev == shown.rowsRev) read.copy(rows = shown.rows) else read
+        rowsShown = m
         main.post { _mirror.value = m; then() }
     }
+
+    /** The mirror read last, for its rows (on the worker). */
+    @Volatile private var rowsShown: Mirror? = null
 
     /** Reads the jam again (on the worker) and shows it. */
     private fun jamNow() {

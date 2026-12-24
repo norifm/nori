@@ -68,6 +68,8 @@ class PlaybackService : MediaLibraryService() {
         /** On a press [MediaButtons] decided on: the service it starts takes it ([onStartCommand]). */
         private const val HANDED_OVER = "nori.handedOver"
         const val CMD_SLEEP = "nori.sleep"
+        /** A song handed over at most this far from where it already plays here goes on, rather than jump. */
+        private const val GOES_ON_MS = 1_500L
         const val CMD_TUNING = "nori.tuning"
         /**
          * The notification's and lock screen's heart: favourite the current song, or unfavourite it. Two commands,
@@ -201,7 +203,11 @@ class PlaybackService : MediaLibraryService() {
     private var followed: String? = null
     /** Where the queue's saves and the reads of saved queues run, one after another: a profile's queue is read after its last save landed. */
     private val saves = Dispatchers.IO.limitedParallelism(1)
-    private val sleepAlarm = AlarmManager.OnAlarmListener { if (nori.session.sleepDue(SystemClock.elapsedRealtime())) player.pause() }
+    private val sleepAlarm = AlarmManager.OnAlarmListener {
+        if (!nori.session.sleepDue(SystemClock.elapsedRealtime())) return@OnAlarmListener
+        // Whatever plays: the device this one controls, wherever the music went since the timer was set.
+        if (nori.remotes.mirror.value != null && !nori.remotes.isGuest()) nori.remotes.command(dev.nori.music.ffi.remote.Op.Pause) else player.pause()
+    }
     /**
      * The network turning unmetered, for the AutoEQ list, and coming back, for a jam's relay poll and a
      * refill that failed meanwhile. The service follows the process's watch for its life; a change that
@@ -805,7 +811,9 @@ class PlaybackService : MediaLibraryService() {
                 is dev.nori.music.ffi.remote.Op.Move -> controls.moveMediaItem(op.from.toInt(), op.to.toInt())
                 // Where it was, if the core still has it as taken out (MediaItems.restored), else at its index.
                 is dev.nori.music.ffi.remote.Op.Restore -> {
-                    controls.addMediaItem(op.index.toInt().coerceIn(0, controls.mediaItemCount), items(listOf(op.song)).single().restored())
+                    // The other device's record of it is a short one; the core still has the whole.
+                    val whole = nori.session.queueSongs(listOf(op.song.key)).firstOrNull()?.takeIf { it.title.isNotEmpty() }
+                    controls.addMediaItem(op.index.toInt().coerceIn(0, controls.mediaItemCount), (whole?.let { held(listOf(it)) } ?: items(listOf(op.song))).single().restored())
                     if (controls.playbackState == Player.STATE_IDLE) controls.prepare()
                 }
                 is dev.nori.music.ffi.remote.Op.Add -> {
@@ -957,11 +965,17 @@ class PlaybackService : MediaLibraryService() {
             letGo()
             claim()
             offlineBridge?.abandon()
-            val made = items(op.songs)
-            val c = nori.session.playlistHanded(ids(made), op.index, op.order, op.shuffle, op.repeat)
+            val made = items(op.songs).toMutableList()
+            val at = op.index.toInt().coerceIn(0, made.lastIndex)
+            // The song playing here with another list around it (a tap on it from afar): it goes on.
+            val goesOn = !op.shuffle && op.play == playWhenReady && playbackState == Player.STATE_READY &&
+                currentMediaItem?.key == made[at].key && kotlin.math.abs(currentPosition - op.positionMs) < GOES_ON_MS
+            if (goesOn) made[at] = made[at].kept()
+            val from = if (goesOn) currentPosition else op.positionMs
+            val c = nori.session.playlistHanded(ids(made), at.toUInt(), op.order, op.shuffle, op.repeat, op.marks)
             super.setRepeatMode(op.repeat.toInt())
             super.setShuffleModeEnabled(op.shuffle)
-            super.setMediaItems(made, c.at?.toInt() ?: 0, op.positionMs)
+            super.setMediaItems(made, c.at?.toInt() ?: 0, from)
             onQueueSet?.invoke()
             prepare()
             playWhenReady = op.play
@@ -1083,12 +1097,18 @@ class PlaybackService : MediaLibraryService() {
         if (holder !== asked) return@launch
         dev.nori.music.logged("autofill arrived") {
             // Player work stays on this scope's main dispatcher.
-            if (nori.library.autofillArrived(fresh)) {
-                controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
-            }
+            // The queue played out while these were on the way: the music goes on with them.
+            val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF
+            val added = nori.library.autofillArrived(fresh)
+            if (added) controls.addMediaItems(held(fresh.songs).map { it.queued(Hand.AUTO) })
             // A next pressed at the end while these were on the way is taken now, if the user is still there
             // and pressed it moments ago; a press the user has long since settled after is not.
             if (nori.session.autofillLanded()) player.seekToNextMediaItem()
+            else if (added && ended && nori.remotes.mirror.value == null) {
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+            }
         }
     }
 
@@ -1258,6 +1278,8 @@ class PlaybackService : MediaLibraryService() {
     /** [takeUp]'s step 4: the profile's saved queue read and installed. */
     private suspend fun restore(key: String, core: dev.nori.music.ffi.Core) {
         val q = withContext(saves) { core.loadQueue() }
+        // Making a long one's items takes a while: not on the main thread, as the app opens.
+        val items = withContext(Dispatchers.Default) { resumed(q) }
         if (key != nori.settings.value.activeServerId) return
         // Installed while it was read: that queue is this profile's.
         if (held(key, core)) return
@@ -1267,7 +1289,8 @@ class PlaybackService : MediaLibraryService() {
         // before (or a play pressed on nothing) left it at. The core keeps the index inside the queue it
         // hands back.
         player.pause()
-        controls.setMediaItems(resumed(q), q.index.toInt(), q.positionMs.toLong())
+        takeModes(q)
+        controls.setMediaItems(items, q.index.toInt(), q.positionMs.toLong())
         readyForCar()
         scope.launch {
             dev.nori.music.logged("queue favourites") { nori.library.queueFavourites() }
@@ -1294,17 +1317,26 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * The saved queue [q] as the player's items, with the page it was started from (so that page still
-     * answers for it), and its shuffle and repeat set on the player: the play order rides on the first item
-     * (MediaItems.shuffled) and each song's mark on it (MediaItems.queued), so the core takes them as they were.
+     * answers for it). Its shuffle and repeat are set on the player apart
+     * ([takeModes]): the play order rides on the first item (MediaItems.shuffled) and each song's mark on it (MediaItems.queued), so the core takes them as they were.
      */
     private fun resumed(q: dev.nori.music.ffi.model.PlayQueue): List<MediaItem> {
-        controls.shuffleModeEnabled = q.order != null
-        controls.repeatMode = q.repeat.toInt()
         val hands = dev.nori.music.ffi.queue.queueSavedHands(q.songs.size.toUInt(), q.queued, q.auto)
         val made = held(q.songs).mapIndexed { i, item -> if (hands[i] == Hand.NO) item else item.queued(hands[i]) }.toMutableList()
         val order = q.order
         if (order != null && made.isNotEmpty()) made[0] = made[0].shuffled(order.map { it.toInt() }.toIntArray())
         return startedFrom(made, q.origin)
+    }
+
+    /** [resumed], and [q]'s shuffle and repeat set on the player. */
+    private fun taken(q: dev.nori.music.ffi.model.PlayQueue): List<MediaItem> {
+        takeModes(q)
+        return resumed(q)
+    }
+
+    private fun takeModes(q: dev.nori.music.ffi.model.PlayQueue) {
+        controls.shuffleModeEnabled = q.order != null
+        controls.repeatMode = q.repeat.toInt()
     }
 
     /**
@@ -1508,7 +1540,7 @@ class PlaybackService : MediaLibraryService() {
                 ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
             dev.nori.music.NoriLog.i("session: ${controller.packageName} asks what resumes${if (isForPlayback) ", to play it" else ""}: saved song ${q.index} (${q.songs.getOrNull(q.index.toInt())?.id}) of ${q.songs.size}")
             // Asked only to show what would play (the system's media controls), the player is left as it is.
-            val items = if (isForPlayback) resumed(q) else startedFrom(held(q.songs), q.origin)
+            val items = if (isForPlayback) taken(q) else startedFrom(held(q.songs), q.origin)
             MediaSession.MediaItemsWithStartPosition(items, q.index.toInt(), q.positionMs.toLong())
         }
 
@@ -1597,7 +1629,7 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun spoken(query: String, extras: Bundle?): MediaSession.MediaItemsWithStartPosition {
         if (query.isBlank()) {
             val q = withContext(saves) { runCatching { nori.core.loadQueue() }.getOrNull() }
-            if (q != null && q.songs.isNotEmpty()) return MediaSession.MediaItemsWithStartPosition(resumed(q), q.index.toInt(), q.positionMs.toLong())
+            if (q != null && q.songs.isNotEmpty()) return MediaSession.MediaItemsWithStartPosition(taken(q), q.index.toInt(), q.positionMs.toLong())
         }
         val tiles = withContext(Dispatchers.IO) { runCatching { nori.core.mixCards(nori.settings.effective.value.tasteModel) }.getOrDefault(emptyList()) }
         val mix = if (query.isBlank()) tiles.firstOrNull { it.name == dev.nori.music.ffi.library.MixName.QUICK_PICKS } ?: tiles.firstOrNull()

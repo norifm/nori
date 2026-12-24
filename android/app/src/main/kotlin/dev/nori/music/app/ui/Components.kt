@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.boundsInWindow
 import dev.nori.music.settings.label
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -550,7 +551,7 @@ private const val BARS_STEP_MS = 34L
 fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.graphics.Rect? = null) {
     // Read here rather than threaded through every list: these bars exist on exactly one row, so this
     // is one collector on one boolean, not one per song.
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val advancing by player.advancing.collectAsStateWithLifecycle()
     // On an e-ink screen they stand still: every frame there is paid for.
     val moving = advancing && !LocalEinkScreen.current
@@ -626,7 +627,7 @@ data class SongListState(val playing: ItemKey?, val downloaded: Set<ItemKey>, va
 
 @Composable
 fun rememberSongListState(actions: ActionsViewModel): SongListState {
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val playing by player.currentKey.collectAsStateWithLifecycle()
     val done = actions.downloads.collectAsState().value.doneIds
     val selection by actions.selection.collectAsStateWithLifecycle()
@@ -915,6 +916,17 @@ fun Modifier.arriving(arrival: State<Float>): Modifier = graphicsLayer {
 }
 
 /**
+ * The app's one [VM], the activity's: for what every page shares (the settings, the player). `viewModel()` in a page
+ * makes one for that page, which goes on working under every page opened after it: each settings one read all
+ * plugins anew, and each player one asked for the covers around every song.
+ */
+@Composable
+internal inline fun <reified VM : androidx.lifecycle.ViewModel> appViewModel(): VM {
+    val activity = androidx.activity.compose.LocalActivity.current as? androidx.lifecycle.ViewModelStoreOwner
+    return androidx.lifecycle.viewmodel.compose.viewModel(activity ?: checkNotNull(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current))
+}
+
+/**
  * A page's content once read, faded in over what stood in for it: its [sketch] (a [PageSketch]) or, without
  * one, the loading dots. Under reduced motion the content takes their place directly.
  */
@@ -961,6 +973,7 @@ fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: @Composabl
             is Load.Failed -> Column(modifier.fillMaxSize().padding(Space.gutter), Arrangement.Center, Alignment.CenterHorizontally) {
                 Text(noteText(Note.COULD_NOT_LOAD), style = MaterialTheme.typography.titleLarge)
                 Text(state.message, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                state.retry?.let { PillButton(say.tryAgain, null, it, Modifier.padding(top = 16.dp).testTag("load-retry")) }
             }
         }
     }

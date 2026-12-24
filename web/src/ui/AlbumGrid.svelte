@@ -6,7 +6,8 @@
   // name or artist has it (the core's `filter_rows`). `head` goes above (a page's places and orders). `scope`:
   // the genre or the decade a page locks the grid to.
   import type { Snippet } from "svelte";
-  import { ask } from "../rpc";
+  import { untrack } from "svelte";
+  import { ask, askShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
   import { itemHref, itemKey } from "../state/route.svelte";
@@ -20,19 +21,38 @@
   import { Near } from "./near.svelte";
   import Reads from "./Reads.svelte";
 
-  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet } = $props();
+  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head, onlisted }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet; onlisted?: () => void } = $props();
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
   const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
-  const page = async (first: boolean) => JSON.parse(await ask<string>("album_page", list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope))) as { albums?: Album[]; more: boolean } | null;
+  type GridPage = { albums?: Album[]; more?: boolean } | null;
+  const page = (first: boolean, shown: (part: GridPage) => void = () => {}) =>
+    askShowing<GridPage>("album_page_showing", [list, sort, favorites, first, metaJson || undefined, reversed, scope && JSON.stringify(scope)], shown);
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
-  const first = reading(top, () => top, () => page(true));
-  /** The pages after the first. */
+  const first = reading(top, () => top, (_, shown: (part: GridPage) => void) => page(true, shown));
+  $effect(() => {
+    if (first.data) onlisted?.();
+  });
+  // As a page's own failure: tried again once the browser is back online.
+  $effect(() => {
+    if (!first.error) return;
+    addEventListener("online", first.again);
+    return () => removeEventListener("online", first.again);
+  });
+  /** The pages after the first, and the question they answer. */
   let rest = $state.raw<Album[]>([]);
+  const question = $derived(JSON.stringify([sort, reversed, favorites, metaJson, scope]));
+  let restOf = "";
   $effect(() => {
     const p = first.data;
-    rest = [];
+    // Read again for a heart or an edit, those after the first stay listed until as many came anew: a list cut
+    // short would lose the place in it. Another order or filter starts over.
+    const same = restOf === untrack(() => question);
+    restOf = untrack(() => question);
+    const before = same ? untrack(() => rest.length) : 0;
+    let read: Album[] = [];
+    if (!same || !p?.more) rest = read;
     let gone = false;
     void (async () => {
       // An album the server moved between two pages comes once.
@@ -47,8 +67,9 @@
         const fresh = (next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
         // A page of none but those seen: the server ignores the offset, and would send it without end.
         if (next.albums?.length && !fresh.length) return;
-        rest = [...rest, ...fresh];
+        read = [...read, ...fresh];
         more = next.more;
+        if (read.length >= before || !more) rest = read;
       }
     })();
     return () => {
@@ -85,7 +106,7 @@
 
 {@render head?.()}
 <Reads ready={first.data !== undefined || !!first.error} reading="Albums" />
-{#if first.error}<p class="empty">{W.pageFailed(first.error)}</p>
+{#if first.error}<p class="empty">{W.pageFailed(first.error)}<br /><button class="pill again" onclick={first.again}>{W.tryAgain}</button></p>
 {:else if first.data && !albums.length && (favorites || !filterEmpty(metaFilter))}<Empty icon="filter-list" title={W.nothingMatchesFilter} find={filter} />
 {:else if first.data && !albums.length}<Empty icon="compact-disc" title={W.none.Albums} line={W.noneYet} find={filter} />
 {:else if sort === "artistRows"}
@@ -109,6 +130,9 @@
 {/if}
 
 <style>
+  .again {
+    margin-top: 16px;
+  }
   .artist {
     margin-bottom: 22px;
   }

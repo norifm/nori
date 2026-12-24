@@ -20,7 +20,7 @@ use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{block_on, Exchange, NetError, Transport, TransportResponse};
-use crate::{AlbumDetail, ArtistDetail, Core, ItemKey, PlaylistDetail, SearchResult, Song};
+use crate::{AlbumDetail, ArtistDetail, ArtistRef, Core, ItemKey, PlaylistDetail, SearchResult, Song};
 
 /// What a guest's stream addresses start with; the bit rate and song follow ([`resolved_stream`]).
 const ADDRESS: &str = "jam-song:";
@@ -541,14 +541,17 @@ fn guest_art(art: Option<String>) -> Option<String> {
 /// Song `s` of the host as its guests have it: of no source, its ids naming its member ([`guest_id`]).
 pub(crate) fn guest_song(s: Song) -> Song {
     let of = |id: String| guest_id(id, &s.source);
-    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), source: None, cover_art: guest_art(s.cover_art), starred: false, starred_at: None, user_rating: 0, play_count: 0, played: None, path: None, comment: None, ..s }
+    // One credited without an id opens no page, here or there.
+    let artists = s.artists.iter().map(|a| ArtistRef { id: if a.id.is_empty() { String::new() } else { of(a.id.clone()) }, name: a.name.clone() }).collect();
+    Song { id: of(s.id.clone()), album_id: s.album_id.clone().map(of), artist_id: s.artist_id.clone().map(of), artists, source: None, cover_art: guest_art(s.cover_art), starred: false, starred_at: None, user_rating: 0, play_count: 0, played: None, path: None, comment: None, ..s }
 }
 
 /// The host's song a guest names ([`guest_song`]), of its member again.
 pub(crate) fn host_song(s: Song) -> Song {
     let key = ItemKey::from_text(&s.id);
     let id = |id: String| ItemKey::from_text(&id).id;
-    Song { id: key.id, album_id: s.album_id.map(id), artist_id: s.artist_id.map(id), source: key.source, ..s }
+    let artists = s.artists.into_iter().map(|a| ArtistRef { id: id(a.id), name: a.name }).collect();
+    Song { id: key.id, album_id: s.album_id.map(id), artist_id: s.artist_id.map(id), artists, source: key.source, ..s }
 }
 
 /// The same external IDs the host checks when a guest asks for a song, before the source suffix.

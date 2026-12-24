@@ -32,9 +32,10 @@ export const search = $state<{ view: View | null; error?: Failure; recent: strin
 let request: { query: string } | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** A route can change before its reader runs. Only show answers for the field on screen. */
+/** What shows for the field's `text`: its answer, and until one comes the last there was, rather than nothing
+ * at every key ([`View.query`] says whose it is). */
 export function results(text: string) {
-  return search.view?.query === text.trim() ? search.view : null;
+  return text.trim() || search.view?.state === "blank" ? search.view : null;
 }
 
 /** The index, the server's first matches and its full answer belong to the same edit, even when
@@ -53,7 +54,10 @@ async function show(call: (part: (json: string) => void) => Promise<string>) {
     const got = await bound(() => call(apply));
     if (got) apply(got.value);
   } catch (e) {
-    if (edit === request) search.error = failure(e);
+    if (edit === request) {
+      if (search.view?.query !== edit?.query) search.view = null;
+      search.error = failure(e);
+    }
   }
 }
 
@@ -73,7 +77,7 @@ export async function typed(text: string) {
   const edit = { query };
   request = edit;
   clearTimeout(timer);
-  search.view = null;
+  if (!query) search.view = null;
   search.error = undefined;
   await show(() => ask<string>("search_typed", text));
   if (edit !== request) return;
@@ -103,7 +107,7 @@ export function refreshPlaylistSearch() {
 export function more() {
   const v = search.view;
   const kind = v?.kind;
-  if (!kind || !v.moreToLoad.includes(kind) || v.loadingMore) return;
+  if (!kind || v.query !== request?.query || !v.moreToLoad.includes(kind) || v.loadingMore) return;
   void show((part) => searchMoreShowing(kind, part));
 }
 

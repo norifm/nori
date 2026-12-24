@@ -29,8 +29,8 @@ class ImportViewModel(app: Application) : NoriViewModel(app) {
     /** Row [index] takes [song], or is left out. */
     fun choose(index: Int, song: Song?) = imports.choose(index, song)
 
-    /** The import is over: made a playlist, or given up. */
-    fun close() = imports.close()
+    val failures get() = imports.failures
+    val sending get() = imports.sending
 
     private fun load(state: ImportState?): Load<ImportReview> = when (state) {
         null, ImportState.Reading -> Load.Loading

@@ -243,7 +243,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         onDispose { sheet.panelFlight = false }
     }
 
-    val settingsVm: SettingsViewModel = viewModel()
+    val settingsVm: SettingsViewModel = appViewModel()
     val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
     // A plugin's sleeve for the song (the artwork slot), asked once per song while the app is in front: a
     // still picture takes the cover's place, a loop plays over it while the sleeve is at rest (SleeveMotion.kt).
@@ -706,7 +706,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 LookText(
                                     m.artist, { live.color(CoverLook.ON_60) },
                                     Modifier.clickable(enabled = m.artistId != null) {
-                                        m.artistId?.let { nav.artist(it, source = m.source) }
+                                        m.song?.let { s -> s.artistId?.let { id -> nav.artist(id, s.artistHint(id, s.artists.firstOrNull { it.id == id }?.name ?: s.artist)) } }
                                     },
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -714,7 +714,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 LookText(
                                     m.album, { live.color(CoverLook.ON_45) },
                                     Modifier.clickable(enabled = m.albumId != null) {
-                                        m.albumId?.let { nav.album(it, source = m.source) }
+                                        m.song?.let { s -> s.albumId?.let { nav.album(it, s.albumHint(), s.source) } }
                                     },
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -885,13 +885,13 @@ private fun Modifier.footOnScreen(): Modifier = layout { measurable, constraints
 internal data class PlayerTitleMeta(
     val key: String?, val title: String, val artist: String, val album: String,
     val artistId: String?, val albumId: String?,
-    /** The source the song comes from (null: the profile's own), where its artist and album open. */
-    val source: String?,
+    /** The song, whose artist and album open in the source it comes from; null while nothing plays. */
+    val song: dev.nori.music.ffi.model.Song?,
 )
 
 /** A station's own title is what it announces, so what it plays next changes the block as the next song does. */
 internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?) = song?.let {
-    PlayerTitleMeta(if (it.isRadio) "${it.id} ${it.title}" else it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
+    PlayerTitleMeta(if (it.isRadio) "${it.id} ${it.title}" else it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it)
 } ?: PlayerTitleMeta(null, say.playerIdle, "", "", null, null, null)
 
 /**
@@ -911,7 +911,7 @@ internal fun OutputButton(
     idle: androidx.compose.ui.graphics.ColorProducer, lit: androidx.compose.ui.graphics.ColorProducer,
     modifier: Modifier = Modifier,
 ) {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val o = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
@@ -3301,7 +3301,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         }
         // How the queue plays on: AutoMix and autofill, worded as Settings words them, each a tap from its choice;
         // none while another device plays the queue.
-        val settingsVm: SettingsViewModel = viewModel()
+        val settingsVm: SettingsViewModel = appViewModel()
         val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
         val elsewhere = state.playingOn != null || state.jamGuest
         val modes = remember(prefs, elsewhere, say) {

@@ -62,6 +62,8 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
+    /// The network is back: the page that failed is read again.
+    NetworkBack,
     #[cfg(unix)]
     PickOutput(String),
     #[cfg(unix)]
@@ -81,6 +83,8 @@ pub enum Msg {
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
+    /// The cover could not be had.
+    NoCover(CoverKey),
     Search(SearchView),
     Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
@@ -89,6 +93,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>),
     /// The songs found for the page of import `serial` from the given place on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>),
+    /// An import was made a playlist, or its songs added to one: what is said and changed, if anything.
+    ImportMade(u32, Result<Option<(String, PlaylistChange)>, nori_core::transport::NetError>),
     /// What syncing the imported playlist did (`Handle::playlist_import_update`).
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
     /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.
@@ -495,7 +501,10 @@ impl Session {
     pub fn cover(&self, key: CoverKey, px: u32, colours: bool) -> Option<Ticket> {
         let send = self.sender();
         self.host.cover(key.id.clone(), px, colours, move |image, colours, shown| {
-            if let Ok(image) = image { send(Msg::Cover { key: key.clone(), image, colours, shown }); }
+            send(match image {
+                Ok(image) => Msg::Cover { key: key.clone(), image, colours, shown },
+                Err(_) => Msg::NoCover(key.clone()),
+            });
         })
     }
 
@@ -564,11 +573,7 @@ impl Session {
             let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
             let profiles: Vec<(String, u64)> =
                 listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.files)); (p.profile, b) }).collect();
-            let folders = match block_on(client.read_now(Read::MusicFolders)) {
-                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
-                _ => Vec::new(),
-            };
-            send(Msg::Facts(Box::new(crate::settings::Facts {
+            let facts = crate::settings::Facts {
                 indexed: (index.songs, index.albums, index.artists),
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
@@ -577,7 +582,8 @@ impl Session {
                 all_download_songs,
                 download_profiles: profiles,
                 database_bytes: std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0),
-                folders,
+                folders: Vec::new(),
+                asked: false,
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
@@ -586,7 +592,14 @@ impl Session {
                 rules: core.rules(),
                 folded: Vec::new(),
                 sync: Default::default(),
-            })));
+            };
+            // What this computer knows shows at once; the server's folders once it answers.
+            send(Msg::Facts(Box::new(facts.clone())));
+            let folders = match block_on(client.read_now(Read::MusicFolders)) {
+                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
+                _ => Vec::new(),
+            };
+            send(Msg::Facts(Box::new(crate::settings::Facts { folders, asked: true, ..facts })));
         });
     }
 }
@@ -617,6 +630,7 @@ fn worded(s: Said) -> Msg {
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
+        Said::NetworkBack => Msg::NetworkBack,
         Said::Overridden => Msg::Overridden,
         Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Imported => Msg::Imported,

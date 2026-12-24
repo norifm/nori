@@ -93,8 +93,13 @@ pub use nori_net::{api, transport};
 
 /// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
 /// start, and the shuffled order and the songs' marks follow the songs kept.
-fn queue_without(mut q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
-    let kept: Vec<bool> = q.songs.iter().map(|s| !gone(s)).collect();
+fn queue_without(q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
+    let kept = q.songs.iter().map(|s| !gone(s)).collect();
+    queue_of(q, kept)
+}
+
+/// `q` with only the songs marked in `kept`, as [`queue_without`] says.
+fn queue_of(mut q: PlayQueue, kept: Vec<bool>) -> PlayQueue {
     if kept.iter().all(|k| *k) {
         return q;
     }
@@ -254,6 +259,10 @@ pub struct Core {
     import_files: Mutex<Option<copies::ImportFiles>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// Playlists offered to add songs to before they could be read ([`client::Client::without_held`]).
+    unread_lists: Mutex<std::collections::HashSet<String>>,
+    /// The artists of a group found to be one, by the one a page was opened for ([`Client::read_each_artist`]).
+    artist_twins: Mutex<std::collections::HashMap<ItemKey, sources::ArtistTwins>>,
     /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
     imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
@@ -352,9 +361,11 @@ impl Core {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens the database at `db_path` (empty: in memory) for server profile `server`, over the app's
-    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]).
+    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]), and damage a
+    /// read of an earlier run met is looked for first ([`settings::Settings::check_marked`]).
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(db_path: String, server: String, session: Arc<nori_queue::Session>) -> Result<Arc<Self>> {
+        session.settings.check_marked(&db_path);
         let opened = match open_profile(&session.settings.database(&db_path), &server) {
             Err(e) if db::repair::damaged(&e) => {
                 alog::info(&format!("core: the database is damaged: {e}"));
@@ -399,6 +410,8 @@ impl Core {
             first_songs: Mutex::default(),
             import_files: Mutex::default(),
             album_lists: Mutex::default(),
+            unread_lists: Mutex::default(),
+            artist_twins: Mutex::default(),
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
@@ -735,6 +748,16 @@ impl Core {
         let c = self.db.lock();
         c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
         self.stale_kept(prefix);
+        Ok(())
+    }
+
+    /// Kept answers whose key starts with `prefix` are over, a random draw's and a Home's too: asked again
+    /// at the next read, and shown until then.
+    pub(crate) fn cache_over(&self, prefix: &str) -> Result<()> {
+        let c = self.db.lock();
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", rusqlite::params![prefix, cache_policy::DRAW_OVER])?;
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = cache_policy::DRAW_OVER);
+        self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
