@@ -495,12 +495,20 @@ impl Cx {
         }
     }
 
+    /// A cast that did not come about: what its device was to fetch is let go of.
+    pub(crate) fn no_cast(&self) {
+        if let Some(p) = self.plugins() {
+            p.lan.forget_proxied(self.id);
+        }
+    }
+
     pub(crate) fn end_cast(&mut self) {
         let Some(p) = self.plugins() else { return };
         if let Some(at) = self.started.take() {
             self.info(&format!("cast ended after {} s", at.elapsed().as_secs()));
         }
         p.lan.end_cast(self.id);
+        p.lan.forget_proxied(self.id);
         p.casters.casting.store(false, Ordering::Relaxed);
         p.rehear();
     }

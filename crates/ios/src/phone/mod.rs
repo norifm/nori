@@ -325,6 +325,7 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
                 "offline" => Network::Offline,
                 _ => Network::Unmetered,
             });
+            with_session(|s| s.network_cost_changed());
             Value::Null
         }
         Ask::Started { killed } => plugins::last_run(killed),

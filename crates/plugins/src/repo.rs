@@ -18,6 +18,10 @@ pub use nori_plugin_index::OFFICIAL;
 
 /// How often updates are looked for, at most: once a day, when a client asks.
 const UPDATE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The same for a plugin that can't run here until it is updated.
+const STUCK_EVERY_MS: i64 = 3_600_000;
+/// How long a repo has to give its index, ms.
+const INDEX_WAIT_MS: u32 = 10_000;
 
 /// A repo the plugins come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +46,7 @@ pub struct AddedRepos {
 }
 
 impl AddedRepos {
-    fn add(&mut self, url: &str) {
+    pub(crate) fn add(&mut self, url: &str) {
         if url != OFFICIAL && !self.repos.iter().any(|u| u == url) {
             self.repos.push(url.to_string());
         }
@@ -265,7 +269,7 @@ impl Plugins {
             problem
         };
         let t = self.transport_now().map_err(|_| failed(RepoProblem::Unreachable))?;
-        let r = t.get(url.to_string(), 0).await.map_err(|_| failed(RepoProblem::Unreachable))?;
+        let r = t.get(url.to_string(), INDEX_WAIT_MS).await.map_err(|_| failed(RepoProblem::Unreachable))?;
         match r.status {
             200..=299 => nori_plugin_index::parse(&r.body).map_err(|_| failed(RepoProblem::NotARepo)),
             status => {
@@ -430,10 +434,9 @@ impl Plugins {
     /// What every repo offers that this host can run, each with the version installed here. A repo
     /// with no name yet takes its index's.
     pub async fn offers(&self) -> Offers {
-        let mut read = Vec::new();
-        for repo in self.repos() {
-            read.push((repo.url.clone(), self.index_at(&repo.url).await));
-        }
+        // All at once: one that is gone holds back none.
+        let read = self.repos().into_iter().map(|repo| async move { (repo.url.clone(), self.index_at(&repo.url).await) });
+        let read = futures_util::future::join_all(read).await;
         self.change_repos(|r| {
             for (url, index) in &read {
                 if let Ok(Index { name: Some(name), .. }) = index {
@@ -461,19 +464,24 @@ impl Plugins {
     }
 
     /// Whether a day has passed since updates were last looked for, at `now_ms` (device ms), or a plugin
-    /// built for another API waits for its update (unless updates wait for the user).
+    /// built for another API waits for its update (unless updates wait for the user): looked for at once
+    /// in each run, then hourly.
     pub fn updates_due(&self, now_ms: i64) -> bool {
-        now_ms - self.checked_ms() >= UPDATE_EVERY_MS
-            || now_ms < self.checked_ms()
-            || (!self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
+        let since = now_ms - self.checked_ms();
+        let looked = now_ms - self.stuck_looked_ms.load(std::sync::atomic::Ordering::Relaxed);
+        since >= UPDATE_EVERY_MS || since < 0 || (looked >= STUCK_EVERY_MS && !self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
     }
 
     /// Looks for the newest version of each plugin not held that its own repo offers, and installs
     /// them, unless they wait for the user ([`Plugins::asks_before_updates`]). One built for another
     /// API, which can't run here, takes the newest this host runs, held or not.
     pub async fn update(&self, now_ms: i64) -> Looked {
+        self.stuck_looked_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
         let offers = self.offers().await;
-        self.keep_checked(now_ms);
+        // With no repo read (offline), the next opening looks.
+        if offers.failed.len() < self.repos().len() {
+            self.keep_checked(now_ms);
+        }
         let mut looked = Looked { updated: Vec::new(), waiting: Vec::new() };
         for i in self.installed().into_iter().filter(|i| !i.held || !i.runs_here()) {
             let first = offers.offers.iter().find(|o| o.id == i.manifest.id);

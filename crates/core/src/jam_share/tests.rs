@@ -28,6 +28,8 @@ struct Navi {
     state: Mutex<NaviState>,
     /// Each request: what it asked for and the time it was allowed.
     asked: Mutex<Vec<(String, u32)>>,
+    /// Out of reach for the next so many requests; the first of them is carried out, its answer lost.
+    away: Mutex<u32>,
 }
 
 #[derive(Default)]
@@ -55,6 +57,7 @@ impl Default for Navi {
             listed_backwards: false,
             state: Default::default(),
             asked: Default::default(),
+            away: Default::default(),
         }
     }
 }
@@ -185,6 +188,14 @@ impl Navi {
 impl Transport for Navi {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         self.asked.lock().push((url.clone(), timeout_ms));
+        let away = std::mem::replace(&mut *self.away.lock(), 0);
+        if away > 0 {
+            *self.away.lock() = away - 1;
+            if self.asked.lock().iter().filter(|a| a.0.contains("songIdToAdd")).count() == 1 {
+                self.answer(&url);
+            }
+            return Err(TransportError::Failed { kind: crate::transport::FailureKind::Timeout, detail: None });
+        }
         let (status, body) = self.answer(&url);
         Ok(TransportResponse { status, body: body.into_bytes(), headers: Vec::new() })
     }
@@ -363,6 +374,27 @@ fn a_provider_song_is_prepared_then_shared_as_its_library_song() {
     );
     assert_eq!(rig.timeouts()[0], PREPARE_MS, "the server fetches it first");
     assert_eq!(rig.asked()[..2], ["updatePlaylist playlistId=pl1 songIdToAdd=ext-ytm-song-x", "getSong id=ext-ytm-song-x"]);
+}
+
+/// A phone changing networks as a song is shared: guests hear it once the server is back, and it is in the
+/// share once.
+#[test]
+fn a_song_added_while_the_server_is_away_is_shared_once_it_is_back() {
+    for (at, song) in [(1, song("a")), (2, song("b"))] {
+        let rig = Rig::new(Navi::default());
+        let share = rig.start().unwrap();
+        rig.asked();
+        *rig.navi.away.lock() = 3;
+        share.add(at, song.clone());
+        rig.tasks.settle();
+        assert!(rig.heard.take().is_empty(), "neither ready nor skipped yet");
+        for wait in &AWAY_S[..3] {
+            rig.tasks.pass(Duration::from_secs(*wait));
+        }
+        let heard = rig.heard.take();
+        assert!(heard.iter().any(|e| matches!(e, JamShareEvent::Song { entry, state: SharedSong::Ready { .. } } if *entry == at)), "{heard:?}");
+        assert_eq!(rig.playlists()[0].1, [song.id], "once");
+    }
 }
 
 #[test]

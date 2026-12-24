@@ -136,6 +136,27 @@ struct Index {
     checked_ms: i64,
 }
 
+/// The list of plugins installed, in the plugins' folder.
+const INDEX: &str = "index.json";
+
+impl Index {
+    /// The plugins whose folders stand in `dir`, off, each with the repo its record names.
+    fn found(dir: &std::path::Path) -> Index {
+        let mut index = Index::default();
+        for folder in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let Some(manifest) = std::fs::read(folder.join(package::MANIFEST)).ok().and_then(|m| Manifest::of_installed(&m)) else { continue };
+            if folder.file_name().is_none_or(|n| n != manifest.id.as_str()) {
+                continue;
+            }
+            let record = package::record(&folder);
+            let repo = record.as_ref().and_then(|r| r.repo.clone());
+            repo.iter().for_each(|url| index.repos.add(url));
+            index.plugin.push(IndexEntry { id: manifest.id.clone(), enabled: false, repo, held: false, key: record.and_then(|r| r.package.key), crashed: false });
+        }
+        index
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
@@ -179,6 +200,8 @@ pub struct Plugins {
     repos: Mutex<AddedRepos>,
     /// When updates were last looked for, device ms.
     checked_ms: Mutex<i64>,
+    /// When this run last looked for the update of a plugin that can't run here, device ms.
+    stuck_looked_ms: std::sync::atomic::AtomicI64,
     /// The platform's Bluetooth, the devices connected and the links plugins hold.
     pub(crate) radio: Arc<bluetooth::Radio>,
     /// The platform's USB and the device a plugin has open.
@@ -243,7 +266,14 @@ impl Plugins {
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
         package::recover(&dir);
-        let index: Index = std::fs::read(dir.join("index.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let index = match std::fs::read(dir.join(INDEX)) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
+                nori_model::alog::info(&format!("the list of plugins can't be read ({e}): it is made again from their folders, each off"));
+                let _ = std::fs::rename(dir.join(INDEX), dir.join("index.json.damaged"));
+                Index::found(&dir)
+            }),
+            Err(_) => Index::default(),
+        };
         let mut installed: Vec<Installed> = index
             .plugin
             .iter()
@@ -290,6 +320,7 @@ impl Plugins {
             transport: Arc::default(),
             repos: Mutex::new(index.repos),
             checked_ms: Mutex::new(index.checked_ms),
+            stuck_looked_ms: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
             radio: Arc::default(),
             usb: Arc::default(),
             controls: Arc::default(),
@@ -603,10 +634,15 @@ impl Plugins {
         let plugin = list.iter().map(|i| IndexEntry { id: i.manifest.id.clone(), enabled: i.enabled, repo: i.repo.clone(), held: i.held, key: i.key.clone(), crashed: i.crashed }).collect();
         let index = Index { plugin, repos: self.added_repos(), checked_ms: self.checked_ms() };
         let _ = std::fs::create_dir_all(&self.dir);
-        // Whole, at once: nori stopping mid-write leaves the one before.
+        // Whole, at once: nori stopping mid-write leaves the one before, and so does the power going, once
+        // what is renamed is on the disk.
         let part = self.dir.join("index.json.part");
-        if std::fs::write(&part, serde_json::to_vec(&index).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(part, self.dir.join("index.json"));
+        let written = std::fs::File::create(&part).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &serde_json::to_vec(&index).unwrap_or_default())?;
+            f.sync_all()
+        });
+        if written.is_ok() {
+            let _ = std::fs::rename(part, self.dir.join(INDEX));
         }
     }
 

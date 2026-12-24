@@ -387,15 +387,30 @@ impl Client {
         if self.core.pending_any()? {
             self.queue_behind(endpoint, &params).await?;
         } else {
-            match self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await) {
-                Ok(()) => {}
-                Err(e) if e.nothing_sent() || (repeatable && e.outcome() != Outcome::Refused) => {
-                    self.core.pending_add(endpoint, &params)?;
+            if let Err(e) = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await) {
+                if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
+                self.core.pending_add(endpoint, &params)?;
             }
         }
         Ok(())
+    }
+
+    /// What `e`, a write's failure, says of it ([`NetError::outcome`]). A refusal that does not speak Subsonic
+    /// counts only from a server that is there: a proxy whose server is down answers 404 to everything.
+    pub(super) async fn outcome_of(&self, e: &NetError) -> Outcome {
+        match (e.outcome(), e) {
+            // Too long whoever says so.
+            (Outcome::Refused, NetError::Http { status: 413 | 414 }) => Outcome::Refused,
+            (Outcome::Refused, NetError::Http { .. } | NetError::Transport { .. }) => {
+                match self.get("ping", &[], 0).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
+                    Ok(_) | Err(NetError::Api { .. }) => Outcome::Refused,
+                    Err(_) => Outcome::Offline,
+                }
+            }
+            (outcome, _) => outcome,
+        }
     }
 
     /// Queues a change behind those waiting and sends them all; how the server refused this one, if it did.
@@ -541,7 +556,7 @@ impl Client {
             };
             for p in queued {
                 if let Err(e) = self.send_queued(&p).await {
-                    match e.outcome() {
+                    match self.outcome_of(&e).await {
                         Outcome::Offline => return Ok(refused),
                         Outcome::Later => {
                             let dropped = self.core.pending_put_off(p.row_id, crate::db::now_ms())?;
@@ -761,7 +776,10 @@ mod tests {
             c.core.pending_add("savePlayQueue", &[]).unwrap();
             c.core.pending_add("scrobble", &[]).unwrap();
             fake.answers.lock().push_back(Ok((status, b"<html>refused</html>".to_vec())));
-            fake.answer(OK);
+            // The server is there, asked where the endpoint is not.
+            for _ in 0..if status == 404 { 2 } else { 1 } {
+                fake.answer(OK);
+            }
             block(c.flush_pending()).unwrap();
             let left: Vec<String> = c.core.pending_list().unwrap().into_iter().map(|p| p.endpoint).collect();
             assert_eq!(left, if kept { vec!["savePlayQueue", "scrobble"] } else { vec![] }, "HTTP {status}");
@@ -772,6 +790,27 @@ mod tests {
         fake.answers.lock().push_back(Ok((414, b"<html>too long</html>".to_vec())));
         assert!(matches!(block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })), Err(NetError::Http { status: 414 })));
         assert!(c.core.pending_list().unwrap().is_empty());
+    }
+
+    /// A proxy whose server is down answers 404 to everything: nothing waiting is dropped, however long that
+    /// lasts, and a change made meanwhile waits with it.
+    #[test]
+    fn a_404_from_a_proxy_without_its_server_drops_nothing() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let down = |times: usize| (0..times).for_each(|_| fake.answers.lock().push_back(Ok((404, b"404 page not found".to_vec()))));
+        down(2);
+        block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })).unwrap();
+        c.core.pending_add("scrobble", &[]).unwrap();
+        for _ in 0..30 {
+            down(2);
+            block(c.flush_pending()).unwrap();
+        }
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 2, dropped: 0 });
+        fake.answers.lock().clear();
+        fake.answer(OK);
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 0 });
     }
 
     /// A write the server keeps putting off goes after ten tries an hour apart, or once two weeks old, so

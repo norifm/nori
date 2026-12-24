@@ -22,6 +22,7 @@ use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -98,6 +99,28 @@ pub enum Error {
     NotKept,
     /// The system refused a thread for this cover and none was running to take it; asking again may work.
     NoThread,
+}
+
+impl Error {
+    /// How long the cover is not asked for again; None for a failure that says nothing of it. Not there, or
+    /// too large, is the cover's own. A server too busy or down behind its proxy, and a page in the picture's
+    /// place (a captive portal's), pass: those are kept only from being asked for with every frame.
+    fn rests(&self) -> Option<Duration> {
+        match self {
+            Error::Status(404 | 410) | Error::Decode(decode::Error::TooLarge) => Some(FAILURE_REST),
+            Error::Status(_) | Error::Decode(decode::Error::Unknown) => Some(PASSING_REST),
+            _ => None,
+        }
+    }
+
+    /// The server is not there to answer: every other cover fails alike.
+    fn unserved(&self) -> bool {
+        match self {
+            Error::Transport { kind, .. } => *kind != FailureKind::Other,
+            Error::Status(status) => *status >= 500 || matches!(status, 408 | 429),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -188,6 +211,8 @@ const IDLE: Duration = Duration::from_secs(20);
 
 /// How long a cover the server answered without a picture is answered from memory.
 const FAILURE_REST: Duration = Duration::from_secs(600);
+/// The rest after one that may pass by itself ([`Error::rests`]).
+const PASSING_REST: Duration = Duration::from_secs(10);
 
 /// Room for the provider covers of a few screens of lists.
 const PROVIDER_FILES_BYTES: u64 = 4 << 20;
@@ -545,17 +570,40 @@ impl<P: Paint> Loader<P> {
     pub fn keep_only(&self, owner: &str, urls: &[String]) {
         let Some(kept) = &self.inner.kept else { return };
         kept.keep_only(owner, &urls.iter().map(|u| self.key(u)).collect());
-        let failed: Vec<Error> = urls.iter().filter_map(|url| self.keep(kept, owner, url).err()).collect();
+        let missing: Vec<&String> = urls.iter().filter(|url| !is_provider_cover(url) && nori_core::local::cover_path(url).is_none() && !kept.contains(owner, self.key(url))).collect();
+        if missing.is_empty() {
+            return;
+        }
+        // As many at once as a screen of covers. Once the server is away the rest are left for the next pass,
+        // rather than have each wait out its connecting.
+        let (next, away) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let failed: Mutex<Vec<Error>> = Mutex::new(Vec::new());
+        let work = || {
+            while !away.load(Ordering::Relaxed) {
+                let Some(url) = missing.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
+                if let Err(e) = self.keep(kept, owner, url) {
+                    if e.unserved() {
+                        away.store(true, Ordering::Relaxed);
+                    }
+                    failed.lock().push(e);
+                }
+            }
+        };
+        thread::scope(|s| {
+            for _ in 1..self.inner.fetches.min(missing.len()) {
+                let _ = thread::Builder::new().name("nori-covers-keep".into()).spawn_scoped(s, work);
+            }
+            work();
+        });
+        let failed = failed.into_inner();
         if let Some(e) = failed.last() {
-            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e})", failed.len(), urls.len()));
+            let rest = if away.load(Ordering::Relaxed) { ", the rest left for later" } else { "" };
+            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e}){rest}", failed.len(), missing.len()));
         }
     }
 
     fn keep(&self, kept: &KeptCovers, owner: &str, url: &str) -> Result<(), Error> {
         let key = self.key(url);
-        if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || kept.contains(owner, key) {
-            return Ok(());
-        }
         let mut bytes = Vec::new();
         self.read(url, &mut bytes)?;
         if decode::format(&bytes).is_none() {
@@ -747,7 +795,7 @@ impl<P: Paint> Inner<P> {
     fn failed(&self, key: Key) -> Option<Error> {
         let mut failures = self.failures.lock();
         let (at, e) = failures.get(&key)?;
-        if self.now().duration_since(*at) < FAILURE_REST {
+        if self.now().duration_since(*at) < e.rests()? {
             return Some(e.clone());
         }
         failures.remove(&key);
@@ -906,7 +954,7 @@ impl<P: Paint> Inner<P> {
     /// Ends flight `job` with `result`, called back to each of its waiters; a failure the server gave is
     /// remembered.
     fn deliver(&self, job: Job, result: Result<P::Picture, Error>) {
-        if let Err(e @ (Error::Status(_) | Error::Decode(decode::Error::Unknown | decode::Error::TooLarge))) = &result {
+        if let Some(e) = result.as_ref().err().filter(|e| e.rests().is_some()) {
             self.failures.lock().insert(job.key(), (self.now(), e.clone()));
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();

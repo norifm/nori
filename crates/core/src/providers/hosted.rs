@@ -350,17 +350,30 @@ const MAX_COVER: usize = 128 * 1024;
 impl Client {
     /// Resolve a guest's opaque thumbnail address only in the session that issued it.
     pub async fn jam_cover(&self, address: &str) -> Option<Vec<u8>> {
+        self.jam_cover_asked(address).await.ok().flatten()
+    }
+
+    /// [`Client::jam_cover`]; an error when the host could not be asked, which says nothing of the cover.
+    pub(crate) async fn jam_cover_asked(&self, address: &str) -> NetResult<Option<Vec<u8>>> {
+        let Some((client, id)) = self.jam_cover_of(address) else { return Ok(None) };
+        let data = match guest_page(&client, HostRead::Cover { id }).await {
+            Ok(HostPage::Cover { data }) => data,
+            Err(e) if e.unserved() => return Err(e),
+            _ => return Ok(None),
+        };
+        Ok(STANDARD.decode(data).ok().filter(|bytes| thumbnail(bytes)))
+    }
+
+    /// The session, this one or a member's, that issued cover address `address`, and the cover it names.
+    fn jam_cover_of(&self, address: &str) -> Option<(Arc<Client>, String)> {
         let (_, encoded) = address.strip_prefix("nori-jam://")?.split_once('/')?;
         let id = String::from_utf8(URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()?;
         if id.contains("://") { return None }
         let matches = |c: &Client| (c.core.rules().asks || c.core.paired_files())
             && c.core.cover_address(id.clone(), 320).as_deref() == Some(address);
         let member = self.core.others().into_iter().map(|(_, c)| c).find(|c| matches(c));
-        let client = member.as_deref().unwrap_or(self);
-        if !matches(client) { return None }
-        let HostPage::Cover { data } = guest_page(client, HostRead::Cover { id }).await.ok()? else { return None };
-        let bytes = STANDARD.decode(data).ok()?;
-        thumbnail(&bytes).then_some(bytes)
+        let client = member.or_else(|| self.me.upgrade().filter(|c| matches(c)))?;
+        Some((client, id))
     }
 }
 

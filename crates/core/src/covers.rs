@@ -360,7 +360,7 @@ impl crate::transport::Transport for CoverNet {
         if url.starts_with("nori-jam://") {
             let client = self.guest.lock().upgrade();
             let body = match client {
-                Some(client) => client.jam_cover(&url).await,
+                Some(client) => client.jam_cover_asked(&url).await.map_err(|e| crate::transport::TransportError::Failed { kind: crate::transport::FailureKind::Connect, detail: Some(e.to_string()) })?,
                 None => None,
             };
             return Ok(crate::transport::TransportResponse { status: if body.is_some() { 200 } else { 404 }, body: body.unwrap_or_default(), headers: Vec::new() });

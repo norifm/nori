@@ -1259,7 +1259,16 @@ impl Handle {
         if let Some(r) = self.remote() {
             r.network_back();
         }
+        self.network_cost_changed();
         (self.out)(Said::NetworkBack);
+    }
+
+    /// The network may cost another than it did: what plugins wait to fetch for free is looked at.
+    pub fn network_cost_changed(&self) {
+        #[cfg(feature = "plugins")]
+        if let Some(plugins) = &self.plugins {
+            plugins.network_changed();
+        }
     }
 
     /// Makes or drops the remote as the settings say, and serves while remote control is on.
