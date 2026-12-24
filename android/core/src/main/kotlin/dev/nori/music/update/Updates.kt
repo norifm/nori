@@ -196,10 +196,34 @@ class Updates(private val context: Context, private val http: () -> Http, privat
         }
     }
 
-    /** The app came back to the front: if it was waiting for the permission and now has it, the install goes on. */
+    /**
+     * The app came back to the front: if it was waiting for the permission and now has it, the install goes
+     * on. Android's confirmation that could not open from the background opens now; one that was open and was
+     * left without an answer is offered again, once an install the user agreed to had the time to replace the app.
+     */
     fun resumed() {
         val s = _state.value
-        if (s is State.NeedsPermission && canInstall()) update(s.update)
+        if (s is State.NeedsPermission && canInstall()) return update(s.update)
+        val asked = confirming ?: return
+        if (s !is State.Installing) return
+        if (!asked.shown) return confirm(asked.page)
+        scope.launch {
+            kotlinx.coroutines.delay(ANSWERED_MS)
+            if (confirming === asked && _state.value === s) {
+                confirming = null
+                _state.value = State.Available(s.update, skipped = false)
+            }
+        }
+    }
+
+    /** Android's confirmation [page] of the install under way, and whether it opened: from the background it does not. */
+    private class Confirming(val page: Intent, val shown: Boolean)
+    @Volatile private var confirming: Confirming? = null
+
+    private fun confirm(page: Intent) {
+        val me = android.app.ActivityManager.RunningAppProcessInfo().also(android.app.ActivityManager::getMyMemoryState)
+        confirming = Confirming(page, me.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+        runCatching { context.startActivity(page) }.onFailure { e -> NoriLog.w("update confirm: ${e.message}") }
     }
 
     /** Whether Android lets this app install apps (the "Install unknown apps" switch for it). */
@@ -309,13 +333,14 @@ class Updates(private val context: Context, private val http: () -> Http, privat
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         NoriLog.i("update install: status $status ${message.orEmpty()}")
+        confirming = null
         when (status) {
-            // Android's own confirmation, shown over the app: this app is on screen, as the user just
-            // pressed Update, so it may start it.
+            // Android's own confirmation, shown over the app where it is on screen, else as it comes back
+            // ([resumed]).
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
                 val confirm = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) else intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { runCatching { context.startActivity(it) }.onFailure { e -> NoriLog.w("update confirm: ${e.message}") } }
+                confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let(::confirm)
             }
             // Replaced: this process is ending. Nothing to keep.
             PackageInstaller.STATUS_SUCCESS -> dir.deleteRecursively()
@@ -343,6 +368,8 @@ class Updates(private val context: Context, private val http: () -> Http, privat
     }
 
     companion object {
+        /** How long an install the user agreed to may take to replace the app. */
+        private const val ANSWERED_MS = 15_000L
         /** The cache directory the APK is downloaded into. */
         const val DIR = "update"
         const val ACTION_STATUS = "dev.nori.music.UPDATE_STATUS"

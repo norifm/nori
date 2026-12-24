@@ -298,7 +298,6 @@ final class ServersPage: TablePage, UITableViewDragDelegate, UITableViewDropDele
                 let reopen = dataDirectory().path.withCString { d in onto.withCString { o in id.withCString { i in name.withCString { nori_ios_group_profiles(d, o, i, $0) } } } } == 1
                 let failed = reopen ? Core.reopen() : nil
                 DispatchQueue.main.async {
-                    if reopen { Core.shared.opened() }
                     if let failed { Toast.show(failed) }
                     self?.load()
                 }
@@ -562,7 +561,6 @@ private func placeProfile(_ id: String, _ to: [String: Any], from host: UIViewCo
             let reopen = placed == 1
             let failed = reopen ? Core.reopen() : nil
             DispatchQueue.main.async {
-                if reopen { Core.shared.opened() }
                 if let failed { Toast.show(failed) }
                 if placed == -1 { Toast.show(Say.profilesUnsaved) }
                 done()

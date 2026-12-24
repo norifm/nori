@@ -40,6 +40,14 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
         edge.follow(table)
         show()
         matchMore()
+        for back in [Notification.Name.noriNetworkBack, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(goOn), name: back, object: nil)
+        }
+    }
+
+    /// Looks on for the songs still to be found, where a failure or a locked screen stopped it.
+    @objc private func goOn() {
+        if rows.contains(where: { $0["state"] as? Int == 0 }) { matchMore() }
     }
 
     /// The core's review, drawn again.
@@ -105,7 +113,7 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if rows.contains(where: { $0["state"] as? Int == 0 }) { matchMore() }
+        goOn()
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }

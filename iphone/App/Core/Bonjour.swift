@@ -98,7 +98,7 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
 
     /// A TXT record's keys and values. Read here because `NetService.dictionary(fromTXTRecord:)` holds a
     /// null for a key sent without a value, which Swift cannot bridge: one such device nearby ended the app.
-    private static func fields(_ txt: Data) -> [String: String] {
+    static func fields(_ txt: Data) -> [String: String] {
         var (fields, rest) = ([String: String](), txt[...])
         while let length = rest.popFirst() {
             let field = rest.prefix(Int(length))

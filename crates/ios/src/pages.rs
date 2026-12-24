@@ -64,6 +64,8 @@ pub const PAGE_STARRED: i32 = 14;
 const ALBUM_PAGE: i32 = 500;
 /// Song lists kept for taps; older pages fall off.
 const KEPT_LISTS: usize = 24;
+/// Lists of pages gone or read again that are kept too, for a menu still open on one of their songs.
+const KEPT_LEFT: usize = 3;
 
 pub const PAGE_MIX: i32 = 15;
 /// The smart playlists list (built-ins and saved).
@@ -212,6 +214,8 @@ impl List {
 
 static LISTS: Mutex<VecDeque<List>> = Mutex::new(VecDeque::new());
 /// The last list handle given.
+/// The pages let go of whose lists are kept, oldest first.
+static LEFT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static LAST_LIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TICKETS: Mutex<Vec<(u64, Ticket)>> = Mutex::new(Vec::new());
 
@@ -279,6 +283,30 @@ pub(crate) fn list_move(list: u64, from: u32, to: u32) -> Option<(Playlist, nori
     }
     let songs = l.songs.iter().map(|s| s.id.clone()).collect();
     Some((l.editable.clone()?, nori_host::session::PlaylistChange::Move { songs, from, to }))
+}
+
+/// The page of `token` is gone, or read anew under another: of the lists of such pages the newest
+/// [`KEPT_LEFT`] stay.
+#[no_mangle]
+pub extern "C" fn nori_ios_forget(token: u64) {
+    nori_core::door::door(|| {
+        let mut left = lock(&LEFT);
+        let mut lists = lock(&LISTS);
+        left.retain(|t| *t != token && lists.iter().any(|l| l.token == *t));
+        if token != 0 && lists.iter().any(|l| l.token == token) {
+            left.push(token);
+        }
+        while left.len() > KEPT_LEFT {
+            let gone = left.remove(0);
+            lists.retain(|l| l.token != gone);
+        }
+    })
+}
+
+/// Memory is short: only the lists of pages still there stay.
+pub(crate) fn trim_lists() {
+    let left = std::mem::take(&mut *lock(&LEFT));
+    lock(&LISTS).retain(|l| !left.contains(&l.token));
 }
 
 /// The session closed: its lists name another server's songs.
@@ -2871,14 +2899,15 @@ pub extern "C" fn nori_ios_setup_cover(token: u64, index: u32, px: u32) {
 }
 
 /// Asks for cover `id` at `px`, kept under `token` until it comes or is let go; `stand_in` gets what stands
-/// in while it comes.
+/// in while it comes. `deliver` is always called, with None for one that will not come, unless it is let go.
 pub(crate) fn request(token: u64, id: String, px: u32, mut stand_in: impl FnMut(Arc<nori_covers::Image>) + Send + 'static, deliver: impl FnOnce(Option<Arc<nori_covers::Image>>) + Send + 'static) {
     if id.is_empty() || px == 0 {
-        return;
+        return deliver(None);
     }
     let done = Arc::new(AtomicBool::new(false));
     let finished = done.clone();
-    let mut deliver = Some(deliver);
+    let deliver = Arc::new(Mutex::new(Some(deliver)));
+    let delivers = deliver.clone();
     let ticket = with_session(|s| {
         s.cover(id, px, false, move |image, _, shown| {
             if shown == nori_covers::Shown::StandIn {
@@ -2889,12 +2918,18 @@ pub(crate) fn request(token: u64, id: String, px: u32, mut stand_in: impl FnMut(
             }
             finished.store(true, Ordering::Release);
             lock(&TICKETS).retain(|(t, _)| *t != token);
-            if let Some(deliver) = deliver.take() {
+            let deliver = lock(&delivers).take();
+            if let Some(deliver) = deliver {
                 deliver(image.ok());
             }
         })
     })
     .flatten();
+    // Kept in memory it came already; without a session, or an address, it never will.
+    let left = if ticket.is_none() { lock(&deliver).take() } else { None };
+    if let Some(deliver) = left {
+        deliver(None);
+    }
     if let Some(ticket) = ticket {
         let mut tickets = lock(&TICKETS);
         if done.load(Ordering::Acquire) {

@@ -1245,7 +1245,7 @@ private fun Downloads(actions: ActionsViewModel) {
     val hasActivity = waiting > 0 || failed > 0 || activeWork
     val nav = LocalNav.current
     val library = done
-    val kinds = remember(library) { library?.let { dev.nori.music.ffi.library.downloadKinds(it) }.orEmpty() }
+    val kinds = library?.kinds.orEmpty()
     var pickedName by rememberSaveable { mutableStateOf<String?>(null) }
     val active = pickedName?.let { runCatching { dev.nori.music.ffi.library.DownloadKind.valueOf(it) }.getOrNull() }?.takeIf { it in kinds }
     // Key the scroll state by the chosen kind so returning to All starts at the top rather than

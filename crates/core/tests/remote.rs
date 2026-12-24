@@ -3014,7 +3014,7 @@ fn a_page_past_the_end_of_a_queue_that_shrank_is_empty() {
     let desk = Puppet::new(&relay, "desk");
     phone.playing(&["s1", "s2", "s3"], 0);
     phone.remote.clone().serve(true);
-    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50 }) };
+    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50, waits: true }) };
     desk.say(Some(&phone), GroupSaid::Event { from: "desk".into(), to: phone.remote.id(), body: asked, at: None });
     eventually(&relay, "an empty page", || desk.heard.lock().iter().any(|s| matches!(s, GroupSaid::Event { body: Body::Page { from: 10, entries, .. }, .. } if entries.is_empty())));
     relay.close();

@@ -5452,6 +5452,8 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "futures-channel",
+ "futures-util",
+ "getrandom 0.4.4",
  "if-addrs",
  "libc",
  "memmap2",

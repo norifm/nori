@@ -171,7 +171,7 @@ impl Client {
         if !e.path.is_empty() && self.core.holds() == nori_library::merged::SourceKind::Device {
             use rusqlite::OptionalExtension;
             let id = self.core.db.lock().query_row(
-                "SELECT rowid FROM local_files WHERE server=sid() AND path=?1",
+                "SELECT rowid FROM local_files WHERE server=sid() AND path=?1 AND gone IS NULL",
                 [&e.path], |r| r.get::<_, i64>(0).map(nori_local::group::song_id),
             ).optional()?;
             if let Some(id) = id {

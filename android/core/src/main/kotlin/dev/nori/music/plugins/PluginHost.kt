@@ -260,6 +260,9 @@ class PluginHost(
     /** An output device [name] connected or went, while a plugin [hears] it. */
     suspend fun device(name: String, connected: Boolean) = withContext(Dispatchers.IO) { plugins.device(name, connected) }
 
+    /** A network came, or costs nothing now: what plugins wait to fetch for free is fetched. */
+    suspend fun networkChanged() = withContext(Dispatchers.IO) { if (opened) plugins.networkChanged() }
+
     /** The player screen shows (its seek bar's timer runs) or not; nothing while the host isn't open. */
     fun playerShown(shown: Boolean) { if (opened) plugins.playerShown(shown) }
 

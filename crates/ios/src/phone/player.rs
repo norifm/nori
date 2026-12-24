@@ -91,6 +91,18 @@ pub extern "C" fn nori_ios_beside() -> *mut c_char {
     nori_core::door::door(|| with_session(|s| crate::pages::owned(&beside(s))).unwrap_or(std::ptr::null_mut()))
 }
 
+/// The next songs to play, `n` at most: another device's queue goes on in its own order.
+pub(super) fn up_next(s: &nori_host::session::Session, n: usize) -> Value {
+    let q = s.queue_shown(None);
+    let next: Vec<usize> = if q.mirrored || q.jam {
+        let after = usize::try_from(q.rows.now).map_or(0, |at| at + 1);
+        q.rows.order.iter().skip(after).take(n).map(|&i| i as usize).collect()
+    } else {
+        s.core.session.playlist(|p| p.upcoming().take(n).collect())
+    };
+    next.into_iter().filter_map(|i| q.songs.get(i).map(|s| crate::pages::song_json(s, i))).collect()
+}
+
 fn beside(s: &nori_host::session::Session) -> Value {
     let q = s.queue_shown(None);
     let (before, after) = if q.mirrored || q.jam {

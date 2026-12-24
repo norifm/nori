@@ -3,8 +3,9 @@
 //! downloads and the stream cache. Downloads and measuring ahead run here too.
 
 use nori_player::key::ItemKey;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -33,7 +34,7 @@ use crate::ahead::{AheadSong, Takers};
 use crate::arriving::{Heard, Listening, Steps};
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
-use crate::source::{ByteSource, OpenError};
+use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError};
 use crate::store::Store;
 
 /// A core session's queue. Edit it there, then call [`crate::Engine::queue_changed`].
@@ -439,10 +440,10 @@ impl ByteSource for Resolving {
         opened
     }
 
-    fn open_live(&self, url: &str) -> Result<(crate::source::Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(crate::source::Body, Option<usize>), String> {
         match self.resolver.live(url) {
             Some(reader) => Ok((crate::source::Body { start: 0, len: None, reader }, None)),
-            None => self.bytes.open_live(url),
+            None => self.bytes.open_live(url, cancel),
         }
     }
 
@@ -671,6 +672,8 @@ pub struct Downloader {
     bytes: Arc<dyn ByteSource>,
     store: Arc<Store>,
     analyses: Arc<Analyses>,
+    /// Watches the requests: one that goes silent is called off.
+    fetching: Arc<Fetching>,
     work: Mutex<Work>,
     /// Some song being fetched was stopped ([`Work::stopped`]): read on every chunk, so the lock is taken
     /// only then.
@@ -683,8 +686,14 @@ struct Work {
     /// Being fetched, and failed this run (tried again only when asked again).
     busy: HashSet<ItemKey>,
     failed: HashSet<ItemKey>,
-    /// Being fetched when they were stopped ([`Downloader::stop`]): they end at their next chunk.
+    /// Being fetched when they were stopped ([`Downloader::stop`]): they end at once.
     stopped: HashSet<ItemKey>,
+    /// The requests of those being fetched.
+    asking: HashMap<ItemKey, Cancel>,
+    /// Unfinished ones, oldest first, as read when the workers started or last ran out.
+    waiting: VecDeque<ItemKey>,
+    /// The parts on disk as the workers started; None until one looks.
+    parts: Option<Arc<Vec<PathBuf>>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -703,6 +712,8 @@ impl Work {
 /// Connections in a row that bring no bytes before a download fails.
 const DOWNLOAD_TRIES: u32 = 3;
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
+/// How long a download's connection may bring nothing before it is made anew, ms.
+const DOWNLOAD_STALL_MS: u64 = 30_000;
 
 /// Settles how `core`'s downloads from before 1.3 are named (`Core::download_names_settled`), by the names
 /// `store` holds: a group saved its members' songs under other names than each member did.
@@ -723,18 +734,22 @@ impl Downloader {
     pub fn new(client: Arc<Client>, bytes: Arc<dyn ByteSource>, store: Arc<Store>, analyses: Arc<Analyses>) -> Arc<Downloader> {
         settle_names(client.core(), &store);
         analyses.install(Box::new(StoreShelf { analyses: Arc::downgrade(&analyses), store: store.clone() }));
-        Arc::new(Downloader { client, bytes, store, analyses, work: Mutex::new(Work::default()), stopping: AtomicBool::new(false) })
+        Arc::new(Downloader { client, bytes, store, analyses, fetching: Arc::default(), work: Mutex::new(Work::default()), stopping: AtomicBool::new(false) })
     }
 
-    /// Stops fetching `ids`, whose rows are already gone: one arriving ends at its next chunk, its part
-    /// kept for a later try; the others are no longer in the queue.
+    /// Stops fetching `ids`, whose rows are already gone: one arriving is called off, its part kept for a
+    /// later try; the others are no longer in the queue.
     pub fn stop(&self, ids: &[ItemKey]) {
         let mut w = self.work.lock();
         let arriving: Vec<ItemKey> = ids.iter().filter(|id| w.busy.contains(*id)).cloned().collect();
-        if !arriving.is_empty() {
-            w.stopped.extend(arriving);
-            self.stopping.store(true, Ordering::Relaxed);
+        if arriving.is_empty() {
+            return;
         }
+        self.stopping.store(true, Ordering::Relaxed);
+        let requests: Vec<Cancel> = arriving.iter().filter_map(|id| w.asking.get(id).cloned()).collect();
+        w.stopped.extend(arriving);
+        drop(w);
+        requests.iter().for_each(Cancel::close);
     }
 
     /// Whether `id` was stopped while it was fetched.
@@ -750,6 +765,7 @@ impl Downloader {
     pub fn start(self: &Arc<Self>, slots: usize) {
         let mut w = self.work.lock();
         w.failed.clear();
+        w.parts = None;
         w.threads.retain(|t| !t.is_finished());
         let pending = self.pending();
         let now = nori_core::db::now_ms();
@@ -761,6 +777,7 @@ impl Downloader {
             let me = self.clone();
             std::thread::Builder::new().name("nori-download".into()).spawn(move || me.run())
         });
+        w.waiting = pending.into();
     }
 
     /// Reads back from disk the downloaded songs lacking a measurement (`Core::download_unanalysed`);
@@ -789,7 +806,20 @@ impl Downloader {
 
     fn take(&self) -> Option<ItemKey> {
         let mut w = self.work.lock();
-        let id = self.pending().into_iter().find(|id| !w.busy.contains(id) && !w.failed.contains(id));
+        let left = |w: &mut Work| {
+            while let Some(id) = w.waiting.pop_front() {
+                let open = !w.busy.contains(&id) && !w.failed.contains(&id);
+                if open && self.core().transfers().held().state(&id) == transfers::HeldState::Pending {
+                    return Some(id);
+                }
+            }
+            None
+        };
+        // Read again once they ran out: some may have come meanwhile.
+        let id = left(&mut w).or_else(|| {
+            w.waiting = self.pending().into();
+            left(&mut w)
+        });
         match &id {
             Some(id) => {
                 w.busy.insert(id.clone());
@@ -814,6 +844,7 @@ impl Downloader {
             let now = nori_core::db::now_ms();
             let mut w = self.work.lock();
             w.busy.remove(&id);
+            w.asking.remove(&id);
             // Stopped: its row is gone, so there is nothing to settle, and its slot and mark go.
             if w.stopped.remove(&id) {
                 self.stopping.store(!w.stopped.is_empty(), Ordering::Relaxed);
@@ -868,29 +899,48 @@ impl Downloader {
             return Ok(writing);
         }
         let folder = core.download_destination(id.clone()).map_err(|e| (Failure::Storage, e.to_string()))?;
-        let part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref()).map_err(storage)?;
+        let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
+        let parts = {
+            let mut w = self.work.lock();
+            w.asking.insert(id.clone(), request.clone());
+            w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone()
+        };
+        let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
         core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
-        let size = || match std::fs::metadata(&part) {
+        let size = |part: &std::path::Path| match std::fs::metadata(part) {
             Ok(m) => Ok(m.len()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
             Err(e) => Err(storage(e)),
         };
         // Measured as it downloads from the first byte; one taken up is measured from the disk later.
         let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
-        let mut taker = if size()? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
+        let mut taker = if size(&part.path)? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
         let mut idle = 0;
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
         let mut furthest = 0;
         loop {
-            let have = size()?;
+            let have = size(&part.path)?;
             furthest = have.max(furthest);
-            let body = match self.bytes.open(&url, have) {
+            let body = match open_watched(&*self.bytes, &url, None, have, &request) {
+                // Another file than the one begun (tagged anew, replaced): nothing of that one is kept.
+                Ok(b) if have > 0 && idle < DOWNLOAD_TRIES && part.len.zip(b.len).is_some_and(|(then, now)| then != now) => {
+                    drop(b);
+                    part.anew(None);
+                    (taker, idle, furthest) = (None, idle + 1, 0);
+                    continue;
+                }
                 Ok(b) => b,
                 // Nothing past what is on disk: complete (a transcode's length was an estimate).
-                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part, &name).map(|()| writing).map_err(storage),
+                Err(OpenError::PastEnd { len }) if have > 0 && len.is_none_or(|l| l == have) => return Store::finish_download(&part.path, &name).map(|()| writing).map_err(storage),
+                // A shorter file than the one begun.
+                Err(OpenError::PastEnd { .. }) if have > 0 && idle < DOWNLOAD_TRIES => {
+                    part.anew(None);
+                    (taker, idle, furthest) = (None, idle + 1, 0);
+                    continue;
+                }
                 Err(e) => {
                     let reason = match e {
                         OpenError::Status(401 | 407) => Failure::Authentication,
@@ -909,7 +959,10 @@ impl Downloader {
             if !append && have > 0 {
                 taker = None;
             }
-            let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part);
+            if !append || have == 0 {
+                part.anew(body.len);
+            }
+            let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&part.path);
             let mut file = file.map_err(storage)?;
             let (mut at, mut reader) = (if append { have } else { 0 }, body.reader);
             let read_error = loop {
@@ -933,7 +986,7 @@ impl Downloader {
                 file.flush().map_err(storage)?;
                 #[allow(clippy::drop_non_drop, reason = "closes the file before the rename; wasm's File has no Drop")]
                 drop(file);
-                let kept = Store::finish_download(&part, &name).map_err(storage);
+                let kept = Store::finish_download(&part.path, &name).map_err(storage);
                 if let Some(t) = taker.take() {
                     t.end(kept.is_ok());
                 }

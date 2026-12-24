@@ -68,7 +68,7 @@ pub(crate) struct Live {
 /// A song's synced lyrics: each line's start ms and words.
 type Lines = Arc<Vec<(u32, String)>>;
 
-/// The synced lyrics of the songs heard, by id.
+/// The synced lyrics of the song heard, and those on their way, by id.
 #[derive(Default)]
 struct Lyrics(HashMap<nori_model::ItemKey, SongLyrics>);
 
@@ -187,9 +187,12 @@ impl Plugins {
                 return;
             }
             None => {
+                // The last song's words are let go of, and a song nothing was found for is asked again when
+                // it next plays: the network may have been away.
+                lyrics.0.retain(|_, l| matches!(l, SongLyrics::Fetching { .. }));
                 lyrics.0.insert(id.clone(), SongLyrics::Fetching { turn });
                 drop(lyrics);
-                let (me, library) = (self.me.clone(), self.library());
+                let (me, library, asked) = (self.me.clone(), self.library(), id.clone());
                 let fetch = move || {
                     let song = library.as_ref().and_then(|l| l.queued(&id));
                     let lines = song.and_then(|s| library?.synced_lyrics(&s)).filter(|l| !l.is_empty()).map(Arc::new);
@@ -203,7 +206,9 @@ impl Plugins {
                         }
                     }
                 };
-                let _ = std::thread::Builder::new().name("nori-plugin-lyrics".into()).spawn(fetch);
+                if std::thread::Builder::new().name("nori-plugin-lyrics".into()).spawn(fetch).is_err() {
+                    self.live.lyrics.lock().expect("not poisoned").0.remove(&asked);
+                }
                 return;
             }
         };
@@ -330,6 +335,7 @@ impl Plugins {
     /// A profile opened: `id` is nori's id of it.
     pub fn profile_opened(&self, id: String) {
         *self.live.queue_rev.lock().expect("not poisoned") = None;
+        self.live.lyrics.lock().expect("not poisoned").0.clear();
         self.tell(Hook::ProfileOpened, || Event::ProfileOpened(id));
     }
 

@@ -146,8 +146,9 @@ fn signature(secret: &str, method: &str, target: &str, body: &[u8]) -> String {
     hex(&hmac(secret.as_bytes(), &msg))
 }
 
-/// How far a request's time may be from the door's: a captured request cannot be sent again later.
-const SKEW_MS: i64 = 60_000;
+/// How far a request's time may be from the door's: a captured request cannot be sent again later. Computers
+/// that seldom ask for the time stand minutes apart.
+const SKEW_MS: i64 = 300_000;
 
 /// Whether `target` (path and query, `sig` last) was signed with `secret` within [`SKEW_MS`] of `now_ms`.
 pub fn verified(secret: &str, method: &str, target: &str, body: &[u8], now_ms: i64) -> bool {

@@ -18,6 +18,8 @@ pub struct Known {
     pub modified_ms: i64,
     /// Its audio's ([`crate::tags::Read::fingerprint`]); None for a file left out as no music nori plays.
     pub fingerprint: Option<u64>,
+    /// Not listed by the last scan either: its drive may be unplugged, so its song is known again.
+    pub gone: bool,
 }
 
 /// What a scan does with each music file.
@@ -27,14 +29,16 @@ pub struct Plan {
     pub changed: Vec<(i64, FoundFile)>,
     /// Files at paths not kept: read, then [`rematch`]ed against `gone`.
     pub new: Vec<FoundFile>,
-    /// Kept files no longer listed: moved, renamed or deleted.
+    /// Rows of files gone that are listed again as they were.
+    pub back: Vec<i64>,
+    /// Kept files not listed: moved, renamed, deleted, or on a drive that is not there.
     pub gone: Vec<Known>,
 }
 
 impl Plan {
     /// Nothing to read or drop: the library stands as it is.
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.new.is_empty() && self.gone.is_empty()
+        self.changed.is_empty() && self.new.is_empty() && self.back.is_empty() && self.gone.iter().all(|k| k.gone)
     }
 
     /// The files to read.
@@ -47,9 +51,18 @@ impl Plan {
 pub fn plan(known: Vec<Known>, found: &[FoundFile]) -> Plan {
     let mut kept: HashMap<&str, &Known> = known.iter().map(|k| (k.path.as_str(), k)).collect();
     let mut plan = Plan::default();
+    let mut seen = std::collections::HashSet::with_capacity(found.len());
     for f in found {
+        // A file listed twice is one song.
+        if !seen.insert(f.path.as_str()) {
+            continue;
+        }
         match kept.remove(f.path.as_str()) {
-            Some(k) if k.size == f.size && k.modified_ms == f.modified_ms => {}
+            Some(k) if k.size == f.size && k.modified_ms == f.modified_ms => {
+                if k.gone {
+                    plan.back.push(k.row);
+                }
+            }
             Some(k) => plan.changed.push((k.row, f.clone())),
             None => plan.new.push(f.clone()),
         }
@@ -128,7 +141,7 @@ mod tests {
     }
 
     fn known(row: i64, path: &str, size: u64, fingerprint: u64) -> Known {
-        Known { row, path: path.into(), size, modified_ms: 1, fingerprint: Some(fingerprint) }
+        Known { row, path: path.into(), size, modified_ms: 1, fingerprint: Some(fingerprint), gone: false }
     }
 
     #[test]
@@ -140,6 +153,18 @@ mod tests {
         assert_eq!(p.gone.iter().map(|k| k.row).collect::<Vec<_>>(), [3]);
         assert_eq!(p.to_read(), 2);
         assert!(plan(vec![known(1, "/m/a.flac", 10, 7)], &[found("/m/a.flac", 10, 1)]).is_empty(), "nothing changed: nothing to do");
+    }
+
+    /// A file gone and listed again is the song it was; a list naming one twice reads it once.
+    #[test]
+    fn a_file_that_comes_back_is_not_read() {
+        let away = || Known { gone: true, ..known(1, "/m/a.flac", 10, 7) };
+        assert!(plan(vec![away()], &[]).is_empty(), "gone already");
+        let back = found("/m/a.flac", 10, 1);
+        let p = plan(vec![away()], &[back.clone(), back.clone()]);
+        assert_eq!((p.back.as_slice(), p.to_read(), p.gone.len()), ([1].as_slice(), 0, 0));
+        let new = found("/m/b.flac", 10, 1);
+        assert_eq!(plan(Vec::new(), &[new.clone(), new]).to_read(), 1);
     }
 
     /// A moved file takes the gone row with its fingerprint, once; another new file is a new song.
@@ -233,6 +258,7 @@ mod tests {
                 size: 1000,
                 modified_ms: 1,
                 fingerprint: fp,
+                gone: false,
             });
         }
         gone.sort_by(|a, b| a.path.cmp(&b.path));

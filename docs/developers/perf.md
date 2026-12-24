@@ -299,8 +299,7 @@ the patch in its `NORI.md`. Compare output digests before and after the patch.
 - [The Rust Performance Book](https://nnethercote.github.io/perf-book/)
 - Ross Bencina:
   [real-time audio programming](http://www.rossbencina.com/code/real-time-audio-programming-101-time-waits-for-nothing)
-- SQLite: [WAL](https://www.sqlite.org/wal.html), [FTS5](https://www.sqlite.org/fts5.html) and
-  [memory-mapped I/O](https://www.sqlite.org/mmap.html)
+- SQLite: [WAL](https://www.sqlite.org/wal.html) and [FTS5](https://www.sqlite.org/fts5.html)
 - Android: [power](https://developer.android.com/topic/performance/power),
   [Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview),
   [Perfetto](https://perfetto.dev/docs/) and

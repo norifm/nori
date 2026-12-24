@@ -380,11 +380,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** Spreads artists and albums apart (in the core) unless the user prefers a plain random order. */
     fun shuffle(songs: List<Song>, from: PageOrigin? = null) {
         if (guest) return start(songs, shuffle = true)
-        startedNow()
-        when (val plan = shufflePlan(songs)) {
-            ShufflePlan.Empty -> {}
-            ShufflePlan.PlayerShuffle -> nori.player.play(songs, shuffle = true, from = from)
-            is ShufflePlan.Order -> nori.player.playShuffledOrder(songs, plan.order, from)
+        // Every song crosses to the core and back an order: off the screen's thread.
+        starts {
+            val plan = withContext(Dispatchers.Default) { shufflePlan(songs) }
+            startedNow()
+            when (plan) {
+                ShufflePlan.Empty -> {}
+                ShufflePlan.PlayerShuffle -> nori.player.play(songs, shuffle = true, from = from)
+                is ShufflePlan.Order -> nori.player.playShuffledOrder(songs, plan.order, from)
+            }
         }
     }
 

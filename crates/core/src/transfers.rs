@@ -532,21 +532,10 @@ impl Core {
         ids.iter().map(|id| held.state(id)).collect()
     }
 
-    /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
-    pub fn download_waiting(&self) -> crate::Result<std::collections::HashSet<ItemKey>> {
-        let [active, queued, _, _] = self.download_id_sections()?;
-        Ok(active.into_iter().chain(queued).collect())
-    }
-
-    /// [`Core::download_sections`] as ids.
-    fn download_id_sections(&self) -> crate::Result<[Vec<ItemKey>; 4]> {
-        let pending = self.download_ids(false)?;
-        let recent = self.downloads.with(|t| t.saved_ids());
-        let done: Vec<ItemKey> = {
-            let held = self.downloads.held();
-            recent.into_iter().filter(|id| held.state(id) == HeldState::Done).collect()
-        };
-        Ok(self.downloads.with(|t| t.sections(&pending, &done, ItemKey::clone)))
+    /// Whether each of `ids` is being or waits to be downloaded (not failed), from memory.
+    pub fn download_waiting(&self, ids: &[ItemKey]) -> Vec<bool> {
+        let held = self.download_held(ids);
+        self.downloads.with(|t| ids.iter().zip(held).map(|(id, held)| held == HeldState::Pending && t.still_to_come(id)).collect())
     }
 
     fn download_kbps(&self) -> i32 {
@@ -580,18 +569,7 @@ impl Core {
         let (kbps, fmt) = self.session.settings.in_effect(|p| (p.download.bit_rate.max(0) as u32, p.download.format.clone()));
         let stored = DownloadQuality::format_stored(kbps, &fmt);
         let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
-        let q = {
-            let mut c = self.db.lock();
-            let q = queue_rows(&mut c, rows)?;
-            if !q.fresh.is_empty() {
-                let mut st = c.prepare_cached(concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0"))?;
-                for id in &q.fresh {
-                    let (source, song_id) = crate::db::key_params(id);
-                    st.execute(rusqlite::params![source, song_id, &stored])?;
-                }
-            }
-            q
-        };
+        let q = queue_rows(&mut self.db.lock(), rows, Some(&stored))?;
         let mut held = self.downloads.held();
         q.fresh.iter().for_each(|id| held.queued_with_quality(id, quality.clone()));
         drop(held);
@@ -711,8 +689,9 @@ impl Core {
 
     /// [`Core::download_sections`]' counts, without reading the songs.
     pub fn download_queue_counts(&self) -> crate::Result<DownloadQueueCounts> {
-        let [active, queued, failed, _] = self.download_id_sections()?;
-        Ok(DownloadQueueCounts { waiting: (active.len() + queued.len()) as u32, failed: failed.len() as u32 })
+        let held = self.downloads.held();
+        let waiting = held.counts().pending;
+        Ok(self.downloads.with(|t| t.queue_counts(waiting, |id| held.state(id))))
     }
 }
 
@@ -1153,7 +1132,7 @@ mod tests {
         let s = core.download_sections().unwrap();
         let counts = core.download_queue_counts().unwrap();
         assert_eq!(counts, DownloadQueueCounts { waiting: (s.active.len() + s.queued.len()) as u32, failed: s.failed.len() as u32 });
-        assert_eq!(core.download_waiting().unwrap(), s.active.iter().chain(&s.queued).map(crate::Keyed::key).collect());
+        assert_eq!(core.download_waiting(&keys(&["a", "b", "c", "d", "e", "x"])), [true, false, true, true, false, false], "failed, saved and unknown ones wait for nothing");
         // "a" downloading, "e" saved and processed, "c" and "d" queued.
         assert_eq!(counts, DownloadQueueCounts { waiting: 4, failed: 1 });
         assert_eq!((s.saved, s.active[0].id.as_str()), (1, "e"), "the saved song leads, with nothing left to stop");

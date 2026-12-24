@@ -7,6 +7,7 @@ import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
+import { held, heldPicture } from "./heldCover";
 import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
@@ -34,6 +35,8 @@ class Player {
   backingSung = $state(0);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
+  /** Counts the player's workers: another starts after a crash. */
+  workers = $state(0);
   /** Offer a manual start only when Data Saver deferred the download or automatic startup failed. */
   onDemand = $state(false);
 
@@ -100,13 +103,21 @@ class Player {
         this.sound = { ctx, made };
       }
       const { ctx, made } = this.sound;
-      await Promise.all([made, resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
+      await Promise.all([made.then(() => this.playerBack()), resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
       this.restLater();
       return true;
     } catch (e) {
       this.audioFailed(e);
       return false;
     }
+  }
+
+  /** The player worker again where the library's took its place, as it does after one that would not start. */
+  private async playerBack() {
+    if (rpc.player) return;
+    ui.say(W.loadingPlayer);
+    await rpc.playerUp();
+    if (ui.toast === W.loadingPlayer) ui.say("");
   }
 
   /** Adds the worklet to `ctx` and joins it to the player worker. */
@@ -230,9 +241,10 @@ class Player {
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
   async control(call: string, ...args: unknown[]) {
-    if (!rpc.player) return;
     const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
-    await this.command(call, args, starts && !this.elsewhere && !this.now?.jam);
+    // Gone after a crash, the player comes back with the press that starts music.
+    if (!rpc.player && !(starts && this.sound)) return;
+    await this.command(call, args, starts && (!rpc.player || (!this.elsewhere && !this.now?.jam)));
   }
 
   /** Takes song `q` out of the queue and offers its undo for as long as the core keeps it. */
@@ -295,11 +307,24 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      // Internal Jam cover addresses are resolved by the app. MediaMetadata only accepts web URLs.
-      const artwork = s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? [{ src: s.cover, sizes: "300x300" }] : [];
-      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork });
+      // MediaMetadata only accepts web URLs: a cover the worker holds gets one once it is read.
+      const show = (src?: string) => (navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: src ? [{ src, sizes: "300x300" }] : [] }));
+      const was = this.artwork;
+      this.artwork = undefined;
+      if (!s?.cover || !held(s.cover)) show(s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? s.cover : undefined);
+      else {
+        show();
+        void heldPicture(s.cover).then((blob) => {
+          if (!blob || this.now?.id !== s.id || !this.now?.system) return;
+          this.artwork = URL.createObjectURL(blob);
+          show(this.artwork);
+        });
+      }
+      if (was) URL.revokeObjectURL(was);
     }
   }
+  /** The address made for the cover the system shows. */
+  private artwork?: string;
 
   /** The lyrics views in sight: the session looks lyrics up only while one is. */
   private lyricsViews = 0;
@@ -348,21 +373,34 @@ class Player {
   /** The song the worker last crashed on, and when (`performance.now()`). */
   private crashed: { song?: string | null; at: number } = { at: -Infinity };
 
+  /** No worker plays: nothing does until the next press brings one back. */
+  private gone() {
+    this.up = false;
+    this.key = "";
+    const ms = this.position();
+    if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
+    this.anchor = { ...this.anchor, ms, at: performance.now(), pace: 0 };
+  }
+
   /** Listens to the worker: the session's reports, what the sound card heard, a restart. */
   listen() {
     rpc.onPlayerUp(() => {
       this.up = true;
+      this.workers++;
       if (this.lyricsViews > 0) this.tellLyrics();
       void this.refresh().catch(unlessElsewhere);
     });
-    rpc.onRestart(() => {
+    rpc.onLost(() => this.gone());
+    rpc.onRestart((crash) => {
+      if (crash) ui.say(W.restarted);
+      // The library's worker alone came up.
+      if (!rpc.player) return this.gone();
       // The player worker crashed and started again over the saved queue: it plays on if it played.
       // A song that crashed it moments ago too stays paused, or it would crash and start again without end.
       const [song, at, now] = [this.now?.id, this.position(), performance.now()];
       const again = !!song && song === this.crashed.song && now - this.crashed.at < 30_000;
       const was = this.now?.state === "Playing" && !again;
       this.crashed = { song, at: now };
-      ui.say(W.restarted);
       facts.restartedAt = { song, ms: Math.round(at) };
       void (async () => {
         if (song) await ask("carry_on", song, Math.round(at), was);

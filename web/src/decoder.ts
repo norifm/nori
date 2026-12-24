@@ -225,6 +225,8 @@ function codecsModule(): Promise<CodecsModule> {
     console.info(`the Rust decoders loaded in ${Math.round(performance.now() - t0)} ms`);
     return m;
   })();
+  // One that did not come (the network was away) is loaded again for the next song.
+  codecs.catch(() => (codecs = undefined));
   return codecs;
 }
 

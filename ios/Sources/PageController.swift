@@ -8,6 +8,8 @@ class PageController: TablePage {
     var arg: String
     private let given: [Section]?
     private(set) var token: UInt64 = 0
+    /// The read whose rows show.
+    private var listed: UInt64 = 0
     /// The list the rows shown were kept as (`list` of their answer): the rows' taps and menus name their
     /// songs by it, so an answer that comes later never moves a tap to another song.
     private(set) var list: UInt64 = 0
@@ -157,7 +159,7 @@ class PageController: TablePage {
     }
 
     deinit {
-        if token != 0 { Core.shared.forget(token) }
+        for read in Set([token, listed]) where read != 0 { Core.shared.forget(read) }
     }
 
     /// An answer came while the list was pulled down to refresh.
@@ -182,8 +184,8 @@ class PageController: TablePage {
 
     /// An edit retires the previous answer and its callback before the next read's typing delay.
     func clearAnswer() {
-        if token != 0 { Core.shared.forget(token) }
-        token = 0
+        for read in Set([token, listed]) where read != 0 { Core.shared.forget(read) }
+        (token, listed) = (0, 0)
         answer = nil
         list = 0
         more = false
@@ -298,7 +300,8 @@ class PageController: TablePage {
         if let given {
             return took(PageAnswer(sections: given), appending: false)
         }
-        if token != 0 { Core.shared.forget(token) }
+        // The rows shown stay the last read's until another's take their place: a tap plays from it.
+        if token != 0 { if token == listed { Core.shared.mute(token) } else { Core.shared.forget(token) } }
         stale = false
         waitsShown = libraryWaits
         guard Core.shared.isOpen else {
@@ -332,7 +335,9 @@ class PageController: TablePage {
 
     private(set) lazy var sketch = PageSketch(kind)
 
-    func took(_ a: PageAnswer, appending: Bool) {
+    func took(_ a: PageAnswer, appending next: Bool) {
+        // The first page asked for again takes the place of all of it.
+        let appending = next && a.raw["from"] as? Int != 0
         finishRefresh()
         defer { sketch?.finish([hero as UIView?, empty].compactMap { $0 }) }
         if a.raw["closed"] != nil {
@@ -347,10 +352,17 @@ class PageController: TablePage {
                     self?.reload()
                 }))
                 failed = true
+            } else {
+                // What shows of a list may not be all of it: its end asks again.
+                more = true
             }
             return
         }
         failed = false
+        if !appending, listed != token {
+            if listed != 0 { Core.shared.forget(listed) }
+            listed = token
+        }
         more = a.raw["more"] as? Bool ?? false
         if appending {
             // A next page with nothing in it (the list ended at a page's edge) leaves what is shown.
@@ -1027,24 +1039,38 @@ class PageController: TablePage {
         case "playlist": kind = NORI_PAGE_PLAYLIST
         default: return
         }
-        // Read the songs and playlist permissions off the main thread.
-        DispatchQueue.global(qos: .userInitiated).async {
-            let offersDownloads = !item.external && Core.shared.rules.downloads
-            let album = (kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM) && Core.shared.rules.playlists
-            let menu: Result<[String: Any], BridgeFailure> = offersDownloads || album || kind == NORI_PAGE_PLAYLIST
-                ? item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
-                : .success([:])
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
-                if !Core.shared.rules.asks {
-                    sheet.add(Say.play, glyph: Glyph.draw(Iconoir.play, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 0) } }
+        let sheet = Sheet(item.title, item.subtitle.isEmpty ? nil : item.subtitle, cover: item.cover)
+        let first = {
+            if !Core.shared.rules.asks {
+                sheet.add(Say.play, glyph: Glyph.draw(Iconoir.play, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 0) } }
+            }
+            sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
+            sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
+            sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
+        }
+        let last = {
+            if kind != NORI_PAGE_PLAYLIST && !item.external && Core.shared.rules.stars {
+                let on = Core.shared.isFavorite(item)
+                sheet.add(on ? Say.removeFromFavorites : Say.addToFavorites, glyph: Glyph.draw(on ? Iconoir.seal : Iconoir.sealOutline, 20)) {
+                    Core.shared.favorite(item, !on)
                 }
-                sheet.add(Say.shuffle, glyph: Glyph.draw(Iconoir.shuffle, 20)) { item.ref.withCString { nori_ios_play_collection(kind, $0, 1) } }
-                sheet.add(Say.playNext, glyph: Glyph.draw(Iconoir.playlistPlay, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 1) } }
-                sheet.add(Say.addToQueue, glyph: Glyph.draw(Iconoir.playlist, 20)) { item.ref.withCString { nori_ios_enqueue_collection(kind, $0, 0) } }
+            }
+        }
+        // What needs nothing read shows at once; the rest joins it as the songs and what the playlist allows
+        // are read, off the main thread.
+        first()
+        last()
+        sheet.show(from: self)
+        let offersDownloads = !item.external && Core.shared.rules.downloads
+        let album = (kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM) && Core.shared.rules.playlists
+        guard offersDownloads || album || kind == NORI_PAGE_PLAYLIST else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let menu: Result<[String: Any], BridgeFailure> = item.ref.withCString { takeAction(nori_ios_collection_menu(kind, $0)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, sheet.presentingViewController != nil else { return }
                 switch menu {
-                case .success(let actions):
+                case .success(let actions): sheet.refill {
+                    first()
                     if let list = actions["album"] as? UInt64 {
                         sheet.add(Say.addToPlaylist, glyph: Glyph.draw(Iconoir.plusCircle, 20)) { [weak self] in
                             if let self { SongMenu.pickPlaylist(token: list, index: -1, from: self) }
@@ -1067,16 +1093,11 @@ class PageController: TablePage {
                         }
                         sheet.add(Say.deleteNamed(item.title), glyph: Glyph.draw(Iconoir.trash, 20), destructive: true) { [weak self] in self?.delete(playlist: item) }
                     }
+                    last()
+                }
                 case .failure(let error):
                     Toast.show(Say.failure(error, during: Say.couldNotLoadSongs))
                 }
-                if kind != NORI_PAGE_PLAYLIST && !item.external && Core.shared.rules.stars {
-                    let on = Core.shared.isFavorite(item)
-                    sheet.add(on ? Say.removeFromFavorites : Say.addToFavorites, glyph: Glyph.draw(on ? Iconoir.seal : Iconoir.sealOutline, 20)) {
-                        Core.shared.favorite(item, !on)
-                    }
-                }
-                sheet.show(from: self)
             }
         }
     }

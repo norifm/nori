@@ -51,30 +51,58 @@ import WidgetKit
         if words.synced { s.lines = said.map { GlanceState.Line(at: $0.at, text: $0.text) } } else { s.lines = said.filter { !$0.text.isEmpty }.prefix(2).map { GlanceState.Line(at: -1, text: $0.text) } }
     }
 
-    /// The cover's file and the songs after this one first, then the state and those that show it.
+    /// The state with the cover's file and the songs after this one, then those that show it. Covers that take
+    /// longer than a moment (a slow server) are drawn once they come: a command waits for this.
     private func write(_ shown: GlanceState, art: String, song: String) async {
         // Reports come in bursts as a song changes; the last of one is written.
         try? await Task.sleep(for: .milliseconds(150))
         if Task.isCancelled { return }
         var s = shown
-        if let folder = GlanceStore.folder {
-            s.cover = await file(art, in: folder, px: 480)
-            s.thumb = await file(art, in: folder, px: 72)
-            if Task.isCancelled { return }
-            for item in await upNext() {
-                s.next.append(GlanceState.Song(title: item.title, artist: item.subtitle, cover: await file(item.cover, in: folder, px: 120)))
-                if Task.isCancelled { return }
-            }
+        lyrics(song, &s)
+        let next = GlanceStore.shown.contains("next") ? await upNext() : []
+        if Task.isCancelled { return }
+        let covers = Task { await self.covers(art, next) }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var waits = true
+            let go = { if waits { waits = false; done.resume() } }
+            Task { await covers.value; go() }
+            Task { try? await Task.sleep(for: .seconds(2)); go() }
         }
-        if !art.isEmpty, let dyed = await Theme.shared.dyed(art) {
+        guard !Task.isCancelled else { return }
+        await put(s, art: art, next: next)
+        rest?.cancel()
+        rest = Task {
+            await covers.value
+            if !Task.isCancelled { await put(s, art: art, next: next) }
+        }
+    }
+
+    /// Draws the covers that came after what they belong to was written.
+    private var rest: Task<Void, Never>?
+
+    /// Has the covers' files made, and the cover's colors.
+    private func covers(_ art: String, _ next: [Item]) async {
+        guard let folder = GlanceStore.folder else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for (id, px) in [(art, 480), (art, 72)] + next.map({ ($0.cover, 120) }) { group.addTask { _ = await self.file(id, in: folder, px: px) } }
+            if !art.isEmpty { group.addTask { _ = await Theme.shared.dyed(art) } }
+        }
+    }
+
+    /// Writes `shown` with the covers there are now, where it says anything new.
+    private func put(_ shown: GlanceState, art: String, next: [Item]) async {
+        var s = shown
+        if let folder = GlanceStore.folder {
+            (s.cover, s.thumb) = (kept(art, in: folder, px: 480), kept(art, in: folder, px: 72))
+            s.next = next.map { GlanceState.Song(title: $0.title, artist: $0.subtitle, cover: kept($0.cover, in: folder, px: 120)) }
+        }
+        if let dyed = Theme.shared.kept(art) {
             s.colors = GlanceState.Colors(dyed)
             if GlanceStore.shown.contains("lyrics"), let folder = GlanceStore.folder, let wash = dyed.wash {
                 let name = "cover-wash-\(Glance.mark(art)).png", url = folder.appendingPathComponent(name)
                 if FileManager.default.fileExists(atPath: url.path) || (try? UIImage(cgImage: wash.picture).pngData()?.write(to: url)) != nil { s.wash = name }
             }
         }
-        lyrics(song, &s)
-        guard !Task.isCancelled else { return }
         if s != last {
             last = s
             GlanceStore.write(s)
@@ -105,14 +133,13 @@ import WidgetKit
     }
 
     private func upNext() async -> [Item] {
-        await withCheckedContinuation { done in
-            var answered = false
-            Nori.shared.once({ nori_ios_read($0, NORI_PAGE_QUEUE, "") }) { a in
-                guard !answered else { return }
-                answered = true
-                done.resume(returning: Array((a.sections.first { $0.key == "next" }?.items ?? []).prefix(4)))
-            }
-        }
+        ((try? await Ask.upNext(4).answer()) as? [[String: Any]] ?? []).map(Item.init)
+    }
+
+    /// Cover `id`'s file at `px` where it was made; empty until then.
+    private func kept(_ id: String, in folder: URL, px: Int) -> String {
+        let name = "cover-\(px)-\(Glance.mark(id)).jpg"
+        return !id.isEmpty && FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) ? name : ""
     }
 
     private func file(_ id: String, in folder: URL, px: Int) async -> String {
@@ -190,7 +217,11 @@ import WidgetKit
             activity = nil
             return
         }
-        let content = ActivityContent(state: last, staleDate: last.playing ? Date().addingTimeInterval(Double(max(60, last.seconds))) : Date().addingTimeInterval(900))
+        // ActivityKit takes 4 KB at most: only what the activity draws goes with it.
+        var s = last
+        (s.next, s.lines, s.sung, s.wash) = ([], [], "", "")
+        s.words = s.words.filter { ["play", "pause"].contains($0.key) }
+        let content = ActivityContent(state: s, staleDate: last.playing ? Date().addingTimeInterval(Double(max(60, last.seconds))) : Date().addingTimeInterval(900))
         if let activity, activity.activityState == .active { await activity.update(content) } else if last.playing, ActivityAuthorizationInfo().areActivitiesEnabled {
             activity = try? Activity.request(attributes: NowActivity(), content: content)
         }
@@ -203,7 +234,7 @@ import WidgetKit
 /// app for them.
 enum Commands {
     static func run(_ c: Command) async {
-        let task = await UIApplication.shared.beginBackgroundTask()
+        let grace = await Grace()
         for _ in 0..<60 {
             if await Nori.shared.stage == .open { break }
             try? await Task.sleep(for: .milliseconds(100))
@@ -222,12 +253,12 @@ enum Commands {
         try? await Task.sleep(for: .milliseconds(200))
         await Glance.shared.written()
         if c == .others { await Glance.shared.stocked() }
-        await UIApplication.shared.endBackgroundTask(task)
+        await grace.end()
     }
 
     /// Plays a shelf's tile from its first song.
     static func play(kind: Int, id: String) async {
-        let task = await UIApplication.shared.beginBackgroundTask()
+        let grace = await Grace()
         for _ in 0..<60 {
             if await Nori.shared.stage == .open { break }
             try? await Task.sleep(for: .milliseconds(100))
@@ -238,7 +269,7 @@ enum Commands {
             try? await Task.sleep(for: .milliseconds(150))
         }
         await Glance.shared.written()
-        await UIApplication.shared.endBackgroundTask(task)
+        await grace.end()
     }
 }
 

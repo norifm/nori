@@ -523,6 +523,28 @@ pub struct Engine {
     now_us: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
+/// Thread `name` running `work`, without which nothing plays: a system out of threads for a moment is asked
+/// again for two seconds.
+fn thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    let work = Arc::new(Mutex::new(Some(work)));
+    let mut tries = 0;
+    loop {
+        let own = work.clone();
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let work = own.lock().take();
+            if let Some(work) = work {
+                work();
+            }
+        });
+        match spawned {
+            Ok(thread) => return thread,
+            Err(e) if tries == 40 => panic!("no thread for {name}: {e}"),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+        tries += 1;
+    }
+}
+
 impl Engine {
     /// Starts the engine's thread over `library`, `app` (transition planner and log) and `queue`,
     /// playing through `output`, or `offload` when the settings allow. `events` runs on the engine's
@@ -553,15 +575,12 @@ impl Engine {
         let fetching = Arc::new(fetching_on(&clock));
         let (shared, taken, devices, loading, hook, own, timer) = (status.clone(), pressed.clone(), tx.clone(), fetching.clone(), clock.clone(), clock.clone(), clock.clone());
         let (ending, ended) = channel::<()>();
-        let join = std::thread::Builder::new()
-            .name("nori-engine".into())
-            .spawn(move || {
-                let _ending = ending;
-                let me = std::thread::current();
-                let woken = Box::new(move || own.wake(&me));
-                worker(library, app, queue, output, offload, config, clock, rx, devices, woken, events, (shared, taken), loading).run();
-            })
-            .expect("a thread for the engine");
+        let join = thread("nori-engine", move || {
+            let _ending = ending;
+            let me = std::thread::current();
+            let woken = Box::new(move || own.wake(&me));
+            worker(library, app, queue, output, offload, config, clock, rx, devices, woken, events, (shared, taken), loading).run();
+        });
         let thread = join.thread().clone();
         let wake = Box::new(move || hook.wake(&thread));
         Engine { tx, join: Mutex::new(Some((join, ended))), status, pressed, jumps: AtomicU64::new(0), plays: AtomicU64::new(0), wake, fetching, now_us: Box::new(move || timer.now_us()) }

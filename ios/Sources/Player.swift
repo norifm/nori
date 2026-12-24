@@ -204,6 +204,9 @@ final class PlayerCard: UIViewController {
         stopTicking()
     }
 
+    /// Swiped away over the lyrics: nobody reads them any more.
+    deinit { if panel == .lyrics { nori_ios_lyrics_closed() } }
+
     @objc private func stopTicking() {
         ticker?.invalidate()
         ticker = nil
@@ -455,6 +458,9 @@ final class PlayerCard: UIViewController {
         case .queue:
             child = QueuePanel(showPlayer: back)
         }
+        // The next song's own lyrics open before the last ones are gone: only a panel that is not lyrics says
+        // nobody reads them.
+        if panel == .lyrics, child == nil || next != .lyrics { nori_ios_lyrics_closed() }
         panel = child == nil ? .art : next
         shown = child
         old?.willMove(toParent: nil)
@@ -851,7 +857,6 @@ final class LyricsCard: UITableViewController {
 
     deinit {
         nori_ios_lyric_free(clock)
-        nori_ios_lyrics_closed()
     }
 
     override func viewDidLoad() {
@@ -1060,6 +1065,8 @@ private enum Art {
 final class NowPlaying: NSObject {
     static let shared = NowPlaying()
     private var art = Art.none
+    /// How often the cover that did not come was asked for again.
+    private var artTries = (id: "", n: 0)
     private var volumeWatch: NSKeyValueObservation?
 
     func start() {
@@ -1114,7 +1121,20 @@ final class NowPlaying: NSObject {
             var asking = true
             let asked = CoverCache.opened
             _ = Core.shared.cover(id, px: px) { [weak self] image, standIn in
-                guard let image else { return }
+                guard let image else {
+                    // Asked again twice, some while on: the network was away, or the server.
+                    if !standIn, let self, case .asked(id, _) = self.art {
+                        if self.artTries.id != id { self.artTries = (id, 0) }
+                        guard self.artTries.n < 2 else { return }
+                        self.artTries.n += 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + (self.artTries.n == 1 ? 15 : 120)) { [weak self] in
+                            guard let self, case .asked(id, _) = self.art else { return }
+                            self.art = .none
+                            self.changed()
+                        }
+                    }
+                    return
+                }
                 if !standIn { CoverCache.put(image, id, px, asked: asked) }
                 guard let self, case .asked(id, let shown) = self.art else { return }
                 let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }

@@ -114,6 +114,36 @@ fn part_of(file: &str, entry: &str) -> bool {
     entry.strip_suffix(PART).and_then(|n| n.strip_prefix(file)).is_some_and(|q| q.is_empty() || q.strip_prefix('.').is_some_and(|q| !q.contains('.')))
 }
 
+/// What a download that did not finish left on disk.
+pub(crate) struct Part {
+    pub path: PathBuf,
+    /// The length its file had as its first bytes came; None where the server said none.
+    pub len: Option<u64>,
+    /// `<file>.<quality>`, which its name starts with.
+    stem: String,
+}
+
+impl Part {
+    fn new(folder: &Path, stem: String) -> Part {
+        Part { path: folder.join(format!("{stem}{PART}")), len: None, stem }
+    }
+
+    /// The length `path` names, where it is a part of `stem`'s: `<stem>.part` or `<stem>-<length>.part`.
+    fn len_of(stem: &str, path: &Path) -> Option<Option<u64>> {
+        let rest = path.file_name()?.to_str()?.strip_suffix(PART)?.strip_prefix(stem)?;
+        if rest.is_empty() { Some(None) } else { rest.strip_prefix('-')?.parse().ok().map(Some) }
+    }
+
+    /// Starts over, the file `len` long as the server says now.
+    #[cfg(feature = "core")]
+    pub(crate) fn anew(&mut self, len: Option<u64>) {
+        let _ = fs::remove_file(&self.path);
+        let end = len.map_or_else(String::new, |l| format!("-{l}"));
+        self.path.set_file_name(format!("{}{end}{PART}", self.stem));
+        self.len = len;
+    }
+}
+
 /// The right to write the download saved under `name` in the store at `dir` ([`Store::download_writing`]).
 fn writing(dir: &Path, name: &str) -> io::Result<File> {
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCKS).join(file_name(name)))?;
@@ -301,32 +331,35 @@ impl Store {
 
     /// Resume the same encoding where it started, discarding parts of other encodings.
     pub fn download_part(&self, name: &str, quality: &str) -> PathBuf {
-        let dirs = self.download_dirs();
-        Self::part_in(name, quality, &dirs.selected, &dirs)
+        Self::part_in(name, quality, &self.download_dirs().selected, &self.download_parts()).path
     }
 
-    fn part_in(name: &str, quality: &str, destination: &Path, dirs: &DownloadDirs) -> PathBuf {
+    /// Every part on disk, all downloads' alike.
+    pub(crate) fn download_parts(&self) -> Vec<PathBuf> {
+        let dirs = self.download_dirs();
+        let files = dirs.all().flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten());
+        files.map(|e| e.path()).filter(|p| p.to_str().is_some_and(|p| p.ends_with(PART))).collect()
+    }
+
+    fn part_in(name: &str, quality: &str, destination: &Path, parts: &[PathBuf]) -> Part {
         let name = file_name(name);
-        let part = format!("{name}.{}{PART}", file_name(quality));
-        let mut target = None;
-        for dir in dirs.all() {
-            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-                let Ok(n) = e.file_name().into_string() else { continue };
-                if n == part {
-                    target.get_or_insert_with(|| e.path());
-                } else if part_of(&name, &n) {
-                    let _ = fs::remove_file(e.path());
-                }
+        let mut part = Part::new(destination, format!("{name}.{}", file_name(quality)));
+        let mut found = false;
+        for path in parts.iter().filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| part_of(&name, n))) {
+            match Part::len_of(&part.stem, path).filter(|_| !found && path.is_file()) {
+                Some(len) => (found, part.path, part.len) = (true, path.clone(), len),
+                None => _ = fs::remove_file(path),
             }
         }
-        target.unwrap_or_else(|| destination.join(part))
+        part
     }
 
+    /// What `parts` ([`Store::download_parts`]) hold of the download, or where it starts in `folder`.
     #[cfg(feature = "core")]
-    pub(crate) fn resume_download(&self, name: &str, quality: &str, folder: Option<&str>) -> io::Result<PathBuf> {
+    pub(crate) fn resume_download(&self, name: &str, quality: &str, folder: Option<&str>, parts: &[PathBuf]) -> io::Result<Part> {
         let destination = folder.map_or_else(|| self.dir.join(DOWNLOADS), |p| download_folder(&self.dir, Path::new(p)));
-        let part = Self::part_in(name, quality, &destination, &self.download_dirs());
-        if !part.parent().is_some_and(Path::is_dir) {
+        let part = Self::part_in(name, quality, &destination, parts);
+        if !part.path.parent().is_some_and(Path::is_dir) {
             return Err(io::ErrorKind::NotFound.into());
         }
         Ok(part)
@@ -445,37 +478,58 @@ impl Store {
         let mut names = names.to_vec();
         names.sort_unstable();
         names.dedup();
+        let deferred = |folder: &PathBuf, names: &[String], e: io::Error| {
+            let Some(settings) = settings.filter(|_| *folder != dir.join(DOWNLOADS)) else { return Err(e) };
+            settings.defer_download_removals(&folder.to_string_lossy(), names.to_vec()).map_err(io::Error::other)
+        };
         // Lock in a fixed order, in batches small enough to leave descriptors for playback.
-        // A writer may have created its first part while we waited, so list files only afterward.
         for batch in names.chunks(64) {
             let _locks = batch.iter().map(|name| writing(dir, name)).collect::<io::Result<Vec<_>>>()?;
             for folder in &folders {
-                if let Err(e) = Self::remove_batch(folder, batch) {
-                    let Some(settings) = settings.filter(|_| **folder != dir.join(DOWNLOADS)) else { return Err(e) };
-                    settings.defer_download_removals(&folder.to_string_lossy(), batch.to_vec()).map_err(io::Error::other)?;
+                if let Err(e) = Self::remove_files(folder, batch.iter().map(|name| file_name(name))) {
+                    deferred(folder, batch, e)?;
+                }
+            }
+        }
+        // A writer may have created its first part while its lock was waited for, so parts are looked for
+        // last, once for all: few are left of however many downloads.
+        for folder in &folders {
+            let parts = || -> io::Result<Vec<String>> {
+                let files = fs::read_dir(folder)?.map(|e| Ok(e?.file_name().into_string().unwrap_or_default()));
+                files.filter(|n| n.as_ref().is_ok_and(|n| n.ends_with(PART)) || n.is_err()).collect()
+            };
+            let parts = match parts() {
+                Ok(parts) => parts,
+                Err(e) => {
+                    deferred(folder, &names, e)?;
+                    continue;
+                }
+            };
+            if parts.is_empty() {
+                continue;
+            }
+            for name in &names {
+                let file = file_name(name);
+                let left: Vec<String> = parts.iter().filter(|n| part_of(&file, n)).cloned().collect();
+                if !left.is_empty() {
+                    let _lock = writing(dir, name)?;
+                    if let Err(e) = Self::remove_files(folder, left) {
+                        deferred(folder, std::slice::from_ref(name), e)?;
+                    }
                 }
             }
         }
         Ok(())
     }
 
+    /// Deletes `files` of `folder`; one not there is no failure, a folder not there is.
     #[cfg(feature = "core")]
-    fn remove_batch(folder: &Path, names: &[String]) -> io::Result<()> {
-        let mut parts = Vec::new();
-        for entry in fs::read_dir(folder)? {
-            let Ok(file) = entry?.file_name().into_string() else { continue };
-            if file.ends_with(PART) {
-                parts.push(file);
-            }
-        }
-        for name in names {
-            let file = file_name(name);
-            for n in std::iter::once(&file).chain(parts.iter().filter(|n| part_of(&file, n))) {
-                match fs::remove_file(folder.join(n)) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound && folder.is_dir() => {}
-                    Err(e) => return Err(e),
-                }
+    fn remove_files(folder: &Path, files: impl IntoIterator<Item = String>) -> io::Result<()> {
+        for file in files {
+            match fs::remove_file(folder.join(file)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound && folder.is_dir() => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(())
@@ -950,7 +1004,7 @@ mod tests {
         assert_eq!(s.download_part("b", "opus"), part);
         let away = d.join("away");
         fs::rename(&card, &away).unwrap();
-        let resume = || s.resume_download("b", "opus", d.path().to_str());
+        let resume = || s.resume_download("b", "opus", d.path().to_str(), &s.download_parts()).map(|p| p.path);
         assert_eq!(resume().unwrap_err().kind(), io::ErrorKind::NotFound);
         fs::rename(&away, &card).unwrap();
         assert_eq!(resume().unwrap(), part);

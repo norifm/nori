@@ -209,8 +209,12 @@ impl Server {
             ));
         }
         let path = dir.join(format!("{}-{}.sock", std::process::id(), self.id));
-        let listener = UnixListener::bind(&path)?;
         let link = path.with_extension("link");
+        // A crash leaves them, and nori started again in its place has the same process id.
+        for left in [&path, &link] {
+            let _ = std::fs::remove_file(left);
+        }
+        let listener = UnixListener::bind(&path)?;
         symlink(&path, &link)?;
         std::fs::rename(link, dir.join("active"))?;
         let closed = Arc::new(AtomicBool::new(false));

@@ -3,7 +3,7 @@
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { failure, type Failure } from "../errors";
-import { ask, searchMoreShowing, searchShowing } from "../rpc";
+import { ask, onPlayerUp, onRestart, searchMoreShowing, searchShowing } from "../rpc";
 import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
@@ -93,6 +93,19 @@ export async function typed(text: string) {
     if (edit === request) search.error = failure(e);
   }
 }
+
+const asked = () => request?.query;
+
+/** Another worker took over, which holds no search: the one shown is asked of it, and its kind picked again. */
+async function again() {
+  const query = request?.query, kind = search.view?.kind ?? null;
+  if (!query) return;
+  request = undefined;
+  await typed(query);
+  if (kind && asked() === query) await pick(kind);
+}
+onPlayerUp(() => void again());
+onRestart(() => void again());
 
 /** Keep the current kind and replace the old matches in place after a playlist write. */
 export function refreshPlaylistSearch() {

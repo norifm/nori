@@ -70,9 +70,11 @@ impl<C: Clone + PartialEq> Paged<C> {
     }
 
     /// Page `from` could not be read: it is asked again with the next [`Paged::ask`]. A page answered
-    /// already (a stored one, whose server copy failed) stays read.
+    /// already (a stored one, whose server copy failed) stays read, unless the list ended with it: more can
+    /// follow what came of it.
     pub fn failed(&mut self, from: &C) {
-        if matches!(&self.paging, Paging::Reading(at) if at == from) {
+        let last = matches!(self.paging, Paging::Read) && self.answered.as_ref() == Some(from);
+        if last || matches!(&self.paging, Paging::Reading(at) if at == from) {
             self.paging = Paging::Failed(from.clone());
         }
     }
@@ -179,6 +181,19 @@ mod tests {
         assert_eq!(p.state(), PageState::Failed);
         assert!(p.more(), "a failure is not the end");
         assert_eq!(p.ask(), Some(50));
+    }
+
+    /// What some sources hold came, then the read failed: the list goes on at the same page.
+    #[test]
+    fn a_last_page_that_failed_after_it_came_is_asked_again() {
+        let mut p = Paged::new(0u32);
+        p.ask();
+        assert!(p.answered(&0, None));
+        p.failed(&0);
+        assert_eq!(p.ask(), Some(0));
+        p.answered(&0, Some(50));
+        p.failed(&0);
+        assert_eq!(p.ask(), Some(50), "a full stored page whose server copy failed stands");
     }
 
     #[test]

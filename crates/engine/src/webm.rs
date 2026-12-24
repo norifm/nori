@@ -1,6 +1,7 @@
 //! The `DiscardPadding` of a Matroska/WebM file's blocks: the frames an encoder padded the last packet
 //! with (Opus pads to whole 20 ms packets). symphonia reads the element but drops it, so the file is
-//! walked here, as `mp4.rs` does for MP4's gapless boxes. One audio track is assumed.
+//! walked here, as `mp4.rs` does for MP4's gapless boxes. One audio track is assumed. And whether its cues
+//! are ones symphonia reads right ([`cues_open_clusters`]).
 
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
@@ -14,6 +15,20 @@ const TIMESTAMP: u32 = 0xE7;
 const BLOCK_GROUP: u32 = 0xA0;
 const BLOCK: u32 = 0xA1;
 const DISCARD_PADDING: u32 = 0x75A2;
+const SEEK_HEAD: u32 = 0x114D_9B74;
+const SEEK: u32 = 0x4DBB;
+const SEEK_ID: u32 = 0x53AB;
+const SEEK_POSITION: u32 = 0x53AC;
+const CUES: u32 = 0x1C53_BB6B;
+const CUE_POINT: u32 = 0xBB;
+const CUE_TRACK_POSITIONS: u32 = 0xB7;
+const CUE_RELATIVE_POSITION: u32 = 0xF0;
+
+/// Cues or an index larger than this are not a song's.
+const LARGEST_INDEX: u64 = 8 << 20;
+/// How far into its cluster a cue may point and still name its first block: the cluster's own timestamp,
+/// position and size stand before it.
+const FIRST_BLOCK: u64 = 64;
 
 /// A block group larger than this is not audio's, and is skipped.
 const LARGEST_GROUP: u64 = 1 << 20;
@@ -79,6 +94,60 @@ pub fn discards(r: &mut (impl Read + Seek)) -> io::Result<Option<Discards>> {
         pos = next;
     }
     Ok(Some(out))
+}
+
+/// Whether `r` is a Matroska file whose cues each name the first block of a cluster, which symphonia takes
+/// the cue's time for the time of: past one further in, it counts every block of that cluster too late.
+/// Leaves `r`'s position anywhere.
+pub fn cues_open_clusters(r: &mut (impl Read + Seek)) -> io::Result<bool> {
+    r.seek(SeekFrom::Start(0))?;
+    let Some((EBML, Some(size), head)) = header(r)? else { return Ok(false) };
+    let mut pos = r.seek(SeekFrom::Start(head + size))?;
+    let Some((SEGMENT, _, head)) = header(r)? else { return Ok(false) };
+    pos += head;
+    let (segment, mut index) = (pos, None);
+    while let Some((id, size, head)) = header(r)? {
+        match (id, size) {
+            (CUES, Some(size)) => return Ok(size <= LARGEST_INDEX && open_clusters(&body(r, size)?)),
+            (CLUSTER, _) | (_, None) => break,
+            (SEEK_HEAD, Some(size)) if size <= LARGEST_GROUP => index = children(&body(r, size)?).filter(|&(id, _)| id == SEEK).find_map(|(_, seek)| cues_in(seek)),
+            _ => {}
+        }
+        pos = r.seek(SeekFrom::Start(pos + head + size.unwrap_or_default()))?;
+    }
+    let Some(at) = index else { return Ok(false) };
+    r.seek(SeekFrom::Start(segment + at))?;
+    match header(r)? {
+        Some((CUES, Some(size), _)) if size <= LARGEST_INDEX => Ok(open_clusters(&body(r, size)?)),
+        _ => Ok(false),
+    }
+}
+
+/// Where an index entry says the cues are, when it is theirs.
+fn cues_in(seek: &[u8]) -> Option<u64> {
+    let of = |wanted| children(seek).find(|&(id, _)| id == wanted).map(|(_, data)| unsigned(data));
+    (of(SEEK_ID)? == u64::from(CUES)).then(|| of(SEEK_POSITION)).flatten()
+}
+
+fn open_clusters(cues: &[u8]) -> bool {
+    let positions = || children(cues).filter(|&(id, _)| id == CUE_POINT).flat_map(|(_, point)| children(point)).filter(|&(id, _)| id == CUE_TRACK_POSITIONS);
+    positions().next().is_some() && positions().flat_map(|(_, at)| children(at)).all(|(id, data)| id != CUE_RELATIVE_POSITION || unsigned(data) <= FIRST_BLOCK)
+}
+
+fn body(r: &mut impl Read, size: u64) -> io::Result<Vec<u8>> {
+    let mut data = vec![0; size as usize];
+    r.read_exact(&mut data)?;
+    Ok(data)
+}
+
+/// The elements in `data`, with their bodies, up to one that is damaged.
+fn children(mut data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    std::iter::from_fn(move || {
+        let (id, size, _) = header(&mut data).ok().flatten()?;
+        let (body, rest) = data.split_at_checked(size? as usize)?;
+        data = rest;
+        Some((id, body))
+    })
 }
 
 /// A block group's block timestamp and padding, when it has both and the padding is positive.
@@ -161,6 +230,25 @@ mod tests {
         assert_eq!(d.blocks.len(), 1, "only the last block is padded: {d:?}");
         let frames = d.frames(1, 1000, 48_000);
         assert!(frames[0].1 > 0 && frames[0].1 < 960, "less than a 20 ms packet: {frames:?}");
+    }
+
+    #[test]
+    fn cues_past_a_clusters_first_block_are_told() {
+        let whole = include_bytes!("../testdata/rising.webm").to_vec();
+        assert!(cues_open_clusters(&mut io::Cursor::new(&whole)).unwrap(), "as ffmpeg writes them");
+        let ogg = include_bytes!("../../player/testdata/tone440.opus");
+        assert!(!cues_open_clusters(&mut io::Cursor::new(&ogg[..])).unwrap());
+        assert!(!cues_open_clusters(&mut io::Cursor::new(&whole[..whole.len() / 2])).is_ok_and(|yes| yes), "its cues cut off");
+        let cues = |relative: &[u8]| [&[0xBB, 0x0B + relative.len() as u8, 0xB3, 0x81, 0x01, 0xB7, 0x86 + relative.len() as u8, 0xF7, 0x81, 0x01, 0xF1, 0x81, 0x00], relative].concat();
+        let point = |relative: &[u8]| {
+            let mut c = cues(relative);
+            c[1] = 0x80 | (c.len() - 2) as u8;
+            c
+        };
+        assert!(open_clusters(&point(&[])));
+        assert!(open_clusters(&point(&[0xF0, 0x81, 0x03])));
+        assert!(!open_clusters(&point(&[0xF0, 0x82, 0x10, 0x00])), "a block 4 KB in");
+        assert!(!open_clusters(&[]), "none at all");
     }
 
     #[test]
