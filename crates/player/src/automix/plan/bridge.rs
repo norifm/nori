@@ -1278,6 +1278,7 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     let bar = super::bar_ms(b);
     let lands = m.in_song_ms((swap.at_ms + swap.len_ms) as f64);
     let up = m.in_fade_end_ms.max(m.in_heard_ms());
+    let len = (bar.round() as i64).max(STEP);
     let mut best = (together(m, a, b).unwrap_or(0.0) + SOONER_WORTH_S, swap);
     let whole = heard(m, a, b, swap.at_ms);
     for bars in SOONER_SWAPS {
@@ -1286,17 +1287,24 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
             break;
         }
         // Its bass against the one it takes the place of, up to the landing: a hole there is worse than a hum over it.
-        let (mut old, mut new) = (0.0, 0.0);
-        for t in (at + swap.len_ms..swap.at_ms).step_by(STEP as usize) {
-            let (x, y) = (m.out_start_ms + m.out_heard_ms(t as f64) as i64, m.in_start_ms + m.in_song_ms(t as f64) as i64);
-            old += tail.power(x).unwrap_or(0.0) * out_bass(a, x);
-            new += head.power(y).unwrap_or(0.0) * bass_fraction(b, y).unwrap_or(0.0);
-        }
-        if new < old * power_of(-THIN_BASS_DB) {
+        // Bar by bar: over all of them together, a loud last one hides that the first have none.
+        let thin = |from: i64| {
+            let (mut old, mut new) = (0.0, 0.0);
+            for t in (from..swap.at_ms.min(from + len)).step_by(STEP as usize) {
+                let (x, y) = (m.out_start_ms + m.out_heard_ms(t as f64) as i64, m.in_start_ms + m.in_song_ms(t as f64) as i64);
+                old += tail.power(x).unwrap_or(0.0) * out_bass(a, x);
+                new += head.power(y).unwrap_or(0.0) * bass_fraction(b, y).unwrap_or(0.0);
+            }
+            new < old * power_of(-THIN_BASS_DB)
+        };
+        if (at + swap.len_ms..swap.at_ms - len / 2).step_by(len as usize).any(thin) {
             continue;
         }
         m.bass_swap = Some(BassSwap { at_ms: at, ..swap });
-        let side = together(m, a, b).unwrap_or(0.0);
+        // Where its bass comes in is the landing, whatever the bars said: a bar later the old one is still on top of it.
+        let low = |from: i64| -> f64 { (0..5).map(|i| m.in_start_ms + m.in_song_ms((from + i * STEP) as f64) as i64).map(|y| head.power(y).unwrap_or(0.0) * bass_fraction(b, y).unwrap_or(0.0)).sum() };
+        let arrives = low(at + swap.len_ms + STEP) > low(at - 6 * STEP) * power_of(ARRIVES_DB);
+        let side = together(m, a, b).unwrap_or(0.0) + if bars == 1.0 && arrives { SOONER_WORTH_S + 1.0 } else { 0.0 };
         // Taken from a song at full level for one still quiet, the bass leaves a hole.
         let sinks = whole.as_ref().zip(heard(m, a, b, swap.at_ms)).map_or(0.0, |(whole, now)| {
             let loud = |x: &(i64, f64, f64)| 10.0 * (power_of(x.1 as f32) + power_of(x.2 as f32)).log10();
@@ -1310,11 +1318,13 @@ pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
     m.bass_swap = Some(best.1);
 }
 
-const SOONER_SWAPS: [f64; 3] = [2.0, 4.0, 8.0];
+const SOONER_SWAPS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 const SOONER_WORTH_S: f64 = 1.0;
 /// How much quieter the mix may be for it up to the landing, dB.
 const SOONER_SINKS_DB: f64 = 2.5;
 const THIN_BASS_DB: f32 = 5.0;
+/// How much more bass there is on the beat a bass line comes in on than on the ones before, dB.
+const ARRIVES_DB: f32 = 10.0;
 
 /// How well the old song leaves `m`, 0 to 1: a DJ takes a song out while it is still going, and slowly, over the next
 /// one's own bass. One that runs out by itself, or is gone as soon as the bass has changed hands, only ends. None

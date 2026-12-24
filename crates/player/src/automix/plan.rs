@@ -7634,6 +7634,22 @@ mod tests {
         assert!(waits.abs() < 0.3, "{waits:.2} bars before the drop");
     }
 
+    /// A bass line that starts late in the opening takes over on the bar it starts on, not before: bars without one do not
+    /// pass for the loud one after them.
+    #[test]
+    fn a_bass_line_takes_over_on_the_bar_it_comes_in_on() {
+        let bar = bar_ms(&track(128.0));
+        let edge = |level: &dyn Fn(usize) -> u8, bass: &dyn Fn(usize) -> u8| Edge { levels: (0..Edge::LEVELS).map(level).collect(), bass_percent: (0..Edge::LEVELS).map(bass).collect(), ..Edge::default() };
+        let a = TrackAnalysis { tail: Some(edge(&|_| 24, &|_| 60)), ..profiled(track(128.0), band) };
+        let drop = 120.0 + 16.0 * bar;
+        let comes_in = |i: usize| i as f64 * 200.0 >= drop - bar - 100.0;
+        let b = TrackAnalysis { head: Some(edge(&|i| if comes_in(i) { 24 } else { 34 }, &|i| if comes_in(i) { 70 } else { 2 })), ..quiet_opening(16) };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched() && p.reason.contains("in on the drop"), "{}", p.reason);
+        let sooner = (p.wall_of_in_song(drop - p.in_start_ms as f64) - swap_at(&p) as f64) / bar;
+        assert!((sooner - 1.0).abs() < 0.2, "{sooner:.2} bars before the drop: {}", p.reason);
+    }
+
     /// A song that plays on to its end is let go while it does, slowly and after its bass, not run out.
     #[test]
     fn a_song_is_left_while_it_still_plays() {
