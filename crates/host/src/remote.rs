@@ -3,6 +3,7 @@
 //! controls then act on, and mDNS through mdns-sd for nearby devices (`desktop` feature). A [`Remote`] is
 //! made only while remote control or jams are switched on.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "desktop")]
@@ -193,7 +194,17 @@ impl Elsewhere {
 
     /// Whether song `key` is starred as the device shows it; None when it is not in its queue.
     pub(crate) fn starred(&self, key: &ItemKey) -> Option<bool> {
-        self.rows.iter().find(|r| nori_core::Keyed::key(&r.song) == *key).map(|r| r.song.starred)
+        self.rows.iter().find(|r| nori_core::Keyed::is(&r.song, key)).map(|r| r.song.starred)
+    }
+
+    /// [`Elsewhere::starred`] of every song in its queue, for a list of songs to look up: the queue's first
+    /// row of a song says.
+    pub(crate) fn hearts(&self) -> HashMap<(Option<&str>, &str), bool> {
+        let mut hearts = HashMap::with_capacity(self.rows.len());
+        for r in self.rows.iter() {
+            hearts.entry((r.song.source.as_deref(), r.song.id.as_str())).or_insert(r.song.starred);
+        }
+        hearts
     }
 
     /// Stars song `key` there when its queue has it ([`Remote::star_where_playing`]); false otherwise.
@@ -907,6 +918,14 @@ pub(crate) mod tests {
         let own = |id: &str| e.starred(&ItemKey::own(id));
         assert_eq!((own("c"), own("a"), own("x")), (Some(true), Some(false), None), "hearts of its queue only");
         assert_eq!(e.starred(&ItemKey { source: Some("acct2".into()), id: "c".into() }), None, "another source's song of the same id");
+        let hearts = e.hearts();
+        assert_eq!((hearts.len(), hearts[&(None, "c")], hearts[&(None, "a")]), (3, true, false), "the same for a whole list");
+        e.rows = {
+            let mut rows = e.rows.to_vec();
+            rows.push(MirrorRow { index: 3, song: Song { id: "c".into(), ..Default::default() } });
+            rows.into()
+        };
+        assert_eq!((e.starred(&ItemKey::own("c")), e.hearts()[&(None, "c")]), (Some(true), true), "queued twice, its first row says");
     }
 
     #[test]

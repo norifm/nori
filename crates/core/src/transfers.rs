@@ -655,18 +655,24 @@ impl Core {
 
     /// The downloads screen: pending songs by state, oldest first, and this session's finished, newest first.
     pub fn download_sections(&self) -> crate::Result<DownloadSections> {
-        let pending = self.downloads(false)?;
-        // Only this session's finished songs (few), looked up one by one.
+        use rusqlite::OptionalExtension;
+        // By key: a library on its way is long, and only the songs listed are read.
+        let pending = self.download_ids(false)?;
         let recent = self.downloads.with(|t| t.saved_ids());
-        let done: Vec<crate::Song> = {
-            let c = self.db.lock();
-            let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!(), " AND done=1"), crate::db::items::SONG))?;
-            recent.iter().filter_map(|id| st.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).ok()).collect()
+        let done: Vec<ItemKey> = {
+            let held = self.downloads.held();
+            recent.into_iter().filter(|id| held.state(id) == HeldState::Done).collect()
         };
-        let lists = self.downloads.with(|t| t.sections(&pending, &done, Keyed::key));
+        let lists = self.downloads.with(|t| t.sections(&pending, &done, ItemKey::clone));
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!()), crate::db::items::SONG))?;
+        let mut decoded = crate::db::Undecodable::new("downloads");
+        // One removed since the keys were read is left out.
+        let shown = DownloadSections::shown(lists, |id| decoded.kept(st.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).optional()).map(Option::flatten))?;
         // The saved songs still worked on lead the songs downloading.
-        let saved = lists[0].iter().take_while(|s| done.iter().any(|d| d.key() == s.key())).count() as u32;
-        Ok(DownloadSections::shown(lists, saved))
+        let done: HashSet<ItemKey> = done.into_iter().collect();
+        let saved = shown.active.iter().take_while(|s| done.contains(&s.key())).count() as u32;
+        Ok(DownloadSections { saved, ..shown })
     }
 
     /// Every failed download, listed on the screen or not: what Retry all queues again.

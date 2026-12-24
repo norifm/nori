@@ -2109,6 +2109,12 @@ impl Handle {
         there.and_then(|e| e.starred(&song.key())).unwrap_or_else(|| self.core.starred_in(song.source.clone(), Starrable::Song, &song.id, song.starred))
     }
 
+    /// [`Handle::starred`] of each of `songs`, that device's queue read once for them all.
+    pub fn starred_each(&self, songs: &[Song], there: Option<&crate::remote::Elsewhere>) -> Vec<bool> {
+        let hearts = there.map(|e| e.hearts()).unwrap_or_default();
+        songs.iter().map(|s| hearts.get(&(s.source.as_deref(), s.id.as_str())).copied().unwrap_or_else(|| self.starred(s, None))).collect()
+    }
+
     /// Whether song `key` shows starred, its record saying `listed`, as [`Handle::starred`] does with the
     /// device playing elsewhere, without copying that device's queue.
     pub fn song_starred(&self, key: &ItemKey, listed: bool) -> bool {

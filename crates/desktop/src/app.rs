@@ -5450,7 +5450,7 @@ impl App {
         let shown = &songs[from..n.min(songs.len())];
         let ids: Vec<nori_core::ItemKey> = shown.iter().map(nori_core::Keyed::key).collect();
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
-        let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
+        let sealed = self.session.as_ref().filter(|s| s.rules().stars).map(|s| s.starred_each(shown, self.there())).unwrap_or_default();
         let asked: Option<SharedString> = (!self.asked.is_empty()).then(|| words::asked().into());
         let mark = |(i, s): (usize, &Song)| Mark {
             index: (from + i) as u32,
@@ -5461,7 +5461,7 @@ impl App {
                 Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
                 _ => 0,
             },
-            sealed: stars && self.starred(s),
+            sealed: sealed.get(i).copied().unwrap_or_default(),
             ..Default::default()
         };
         let marks = shown.iter().enumerate().filter(|(_, s)| !filter || find.keeps_song(s)).map(mark).collect();
