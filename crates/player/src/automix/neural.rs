@@ -1,8 +1,6 @@
 //! The optional end reader. Nori's own rhythm model follows the beats and bars of the
 //! minute at either end of a song, where a mix may happen.
 
-#[cfg(target_arch = "aarch64")]
-mod narrow;
 mod network;
 mod rhythm;
 
@@ -106,6 +104,9 @@ pub struct Tracked {
     pub parts: Vec<Option<f32>>,
     /// How surely someone sings, at the same frames; empty from a model that does not say.
     pub voice: Vec<Option<f32>>,
+    /// How far the drums, the bass, the instruments and the singers are under the whole song, half dB, at every second of
+    /// the same frames; empty from a model that does not say.
+    pub shares: Vec<[u8; 4]>,
 }
 
 /// Frames with a positive logit that are the maximum of the 7 around them; adjacent ties merge at their mean.
@@ -143,7 +144,7 @@ impl Tracked {
             .filter_map(|d| beats.iter().copied().min_by(|a, b| (a - d).abs().total_cmp(&(b - d).abs())))
             .collect();
         downbeats.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-        Tracked { beats, downbeats, parts: Vec::new(), voice: Vec::new() }
+        Tracked { beats, downbeats, parts: Vec::new(), voice: Vec::new(), shares: Vec::new() }
     }
 }
 

@@ -770,6 +770,21 @@ impl Nori {
         }
     }
 
+    /// Whether a mix was planned without the network that tells singers from their band, for want of it.
+    pub fn wants_singers(&self) -> bool {
+        nori_player::automix::solo::missed()
+    }
+
+    /// That network (`crates/player/models/solo.weights`) as it was fetched; false where it is not that file. The next mix
+    /// is planned again with it.
+    pub fn singers_network(&self, bytes: Vec<u8>) -> bool {
+        let took = nori_player::automix::solo::fetched(bytes.into_boxed_slice());
+        if let Some(o) = self.live.open.borrow().as_ref().filter(|_| took) {
+            o.driven.borrow().replan();
+        }
+        took
+    }
+
     /// This browser cannot run the rhythm model: songs' ends are no longer kept for it.
     pub fn no_reader(&self) {
         if let Some(o) = self.live.open.borrow().as_ref() {

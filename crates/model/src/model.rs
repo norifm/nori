@@ -1191,6 +1191,13 @@ pub struct Edge {
     /// measurement. A silent mono window uses u8::MAX.
     /// Empty for older analyses.
     pub bass_percent: Vec<u8>,
+    /// The levels of its middle, where voices and instruments are, and of its highs, each as `levels`.
+    /// Empty for older analyses.
+    pub mids: Vec<u8>,
+    pub highs: Vec<u8>,
+    /// The levels of its drums, its bass, its instruments and its singers, one behind the other, each as `levels`.
+    /// Empty until the beat model has listened to this end.
+    pub parts: Vec<u8>,
     /// How strongly each of the twelve notes sounds over the music's first or last seconds, a unit vector from C.
     /// Empty for older analyses.
     pub harmony: Vec<f32>,

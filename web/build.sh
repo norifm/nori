@@ -53,8 +53,10 @@ else
   rm -rf "$dist"
 fi
 mkdir -p "$dist/pkg" "$here/src/pkg"
+# The network that takes a singer out of a song: fetched by the player for the first mix that would go by it.
+cp "$root/crates/player/models/solo.weights" "$dist/pkg/"
 
-# One module: `name` built with cargo's `flags`.
+# One module: `name` built with cargo's `flags`. An old browser without vector instructions can run it.
 module() {
   local name="$1"; shift
   python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
@@ -69,6 +71,19 @@ rhythm() {
   CARGO_PROFILE_WEB_OPT_LEVEL=$fast CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
     python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm
   bind_copy rhythm "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_rhythm.wasm"
+}
+
+# Telling a singer from the band in a mix is nine tenths of all the engine does then: nori-player is built for speed.
+# That is 10 kB more to download.
+fast="profile.web.package.nori-player.opt-level=2"
+if $check_only; then fast="profile.web.package.nori-player.opt-level=0"; fi
+
+# The engine for browsers with decoders of their own (player.wasm), with the vector instructions every one of them has:
+# three times faster at that. In a target of its own, like the rhythm model.
+player() {
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
+    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-player" -p nori-web --config "$fast"
+  bind_copy player "$root/target/web-player/wasm32-unknown-unknown/web/nori_web.wasm"
 }
 
 bind_copy() {
@@ -134,8 +149,8 @@ else
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player-codecs --features rust-codecs
-  module player
+  module player-codecs --features rust-codecs --config "$fast"
+  player
   module core --no-default-features
   rhythm
   for job in "${jobs[@]}"; do wait "$job"; done
@@ -148,7 +163,7 @@ fi
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
 kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/player-codecs.js)
-build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm pkg/rhythm.js pkg/rhythm.wasm | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
+build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm pkg/rhythm.js pkg/rhythm.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi

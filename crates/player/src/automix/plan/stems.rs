@@ -132,7 +132,7 @@ fn tease_singer(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) ->
     let lands = lands as i64;
     // In with its first word, at full level: alone it hides nothing.
     let from = (from as i64 - (0.25 * bar) as i64).max(p.in_heard_ms());
-    p.held_back = Some(HeldBack { part: Part::Band, at_ms: lands, db: -60.0 });
+    p.held_back = Some(HeldBack { part: Part::Band, from_ms: 0, at_ms: lands, db: -60.0 });
     (p.in_fade_start_ms, p.in_fade_end_ms) = (from, (from + (0.25 * bar) as i64).max(from + 1));
     (p.vocal_duck, p.in_eq, p.highs_in, p.in_low_pass, p.in_high_pass, p.fader_ride, p.mid_dip) = (None, None, None, None, None, None, None);
     p.bass_swap = Some(BassSwap { at_ms: lands - BAND_GOES_MS, len_ms: BAND_GOES_MS, ..swap });

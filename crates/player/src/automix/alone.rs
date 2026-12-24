@@ -2,16 +2,19 @@
 //! memory before the mix starts, so its band is taken out there, a little ahead of where the mix reads it: whatever the
 //! mix then does to the song's speed needs to know nothing of it.
 
-use super::voice::{Keeps, VoiceHold};
+use super::solo::{Keeps, Solo};
 use crate::pcm::Encoding;
 
 /// How long the network hears the song before its band goes, seconds.
-const WARM_S: f64 = 3.0;
+const WARM_S: f64 = 0.5;
+/// Over how long a song that was heard whole up to there is let down to its singer, seconds.
+const LET_DOWN_S: f64 = 0.2;
 
 pub(crate) struct Alone {
-    hold: VoiceHold,
+    hold: Solo,
     ch: usize,
     warm: usize,
+    let_down: usize,
     /// Frames of the ending: where the band starts to go, over how many, and where the ending stops.
     from: usize,
     over: usize,
@@ -22,9 +25,10 @@ pub(crate) struct Alone {
 }
 
 impl Alone {
-    pub fn new(rate: f64, ch: usize) -> Self {
-        let hold = VoiceHold::new(rate, ch, Keeps::Singer);
-        Alone { hold, ch, warm: (WARM_S * rate) as usize, from: 0, over: 1, end: 0, fed: 0, on: false }
+    /// None where there is nothing to tell the singer from the band with.
+    pub fn new(rate: f64, ch: usize) -> Option<Self> {
+        let hold = Solo::new(rate, ch, Keeps::Singer)?;
+        Some(Alone { hold, ch, warm: (WARM_S * rate) as usize, let_down: (LET_DOWN_S * rate) as usize, from: 0, over: 1, end: 0, fed: 0, on: false })
     }
 
     /// For an ending of `end` frames of a new mix: its band goes from frame `from` on, `over` frames; None lets it be.
@@ -36,9 +40,9 @@ impl Alone {
         self.fed = from.saturating_sub(self.warm);
     }
 
-    /// Frames the network needs to tell the singer from the band when it has heard nothing of the song before.
-    pub fn cold(&self) -> usize {
-        self.hold.delay()
+    /// Frames over which a song heard whole is let down to its singer.
+    pub fn let_down(&self) -> usize {
+        self.let_down
     }
 
     pub fn rescale(&mut self, gain: f32) {
@@ -102,7 +106,7 @@ mod tests {
         }).collect();
         let made = |pieces: &[usize]| {
             let mut ending = song.clone();
-            let mut alone = Alone::new(rate, 2);
+            let mut alone = Alone::new(rate, 2).unwrap();
             alone.start(Some((from, 2_000)), frames);
             let (mut to, mut i) = (0, 0);
             while to < frames {
@@ -126,7 +130,7 @@ mod tests {
         // Under what a voice can be, all of it is the band's.
         assert!(level(&whole, 3 * 44_100, 4 * 44_100, 55.0) < 0.1 * level(&song, 3 * 44_100, 4 * 44_100, 55.0));
         let mut untouched = song.clone();
-        let mut alone = Alone::new(rate, 2);
+        let mut alone = Alone::new(rate, 2).unwrap();
         alone.start(None, frames);
         alone.run(&mut untouched, Encoding::Pcm16, frames);
         assert!(untouched == song);

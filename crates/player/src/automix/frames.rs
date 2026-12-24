@@ -133,16 +133,37 @@ impl Frames {
         &self.spectra[slot..slot + self.bins()]
     }
 
+    /// Channel `c`'s spectrum `ago` frames before the newest.
+    #[cfg(any(test, feature = "voice-mute"))]
+    pub fn earlier(&self, c: usize, ago: usize) -> &[Complex32] {
+        let slot = (c * (self.look + 1) + (self.newest + self.look + 1 - ago) % (self.look + 1)) * self.bins();
+        &self.spectra[slot..slot + self.bins()]
+    }
+
+    /// Every channel's spectrum `ago` frames before the newest, to be changed before it plays.
+    pub fn earlier_mut(&mut self, ago: usize) -> impl Iterator<Item = &mut [Complex32]> {
+        let (bins, ring) = (self.bins(), self.look + 1);
+        let at = (self.newest + ring - ago) % ring;
+        self.spectra.chunks_exact_mut(ring * bins).map(move |x| &mut x[at * bins..(at + 1) * bins])
+    }
+
     /// Puts the frame `look` before the newest into the output, each bin times its `gains`.
     pub fn play(&mut self, gains: &[f32]) {
+        for x in self.earlier_mut(self.look) {
+            x.iter_mut().zip(gains).for_each(|(x, gain)| *x *= *gain);
+        }
+        self.put();
+    }
+
+    /// Puts the frame `look` before the newest into the output.
+    pub fn put(&mut self) {
         let (n, bins, at) = (self.n, self.bins(), self.at);
-        // The slot the next spectrum takes is the one that is played: the ring is `look + 1` long.
         let played = (self.newest + 1) % (self.look + 1);
         let scale = 1.0 / (n as f32 * (OVERLAP / 2) as f32);
         for c in 0..self.ch {
             let slot = (c * (self.look + 1) + played) * bins;
-            for ((y, x), gain) in self.work.iter_mut().zip(&self.spectra[slot..slot + bins]).zip(gains) {
-                *y = x * (gain * scale);
+            for (y, x) in self.work.iter_mut().zip(&self.spectra[slot..slot + bins]) {
+                *y = x * scale;
             }
             for k in 1..n - bins + 1 {
                 self.work[n - k] = self.work[k].conj();

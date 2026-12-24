@@ -5,7 +5,7 @@
 //! The analysis worker runs it, never the audio thread.
 
 #[cfg(target_arch = "aarch64")]
-use super::narrow;
+use crate::automix::narrow;
 use super::{MELS, WINDOW};
 use wide::{f32x4, f32x8};
 
@@ -13,7 +13,7 @@ const HEAD: usize = 32;
 /// Channels of the layers over time.
 const WIDTH: usize = 320;
 const KERNELS: [usize; 6] = [7, 11, 15, 15, 23, 31];
-const WEIGHTS: &[u8; 9_522_576] = include_bytes!("../../../models/tracker.weights");
+const WEIGHTS: &[u8; 9_593_264] = include_bytes!("../../../models/tracker.weights");
 
 // The exporter writes the layers in the order they run.
 struct Weights(&'static [u8]);
@@ -494,6 +494,7 @@ pub(super) struct Network {
     head: Linear,
     part: Linear,
     voice: Linear,
+    shares: [Linear; 2],
 }
 
 impl Network {
@@ -527,6 +528,7 @@ impl Network {
             head: Linear::load(w, 128, 2),
             part: Linear::load(w, WIDTH, 1),
             voice: Linear::load(w, WIDTH, 1),
+            shares: [Linear::load(w, MELS + 3 * WIDTH, 64), Linear::load(w, 2 * 64, 4)],
         };
         assert!(weights.0.is_empty());
         network
@@ -560,21 +562,54 @@ impl Network {
         (self.project.apply(&x), detail)
     }
 
-    /// Logits at each of up to [`WINDOW`] frames: for a beat, a bar start, if a bar starts there for a new part of the
-    /// song, and for someone singing.
-    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 4]> {
+    /// How loud the singers, the drums, the bass and the instruments are at every second frame, from the spectrum and the
+    /// three states kept of its rows: logits of their level, [`SHARE_DB`] under everything to all of it.
+    fn shares(&self, mel: &[[f32; MELS]], states: [&[f32]; 3]) -> Vec<f32> {
+        const WIDE: usize = 64;
+        let mut input = Vec::with_capacity(mel.len().div_ceil(2) * (MELS + 3 * WIDTH));
+        for (i, pair) in mel.chunks(2).enumerate() {
+            input.extend((0..MELS).map(|b| pair.iter().map(|row| row[b]).sum::<f32>() / 8.));
+            for (k, state) in states.iter().enumerate() {
+                let row = &state[i * WIDTH..(i + 1) * WIDTH];
+                // The last one is brought to one size already.
+                let scale = if k == 2 { 1. } else { (WIDTH as f32 / row.iter().map(|v| v * v).sum::<f32>().max(1e-12)).sqrt() };
+                input.extend(row.iter().map(|v| v * scale));
+            }
+        }
+        let mut heard = self.shares[0].apply(&input);
+        gelu(&mut heard);
+        let rows = heard.as_chunks::<WIDE>().0;
+        // Beside each row, how it is around it for a second.
+        let mut both = Vec::with_capacity(2 * heard.len());
+        for (i, row) in rows.iter().enumerate() {
+            let around = &rows[i.saturating_sub(12)..(i + 13).min(rows.len())];
+            both.extend(row);
+            both.extend((0..WIDE).map(|c| around.iter().map(|x| x[c]).sum::<f32>() / around.len() as f32));
+        }
+        self.shares[1].apply(&both)
+    }
+
+    /// At each of up to [`WINDOW`] frames, logits for a beat, a bar start, if a bar starts there for a new part of the
+    /// song, and for someone singing. Then those of [`Network::shares`].
+    pub(super) fn run(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 8]> {
         assert!(mel.len() <= WINDOW);
         if mel.is_empty() {
             return Vec::new();
         }
         let (mut x, detail) = self.instruments(mel);
         let half = x.len() / WIDTH;
-        for (attention, local, forward) in &self.layers {
+        let (first, mut third) = (x.clone(), Vec::new());
+        for (i, (attention, local, forward)) in self.layers.iter().enumerate() {
             attention.apply(&mut x, half, &self.rotation);
             local.apply(&mut x);
             forward.apply(&mut x);
+            if i == 2 {
+                third = x.clone();
+            }
         }
         x = normalize(&x, &self.norm);
+        let shares = self.shares(mel, [&first, &third, &x]);
+        drop((first, third));
         // One for two frames: a part begins with a bar, whose own logit says when, and nobody sings for one.
         let (parts, voice) = (self.part.apply(&x), self.voice.apply(&x));
         x = self.widen.apply(&x);
@@ -588,9 +623,15 @@ impl Network {
             both = over_time(layer, &both);
         }
         let scores = self.head.apply(&both);
-        scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| [beat + bar, bar, parts[i / 2], voice[i / 2]]).collect()
+        scores.as_chunks::<2>().0.iter().enumerate().map(|(i, &[beat, bar])| {
+            let share = shares.as_chunks::<4>().0[i / 2];
+            [beat + bar, bar, parts[i / 2], voice[i / 2], share[0], share[1], share[2], share[3]]
+        }).collect()
     }
 }
+
+/// How far under the whole song a part of it is heard at most, dB.
+pub(super) const SHARE_DB: f32 = 30.;
 
 /// A convolution over three frames, followed by GELU.
 fn over_time(layer: &Linear, x: &[f32]) -> Vec<f32> {
@@ -623,21 +664,25 @@ mod tests {
 
     #[test]
     fn packed_model_matches_the_exporter() {
-        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "e4eb0550c728d9c20a39ee5ab04f6f8a71995ca17ad8bbb4606aedc15d221862");
+        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "505fea698691c54674066c71c4d4c81febc920a5bc78ccdb092fcf1bcc4889aa");
         let network = Network::load();
         // A full window, and a short song with an odd number of frames.
         let full = [(0, [0.57001, -0.52037, -2.56287, -1.96603]), (1, [-1.38738, -1.15614, -2.56287, -1.96603]), (100, [2.86294, 1.96879, -4.09587, -2.84721]), (250, [3.23007, 0.27699, -3.64952, -2.73192]), (1499, [-0.22457, -0.94832, -3.70407, -2.53948])];
         let short = [(0, [0.51332, -0.89812, -2.89353, -2.01339]), (1, [-1.40833, -1.40995, -2.89353, -2.01339]), (100, [2.68269, 1.44416, -4.06279, -2.86605]), (250, [2.88163, 0.32579, -3.84658, -2.85656]), (406, [-2.81523, -3.03956, -2.88474, -1.87494])];
+        // How loud the singers, the drums, the bass and the instruments are.
+        let full_shares = [(0, [0.08439, 1.54493, -3.82955, -0.50614]), (100, [-0.06855, 3.42287, -5.41317, -0.93440]), (251, [0.04770, 3.38856, -5.18616, -0.85821]), (1499, [0.68116, 2.08057, -4.59491, -0.26250])];
+        let short_shares = [(0, [0.01065, 1.57035, -3.86346, -0.41351]), (100, [-0.09348, 3.48928, -5.44260, -0.90050]), (406, [0.12027, 2.59533, -5.85031, -0.29477])];
         // Rounding every row to bytes moves these scores by up to 0.2, and by 0.03 on real music.
         #[cfg(target_arch = "aarch64")]
         let allowed = if narrow::available() { 0.25 } else { 1e-3 };
         #[cfg(not(target_arch = "aarch64"))]
         let allowed = 1e-3;
-        for (frames, expected) in [(WINDOW, full), (407, short)] {
+        for (frames, expected, shares) in [(WINDOW, &full[..], &full_shares[..]), (407, &short, &short_shares)] {
             let scores = network.run(&probe(frames));
             assert_eq!(scores.len(), frames);
-            for (at, expected) in expected {
-                for (actual, target) in scores[at].iter().zip(expected) {
+            let expected = expected.iter().map(|x| (x, 0)).chain(shares.iter().map(|x| (x, 4)));
+            for ((at, expected), from) in expected {
+                for (actual, target) in scores[*at][from..].iter().zip(expected) {
                     assert!((actual - target).abs() < allowed, "frame {at} of {frames}: {actual} vs {target}");
                 }
             }

@@ -5,8 +5,8 @@
 //!   `neural` reads each end again and `beats` combines the two measurements.
 //! - `plan`: two analyses and the settings to a `TransitionPlan`; `curve`: an end's beats as a tempo curve for it;
 //!   `phrase`: where an end's phrases start.
-//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `frames`, `drums`, `voice`: the incoming song's drums
-//!   or its singer held back for it.
+//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `frames`, `drums`, `solo`: the incoming song's drums,
+//!   its singer or its band held back for it.
 //! - `vocal`: the vocal activity curve synced lyrics are checked against.
 //! - `synth`, `eval` (tests and `synth`): synthetic songs the analysis and plans are scored on.
 
@@ -22,18 +22,20 @@ mod frames;
 pub mod loudness;
 mod mel;
 pub mod mixer;
+#[cfg(all(target_arch = "aarch64", any(test, feature = "voice-mute")))]
+mod narrow;
 mod noise;
 mod phrase;
 #[cfg(any(test, feature = "neural-beats"))]
 pub mod neural;
 pub mod plan;
 pub mod resample;
+#[cfg(any(test, feature = "voice-mute"))]
+pub mod solo;
 pub mod stretch;
 pub mod structure;
 pub mod tempo;
 pub mod vocal;
-#[cfg(any(test, feature = "voice-mute"))]
-mod voice;
 
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
@@ -124,7 +126,8 @@ impl TrackAnalysis {
 }
 
 /// Version 37 reads the beats, bars, grid and parts of each end with Nori's own rhythm model.
-pub const ANALYSIS_VERSION: i32 = 37;
+/// Version 38 adds how loud the middle, the highs and each part of the band are through both ends.
+pub const ANALYSIS_VERSION: i32 = 38;
 /// Seconds of music at each end the intro and outro grids are measured over: dozens of beats, short enough that
 /// a live band drifts a fraction of a beat.
 pub(crate) const GRID_WINDOW_S: f64 = 40.0;

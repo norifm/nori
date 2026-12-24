@@ -44,6 +44,22 @@ let deaf = false;
 /** How long it is kept with nothing to read, ms: the next song's ends come minutes later. */
 const REST = 30_000;
 
+/** The network that takes a singer out of a song in a mix, fetched once with the first mix that would go by it: five
+ * megabytes nobody else waits for. */
+let singers = false;
+async function tellSingers() {
+  singers = true;
+  try {
+    const got = await fetch(new URL("../pkg/solo.weights", self.location.href));
+    if (!got.ok || !nori!.singers_network(new Uint8Array(await got.arrayBuffer()))) throw new Error(`${got.status}`);
+  } catch (err) {
+    // Mixes do without it for now.
+    console.warn(`the singers' network did not come: ${err}`);
+    setTimeout(() => (singers = false), REST);
+  }
+  wake();
+}
+
 function hear(end: End) {
   if (deaf) return noReader();
   clearTimeout(resting);
@@ -191,6 +207,7 @@ function pump() {
   timer = undefined;
   let next = nori.turn() as number;
   order();
+  if (!singers && nori.wants_singers()) void tellSingers();
   const channels = nori.channels() as number;
   while (worklet && channels > 0) {
     if (out.length !== CHUNK * channels) out = new Float32Array(CHUNK * channels);

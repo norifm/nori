@@ -383,7 +383,8 @@ to throttle API traffic or `--files-kbps N` to simulate slow app downloads.
 The initial page loads `core.wasm` for sign-in and library access. On first playback it
 loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
 ALAC and Opus when the browser lacks support. With AutoMix on, the first song it measures
-fetches `rhythm.wasm`, Nori's rhythm model, into a worker of its own.
+fetches `rhythm.wasm`, Nori's rhythm model, into a worker of its own, and the first mix that
+could use it fetches `solo.weights`, the network that takes a singer out of a song.
 
 If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
 `python3 tools/glyphs.py <iconoir>/icons`.

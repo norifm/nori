@@ -305,6 +305,66 @@ fn smooth(pairs: &[Pair]) -> Vec<Pair> {
     pairs.iter().enumerate().map(|(i, x)| Pair { song: line(i), ..*x }).collect()
 }
 
+/// `pairs` with each beat's place on the calmest way through them all: a string pulled tight through a tube around the
+/// beats, `tube` ms wide to either side of one on an attack. A mark is off by some milliseconds and a drummer by some
+/// more; a song whose speed follows each of them trembles, and a listener hears that before he hears two hits 10 ms apart.
+fn calm(pairs: &[Pair], tube: f64) -> Vec<Pair> {
+    if pairs.len() < 3 || pairs.windows(2).any(|w| w[1].at <= w[0].at) {
+        return pairs.to_vec();
+    }
+    let room = |x: &Pair| if x.sure { tube } else { 3.0 * tube };
+    let pulled = |first: f64| -> (f64, Vec<f64>) {
+        let mut way = vec![first; pairs.len()];
+        let (mut from, mut at) = (0, first);
+        let (mut bends, mut slope) = (0.0, None::<f64>);
+        while from + 1 < pairs.len() {
+            // The steepest and the flattest line from here that still pass every tube, and the beat that set each.
+            let (mut low, mut high) = ((f64::NEG_INFINITY, from), (f64::INFINITY, from));
+            let mut turn = None;
+            for (j, x) in pairs.iter().enumerate().skip(from + 1) {
+                let dt = x.at - pairs[from].at;
+                let (lo, hi) = ((x.song - room(x) - at) / dt, (x.song + room(x) - at) / dt);
+                if lo > high.0 { turn = Some((high.1, high.0)); break; }
+                if hi < low.0 { turn = Some((low.1, low.0)); break; }
+                if lo > low.0 { low = (lo, j); }
+                if hi < high.0 { high = (hi, j); }
+            }
+            let (to, by) = turn.unwrap_or_else(|| (pairs.len() - 1, slope.unwrap_or((low.0 + high.0) / 2.0).clamp(low.0, high.0)));
+            for j in from + 1..=to { way[j] = at + by * (pairs[j].at - pairs[from].at); }
+            bends += slope.map_or(0.0, |s: f64| (by / s - 1.0).abs());
+            (from, at, slope) = (to, way[to], Some(by));
+        }
+        (bends, way)
+    };
+    let e = room(&pairs[0]);
+    let (_, way) = [0.0, -0.5, 0.5, -1.0, 1.0].map(|k| pulled(pairs[0].song + k * e)).into_iter().min_by(|x, y| x.0.total_cmp(&y.0)).expect("five of them");
+    pairs.iter().zip(way).map(|(x, song)| Pair { song, ..*x }).collect()
+}
+
+/// The tubes tried, widest first, and how near the beats must still fall in a plan made so, ms: on the whole, and any on
+/// an attack.
+const CALM_MS: [f64; 3] = [10.0, 6.0, 3.0];
+const CALM_HELD_MS: (f64, f64) = (5.5, 18.0);
+
+/// The calmest plan `attempt` makes of `pairs` whose beats, `all` of them, still fall together; else the one in which they
+/// do best.
+fn calmest(pairs: &[Pair], all: &[Pair], p: &TransitionPlan, attempt: impl Fn(&[Pair]) -> Option<TransitionPlan>) -> Option<TransitionPlan> {
+    let mut best: Option<(f64, TransitionPlan)> = None;
+    for tube in CALM_MS.into_iter().chain([0.0]) {
+        let Some(q) = (if tube > 0.0 { attempt(&calm(pairs, tube)) } else { attempt(pairs) }) else { continue };
+        let shift = (q.in_start_ms - p.in_start_ms) as f64;
+        let apart = || all.iter().filter(|x| x.sure).map(|x| (q.wall_of_in_song(x.song - shift) - q.wall_of_out_song(x.at)).abs());
+        let (mean, most) = (apart().sum::<f64>() / apart().count().max(1) as f64, apart().fold(0.0, f64::max));
+        if mean <= CALM_HELD_MS.0 && most <= CALM_HELD_MS.1 {
+            return Some(q);
+        }
+        if best.as_ref().is_none_or(|x| most < x.0) {
+            best = Some((most, q));
+        }
+    }
+    best.map(|x| x.1)
+}
+
 /// Each end's beats a lock goes by: cleaned, and only their steady run (a stray beat a stretch away from the rest
 /// pairs with nothing).
 pub(super) struct Kept {
@@ -375,7 +435,7 @@ pub(super) fn lock(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis,
         if moving { try_clock(&shared_clock(p, pairs)).or_else(|| try_clock(&at)) } else { try_clock(&at) }
     };
     let steer = steering(&all);
-    let warped = attempt(&steer).or_else(|| (steer.len() < all.len()).then(|| attempt(&all)).flatten()).or_else(|| attempt(&smooth(&steer)));
+    let warped = calmest(&steer, &all, p, attempt).or_else(|| (steer.len() < all.len()).then(|| attempt(&all)).flatten()).or_else(|| attempt(&smooth(&steer)));
     *p = warped.ok_or(DRIFT)?;
     Ok(Locked::Warped)
 }
@@ -462,7 +522,7 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
         (!strays && locked(&met, &all)).then_some(met)
     };
     let steer = steering(&all);
-    *p = attempt(&steer).or_else(|| attempt(&smooth(&steer))).ok_or(DRIFT)?;
+    *p = calmest(&steer, &all, p, attempt).or_else(|| attempt(&steer)).or_else(|| attempt(&smooth(&steer))).ok_or(DRIFT)?;
     Ok(())
 }
 
@@ -590,16 +650,26 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     let shift = (q.in_start_ms - p.in_start_ms) as f64;
     let wanted: Vec<Pair> = wanted.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
     let beat = beat_between(&b.intro_beats)?;
-    let mut knots = rates(&wanted, p.tempo_ratio, beat, FAR_TEMPO_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
     let last = late[late.len() - 1].at;
-    knots.retain(|k| k.at_ms <= last);
     let back = last + EASED_BEATS * beat;
-    knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
-    knots.extend(own.into_iter().filter(|k| k.at_ms > back));
-    q.in_rates = knots;
-    let strays = q.in_rates.iter().any(|r| (r.speed / p.in_ratio_at(r.at_ms) - 1.0).abs() > FOLLOWS_BY);
-    let now = drift(&lateness(&q, a, b));
-    (!strays && now.len() * 4 >= late.len() * 3 && mean(&now) < 0.8 * mean(&late)).then_some(q)
+    let mut kept = None;
+    for tube in &CALM_MS[1..] {
+        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, FAR_TEMPO_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
+        knots.retain(|k| k.at_ms <= last);
+        knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
+        knots.extend(own.iter().copied().filter(|k| k.at_ms > back));
+        q.in_rates = knots;
+        let strays = q.in_rates.iter().any(|r| (r.speed / p.in_ratio_at(r.at_ms) - 1.0).abs() > FOLLOWS_BY);
+        let now = drift(&lateness(&q, a, b));
+        if strays || now.len() * 4 < late.len() * 3 || mean(&now) >= 0.8 * mean(&late) {
+            continue;
+        }
+        kept = Some(q.clone());
+        if mean(&now) <= CALM_HELD_MS.0 {
+            break;
+        }
+    }
+    kept
 }
 
 /// The most it strays from its own speed for that, a share, and the beats it takes to be back at it.
@@ -615,6 +685,50 @@ pub(super) fn strain_pct(p: &TransitionPlan) -> f64 {
     let inc = p.in_rates.iter().filter(within).map(|r| (r.speed / first - 1.0).abs());
     let out = p.out_rates.iter().filter(within).map(|r| (r.speed - 1.0).abs());
     inc.chain(out).fold(0.0, f64::max) * 100.0
+}
+
+/// Seconds of `p` in which the beats of the two songs are heard apart, by every mark of either end: from where the next
+/// song is up to where the old one is on its way out. A lock knows only the beats it was made of.
+pub(super) fn apart_s(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+    let heard = (loop_end(p).max(p.in_heard_ms() as f64) + APART_FROM_MS)..(p.out_fade_start_ms as f64 + 0.7 * (p.out_fade_end_ms - p.out_fade_start_ms) as f64);
+    let row = |beats: &[Beat], bars: &[crate::types::BarProfile], wall: &dyn Fn(i64) -> f64| -> Vec<(f64, bool)> {
+        beats.iter().map(|x| (wall(x.at_ms), x.sure && moves::bar_at(bars, x.at_ms as f64).is_none_or(|bar| !moves::beatless(bar)))).collect()
+    };
+    let olds = row(&a.outro_beats, &a.outro_bars, &|t| p.wall_of_out_song((t - p.out_start_ms) as f64));
+    let news = row(&b.intro_beats, &b.intro_bars, &|t| p.wall_of_in_song((t - p.in_start_ms) as f64));
+    let gap = |x: &[(f64, bool)]| {
+        let mut gaps: Vec<f64> = x.windows(2).filter(|w| heard.contains(&w[0].0)).map(|w| w[1].0 - w[0].0).filter(|g| *g > 0.0).collect();
+        gaps.sort_by(f64::total_cmp);
+        gaps.get(gaps.len() / 2).copied()
+    };
+    let (Some(old), Some(new)) = (gap(&olds), gap(&news)) else { return 0.0 };
+    // Against the one that beats twice as often, if either does.
+    let (few, many, every) = if old >= new { (&olds, &news, old) } else { (&news, &olds, new) };
+    let late: Vec<f64> = few.iter().filter(|x| x.1 && heard.contains(&x.0)).filter_map(|x| {
+        let near = many.iter().min_by(|y, z| (y.0 - x.0).abs().total_cmp(&(z.0 - x.0).abs()))?;
+        near.1.then_some(near.0 - x.0)
+    }).collect();
+    let off = late.windows(APART_BEATS).filter(|w| {
+        let mut w = w.to_vec();
+        w.sort_by(f64::total_cmp);
+        w[APART_BEATS / 2].abs() > APART_MS
+    });
+    off.count() as f64 * every / 1000.0
+}
+
+/// How long after it comes in the next song is hardly heard, ms, over how many beats, and from how far apart, two hits are
+/// heard as two.
+const APART_FROM_MS: f64 = 1_500.0;
+const APART_BEATS: usize = 5;
+const APART_MS: f64 = 22.0;
+
+/// How far the incoming song's speed goes up and down again while the outgoing one is heard, percent: a glide one way is
+/// not heard, a song that hurries and drags is.
+pub(super) fn sway_pct(p: &TransitionPlan) -> f64 {
+    let mut speeds = p.in_rates.iter().filter(|r| r.at_ms <= p.out_fade_end_ms as f64).map(|r| r.speed);
+    let Some(first) = speeds.next() else { return 0.0 };
+    let (last, moved) = speeds.fold((first, 0.0), |(was, moved), v| (v, moved + (v - was).abs()));
+    50.0 * (moved - (last - first).abs())
 }
 
 #[cfg(test)]
@@ -634,5 +748,44 @@ mod tests {
         assert!(!together(&played(&|i| i as f64 * 0.3)), "a slow drift");
         assert!(!together(&[(5.0, true), (45.0, true), (5.0, true)]), "a short mix has no beats to spare");
         assert!(together(&[(6.0, true), (-6.0, true), (45.0, false)]));
+    }
+
+    #[test]
+    fn the_calmest_way_through_loose_beats_is_straight_and_keeps_a_real_tempo_change() {
+        let trembling: Vec<Pair> = (0..32).map(|i| Pair { at: 500.0 * i as f64, song: 500.0 * i as f64 + if i % 2 == 0 { 5.0 } else { -5.0 }, sure: true }).collect();
+        let speeds = |way: &[Pair]| way.windows(2).map(|w| (w[1].song - w[0].song) / (w[1].at - w[0].at)).collect::<Vec<_>>();
+        let way = calm(&trembling, 6.0);
+        assert!(way.iter().zip(&trembling).all(|(x, y)| (x.song - y.song).abs() <= 6.0 + 1e-6), "none further than the tube");
+        assert!(speeds(&way).iter().all(|v| (v - 1.0).abs() < 1e-3), "{:?}", speeds(&way));
+        // Half of it 4 % faster.
+        let bent: Vec<Pair> = (0..32).map(|i| Pair { at: 500.0 * i as f64, song: 500.0 * i as f64 + 20.0 * (i as f64 - 16.0).max(0.0), sure: true }).collect();
+        let way = speeds(&calm(&bent, 6.0));
+        assert!((way[2] - 1.0).abs() < 2e-3 && (way[29] - 1.04).abs() < 2e-3, "{way:?}");
+    }
+
+    #[test]
+    fn a_glide_one_way_does_not_sway_and_a_song_that_hurries_and_drags_does() {
+        let mix = |speeds: &[f64]| {
+            let mut p = super::super::blank(crate::types::TransitionKind::BeatMatched, 0, 0, 10_000, String::new());
+            p.in_rates = speeds.iter().enumerate().map(|(i, &speed)| Rate { at_ms: 1000.0 * i as f64, speed }).collect();
+            sway_pct(&p)
+        };
+        assert_eq!(mix(&[]), 0.0);
+        assert!(mix(&[0.95, 0.97, 1.0]) < 1e-9);
+        assert!((mix(&[1.0, 1.02, 1.0]) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn beats_heard_beside_each_other_are_counted_for_as_long_as_they_last() {
+        let beats = |off: &dyn Fn(i64) -> i64| (0..60).map(|i| Beat { at_ms: 500 * i + off(i), downbeat: i % 4 == 0, sure: true }).collect::<Vec<_>>();
+        let song = |beats| TrackAnalysis { outro_beats: beats, ..TrackAnalysis::default() };
+        let a = song(beats(&|_| 0));
+        let next = |off: &dyn Fn(i64) -> i64| TrackAnalysis { intro_beats: beats(off), ..TrackAnalysis::default() };
+        let mut p = super::super::blank(crate::types::TransitionKind::BeatMatched, 0, 0, 30_000, String::new());
+        (p.in_fade_end_ms, p.out_fade_start_ms, p.out_fade_end_ms) = (1000, 24_000, 30_000);
+        assert_eq!(apart_s(&p, &a, &next(&|_| 0)), 0.0);
+        assert_eq!(apart_s(&p, &a, &next(&|i| if i == 20 { 60 } else { 0 })), 0.0, "one loose hit");
+        let late = apart_s(&p, &a, &next(&|i| if (20..40).contains(&i) { 40 } else { 0 }));
+        assert!((8.0..=11.0).contains(&late), "twenty beats of half a second: {late}");
     }
 }

@@ -166,6 +166,11 @@ impl Driven {
         self.analyses.end_read(id, end, read);
     }
 
+    /// Something mixes are planned by has come.
+    pub fn replan(&self) {
+        self.player.replan();
+    }
+
     /// [`nori_engine::Driven::turn`], then a slice of measuring if one is due: ms until the next turn is
     /// due (`None`: when woken), or `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {

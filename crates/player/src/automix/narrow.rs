@@ -12,13 +12,13 @@ const STEP: usize = 16;
 /// Rows of bytes kept close by while the weights pass over them.
 const ROWS: usize = 24;
 
-pub(super) fn available() -> bool {
+pub(crate) fn available() -> bool {
     // The standard library remembers the answer.
     detected!("dotprod") && detected!("fp16")
 }
 
 /// The right side of a product. Four inputs of one output lie together, as the instruction reads them.
-pub(super) struct Packed {
+pub(crate) struct Packed {
     bytes: Vec<i8>,
     /// What one unit of each output's bytes is worth. Filled up to whole blocks.
     scale: Vec<f32>,
@@ -27,7 +27,7 @@ pub(super) struct Packed {
 }
 
 impl Packed {
-    fn new(inputs: usize, scale: &[f32], value: impl Fn(usize, usize) -> i8) -> Self {
+    pub(crate) fn new(inputs: usize, scale: &[f32], value: impl Fn(usize, usize) -> i8) -> Self {
         let (outputs, padded) = (scale.len(), inputs.next_multiple_of(STEP));
         let mut bytes = vec![0; padded * outputs.next_multiple_of(BLOCK)];
         for (first, block) in bytes.chunks_exact_mut(padded * BLOCK).enumerate() {
@@ -44,30 +44,43 @@ impl Packed {
     }
 
     /// Pack row-major `[input][output]` bytes.
-    pub(super) fn weights(values: &[u8], scale: &[f32]) -> Self {
+    pub(crate) fn weights(values: &[u8], scale: &[f32]) -> Self {
         let outputs = scale.len();
         Self::new(values.len() / outputs, scale, |input, output| values[input * outputs + output] as i8)
     }
 
     /// Pack rows of `inputs` floats, each of them the weights of one output.
-    pub(super) fn rows(values: &[f32], inputs: usize, scale: f32) -> Self {
+    pub(crate) fn rows(values: &[f32], inputs: usize, scale: f32) -> Self {
         let mut bytes = vec![0; values.len()];
+        let mut scales = vec![0.; values.len() / inputs];
         // SAFETY: only built where `available` holds.
-        let scales: Vec<f32> = unsafe { round(values, inputs, &mut bytes, inputs) }.into_iter().map(|s| s * scale).collect();
+        unsafe { round(values, inputs, &mut bytes, inputs, &mut scales) };
+        scales.iter_mut().for_each(|s| *s *= scale);
         Self::new(inputs, &scales, |input, output| bytes[output * inputs + input])
     }
 
     /// `out = x * self` for row-major `x` and `out`.
-    pub(super) fn multiply(&self, x: &[f32], out: &mut [f32]) {
+    pub(crate) fn multiply(&self, x: &[f32], out: &mut [f32]) {
+        self.multiply_in(x, out, &mut vec![0; self.room()]);
+    }
+
+    /// Bytes [`Self::multiply_in`] needs to work in.
+    pub(crate) fn room(&self) -> usize {
+        ROWS * self.inputs.next_multiple_of(STEP)
+    }
+
+    /// [`Self::multiply`] without taking memory, for the audio path.
+    pub(crate) fn multiply_in(&self, x: &[f32], out: &mut [f32], bytes: &mut [i8]) {
         assert_eq!(x.len() % self.inputs, 0);
         assert_eq!(out.len(), x.len() / self.inputs * self.outputs);
         let padded = self.inputs.next_multiple_of(STEP);
-        let mut bytes = vec![0; ROWS * padded];
+        let mut scales = [0.; ROWS];
         for (x, out) in x.chunks(ROWS * self.inputs).zip(out.chunks_mut(ROWS * self.outputs)) {
+            let rows = x.len() / self.inputs;
             // SAFETY: only built where `available` holds. `products` checks the lengths itself.
             unsafe {
-                let scales = round(x, self.inputs, &mut bytes, padded);
-                self.products(&bytes[..scales.len() * padded], &scales, out);
+                round(x, self.inputs, &mut bytes[..rows * padded], padded, &mut scales);
+                self.products(&bytes[..rows * padded], &scales[..rows], out);
             }
         }
     }
@@ -125,11 +138,10 @@ impl Packed {
     }
 }
 
-/// Round each row of `x` to bytes and return what a unit of each row is worth. Rows of `out` may be longer.
+/// Round each row of `x` to bytes and say in `scales` what a unit of each row is worth. Rows of `out` may be longer.
 #[target_feature(enable = "neon")]
-fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize) -> Vec<f32> {
-    let mut scales = Vec::with_capacity(x.len() / width);
-    for (row, out) in x.chunks_exact(width).zip(out.chunks_exact_mut(padded)) {
+fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize, scales: &mut [f32]) {
+    for ((row, out), scale) in x.chunks_exact(width).zip(out.chunks_exact_mut(padded)).zip(scales) {
         let top = largest(row, |v| vabsq_f32(v)).max(1e-12);
         let gain = vdupq_n_f32(127. / top);
         let (blocks, tail) = row.as_chunks::<8>();
@@ -146,9 +158,8 @@ fn round(x: &[f32], width: usize, out: &mut [i8], padded: usize) -> Vec<f32> {
         for (to, v) in left.zip(tail.iter().copied().chain(std::iter::repeat(0.))) {
             *to = (v * 127. / top).round_ties_even() as i8;
         }
-        scales.push(top / 127.);
+        *scale = top / 127.;
     }
-    scales
 }
 
 /// The largest value after `change`, or negative infinity. Folding with `f32::max` would go one by one.
@@ -200,7 +211,7 @@ fn sums<const R: usize>(x: &[i8], weights: &[i8]) -> [[int32x4_t; 2]; R] {
 }
 
 /// Values of 32 channels in half precision, to be mixed by attention.
-pub(super) struct Halves {
+pub(crate) struct Halves {
     /// Filled up with zeros to whole blocks of eight.
     values: Vec<[float16x8_t; 4]>,
     count: usize,
@@ -210,7 +221,7 @@ impl Halves {
     /// Channels of one value.
     const WIDTH: usize = 32;
 
-    pub(super) fn new(values: &[f32]) -> Self {
+    pub(crate) fn new(values: &[f32]) -> Self {
         // SAFETY: only built where `available` holds.
         unsafe { Self::convert(values) }
     }
@@ -225,7 +236,7 @@ impl Halves {
     }
 
     /// Turn each row of `scores` into shares with a softmax and add up the values in those shares.
-    pub(super) fn mix(&self, scores: &[f32], out: &mut [f32]) {
+    pub(crate) fn mix(&self, scores: &[f32], out: &mut [f32]) {
         assert_eq!(scores.len() % self.count, 0);
         assert_eq!(out.len(), scores.len() / self.count * Self::WIDTH);
         const R: usize = 5;

@@ -1,7 +1,7 @@
 //! Read beats and bars over up to a minute at one end of a song. Overlapping windows
 //! share the work so every frame is scored with music on both sides of it.
 
-use super::{RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
+use super::{network::SHARE_DB, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
 use crate::automix::{beats::MixEnd, detection};
 
 /// Where each window starts and which of its frames to keep. Neighbors overlap by two borders.
@@ -23,8 +23,9 @@ fn probability(logit: f32) -> f32 {
 }
 
 impl RhythmModel {
-    /// Logits for every frame: a beat, a bar start, a new part of the song where a bar starts, and someone singing.
-    pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 4]> {
+    /// Logits for every frame: a beat, a bar start, a new part of the song where a bar starts, and someone singing; and how
+    /// loud the singers, the drums, the bass and the instruments are.
+    pub fn logits(&self, mel: &[[f32; MELS]]) -> Vec<[f32; 8]> {
         let mut out = Vec::with_capacity(mel.len());
         for (start, keep) in windows(mel.len()) {
             let scores = self.0.run(&mel[start..mel.len().min(start + WINDOW)]);
@@ -44,13 +45,18 @@ impl RhythmModel {
         };
         let parts = logits.iter().enumerate().map(|(i, row)| if cut(i, PART_EDGE) { None } else { Some(probability(row[2] + PART_LIMIT)) }).collect();
         let voice = logits.iter().enumerate().map(|(i, row)| if cut(i, EDGE) { None } else { Some(probability(row[3])) }).collect();
+        // Every other frame has the same.
+        let shares = logits.iter().step_by(2).map(|row| {
+            let down = |logit: f32| (2. * SHARE_DB * (1. - probability(logit))).round() as u8;
+            [down(row[5]), down(row[6]), down(row[7]), down(row[4])]
+        }).collect();
         let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, ..])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
         if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
-            Tracked { beats, downbeats, parts, voice }
+            Tracked { beats, downbeats, parts, voice, shares }
         } else {
             // A short clip or a sparse passage may not establish a meter.
             let (beat, bar): (Vec<_>, Vec<_>) = scores.into_iter().map(|[a, b]| (a - 0.5, b - 0.5)).unzip();
-            Tracked { parts, voice, ..Tracked::from_peaks(&beat, &bar) }
+            Tracked { parts, voice, shares, ..Tracked::from_peaks(&beat, &bar) }
         }
     }
 }

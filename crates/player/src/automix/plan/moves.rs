@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::automix::mixer::fader_gains;
-use crate::types::{Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, OutLoop, Part, Reverb, Window};
+use crate::types::{Edge, Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, OutLoop, Part, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
 pub(super) struct Move {
@@ -939,7 +939,7 @@ fn ride(p: &Pair, reach: Reach) -> Option<Move> {
         let on_beat = beats.min_by(|x, y| (x - exit).abs().total_cmp(&(y - exit).abs()));
         let at = on_beat.map_or(lead, |t| t - start_in - DRUMS_AHEAD_MS);
         let at = first.map_or(at, |t| at.min(t - start_in - DRUMS_AHEAD_MS));
-        m.held_back = Some(HeldBack { part: Part::Drums, at_ms: ms(at), db: DRUMS_HELD_DB });
+        m.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: ms(at), db: DRUMS_HELD_DB });
     }
     let what = match (downbeat, kicks, tight) {
         (Some(_), _, _) => "downbeat bass hand-off",
@@ -1538,10 +1538,36 @@ fn groove_times(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> (f6
 const GROOVE_NEAR_DB: f64 = 9.0;
 const GROOVE_STEP_MS: f64 = 100.0;
 
+/// Whether somebody sings at `ms` of a song, by its singers' own level there, about as loud as a lead is; None where nobody
+/// has listened for them.
+fn heard_singing(song: &TrackAnalysis, end: Option<&Edge>, tail: bool, ms: f64) -> Option<bool> {
+    let voice = end?.part(super::ear::VOICE);
+    let from = if tail { (song.duration_ms - voice.len() as i64 * Edge::LEVEL_MS).max(0) } else { 0 };
+    let i = (ms - from as f64) / Edge::LEVEL_MS as f64;
+    if i < 0.0 || i as usize >= voice.len() {
+        return None;
+    }
+    // A breath between two words is not the end of the line.
+    let near = &voice[(i as usize).saturating_sub(1)..(i as usize + 2).min(voice.len())];
+    near.iter().min().map(|&l| -0.5 * f32::from(l) >= song.lufs - LEAD_UNDER_DB)
+}
+
+/// How far under its song's loudness a lead still sings, dB.
+const LEAD_UNDER_DB: f32 = 13.0;
+
+/// Whether the next song's lead sings at `wall` ms of the mix, told as [`both_lead`] tells it.
+pub(super) fn next_leads(m: &TransitionPlan, b: &TrackAnalysis, wall: f64) -> bool {
+    let y = m.in_start_ms as f64 + m.in_song_ms(wall);
+    heard_singing(b, b.head.as_ref(), false, y).unwrap_or_else(|| lead_at(b, &b.intro_bars, y))
+}
+
 /// Whether both songs' leads sing at `wall` ms of the mix.
 pub(super) fn both_lead(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, wall: f64) -> bool {
     let x = m.out_start_ms as f64 + m.out_heard_ms(wall);
     let y = m.in_start_ms as f64 + m.in_song_ms(wall);
+    if let Some((old, new)) = heard_singing(a, a.tail.as_ref(), true, x).zip(heard_singing(b, b.head.as_ref(), false, y)) {
+        return old && new;
+    }
     // If only one deck has checked words, count the other one's
     // detected pickup or release even in a mostly empty bar.
     let last = a.vocals.is_empty() && !b.vocals.is_empty() && x >= a.vocal_end_ms as f64 - bar_ms(a);
@@ -1938,3 +1964,23 @@ fn steady(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> bool {
 
 /// The most a loop's last bar may differ in level from its first, dB.
 const LOOP_WRAP_DB: f32 = 1.5;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_singer_is_heard_by_their_own_level_and_a_breath_does_not_end_the_line() {
+        // Five minutes long, listened to over its last two seconds: a line, a breath, a line, then a backing voice.
+        let voice = [20, 20, 120, 20, 20, 120, 70, 70, 70, 70];
+        let edge = Edge { parts: [[120; 10]; 3].concat().into_iter().chain(voice).collect(), ..Edge::default() };
+        let song = TrackAnalysis { duration_ms: 300_000, lufs: -10.0, ..TrackAnalysis::default() };
+        let at = |ms: f64| heard_singing(&song, Some(&edge), true, ms);
+        assert_eq!(at(297_000.0), None, "nobody listened there");
+        assert_eq!(at(298_450.0), Some(true), "a breath");
+        assert_eq!(at(299_700.0), Some(false), "well under a lead");
+        assert_eq!(heard_singing(&song, Some(&edge), false, 100.0), Some(true));
+        assert_eq!(heard_singing(&song, Some(&Edge::default()), false, 100.0), None);
+        assert_eq!(heard_singing(&song, None, false, 100.0), None);
+    }
+}

@@ -1594,6 +1594,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if !self.sink.fill() {
             return;
         }
+        self.engine.begin_turn();
         for k in 0..BUFFERS_PER_TURN {
             if !self.ensure_buffer() {
                 break;
@@ -1606,8 +1607,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let pts = r.offset_us + r.r.at_us();
             let (taken, used) = engine.handle_buffer(&mut fed, app, &r.buffer()[r.pos..], pts);
             r.pos += used;
-            if !taken {
-                self.hungry = false;
+            if !taken || engine.spent() {
+                self.hungry = engine.spent();
                 return;
             }
         }

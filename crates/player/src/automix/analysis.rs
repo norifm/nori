@@ -97,6 +97,9 @@ pub(crate) const EDGE_FRAMES: usize = 17;
 /// The edge's bands, Hz: from 30 to each of these.
 const EDGE_HZ: [f64; EDGE_BANDS + 1] = [30.0, 60.0, 150.0, 300.0, 600.0, 1_200.0, 2_400.0, 4_800.0, 9_600.0];
 pub(crate) const EDGE_BANDS: usize = 8;
+/// Which of them are the middle and which the highs of [`Edge::mids`] and [`Edge::highs`].
+const MIDS: (usize, usize) = (2, 6);
+const HIGHS: (usize, usize) = (6, 8);
 
 /// A frame's power and its power in each of [`EDGE_HZ`]'s bands.
 type EdgeFrame = (f32, [f32; EDGE_BANDS]);
@@ -113,6 +116,9 @@ fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
         db: median(&|x| x.0),
         bass_percent: Vec::new(),
         harmony: Vec::new(),
+        parts: Vec::new(),
+        mids: Vec::new(),
+        highs: Vec::new(),
         tuning: 0.0,
         levels: blocks.chunks(2).map(|p| {
             let mean = p.iter().sum::<f32>() / p.len() as f32;
@@ -137,6 +143,17 @@ impl Features {
             let low = self.low_power[lo..hi].iter().sum::<f32>();
             // A silent or phase-cancelled mono window gives no estimate.
             if full < 1e-8 { u8::MAX } else { (100.0 * low / full).round().clamp(0.0, 100.0) as u8 }
+        }).collect()
+    }
+
+    /// The levels of the bands from `lo` to `hi` of [`EDGE_HZ`] over each of the `n` level measurements from `from_ms`.
+    fn tone(&self, bins: &[(usize, usize); EDGE_BANDS], (lo, hi): (usize, usize), from_ms: i64, n: usize) -> Vec<u8> {
+        let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round().max(0.0) as usize).min(self.timbre.len());
+        (0..n).map(|i| {
+            let at = from_ms + i as i64 * Edge::LEVEL_MS;
+            let near = &self.timbre[frame(at)..frame(at + Edge::LEVEL_MS)];
+            let power: f32 = near.iter().map(|t| (lo..hi).map(|b| 10f32.powf(0.1 * Self::band_db(t[b])) * (bins[b].1 - bins[b].0).max(1) as f32).sum::<f32>()).sum();
+            (-20.0 * (power / near.len().max(1) as f32).max(1e-12).log10()).round().clamp(0.0, 255.0) as u8
         }).collect()
     }
 
@@ -765,10 +782,13 @@ impl Analyzer {
             let (head, tail) = self.meter.stereo_ends();
             let mut first = edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head);
             first.bass_percent = f.bass_share(0, first.levels.len());
+            (first.mids, first.highs) = (f.tone(&self.edge_bins, MIDS, 0, first.levels.len()), f.tone(&self.edge_bins, HIGHS, 0, first.levels.len()));
             f.head = Some(first);
             let mut last = edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail);
             let n = last.levels.len();
-            last.bass_percent = f.bass_share(((f.duration_s * 1000.0) as i64 - n as i64 * Edge::LEVEL_MS).max(0), n);
+            let from = ((f.duration_s * 1000.0) as i64 - n as i64 * Edge::LEVEL_MS).max(0);
+            last.bass_percent = f.bass_share(from, n);
+            (last.mids, last.highs) = (f.tone(&self.edge_bins, MIDS, from, n), f.tone(&self.edge_bins, HIGHS, from, n));
             f.tail = Some(last);
         }
         f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);

@@ -1,7 +1,7 @@
 //! Each end records which grid it holds so a later scan can keep the
 //! second pass's work with [`carry`]. Only the reader requires `neural-beats`.
 
-use crate::types::{BarProfile, Beat, TrackAnalysis};
+use crate::types::{BarProfile, Beat, Edge, TrackAnalysis};
 
 use super::plan::{MIN_BPM_CONFIDENCE, MIN_STABILITY};
 
@@ -104,6 +104,10 @@ pub struct EndRead {
     pub parts: Parts,
     /// How surely someone sings; empty from a model that does not say.
     pub voice: Parts,
+    /// How far the drums, the bass, the instruments and the singers are under the whole song, half dB, every
+    /// [`EndRead::SHARE_MS`] from where `voice` starts.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shares: Vec<[u8; 4]>,
 }
 
 /// How sure the model is of one thing, 0..1, read every [`Parts::STEP_MS`] from `from_ms`: that a new part of the song
@@ -140,6 +144,28 @@ impl Parts {
 }
 
 impl EndRead {
+    const SHARE_MS: i64 = 2 * Parts::STEP_MS;
+    const SECOND: usize = (1_000 / Self::SHARE_MS) as usize;
+
+    /// The level of each part at an end of a song whose own is `levels` every [`Edge::LEVEL_MS`] from `from_ms`.
+    fn levels(&self, levels: &[u8], from_ms: i64) -> Vec<u8> {
+        let Some(last) = self.shares.len().checked_sub(1) else { return Vec::new() };
+        let row = |ms: i64| ((ms - self.voice.from_ms).max(0) / Self::SHARE_MS) as usize;
+        (0..4).flat_map(|k| levels.iter().enumerate().map(move |(i, &level)| {
+            let at = from_ms + i as i64 * Edge::LEVEL_MS;
+            // A moment nobody has listened to is like the nearest second that was.
+            let (from, to) = (row(at), row(at + Edge::LEVEL_MS));
+            let near = match at + Edge::LEVEL_MS <= self.voice.from_ms {
+                true => 0..Self::SECOND.min(last + 1),
+                false if from > last => (last + 1).saturating_sub(Self::SECOND)..last + 1,
+                false => from..to.clamp(from + 1, last + 1),
+            };
+            let near = &self.shares[near];
+            let share = near.iter().map(|x| 10f32.powf(-0.05 * f32::from(x[k]))).sum::<f32>() / near.len() as f32;
+            (f32::from(level) - 20.0 * share.log10()).round().min(255.0) as u8
+        })).collect()
+    }
+
     /// The bar near `ms` where a part most surely begins; None without one.
     fn part_near(&self, ms: i64) -> Option<i64> {
         self.beats.iter()
@@ -318,6 +344,14 @@ pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
         }, &read.beats);
     }
     hear_voice(row, end, &read.voice);
+    let duration = row.duration_ms;
+    let edge = match end {
+        MixEnd::Intro => row.head.as_mut().map(|e| (e, 0)),
+        MixEnd::Outro => row.tail.as_mut().map(|e| { let from = (duration - e.levels.len() as i64 * Edge::LEVEL_MS).max(0); (e, from) }),
+    };
+    if let Some((edge, from)) = edge {
+        edge.parts = read.levels(&edge.levels, from);
+    }
     // The model hears where parts begin far better than the change in the sound tells.
     let bars = match end {
         MixEnd::Intro => &mut row.intro_bars,
@@ -415,6 +449,16 @@ pub fn carry(old: &TrackAnalysis, fresh: &mut TrackAnalysis) {
     }
     if old.outro_grid_source >= GRID_CHECKED {
         (fresh.outro_start_ms, fresh.last_drop_ms, fresh.vocal_end_ms) = (old.outro_start_ms, old.last_drop_ms, old.vocal_end_ms);
+    }
+    for (fresh, old, read) in [
+        (&mut fresh.head, &old.head, old.intro_grid_source >= GRID_CHECKED),
+        (&mut fresh.tail, &old.tail, old.outro_grid_source >= GRID_CHECKED),
+    ] {
+        if let (Some(fresh), Some(old), true) = (fresh, old, read) {
+            // Measured again it can be a few steps longer or shorter.
+            let n = fresh.levels.len();
+            fresh.parts = (0..4).filter(|_| !old.part(0).is_empty()).flat_map(|k| { let part = old.part(k); (0..n).map(move |i| part[i.min(part.len() - 1)]) }).collect();
+        }
     }
     // So are the parts it found and the singing, on the bars that are still there.
     for (fresh, old, read) in [
@@ -763,6 +807,7 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
             downbeats: t.downbeats.iter().copied().filter(|b| near.contains(b)).collect(),
             parts: Vec::new(),
             voice: Vec::new(),
+            shares: Vec::new(),
         };
         super::neural::grid(&near, end == MixEnd::Outro, heard).map(|g| EndGrid {
             bpm: g.bpm,
@@ -780,8 +825,8 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
     let late = if end == MixEnd::Intro { 0.0 } else { (span - t.parts.len() as f64 / super::neural::FPS).max(0.0) };
     let from_ms = ((from_s + late) * 1000.0).round() as i64;
     let (parts, voice) = (Parts { from_ms, sure: std::mem::take(&mut t.parts) }, Parts { from_ms, sure: std::mem::take(&mut t.voice) });
-    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone(), parts: parts.clone(), voice: voice.clone() });
-    (EndRead { grid: fit(end), beats, parts, voice }, other)
+    let other = (both && whole).then(|| EndRead { grid: fit(MixEnd::Outro), beats: beats.clone(), parts: parts.clone(), voice: voice.clone(), shares: t.shares.clone() });
+    (EndRead { grid: fit(end), beats, parts, voice, shares: t.shares }, other)
 }
 
 #[cfg(test)]
@@ -1155,4 +1200,15 @@ mod tests {
         assert_eq!((tail.len(), start, e.head().len()), (240_000, 0, 240_000));
     }
 
+    #[test]
+    fn the_parts_of_an_end_are_laid_on_its_own_levels() {
+        // Read from 400 ms on: the drums 6 dB under the whole, the singers silent for the first 200 ms and 3 dB under it after.
+        let shares = (0..20).map(|i| [12, 40, 40, if i < 5 { 255 } else { 6 }]).collect();
+        let read = EndRead { voice: Parts { from_ms: 400, ..Parts::default() }, shares, ..EndRead::default() };
+        let levels = read.levels(&[20, 20, 20, 30, 30], 0);
+        assert_eq!(levels.len(), 4 * 5);
+        assert_eq!(levels[..5], [32, 32, 32, 42, 42]);
+        assert_eq!(levels[15..], [28, 28, 255, 36, 36], "before it was listened to, as in its first second; and never past the quietest there is");
+        assert!(EndRead::default().levels(&[20, 20], 0).is_empty());
+    }
 }

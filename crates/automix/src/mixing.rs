@@ -238,7 +238,7 @@ mod tests {
             kind: TransitionKind::FilterRide,
             takeover_ms: Some(3500),
             in_key: Some(KeyShift { semitones: 1.0, ramp_ms: 16_000 }),
-            held_back: Some(HeldBack { part: nori_player::types::Part::Drums, at_ms: 4000, db: -24.0 }),
+            held_back: Some(HeldBack { part: nori_player::types::Part::Drums, from_ms: 0, at_ms: 4000, db: -24.0 }),
             out_tail: Some(Tail { db: -12.0, end_ms: 7500 }),
             out_glide: Some(Glide { window: w(3000, 5000), to: 0.95 }),
             ..nori()

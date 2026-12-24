@@ -105,6 +105,13 @@ pub struct Edge {
     /// measurement. A silent mono window uses u8::MAX.
     /// Empty for older analyses.
     pub bass_percent: Vec<u8>,
+    /// The levels of its middle, where voices and instruments are, and of its highs, each as `levels`: a song sticks out of
+    /// another in one of them long before it is the louder one. Empty for older analyses.
+    pub mids: Vec<u8>,
+    pub highs: Vec<u8>,
+    /// The levels of its drums, its bass, its instruments and its singers, one behind the other, each as `levels`. Empty
+    /// until the beat model has listened to this end.
+    pub parts: Vec<u8>,
     /// How strongly each of the twelve notes sounds over the music's first or last [`Edge::HARMONY_MS`], a unit vector
     /// from C. Empty for older analyses.
     pub harmony: Vec<f32>,
@@ -116,6 +123,12 @@ impl Edge {
     pub const LEVEL_MS: i64 = 200;
     pub const HARMONY_MS: i64 = 24_000;
     pub const LEVELS: usize = (60_000 / Self::LEVEL_MS) as usize;
+
+    /// The levels of one of its [`Edge::parts`]; empty where nobody has listened for them.
+    pub fn part(&self, part: usize) -> &[u8] {
+        let n = self.parts.len() / 4;
+        &self.parts[part * n..(part + 1) * n]
+    }
 }
 
 /// A lead vocal in song time, with an exclusive end.
@@ -407,6 +420,9 @@ pub enum Part {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HeldBack {
     pub part: Part,
+    /// All of the song is heard until here: a singer who has not begun yet is not looked for, and nothing taken for one.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub from_ms: i64,
     pub at_ms: i64,
     pub db: f32,
 }
@@ -896,6 +912,7 @@ impl TransitionPlan {
             at(&mut h.len_ms);
         }
         if let Some(d) = self.held_back.as_mut() {
+            at(&mut d.from_ms);
             at(&mut d.at_ms);
         }
         if let Some(d) = self.singer_stays.as_mut() {
@@ -1097,19 +1114,18 @@ impl TransitionPlan {
     /// loop, the first time ([`TransitionPlan::in_song_ms`] inverted).
     pub fn wall_of_in_song(&self, song_ms: f64) -> f64 {
         let looped = self.in_loop.filter(|l| song_ms >= l.ms as f64 * self.tempo_ratio).map_or(0.0, |_| self.repeats_ms() as f64 * self.tempo_ratio);
-        let played = song_ms + looped;
-        // No later than at its slowest all along.
-        let slowest = self.in_rates.iter().map(|r| r.speed).fold(self.tempo_ratio.min(1.0), f64::min).max(0.01);
-        let (mut lo, mut hi) = (0.0, self.in_delay_ms.max(0) as f64 + played.max(0.0) / slowest + 1.0);
-        for _ in 0..48 {
-            let mid = (lo + hi) / 2.0;
-            if self.in_played_ms(mid) < played {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+        self.wall_of_in_played(song_ms + looped)
+    }
+
+    /// [`TransitionPlan::in_played_ms`] inverted.
+    fn wall_of_in_played(&self, played_ms: f64) -> f64 {
+        if played_ms <= 0.0 {
+            return 0.0;
         }
-        (lo + hi) / 2.0
+        let (from, len) = self.glide();
+        let glide = [Rate { at_ms: from, speed: self.tempo_ratio }, Rate { at_ms: from + len, speed: 1.0 }];
+        let rates = if self.in_rates.is_empty() { &glide[..] } else { &self.in_rates[..] };
+        time_played(rates, played_ms + played(rates, self.in_delay_ms.max(0) as f64))
     }
 
     /// The transition time at which the outgoing song's `song_ms` past `out_start_ms` is heard
@@ -1119,16 +1135,17 @@ impl TransitionPlan {
         if song_ms <= 0.0 {
             return song_ms;
         }
-        let (mut lo, mut hi) = (0.0, 2.0 * song_ms + 1.0);
-        for _ in 0..48 {
-            let mid = (lo + hi) / 2.0;
-            if self.out_song_ms(mid) < song_ms {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+        if !self.out_rates.is_empty() {
+            return time_played(&self.out_rates, song_ms);
         }
-        (lo + hi) / 2.0
+        match (self.bend, self.out_glide) {
+            (Some(_), _) if self.tempo_ratio > 0.0 => self.wall_of_in_played(song_ms * self.tempo_ratio),
+            (None, Some(g)) => {
+                let (a, b) = (g.window.start_ms as f64, g.window.end_ms.max(g.window.start_ms) as f64);
+                time_played(&[Rate { at_ms: a, speed: 1.0 }, Rate { at_ms: b, speed: g.to }], song_ms)
+            }
+            _ => song_ms,
+        }
     }
 
     /// Outgoing song time heard `t_ms` into the transition, past its start: what [`Self::out_song_ms`] reads, through
@@ -1240,6 +1257,29 @@ fn played(rates: &[Rate], t_ms: f64) -> f64 {
     }
     let last = rates[rates.len() - 1];
     played + (t - last.at_ms.max(0.0)).max(0.0) * last.speed
+}
+
+/// When `rates` have played `song_ms`: [`played`] inverted, each piece solved for its moment. Beats are looked up this way
+/// by the hundred for every mix that is weighed.
+fn time_played(rates: &[Rate], song_ms: f64) -> f64 {
+    let still = |speed: f64| speed.max(1e-6);
+    let before = rates[0].at_ms.max(0.0) * rates[0].speed;
+    if song_ms <= before {
+        return song_ms / still(rates[0].speed);
+    }
+    let mut left = song_ms - before;
+    for w in rates.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b.at_ms - a.at_ms).max(0.0);
+        let piece = len * (a.speed + b.speed) / 2.0;
+        if left <= piece && len > 0.0 {
+            let gains = (b.speed - a.speed) / len;
+            return a.at_ms + 2.0 * left / still(a.speed + (a.speed * a.speed + 2.0 * gains * left).max(0.0).sqrt());
+        }
+        left -= piece;
+    }
+    let last = rates[rates.len() - 1];
+    last.at_ms.max(0.0) + left / still(last.speed)
 }
 
 #[cfg(test)]
