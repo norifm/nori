@@ -13612,7 +13612,9 @@ export component AppWindow inherits Window {
     // A shelf shown whole (Show all): its cards as they have come, whether more follow, and more asked for.
     in property <[Card]> shelf-cards;
     in property <bool> shelf-more;
+    in property <bool> albums-more;
     callback shelf-more-asked();
+    callback albums-more-asked();
     // Song `i` of Home's shelf `shelf`: `how` -1 plays the shelf's songs from it, else a line of its menu
     // (`SongGo::kind`), whose lines `home-song-menu` gives.
     callback home-song(int, int, int);
@@ -15039,8 +15041,14 @@ export component AppWindow inherits Window {
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
-                        more: root.view == View.shelf && root.shelf-more;
-                        near-end => { root.shelf-more-asked(); }
+                        more: (root.view == View.shelf && root.shelf-more) || (root.view == View.albums && root.albums-more);
+                        near-end => {
+                            if root.view == View.albums {
+                                root.albums-more-asked();
+                            } else {
+                                root.shelf-more-asked();
+                            }
+                        }
                         rev: root.covers-rev;
                         art(a, s, r) => { return root.art(a, s, r); }
                         // A shelf's cards open as what each is (a source's feed mixes kinds).

@@ -168,11 +168,11 @@ pub enum Cmd {
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
     /// Makes a playlist called `name` of what `picks` chose for `list`, following `link` if it came from one.
-    ImportPlaylist { name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportPlaylist { serial: u32, name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the imported `playlist` again from its link.
     SyncPlaylist(nori_core::Playlist),
     /// The songs a sync of `playlist` asked about, answered with `picks`.
-    ImportAnswer { playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportAnswer { serial: u32, playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the public Spotify playlist or album a link names, for import `serial`.
     ImportLink { serial: u32, link: String },
     /// Reads the lists of the playlist file at a path.
@@ -2846,6 +2846,8 @@ pub struct App {
     pub pages: Vec<Page>,
     /// Counts the imports opened: an answer for one no longer shown is dropped.
     pub(crate) import_serial: u32,
+    /// The import whose playlist is being made.
+    import_sending: Option<u32>,
     pub focus: Focus,
     pub home: Home,
     pub library: Library,
@@ -3514,6 +3516,7 @@ impl App {
     }
 
     pub(crate) fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, String>) {
+        let mut failed = None;
         let Some(Page::Import { review, started, left, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)) else { return };
         let next = match (page, review) {
             (Ok(page), Load::Ready(r)) => {
@@ -3521,13 +3524,18 @@ impl App {
                 *left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, started.elapsed().as_millis() as u64);
                 page.next.map(|next| Cmd::ImportMatch { serial, songs: r.list.songs.clone(), from: next })
             }
-            (Err(e), review) => {
-                *review = Load::Failed(e);
+            // What was found and chosen stays.
+            (Err(e), Load::Ready(r)) => {
+                r.cut_short();
+                failed = Some(e);
                 None
             }
             _ => None,
         };
         self.cmds.extend(next);
+        if let Some(e) = failed {
+            self.say(e, true);
+        }
         self.dirty = true;
     }
 
@@ -3590,20 +3598,37 @@ impl App {
     /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with;
     /// the songs a sync asked about are answered with those chosen.
     fn import_create(&mut self) {
-        let Some(Page::Import { review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        let Some(Page::Import { serial, review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        if self.import_sending == Some(*serial) {
+            return;
+        }
         if let ImportTo::Missed { playlist, asked } = to {
-            self.cmds.push(Cmd::ImportAnswer { playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
-            self.back();
+            self.import_sending = Some(*serial);
+            self.cmds.push(Cmd::ImportAnswer { serial: *serial, playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
         } else if r.ready() {
             self.overlay = Some(Overlay::Input { title: crate::text::new_playlist().into(), text: crate::text::import_name(&r.list), secret: false, target: Target::ImportName });
         }
     }
 
-    /// The import made a playlist named `name` of the songs chosen.
+    /// The import made a playlist named `name` of the songs chosen; its page goes once that is done
+    /// ([`App::import_made`]).
     fn import_named(&mut self, name: String) {
-        let Some(Page::Import { review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
-        self.cmds.push(Cmd::ImportPlaylist { name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
-        self.back();
+        let Some(Page::Import { serial, review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
+        self.import_sending = Some(*serial);
+        self.cmds.push(Cmd::ImportPlaylist { serial: *serial, name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
+    }
+
+    /// Import `serial` was made a playlist, or its songs added to one: its page goes. Failed (not `made`), it
+    /// stays with every song chosen.
+    fn import_made(&mut self, serial: u32, made: bool) {
+        self.import_sending = self.import_sending.filter(|s| *s != serial);
+        let Some(at) = self.pages.iter().rposition(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)).filter(|_| made) else { return };
+        if at + 1 == self.pages.len() {
+            self.back();
+        } else {
+            self.pages.remove(at);
+        }
+        self.dirty = true;
     }
 
     /// What a nori link names is shown: its album or playlist where the open profile's library has it,
@@ -3871,6 +3896,7 @@ impl App {
                 self.cmds.extend(shown.into_iter().map(Cmd::Load));
             }
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportMade(serial, made) => self.import_made(serial, made),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
             Msg::Cast(c) => self.update_devices(|d| d.cast = c),
@@ -4199,7 +4225,11 @@ impl App {
                 self.home.mixes = tiles;
                 self.home.settle(true);
             }
-            (Req::Home, Err(e)) => self.home.shelves.fail(e),
+            // Its shelves come empty first: with nothing on them, the page says why.
+            (Req::Home, Err(e)) => match self.home.shelves.ready() {
+                Some(rows) if rows.iter().flatten().any(|s| !s.items.is_empty()) => {}
+                _ => self.home.shelves = Load::Failed(e),
+            },
             // The Library's Albums, Artists and Songs lists, and those of the genre's or the decade's page asking.
             (req @ (Req::Albums { .. } | Req::Artists | Req::Songs { .. } | Req::LibraryFacets { .. }), r) => {
                 let orders = self.library.orders();

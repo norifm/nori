@@ -93,6 +93,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>),
     /// The songs found for the page of import `serial` from the given place on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>),
+    /// An import was made a playlist, or its songs added to one: what is said and changed, if anything.
+    ImportMade(u32, Result<Option<(String, PlaylistChange)>, nori_core::transport::NetError>),
     /// What syncing the imported playlist did (`Handle::playlist_import_update`).
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
     /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.

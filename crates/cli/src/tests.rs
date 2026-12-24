@@ -5879,7 +5879,7 @@ fn jazz_page(summary: Option<nori_core::browse::ScopeSummary>) -> Box<crate::app
 
 /// What Jazz's lists hold: two albums, two artists, four songs.
 fn jazz_summary() -> nori_core::browse::ScopeSummary {
-    nori_core::browse::ScopeSummary { albums: 2, artists: 2, songs: 4, covers: Vec::new() }
+    nori_core::browse::ScopeSummary { albums: 2, artists: 2, songs: 4, ..Default::default() }
 }
 
 /// `req` as Jazz's page asks the Library's read, its genre locked in.
@@ -7383,7 +7383,10 @@ fn an_import_is_reviewed_before_its_playlist_is_made() {
     }
     key(&mut a, KeyCode::Enter);
     let picks = vec![ImportPick::Found { song: one }, ImportPick::Found { song: two }];
-    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { name: "Road trip 2".into(), link: None, list, picks }));
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { serial, name: "Road trip 2".into(), link: None, list, picks }));
+    a.handle(Msg::ImportMade(serial, false));
+    assert!(draw(&mut a, 120, 30).contains("2 of 2 found"), "not made: the songs chosen stay");
+    a.handle(Msg::ImportMade(serial, true));
     assert!(a.page().is_none(), "back where the import began");
 }
 
@@ -7402,7 +7405,9 @@ fn a_sync_says_what_changed_and_asks_about_songs_not_found() {
     assert!(s.contains("2 added · 1 removed") && s.contains("Gone · Band") && s.contains("Not found") && s.contains("Done"), "{s}");
     let done = hit_rect(&a, Hit::Button(Button::CreateImport));
     click(&mut a, done.x, done.y);
-    assert_eq!(a.cmds.last(), Some(&Cmd::ImportAnswer { playlist: pl, asked, picks: vec![ImportPick::Missing] }));
+    let Some(Cmd::ImportAnswer { serial, playlist, asked: answered, picks }) = a.cmds.last().cloned() else { panic!("{:?}", a.cmds) };
+    assert_eq!((playlist, answered, picks), (pl, asked, vec![ImportPick::Missing]));
+    a.handle(Msg::ImportMade(serial, true));
     assert!(a.page().is_none(), "back on the playlist");
 }
 

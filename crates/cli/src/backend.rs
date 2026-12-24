@@ -67,6 +67,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
     /// The songs found for the page of import `.0` from `.1` on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, String>),
+    /// Whether an import was made a playlist, or its songs added to one.
+    ImportMade(u32, bool),
     /// The lists of a picked file.
     ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
     /// What may stand in for row `.1` of import `.0`.
@@ -202,6 +204,7 @@ impl Msg {
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
             Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
             Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
+            Msg::ImportMade(serial, made) => format!("import {serial} made: {made}"),
             Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::Indexed(text) => format!("indexed: {text}"),

@@ -425,13 +425,15 @@ impl Handle {
                 }),
                 Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.home_playlists(v, take))) } else { None }),
             },
-            PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
-                Ok(_) => match self.core.mix_page(id) {
+            PageAsk::Mix(id) => {
+                let ready = || each(match self.core.mix_page(id.clone()) {
                     MixLookup::Ready { sheet } => Ok(PageGot::Mix(Box::new(sheet))),
                     MixLookup::NotDrawn | MixLookup::Unknown => Err(PageFailed::EmptyMix),
-                },
-                Err(e) => Err(PageFailed::Net(e)),
-            }),
+                });
+                if let Err(e) = block_on(self.client.mix_each(id.clone(), ready)) {
+                    each(Err(PageFailed::Net(e)));
+                }
+            }
         }
     }
 
