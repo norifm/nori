@@ -20,16 +20,18 @@ const BAND_GOES_MS: i64 = 60;
 /// How loud a band is over its first bars to sing over, against the outgoing song in as many bars before, dB.
 const BAND_DB: f32 = -4.0;
 const LANDED_BARS: f64 = 2.0;
+/// How long the last word is let go over at least.
+const LAST_FADE_MS: i64 = 150;
 /// How well the notes of both ends go together at least for one to be sung over the other ([`harmony_fit`]).
 const SUNG_OVER_FIT: f64 = 0.15;
 
 /// `p` with one singer over the other song's band, where the two songs allow it.
-pub(super) fn sung_over(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings) -> Option<TransitionPlan> {
+pub(super) fn sung_over(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Option<TransitionPlan> {
     if s.style != MixStyle::Dj || !holds_singers(s) || !p.kind.beat_matched() || p.out_loop.is_some() || p.roll.is_some() || p.brake.is_some() {
         return None;
     }
     let (mut carried, mut teased) = (p.clone(), p.clone());
-    if carry_singer(&mut carried, a, b).is_ok() { Some(carried) } else { tease_singer(&mut teased, a, b).is_ok().then_some(teased) }
+    if carry_singer(&mut carried, a, b, room, s).is_ok() { Some(carried) } else { tease_singer(&mut teased, a, b).is_ok().then_some(teased) }
 }
 
 /// Whether `p` is one of those already.
@@ -49,7 +51,7 @@ fn band_lands(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, lands: f
     let Some((before, after)) = bridge::levels_at(p, a, b, lands as i64, (LANDED_BARS * bar) as i64) else {
         return bars.iter().map(|x| x.level_db).sum::<f32>() / bars.len() as f32 >= BAND_DB;
     };
-    after - before >= BAND_DB
+    after + loudness_gap(a, b) - before >= BAND_DB
 }
 
 /// Whether one song can be sung over the other: their notes, `p`'s key shift counted, do not rub.
@@ -136,7 +138,7 @@ fn tease_singer(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) ->
 
 /// The old singer over the new beat: on the landing the old band goes and the new one is there, whole, and the line
 /// under way is sung to its end over it. The new singer waits for that.
-fn carry_singer(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Result<(), String> {
+fn carry_singer(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> Result<(), String> {
     let swap = p.bass_swap.ok_or("no swap")?;
     let lands = swap.at_ms + swap.len_ms;
     let bar = bar_ms(a);
@@ -152,14 +154,21 @@ fn carry_singer(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) ->
     if !in_tune(p, a, b) {
         return Err("out of tune".into());
     }
-    let end = last + LAST_WORD_MS + (0.5 * bar) as i64;
+    // Within the song, the longest mix and the stretch that keeps its tempo; past the song's end the whole mix would be
+    // squeezed off its beat.
+    let over = p.wall_of_out_heard((a.silence_end_ms - p.out_start_ms) as f64) as i64;
+    let end = (last + LAST_WORD_MS + (0.5 * bar) as i64).min(over);
+    if end < last + LAST_FADE_MS || end > (room.max_len + p.in_delay_ms).min(slows_at(p, room)) {
+        return Err("no room for the line".into());
+    }
     if end > p.duration_ms {
-        let mut longer = p.clone();
-        longer.lengthen(end);
-        *p = longer;
+        p.lengthen(end);
+        if p.in_key.is_some_and(|k| key_returns(p, f64::from(k.semitones), b, room.in_dur, s.style).is_none()) {
+            return Err("no way back from the key".into());
+        }
     }
     p.singer_stays = Some(SingerStays { at_ms: (lands - BAND_GOES_MS).max(0), len_ms: BAND_GOES_MS });
-    (p.out_fade_start_ms, p.out_fade_end_ms, p.out_tail) = (last + LAST_WORD_MS, end, None);
+    (p.out_fade_start_ms, p.out_fade_end_ms, p.out_tail) = ((last + LAST_WORD_MS).min(end - LAST_FADE_MS), end, None);
     // Nothing thins the singer, and the new band comes in whole.
     (p.low_pass, p.out_eq, p.in_eq, p.highs_in, p.fader_ride, p.mid_dip, p.vocal_duck) = (None, None, None, None, None, None, None);
     p.high_pass = p.high_pass.filter(|h| h.end_ms <= lands);

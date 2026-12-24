@@ -72,7 +72,13 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
             out *= held(swapped * (y / SWAP_HEARD).min(1.0));
             low_cut = (1.0 - swapped) * (x / SWAP_HEARD).min(1.0);
         }
-        if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
+        // A singer alone is a part of a song only.
+        if m.singer_stays.is_some_and(|s| ms >= s.at_ms) {
+            out *= ALONE;
+        }
+        if m.held_back.is_some_and(|d| d.part == Part::Band && ms < d.at_ms) {
+            inc *= ALONE;
+        } else if m.held_back.is_some_and(|d| d.part == Part::Drums && ms < d.at_ms) {
             inc *= held(low_cut) * held(1.0);
         } else {
             // The new bass can already lead while the vocal band is still
@@ -93,6 +99,9 @@ pub(super) fn takeover(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis)
     }
     (evidence > 1.5 * STEP as f64).then_some(best)
 }
+
+/// About how much of a song's power its singer is.
+const ALONE: f64 = 0.25;
 
 /// How far the band comes up out of a quiet pickup at a section
 /// marker. Require two seconds of music after it so an isolated

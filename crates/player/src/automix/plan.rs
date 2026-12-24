@@ -1462,8 +1462,8 @@ fn in_tune(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, duratio
     if !p.keep_pitch || !s.filter_effects || tail.tuning == 0.0 || head.tuning == 0.0 {
         return;
     }
-    let apart = f64::from(tail.tuning - head.tuning);
-    let off = apart - apart.round();
+    // Keys and notes are named against each song's own tuning: two in one key are this far apart, even past half a semitone.
+    let off = f64::from(tail.tuning - head.tuning);
     let semitones = p.in_key.map_or(0.0, |k| f64::from(k.semitones)) + off;
     if off.abs() < OUT_OF_TUNE {
         return;
@@ -1769,6 +1769,14 @@ fn finish_move(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&Tra
 
 fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
     moves::clear_lead(p, a, b, s);
+    // What follows weighs both songs whole: not for one of which only the singer or the band is heard.
+    if stems::is_sung_over(p) {
+        return;
+    }
+    if let Some(over) = stems::sung_over(p, a, b, room, s) {
+        *p = over;
+        return;
+    }
     // Two songs on one beat hold each other up: a room to fill a rest in one of them is a pulsing haze over both, and a
     // fader moved for it opens a hole in the mix.
     let alone = s.style == MixStyle::Smooth || !p.kind.beat_matched();
@@ -1783,13 +1791,6 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
             bridge::finish_room(p, a, b);
         }
         bridge::lift(p, a, b, s.style);
-        if stems::is_sung_over(p) {
-            return;
-        }
-        if let Some(over) = stems::sung_over(p, a, b, s) {
-            *p = over;
-            return;
-        }
         if s.style == MixStyle::Dj {
             bridge::swap_sooner(p, a, b);
             if p.kind.beat_matched() {
@@ -2941,7 +2942,7 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
         }
         match finish_window(a, b, room, s, &k, w, short_cause) {
             Ok(p) => {
-                let over = stems::sung_over(&p, a, b, s);
+                let over = stems::sung_over(&p, a, b, room, s);
                 let special = over.is_some();
                 let p = over.unwrap_or(p);
                 let shared = shared_s(w.landing, a, b, prof);
@@ -6063,14 +6064,14 @@ mod tests {
         assert_eq!(plan(Some(&a), Some(&near), 240_000, 240_000, &dj()).in_key, None);
     }
 
-    /// Two bands tuned apart are brought together the short way round, on top of a change of key; not where one has no
+    /// Two bands tuned apart are brought together, on top of a change of key; not where one has no
     /// tuning, nor by a hair, nor in a gentle mix.
     #[test]
     fn two_bands_tuned_apart_are_brought_together() {
         let tuned = |pitch: usize, tuning: f32| profiled(TrackAnalysis { key: camelot(pitch, false), key_confidence: 0.9, head: Some(Edge { tuning, ..Edge::default() }), tail: Some(Edge { tuning, ..Edge::default() }), ..track(128.0) }, band);
         let by = |a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings| plan(Some(a), Some(b), 240_000, 240_000, s).in_key.map(|k| (f64::from(k.semitones) * 100.0).round() as i32);
         assert_eq!(by(&tuned(0, 0.25), &tuned(0, -0.1), &dj()), Some(35));
-        assert_eq!(by(&tuned(0, 0.4), &tuned(0, -0.4), &dj()), Some(-20), "the short way round");
+        assert_eq!(by(&tuned(0, 0.4), &tuned(0, -0.4), &dj()), Some(80), "in one key, each by its own tuning");
         let keyed = by(&tuned(0, 0.01), &tuned(6, 0.01), &dj()).expect("a change of key");
         assert_eq!(by(&tuned(0, 0.31), &tuned(6, 0.01), &dj()), Some(keyed + 30));
         assert_eq!(by(&tuned(0, 0.3), &tuned(0, 0.0), &dj()), None, "no tuning to go by");
@@ -7557,6 +7558,14 @@ mod tests {
         assert_eq!(moves::lead_overlap(&p, &a, &b), 0.0);
         assert!(plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).singer_stays.is_none());
         assert!(plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { filter_effects: false, ..dj() }).singer_stays.is_none());
+        // Sung to the end of the file, with no more of it than there is; and no longer than a mix may be.
+        for (sung_to, most_s) in [(239_300, 40.0), (239_800, 40.0), (240_000, 40.0), (238_000, 14.0)] {
+            let a = sung_bars(TrackAnalysis { vocal_end_ms: sung_to, silence_end_ms: 240_000, ..a.clone() });
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: most_s, ..dj() });
+            assert!(p.out_start_ms as f64 + p.out_heard_ms(p.out_heard_until_ms()) <= 240_050.0, "{sung_to}: {p:?}");
+            assert!((p.duration_ms - p.in_delay_ms) as f32 <= most_s * 1_000.0 + 50.0, "{sung_to}: {p:?}");
+            assert!(p.out_fade_end_ms <= p.duration_ms && p.out_fade_start_ms < p.out_fade_end_ms, "{sung_to}: {p:?}");
+        }
     }
 
     /// The other way round: a song that sings from its start, after one that has sung its last, comes in with its singer

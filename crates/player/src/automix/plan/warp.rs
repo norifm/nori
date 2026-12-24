@@ -512,7 +512,7 @@ fn lateness(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Vec<Pai
         .map(|x| (p.wall_of_in_song((x.at_ms - p.in_start_ms) as f64), hit(x, &b.intro_bars)))
         .filter(|x| heard.contains(&x.0))
         .collect();
-    let beat = 60_000.0 / b.bpm.max(1.0) / p.tempo_ratio;
+    let Some(beat) = beat_between(&b.intro_beats).map(|ms| ms / p.tempo_ratio) else { return Vec::new() };
     let near: Vec<Pair> = news.iter()
         .filter_map(|&(at, sure)| {
             let old = olds.iter().min_by(|x, y| (at - x.0).abs().total_cmp(&(at - y.0).abs()))?;
@@ -521,6 +521,13 @@ fn lateness(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Vec<Pai
         .filter(|x| x.song.abs() <= FOLLOWED_BEATS * beat)
         .collect();
     if near.len() * 3 >= news.len() { near } else { Vec::new() }
+}
+
+/// The usual time from one of `beats` to the next, ms.
+fn beat_between(beats: &[Beat]) -> Option<f64> {
+    let mut gaps: Vec<i64> = beats.windows(2).map(|w| w[1].at_ms - w[0].at_ms).filter(|&ms| ms > 0).collect();
+    gaps.sort_unstable();
+    gaps.get(gaps.len() / 2).map(|&ms| ms as f64)
 }
 
 /// How far from its partner a beat is still taken for it.
@@ -572,7 +579,8 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     if let Some(x) = q.bend.take() {
         q.out_rates = vec![Rate { at_ms: x.start_ms as f64, speed: 1.0 }, Rate { at_ms: x.end_ms as f64, speed: 1.0 / p.tempo_ratio }];
     }
-    (q.tempo_ramp_beats, q.tempo_ramp_ms) = (0, 0);
+    // What is left of it where the rates are not played, for a stream shorter than planned.
+    q.tempo_ramp_ms = p.bend.map_or(p.tempo_ramp_ms, |x| (x.end_ms - x.start_ms).max(0));
     let wanted: Vec<Pair> = late.iter().map(|x| Pair { song: p.in_song_ms(x.at) + x.song * p.in_ratio_at(x.at), ..*x }).collect();
     let start = p.in_start_ms as f64 + wanted[0].song - p.tempo_ratio * (wanted[0].at - p.in_delay_ms as f64).max(0.0);
     if start < 0.0 {
@@ -581,7 +589,7 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     q.in_start_ms = start.max(0.0).round() as i64;
     let shift = (q.in_start_ms - p.in_start_ms) as f64;
     let wanted: Vec<Pair> = wanted.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
-    let beat = 60_000.0 / b.bpm.max(1.0);
+    let beat = beat_between(&b.intro_beats)?;
     let mut knots = rates(&wanted, p.tempo_ratio, beat, FAR_TEMPO_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
     let last = late[late.len() - 1].at;
     knots.retain(|k| k.at_ms <= last);
