@@ -150,17 +150,14 @@ final class Services: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
             art = (song.cover, nil)
             let id = song.cover
             Task {
-                let found = await Covers.load(id, px: 1000)
-                guard art.id == id else { return }
-                guard let image = found else {
-                    // Asked for again some seconds on: the network was away, or the server.
-                    try? await Task.sleep(for: .seconds(15))
-                    if art.id == id, art.image == nil {
-                        art.id = ""
-                        show(Nori.shared.now)
-                    }
-                    return
+                var found = await Covers.load(id, px: 1000)
+                // Asked for again twice: the network was away, or the server.
+                for wait in [15, 120] where found == nil {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard art.id == id else { return }
+                    found = await Covers.load(id, px: 1000)
                 }
+                guard art.id == id, let image = found else { return }
                 art.image = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 show(Nori.shared.now)
             }

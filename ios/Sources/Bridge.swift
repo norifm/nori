@@ -186,9 +186,12 @@ final class Core {
 
     /// Stops listening for a page's answers.
     func forget(_ token: UInt64) {
-        pages[token] = nil
+        mute(token)
         nori_ios_forget(token)
     }
+
+    /// Stops listening for a page's answers; the rows it has still play.
+    func mute(_ token: UInt64) { pages[token] = nil }
 
     /// Cover `id` at `px`: `done` gets the picture the core picks to stand in while it comes (`standIn`),
     /// then the cover's own, or nil; one kept in memory comes before this returns.

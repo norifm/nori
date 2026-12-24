@@ -9,6 +9,7 @@
 // whenever its hardware side changes. Every unit operation holds
 // `lock`: the engine's thread, the notifications and the property listener all reach it.
 
+#include <stdatomic.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #include <mach/mach_time.h>
@@ -22,6 +23,8 @@ static id interruptObserver;
 static id resetObserver;
 static uint32_t openChannels = 2;
 static BOOL playing = NO;
+/// Another app or a call has the session, as far as iOS said: its end is not always said.
+static atomic_bool interrupted = false;
 /// The rate Rust writes at; the unit's input side.
 static double clientRate = 0;
 /// The unit's output side when it was built.
@@ -136,6 +139,7 @@ static void watch(void) {
     }];
     resetObserver = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:session queue:nil usingBlock:^(NSNotification *n) {
         (void)n;
+        interrupted = false;
         @synchronized(lock) {
             dispose_unit();
         }
@@ -254,6 +258,7 @@ int nori_audio_open(uint32_t rate, uint32_t channels, uint32_t io_ms, NoriGrant 
         put_err(err, err_len, e.localizedDescription);
         return 1;
     }
+    interrupted = false;
     openChannels = channels ? channels : 2;
     clientRate = rate ? (double)rate : session.sampleRate;
     if (make_unit(openChannels, err, err_len) != 0) {
@@ -277,6 +282,7 @@ int nori_audio_start(char *err, uint32_t err_len) {
         put_err(err, err_len, e.localizedDescription);
         return 1;
     }
+    interrupted = false;
     OSStatus st = AudioOutputUnitStart(unit);
     if (st != noErr) {
         put_err(err, err_len, [NSString stringWithFormat:@"the output would not start (%d)", (int)st]);

@@ -8,6 +8,8 @@ class PageController: TablePage {
     var arg: String
     private let given: [Section]?
     private(set) var token: UInt64 = 0
+    /// The read whose rows show.
+    private var listed: UInt64 = 0
     /// The list the rows shown were kept as (`list` of their answer): the rows' taps and menus name their
     /// songs by it, so an answer that comes later never moves a tap to another song.
     private(set) var list: UInt64 = 0
@@ -157,7 +159,7 @@ class PageController: TablePage {
     }
 
     deinit {
-        if token != 0 { Core.shared.forget(token) }
+        for read in Set([token, listed]) where read != 0 { Core.shared.forget(read) }
     }
 
     /// An answer came while the list was pulled down to refresh.
@@ -182,8 +184,8 @@ class PageController: TablePage {
 
     /// An edit retires the previous answer and its callback before the next read's typing delay.
     func clearAnswer() {
-        if token != 0 { Core.shared.forget(token) }
-        token = 0
+        for read in Set([token, listed]) where read != 0 { Core.shared.forget(read) }
+        (token, listed) = (0, 0)
         answer = nil
         list = 0
         more = false
@@ -298,7 +300,8 @@ class PageController: TablePage {
         if let given {
             return took(PageAnswer(sections: given), appending: false)
         }
-        if token != 0 { Core.shared.forget(token) }
+        // The rows shown stay the last read's until another's take their place: a tap plays from it.
+        if token != 0 { if token == listed { Core.shared.mute(token) } else { Core.shared.forget(token) } }
         stale = false
         waitsShown = libraryWaits
         guard Core.shared.isOpen else {
@@ -347,10 +350,17 @@ class PageController: TablePage {
                     self?.reload()
                 }))
                 failed = true
+            } else {
+                // What shows of a list may not be all of it: its end asks again.
+                more = true
             }
             return
         }
         failed = false
+        if !appending, listed != token {
+            if listed != 0 { Core.shared.forget(listed) }
+            listed = token
+        }
         more = a.raw["more"] as? Bool ?? false
         if appending {
             // A next page with nothing in it (the list ended at a page's edge) leaves what is shown.

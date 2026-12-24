@@ -375,9 +375,12 @@ final class Nori {
     }
 
     func forget(_ token: UInt64) {
-        pages[token] = nil
+        mute(token)
         nori_ios_forget(token)
     }
+
+    /// Stops listening for a page's answers; the rows it has still play.
+    func mute(_ token: UInt64) { pages[token] = nil }
 
     // MARK: saying
 

@@ -80,8 +80,8 @@ final class PageModel {
     }
 
     deinit {
-        let t = token
-        if t != 0 { Task { @MainActor in Nori.shared.forget(t) } }
+        let read = Set([token, listed]).subtracting([0])
+        if !read.isEmpty { Task { @MainActor in read.forEach(Nori.shared.forget) } }
     }
 
     var kind: Int32 { ref.kind }
@@ -96,7 +96,7 @@ final class PageModel {
 
     func reload() {
         guard Nori.shared.stage == .open else { return }
-        if token != 0 { Nori.shared.forget(token) }
+        letGo()
         // What its sources narrow Home by is theirs to answer.
         if kind == NORI_PAGE_HOME, Setting.offline { arg = "" }
         waits = PageModel.library.contains(kind) && !(kind == NORI_PAGE_HOME && Setting.offline) ? nori_ios_library_waits() : 0
@@ -111,10 +111,25 @@ final class PageModel {
         Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token) { [weak self] in self?.took($0) }
     }
 
+    /// The read whose rows show: it stays until another's take their place, as a tap plays from it.
+    @ObservationIgnored private var listed: UInt64 = 0
+
+    /// Another read is about to start.
+    private func letGo() {
+        guard token != 0 else { return }
+        if token == listed { Nori.shared.mute(token) } else { Nori.shared.forget(token) }
+    }
+
+    /// The rows are of the read `token` from now on.
+    private func lists() {
+        if listed != 0, listed != token { Nori.shared.forget(listed) }
+        listed = token
+    }
+
     /// The search field changed: what the index has for `arg` comes first, if anything.
     func typed() {
         guard Nori.shared.stage == .open else { return }
-        if token != 0 { Nori.shared.forget(token) }
+        letGo()
         token = Nori.shared.token()
         Nori.shared.typed(arg, token: token) { [weak self] in self?.took($0) }
     }
@@ -170,7 +185,8 @@ final class PageModel {
 
     func clear() {
         if token != 0 { Nori.shared.forget(token) }
-        (token, list, more, answered) = (0, 0, false, false)
+        if listed != 0, listed != token { Nori.shared.forget(listed) }
+        (token, listed, list, more, answered) = (0, 0, 0, false, false)
         (sections, raw, head, failure) = ([], [:], [:], nil)
     }
 
@@ -229,11 +245,13 @@ final class PageModel {
         defer { finish() }
         guard a.raw["closed"] == nil else { return }
         if let code = a.error {
-            if sections.isEmpty { failure = Say.pageFailure(code, a.detail) }
+            // What shows of a list may not be all of it: its end asks again.
+            if sections.isEmpty { failure = Say.pageFailure(code, a.detail) } else { more = true }
             return
         }
         failure = nil
         extended = false
+        lists()
         let put = {
             self.sections = a.sections.filter { !$0.items.isEmpty }
             self.head = a.head
