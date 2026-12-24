@@ -1206,26 +1206,7 @@ impl Matched {
 
     fn finished(&self, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> TransitionPlan {
         let mut p = self.plan.clone();
-        // What is left of the old song goes down slowly to its own end, not to a murmur at once.
-        if let Some(tail) = p.out_tail.filter(|_| s.style == MixStyle::Dj) {
-            let sung = |t: i64| sings_after(a, p.out_start_ms as f64 + p.out_heard_ms(t as f64)) && sings_before(b, p.in_start_ms as f64 + p.in_song_ms(tail.end_ms as f64));
-            let bars = if sung(p.out_fade_end_ms) { LET_GO_BARS.0 } else { LET_GO_BARS.1 };
-            // No further than its beats are known to hold: two grooves apart are for a murmur only.
-            let kept = beats_hold(&p, a, b);
-            let holds = if kept == i64::MAX { tail.end_ms } else { p.wall_of_out_heard((kept - p.out_start_ms) as f64) as i64 };
-            let holds = holds.min(slows_at(&p, room));
-            let end = tail.end_ms.min(p.out_fade_end_ms + (bars * bar_ms(a)).round() as i64);
-            if end <= holds && end > p.out_fade_end_ms {
-                p.out_tail = None;
-                p.out_fade_end_ms = end;
-            } else {
-                // Never at once, though.
-                p.out_fade_end_ms = p.out_fade_end_ms.max(p.out_fade_start_ms + bar_ms(a).round() as i64).min(tail.end_ms);
-            }
-        }
-        finish_mix(&mut p, a, b, room, s);
-        soften(&mut p);
-        p.takeover_ms = bridge::takeover(&p, a, b);
+        finish_matched(&mut p, a, b, room, s);
         p
     }
 }
@@ -1400,9 +1381,7 @@ fn matched_pair(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
         if s.filter_effects && bridge::spent_lock(p, a, b) {
             return Err("the ending has faded below the incoming beat".into());
         }
-        finish_line(p, a, b, room);
-        play_out(p, a, Some(b), room, s);
-        voice_faders(p, a, b, s);
+        end_lines(p, a, b, room, s);
         Ok(m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
@@ -1607,18 +1586,26 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
                 found = Some(Matched { worth: m.worth - cost, plan, ..m });
             }
         }
-        match (found, poor) {
-            (Some(m), Some(own)) if own.worth >= m.worth => return own.finished(a, b, room, s),
-            (None, Some(own)) => return own.finished(a, b, room, s),
+        let mixed = match (found, poor) {
+            (Some(m), Some(own)) if own.worth >= m.worth => Some(own.finished(a, b, room, s)),
+            (None, Some(own)) => Some(own.finished(a, b, room, s)),
             (Some(mut m), _) => {
                 *worth = Some(m.worth);
                 m.plan.reason += ", mixed all the same";
                 if !why_not.is_empty() {
                     m.plan.reason += &format!(" ({why_not})");
                 }
-                return m.plan;
+                Some(m.plan)
             }
-            (None, None) => {}
+            (None, None) => None,
+        };
+        if let Some(mix) = mixed {
+            let bent = bent_pct(&mix);
+            let switched = (bent > FAR_BEND_PCT).then(|| {
+                let why_not = format!("one beat would bend them {bent:.0} %");
+                clean_switch(&Pair { a, b: Some(b), room, s, why_not: &why_not, by_beats })
+            });
+            return switched.flatten().unwrap_or(mix);
         }
     }
     if a.is_none() && b.is_none() {
@@ -1703,6 +1690,39 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     p
 }
 
+/// How far the further moved of the two songs is from its own tempo in a mix on one beat, percent.
+fn bent_pct(p: &TransitionPlan) -> f64 {
+    let old = p.out_glide.map_or(1.0, |g| g.to);
+    100.0 * (p.in_ratio_at(0.0) - 1.0).abs().max((old - 1.0).abs())
+}
+
+/// Bent further than this, two songs are no longer liked on one beat: of rated mixes 60 % were good up to it and 19 % past
+/// it. DJs hardly do it either: of 23,000 transitions in real sets the songs share no bar at all from a gap of 15 % on.
+const FAR_BEND_PCT: f64 = 16.0;
+
+/// What a DJ does instead: the old song left whole at the end of a phrase, and the next one hits on that beat. None where the
+/// next song has no such moment.
+fn clean_switch(p: &Pair) -> Option<TransitionPlan> {
+    let (a, b, room, s) = (p.a, p.b?, p.room, p.s);
+    let ear = ear::Ear::of(a, b);
+    let made = moves::switches(p).into_iter().filter(|m| m.worth > CLEAN_LEAST).map(|m| {
+        let mut p = m.plan;
+        moves::pre_roll(&mut p, b);
+        bridge::lead_pickup(&mut p, a, b, room);
+        finish_move(&mut p, Some(a), Some(b), room, s);
+        (m.worth - ear.as_ref().map_or(0.0, |ear| CLEAN_HEARD * ear.hear(&p).cost()), p)
+    });
+    let mut p = made.max_by(|x, y| x.0.total_cmp(&y.0))?.1;
+    soften(&mut p);
+    p.takeover_ms = bridge::takeover(&p, a, b);
+    Some(p)
+}
+
+/// The least a switch is worth to be taken over a mix that bends too far.
+const CLEAN_LEAST: f64 = 0.6;
+/// What how a switch is heard counts against that.
+const CLEAN_HEARD: f64 = 0.2;
+
 /// The same moves a few bars sooner where they sink, for a song whose ending dies before the next one is up. Whole
 /// bars of it, so what lands on its downbeats still does.
 fn leave_sooner(candidates: &mut Vec<Move>, a: &TrackAnalysis, b: &TrackAnalysis, room: Room) {
@@ -1752,6 +1772,31 @@ fn soften(p: &mut TransitionPlan) {
     }
 }
 
+/// A mix on the beat made ready to play. Seconds of the next song's singing that are not heard for it.
+fn finish_matched(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> f64 {
+    // What is left of the old song goes down slowly to its own end, not to a murmur at once.
+    if let Some(tail) = p.out_tail.filter(|_| s.style == MixStyle::Dj) {
+        let sung = |t: i64| sings_after(a, p.out_start_ms as f64 + p.out_heard_ms(t as f64)) && sings_before(b, p.in_start_ms as f64 + p.in_song_ms(tail.end_ms as f64));
+        let bars = if sung(p.out_fade_end_ms) { LET_GO_BARS.0 } else { LET_GO_BARS.1 };
+        // No further than its beats are known to hold: two grooves apart are for a murmur only.
+        let kept = beats_hold(p, a, b);
+        let holds = if kept == i64::MAX { tail.end_ms } else { p.wall_of_out_heard((kept - p.out_start_ms) as f64) as i64 };
+        let holds = holds.min(slows_at(p, room));
+        let end = tail.end_ms.min(p.out_fade_end_ms + (bars * bar_ms(a)).round() as i64);
+        if end <= holds && end > p.out_fade_end_ms {
+            p.out_tail = None;
+            p.out_fade_end_ms = end;
+        } else {
+            // Never at once, though.
+            p.out_fade_end_ms = p.out_fade_end_ms.max(p.out_fade_start_ms + bar_ms(a).round() as i64).min(tail.end_ms);
+        }
+    }
+    let unheard = finish_mix(p, a, b, room, s);
+    soften(p);
+    p.takeover_ms = bridge::takeover(p, a, b);
+    unheard
+}
+
 /// A scored move made ready to play: its ending played out, the voices' faders, the lead cleared and the levels
 /// bridged. A beat-matched one comes with the first two done.
 fn finish_move(p: &mut TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, room: Room, s: &AutoMixSettings) {
@@ -1794,18 +1839,74 @@ fn finish_mix(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room
 /// one singer at a time, the next song from under the old one. Seconds of the next song's singing not heard for it.
 fn polish(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) -> f64 {
     bridge::swap_sooner(p, a, b);
-    let mut unheard = 0.0;
-    if p.kind.beat_matched() {
-        let_go_slowly(p, a, b, room, s);
+    if !p.kind.beat_matched() {
+        surface(p, a, b);
+        return 0.0;
+    }
+    let_go_slowly(p, a, b, room, s);
+    let holds = holds_singers(s);
+    let Some(ear) = ear::Ear::of(a, b) else {
         // Up to the last word at full level, which the easing then turns down.
-        unheard = if holds_singers(s) { bridge::hold_singer(p, a, b) } else { 0.0 };
+        let unheard = if holds { bridge::hold_singer(p, a, b, None) } else { 0.0 };
+        surface(p, a, b);
+        return unheard;
+    };
+    // As it is; with the next singer waiting; or with the next song let in later: whatever leaves one singer at a time and
+    // no hole where the other one was.
+    let mut best: Option<(f64, f64, TransitionPlan)> = None;
+    let mut heard = |mut q: TransitionPlan, unheard: f64, late_s: f64| {
+        surface(&mut q, a, b);
+        let h = ear.hear(&q);
+        let cost = h.cost() + unheard_cost(unheard) + LATE_COST * late_s;
+        if best.as_ref().is_none_or(|b| cost < b.0 - 1e-9) {
+            best = Some((cost, unheard, q));
+        }
+        h
+    };
+    let clash = heard(p.clone(), 0.0, 0.0);
+    if let Some(clash) = clash.clash_ms.filter(|_| clash.voices_s > CLASH_LEAST_S) {
+        let mut held = p.clone();
+        if holds {
+            let unheard = bridge::hold_singer(&mut held, a, b, Some(clash));
+            heard(held, unheard, 0.0);
+        }
+        for bars in ENTER_LATER_BARS {
+            let mut later = p.clone();
+            let Some(unheard) = bridge::enter_later(&mut later, b, bars) else { continue };
+            let late_s = (later.in_heard_ms() - p.in_heard_ms()) as f64 / 1000.0;
+            let h = heard(later.clone(), unheard, late_s);
+            if let Some(clash) = h.clash_ms.filter(|_| holds && h.voices_s > CLASH_LEAST_S) {
+                let unheard = unheard + bridge::hold_singer(&mut later, a, b, Some(clash));
+                heard(later, unheard, late_s);
+            }
+        }
+    }
+    let (_, unheard, q) = best.expect("as it is was heard");
+    *p = q;
+    unheard
+}
+
+/// The last touches of a DJ's mix: the old song eased out, two voices kept apart, the next song held to its tempo and brought
+/// up from under the old one.
+fn surface(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    if p.kind.beat_matched() {
         ease_out(p, a);
         bridge::keep_voices_apart(p, a, b);
         hold_tempo(p);
     }
     bridge::present(p, a, b);
     bridge::come_under(p, a, b);
-    unheard
+}
+
+/// Two voices for less than this are one taking over from the other, seconds.
+const CLASH_LEAST_S: f64 = 0.6;
+/// Bars before it takes over a next song may come in instead of where it was laid out, and what each second later costs.
+const ENTER_LATER_BARS: [f64; 4] = [8.0, 4.0, 2.0, 1.0];
+const LATE_COST: f64 = 0.2;
+
+/// What `s` seconds of the next song's singing not heard cost.
+fn unheard_cost(s: f64) -> f64 {
+    UNHEARD_COST * s + (MISSED_COST - UNHEARD_COST) * (s - MISSED_S).max(0.0)
 }
 
 /// A next song that follows the old one's beats goes back to its own tempo only once the old one is on its way out.
@@ -1908,7 +2009,7 @@ fn both_sing_s(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, s: &Aut
         return moves::lead_overlap(p, a, b);
     }
     let mut p = p.clone();
-    bridge::hold_singer(&mut p, a, b);
+    bridge::hold_singer(&mut p, a, b, None);
     moves::lead_overlap(&p, a, b)
 }
 
@@ -2414,6 +2515,11 @@ fn sung_coda(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettin
     (lock != warp::Locked::Unchecked && p.out_rates.is_empty() && near(drop, b.drop_ms as f64) && !sings_before(b, drop)).then_some(p)
 }
 
+/// Where a mix is heard part by part, that tells most of what is wrong with it: how it is laid out counts for less than its
+/// share of a window's score, and what it lands on for more.
+const HEARD_LAYOUT: f64 = 0.5;
+const HEARD_LANDING: f64 = 1.4;
+
 /// The beat-matched windows, best first: every incoming landing (drop, intro end, phrase lines, first downbeat)
 /// against every downbeat of the outgoing song's last sixteen bars (and those before its exit, and its last drop for
 /// a double drop), with the profile's run-ups down to none and tails of a beat to four bars. Windows over the skip
@@ -2796,6 +2902,10 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                         if prof.layers {
                             score -= LENGTH_COST * ((dur / 1000.0 - LENGTH_S.1).max(0.0) + (LENGTH_S.0 - dur / 1000.0).max(0.0));
                         }
+                        if k.ear.is_some() {
+                            let laid_out = score - guess - landing.worth();
+                            score = HEARD_LANDING * landing.worth() + HEARD_LAYOUT * laid_out + guess;
+                        }
                         {
                             windows.push(Window {
                                 start: start - pickup,
@@ -2999,7 +3109,8 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
                 let heard = a.vocals.is_empty() && b.vocals.is_empty() && (room.loose || !sung_ending(a));
                 let words = if heard { 0.0 } else { word_cost(a, b, &p, cut, overlap) };
                 let sunk = (bridge::sag(&p, a, b).unwrap_or(0.0) - SAG_FREE).max(0.0);
-                let clean = cut <= 0.0 && overlap <= 0.0;
+                // Heard part by part, what a lost line or two singers cost is known; else one without either comes first.
+                let clean = k.ear.is_some() || cut <= 0.0 && overlap <= 0.0;
                 let most = w.score - w.guess - WARP_COST_PER_PCT * warp::strain_pct(&p) - if prof.layers { tempo_cost(&p) } else { 0.0 } - words - if room.loose { LOOSE_SAG_COST } else { SAG_COST } * sunk;
                 // How it is heard only ever costs: no need to work it out for one that is behind without.
                 if best.as_ref().is_some_and(|b| (clean, most) <= (b.0, b.1)) {
@@ -3031,12 +3142,20 @@ fn tempo_cost(p: &TransitionPlan) -> f64 {
     SWAY_COST * (warp::sway_pct(p) - SWAY_FREE_PCT).max(0.0) + NEXT_STRETCH_COST * (stretch - NEXT_STRETCH_FREE_PCT).max(0.0)
 }
 
+/// What the old song still sings and plays past a mix on the beat laid out: its last line and its ending under the next song.
+fn end_lines(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
+    finish_line(p, a, b, room);
+    play_out(p, a, Some(b), room, s);
+    voice_faders(p, a, b, s);
+}
+
 /// What it costs a DJ's mix `p` of a window `dur` ms long, `cut` seconds of singing lost, to be heard as less than one:
 /// the songs not side by side for as long as they could be, two voices at once, the old song run out or gone with its bass.
 fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock, dur: f64, cut: f64, s: &AutoMixSettings) -> f64 {
     let mut p = p.clone();
     // As it is played in the end, not as it was laid out.
-    let unheard = finish_mix(&mut p, a, b, k.room, s);
+    end_lines(&mut p, a, b, k.room, s);
+    let unheard = finish_matched(&mut p, a, b, k.room, s);
     warp::settle(&mut p, a, b);
     let apart = APART_COST * (warp::apart_s(&p, a, b) - APART_FREE_S).max(0.0);
     let rises = RISES_COST * bridge::rises_db(&p, a, b);
@@ -3049,7 +3168,7 @@ fn heard_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, k: &Lock
             k.together_worth() * apart.max(0.0) + CLASH_COST * (bridge::voices_clash(&p, a, b) - CLASH_FREE_S).max(0.0)
         }
     };
-    sound + apart + rises + UNHEARD_COST * unheard + (MISSED_COST - UNHEARD_COST) * (unheard - MISSED_S).max(0.0) + LEAVES_WORTH * (1.0 - leaves)
+    sound + apart + rises + unheard_cost(unheard) + LEAVES_WORTH * (1.0 - leaves)
 }
 
 /// What each second is worth in which both songs are heard side by side ([`bridge::together`]), up to this many: that is
@@ -3070,7 +3189,7 @@ const NEXT_STRETCH_FREE_PCT: f64 = 11.0;
 /// What each percent of a song hurrying and dragging under the other costs ([`warp::sway_pct`]), past what nobody hears:
 /// of 21 mixes rated by ear only one of the thirteen whose tempo kept moving was liked, and seven of the eight steady ones.
 const SWAY_COST: f64 = 3.0;
-const SWAY_FREE_PCT: f64 = 0.5;
+const SWAY_FREE_PCT: f64 = 2.0;
 /// What each dB costs by which a mix gets louder than the old song was before the new one takes over ([`bridge::rises_db`]).
 const RISES_COST: f64 = 1.0;
 /// What each second costs in which the beats of the two songs are heard apart ([`warp::apart_s`]), past a loose one.
@@ -7825,6 +7944,74 @@ mod tests {
         let sung = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_400, ..track(128.0) });
         let p = plan(Some(&sung), Some(&b), 240_000, 240_000, &dj_apart());
         assert!(p.echo.is_none(), "{}", p.reason);
+    }
+
+    #[test]
+    fn a_dj_switches_where_one_beat_would_bend_the_songs_too_far() {
+        let quiet = |n: usize| move |i: usize| if i < n { crate::types::BarProfile { level_db: -14.0, low_db: -18.0, ..band(i) } } else { band(i) };
+        let opens = |bpm: f64| {
+            let drop = 120 + (8.0 * 4.0 * 60_000.0 / bpm).round() as i64;
+            profiled(TrackAnalysis { intro_end_ms: drop, drop_ms: drop, ..track(bpm) }, quiet(8))
+        };
+        let a = profiled(track(128.0), band);
+        // A third apart, the old song is left whole and the next one hits there, both at their own tempo.
+        let b = opens(94.0);
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.reason.contains("switch into its first hit") && p.reason.contains("would bend them") && p.tempo_ratio == 1.0, "{}", p.reason);
+        let hit = p.out_fade_start_ms - p.in_delay_ms + p.in_start_ms;
+        assert!((hit - b.drop_ms).abs() <= 60, "{hit} for {}", b.drop_ms);
+        // The song builds up to it.
+        let rises = p.noise.expect("a riser").window;
+        assert!(rises.end_ms == p.out_fade_start_ms && rises.end_ms - rises.start_ms > 3_000 && p.high_pass.is_some_and(|h| h.start_ms == rises.start_ms), "{p:?}");
+        // A sixth apart they are mixed.
+        let p = plan(Some(&a), Some(&opens(108.0)), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched(), "{}", p.reason);
+        // The smooth style leaves far tempos to a fade.
+        assert!(!plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).reason.contains("switch"));
+    }
+
+    /// Half a minute of a quiet outro nobody sings in is not what a DJ switches out of.
+    #[test]
+    fn a_switch_leaves_a_song_before_its_long_quiet_outro() {
+        let song = profiled(track(128.0), band);
+        let last = song.outro_bars.len();
+        let quiet = |bars: usize| {
+            let mut a = song.clone();
+            a.outro_bars[last - bars..].iter_mut().for_each(|x| x.level_db = -8.0);
+            a
+        };
+        let b = profiled(track(94.0), band);
+        let leaves = |a: &TrackAnalysis| {
+            let room = Room { out_dur: 240_000, in_dur: 240_000, max_len: 40_000, slows: None, loose: true, line: None };
+            let p = clean_switch(&Pair { a, b: Some(&b), room, s: &dj(), why_not: "", by_beats: false }).expect("a loud song can be switched to");
+            p.out_start_ms + p.out_fade_start_ms
+        };
+        let a = quiet(16);
+        assert!((leaves(&a) - a.outro_bars[last - 16].start_ms).abs() <= 60, "{} for {}", leaves(&a), a.outro_bars[last - 16].start_ms);
+        // Sung, it is a verse.
+        let mut sung = quiet(16);
+        sung.outro_bars[last - 16..last - 2].iter_mut().for_each(|x| x.voice = 1.0);
+        (sung.vocal_start_ms, sung.vocal_end_ms) = (10_000, sung.outro_bars[last - 2].start_ms);
+        assert!(leaves(&sung) > sung.outro_bars[last - 10].start_ms, "{}", leaves(&sung));
+    }
+
+    /// 2.4 s of next to nothing before a song's first loud beat are heard under the old song, not after it.
+    #[test]
+    fn a_switch_plays_a_silent_lead_in_under_the_old_song() {
+        let a = profiled(track(128.0), band);
+        let mut head = Edge { levels: vec![22; Edge::LEVELS], ..Edge::default() };
+        head.levels[..12].fill(110);
+        let b = profiled(TrackAnalysis { lufs: -11.0, intro_end_ms: 0, ..track(94.0) }, band);
+        let switched = |b: &TrackAnalysis| {
+            let pair = Pair { a: &a, b: Some(b), room: Room { out_dur: 240_000, in_dur: 240_000, max_len: 40_000, slows: None, loose: true, line: None }, s: &dj(), why_not: "", by_beats: false };
+            clean_switch(&pair).expect("a loud song can be switched to")
+        };
+        let p = switched(&TrackAnalysis { head: Some(head.clone()), ..b.clone() });
+        let up = p.in_start_ms + p.out_fade_start_ms - p.in_delay_ms;
+        assert!((2_200..=2_700).contains(&up), "its first beat is where the old song leaves: {up} {p:?}");
+        head.levels.fill(22);
+        let p = switched(&TrackAnalysis { head: Some(head), ..b });
+        assert!(p.in_start_ms + p.out_fade_start_ms - p.in_delay_ms < 700, "{p:?}");
     }
 
     #[test]

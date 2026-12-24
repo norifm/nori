@@ -1361,25 +1361,51 @@ pub(super) fn keep_voices_apart(m: &mut TransitionPlan, a: &TrackAnalysis, b: &T
 }
 
 /// The new song plays without its singer while the old one still sings, up to the bar after the last line of both. Seconds
-/// of its singing that are not heard for it.
-pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
+/// of its singing that are not heard for it. `clash`: the first and last moment the two are heard as two, where that is
+/// known.
+pub(super) fn hold_singer(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, clash: Option<(i64, i64)>) -> f64 {
     if !super::can_hold_singers() || !m.kind.beat_matched() || m.held_back.is_some() {
         return 0.0;
     }
-    let both: Vec<i64> = sing_together(m, a, b).collect();
-    let (Some(&last), true) = (both.last(), both.len() as i64 * STEP > (1000.0 * CROWD_S) as i64) else { return 0.0 };
+    let (first, last) = match clash {
+        Some(clash) => clash,
+        None => {
+            let both: Vec<i64> = sing_together(m, a, b).collect();
+            let (Some(&first), Some(&last), true) = (both.first(), both.last(), both.len() as i64 * STEP > (1000.0 * CROWD_S) as i64) else { return 0.0 };
+            (first, last)
+        }
+    };
     let song = m.in_start_ms as f64 + m.in_song_ms((last + STEP / 2) as f64);
     let beat = super::bar_ms(b) / f64::from(b.beats_per_bar.max(1));
     let Some(bar) = b.intro_bars.iter().map(|x| x.start_ms as f64).find(|&t| t >= song - 0.5 * beat) else { return 0.0 };
     let at_ms = (m.wall_of_in_song(bar - m.in_start_ms as f64).round() as i64).min(m.duration_ms);
     let sung: Vec<i64> = (m.in_heard_ms()..at_ms).step_by(STEP as usize).filter(|&t| super::moves::next_leads(m, b, t as f64)).collect();
     // From just before the first word: what plays until then has no voice in it, only what the network takes for one.
-    let first = sung.first().map_or(both[0], |&t| t.min(both[0]));
+    let first = sung.first().map_or(first, |&t| t.min(first));
     let from_ms = (first - (beat / m.tempo_ratio) as i64).max(0);
     m.held_back = Some(HeldBack { part: Part::Voice, from_ms, at_ms, db: -60.0 });
     m.vocal_duck = None;
     sung.len() as f64 * STEP as f64 / 1000.0
 }
+
+/// The new song let in only `bars` bars before it takes over. Seconds of its singing that are not heard for it; None where it
+/// comes in no sooner than that anyway.
+pub(super) fn enter_later(m: &mut TransitionPlan, b: &TrackAnalysis, bars: f64) -> Option<f64> {
+    let swap = m.bass_swap.filter(|_| m.kind.beat_matched() && m.opening.is_none())?;
+    let lands = m.in_song_ms((swap.at_ms + swap.len_ms) as f64);
+    let enters = m.in_heard_ms();
+    let at = m.wall_of_in_song(lands - bars * super::bar_ms(b)).round() as i64;
+    if at < enters + LATER_LEAST_MS || at >= swap.at_ms {
+        return None;
+    }
+    let sung = (enters..at).step_by(STEP as usize).filter(|&t| super::moves::next_leads(m, b, t as f64)).count();
+    let rise = (m.in_fade_end_ms - enters).clamp(0, swap.at_ms - at);
+    (m.in_fade_start_ms, m.in_fade_end_ms) = (at, at + rise);
+    Some(sung as f64 * STEP as f64 / 1000.0)
+}
+
+/// Coming in this much later is another entrance, ms.
+const LATER_LEAST_MS: i64 = 1_000;
 
 /// How near two voices are to clash, dB.
 const CLASH_NEAR_DB: f64 = 8.0;
@@ -2933,7 +2959,7 @@ mod tests {
         (a.outro_bars, a.vocal_end_ms) = (bars(0, 0..50_000), 50_000);
         (b.intro_bars, b.vocal_start_ms, b.vocal_end_ms) = (bars(0, 6_000..60_000), 6_000, 60_000);
         for x in [&mut a, &mut b] { (x.bpm, x.beats_per_bar) = (120.0, 4); }
-        let unheard = hold_singer(&mut m, &a, &b);
+        let unheard = hold_singer(&mut m, &a, &b, None);
         let h = m.held_back.expect("both sing for four seconds");
         assert_eq!(h.part, Part::Voice);
         assert!((5_000..=6_000).contains(&h.from_ms), "what plays until then has no voice in it: {h:?}");
@@ -2944,11 +2970,11 @@ mod tests {
         let sung = |from: usize| Some(Edge { parts: (0..4).flat_map(|k| (0..Edge::LEVELS).map(move |i| if k == 3 && i >= from { 28 } else { 200 })).collect(), ..Edge::default() });
         let (mut a, mut b) = (a, b);
         (a.tail, a.lufs, b.head, b.lufs) = (sung(0), -14.0, sung(25), -14.0);
-        assert!(hold_singer(&mut p, &a, &b) > 3.0);
+        assert!(hold_singer(&mut p, &a, &b, None) > 3.0);
         assert!((4_000..=4_700).contains(&p.held_back.unwrap().from_ms), "{:?}", p.held_back);
         // Nobody to wait for.
         let (mut m, a, _) = under(28, 28);
-        assert_eq!(hold_singer(&mut m, &a, &b), 0.0);
+        assert_eq!(hold_singer(&mut m, &a, &b, None), 0.0);
         assert!(m.held_back.is_none());
     }
 }

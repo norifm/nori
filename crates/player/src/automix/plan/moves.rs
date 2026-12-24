@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::automix::mixer::fader_gains;
-use crate::types::{Edge, Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, OutLoop, Part, Reverb, Window};
+use crate::types::{Edge, Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, NoiseSweep, OutLoop, Part, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
 pub(super) struct Move {
@@ -502,6 +502,11 @@ pub(super) fn echo_out(p: &Pair) -> Option<Move> {
 /// Where a quiet opening first hits: its drop, where it fills out or the end of its intro, ms, the first of them that
 /// comes in loud, with its beat or far over the bars before it.
 fn hit(b: &TrackAnalysis) -> Option<f64> {
+    all_hits(b).into_iter().min_by(f64::total_cmp)
+}
+
+/// Every place where it does.
+fn all_hits(b: &TrackAnalysis) -> Vec<f64> {
     let bar = bar_ms(b);
     let level = |from: f64, to: f64| mean_over(&b.intro_bars, from - 0.5 * bar, to - 0.5 * bar, |x| x.level_db);
     let marks = [(b.drop_ms > 0).then_some(b.drop_ms as f64), fills_out(b), (b.intro_end_ms > 0).then_some(b.intro_end_ms as f64)];
@@ -509,7 +514,7 @@ fn hit(b: &TrackAnalysis) -> Option<f64> {
         .filter(|&t| level(t - HIT_BARS * bar, t).zip(level(t, t + HIT_BARS * bar)).is_some_and(|(before, after)| {
             after >= -HIT_UNDER_DB && after - before >= if bursts_in(b, t + 0.25 * bar) { HIT_RISE_DB } else { 1.5 * HIT_RISE_DB }
         }))
-        .min_by(f64::total_cmp)
+        .collect()
 }
 
 const HIT_BARS: f64 = 2.0;
@@ -551,18 +556,26 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
     let word = (ending.music_end - a.vocal_end_ms as f64 <= bar && a.vocal_end_ms as f64 > last).then(|| (a.vocal_end_ms as f64).min(out_dur as f64 - beat));
     // Without a grid to trust, the bars it was measured in.
     let measured = a.outro_bars.iter().rev().map(|b| b.start_ms as f64).skip_while(|&t| t > loud + 0.5 * beat);
-    let downbeats: Vec<f64> = if on_grid { (0..=CUT_BARS_BACK).map(|n| bars.back(last, n)).collect() } else { measured.take(CUT_BARS_BACK as usize + 1).collect() };
-    // A recorded fade is longer than anyone at the decks lets it run.
-    let most = |x: f64| if fades_out(a, x).is_some() { CUT_FADE_SKIP_MS } else { MAX_SKIP_MS as f64 };
+    let measured: Vec<f64> = measured.collect();
+    let back_from = |t: f64| -> Vec<f64> {
+        if on_grid { (0..=CUT_BARS_BACK).map(|n| bars.back(t, n)).collect() } else { measured.iter().copied().skip_while(|&x| x > t + 0.5 * beat).take(CUT_BARS_BACK as usize + 1).collect() }
+    };
+    // Where the song has come down for good, for longer than an ending takes, and nobody sings any more.
+    let full = a.outro_bars.iter().rposition(|x| x.level_db >= -SINKS_DB).and_then(|i| a.outro_bars.get(i + 1)).map(|x| x.start_ms as f64)
+        .filter(|&t| ending.music_end - t > MAX_SKIP_MS as f64 && !sings_after(a, t)).map(|t| bars.before(t + 0.5 * beat));
+    let sunk = |x: f64| full.is_some_and(|t| x > t + 0.5 * beat);
+    // A recorded fade is longer than anyone at the decks lets it run, and so is that.
+    let most = |x: f64| if full.is_some() { SOONER_MS.1 as f64 } else if fades_out(a, x).is_some() { CUT_FADE_SKIP_MS } else { MAX_SKIP_MS as f64 };
     let level = |x: f64| bar_at(&a.outro_bars, x - beat).map_or(f32::MIN, |b| b.level_db);
     let word = word.filter(|&t| level(t) >= CUT_WORD_DB);
-    let mut cuts: Vec<Cut> = downbeats.into_iter().filter(|&x| level(x) >= CUT_LEVEL_DB).zip(0..).chain(word.map(|t| (t, 0)))
+    let downbeats = full.into_iter().chain([last]).flat_map(|t| back_from(t).into_iter().filter(|&x| level(x) >= CUT_LEVEL_DB).zip(0..));
+    let mut cuts: Vec<Cut> = downbeats.chain(word.map(|t| (t, 0)))
         .filter(|&(x, _)| x - bar >= a.silence_start_ms as f64 && ending.skipped(x + beat) <= most(x))
         .map(|(x, n)| {
             let line = on_line(x);
             Cut {
                 at: x,
-                cost: CUT_BAR_COST * n as f64 + CUT_SUNG_COST * sung(x) - if line { CUT_LINE_WORTH } else { 0.0 },
+                cost: CUT_BAR_COST * n as f64 + CUT_SUNG_COST * sung(x) - if line { CUT_LINE_WORTH } else { 0.0 } + if sunk(x) { CUT_SUNK_COST } else { 0.0 },
                 sung: sings_after(a, x - beat),
                 on_line: line,
             }
@@ -582,6 +595,8 @@ const CUT_FADE_SKIP_MS: f64 = 30_000.0;
 const CUT_BAR_COST: f64 = 0.06;
 const CUT_SUNG_COST: f64 = 1.5;
 const CUT_LINE_WORTH: f64 = 0.15;
+/// Out of a song that has been down for long there is nothing to switch from.
+const CUT_SUNK_COST: f64 = 0.6;
 
 /// The switch: what a DJ does between two songs that share no tempo. The outgoing one is left whole on a loud downbeat,
 /// its last beat ringing on in an echo, or in a room where it is sung, for an echo would stutter the word; and the
@@ -589,32 +604,85 @@ const CUT_LINE_WORTH: f64 = 0.15;
 /// last ones and more of it left out ([`cues_past`]); or an opening that hits by itself starts there; or, never loud, it
 /// starts under the outgoing song, and a longer room carries the floor down to it.
 pub(super) fn switch(p: &Pair) -> Vec<Move> {
-    let (a, Some(b), s) = (p.a, p.b, p.s) else { return Vec::new() };
-    let Some((beat, on_grid)) = beat_of(a).filter(|_| s.filter_effects) else { return Vec::new() };
-    let Some(x) = cuts(a, p.room.out_dur, beat, on_grid).into_iter().next() else { return Vec::new() };
-    let (bar, bar_in) = (bar_beats(a) as f64 * beat, bar_ms(b));
-    let (music, start) = entry(Some(b), p.room.in_dur);
+    let Some(b) = p.b else { return Vec::new() };
+    let Some((beat, on_grid)) = beat_of(p.a).filter(|_| p.s.filter_effects) else { return Vec::new() };
+    let Some(x) = cuts(p.a, p.room.out_dur, beat, on_grid).into_iter().next() else { return Vec::new() };
+    switch_at(p, b, &x, entrance(b, p.room, hit(b), 0.0), beat, on_grid)
+}
+
+/// Every switch onto something loud: from each place the outgoing song may be left, into each hit of the next one and its
+/// start.
+pub(super) fn switches(p: &Pair) -> Vec<Move> {
+    let Some(b) = p.b else { return Vec::new() };
+    let Some((beat, on_grid)) = beat_of(p.a).filter(|_| p.s.filter_effects) else { return Vec::new() };
+    let into: Vec<Entrance> = all_hits(b).into_iter().map(Some).chain([None]).map(|hit| entrance(b, p.room, hit, BLENDED_MS)).filter(|e| !e.soft).collect();
+    cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, *e, beat, on_grid))).collect()
+}
+
+/// Where a switch comes in, ms into the song: from there, so much of it heard under the outgoing song; what that is worth
+/// and what it is called.
+#[derive(Clone, Copy)]
+struct Entrance {
+    from: f64,
+    pickup: f64,
+    /// Down to a song that is never loud.
+    soft: bool,
+    worth: f64,
+    how: &'static str,
+}
+
+/// Into its `hit` if it can be cued there, else from where it starts. `opening` is how much of the song may be left out
+/// whatever is in it, ms.
+fn entrance(b: &TrackAnalysis, room: Room, hit: Option<f64>, opening: f64) -> Entrance {
+    let bar_in = bar_ms(b);
+    let (music, start) = entry(Some(b), room.in_dur);
     let cued = |from: f64| {
         let skips = from - b.silence_start_ms as f64;
-        skips <= 0.5 * bar_in || skips <= MAX_SKIP_MS as f64 && !sings_before(b, from.round()) || cues_past(b, from)
+        skips <= (0.5 * bar_in).max(opening) || skips <= MAX_SKIP_MS as f64 && !sings_before(b, from.round()) || cues_past(b, from)
     };
-    let landed = hit(b).filter(|t| t - music >= 0.75 * bar_in).and_then(|hit| {
+    let landed = hit.filter(|t| t - music >= 0.75 * bar_in).and_then(|hit| {
         // All of a short opening, else its last bar.
         let pickup = if hit - music <= SWITCH_PICKUP_MS { hit - music } else { bar_in.min(SWITCH_PICKUP_MS) };
-        cued(hit - pickup).then_some((hit - pickup, pickup, SWITCH_HIT_WORTH, "into its first hit"))
+        cued(hit - pickup).then_some(Entrance { from: hit - pickup, pickup, soft: false, worth: SWITCH_HIT_WORTH, how: "into its first hit" })
     });
-    let (from, pickup, worth, how) = landed.unwrap_or_else(|| {
+    landed.unwrap_or_else(|| {
         let level = mean_over(&b.intro_bars, start - 0.5 * bar_in, start + 3.5 * bar_in, |x| x.level_db).unwrap_or(0.0);
         if bursts_in(b, start) || level >= LOUD_DB {
-            (start, 0.0, SWITCH_WORTH, "into the next song")
+            Entrance { from: start, pickup: comes_up(b, start).unwrap_or(0.0), soft: false, worth: SWITCH_WORTH, how: "into the next song" }
         } else {
             // As much of it as is not sung under the outgoing song.
             let sings = if b.vocal_end_ms > 0 { b.vocal_start_ms as f64 - music } else { f64::MAX };
-            (music, SWITCH_PICKUP_MS.min(sings).max(0.0), SWITCH_SOFT_WORTH, "down to a quiet song")
+            Entrance { from: music, pickup: SWITCH_PICKUP_MS.min(sings).max(0.0), soft: true, worth: SWITCH_SOFT_WORTH, how: "down to a quiet song" }
         }
-    });
-    let soft = worth == SWITCH_SOFT_WORTH;
-    let lead = pickup.max(beat);
+    })
+}
+
+/// The most of an opening a mix on one beat plays under the outgoing song, ms: a switch in its place leaves out no more.
+const BLENDED_MS: f64 = 24_000.0;
+
+/// How long a song that starts loud is next to silent first, ms, up to the beat it comes up on: a breath, a crackle, a chord
+/// that swells. None for one that starts at once.
+fn comes_up(b: &TrackAnalysis, from: f64) -> Option<f64> {
+    let levels = &b.head.as_ref()?.levels;
+    let up = |i: usize| levels.get(i).is_some_and(|&l| -0.5 * f32::from(l) >= b.lufs - UP_DB);
+    let first = (from / Edge::LEVEL_MS as f64).round() as usize;
+    let at = (first..first + (COMES_UP_MS.1 / Edge::LEVEL_MS as f64) as usize).find(|&i| up(i) && (up(i + 1) || up(i + 2)))? as f64 * Edge::LEVEL_MS as f64;
+    let beat = b.intro_beats.iter().map(|x| x.at_ms as f64).filter(|t| (t - at).abs() <= Edge::LEVEL_MS as f64).min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()));
+    let quiet = beat.unwrap_or(at) - from;
+    (quiet >= COMES_UP_MS.0).then_some(quiet)
+}
+
+/// How far under its loudness a song may be to have come up, dB, and the shortest and the longest wait for that, ms.
+const UP_DB: f32 = 6.0;
+const COMES_UP_MS: (f64, f64) = (600.0, 3_600.0);
+
+fn switch_at(p: &Pair, b: &TrackAnalysis, x: &Cut, Entrance { from, pickup, soft, worth, how }: Entrance, beat: f64, on_grid: bool) -> Vec<Move> {
+    let (a, s) = (p.a, p.s);
+    let bar = bar_beats(a) as f64 * beat;
+    // A DJ builds into a hit: the outgoing song thins out over the bars before it, after its last word.
+    let builds = s.style == MixStyle::Dj && !soft;
+    let riser = (1..=((RISER_MS / bar).round() as i64).max(1)).rev().map(|n| n as f64 * bar).find(|&ms| builds && !sings_after(a, x.at - ms) && x.at - ms >= a.silence_start_ms as f64);
+    let lead = pickup.max(beat).max(riser.unwrap_or(0.0));
     let dur = lead + ECHO_TAIL_BARS * bar;
     if x.at - lead < a.silence_start_ms as f64 || dur > p.room.max_len as f64 || (p.room.in_dur as f64) - from < 2.0 * dur {
         return Vec::new();
@@ -648,8 +716,16 @@ pub(super) fn switch(p: &Pair) -> Vec<Move> {
             m.reverb = Some(glow_room(Window { start_ms: ms(lead - beat), end_ms: ms(lead + beat) }, Some(b), m.in_start_ms));
             ring_room(&mut m, p.room);
         }
+        if let Some(rise) = riser {
+            let window = Window { start_ms: ms(lead - rise), end_ms: ms(lead) };
+            // An echo goes on thinning from there, no faster.
+            let end_ms = m.high_pass.map_or(window.end_ms, |h| h.end_ms);
+            let to_hz = RISER_FROM_HZ * (RISER_TO_HZ / RISER_FROM_HZ).powf((end_ms - window.start_ms) as f32 / (window.end_ms - window.start_ms).max(1) as f32);
+            m.high_pass = Some(Sweep { start_ms: window.start_ms, end_ms, from_hz: RISER_FROM_HZ, to_hz });
+            m.noise = Some(NoiseSweep { window, from_hz: NOISE_FROM_HZ, to_hz: NOISE_TO_HZ, db: NOISE_DB });
+        }
         m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-        m.reason = format!("switch {how}, {}{place}{}", if echo { "echoing out" } else { "ringing out in a room" }, tail(p.why_not));
+        m.reason = format!("switch {how}, {}{place}{}{}", if echo { "echoing out" } else { "ringing out in a room" }, if riser.is_some() { ", a riser into it" } else { "" }, tail(p.why_not));
         Move { plan: m, worth }
     };
     (!x.sung && !soft).then(|| made(true)).into_iter().chain([made(false)]).collect()
