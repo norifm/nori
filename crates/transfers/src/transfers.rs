@@ -1906,16 +1906,16 @@ pub const SHOWN: usize = 20;
 pub const SHOWN_DONE: usize = 10;
 
 impl DownloadSections {
-    /// The screen's sections of `lists` (downloading, waiting, failed, finished), each cut to what it shows;
-    /// `saved` of those downloading are downloaded already.
-    pub fn shown([active, queued, failed, finished]: [Vec<Song>; 4], saved: u32) -> DownloadSections {
-        let cut = |mut songs: Vec<Song>, n: usize| {
-            let more = songs.len().saturating_sub(n) as u32;
-            songs.truncate(n);
-            (songs, more)
+    /// The screen's sections of `lists` (downloading, waiting, failed, finished), each cut to what it shows
+    /// and those songs alone read by `song`; `saved` is the caller's to count.
+    pub fn shown<E>([active, queued, failed, finished]: [Vec<ItemKey>; 4], mut song: impl FnMut(&ItemKey) -> Result<Option<Song>, E>) -> Result<DownloadSections, E> {
+        let mut cut = |ids: Vec<ItemKey>, n: usize| {
+            let songs = ids.iter().take(n).filter_map(|id| song(id).transpose()).collect::<Result<Vec<Song>, E>>()?;
+            Ok((songs, ids.len().saturating_sub(n) as u32))
         };
-        let ((queued, queued_more), (failed, failed_more), (finished, finished_more)) = (cut(queued, SHOWN), cut(failed, SHOWN), cut(finished, SHOWN_DONE));
-        DownloadSections { active, saved, queued, queued_more, failed, failed_more, finished, finished_more }
+        let (active, _) = cut(active, usize::MAX)?;
+        let ((queued, queued_more), (failed, failed_more), (finished, finished_more)) = (cut(queued, SHOWN)?, cut(failed, SHOWN)?, cut(finished, SHOWN_DONE)?);
+        Ok(DownloadSections { active, saved: 0, queued, queued_more, failed, failed_more, finished, finished_more })
     }
 
     /// This session's finished songs, listed or not.

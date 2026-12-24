@@ -252,6 +252,16 @@ fn run(t: &mut Table, n: usize) {
     t.row("downloads: counts", || core.download_counts());
     t.row("downloads: queue counts", || core.download_queue_counts().unwrap());
     t.row("downloads: screen", || core.download_sections().unwrap());
+    // The whole library on its way, then all of it saved and waiting for its lyrics and analysis.
+    let (coming, _) = client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+    coming.core.download_queue(songs.clone()).unwrap();
+    t.row("downloads: screen, all waiting", || coming.core.download_sections().unwrap());
+    // As many as a long evening's downloads: the songs worked on are listed whole.
+    let some = &ids[..n / 10];
+    coming.core.downloads.with(|d| some.iter().for_each(|id| _ = d.followed(id, crate::transfers::COMPLETED, 0)));
+    coming.core.download_settle(some.to_vec(), vec![true; some.len()]).unwrap();
+    assert_eq!(coming.core.download_sections().unwrap().saved as usize, some.len());
+    t.row("downloads: screen, a tenth processing", || coming.core.download_sections().unwrap());
     t.row("downloads: library", || core.downloaded_library().unwrap());
     t.row("downloads: album", || core.downloaded_album("al7".into(), None).unwrap());
     t.row("downloads: artist", || core.downloaded_artist("ar7".into(), "x".into(), None).unwrap());
