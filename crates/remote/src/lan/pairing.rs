@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::door::{read_request, ACCEPT_PAUSE, WAKE_WAIT};
+use super::door::{read_request, wake, ACCEPT_PAUSE};
 
 /// What the door answers pairing's messages with.
 pub type Answerer = Box<dyn Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>> + Send + Sync>;
@@ -85,8 +85,8 @@ impl Drop for PairingDoor {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
         // Wakes the accepting thread so it sees the door closed. Whoever closes it is showing a pairing's next
-        // step: it waits no longer than WAKE_WAIT, though a firewall holds the connection.
-        let _ = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), WAKE_WAIT);
+        // step: it waits a second at most, though a firewall holds the connection.
+        wake(&SocketAddr::from(([127, 0, 0, 1], self.port)));
     }
 }
 
