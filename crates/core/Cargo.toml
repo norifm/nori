@@ -18,7 +18,7 @@ path = "tests/main.rs"
 
 [features]
 default = ["ffi", "plugins", "cert"]
-# Plugins' providers (crates/plugins): every client but the web and the iPod.
+# Plugins' providers (crates/plugins): every client but the web.
 plugins = ["dep:nori-plugins", "dep:nori-backup"]
 # A profile's client certificate (crates/cert): every client but the web.
 cert = ["dep:nori-cert"]

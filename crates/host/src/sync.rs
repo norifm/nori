@@ -1,5 +1,5 @@
-//! What every host client (the desktop, the terminal, the iPod) does with what sync, nori-sync's
-//! `Syncing`, brings. The desktop and the terminal make their sync with [`computer`]; the iPod makes
+//! What every host client (the desktop, the terminal, the iPhone) does with what sync, nori-sync's
+//! `Syncing`, brings. The desktop and the terminal make their sync with [`computer`]; the iPhone makes
 //! its own over the app's Bonjour.
 
 use std::path::Path;

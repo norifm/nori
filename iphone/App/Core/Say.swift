@@ -438,7 +438,7 @@ enum Say {
 
     /// The settings this client shows by section, in its order, with their labels: the other clients' sections
     /// (`SectionId` in `crates/settings/src/settings_pages.rs`) in Android's words. One with no settings here
-    /// holds only rows of the iPod's own (`SettingsGroupPage.lay`).
+    /// is empty.
     static var settings: [(id: String, section: String, rows: [(name: String, label: String)])] {
         [
             ("Between", L("Between songs"), [
@@ -464,7 +464,6 @@ enum Say {
                 ("replayGain", L("Volume leveling")),
                 ("loudnessLevel", L("Level")),
             ]),
-            // Mono and the limiter are on the phone's equalizer screen; the iPod's compact one has no room.
             ("Output", output, [
                 ("profilePerOutput", L("Remember sound per device")),
                 ("mono", L("Mono")),
@@ -693,7 +692,7 @@ enum Say {
         case "group":
             return ProviderWords(name: L("Group"), about: "", note: "", add: newGroup)
         default:
-            // A plugin's kind, which the iPod never offers.
+            // A plugin's kind.
             return ProviderWords(name: L("Plugin"), about: "", note: "", add: connect)
         }
     }
@@ -703,7 +702,7 @@ enum Say {
     static var setupBack: String { L("Back") }
     static var setupSkip: String { L("Skip") }
     static var setupStart: String { L("Start listening") }
-    /// A first-run question's title, by its name in the core. The iPod is never asked about mobile data.
+    /// A first-run question's title, by its name in the core. `phoneSetupStep` adds mobile data's.
     static func setupStep(_ step: String) -> String {
         switch step {
         case "Listening": return L("Between songs")
@@ -838,8 +837,6 @@ enum Say {
 
     // The settings' groups, from Android's strings.xml (settings_group_*).
     static var groupPlaying: String { L("Playback") }
-    // The iPod's own where it lacks something: Appearance has no screen settings, Library no listening
-    // history and About no updates (the app is installed by hand).
     static var groupPlayingSummary: String { L("Transitions, queue and autoplay") }
     static var groupSoundSummary: String { L("Equalizer, effects and output") }
     static var lookSummary: String { L("Theme and layout") }
@@ -1200,7 +1197,6 @@ enum Say {
         case 1: return jamWaitingToJoin
         case 2: return L("The host left. The Jam ends in 5 minutes.")
         case 3: return LF("Paused by %@", host)
-        // Plugins can't run on the iPod: none to install.
         case 4: return L("You can only listen on the host’s network")
         default: return nil
         }

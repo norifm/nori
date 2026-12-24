@@ -86,10 +86,10 @@ typedef struct NoriReport {
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 #define NORI_REPORT_IMPORTED 29
 /// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag's bit 0
-/// set when they fit. Bit 1: it goes over mobile data, which alone asks with a count of 0. The iPod says nothing
-/// of its network, so it is never asked that. nori_ios_download_answer answers it.
+/// set when they fit. Bit 1: it goes over mobile data, which alone asks with a count of 0.
+/// nori_ios_download_answer answers it.
 #define NORI_REPORT_DOWNLOAD_ASK 30
-/// Someone, text by name, knocks at the jam this iPod is an admin in: its queue lets them in.
+/// Someone, text by name, knocks at the jam this iPhone is an admin in: its queue lets them in.
 #define NORI_REPORT_JAM_KNOCK 32
 
 typedef void (*NoriReportFn)(const NoriReport *report);
@@ -149,15 +149,15 @@ void nori_ios_memory_warning(void);
 /// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
 char *nori_ios_reopen(const char *data_dir);
 
-/// Starts pairing and profile sync over the database under data_dir: nothing runs unless this iPod is paired
+/// Starts pairing and profile sync over the database under data_dir: nothing runs unless this iPhone is paired
 /// with sync on. NULL on success; otherwise an error to free with nori_ios_free.
 char *nori_ios_sync_open(const char *data_dir);
 /// Where sync stands, as JSON to free: {state, refused, retryMs, devices: [{name, online, lastMs}], nearby:
 /// [{name, link}], pairing, paired, on, server, opens, gives, keepsCopy, offers: [{a, b}], synced: [id]};
-/// opens is the side a pairing screen opens on ("Show" or "Take"), gives whether the iPod has profiles.
+/// opens is the side a pairing screen opens on ("Show" or "Take"), gives whether the iPhone has profiles.
 char *nori_ios_sync_state(void);
 /// The pairing screen opened (1) or closed: while open, nearby lists the devices waiting to be paired that
-/// have a server account of this iPod's.
+/// have a server account of this iPhone's.
 void nori_ios_sync_look(int32_t on);
 /// Takes the code of a device listed nearby; its words are checked as for a link.
 void nori_ios_sync_take_nearby(const char *link);
@@ -172,15 +172,15 @@ typedef void (*NoriNearbyBrowseFn)(int32_t service, int32_t on);
 void nori_ios_sync_on_nearby(NoriNearbyAnnounceFn announce, NoriNearbyBrowseFn browse);
 void nori_ios_sync_nearby_found(int32_t service, const char *name, const char *hosts, uint16_t port, const char *txt);
 void nori_ios_sync_nearby_lost(int32_t service, const char *name);
-/// Whether to ask, once after the update that made devices pair, to pair this iPod; 0 when not. Not on the main thread.
+/// Whether to ask, once after the update that made devices pair, to pair this iPhone; 0 when not. Not on the main thread.
 int32_t nori_ios_moved_notice(void);
 /// The user answered that.
 void nori_ios_moved_seen(void);
-/// Shows a code to pair this iPod into a group; NORI_REPORT_SYNC follows with it.
+/// Shows a code to pair this iPhone into a group; NORI_REPORT_SYNC follows with it.
 void nori_ios_sync_code(void);
 /// Takes another device's pasted code: NULL when it reads, otherwise why not, to free.
 char *nori_ios_sync_take(const char *link);
-/// Yes to joining the group whose device took this iPod's code.
+/// Yes to joining the group whose device took this iPhone's code.
 void nori_ios_sync_join(void);
 void nori_ios_sync_use_other(const char *id);
 /// Confirms the pairing asked; keep non-zero keeps a copy on the server at a group's first pairing.
@@ -369,7 +369,7 @@ void nori_ios_remote_cast_on(int32_t at);
 #define NORI_PAGE_DOWNLOADED_ALBUM 18
 /// A Home row in full: `arg` its shelf's key.
 #define NORI_PAGE_HOME_ROW 19
-/// This iPod's listening history, newest first, a page at a time.
+/// This iPhone's listening history, newest first, a page at a time.
 #define NORI_PAGE_HISTORY 20
 /// The listening stats: `arg` empty for the ones the page opens on, else `period\nsource\nsync` by the
 /// core's names (the answer's `periods` and `sources`), `sync` 1 to ask the server account's new plays first.
@@ -812,7 +812,7 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 /// sections, as the core's LibrarySection numbers, in order]}. A jam guest's asks the host for what it
 /// plays and has nothing of the account's.
 char *nori_ios_rules(void);
-/// The jam this iPod is a guest in, as JSON to free, NULL in none: {host, listeners: [names], asked: [song
+/// The jam this iPhone is a guest in, as JSON to free, NULL in none: {host, listeners: [names], asked: [song
 /// ids], asks: [{t, s, c}], listening: 0 only shown, 1 playing here, 2 the host lets no one, 3 the server
 /// lets no guest, 4 the host's songs don't play on this device, note: 0 none, 1 waiting to be let in, 2 the
 /// host is gone, 3 paused by the host, unplayable: [song ids skipped here], knocking: [{id, name}] for an
@@ -846,7 +846,7 @@ void nori_ios_jam_admit(const char *member, int32_t accept);
 /// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
 int32_t nori_ios_login(const char *data_dir, const char *form, char **detail);
 /// 1 when saving `form` (nori_ios_login's) gives a synced profile an address the other devices do not have:
-/// ask who uses it, and send the answer as its `ownAddress`, true for this iPod only.
+/// ask who uses it, and send the answer as its `ownAddress`, true for this iPhone only.
 int32_t nori_ios_address_asked(const char *form);
 
 #ifdef __cplusplus

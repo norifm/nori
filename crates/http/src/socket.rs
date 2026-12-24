@@ -1,4 +1,4 @@
-//! The sync server's WebSockets for the desktop, the terminal and the iPod (nori-sync's [`Sockets`]):
+//! The sync server's WebSockets for the desktop, the terminal and the iPhone (nori-sync's [`Sockets`]):
 //! RFC 6455 over TCP, with TLS by the rustls and Mozilla roots ureq uses, through the proxy the
 //! environment names (an `http://` one, by CONNECT). A profile's proxy and client certificate do not
 //! apply: the sync server is no profile's server.

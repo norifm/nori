@@ -92,7 +92,7 @@ pub const REPORT_IMPORTED: i32 = 29;
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
 /// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
 pub const REPORT_SYNC: i32 = 31;
-/// Someone knocks at the jam this iPod is an admin in. [`Report::text`] is their name.
+/// Someone knocks at the jam this iPhone is an admin in. [`Report::text`] is their name.
 pub const REPORT_JAM_KNOCK: i32 = 32;
 
 pub const STATE_IDLE: i32 = 0;
@@ -273,7 +273,7 @@ fn pack(said: Said) -> Packed {
         Said::Remote => p.kind = REPORT_REMOTE,
         // Reported as the guest profile is dropped (jam::left).
         Said::JamEnded { .. } => {}
-        // An iPod hosts no jam: nobody asks it for a song.
+        // Reported before, with what it asks (deliver_one).
         Said::JamCalled(JamCall::Song { .. }) => {}
         Said::JamCalled(JamCall::Knock { name, .. }) => {
             p.kind = REPORT_JAM_KNOCK;
@@ -1650,7 +1650,7 @@ mod tests {
         assert_eq!((ids, p.active_server_id.as_str()), (vec!["test"], "test"), "the user's own again");
     }
 
-    /// What the iPod's remote asked Bonjour to announce.
+    /// What the iPhone's remote asked Bonjour to announce.
     #[derive(Default)]
     struct Announced(Mutex<Option<nori_core::remote::Announcement>>, std::sync::atomic::AtomicBool);
 
@@ -1719,7 +1719,7 @@ mod tests {
         new.0.pair_show("Phone".into());
         until("a code", new.1, &|| matches!(new.0.pairing(), PairingView::Code { .. }));
         let PairingView::Code { link, .. } = new.0.pairing() else { unreachable!() };
-        assert_eq!(old.0.pair_take(link, Came::Camera, "iPod touch".into()), None);
+        assert_eq!(old.0.pair_take(link, Came::Camera, "iPhone".into()), None);
         until("what to confirm", old.1, &|| matches!(old.0.pairing(), PairingView::Confirm { .. }));
         until("the new device asks", new.1, &|| matches!(new.0.pairing(), PairingView::Join { .. }));
         old.0.pair_confirm(false);
@@ -1728,13 +1728,13 @@ mod tests {
         until("connected", new.1, &|| new.0.state() == SyncState::Connected);
     }
 
-    /// The iPod's session as a device paired with a phone, and the phone controlling it over the network:
-    /// it starts the iPod playing, pauses it, sets its volume and marks, and the mirror follows the iPod.
-    /// That the place the iPod says is the place its listener hears is `a_deep_output_says_the_place_heard`
+    /// This device's session paired with another phone, and that phone controlling it over the network:
+    /// it starts the iPhone playing, pauses it, sets its volume and marks, and the mirror follows the iPhone.
+    /// That the place the iPhone says is the place its listener hears is `a_deep_output_says_the_place_heard`
     /// (output.rs); that a mirror runs on from when the place was heard there is core's
     /// `a_mirrored_playhead_runs_on_from_when_it_was_heard_there`.
     #[test]
-    fn a_phone_controls_the_ipod_and_mirrors_the_place_heard() {
+    fn a_phone_controls_the_iphone_and_mirrors_the_place_heard() {
         use nori_core::remote::wire::{DeviceKind, Op};
         use nori_core::remote::{Remote, RemoteMe};
         use std::sync::atomic::Ordering;
@@ -1746,7 +1746,7 @@ mod tests {
         let _close = Close;
         let (unit, out, clock) = Unit::new();
         let announced = Arc::new(Announced::default());
-        // The iPod and the phone, each with the profile, paired through a sync server in memory.
+        // The iPhone and the phone, each with the profile, paired through a sync server in memory.
         let hub = nori_sync::hub::Hub::real_time();
         let with_profile = |dir: &std::path::Path, id: &str| {
             let settings = crate::app::app(dir).unwrap().settings.clone();
@@ -1756,14 +1756,14 @@ mod tests {
             settings
         };
         let phone_dir = nori_testdir::TempDir::new("ios-remote-phone");
-        let (ipod_settings, phone_settings) = (with_profile(dir.path(), "test"), with_profile(phone_dir.path(), "phone"));
-        let (ipod_sync, ipod_changed) = synced(&hub, ipod_settings);
+        let (iphone_settings, phone_settings) = (with_profile(dir.path(), "test"), with_profile(phone_dir.path(), "phone"));
+        let (iphone_sync, iphone_changed) = synced(&hub, iphone_settings);
         let (phone_sync, phone_changed) = synced(&hub, phone_settings.clone());
-        pair((&ipod_sync, &ipod_changed), (&phone_sync, &phone_changed));
-        super::start_on(dir.path(), profile(), Box::new(out), false, Some(announced.clone()), Some(ipod_sync.clone()), clock).unwrap();
+        pair((&iphone_sync, &iphone_changed), (&phone_sync, &phone_changed));
+        super::start_on(dir.path(), profile(), Box::new(out), false, Some(announced.clone()), Some(iphone_sync.clone()), clock).unwrap();
         let songs = vec![Song { duration: 60, ..song("a") }];
         downloaded(&songs, 60);
-        let ipod = {
+        let iphone = {
             let s = super::held().unwrap();
             assert!(s.setting("remoteControl", "true").is_some());
             s.remote().expect("remote control on").id()
@@ -1792,43 +1792,43 @@ mod tests {
                 assert!(news.recv_timeout(left).is_ok(), "waited for {what}");
             }
         };
-        until("the iPod listed", &|r| r.devices().iter().any(|d| d.id == ipod && d.name == super::DEVICE_NAME));
-        phone.clone().pick(Some(ipod.clone()));
-        until("the iPod mirrored", &|r| r.active().is_some());
+        until("the iPhone listed", &|r| r.devices().iter().any(|d| d.id == iphone && d.name == super::DEVICE_NAME));
+        phone.clone().pick(Some(iphone.clone()));
+        until("the iPhone mirrored", &|r| r.active().is_some());
 
-        // A queue handed over paused: the place shown is the iPod's word alone, and stands still.
+        // A queue handed over paused: the place shown is the iPhone's word alone, and stands still.
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
+        phone.clone().send(iphone.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
         // The song moves only while the test steps the clock: it steps while a command travels only with the
-        // iPod paused, and while playing only up to what it waits for.
+        // iPhone paused, and while playing only up to what it waits for.
         unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
-        until("the iPod's place mirrored", &|r| r.active().is_some_and(|m| m.at == Some(0) && !m.playing && m.position_now() == 12_000));
+        until("the iPhone's place mirrored", &|r| r.active().is_some_and(|m| m.at == Some(0) && !m.playing && m.position_now() == 12_000));
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Play);
+        phone.clone().send(iphone.clone(), Op::Play);
         // Stepped by what was heard alone: stepping until the report arrives could play the song out.
         unit.play_until("a second heard", || unit.heard_ms() >= 1_000);
         expect(at, REPORT_STATE, |r| r.state == STATE_PLAYING);
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Pause);
+        phone.clone().send(iphone.clone(), Op::Pause);
         expect(at, REPORT_STATE, |r| r.state == STATE_PAUSED);
-        // Moved on the iPod itself, the phone shows the place the iPod says.
+        // Moved on the iPhone itself, the phone shows the place the iPhone says.
         let at = mark();
         super::nori_ios_seek(30_000);
-        unit.play_until("the iPod's own seek", || seen(at, REPORT_POSITION, |r| r.ms == 30_000).is_some());
-        until("the iPod's own seek mirrored", &|r| r.active().is_some_and(|m| !m.playing && m.position_now() == 30_000));
+        unit.play_until("the iPhone's own seek", || seen(at, REPORT_POSITION, |r| r.ms == 30_000).is_some());
+        until("the iPhone's own seek mirrored", &|r| r.active().is_some_and(|m| !m.playing && m.position_now() == 30_000));
 
-        // The volume: set from the phone, the app is told to set the system's; moved by the iPod's own
+        // The volume: set from the phone, the app is told to set the system's; moved by the iPhone's own
         // buttons, the phone sees it.
-        let volume = |r: &Remote| r.devices().into_iter().find(|d| d.id == ipod).and_then(|d| d.state?.volume);
+        let volume = |r: &Remote| r.devices().into_iter().find(|d| d.id == iphone).and_then(|d| d.state?.volume);
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Volume { percent: 30 });
+        phone.clone().send(iphone.clone(), Op::Volume { percent: 30 });
         expect(at, REPORT_VOLUME, |r| r.ms == 300);
         super::nori_ios_volume(0.55);
-        until("the iPod's own volume", &|r| volume(r) == Some(55));
+        until("the iPhone's own volume", &|r| volume(r) == Some(55));
         for kind in [nori_core::client::Starrable::Song, nori_core::client::Starrable::Album] {
             for on in [true, false] {
                 let at = mark();
-                phone.clone().send(ipod.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
+                phone.clone().send(iphone.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
                 expect(at, super::REPORT_STARRED, |_| true);
                 let h = super::held().unwrap();
                 assert_eq!(h.core.starred(kind, "a", !on), on);
@@ -1836,23 +1836,23 @@ mod tests {
         }
 
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Seek { ms: 59_000 });
+        phone.clone().send(iphone.clone(), Op::Seek { ms: 59_000 });
         unit.play_until("the phone's seek", || seen(at, REPORT_POSITION, |r| r.ms >= 59_000).is_some());
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Play);
+        phone.clone().send(iphone.clone(), Op::Play);
         unit.play_until("the song's end", || seen(at, REPORT_STATE, |r| r.state == super::STATE_ENDED).is_some());
         let next_album = Song { duration: 1, album_id: Some("next-album".into()), ..song("b") };
         downloaded(std::slice::from_ref(&next_album), 1);
         let heard_before = unit.heard_ms();
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace {
+        phone.clone().send(iphone.clone(), Op::Replace {
             songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
         });
         unit.play_until("the new remote album heard after the old one ended", || {
             seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500
         });
 
-        // The iPod first: its door closing answers the phone's held poll.
+        // The iPhone first: its door closing answers the phone's held poll.
         super::close();
         phone.clone().stop();
     }

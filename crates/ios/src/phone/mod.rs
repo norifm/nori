@@ -1,4 +1,4 @@
-//! What the iPhone app has that the iPod lacks: the shared settings pages, plugins, a provider's sign-in,
+//! What the app asks as typed JSON: the shared settings pages, plugins, a provider's sign-in,
 //! backups, hosting a jam and the smart playlist editor (docs/developers/iphone.md).
 //!
 //! One door, [`nori_ios_phone`]: an [`Ask`] as JSON in, `{"value"}` or `{"error", "detail"}` or

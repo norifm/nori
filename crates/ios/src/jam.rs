@@ -1,4 +1,4 @@
-//! A jam this iPod is a guest in: joining with the host's invite link (a guest profile of its own, the
+//! A jam this iPhone is a guest in: joining with the host's invite link (a guest profile of its own, the
 //! user's kept to go back to), what the profile offers, the jam as the queue sheet shows it, listening
 //! along, and leaving. The core keeps the jam; this only hands it over.
 
@@ -17,9 +17,9 @@ pub const JOIN_STARTED: i32 = 0;
 pub const JOIN_NOT_AN_INVITE: i32 = 1;
 /// No session is open.
 pub const JOIN_CLOSED: i32 = 2;
-/// The invite is to the jam this iPod hosts.
+/// The invite is to the jam this iPhone hosts.
 pub const JOIN_OWN: i32 = 3;
-/// The invite is to a jam this iPod opened, ended since. One the server says ended is reported as flag 2.
+/// The invite is to a jam this iPhone opened, ended since. One the server says ended is reported as flag 2.
 pub const JOIN_ENDED: i32 = 4;
 /// Joining stopped on a bug.
 pub const JOIN_FAILED: i32 = 5;
@@ -105,9 +105,9 @@ fn reach_code(r: Reach) -> u8 {
 /// A guest's jam `v` for the app: `{"host", "listeners": [names], "asked": [song ids], "asks": [{"t", "s",
 /// "c"}], "listening": 0 only shown, 1 playing here, 2 asked but the host lets no one, 3 asked but the
 /// server lets no guest, "play", "skip", "seek": what each control reaches by its role (0 offered not,
-/// 1 this iPod's own listening, 2 the host's playback), "playing": what the play button shows,
+/// 1 this iPhone's own listening, 2 the host's playback), "playing": what the play button shows,
 /// "pausedHere": paused here while the jam plays on, "musicWaits": the network does not bring its song, "note": [`note_code`], "plugin": the host's plugin
-/// this iPod would need, "unplayable", "knocking", "people": [{"id", "name", "role", "you"}], "refused": why the
+/// this iPhone would need, "unplayable", "knocking", "people": [{"id", "name", "role", "you"}], "refused": why the
 /// host turned the last request down, as the devices' codes, "asks_only": its songs wait for the host,
 /// "audio": [`audio_code`], "reorder": whether it may move the queue's songs}`. Its asks and asked songs are its own requests the
 /// host has yet to take.
@@ -158,7 +158,7 @@ pub unsafe extern "C" fn nori_ios_jam_admit(member: *const c_char, accept: i32) 
     })
 }
 
-/// The jam this iPod is a guest in, as JSON to free ([`jam_json`]); NULL in none.
+/// The jam this iPhone is a guest in, as JSON to free ([`jam_json`]); NULL in none.
 #[no_mangle]
 pub extern "C" fn nori_ios_jam() -> *mut c_char {
     nori_core::door::door(|| {
@@ -275,7 +275,7 @@ mod tests {
             auto_accept: false,
             link: None,
             you: "pod".into(),
-            members: vec![member("desk", "Desk", Role::Host), member("pod", "iPod", Role::Guest), member("dee", "Dee", Role::Admin)],
+            members: vec![member("desk", "Desk", Role::Host), member("pod", "iPhone", Role::Guest), member("dee", "Dee", Role::Admin)],
             pending: vec![ask(1, "pod", "x"), ask(2, "dee", "y")],
             queue: None,
             age_ms: 0,
@@ -298,9 +298,9 @@ mod tests {
         assert_eq!(
             jam_json(&v, Some(controls)),
             json!({
-                "host": "Desk", "listeners": ["iPod", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
+                "host": "Desk", "listeners": ["iPhone", "Dee"], "listsPeople": true, "asked": ["x"], "asks": [{ "t": "X", "s": "Band", "c": "al-x" }], "listening": 2,
                 "play": 1, "skip": 0, "seek": 0, "playing": false, "pausedHere": true, "musicWaits": false,
-                "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPod", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [],
+                "note": 0, "plugin": null, "unplayable": [], "people": [{ "id": "desk", "name": "Desk", "role": 0, "you": false }, { "id": "pod", "name": "iPhone", "role": 2, "you": true }, { "id": "dee", "name": "Dee", "role": 1, "you": false }], "refused": 0, "asksOnly": true, "audio": 3, "reorder": false, "knocking": [],
             })
         );
         let away = jam_json(&JamView { needs_plugin: Some("Tunes".into()), ..v.clone() }, None);

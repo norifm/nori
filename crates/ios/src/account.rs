@@ -100,7 +100,7 @@ pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> Str
     Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| label(member))
 }
 
-/// A row's circle, 36 pt at the iPod's 2x: the size a server's account picture is asked at.
+/// A row's circle, 36 pt at 2x: the size a server's account picture is asked at.
 const MARK_PX: u32 = 72;
 
 /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it, as
@@ -125,7 +125,7 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
         .iter()
         .filter_map(|r| {
             let s = find(&r.id)?;
-            // What a plugin's profile waits for; on the iPod, which runs none, it always does.
+            // What a plugin's profile waits for, null once the plugin runs.
             let wait = crate::kinds().waits(s.clone());
             let mut no_user = false;
             let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
@@ -441,7 +441,7 @@ fn typed(form: &Form) -> Result<SavedServer, ProxyError> {
     Ok(nori_core::settings::server_from_form(typed, form.headers.clone()))
 }
 
-/// The profile `form` asks for, of the fields its kind shows on the iPod; else the `LOGIN_*` code for why
+/// The profile `form` asks for, of the fields its kind shows on the iPhone; else the `LOGIN_*` code for why
 /// the form cannot be sent yet (a server's lacks an address, or both a user and an API key; its proxy is
 /// not one).
 fn draft(form: &Form) -> Result<SavedServer, i32> {
@@ -590,7 +590,7 @@ pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
 }
 
 /// The welcome takes `event` (`WELCOME_*`; `kind` the kind toggled or added, as the settings store it) and
-/// answers what the app does next. The iPod offers no plugins, so nothing is ever to install.
+/// answers what the app does next.
 ///
 /// # Safety
 /// `flow` came from [`nori_ios_welcome_new`]; `kind` is NUL-terminated UTF-8, or NULL.
@@ -745,7 +745,7 @@ pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
 }
 
 /// 1 when saving `form` gives a synced profile an address the other devices do not have: the app asks who
-/// uses it, and sends the answer as the form's `ownAddress`, true for this iPod only.
+/// uses it, and sends the answer as the form's `ownAddress`, true for this iPhone only.
 ///
 /// # Safety
 /// `form` is NUL-terminated UTF-8, or NULL.
@@ -1423,10 +1423,10 @@ mod tests {
         assert_eq!((p.legacy_auth, p.allow_self_signed, p.client_cert.as_str(), p.client_cert_password.as_str()), (true, true, "p1.p12", "pw"));
     }
 
-    /// The page shows what the core lists for the iPod, part by part: no Wi-Fi only on a device that has
-    /// only Wi-Fi, and no user or password while an API key is typed.
+    /// The page shows what the core lists for a phone, part by part: no user or password while an API key is
+    /// typed.
     #[test]
-    fn the_form_shows_what_the_ipod_honors() {
+    fn the_form_shows_what_the_iphone_honors() {
         let fields = |json: &str| -> Vec<serde_json::Value> {
             let json = owned(json);
             let raw = unsafe { nori_ios_form_fields(json.as_ptr()) };

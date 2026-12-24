@@ -2,7 +2,7 @@ import Foundation
 
 /// mDNS through the system's Bonjour, for one service type: remote control's doors (announced while
 /// remote control is on, looked for while "Play on" is open), devices waiting to be paired (announced
-/// while this iPod's pairing code shows, looked for while a pairing screen is open) and jams shown to
+/// while this iPhone's pairing code shows, looked for while a pairing screen is open) and jams shown to
 /// people nearby (looked for while Join a Jam is open). The library asks from its own threads; NetService
 /// runs on the main run loop.
 final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
@@ -87,7 +87,7 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
         lost(service.name)
     }
 
-    /// Every IPv4 address it resolved to goes to the core, which tries those on this iPod's network first.
+    /// Every IPv4 address it resolved to goes to the core, which tries those on this iPhone's network first.
     func netServiceDidResolveAddress(_ sender: NetService) {
         let hosts = (sender.addresses ?? []).compactMap(Bonjour.ipv4)
         guard !hosts.isEmpty else { return }

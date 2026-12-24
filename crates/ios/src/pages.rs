@@ -74,7 +74,7 @@ pub const PAGE_DOWNLOADED_ARTIST: i32 = 22;
 pub const PAGE_DOWNLOADED_PLAYLIST: i32 = 23;
 /// A Home row in full: `arg` is its shelf's key, then a newline and the offset of a page past the first.
 pub const PAGE_HOME_ROW: i32 = 19;
-/// This iPod's listening history: `arg` empty for its newest page.
+/// This iPhone's listening history: `arg` empty for its newest page.
 pub const PAGE_HISTORY: i32 = 20;
 /// The listening stats: `arg` as [`stats`] reads it.
 pub const PAGE_STATS: i32 = 21;
@@ -577,11 +577,11 @@ fn scope_shelves(core: &nori_core::Core, scope: nori_core::browse::LibraryFilter
     Ok(Some(GenreShelves { summary, artists, albums }))
 }
 
-/// A genre's page, the classic iPod's way down a genre: its artists and its albums (`shelves`, each heading's
+/// A genre's page: its artists and its albums (`shelves`, each heading's
 /// arrow opening the whole list as a grid), then all its songs under its hero, as a mix's page has them, kept
 /// for `token` to play from a tap and for Play and Shuffle. Its picture is its tile's mosaic on the All page
-/// (four covers, fewer the first), else `cover`. The iPod has no orders or filters on a page, so it
-/// keeps no choice of views. Without an index, its songs alone.
+/// (four covers, fewer the first), else `cover`.
+/// Without an index, its songs alone.
 fn genre_page(token: u64, name: &str, songs: Vec<Song>, shelves: Option<GenreShelves>, cover: Option<String>, from: PageOrigin) -> Value {
     let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
     let mut sections = Vec::new();
@@ -1597,7 +1597,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 },
             );
         }
-        // What this iPod played, newest first, a page from the place the last one ended.
+        // What this iPhone played, newest first, a page from the place the last one ended.
         PAGE_HISTORY => {
             let after = paging::From::history(&arg);
             let at = paging::From::History(after);
@@ -1996,7 +1996,7 @@ fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, 
     })
 }
 
-/// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPod's, the
+/// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPhone's, the
 /// device's it mirrors (`device` its name), or for a jam guest the jam's (`jam`). `remote`: the
 /// controls reach another device, or remote control is on here. `offline`: the devices sheet offers offline
 /// mode's switch (`Client::offline_mode_offered`). `system`: the lock screen shows it
@@ -3236,7 +3236,7 @@ pub extern "C" fn nori_ios_setup() -> *mut c_char {
 }
 
 /// The settings first-run page `step` holds as Settings' own rows, by name: the online lookups as a phone's
-/// page has them, of which the iPod draws those its Settings shows.
+/// page has them.
 fn setup_rows(step: SetupStep) -> Vec<String> {
     use nori_core::settings_model::{self, Output};
     use nori_core::settings_pages::{self, PageFacts, RowItem, SettingsClient, SettingsPage, SettingsPart};
@@ -3460,7 +3460,7 @@ mod tests {
         }
     }
 
-    /// Library > All: a titled list per shelf the iPod has a page for, in the core's order, each its head
+    /// Library > All: a titled list per shelf the iPhone has a page for, in the core's order, each its head
     /// and a More row that names the section's page; the songs shown play from one kept list.
     /// A tap on a song of one of Home's shelves plays that shelf, as its page, not all of Home's songs.
     #[test]

@@ -1,4 +1,4 @@
-//! Remote control on the iPod: Bonjour through the app (`NetService`, `ios/Sources/Devices.swift`) for
+//! Remote control on the iPhone: Bonjour through the app (`NetService`, `iphone/App/Core/Bonjour.swift`) for
 //! the account's nearby devices, and the list of devices the music can move to.
 
 use std::ffi::{c_char, CString};
@@ -179,7 +179,7 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
     })
 }
 
-/// Where the music can play, as JSON to free; NULL while remote control is off: `{"here": this iPod plays,
+/// Where the music can play, as JSON to free; NULL while remote control is off: `{"here": this iPhone plays,
 /// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "nearby", "refused"}], "reached":
 /// [{"name", "look", "via"}], "refused": why the one playing turned the last command down}`, `kind` a `DeviceKind`.
 #[no_mangle]
@@ -203,7 +203,7 @@ pub extern "C" fn nori_ios_remote_devices() -> *mut c_char {
     })
 }
 
-/// Moves the music to device `id`, or to this iPod (empty or NULL).
+/// Moves the music to device `id`, or to this iPhone (empty or NULL).
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8, or NULL.
