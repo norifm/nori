@@ -408,7 +408,7 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
         b.play_count.cmp(&a.play_count)
     }
     fn by_year(a: &Album, b: &Album) -> Ordering {
-        b.year.cmp(&a.year).then_with(|| by_name(a, b))
+        b.year_day().cmp(&a.year_day()).then_with(|| by_name(a, b))
     }
     match sort {
         AlbumSort::ByName | AlbumSort::ByGenre => Some(by_name),
@@ -554,6 +554,7 @@ pub fn merged_found(found: Vec<Sourced<SearchResult>>) -> SearchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_model::ReleaseDate;
     use SourceKind::*;
 
     fn song(id: &str, title: &str, artist: &str, album: &str, duration: u32) -> Song {
@@ -698,6 +699,19 @@ mod tests {
         assert_eq!(reads, [(0, 0), (1, 0), (0, 2), (1, 2)], "each source read on from where it stopped, until a short page ends it");
         let (shown, _) = pages(album_order(AlbumSort::Random), 3, 2);
         assert_eq!(shown, [vec!["l1", "s1", "l2"], vec!["l3", "s3"]], "no order: turns, the service's Delta its library twin");
+    }
+
+    /// By year, sources merge by the whole release date (#502), one that says the year alone after those with a date.
+    #[test]
+    fn sources_merge_by_release_date() {
+        let album = |id: &str, month: Option<u8>| Album {
+            id: id.into(), name: id.into(), year: 2001, release_date: month.map(|m| ReleaseDate { year: 2001, month: Some(m), day: Some(1) }), ..Default::default()
+        };
+        let mut m = ListMerge::new(vec![Library, Service], album_order(AlbumSort::ByYear));
+        m.got(0, vec![album("november", Some(11)), album("march", Some(3))], 3);
+        m.got(1, vec![album("december", Some(12)), album("june", Some(6)), album("a year", None)], 4);
+        assert!(m.wants(5).is_none());
+        assert_eq!(m.page(0, 5).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["december", "november", "june", "march", "a year"]);
     }
 
     /// A source that answers every offset with the same page ends there: the list still ends.

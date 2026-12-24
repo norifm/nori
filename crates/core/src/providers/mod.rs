@@ -289,6 +289,8 @@ const SYNCED_FOLDERS: &str = "index.synced_folders";
 /// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
 /// not every server gives its whole library to one.
 const SYNCED_ALBUMS: &str = "index.synced_albums";
+/// Whether the index holds the albums' release dates: one filled before it kept them does not.
+const SYNCED_DATES: &str = "index.synced_dates";
 /// The most songs a first sync reads on mobile data: about 2 MB, compressed.
 const FIRST_ON_MOBILE: u32 = 20_000;
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
@@ -1196,6 +1198,11 @@ impl Core {
         self.kv_get(SYNCED_STATE).is_some()
     }
 
+    /// Whether the offline index holds the albums' release dates.
+    pub(crate) fn index_dated(&self) -> bool {
+        self.kv_get(SYNCED_DATES).is_some()
+    }
+
     /// What every cover address of this core's source starts with, the cover's id and size appended
     /// ([`crate::covers::cover_rules`]); None when the core makes each one ([`Core::cover_address`]).
     pub(crate) fn cover_prefix(&self) -> Option<String> {
@@ -1372,6 +1379,7 @@ impl Client {
         if !changed && !metered {
             for c in &indexed {
                 c.index_playlists_daily().await;
+                c.index_release_dates().await;
             }
         }
         self.sync_asked.store(asked, std::sync::atomic::Ordering::Relaxed);
@@ -1415,6 +1423,7 @@ impl Client {
                     Scan::Due if c.index_current() && c.core.has_indexed_song()? && !c.sync_wanted.load(std::sync::atomic::Ordering::Relaxed) => continue,
                     Scan::Changed if c.index_current() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => {
                         c.index_playlists_daily().await;
+                        c.index_release_dates().await;
                         continue;
                     }
                     Scan::Metered if c.core.index_synced() || !c.library_changed(false).await || !c.first_sync_is_small().await => continue,
@@ -1476,10 +1485,35 @@ impl Client {
                 Ok(same) => self.core.kv_put(SYNCED_ALBUMS, if same { "1" } else { "0" }),
                 Err(_) => crate::db::kv_delete(&self.core.db.lock(), SYNCED_ALBUMS)?,
             }
+            self.core.kv_put(SYNCED_DATES, "1");
             self.core.kv_put(SYNCED_AT, &crate::db::now_ms().to_string());
         }
         self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(synced)
+    }
+
+    /// Fills in the release dates of an index synced before it kept them, once, where nothing else has the
+    /// library read again: from the source's list of albums, 500 a request, and none of the songs.
+    async fn index_release_dates(&self) {
+        if self.core.index_dated() || !self.index_current() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 500, offset: seen.len() as i32, genre: None };
+            // Reading a page indexes it.
+            let albums = match self.read_now_parts(read, None).await {
+                Ok(page) => page.albums(),
+                Err(e) => return crate::alog::info(&format!("offline index: the release dates wait for the next check: {e}")),
+            };
+            let before = seen.len();
+            seen.extend(albums.into_iter().map(|a| a.id));
+            // The end, or a server that ignores the offset. A short page may be all a server gives at once.
+            if seen.len() == before {
+                break;
+            }
+        }
+        self.core.kv_put(SYNCED_DATES, "1");
     }
 
     /// Whether the source lists as many albums as the index now holds: a server's search, which a sync reads,
