@@ -3,6 +3,7 @@
 "  %@ dB" = "  %@ dB";
 "%.1f kHz" = "%.1f kHz";
 "%1$@ Some of it was lost: %2$@." = "%1$@部分数据已丢失：%2$@。";
+"%1$ds" = "%1$d 年代";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@需要 %@，耗电较多，最好在充电时进行。否则会在播放时逐首分析。";
 "%@ Trying again at %@." = "%@ 将于 %@ 重试。";
@@ -59,7 +60,7 @@
 "Add to queue" = "添加到播放队列";
 "Added" = "添加时间";
 "Added to %@" = "已添加到 %@";
-"Added to the queue: %@" = "已添加到播放队列：%@";
+"Added to queue" = "已添加到播放队列";
 "Address (optional)" = "地址（可选）";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "地址：ListenBrainz 留空；Maloja、Koito：填其 ListenBrainz API 地址。";
 "Advanced" = "高级";
@@ -83,6 +84,7 @@
 "Artist" = "艺人";
 "Artists" = "艺人";
 "Asked" = "已点播";
+"Asked the host for “%@”" = "已向主持人点播“%@”";
 "At least %@" = "至少 %@";
 "At most %@" = "最多 %@";
 "Audio channel" = "声道";
@@ -170,6 +172,8 @@
 "Danish Krone" = "丹麦克朗";
 "Database error. %@" = "数据库错误。%@";
 "Day" = "日间";
+"Decade" = "年代";
+"Decades" = "年代";
 "Decline" = "拒绝";
 "Delete %@" = "删除 %@";
 "Details" = "详情";
@@ -218,6 +222,7 @@
 "Finding songs: %lld of %lld" = "正在查找歌曲：%lld/%lld";
 "Finish in Safari, or scan to pay on your phone" = "在 Safari 中完成，或用手机扫码支付";
 "Flat" = "平直";
+"Folder order" = "文件夹顺序";
 "Folders" = "文件夹";
 "Follow the seasons" = "跟随季节";
 "Fonts and data" = "字体和数据";
@@ -331,6 +336,7 @@
 "Low shelf" = "低架";
 "Low shelf (slope)" = "低架（斜率）";
 "Lyrics" = "歌词";
+"Lyrics timing" = "歌词时间";
 "Make it yours" = "个性化";
 "Merge" = "合并";
 "Midnight" = "午夜";
@@ -437,6 +443,7 @@
 "Paused here · Jam still playing" = "此处已暂停 · Jam 仍在播放";
 "Paused in the background" = "后台已暂停";
 "Peak" = "峰值";
+"Phone speaker" = "手机扬声器";
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
 "Play next" = "下一首播放";
@@ -445,7 +452,6 @@
 "Played" = "播放";
 "Playing Here" = "正在此处播放";
 "Playing next" = "下一首播放";
-"Playing next: %@" = "下一首播放：%@";
 "Playing now" = "正在播放";
 "Playing on %@" = "正在 %@ 上播放";
 "Playlist or album link" = "歌单或专辑链接";
@@ -672,7 +678,7 @@
 "Title" = "标题";
 "To pair, turn on “Use a sync server”." = "请开启“使用同步服务器”以进行配对。";
 "To start a Jam, turn on “Use a sync server”." = "要开始 Jam，请开启“使用同步服务器”。";
-"Too many songs waiting." = "待播歌曲过多。";
+"Too many songs waiting" = "等待中的歌曲过多";
 "Top albums" = "热门专辑";
 "Top artists" = "热门艺人";
 "Top genres" = "热门流派";
@@ -696,6 +702,7 @@
 "Unpair this device" = "取消配对此设备";
 "Unpair this device?" = "取消配对此设备？";
 "Unpair to use another server" = "取消配对后可使用其他服务器";
+"Untitled" = "无标题";
 "Up next" = "即将播放";
 "Update nori on %@ to keep syncing." = "请更新 %@ 上的 nori 以继续同步。";
 "Update nori on the other device." = "请更新另一台设备上的 nori。";

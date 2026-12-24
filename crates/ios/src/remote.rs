@@ -112,7 +112,7 @@ pub extern "C" fn nori_ios_remote_watch(on: i32) {
 
 /// A refusal as the app words it: 0 none, 1 the queue changed there, 2 not allowed, 3 gone, 4 too many,
 /// 5 another source, 6 files on one device.
-fn refusal_code(r: Option<Refusal>) -> u8 {
+pub(crate) fn refusal_code(r: Option<Refusal>) -> u8 {
     match r {
         None => 0,
         Some(Refusal::Stale) => 1,
@@ -124,11 +124,42 @@ fn refusal_code(r: Option<Refusal>) -> u8 {
     }
 }
 
-fn device_json(d: &RemoteDevice, active: bool) -> Value {
+/// What the app calls each kind of device, to tell apart devices of one name (`remote::device_names`).
+static KINDS: std::sync::Mutex<Option<nori_core::remote::KindWords>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "iphone")]
+pub(crate) fn call_kinds(words: nori_core::remote::KindWords) {
+    *KINDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(words);
+}
+
+pub(crate) fn kind_words() -> nori_core::remote::KindWords {
+    KINDS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(nori_core::remote::KindWords { phone: "phone".into(), desktop: "computer".into(), terminal: "terminal".into(), guest: "guest".into(), tv: "TV".into() })
+}
+
+/// This device as the others list it.
+pub(crate) fn me() -> nori_core::remote::RemoteMe {
+    nori_core::remote::RemoteMe { name: crate::session::DEVICE_NAME.into(), kind: nori_core::remote::wire::DeviceKind::Phone }
+}
+
+/// What other devices cast to and this one does not, as last listed ([`nori_ios_remote_devices`]).
+static REACHED: std::sync::Mutex<Vec<nori_core::remote::ReachedOutput>> = std::sync::Mutex::new(Vec::new());
+
+/// Moves the music to `reached` number `at` of the last list, through the device that casts to it.
+#[no_mangle]
+pub extern "C" fn nori_ios_remote_cast_on(at: i32) {
+    nori_core::door::door(|| {
+        let output = usize::try_from(at).ok().and_then(|at| REACHED.lock().unwrap_or_else(|e| e.into_inner()).get(at).cloned());
+        if let (Some(r), Some(output)) = (remote(), output) {
+            r.cast_on(output);
+        }
+    })
+}
+
+fn device_json(d: &RemoteDevice, name: String, active: bool) -> Value {
     let state = d.state.as_ref();
     let song = d.now.as_ref();
     json!({
-        "id": d.id, "name": d.name, "active": active, "playing": state.is_some_and(|s| s.playing),
+        "id": d.id, "name": name, "active": active, "nearby": d.nearby, "playing": state.is_some_and(|s| s.playing),
         "title": song.map(|e| e.title.as_str()), "artist": song.map(|e| e.artist.as_str()),
         "refused": refusal_code(d.refused), "kind": d.kind as u8,
     })
@@ -150,16 +181,23 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
 }
 
 /// Where the music can play, as JSON to free; NULL while remote control is off: `{"here": this iPod plays,
-/// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "refused"}]}`, `kind` a `DeviceKind`.
+/// "devices": [{"id", "name", "kind", "active", "playing", "title", "artist", "nearby", "refused"}], "reached":
+/// [{"name", "look", "via"}], "refused": why the one playing turned the last command down}`, `kind` a `DeviceKind`.
 #[no_mangle]
 pub extern "C" fn nori_ios_remote_devices() -> *mut c_char {
     nori_core::door::door(|| {
         with_session(|s| {
             let r = s.remote()?;
             let active = s.elsewhere().map(|e| e.mirror.id);
-            let devices: Vec<Value> = r.devices().iter().map(|d| device_json(d, active.as_ref() == Some(&d.id))).collect();
+            let listed = r.devices();
+            let names = nori_core::remote::device_names(listed.clone(), me(), kind_words());
+            let devices: Vec<Value> = listed.iter().zip(names).map(|(d, name)| device_json(d, name, active.as_ref() == Some(&d.id))).collect();
+            let outputs = r.outputs();
+            let reached: Vec<Value> = outputs.iter().map(|o| json!({ "name": o.output.name, "look": format!("{:?}", o.output.look), "via": o.via })).collect();
+            *REACHED.lock().unwrap_or_else(|e| e.into_inner()) = outputs;
+            let refused = refusal_code(r.active().and_then(|m| m.refused));
             let here = matches!(s.destination(), nori_core::destination::Destination::Here { .. });
-            Some(owned(&json!({ "here": here, "devices": devices })))
+            Some(owned(&json!({ "here": here, "devices": devices, "reached": reached, "refused": refused })))
         })
         .flatten()
         .unwrap_or(std::ptr::null_mut())

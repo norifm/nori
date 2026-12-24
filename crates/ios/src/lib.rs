@@ -10,7 +10,7 @@
 //! control: Bonjour and the devices the music can move to. `mod jam` is a jam this iPod is a guest
 //! in. `mod app` is the one handle on the settings every other module goes through. `mod account` saves
 //! servers. `mod sync` is pairing and profile sync. `mod theme` is the season
-//! palette.
+//! palette. `mod phone` (the `iphone` feature) is what the iPhone app has besides.
 
 mod account;
 mod app;
@@ -22,6 +22,8 @@ mod offer;
 mod output;
 mod pages;
 mod paging;
+#[cfg(feature = "iphone")]
+mod phone;
 mod remote;
 mod session;
 mod sound;
@@ -80,6 +82,11 @@ use nori_core::providers::Kinds;
 /// The kinds of profile the iPod opens: a server's, and its local files, the songs copied into the app's
 /// shared Documents folder through Finder's or iTunes' file sharing.
 pub(crate) fn kinds() -> Arc<Kinds> {
+    // The iPhone's: its plugins' too.
+    #[cfg(feature = "iphone")]
+    if let Some(p) = phone::plugged() {
+        return p.kinds.clone();
+    }
     let kinds = Kinds::builtin();
     if let Ok(home) = std::env::var("HOME") {
         kinds.set_files(Arc::new(nori_core::local::Disk::device(format!("{home}/Documents"))));

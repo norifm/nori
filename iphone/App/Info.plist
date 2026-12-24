@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- What moves under a finger is drawn at the display's own rate. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array><string>en</string><string>es</string><string>pl</string><string>zh-Hans</string><string>zh-Hant</string></array>
+	<key>CFBundleDisplayName</key><string>nori</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>nori</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array><dict>
+		<key>CFBundleURLName</key><string>dev.nori.music</string>
+		<key>CFBundleURLSchemes</key><array><string>nori</string></array>
+	</dict></array>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<!-- The stores that install its updates. -->
+	<key>LSApplicationQueriesSchemes</key><array><string>altstore</string><string>sidestore</string></array>
+	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Launch</string></dict>
+	<key>UIAppFonts</key><array><string>inter.ttf</string><string>literata.ttf</string></array>
+	<key>UIBackgroundModes</key><array><string>audio</string></array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+	<key>UIFileSharingEnabled</key><true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+	<key>NSSupportsLiveActivities</key><true/>
+	<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+	<key>NSLocalNetworkUsageDescription</key><string>nori finds your other devices, jams and speakers on this network.</string>
+	<key>NSBonjourServices</key>
+	<array><string>_nori._tcp</string><string>_nori-pair._tcp</string><string>_nori-jam._tcp</string><string>_googlecast._tcp</string></array>
+	<key>NSCameraUsageDescription</key><string>nori scans the code your other device or a friend’s jam shows.</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array><dict>
+		<key>UTTypeIdentifier</key><string>fm.nori.plugin</string>
+		<key>UTTypeDescription</key><string>nori plugin</string>
+		<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+		<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>noriplugin</string></array></dict>
+	</dict></array>
+	<key>NoriLibraries</key>
+	<string>$(NORI_LIBRARIES)</string>
+	<key>NoriAppGroup</key><string>group.dev.nori.music.iphone</string>
+</dict>
+</plist>

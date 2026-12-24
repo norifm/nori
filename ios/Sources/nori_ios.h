@@ -85,8 +85,9 @@ typedef struct NoriReport {
 #define NORI_REPORT_MIX_OUT 28
 /// Imported playlists synced by themselves: the playlists, and one shown, are read again.
 #define NORI_REPORT_IMPORTED 29
-/// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag 1
-/// when they fit. nori_ios_download_answer answers it.
+/// A download asks first: count songs of about ms bytes, text the bytes free (empty: not known), flag's bit 0
+/// set when they fit. Bit 1: it goes over mobile data, which alone asks with a count of 0. The iPod says nothing
+/// of its network, so it is never asked that. nori_ios_download_answer answers it.
 #define NORI_REPORT_DOWNLOAD_ASK 30
 /// Someone, text by name, knocks at the jam this iPod is an admin in: its queue lets them in.
 #define NORI_REPORT_JAM_KNOCK 32
@@ -238,7 +239,8 @@ int32_t nori_ios_group_profiles(const char *data_dir, const char *onto, const ch
 char *nori_ios_profile_places(const char *data_dir, const char *id);
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids one per line), is let go
 /// with `above` of the other rows over it (its own members not counted), `under` 1 once under the whole
-/// list, as JSON to free: {group, before, label, empties, emptied}; NULL where it stays.
+/// list, as JSON to free: {group, before, label, empties, emptied, at}, `at` how many of the other rows are
+/// over it there; NULL where it stays.
 char *nori_ios_profile_slot(const char *data_dir, const char *id, const char *folded, uint32_t above, int32_t under);
 /// Moves saved profile `id` into group `group` (empty for none) in front of `before` (empty for the end),
 /// once the groups it empties are `agreed` (ids one per line, from `emptied`), removing them. 1 when the
@@ -313,6 +315,8 @@ int32_t nori_ios_library_waits(void);
 char *nori_ios_remote_devices(void);
 /// Moves the music to device `id`, or here (empty).
 void nori_ios_remote_pick(const char *id);
+/// Moves the music to what another device casts to: its place in the "reached" of nori_ios_remote_devices.
+void nori_ios_remote_cast_on(int32_t at);
 /// Playback failure kinds (`NORI_REPORT_ERROR` index).
 #define NORI_PLAYBACK_OUTPUT 1
 #define NORI_PLAYBACK_NETWORK 2
@@ -335,6 +339,8 @@ void nori_ios_remote_pick(const char *id);
 #define NORI_NOTE_QUEUED_NEXT 1
 #define NORI_NOTE_QUEUED_LAST 2
 #define NORI_NOTE_NOTHING_TO_PLAY 3
+/// A jam guest's pick went to the host: the detail is the song's title.
+#define NORI_NOTE_ASKED 17
 #define NORI_NOTE_SONGS_FAILED 4
 #define NORI_NOTE_NOTHING_TO_PUT_BACK 5
 #define NORI_NOTE_DOWNLOADING 6
@@ -383,6 +389,13 @@ void nori_ios_remote_pick(const char *id);
 #define NORI_PAGE_FOLDERS 25
 #define NORI_PAGE_FOLDER 26
 #define NORI_PAGE_RADIO 27
+/// A shelf of songs on Home, whole: its arg Home's list and the shelf's first row in it ("12 40").
+#define NORI_PAGE_SHELF 31
+/// The decades with songs, and one (`arg` its first year): the iPhone's.
+#define NORI_PAGE_DECADES 28
+#define NORI_PAGE_DECADE 29
+/// What downloads, waits, failed and finished lately, each section with how many `more` it has: the iPhone's.
+#define NORI_PAGE_DOWNLOADING 30
 /// NORI_PAGE_ALBUMS' `arg` for the favorite albums only, in the order chosen, all on one page.
 #define NORI_ALBUMS_FAVORITES "favorites"
 
@@ -491,6 +504,10 @@ typedef struct LyricClock LyricClock;
 LyricClock *nori_ios_lyric_clock(const char *song, int64_t position_ms);
 int32_t nori_ios_lyric_sweeps(LyricClock *clock);
 void nori_ios_lyric_advance(LyricClock *clock, int64_t position_ms, int32_t sweep, int32_t force, NoriLyricStep *out);
+/// The moment the last frame drew, on the lyrics' own clock.
+int64_t nori_ios_lyric_ms(LyricClock *clock);
+/// Starts the clock on the line standing for line `at` of the lyrics shown before; that line, -1 for none.
+int32_t nori_ios_lyric_land(LyricClock *clock, const int64_t *starts, uint32_t count, int32_t at, const int64_t *next, uint32_t next_count, int32_t timed);
 /// A tap on `line`: lit at once; the position to seek to, -1 for none.
 int64_t nori_ios_lyric_tap(LyricClock *clock, int32_t line);
 void nori_ios_lyric_free(LyricClock *clock);
@@ -572,8 +589,8 @@ char *nori_ios_welcome(const NoriWelcome *flow);
 char *nori_ios_equalizer(void);
 int32_t nori_ios_eq_point(uint32_t index, float pos, float gain_db, float q, int32_t kind, int32_t channel);
 int32_t nori_ios_eq_band(uint32_t index, float pos, float gain_db);
-/// Sound page `page` (0 the equalizer, 1 AutoEQ's presets, 2 Settings › Sound) came in sight (`shown`
-/// 1) or left it; a change made on one is then heard at once.
+/// Sound page `page` (0 the equalizer, 1 AutoEQ's presets, 2 Settings › Sound, 3 a plugin's rows) came in sight
+/// (`shown` 1) or left it; a change made on one is then heard at once.
 void nori_ios_sound_page(int32_t page, int32_t shown);
 
 /// Outputs and their sound (crates/ios/src/sound.rs), JSON to free:
@@ -620,6 +637,8 @@ int32_t nori_ios_song_act(uint64_t list, int32_t index, int32_t action, int32_t 
 /// The share sheet's link to the song: with `in_nori` 1 one that opens in nori, else its server's public
 /// link, open for `lasts` (0 a day, 1 a week, 2 a month, 3 a year), `downloads` 1 letting whoever opens
 /// that download; to free, NULL when none. Blocks.
+/// Why the last link could not be made, as {error, detail}; told once.
+char *nori_ios_unshared(void);
 char *nori_ios_song_share(uint64_t list, int32_t index, int32_t lasts, int32_t downloads, int32_t in_nori);
 /// The same for the album or playlist a page of `kind` named by `id` shows under `name`.
 char *nori_ios_page_share(int32_t kind, const char *id, const char *name, int32_t lasts, int32_t downloads, int32_t in_nori);
@@ -669,8 +688,11 @@ char *nori_ios_import_done(void);
 int32_t nori_ios_playlist_edits(uint64_t list, int32_t index);
 char *nori_ios_playlist_move(uint64_t list, int32_t from, int32_t to);
 char *nori_ios_playlist_edit(uint64_t list, int32_t index, int32_t edit);
-/// A tap on a song row: plays the list from it, or keeps the playing song going (1: open the player).
+/// A tap on a song row, as the settings have it: plays the list from it, or keeps the playing song going (1: open
+/// the player); plays it alone, or queues it.
 int32_t nori_ios_tap_song(uint64_t list, int32_t index);
+/// The row of an album's list that is the song playing under another id, or -1.
+int32_t nori_ios_album_row(uint64_t list);
 /// A song row's swipe to the left (left 1) or right, by the swipeLeft/swipeRight settings: -1 nothing.
 #define NORI_SWIPE_QUEUE 0
 #define NORI_SWIPE_PLAY_NEXT 1
@@ -812,6 +834,8 @@ char *nori_ios_jam(void);
 /// how it went (flag 1 joined: open the active profile; flag 2: the jam has ended; flag 0: index a
 /// NORI_LOGIN_* code, text its detail).
 int32_t nori_ios_jam_join(const char *link, const char *name);
+/// 1 when the text is a jam invite.
+int32_t nori_ios_is_invite(const char *link);
 #define NORI_JOIN_STARTED 0
 #define NORI_JOIN_NOT_AN_INVITE 1
 #define NORI_JOIN_CLOSED 2

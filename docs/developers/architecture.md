@@ -27,6 +27,7 @@ The crates fall into five groups. The [crate map](../../crates/README.md) lists 
 | The desktop app | Rust, Slint | `crates/desktop`, `crates/desktop-ui` |
 | The terminal app | Rust, ratatui | `crates/cli` |
 | The iPod app | Swift, UIKit | `ios/`, `crates/ios` |
+| The iPhone app | Swift, SwiftUI | `iphone/`, `crates/ios` with the `iphone` feature |
 | Web | Svelte, TypeScript | `web/`, `crates/web` |
 
 Android splits the client into three parts.
@@ -241,7 +242,9 @@ Some crates exist only for one platform:
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
   and media controls, with its tray icon.
 - `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
-- `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)).
+- `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)). Its
+  `iphone` feature adds plugins, backups, hosted jams and the shared settings pages for the
+  [iPhone app](iphone.md).
 - `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an
   AudioWorklet.
 - `nori-sink-protocol` is the frames between nori and a deep cast sink. It is `no_std`, for the sink's

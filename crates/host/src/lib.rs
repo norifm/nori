@@ -18,7 +18,7 @@ pub use macbt::beside_main_run_loop;
 mod netwatch;
 pub mod pages;
 pub mod player;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "plugins")]
 mod plugged;
 pub mod remote;
 mod destination;

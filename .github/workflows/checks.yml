@@ -47,6 +47,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
       - run: python3 tools/test-release.py
+      - run: python3 tools/test-altstore.py
       - run: python3 tools/test-ci-checks.py
       - run: python3 tools/test-ci-caches.py
       - run: python3 tools/test-check-changed.py

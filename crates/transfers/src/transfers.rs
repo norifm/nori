@@ -752,6 +752,16 @@ impl Tracker {
         self.marks.get(id).and_then(|m| m.0.failure())
     }
 
+    /// Every song marked, those done only from `since` on, with its phase and, while its bytes arrive, their
+    /// facts: for a client that reads the marks together now and then.
+    pub fn marks_since(&self, since: i64) -> Vec<(ItemKey, DownloadPhase, Option<RowFacts>)> {
+        self.marks
+            .iter()
+            .filter(|(_, m)| m.0 != Phase::Done || m.1 >= since)
+            .map(|(id, m)| (id.clone(), m.0.shown(), if m.0 == Phase::Downloading { row_facts(&self.slots, id) } else { None }))
+            .collect()
+    }
+
     /// Songs marked finished or processing this session.
     pub fn saved_ids(&self) -> Vec<ItemKey> {
         self.marks.iter().filter(|(_, m)| matches!(m.0, Phase::Done | Phase::Processing(_))).map(|(id, _)| id.clone()).collect()
@@ -2063,6 +2073,7 @@ mod tests {
         t.analysing_began(&ItemKey::own("a"));
         t.followed(&ItemKey::own("a"), DOWNLOADING, 0);
         assert_eq!(t.phase(&ItemKey::own("a")), Some(DownloadPhase::Downloading));
+        assert_eq!(t.marks_since(0).iter().map(|(id, phase, _)| (id.id.as_str(), *phase)).collect::<Vec<_>>(), [("a", DownloadPhase::Downloading)]);
         t.followed(&ItemKey::own("a"), COMPLETED, 1_000);
         assert_eq!(t.marks[&ItemKey::own("a")], (Phase::Processing([true, true, false]), 1_000));
         assert!(t.plan(&ItemKey::own("a"), Needs { analysis: true, beats: true }, Some(false)));

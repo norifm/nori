@@ -109,10 +109,13 @@ pub const CURVE_DB: f32 = 15.0;
 
 /// What the equalizer in use plays, for drawing: `curve` in dB at `samples` frequencies spread evenly on
 /// the band scale ([`band_position`], 20 Hz to 20 kHz; the left side where the sides differ), `each`
-/// parametric band's own the same way, and each band's point on it.
+/// parametric band's own the same way, and each band's point on it. `faint` is a second curve to draw
+/// quietly: the headphone correction the sliders follow, at the level they play it, or the right side where
+/// the sides differ. Empty without one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EqDrawing {
     pub curve: Vec<f32>,
+    pub faint: Vec<f32>,
     pub each: Vec<Vec<f32>>,
     pub points: Vec<EqPoint>,
 }
@@ -131,11 +134,15 @@ pub fn eq_drawing(p: &crate::settings::StoredPrefs, samples: u32) -> EqDrawing {
     if p.eq_mode == crate::settings::EqMode::Graphic {
         let centres = graphic_bands(p.eq_graphic.len() as u32);
         let points = p.eq_graphic.iter().zip(&centres).map(|(g, b)| EqPoint { x: band_position(b.freq), db: *g }).collect();
-        EqDrawing { curve: graphic_response(p.eq_graphic.clone(), freqs), each: Vec::new(), points }
+        let curve = graphic_response(p.eq_graphic.clone(), freqs);
+        // Both run 20 Hz to 20 kHz on a log scale, so their means line them up.
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+        let shift = mean(&curve) - mean(&p.eq_graphic_target);
+        EqDrawing { faint: p.eq_graphic_target.iter().map(|v| v + shift).collect(), curve, each: Vec::new(), points }
     } else {
         let points = p.eq_bands.iter().map(|b| EqPoint { x: band_position(b.freq), db: if b.kind.uses_gain() { b.gain_db } else { 0.0 } }).collect();
         let r = bands_response(p.eq_bands.clone(), freqs);
-        EqDrawing { curve: r.left, each: r.each, points }
+        EqDrawing { curve: r.left, faint: r.right.unwrap_or_default(), each: r.each, points }
     }
 }
 
@@ -181,6 +188,12 @@ mod tests {
         assert_eq!(d.each.len(), 2);
         assert_eq!(d.points[1].db, 0.0, "a high pass has no gain to show");
         assert!((at(&d, d.points[0].x) + 4.0).abs() < 1.0);
+        assert!(d.faint.is_empty(), "both sides hear the same");
+        let sided = StoredPrefs { eq_bands: vec![SoundBand { channel: BandChannel::Left, ..cut }], ..parametric };
+        assert_eq!(eq_drawing(&sided, 49).faint, vec![0.0; 49], "the right side, which the band leaves alone");
+        // A correction is drawn at the level the sliders play it.
+        let aimed = StoredPrefs { eq_graphic: vec![0.0; 10], eq_graphic_target: vec![-3.0; 49], ..graphic };
+        assert!(eq_drawing(&aimed, 49).faint.iter().all(|v| v.abs() < 0.01));
     }
 
     #[test]

@@ -551,7 +551,7 @@ for files selected in a browser.
 |---|---|---|
 | Android | `MediaLibrary` (MediaStore, behind the music permission) through `DeviceMusic` | `Device` |
 | The desktop app, the terminal app | `Disk::folders`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
-| The iPod app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
+| The iPod app, the iPhone app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
 | The web client | `WebFiles` in `crates/web/src/files.rs`: the files of a folder the page picked, read with `FileReaderSync` | `Device` |
 
 Local profiles need no credentials, so the first setup step is `AddNow`.

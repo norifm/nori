@@ -20,6 +20,8 @@ pub(crate) fn app(dir: &Path) -> Result<Arc<Session>, OpenError> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let app = Arc::new(Session::new(nori_core::settings_store::Settings::new()));
     app.settings.open(&nori_host::db_path(dir)).map_err(OpenError::Database)?;
+    #[cfg(feature = "iphone")]
+    crate::phone::open_plugins(dir, &app.settings);
     apps.push((dir.into(), app.clone()));
     Ok(app)
 }
