@@ -344,7 +344,16 @@ fn shuffle_between_turns_keeps_the_mix() {
             (start, reference.now_ms, reference.current_id(), reference.sink.heard_samples())
         })
         .collect();
-    let cases: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].into_iter().flat_map(move |lag| (0..4).map(move |seed| (index, lag, seed)))).collect();
+    // Without a turn for as long as what is written lasts: past it the device runs dry, whatever a command does.
+    let written = |index: usize, lag_ms: i64| {
+        let mut p = make(index);
+        p.run_for(refs[index].0 - lag_ms - p.now_ms);
+        p.sink.advance((lag_ms + 100) * 1000);
+        p.sink.gaps.is_empty()
+    };
+    let lags: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].map(|lag| (index, lag))).filter(|&(index, lag)| written(index, lag)).collect();
+    assert!([100, 1000, 5000].iter().all(|lag| lags.iter().any(|l| l.1 == *lag)), "{lags:?}");
+    let cases: Vec<_> = lags.into_iter().flat_map(|(index, lag)| (0..4).map(move |seed| (index, lag, seed))).collect();
     par_map(&cases, |&(index, lag_ms, seed)| {
         let (start, want_ms, ref want_id, ref want_samples) = refs[index];
         let mut shuffled = make(index);

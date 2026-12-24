@@ -1872,10 +1872,18 @@ pub(super) fn loopable(a: &TrackAnalysis, from: f64, bars: usize, bar: f64, fits
 /// their repeats).
 pub(super) fn seam(bars: &[BarProfile], from: f64, n: usize, bar: f64) -> Option<f32> {
     // Repeats count the stored bars: read at another tempo octave they would be the wrong ones.
-    let spacing = bars.windows(2).find(|w| w[1].start_ms as f64 > from).map(|w| (w[1].start_ms - w[0].start_ms) as f64);
-    if spacing.is_none_or(|s| (s / bar - 1.0).abs() > SEAM_BAR_SLACK) {
+    let spacing = bars.windows(2).find(|w| w[1].start_ms as f64 > from).map(|w| (w[1].start_ms - w[0].start_ms) as f64)?;
+    let is = |times: f64| (spacing * times / bar - 1.0).abs() <= SEAM_BAR_SLACK;
+    // Counted at half or twice its tempo beside the other song, the same slice is twice or half as many of its own bars.
+    let (n, bar) = if is(1.0) {
+        (n, bar)
+    } else if is(2.0) {
+        (2 * n, spacing)
+    } else if is(0.5) && n >= 8 {
+        (n / 2, spacing)
+    } else {
         return None;
-    }
+    };
     let at = |k: f64| bar_at(bars, from + (k + 0.5) * bar);
     // A bar or two goes round where each bar is like the next, the one after the loop among them.
     if n < 4 {

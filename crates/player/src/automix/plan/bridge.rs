@@ -1246,6 +1246,78 @@ fn power_of(db: f32) -> f64 {
     10f64.powf(f64::from(db) / 10.0)
 }
 
+/// An opening with a bass of its own takes it over before the landing, on a bar two, four or eight sooner, where the two
+/// songs are then heard side by side for longer: whole against an old song without its bass, instead of the other way
+/// round to the end.
+pub(super) fn swap_sooner(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let Some(swap) = m.bass_swap.filter(|_| m.kind.beat_matched() && m.opening.is_none()) else { return };
+    let (Some(tail), Some(head)) = (Levels::outro(a), b.head.as_ref()) else { return };
+    let head = Levels { start: 0, data: &head.levels };
+    let bar = super::bar_ms(b);
+    let lands = m.in_song_ms((swap.at_ms + swap.len_ms) as f64);
+    let up = m.in_fade_end_ms.max(m.in_heard_ms());
+    let mut best = (together(m, a, b).unwrap_or(0.0) + SOONER_WORTH_S, swap);
+    for bars in SOONER_SWAPS {
+        let at = m.wall_of_in_song(lands - bars * bar).round() as i64 - swap.len_ms;
+        if at < up {
+            break;
+        }
+        // Its bass against the one it takes the place of, up to the landing: a hole there is worse than a hum over it.
+        let (mut old, mut new) = (0.0, 0.0);
+        for t in (at + swap.len_ms..swap.at_ms).step_by(STEP as usize) {
+            let (x, y) = (m.out_start_ms + m.out_heard_ms(t as f64) as i64, m.in_start_ms + m.in_song_ms(t as f64) as i64);
+            old += tail.power(x).unwrap_or(0.0) * out_bass(a, x);
+            new += head.power(y).unwrap_or(0.0) * bass_fraction(b, y).unwrap_or(0.0);
+        }
+        if new < old * power_of(-THIN_BASS_DB) {
+            continue;
+        }
+        m.bass_swap = Some(BassSwap { at_ms: at, ..swap });
+        let side = together(m, a, b).unwrap_or(0.0);
+        if side > best.0 {
+            best = (side, BassSwap { at_ms: at, ..swap });
+        }
+    }
+    m.bass_swap = Some(best.1);
+}
+
+const SOONER_SWAPS: [f64; 3] = [2.0, 4.0, 8.0];
+const SOONER_WORTH_S: f64 = 1.0;
+const THIN_BASS_DB: f32 = 5.0;
+
+/// How well the old song leaves `m`, 0 to 1: a DJ takes a song out while it is still going, and slowly, over the next
+/// one's own bass. One that runs out by itself, or is gone as soon as the bass has changed hands, only ends. None
+/// without levels.
+pub(super) fn leaves_playing(m: &TransitionPlan, a: &TrackAnalysis) -> Option<f64> {
+    let tail = Levels::outro(a)?;
+    let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms + s.len_ms);
+    // One left on low is let go over bars more ([`super::Matched::finished`]).
+    let end = m.out_tail.map_or(m.out_fade_end_ms, |t| t.end_ms.min(m.out_fade_end_ms + (super::LET_GO_BARS.0 * super::bar_ms(a)) as i64));
+    let gone = m.out_start_ms + m.out_heard_ms(end as f64) as i64;
+    let before = tail.db(m.out_start_ms + m.out_heard_ms(m.in_heard_ms() as f64) as i64 - LANDED_MS, 40)?;
+    let then = tail.db(gone - 5 * STEP, 15).unwrap_or(f32::NEG_INFINITY);
+    let on = f64::from((then - before + PLAYS_ON_DB.1) / (PLAYS_ON_DB.1 - PLAYS_ON_DB.0)).clamp(0.0, 1.0);
+    let after = ((end - swap) as f64 / LEAVES_OVER_MS).clamp(0.0, 1.0);
+    Some((0.4 + 0.6 * on) * after)
+}
+
+/// Whether the levels of an ending cover a mix that starts at `at` ms of the song, and what is weighed before it; true
+/// without any.
+pub(super) fn measured_from(a: &TrackAnalysis, at: i64) -> bool {
+    Levels::outro(a).is_none_or(|tail| at - LANDED_MS >= tail.start)
+}
+
+/// Whether the old song still plays at `end` ms into `m`, by its recording.
+pub(super) fn plays_on(m: &TransitionPlan, a: &TrackAnalysis, end: i64) -> bool {
+    let level = |t: i64, blocks| Levels::outro(a)?.db(m.out_start_ms + m.out_heard_ms(t as f64) as i64, blocks);
+    level(m.in_heard_ms() - LANDED_MS, 40).zip(level(end - 5 * STEP, 5)).is_some_and(|(before, then)| before - then < PLAYS_ON_DB.1)
+}
+
+/// From how far under its own level an ending counts as still playing, wholly and at all, dB; and how long it is heard
+/// after the swap, ms.
+const PLAYS_ON_DB: (f32, f32) = (5.0, 10.0);
+const LEAVES_OVER_MS: f64 = 8_000.0;
+
 /// How long both songs are heard side by side in `m`, seconds: a second counts whole while they are within
 /// [`SIDE_BY_SIDE_DB`] of each other and not at all from [`HIDDEN_DB`] on. None without levels.
 pub(super) fn together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Option<f64> {
@@ -1309,21 +1381,19 @@ pub(super) fn present(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
     let n = heard.iter().filter(|x| (up..swap).contains(&x.0)).count().max(1) as f64;
     let loudest = heard.windows(5).filter(|w| w[0].0 >= up && w[4].0 < window.start_ms).map(|w| w.iter().map(|x| power(x.2)).sum::<f64>() / 5.0).fold(1e-9, f64::max);
     let climbs = 10.0 * (old / n / loudest).log10();
-    // What plays on past the landing must not sink there with the fader: a flute turned up over the old song and back down
-    // as its own drums come in is heard leaving. As far up, then, as what is above its bass comes up by itself, the
-    // loudest two seconds before against the quietest after.
-    let above = |from: i64, to: i64| {
-        let of: Vec<f64> = (from..to).step_by(STEP as usize).filter_map(|t| {
-            let at = m.in_start_ms + m.in_song_ms(t as f64) as i64;
-            Some(Levels { start: 0, data: &b.head.as_ref()?.levels }.power(at)? * (1.0 - bass_fraction(b, at).unwrap_or(0.5).min(BASS_GONE)))
-        }).collect();
-        of.windows(10.min(of.len().max(1))).map(|w| 10.0 * (w.iter().sum::<f64>() / w.len() as f64 + 1e-9).log10()).collect::<Vec<_>>()
-    };
-    let loudest_before = above(up, swap).into_iter().fold(f64::NEG_INFINITY, f64::max);
-    let quietest_after = above(swap, swap + LANDED_MS).into_iter().fold(f64::INFINITY, f64::min);
-    let comes_up = (quietest_after - loudest_before).clamp(0.0, TURNED_UP_DB - SINKS_UNHEARD_DB) + SINKS_UNHEARD_DB;
+    // Nor its voices and instruments over the old one's: that is what is heard as too loud, whatever the bass makes of
+    // the whole.
+    let (mut body_old, mut body_new) = (0.0, 0.0);
+    for t in (up..swap).step_by(STEP as usize) {
+        let (x, y) = (m.out_start_ms + m.out_heard_ms(t as f64) as i64, m.in_start_ms + m.in_song_ms(t as f64) as i64);
+        let head = b.head.as_ref().and_then(|h| Levels { start: 0, data: &h.levels }.power(y));
+        body_old += Levels::outro(a).and_then(|l| l.power(x)).unwrap_or(0.0) * (1.0 - out_bass(a, x));
+        body_new += head.unwrap_or(0.0) * (1.0 - bass_fraction(b, y).unwrap_or(0.5).min(BASS_GONE));
+    }
+    let over = 10.0 * (body_old.max(1e-9) / body_new.max(1e-9)).log10();
     let short = 10.0 * (old / new.max(1e-9)).log10() - under;
-    let db = short.min(climbs).min(comes_up).min(room) as f32;
+    // And no further than what it goes back by at the landing is hidden by what comes in there.
+    let db = short.min(climbs).min(over).min(room).min(TURNED_UP_DB) as f32;
     m.fader_ride = if db >= 1.0 && before.is_none_or(|r| db > r.db) { Some(FaderRide { outgoing: false, approach: None, window, db }) } else { before };
     // The rest of the room the old song makes: its mids and highs come down while the new one's come up, its bass stays
     // until it changes hands. Less while it sings, and never so far that the mix sinks.
@@ -1353,10 +1423,9 @@ pub(super) fn present(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalys
 const PRESENT_UNDER_DB: f64 = 2.5;
 const PRESENT_CROWD_DB: f64 = 6.0;
 const PRESENT_OVER_DB: f32 = 3.0;
-/// What of its mids and highs may go back after the landing unheard and the most it is turned up at all, dB, and how long
-/// after it they are listened to, ms.
-const SINKS_UNHEARD_DB: f64 = 4.0;
-const TURNED_UP_DB: f64 = 7.0;
+/// The most it is turned up, dB: further, a flute that plays on after the landing is heard sinking there.
+const TURNED_UP_DB: f64 = 4.0;
+/// Over how much of the old song before the mix its level is taken, ms.
 const LANDED_MS: i64 = 8_000;
 /// How far the old song's mids and highs may be let down for the new one, dB, at most, while it sings at most, and for how
 /// many seconds more side by side.
