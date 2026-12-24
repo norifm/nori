@@ -284,6 +284,9 @@ const SYNCED_AT: &str = "index.synced_at";
 const SYNCED_STATE: &str = "index.synced_state";
 /// The music folders the index's last full sync read, as the profile names them; none for all of them.
 const SYNCED_FOLDERS: &str = "index.synced_folders";
+/// Whether the index's last full sync was given any album: not every server lists its library to one, and the
+/// index holds only what was browsed of those.
+const SYNCED_ALBUMS: &str = "index.synced_albums";
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
 const STATE_CHECKED: &str = "index.state_checked_ms";
 /// How often a source is asked whether its library changed, unless a song failed from it.
@@ -1448,6 +1451,7 @@ impl Client {
         if let Some(state) = before.as_ref().and_then(LibraryState::text) {
             self.core.kv_put(SYNCED_STATE, &state);
             self.core.kv_put(SYNCED_FOLDERS, &folders);
+            self.core.kv_put(SYNCED_ALBUMS, if synced.albums > 0 { "1" } else { "0" });
             self.core.kv_put(SYNCED_AT, &crate::db::now_ms().to_string());
         }
         self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1465,6 +1469,21 @@ impl Client {
     /// profile reads now.
     pub(crate) fn index_current(&self) -> bool {
         self.core.index_synced() && self.core.kv_get(SYNCED_FOLDERS).unwrap_or_default() == self.folders_named()
+    }
+
+    /// Whether the index holds the library's albums as the server lists them. A sync by a version before
+    /// [`SYNCED_ALBUMS`] says nothing of it: it does where about as many songs as the server counted are here.
+    pub(crate) fn index_lists_albums(&self) -> bool {
+        if !self.index_current() {
+            return false;
+        }
+        match self.core.kv_get(SYNCED_ALBUMS) {
+            Some(any) => any == "1",
+            None => {
+                let counted = self.core.kv_get(SYNCED_STATE).and_then(|s| s.split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
+                self.core.index_size().is_ok_and(|size| size.albums > 0 && u64::from(size.songs) * 10 >= counted * 9)
+            }
+        }
     }
 
     /// Whether this client's own source says its library is not what the index last synced. Asked at
