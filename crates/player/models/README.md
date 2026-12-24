@@ -54,9 +54,10 @@ While the outgoing song still sings, a DJ's mix plays the incoming one without i
 network says for 64 bands, 43 times a second, how much of each is music.
 
 `mute.weights` holds its 355,000 signed bytes, with a scale for each output of a matrix. It was trained on
-the 100 training songs of MUSDB18 and 864 more songs that a large separation model had split. On 46 test
-mixes the rhythm model hears someone sing in 57 percent of that part of the songs, and in 4 percent once
-they went through it. Where a verse is little more than its voice, little is left.
+the 100 training songs of MUSDB18 and 2,533 more songs that a large separation model had split. On the 50
+test songs it takes the voice down by 12 dB and the music by 3 (its gains to the power of three; the mixer
+uses four). On 45 test mixes the rhythm model hears someone sing in 57 percent of that part of the songs,
+and in 5 percent once they went through it. Where a verse is little more than its voice, little is left.
 
 It takes under 1 percent of a core of a Galaxy S21 FE, only while a singer is held back. Measure it here:
 
