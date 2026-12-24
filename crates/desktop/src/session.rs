@@ -643,12 +643,15 @@ fn worded(s: Said) -> Msg {
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        // No computer says its network is metered: what comes instead only draws the downloads again.
+        Said::DownloadMobile(_) => Msg::Working,
         Said::Curve(n) => {
             let (text, action) = crate::words::curve_notice(&n);
             Msg::Ask { text, action: action.into() }
         }
         Said::Note(n) => match n {
             Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),
+            Note::Asked(song) => note(tr("Asked the host for “{song}”").replace("{song}", &song), false),
             Note::NothingToPlay => note(tr("Nothing to play").into(), false),
             Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
             Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),

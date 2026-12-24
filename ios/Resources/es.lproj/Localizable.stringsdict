@@ -498,6 +498,22 @@
       <string>%1$d esperando al servidor</string>
     </dict>
   </dict>
+  <key>signature_ends</key>
+  <dict>
+    <key>NSStringLocalizedFormatKey</key>
+    <string>%#@n@</string>
+    <key>n</key>
+    <dict>
+      <key>NSStringFormatSpecTypeKey</key>
+      <string>NSStringPluralRuleType</string>
+      <key>NSStringFormatValueTypeKey</key>
+      <string>d</string>
+      <key>one</key>
+      <string>nori dejará de abrirse en %d día</string>
+      <key>other</key>
+      <string>nori dejará de abrirse en %d días</string>
+    </dict>
+  </dict>
   <key>sleep_minutes</key>
   <dict>
     <key>NSStringLocalizedFormatKey</key>
@@ -621,9 +637,9 @@
       <key>NSStringFormatValueTypeKey</key>
       <string>d</string>
       <key>one</key>
-      <string>%s reproducción</string>
+      <string>%d reproducción</string>
       <key>other</key>
-      <string>%s reproducciones</string>
+      <string>%d reproducciones</string>
     </dict>
   </dict>
   <key>stop_all_text</key>

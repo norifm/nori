@@ -383,6 +383,12 @@ enum Iconoir {
         GlyphPart("M20 17.607 C21.494 17.022 23 15.689 23 13 C23 9 19.667 8 18 8 C18 6 18 2 12 2 C6 2 6 6 6 8 C4.333 8 1 9 1 13 C1 15.689 2.506 17.022 4 17.607"),
     ]
 
+    /// cloud-xmark: cloud-download's cloud with an × under it, for offline mode.
+    static let cloudXmark = [
+        GlyphPart("M10 17 L14 21 M14 17 L10 21"),
+        GlyphPart("M20 17.607 C21.494 17.022 23 15.689 23 13 C23 9 19.667 8 18 8 C18 6 18 2 12 2 C6 2 6 6 6 8 C4.333 8 1 9 1 13 C1 15.689 2.506 17.022 4 17.607"),
+    ]
+
     /// warning-circle
     static let warningCircle = [
         GlyphPart("M12 7 L12 13"),

@@ -597,18 +597,6 @@ final class ProfilePictures {
     }
 }
 
-/// What a profile's circle shows (`ProfileIcon` in the settings), by the id the core gives it.
-enum ProfileIcon: String {
-    case letter, provider, sing, surprise, talking
-    case lookUp = "look-up"
-    case satisfied, think
-    /// A picture the user picked, never among `all`: offered by a profile that keeps one.
-    case picture
-
-    /// Every icon, in the picker's order.
-    static let all = (takenJSON(nori_ios_profile_icons()) as? [String] ?? []).compactMap(ProfileIcon.init(rawValue:))
-}
-
 /// A profile's mark on a circle, as its icon says: its picture (`picture`, once it has come), its letter,
 /// its provider's mark (the server's glyph: the iPod has no plugin icons; people for a group), or a face.
 /// With no letter to show, the provider's.

@@ -49,9 +49,8 @@ enum Say {
         let tag = sys.withCString { taken(nori_ios_language($0)) } ?? "en"
         let changed = tag != lang
         lang = tag
-        if tag == "en" {
-            bundle = nil
-        } else if let path = Bundle.main.path(forResource: tag, ofType: "lproj") {
+        // English has no table on the iPod; the iPhone's says "iPhone" where these words say "iPod".
+        if let path = Bundle.main.path(forResource: tag, ofType: "lproj") {
             bundle = Bundle(path: path)
         } else {
             bundle = nil
@@ -227,6 +226,7 @@ enum Say {
         case "myPlaylists": return L("My playlists")
         case "sharedPlaylists": return L("Shared playlists")
         case "genres": return L("Genres")
+        case "decades": return L("Decades")
         case "folders": return L("Folders")
         case "active": return L("Downloading")
         case "queued": return L("Waiting")
@@ -257,6 +257,8 @@ enum Say {
         case "favorite": return L("Favorites")
         case "alphabeticalByName": return L("Title")
         case "name": return L("Name")
+        case "songs": return L("Songs")
+        case "decade": return L("Decade")
         case "alphabeticalByArtist", "artistRows", "ARTIST", "artist": return L("Artist")
         case "newest", "ADDED", "added": return L("Added")
         case "recent", "RECENT": return L("Played")
@@ -266,6 +268,7 @@ enum Say {
         case "TITLE", "title": return L("Title")
         case "ALBUM", "album": return L("Album")
         case "LONGEST": return L("Longest")
+        case "ORIGINAL": return L("Folder order")
         case "length": return L("Length")
         case "custom": return L("Custom order")
         default: return name
@@ -331,8 +334,9 @@ enum Say {
 
     static func note(_ code: Int32, _ count: Int, _ detail: String = "") -> String? {
         switch code {
-        case NORI_NOTE_QUEUED_NEXT: return LF("Playing next: %@", songs(count))
-        case NORI_NOTE_QUEUED_LAST: return LF("Added to the queue: %@", songs(count))
+        case NORI_NOTE_QUEUED_NEXT: return L("Playing next")
+        case NORI_NOTE_QUEUED_LAST: return L("Added to queue")
+        case NORI_NOTE_ASKED: return LF("Asked the host for “%@”", detail)
         case NORI_NOTE_NOTHING_TO_PLAY: return L("Nothing to play")
         case NORI_NOTE_SONGS_FAILED: return failure(Int32(clamping: count), detail, during: couldNotLoadSongs)
         case NORI_NOTE_NOTHING_TO_PUT_BACK: return L("Nothing to put back")
@@ -545,6 +549,8 @@ enum Say {
     static var searchAll: String { L("All") }
     static var nothingPlaying: String { L("Nothing playing") }
     /// A song's album as the player names it: Single for one that has none but a release to open.
+    /// A song's title as shown: some uploads have a blank one.
+    static func title(_ name: String) -> String { name.trimmingCharacters(in: .whitespaces).isEmpty ? L("Untitled") : name }
     static func album(_ name: String, id: String) -> String { name.isEmpty && !id.isEmpty ? L("Single") : name }
     static var lookingForLyrics: String { L("Looking for lyrics…") }
     static var noLyrics: String { L("No lyrics for this song") }
@@ -956,6 +962,9 @@ enum Say {
 
     // The song menu, from Android's strings.xml (menu_*, said_*, sleep_choice_*).
     static var addToPlaylist: String { L("Add to playlist") }
+    /// "1990s".
+    static func decade(_ year: Int) -> String { LF("%1$ds", year) }
+
     static var newPlaylist: String { L("New playlist") }
     static var create: String { L("Create") }
     static var cancel: String { L("Cancel") }
@@ -1027,6 +1036,7 @@ enum Say {
         case 11: return instantMix
         case 13: return item["on"] as? Bool ?? true ? L("Exclude from mixes") : L("Include in mixes")
         case 14: return L("Share link")
+        case 19: return L("Lyrics timing")
         default: return detailsTitle
         }
     }
@@ -1039,8 +1049,11 @@ enum Say {
         return L("Off")
     }
 
-    /// The details sheet's rows as "Label: value", each only when known (Android's `Say.trackInfo`).
-    static func details(_ d: [String: Any]) -> String {
+    /// The details sheet's rows as "Label: value".
+    static func details(_ d: [String: Any]) -> String { detailRows(d).map { LF("%@: %@", $0, $1) }.joined(separator: "\n") }
+
+    /// What the server said about a song, a label and its value a row, each only when known (Android's `Say.trackInfo`).
+    static func detailRows(_ d: [String: Any]) -> [(String, String)] {
         let text = { (k: String) -> String? in (d[k] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } }
         let number = { (k: String) -> Int? in (d[k] as? Int).flatMap { $0 > 0 ? $0 : nil } }
         let fixed = { (k: String, places: Int, sign: Bool) -> String? in
@@ -1049,7 +1062,8 @@ enum Say {
         let artists = (d["artists"] as? [String] ?? []).joined(separator: ", ")
         let track = [number("disc").map { LF("disc %lld", $0) }, number("track").map { LF("track %lld", $0) }].compactMap { $0 }.joined(separator: ", ")
         let format = [text("suffix")?.uppercased(), text("type")].compactMap { $0 }.joined(separator: " · ")
-        let quality = Fmt.quality(suffix: "", kbps: number("kbps") ?? 0, hz: number("hz") ?? 0, bits: number("bits") ?? 0)
+        let khz = number("hz").map { hz in hz % 1000 == 0 ? "\(hz / 1000)" : String(format: "%g", Double(hz) / 1000) }
+        let quality = [number("kbps").map { "\($0) kbps" }, khz.map { "\($0) kHz" }, number("bits").map { "\($0) bit" }, number("channels").map { "\($0) ch" }].compactMap { $0 }.joined(separator: " · ")
         let gain = [fixed("trackGain", 2, true).map { LF("track %@ dB", $0) }, fixed("albumGain", 2, true).map { LF("album %@ dB", $0) },
                     fixed("peak", 3, false).map { LF("peak %@", $0) }].compactMap { $0 }.joined(separator: " · ")
         let rows: [(String, String?)] = [
@@ -1073,7 +1087,7 @@ enum Say {
             (L("Comment"), text("comment")),
             (L("Id"), text("id")),
         ]
-        return rows.compactMap { label, v in v.flatMap { $0.isEmpty ? nil : LF("%@: %@", label, $0) } }.joined(separator: "\n")
+        return rows.compactMap { label, v in v.flatMap { $0.isEmpty ? nil : (label, $0) } }
     }
 
     // Remote control, from Android's strings_ui.xml (devices_*).
@@ -1215,7 +1229,7 @@ enum Say {
         case 1: return L("The queue changed there. Try again.")
         case 2: return L("That device doesn’t allow this.")
         case 3: return L("That is no longer there.")
-        case 4: return L("Too many songs waiting.")
+        case 4: return L("Too many songs waiting")
         case 5: return L("That device plays from another source.")
         case 6: return L("Connect both devices to the same network")
         default: return nil
@@ -1266,10 +1280,14 @@ enum Say {
     /// What the output button says to VoiceOver: "Output: Wired headphones".
     static func outputDescription(port: Int, name: String?) -> String { LF("Output: %@", outputLabel(port: port, name: name)) }
 
-    /// A device's name: its own, or the app's for one without. The iPod has no phone speaker.
+    /// A device's name: its own, or the app's for one without. The iPod is no phone.
     static func outputName(port: Int, name: String?) -> String {
         switch port {
+        #if NORI_IPHONE
+        case 0: return L("Phone speaker")
+        #else
         case 0: return L("Speaker")
+        #endif
         case 1: return L("Wired headphones")
         case 2: return name ?? "DAC"
         case 3: return name ?? L("device")

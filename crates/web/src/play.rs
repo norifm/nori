@@ -1163,7 +1163,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Starred => json!({ "kind": "starred" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, it has
         // no plugins, whose rules come late, and the pages' worker syncs imported playlists and the library.
-        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::DownloadMobile(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
     })
 }
 

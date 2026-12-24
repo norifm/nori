@@ -71,6 +71,9 @@ pub enum Said {
     /// A download big enough to ask first (`Core::download_ask`): the client asks, and answers through
     /// [`Handle::download_answered`].
     DownloadAsk(nori_core::transfers::DownloadAsk),
+    /// A download over mobile data, with its size when that alone would ask: answered as [`Said::DownloadAsk`].
+    /// Only on a device whose client says what its network is.
+    DownloadMobile(Option<nori_core::transfers::DownloadAsk>),
     /// Downloaded songs to offer an analysis: AutoMix was turned on, or an update changed the analysis
     /// ([`Handle::analysis_offer`]). The client asks, and answers yes through [`Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
@@ -116,6 +119,8 @@ impl UpdateFound {
 /// Something done or failed, for the status line.
 pub enum Note {
     Queued { next: bool, songs: usize },
+    /// A jam guest's pick went to the host to decide on: the first song's title.
+    Asked(String),
     NothingToPlay,
     SongsFailed(NetError),
     NothingToPutBack,
@@ -446,10 +451,10 @@ pub struct Parts {
     pub(crate) tasks: Arc<dyn Tasks>,
     pub(crate) out: Out,
     /// The plugin host the session's kinds come with, told what plays.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     pub(crate) plugins: Option<Arc<nori_plugins::Plugins>>,
     /// The output the engine last said it plays on, for the plugins.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     pub(crate) output: parking_lot::Mutex<String>,
 }
 
@@ -582,7 +587,7 @@ impl Session {
         client.set_profile(net(&o.profile));
         let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         o.kinds.open_client(client.clone());
         let prefs = core.session.settings.current().unwrap_or_default();
         // Set by the client before the engine starts, so the first chain has the right compensation.
@@ -670,9 +675,9 @@ impl Session {
             tuning: Default::default(),
             tasks: o.tasks,
             out: o.out,
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             plugins: o.kinds.plugins().cloned(),
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             output: Default::default(),
         };
         let h = Handle(Arc::new(parts));
@@ -682,10 +687,10 @@ impl Session {
             m.mpris.serve(Some(Arc::new(h.clone())));
         }
         h.restore();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         h.player_shown(true);
         h.follow_remote();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         h.follow_bluetooth();
         #[cfg(feature = "desktop")]
         {
@@ -764,7 +769,7 @@ impl Handle {
     fn heard(&self, e: &Event) {
         #[cfg(feature = "desktop")]
         self.mpris_heard(e);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.plugins_heard(e);
         self.followed(e);
         self.sleep_heard(e);
@@ -1173,7 +1178,7 @@ impl Handle {
                 None => !matches!(press, Press::Volume { .. }),
             };
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Press::Volume { level } = press {
             if self.cast_took(level) {
                 return true;
@@ -1196,7 +1201,7 @@ impl Handle {
     pub fn in_sight(&self, seen: bool) {
         self.seen.store(seen, std::sync::atomic::Ordering::Relaxed);
         // The player shows on every page of a desktop client while it is seen.
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.player_shown(seen);
         if !seen {
             self.core.session.settings.clone().checkpoint();
@@ -1227,7 +1232,7 @@ impl Handle {
 
     /// With `playOnBluetooth` on, a Bluetooth audio device connecting plays, as a play press does; the
     /// plugin host is how the desktop hears them, and watches Bluetooth only while this is on.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     fn follow_bluetooth(&self) {
         let Some(plugins) = &self.plugins else { return };
         let on = self.core.session.settings.effective().is_some_and(|p| p.play_on_bluetooth);
@@ -1280,7 +1285,7 @@ impl Handle {
             }
             self.remotes.set(Some(r.clone()));
             self.remotes.played(&self.engine);
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             self.outputs_changed();
             if !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
                 r.clone().sight(nori_core::remote::Sight::Nothing);
@@ -1420,12 +1425,13 @@ impl Handle {
         self.start_downloads();
     }
 
-    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first.
+    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first: a big
+    /// download, or any on mobile data.
     fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
         let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
-        let Some(ask) = self.core.download_ask(songs.to_vec(), free) else { return false };
+        let Some(said) = download_question(self.core.download_ask(songs.to_vec(), free), self.client.metered()) else { return false };
         *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string) });
-        (self.out)(Said::DownloadAsk(ask));
+        (self.out)(said);
         true
     }
 
@@ -1710,7 +1716,7 @@ impl Handle {
             self.apply(effect, &prefs);
         }
         self.follow_remote();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.follow_bluetooth();
         (self.out)(Said::Overridden);
     }
@@ -1724,7 +1730,7 @@ impl Handle {
 
     fn took(&self, change: &SettingChange) {
         self.apply(change.effect, &change.prefs);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.follow_bluetooth();
         if let Some(store) = self.store.as_ref().filter(|_| change.effect & CACHE_LIMIT != 0) {
             store.set_limit(change.prefs.cache_mb.max(0) as u64 * 1024 * 1024);
@@ -2138,7 +2144,7 @@ impl Handle {
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
             Event::Output { name } => {
-                #[cfg(feature = "desktop")]
+                #[cfg(feature = "plugins")]
                 self.onboard_route(name);
                 self.device_curve(name.clone());
             }
@@ -2283,16 +2289,16 @@ impl Handle {
     }
 
     /// A cast started, changed or ended: the client's volume is the one its steps move.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
+    #[cfg(feature = "plugins")]
+    pub fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
         (self.out)(Said::Volume(shown_level(cast, self.level.get())));
         self.remotes.cast_volume(cast.and_then(|c| c.volume), &self.engine);
         self.outputs_changed();
     }
 
     /// Other devices see what plugins here can cast to now.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn outputs_changed(&self) {
+    #[cfg(feature = "plugins")]
+    pub fn outputs_changed(&self) {
         let (Some(p), Some(r)) = (&self.plugins, self.remotes.get()) else { return };
         r.outputs_changed(p.cast_targets().into_iter().map(|t| nori_remote::wire::CastOutput {
             look: match t.look {
@@ -2309,17 +2315,17 @@ impl Handle {
 
     /// Another device picked `output`, which a plugin here reaches.
     pub(crate) fn cast_from_afar(&self, output: nori_remote::wire::CastOutput) {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             p.cast_to(nori_plugins::CastTarget { plugin: output.plugin, id: output.id, name: output.name, look: Default::default() });
         }
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "plugins"))]
         let _ = output;
     }
 
     /// A plugin's cast with a volume of its own takes `level` as that volume.
     fn cast_took(&self, level: f32) -> bool {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             return p.cast().is_some_and(|c| c.volume.is_some()) && p.cast_volume((level.clamp(0.0, 1.0) * 100.0).round() as u8);
         }
@@ -2502,7 +2508,7 @@ impl Handle {
         if self.guest {
             // A guest plays the host's library, not a station of its own.
             if let Some(r) = self.remotes.get().filter(|_| !songs.iter().any(|s| nori_core::is_radio(&s.id))) {
-                r.jam_play(songs, start as u32, shuffle);
+                self.asked(r.jam_play(songs, start as u32, shuffle));
             }
             return;
         }
@@ -2545,11 +2551,18 @@ impl Handle {
         });
     }
 
+    /// Says what a guest's pick asked of the host.
+    fn asked(&self, picked: nori_core::jam_pick::Picked) {
+        if let nori_core::jam_pick::Picked::Asked { title } = picked {
+            self.note(Note::Asked(title));
+        }
+    }
+
     /// [`Handle::enqueue_here`] on the device playing: the active device while it is another one.
     fn add(&self, songs: Vec<Song>, next: bool) {
         if self.guest {
             if let Some(r) = self.remotes.get() {
-                r.jam_add(queueable(songs), next);
+                self.asked(r.jam_add(queueable(songs), next));
             }
             return;
         }
@@ -2586,6 +2599,11 @@ impl Handle {
 /// them (the server downloads whatever is requested).
 fn queueable(songs: Vec<Song>) -> Vec<Song> {
     if songs.len() == 1 { songs } else { songs.into_iter().filter(|s| !s.is_provider()).collect() }
+}
+
+/// What a download asks before it starts: `ask` when it is big, and on mobile data in any case.
+fn download_question(ask: Option<nori_core::transfers::DownloadAsk>, metered: bool) -> Option<Said> {
+    if metered { Some(Said::DownloadMobile(ask)) } else { ask.map(Said::DownloadAsk) }
 }
 
 /// Queues `songs` for download; what to say of it.
@@ -2638,7 +2656,7 @@ mod refill_tests;
 #[path = "carry_on.rs"]
 mod carry_on;
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(test, feature = "plugins"))]
 #[path = "elsewhere_tests.rs"]
 mod elsewhere_tests;
 
@@ -2681,7 +2699,7 @@ mod test_card;
 mod patient;
 
 /// The volume a client shows: a cast's while it says one, else this device's `level`.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "plugins")]
 fn shown_level(cast: Option<&nori_plugins::Cast>, level: f32) -> f32 {
     cast.and_then(|c| c.volume).map_or(level, |v| v as f32 / 100.0)
 }
@@ -2709,7 +2727,7 @@ mod tests {
         assert!(matches!(said(failed(), true), Some(UpdateFound::Failed(NetError::Http { status: 500 }))));
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_cast_with_a_volume_is_the_volume_shown() {
         use nori_plugins::{Cast, CastKind};
@@ -2775,7 +2793,7 @@ mod tests {
 
     /// A plugin profile opens while its plugin is busy (compiling after an update), with the rules of a
     /// plugin that says none, and takes the plugin's own once it answers; the client is told.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_plugin_profile_opens_without_waiting_on_its_plugin() {
         use nori_plugins::testing::FIXTURE;

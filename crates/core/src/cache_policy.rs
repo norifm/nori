@@ -642,7 +642,10 @@ impl Client {
             // Without the songs taken out here that the server still has, in the order made here.
             (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
                 if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
-                    v = crate::providers::hosted::playlist_detail(v.playlist, v.songs);
+                    v.playlist.song_count = Some(v.songs.len() as u32);
+                    v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
+                    let (filling, imported) = (v.filling, v.imported);
+                    v = crate::PlaylistDetail { filling, imported, ..crate::PlaylistDetail::new(v.playlist, v.songs) };
                 }
                 Page::PlaylistPage { v }
             }

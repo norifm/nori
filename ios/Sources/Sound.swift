@@ -1,30 +1,6 @@
 import AVFoundation
 import UIKit
 
-/// One AutoEQ curve as the library names it.
-struct Curve {
-    let name: String
-    let source: String
-    let form: String
-    let target: String
-    let path: String
-
-    init(_ d: [String: Any]) {
-        name = d["name"] as? String ?? ""
-        source = d["source"] as? String ?? ""
-        form = d["form"] as? String ?? ""
-        target = d["target"] as? String ?? ""
-        path = d["path"] as? String ?? ""
-    }
-
-    /// Calls `f` with the five fields as C strings, valid for the call.
-    func withC<R>(_ f: ([UnsafeMutablePointer<CChar>?]) -> R) -> R {
-        let c = [name, source, form, target, path].map { s in s.withCString { strdup($0) } }
-        defer { c.forEach { free($0) } }
-        return f(c)
-    }
-}
-
 /// One output in the device list, as `nori_ios_devices` names it.
 struct Output {
     let key: String

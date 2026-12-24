@@ -202,6 +202,8 @@ pub struct HomeShelves {
     /// The sources' own Homes (`ProfileRules::feed`): their shelves.
     pub feed: Vec<FeedShelf>,
     pub filters: Vec<nori_core::home::HomeFilter>,
+    /// The server refused this account a read (a jam's host's that shares no library with its guests).
+    pub refused: bool,
     /// The order `rows` and `feed` show in ([`nori_core::home::home_woven`]).
     pub places: Vec<HomePlace>,
 }
@@ -470,6 +472,9 @@ enum HomeCame {
     Shelf(usize, Box<Result<Option<Page>, NetError>>),
 }
 
+/// Subsonic's error for an account that may not do what was asked.
+const NOT_ALLOWED: i32 = 50;
+
 /// [`Handle::read_home`] on the calling thread.
 fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
     let core = client.core();
@@ -492,7 +497,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
         return each(Ok(HomePart::Shelves(HomeShelves { rows: kept.shelves, places: kept.places, ..Default::default() })));
     }
-    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default() };
+    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default(), refused: false };
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
     let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
@@ -509,6 +514,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     // What an answer may still say of Home: an error only while nothing has come.
     let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
     let (mut answers, mut failed, mut feed_failed) = (0, None, None);
+    let refused = |r: &Result<(), NetError>| matches!(r, Err(NetError::Api { code: NOT_ALLOWED, .. }));
     // A feed that failed ends Home only when no shelf of the library follows: a group's other members
     // still have theirs, and say so if they fail too.
     let library = shelves.iter().any(|s| shelf_read(s).is_some());
@@ -539,6 +545,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
                             changed = true;
                         }
                     });
+                    home.refused |= refused(&r);
                     if opening {
                         opening = false;
                         changed = false;
@@ -557,6 +564,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
                         Ok(page) => (page, Ok(())),
                         Err(e) => (None, Err(e)),
                     };
+                    home.refused |= refused(&r);
                     // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
                     if let Some(kept) = home.rows.get_mut(at) {
                         match page.and_then(|p| shelf_items(&shelves[at], p, core)) {

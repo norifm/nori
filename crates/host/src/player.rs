@@ -353,7 +353,7 @@ impl Handle {
     /// or a skip does what the core says (`Session::media_button`, a plugin's word).
     pub fn media_key(&self, key: MediaKey) {
         use nori_core::deciders::Press;
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.heard_press(match key {
             MediaKey::Play => nori_plugins::Press::Play,
             MediaKey::Pause => nori_plugins::Press::Pause,

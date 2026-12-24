@@ -27,6 +27,7 @@ These pages describe the code on `master`.
 | Add a music source or fix search and favorites | [Providers](providers.md) |
 | Control the desktop app from a launcher or script | [Local API](local-api.md) |
 | Work on the iPod touch port | [iPod internals](ipod-internals.md) |
+| Work on the iPhone app, or install it with AltStore | [The iPhone client](iphone.md) |
 | Diagnose CPU use or audio wakeups | [Performance](perf.md) and [Desktop profiling](desktop-performance.md) |
 | Work on payments | [Support nori](support.md) |
 

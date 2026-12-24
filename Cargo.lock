@@ -5245,6 +5245,7 @@ dependencies = [
 name = "nori-ios"
 version = "1.3.7"
 dependencies = [
+ "base64 0.22.1",
  "nori-core",
  "nori-covers",
  "nori-engine",
@@ -5252,11 +5253,13 @@ dependencies = [
  "nori-http",
  "nori-look",
  "nori-player",
+ "nori-plugins",
  "nori-remote",
  "nori-sync",
  "nori-tasks",
  "nori-testdir",
  "parking_lot 0.13.0",
+ "serde",
  "serde_json",
 ]
 
@@ -9654,6 +9657,7 @@ dependencies = [
  "itertools 0.14.0",
  "log",
  "object",
+ "pulley-interpreter",
  "smallvec",
  "target-lexicon 0.13.6",
  "wasmparser 0.264.0",

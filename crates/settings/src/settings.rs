@@ -1006,6 +1006,9 @@ pub struct StoredPrefs {
     /// The desktop app's icon in the system tray (the menu bar on macOS).
     #[setting("trayIcon", FLAG, default = false, show = K::Switch)]
     pub tray_icon: bool,
+    /// The iPhone app: the song on the Lock Screen and in the Dynamic Island as a Live Activity.
+    #[setting("liveActivity", FLAG, default = false, show = K::Switch)]
+    pub live_activity: bool,
     // Lyrics.
     #[setting("lyricsSweep", FLAG, default = true, show = K::Switch)]
     pub lyrics_sweep: bool,

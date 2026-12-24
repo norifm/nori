@@ -18,6 +18,12 @@ fn offer() -> std::sync::MutexGuard<'static, Offered> {
     OFFER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether Home shows an offer.
+#[cfg(feature = "iphone")]
+pub(crate) fn stands() -> bool {
+    offer().shown().is_some()
+}
+
 /// What the player shows: its song and whether it plays.
 fn shown() -> (Option<nori_core::ItemKey>, bool) {
     with_session(|s| {
@@ -74,6 +80,10 @@ pub extern "C" fn nori_ios_queue_offer_stands() -> i32 {
 pub extern "C" fn nori_ios_queue_offer_done(take: i32) {
     nori_core::door::door(|| {
         let Some(o) = offer().close() else { return };
-        with_session(|s| s.queue_offer_closed(o, take != 0));
+        with_session(|s| {
+            #[cfg(feature = "iphone")]
+            crate::phone::signed::continued(&s.core.session.settings, nori_core::db::now_ms());
+            s.queue_offer_closed(o, take != 0)
+        });
     })
 }

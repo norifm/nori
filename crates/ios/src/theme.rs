@@ -5,7 +5,7 @@
 use std::ffi::{c_char, CStr};
 
 use nori_core::settings::{set_by_name, theme_palette, StoredPrefs, ThemeMode};
-use nori_look::cover::derive;
+use nori_look::cover::{derive, CoverColours};
 use nori_look::dress;
 use nori_look::sleeve::HERO_STOPS;
 use nori_look::theme::{roles, season_now, southern, utc_date, Dye, Palette};
@@ -141,13 +141,17 @@ pub unsafe extern "C" fn nori_ios_mix_card(id: *const c_char, light: *const Nori
     })
 }
 
-/// The colors of a cover's page from its RGBA pixels: the season's paper dyed with the cover (as Android's
-/// `CoverLook.dyed` wears it), as a dress table.
-fn cover_page(rgba: &[u8], w: usize, h: usize, light: Palette, dark: Palette, dark_theme: bool) -> [u32; dress::LEN] {
-    let argb: Vec<u32> = rgba.as_chunks::<4>().0.iter().map(|p| 0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])).collect();
-    let c = derive(&argb, w, h, false);
+/// The colors of a cover's page: the season's paper dyed with the cover (as Android's `CoverLook.dyed` wears
+/// it), as a dress table.
+fn cover_page(c: &CoverColours, light: Palette, dark: Palette, dark_theme: bool) -> [u32; dress::LEN] {
     let page = dress::page(c.edge, c.background, c.on, c.accent, c.wash_edge);
     dress::dyed(&page, &Dye::new(page[dress::EDGE], light, dark, dark_theme))
+}
+
+/// A cover's own colors, from its RGBA pixels.
+fn measured(rgba: &[u8], w: usize, h: usize) -> CoverColours {
+    let argb: Vec<u32> = rgba.as_chunks::<4>().0.iter().map(|p| 0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])).collect();
+    derive(&argb, w, h, false)
 }
 
 /// The cover is measured at this size: enough for its colors, cheap to decode.
@@ -155,7 +159,8 @@ const MEASURED_PX: u32 = 128;
 
 /// Measures cover `id`'s page colors; the answer comes to the page callback with `token` as JSON:
 /// `page`, `surface`, `ink`, `quiet`, `accent`, `hairline` (ARGB), and the dissolve from the picture
-/// into the page, `edge` and `mid` at `stops`. Nothing comes for a cover that does not load.
+/// into the page, `edge` and `mid` at `stops`; the iPhone's also has the page's whole `table`
+/// (`dress`) and its `wash` (`phone::player::wash`). Nothing comes for a cover that does not load.
 ///
 /// # Safety
 /// `id` is NUL-terminated UTF-8; `light` and `dark` are readable.
@@ -166,15 +171,20 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
         let (light, dark) = unsafe { (Palette::from(&*light), Palette::from(&*dark)) };
         crate::pages::request(token, c_text(id), MEASURED_PX, |_| {}, move |image| {
             let Some(image) = image else { return };
-            let t = cover_page(&image.pixels, image.width as usize, image.height as usize, light, dark, dark_theme != 0);
-            crate::pages::send(
-                token,
-                &json!({
-                    "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
-                    "quiet": t[dress::ON_VARIANT], "idle": t[dress::IDLE_ICON], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
-                    "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
-                }),
-            );
+            let c = measured(&image.pixels, image.width as usize, image.height as usize);
+            let t = cover_page(&c, light, dark, dark_theme != 0);
+            #[allow(unused_mut)]
+            let mut v = json!({
+                "page": t[dress::BACKGROUND], "surface": t[dress::SURFACE_CONTAINER], "ink": t[dress::ON],
+                "quiet": t[dress::ON_VARIANT], "idle": t[dress::IDLE_ICON], "accent": t[dress::ACCENT], "hairline": t[dress::OUTLINE_VARIANT],
+                "edge": t[dress::HERO_EDGE], "mid": t[dress::HERO_MID], "stops": HERO_STOPS,
+            });
+            #[cfg(feature = "iphone")]
+            {
+                v["table"] = json!(t.as_slice());
+                v["wash"] = crate::phone::player::wash(c, light, dark, dark_theme != 0);
+            }
+            crate::pages::send(token, &v);
         });
     })
 }
@@ -268,8 +278,8 @@ mod tests {
         let navy = [0x10, 0x18, 0x40, 0xFF].repeat(16 * 16);
         let pale = [0xF0, 0xE8, 0xD0, 0xFF].repeat(16 * 16);
         let lum = |c: u32| nori_look::color::luminance(c);
-        let on_navy = cover_page(&navy, 16, 16, light, dark, false);
-        let on_pale = cover_page(&pale, 16, 16, light, dark, false);
+        let on_navy = cover_page(&measured(&navy, 16, 16), light, dark, false);
+        let on_pale = cover_page(&measured(&pale, 16, 16), light, dark, false);
         assert!(lum(on_navy[dress::BACKGROUND]) > 0.5 && lum(on_navy[dress::ON]) < 0.2, "{on_navy:x?}");
         assert!(lum(on_pale[dress::BACKGROUND]) > 0.5 && lum(on_pale[dress::ON]) < 0.2, "{on_pale:x?}");
     }

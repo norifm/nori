@@ -172,8 +172,15 @@ struct Release {
 /// Android ABIs; an APK suffixed with one targets only it.
 const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
 
+/// In place of ABIs, the iPhone app's: its release file is an .ipa, which AltStore installs.
+pub const IPHONE: &str = "iphone";
+
 /// The non-empty APK for the first of `abis` (preference order) that has one, else the ABI-less APK.
 fn pick_apk<'a>(assets: &'a [Asset], abis: &[String]) -> Option<&'a Asset> {
+    if abis.iter().any(|a| a == IPHONE) {
+        let ipa = |a: &&Asset| { let name = a.name.to_ascii_lowercase(); name.contains(IPHONE) && name.ends_with(".ipa") };
+        return assets.iter().find(|a| ipa(a) && a.size > 0 && !a.browser_download_url.is_empty());
+    }
     let apks: Vec<&Asset> = assets.iter().filter(|a| a.name.to_ascii_lowercase().ends_with(".apk") && a.size > 0 && !a.browser_download_url.is_empty()).collect();
     let abi_of = |a: &Asset| {
         let stem = a.name[..a.name.len() - 4].to_string();
@@ -437,6 +444,10 @@ mod tests {
         // Apk is picked by abi preference.
         let both = [asset("nori-music-0.5.0.apk"), asset("SHA256SUMS")];
         assert_eq!(pick_apk(&both, &abis(&["arm64-v8a", "armeabi-v7a"])).unwrap().name, "nori-music-0.5.0.apk");
+        // The iPhone takes its own app, not the iPod's or an APK.
+        let apple = [asset("nori-music-0.5.0.apk"), asset("nori-ipod-0.5.0.ipa"), asset("nori-iphone-0.5.0.ipa")];
+        assert_eq!(pick_apk(&apple, &abis(&[IPHONE])).unwrap().name, "nori-iphone-0.5.0.ipa");
+        assert!(pick_apk(&apple[..2], &abis(&[IPHONE])).is_none());
         let split = [asset("SHA256SUMS"), asset("nori-music-0.5.0-x86_64.apk"), asset("nori-music-0.5.0-arm64-v8a.apk"), asset("nori-music-0.5.0-armeabi-v7a.apk")];
         assert_eq!(pick_apk(&split, &abis(&["arm64-v8a", "armeabi-v7a", "armeabi"])).unwrap().name, "nori-music-0.5.0-arm64-v8a.apk");
         assert_eq!(pick_apk(&split, &abis(&["x86_64", "arm64-v8a"])).unwrap().name, "nori-music-0.5.0-x86_64.apk", "device order wins");

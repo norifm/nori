@@ -1118,6 +1118,8 @@ struct PlaylistShown {
     order: nori_core::browse::PlaylistSongOrder,
     /// Each shown row's index in the playlist's own list.
     places: Vec<u32>,
+    /// Its rows can be moved and taken out: a downloaded playlist's are only some of the playlist's.
+    rows_editable: bool,
     /// The orders its menu offers.
     sorts: Vec<nori_core::browse::PlaylistSongSort>,
 }
@@ -4816,7 +4818,7 @@ impl App {
                 let order = nori_core::browse::playlist_song_order_saved(lists, d.playlist.clone());
                 let ordered = nori_core::browse::playlist_songs_in_order(&d.songs, order);
                 let songs = in_places(d.songs, &ordered.places);
-                let shown = PlaylistShown { playlist: d.playlist.clone(), order, places: ordered.places, sorts: ordered.sorts };
+                let shown = PlaylistShown { playlist: d.playlist.clone(), order, places: ordered.places, rows_editable: !d.downloaded, sorts: ordered.sorts };
                 let editable = Some(d.playlist).filter(|p| self.editable(p));
                 ui.set_page_editable(editable.is_some());
                 let imported = d.imported && editable.is_some();
@@ -6676,7 +6678,7 @@ impl App {
         });
         let mut lines = self.menu_lines(one, false, page);
         // A sorted or filtered playlist still offers removal at the original position.
-        if list == 0 && self.page_playlist().is_some() && i < self.page_songs.len() {
+        if list == 0 && self.rows_editable() && i < self.page_songs.len() {
             let at = lines.iter().position(|l| l.kind == 7).map_or(lines.len(), |p| p + 1);
             lines.insert(at, SongGo { title: words::remove_from_playlist().into(), kind: 18, place: SongPlace::Main, enabled: true, ..Default::default() });
         }
@@ -7414,8 +7416,13 @@ impl App {
         self.show_page_rows(&moves);
     }
 
+    /// Whether the playlist page's rows can be moved and taken out.
+    fn rows_editable(&self) -> bool {
+        self.page_playlist().is_some() && self.page_order().is_some_and(|o| o.rows_editable)
+    }
+
     fn can_reorder_playlist(&self) -> bool {
-        self.page_playlist().is_some() && self.page_songs.len() > 1 && self.find.is_empty()
+        self.rows_editable() && self.page_songs.len() > 1 && self.find.is_empty()
             && !self.ui().get_page_filling() && self.page_order().is_some_and(|o| o.order.is_own())
     }
 
@@ -7441,6 +7448,9 @@ impl App {
     }
 
     fn remove_playlist_song(&self, row: usize) {
+        if !self.rows_editable() {
+            return;
+        }
         let Some(p) = self.page_playlist().cloned() else { return };
         let Some((own, index)) = self.own_songs(row) else { return };
         let songs = own.into_iter().map(|s| s.id.clone()).collect();
