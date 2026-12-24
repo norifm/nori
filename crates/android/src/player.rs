@@ -95,6 +95,7 @@ struct Java {
     open_live: JMethodID,
     downloaded: JMethodID,
     streamed: JMethodID,
+    cached: JMethodID,
     kept: JMethodID,
     busy: JMethodID,
     disk: JMethodID,
@@ -185,6 +186,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
         open_live: env.get_method_id(&bridge, "openLive", "(Ljava/lang/String;)Ldev/nori/music/playback/RustBody;")?,
         downloaded: env.get_method_id(&bridge, "downloaded", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         streamed: env.get_method_id(&bridge, "streamed", "(Ljava/lang/String;)[Ljava/lang/String;")?,
+        cached: env.get_method_id(&bridge, "cached", "(Ljava/lang/String;)[Ljava/lang/String;")?,
         kept: env.get_method_id(&bridge, "kept", "(Ljava/lang/String;)Z")?,
         busy: env.get_method_id(&bridge, "busy", "(Ljava/lang/String;)Z")?,
         disk: env.get_method_id(&bridge, "disk", "(Ljava/lang/String;)Ljava/lang/String;")?,
@@ -1134,13 +1136,13 @@ impl Entry for Counted {
     }
 }
 
-/// `RustBridge.downloaded(key)` / `streamed(key)`: the files that hold all of `key` in the download or
+/// `RustBridge.downloaded(key)` / `streamed(key)` / `cached(key)`: the files that hold all of `key` in the download or
 /// stream cache, in order; None while any of it is missing.
 fn cache_files(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Option<Vec<PathBuf>> {
     let (java, mut env) = env()?;
     let files = env.with_local_frame(4, |env| -> jni::errors::Result<Option<Vec<PathBuf>>> {
         let key = env.new_string(key)?;
-        // SAFETY: RustBridge.downloaded(String) / streamed(String): String[], looked up with this signature.
+        // SAFETY: RustBridge.downloaded(String) / streamed(String) / cached(String): String[], looked up with this signature.
         let files = unsafe { env.call_method_unchecked(bridge.obj(), method(java), ReturnType::Array, &[JValue::Object(&key).as_jni()]) }?.l()?;
         if files.is_null() {
             return Ok(None);
@@ -1370,8 +1372,9 @@ impl Library for AndroidLibrary {
         let key = {
             let held = client.core().transfers().held();
             (held.state(id) == nori_core::transfers::HeldState::Done).then(|| nori_core::stream::download_key(&held.name(id)))
-        }?;
-        cache_files(&self.bridge, &key, |j| j.downloaded)
+        };
+        // Cached at another quality, it plays too when the stream fails.
+        key.and_then(|key| cache_files(&self.bridge, &key, |j| j.downloaded)).or_else(|| cache_files(&self.bridge, &client.core().cached_copy(id)?, |j| j.cached))
     }
 }
 

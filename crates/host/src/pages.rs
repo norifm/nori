@@ -404,7 +404,7 @@ impl Handle {
                     .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
                     .map_err(PageFailed::Stored),
             ),
-            // Offline mode's rows are the downloads, in the shelves' orders and pages.
+            // Offline mode's rows are the songs on this device, in the shelves' orders and pages.
             PageAsk::HomeRow { row, offset } if self.client.offline_mode() => each(match self.client.home_row_downloaded(row, offset) {
                 Ok(None) => Err(PageFailed::Nothing),
                 Ok(Some(ShelfItems::Albums { v })) => Ok(PageGot::Albums(v)),
@@ -490,7 +490,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
-    // Offline mode's Home is the downloads, whole as kept: nothing follows from the server.
+    // Offline mode's Home is what is on this device, whole as kept: nothing follows from the server.
     if offline {
         if mixes {
             each(Ok(HomePart::Mixes(Vec::new())));

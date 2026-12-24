@@ -160,6 +160,8 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun downloaded(key: String): Array<String>? = player.downloaded(key)
     /** The same over the stream cache: asked once a song has arrived whole, to play it from disk, not memory. */
     fun streamed(key: String): Array<String>? = player.streamed(key)
+    /** [streamed] for when the network fails: a copy missing only the tags at its end is played as it is. */
+    fun cached(key: String): Array<String>? = player.cached(key)
     /**
      * For the songs fetched ahead (nori-engine's one fetcher, through [open]): whether all of [key] is in the
      * stream cache, and whether the player is writing it now. Asked once per song.
@@ -1203,8 +1205,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     internal fun downloaded(key: String): Array<String>? = wholeFiles(nori.sources.downloadCache(key), key)
     internal fun streamed(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key)
-    private fun wholeFiles(cache: Cache, key: String): Array<String>? =
-        runCatching { AutoMixPrefetch.files(cache, key, tail = 0) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
+    internal fun cached(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key, MediaSources.TAIL)
+    private fun wholeFiles(cache: Cache, key: String, tail: Long = 0): Array<String>? =
+        runCatching { AutoMixPrefetch.files(cache, key, tail) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
     internal fun kept(key: String): Boolean = runCatching { MediaSources.isWhole(nori.sources.streamCache, key) }.getOrDefault(true)
     internal fun busy(key: String): Boolean = nori.sources.beingWritten(key)
     internal fun disk(key: String): String = nori.sources.cacheWords(key)

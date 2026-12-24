@@ -1074,7 +1074,6 @@
     <string name="jam_join_action">Dołącz</string>
     <string name="jam_joining">Dołączanie…</string>
     <string name="search_is_the_way_in">Nic tu nie jest zapisane: wyszukaj utwory, albumy i wykonawców, by grać.</string>
-    <string name="home_offline">Tryb offline: tylko pobrane</string>
     <string name="home_offline_off">Wyłącz</string>
     <string name="home_closed_to_guests">Serwer gospodarza jeszcze nie udostępnia gościom biblioteki. Wyszukiwanie działa.</string>
     <string name="jam_leave">Opuść</string>

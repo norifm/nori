@@ -12399,7 +12399,6 @@ export component AppWindow inherits Window {
     in property <string> greeting;
     in property <bool> offline-mode;
     in property <string> offline-label;
-    in property <string> offline-status;
     in property <string> offline-off;
     // A jam guest follows the host and cannot change offline mode.
     in property <bool> offline-offered;
@@ -14210,7 +14209,7 @@ export component AppWindow inherits Window {
                                 }
                                 Text {
                                     horizontal-stretch: 1;
-                                    text: root.offline-status;
+                                    text: root.offline-label;
                                     color: Theme.dim;
                                     vertical-alignment: center;
                                     overflow: elide;

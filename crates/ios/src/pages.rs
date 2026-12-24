@@ -1115,7 +1115,7 @@ fn home_row(token: u64, client: &nori_core::client::Client, core: &nori_core::Co
         }
         send(token, &v);
     };
-    // Offline mode's come from the downloads, in the shelf's order.
+    // Offline mode's come from the songs on this device, in the shelf's order.
     if client.offline_mode() {
         return match client.home_row_downloaded(row, offset) {
             Ok(Some(ShelfItems::Songs { v })) => listed(v),
@@ -2025,8 +2025,7 @@ fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, 
 
 /// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPhone's, the
 /// device's it mirrors (`device` its name), or for a jam guest the jam's (`jam`). `remote`: the
-/// controls reach another device, or remote control is on here. `offline`: the devices sheet offers offline
-/// mode's switch (`Client::offline_mode_offered`). `system`: the lock screen shows it
+/// controls reach another device, or remote control is on here. `system`: the lock screen shows it
 /// (`Playback::shown_to_system`).
 fn now_json(s: &nori_host::session::Session) -> Value {
     let n = s.now();
@@ -2043,7 +2042,6 @@ fn now_json(s: &nori_host::session::Session) -> Value {
         "mixOut": n.mix_on_bar().map(|(from, to)| [from, to]),
         "eq": here && s.core.session.settings.in_effect(|p| p.eq_enabled), "remote": !n.jam && (!here || s.remote().is_some()),
         "buffering": n.buffering, "volume": n.volume.map(|v| (v * 100.0).round() as i64), "jam": n.jam,
-        "offline": !n.jam && s.client.offline_mode_offered(),
         "system": s.playback().shown_to_system(),
         // The network is gone and downloads play in the queue's place.
         "bridging": here && s.core.session.playlist(|p| p.bridging()),

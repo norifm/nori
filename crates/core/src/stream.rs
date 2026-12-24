@@ -167,6 +167,22 @@ impl Client {
         song.source.as_ref().map(|s| self.core.source(s).ok_or_else(|| crate::providers::nowhere("such source"))).transpose()
     }
 
+    /// The whole copy of `id` in the stream cache to play whatever its quality, where the network can't or
+    /// should not bring the one the settings ask for: offline, in offline mode and while the offline bridge
+    /// plays.
+    fn cached_instead(&self, id: &ItemKey) -> Option<StreamTarget> {
+        if !self.offline() && !self.offline_mode() && !self.core.session.bridge_state().bridging {
+            return None;
+        }
+        let key = self.core.cached_copy(id)?;
+        // Its address at that same quality, should the cache drop it before it is read.
+        let name = key.rsplit_once(':')?.1;
+        let digits = name.bytes().take_while(u8::is_ascii_digit).count();
+        let quality = StreamQuality { bit_rate: name[..digits].parse().unwrap_or(0), format: name[digits..].into() };
+        let url = self.in_song_source(id, |c| c.core.provider().stream(c, id.id.clone(), quality).url)?;
+        Some(StreamTarget { url, key })
+    }
+
     /// The network's quality, capped on the second address (as opus unless a format is set).
     fn quality(&self, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> StreamQuality {
         let q = if metered { mobile } else { wifi };
@@ -213,10 +229,13 @@ impl Client {
 
 impl Client {
     /// The URL and cache key to stream `id`, through the source it comes from, at that source's quality
-    /// on this network.
+    /// on this network, or as it is cached where the network is not to be used ([`Self::cached_instead`]).
     pub(crate) fn stream_target(&self, id: &ItemKey, metered: bool, wifi: StreamQuality, mobile: StreamQuality) -> Option<StreamTarget> {
         if let Some(url) = self.station_url(id) {
             return Some(StreamTarget { url, key: id.text().into_owned() });
+        }
+        if let Some(cached) = self.cached_instead(id) {
+            return Some(cached);
         }
         let s = self.in_song_source(id, |c| c.core.provider().stream(c, id.id.clone(), c.quality(metered, wifi, mobile)))?;
         Some(StreamTarget { url: s.url, key: stream_cache_key(id, &s.quality) })
@@ -283,6 +302,27 @@ mod tests {
         assert!(t.url.starts_with("https://wan.example/rest/stream?") && t.url.ends_with("&id=s1&maxBitRate=128&format=opus"));
         assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(96, "mp3"), q(0, "")).unwrap(), "s1:96mp3", "under the cap");
         assert_eq!(c.stream_key(ItemKey::own("s1"), false, q(320, "mp3"), q(0, "")).unwrap(), "s1:128mp3");
+    }
+
+    /// A song cached on mobile data plays without a network, though Wi-Fi's quality is another.
+    #[test]
+    fn a_cached_copy_plays_offline_at_any_quality() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.session().settings.open("").unwrap();
+        let shelf = std::sync::Arc::new(crate::cached::Shelf::default());
+        shelf.0.lock().push("s1:192opus".into());
+        c.core.stream_cache_opened(shelf);
+        c.core.session.register(vec![crate::Song { id: "s1".into(), title: "S".into(), ..Default::default() }]);
+        c.core.stream_cached("s1:192opus".into());
+        let id = ItemKey::own("s1");
+        assert_eq!(c.resolve_now(&id).unwrap().key, "s1:0", "online: as the settings ask");
+        *fake.offline.lock() = true;
+        let t = c.resolve_now(&id).unwrap();
+        assert!(t.key == "s1:192opus" && t.url.ends_with("&id=s1&maxBitRate=192&format=opus"), "{t:?}");
+        assert_eq!(c.resolve_now(&ItemKey::own("s2")).unwrap().key, "s2:0", "not cached");
+        *fake.offline.lock() = false;
+        c.session().settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });
+        assert_eq!(c.resolve_now(&id).unwrap().key, "s1:192opus", "offline mode spends no data on it either");
     }
 
     #[test]

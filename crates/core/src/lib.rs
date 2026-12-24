@@ -5,6 +5,7 @@ pub mod automix;
 pub mod transfers;
 pub mod queue;
 pub mod bridge;
+pub mod cached;
 pub mod history;
 pub mod m3u;
 pub mod mixes;
@@ -209,6 +210,8 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// What the platform's stream cache holds whole (cached.rs).
+    cached: cached::Cached,
     /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
     aired: Mutex<Option<(String, String)>>,
     /// The "For you" row (mixes/board.rs).
@@ -385,6 +388,7 @@ impl Core {
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
+            cached: Default::default(),
             id: server,
             db,
             server: RwLock::new(api::Server::default()),

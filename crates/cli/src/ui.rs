@@ -741,7 +741,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let tags = Tags::of(prefs, &settings.own.kinds);
     let h = &*home;
     let row = |i: usize, w: usize| match lines[i] {
-        HomeLine::Offline => Line::from(Span::styled(format!("{} · {}", tr("Offline mode: downloads only"), tr("Turn off")), t.current())),
+        HomeLine::Offline => Line::from(Span::styled(format!("{} · {}", tr("Offline mode"), tr("Turn off")), t.current())),
         HomeLine::Filters => {
             let label = h.selected.as_ref().map_or_else(|| tr("All"), |f| f.label.as_str());
             let mark = if h.selected.is_some() && h.filtered.is_none() { "…" } else { " ▾" };

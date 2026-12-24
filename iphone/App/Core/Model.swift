@@ -174,8 +174,6 @@ struct Now {
     var volume: Int?
     /// The jam's music, this iPhone a guest in it: the host's, which nothing here controls.
     var jam = false
-    /// The devices sheet offers offline mode's switch: something is downloaded, or the mode is on.
-    var offline = false
     /// The lock screen shows it: not while another device plays (`Playback::shown_to_system`).
     var system = false
 

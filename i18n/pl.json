@@ -1792,7 +1792,6 @@
     "Offline index: {songs}": "Indeks offline: {songs}",
     "Offline index: {songs}, {albums}, {artists}": "Indeks offline: {songs}, {albums}, {artists}",
     "Offline mode": "Tryb offline",
-    "Offline mode: downloads only": "Tryb offline: tylko pobrane",
     "Offline search": "Wyszukiwanie offline",
     "Offload. The audio chip decodes instead of the processor": "Offload. Dekoduje układ audio zamiast procesora",
     "Offset": "Przesunięcie",

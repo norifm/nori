@@ -516,6 +516,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     fun clearStreamCache() = viewModelScope.launch(Dispatchers.IO) {
         _storage.update { it.copy(busy = true) }
         logged("clearing the stream cache") { nori.sources.clearStream() }
+        nori.cachedChanged()
         refreshStorage()
     }
 

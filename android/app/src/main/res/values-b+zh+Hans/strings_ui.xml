@@ -1011,7 +1011,6 @@
     <string name="jam_join_action">加入</string>
     <string name="jam_joining">正在加入…</string>
     <string name="search_is_the_way_in">这里不保存内容：搜索歌曲、专辑和艺人来播放。</string>
-    <string name="home_offline">离线模式：仅限已下载</string>
     <string name="home_offline_off">关闭</string>
     <string name="home_closed_to_guests">主持人的服务器尚未向访客共享音乐库。搜索仍可使用。</string>
     <string name="jam_leave">离开</string>

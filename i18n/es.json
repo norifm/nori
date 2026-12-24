@@ -1686,7 +1686,6 @@
     "Offline index: {songs}": "Índice sin conexión: {songs}",
     "Offline index: {songs}, {albums}, {artists}": "Índice sin conexión: {songs}, {albums}, {artists}",
     "Offline mode": "Modo sin conexión",
-    "Offline mode: downloads only": "Sin conexión: solo descargas",
     "Offline search": "Búsqueda sin conexión",
     "Offload. The audio chip decodes instead of the processor": "Offload. El chip de audio decodifica en lugar del procesador",
     "Offset": "Desfase",

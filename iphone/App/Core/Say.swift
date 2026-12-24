@@ -1100,7 +1100,6 @@ enum Say {
     static var guest: String { L("Guest") }
     static var joinJam: String { L("Join a Jam") }
     static var offlineMode: String { L("Offline mode") }
-    static var homeOffline: String { L("Offline mode: downloads only") }
     static var turnOff: String { L("Turn off") }
     static var joinJamHow: String { L("Paste the invite link") }
     static var inviteLink: String { L("Invite link") }

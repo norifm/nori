@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import dev.nori.music.settings.server
 import dev.nori.music.settings.loggedIn
@@ -176,7 +177,7 @@ class Nori private constructor(private val context: Context) {
             opened?.takeIf { it.key == key }?.let { return it }
             if (!retry) _unopened.value?.takeIf { it.key == key }?.let { throw it.error }
             try {
-                open(now).also { opened = it; _unopened.value = null; downloads.opened(); _openedCore.value = key to it.core }
+                open(now).also { opened = it; _unopened.value = null; downloads.opened(); _openedCore.value = key to it.core; followCached(it.core) }
             } catch (e: Exception) {
                 NoriLog.w("profile $key not opened", e)
                 _unopened.value = Unopened(key, e)
@@ -184,6 +185,30 @@ class Nori private constructor(private val context: Context) {
             }
         }
     }
+
+    private val _cachedVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** Moves when a song is whole in the stream cache, and when that cache is emptied. */
+    val cachedVersion: kotlinx.coroutines.flow.StateFlow<Int> = _cachedVersion
+
+    /** [core] follows which songs the stream cache holds whole. Listing the cache is not for the opening to wait for. */
+    private fun followCached(core: Core) {
+        pluginScope.launch {
+            logged("reading the cached songs") {
+                // Listed first: a cache still loading reports every song it already has.
+                core.streamCacheOpened(sources.cachedSongs)
+                sources.onCached = { key ->
+                    pluginScope.launch {
+                        logged("noting a cached song") { coreNow?.streamCached(key) }
+                        cachedChanged()
+                    }
+                }
+            }
+            cachedChanged()
+        }
+    }
+
+    /** What the stream cache holds changed. */
+    fun cachedChanged() = _cachedVersion.update { it + 1 }
 
     /** The profile in use in [prefs], opened on its rows. */
     private fun open(prefs: dev.nori.music.ffi.settings.StoredPrefs): Opened {

@@ -600,6 +600,17 @@ impl Session {
             true => Some(Store::open_for(crate::music_dir(o.data), o.queue.settings.clone()).map_err(|e| format!("the music directory: {e}"))?),
             false => None,
         };
+        if let Some(store) = &store {
+            let noted = Arc::downgrade(&core);
+            store.on_whole(Box::new(move |key| {
+                if let Some(core) = noted.upgrade() {
+                    core.stream_cached(key.into());
+                }
+            }));
+            // Lists the cache's folder: not on the thread opening the profile.
+            let (core, store) = (core.clone(), store.clone());
+            std::thread::spawn(move || core.stream_cache_opened(store));
+        }
         let bytes: Arc<dyn ByteSource> = Arc::new(Audio::new(o.http.clone(), o.offline));
         let audio = resolving(&client, bytes.clone());
         let analyses = if turns { Analyses::on_turns(client.clone()) } else { Analyses::of(client.clone()) };

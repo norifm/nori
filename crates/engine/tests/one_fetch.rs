@@ -115,7 +115,7 @@ impl Rig {
         let store = Store::open_within(dir.join("music"), 512 << 20, Arc::new(Fetching::timed(Still))).unwrap();
         let whole = Arc::new(common::Signal::default());
         let w = whole.clone();
-        store.on_whole(Box::new(move || w.bump()));
+        store.on_whole(Box::new(move |_| w.bump()));
         let mut net = Net::default();
         let songs: Vec<Song> = ids.iter().map(|id| Song { id: id.to_string(), title: id.to_string(), duration: 40, suffix: "wav".into(), ..Default::default() }).collect();
         for (k, id) in ids.iter().enumerate() {
