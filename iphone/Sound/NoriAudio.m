@@ -1,4 +1,4 @@
-// AURemoteIO for the iPod: playback session, float interleaved, the render callback is Rust
+// AURemoteIO for iOS: playback session, float interleaved, the render callback is Rust
 // (`nori_ios_render`). Nothing here decides: a route change, an interruption and a media-services
 // reset are handed to Rust as they arrive.
 //

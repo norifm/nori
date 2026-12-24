@@ -23,8 +23,8 @@ case "${1:-}" in
     for f in "" --no-default-features; do
       python3 "$here/with-resource.py" build cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings
     done ;;
-  # The iPhone's host, with its features and without the desktop parts a workspace build turns on.
-  iphone) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --features iphone --all-targets -- -D warnings ;;
+  # The iPhone's host, without the desktop parts a workspace build turns on.
+  iphone) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --all-targets -- -D warnings ;;
   android) shift; exec python3 "$here/with-resource.py" build ./gradlew :app:assembleDebug "$@" ;;
   bazel) shift; exec python3 "$here/with-resource.py" build bazel "$@" ;;
   *) echo "usage: check.sh changed|rust [--workspace|-p CRATE ...]|clippy [--workspace|-p CRATE ...]|rust-doc [...]|web|iphone|android [GRADLE OPTIONS]|bazel COMMAND [...]" >&2; exit 2 ;;

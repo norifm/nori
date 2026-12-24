@@ -1,6 +1,6 @@
 import Foundation
 
-// What the library answers with, as the iPod app and the iPhone app (iphone/) both read it.
+// What the library answers with.
 
 /// One row of a page answer: a song, album, artist, playlist or genre.
 struct Item {
@@ -172,7 +172,7 @@ struct Now {
     var remote = false
     /// The other device's volume in percent, when music plays there and it can be set.
     var volume: Int?
-    /// The jam's music, this iPod a guest in it: the host's, which nothing here controls.
+    /// The jam's music, this iPhone a guest in it: the host's, which nothing here controls.
     var jam = false
     /// The devices sheet offers offline mode's switch: something is downloaded, or the mode is on.
     var offline = false
@@ -233,7 +233,7 @@ struct Rules {
     }
 }
 
-/// The jam this iPod is a guest in (`nori_ios_jam`).
+/// The jam this iPhone is a guest in (`nori_ios_jam`).
 struct Jam {
     let host: String
     let listeners: [String]
@@ -244,7 +244,7 @@ struct Jam {
     let asks: [Item]
     /// 0 only shown, 1 playing here, 2 asked but the host lets no one, 3 asked but the server lets no guest.
     let listening: Int
-    /// What its play, skip and seek controls reach by its role: 0 offered not, 1 this iPod's own
+    /// What its play, skip and seek controls reach by its role: 0 offered not, 1 this iPhone's own
     /// listening, 2 the host's playback.
     let play: Int
     let skip: Int
@@ -258,11 +258,11 @@ struct Jam {
     /// The line under the jam: 0 none, 1 waiting to be let in, 2 the host is gone, 3 paused by the host,
     /// 4 away from the host's network its songs need `plugin`.
     let note: Int
-    /// The host's plugin, by name, this iPod would need away from the host's network.
+    /// The host's plugin, by name, this iPhone would need away from the host's network.
     let plugin: String
-    /// The host's songs this iPod can't get, by id: skipped here.
+    /// The host's songs this iPhone can't get, by id: skipped here.
     let unplayable: Set<String>
-    /// Who knocks under Ask me first, for this iPod to let in while it is an admin.
+    /// Who knocks under Ask me first, for this iPhone to let in while it is an admin.
     let knocking: [(id: String, name: String)]
     /// Everyone in it, its host first by role: 0 the host, 1 an admin, 2 a guest.
     let people: [(id: String, name: String, role: Int, you: Bool)]

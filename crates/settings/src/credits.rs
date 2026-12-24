@@ -19,16 +19,16 @@ pub enum CreditClient {
     Web,
     Desktop,
     Terminal,
-    Ipod,
+    Iphone,
 }
 
-use CreditClient::{Android as A, Desktop as D, Ipod as I, Terminal as T, Web as W};
+use CreditClient::{Android as A, Desktop as D, Iphone as I, Terminal as T, Web as W};
 
 const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// Android by default and the terminal when built with `neural-beats`.
-const BEAT_MODEL: &[CreditClient] = if nori_player::automix::beats::AVAILABLE { &[A, T] } else { &[] };
-/// The clients with a plugin host, backups and a camera's QR codes: all but the web and the iPod.
-const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T];
+/// Android, iPhone and the terminal when built with `neural-beats`.
+const BEAT_MODEL: &[CreditClient] = if nori_player::automix::beats::AVAILABLE { &[A, T, I] } else { &[] };
+/// The clients with a plugin host, backups and a camera's QR codes: all but the web.
+const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T, I];
 /// The clients with a window: all but the terminal, which draws in its own font.
 const WINDOWED: &[CreditClient] = &[A, W, D, I];
 
@@ -180,8 +180,8 @@ const CORE: &[Entry] = &[
         "Apache-2.0 with LLVM exception",
         APACHE,
     ),
-    entry(&[A, W, D, T], &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
-    entry(&[A, W, D, T], &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
+    entry(EVERY, &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
+    entry(EVERY, &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["zip"], "zip", "Plugin packages and backups", "Copyright (c) 2014 Mathijs van de Nes", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["nori-plugins"], "nori-dlna", "Casting to DLNA speakers and TVs", "Copyright (c) 2026 Askamov", "MIT", MIT),
     entry(

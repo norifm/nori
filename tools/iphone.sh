@@ -31,7 +31,7 @@ lib() {
   dir=$profile
   if [ "$profile" = dev ]; then dir=debug; fi
   IPHONEOS_DEPLOYMENT_TARGET=18.0 python3 tools/with-resource.py build \
-    cargo build --profile "$profile" --target "$target" -p nori-ios --features iphone
+    cargo build --profile "$profile" --target "$target" -p nori-ios --features neural-beats
   mkdir -p "$out/lib/$sdk"
   cp "${CARGO_TARGET_DIR:-target}/$target/$dir/libnori_ios.a" "$out/lib/$sdk/"
 }

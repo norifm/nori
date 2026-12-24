@@ -19,7 +19,6 @@ fn offer() -> std::sync::MutexGuard<'static, Offered> {
 }
 
 /// Whether Home shows an offer.
-#[cfg(feature = "iphone")]
 pub(crate) fn stands() -> bool {
     offer().shown().is_some()
 }
@@ -81,7 +80,6 @@ pub extern "C" fn nori_ios_queue_offer_done(take: i32) {
     nori_core::door::door(|| {
         let Some(o) = offer().close() else { return };
         with_session(|s| {
-            #[cfg(feature = "iphone")]
             crate::phone::signed::continued(&s.core.session.settings, nori_core::db::now_ms());
             s.queue_offer_closed(o, take != 0)
         });

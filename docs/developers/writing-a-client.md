@@ -26,7 +26,7 @@ Pass the platform resources to `Session::open` in an `Open` value.
 - Register mDNS and media controls where available.
 - List supported [profile types](providers.md) in `Kinds`.
 
-Set `memory_mb` to the client’s memory budget. Desktop uses 256, iPhone 128 and web 128.
+Set `memory_mb` to the client’s memory budget. Desktop uses 256, iPhone 192 and web 128.
 `nori_player::transport::load_control` reserves a quarter for buffered audio, with a
 minimum of 16 MB and a maximum of 48 MB.
 

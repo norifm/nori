@@ -54,7 +54,7 @@ impl Playback {
         }
     }
 
-    /// Whether the system's media controls (MPRIS, Now Playing, the iPod's lock screen) show it, by the
+    /// Whether the system's media controls (MPRIS, Now Playing, the iPhone's lock screen) show it, by the
     /// core's [`Destination::shown_to_system`]: another device's playback is [`Destination::Mirroring`].
     pub fn shown_to_system(&self) -> bool {
         match self {

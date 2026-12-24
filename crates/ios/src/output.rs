@@ -1,4 +1,4 @@
-//! The iPod's sound card: [`IosOutput`] over a [`Sink`].
+//! The iPhone's sound card: [`IosOutput`] over a [`Sink`].
 //!
 //! The real sink is AURemoteIO (`ios/Sound/NoriAudio.m`). Tests use a simulated one. The render
 //! callback is [`nori_ios_render`]: the audio unit calls a C function, which has no Rust pointer of
@@ -456,7 +456,7 @@ impl<C: Clock> AudioOutput for IosOutput<C> {
     }
 
     fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> {
-        // The iPod plays stereo: the engine folds a surround song.
+        // The iPhone plays stereo: the engine folds a surround song.
         self.channels = want.channels.clamp(1, 2);
         let g = self.sink.open(want.rate, self.channels, self.wanted_io_ms())?;
         self.took(g);
@@ -1165,7 +1165,7 @@ mod tests {
     }
 
     /// Behind the deep I/O buffer (each buffer leaves the unit 93 ms after its callback, heard 12 ms after
-    /// that), the engine's place is the one the listener hears, which devices mirroring the iPod show.
+    /// that), the engine's place is the one the listener hears, which devices mirroring the iPhone show.
     #[test]
     fn a_deep_output_says_the_place_heard() {
         let clock = nori_engine::testing::Virtual::default();

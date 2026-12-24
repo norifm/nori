@@ -14,7 +14,6 @@ use nori_core::browse::{
     playlist_song_order_kept, playlist_song_order_picked, playlist_song_order_saved, playlist_song_sort_direction, playlist_songs_in_order,
     AlbumSort, HomeShelf, LibrarySection, LibrarySort, PlaylistSongOrder, PlaylistSongSort, SortDirection, SortedList, SortPick,
 };
-#[cfg(feature = "iphone")]
 use nori_core::browse::{genre_sort_direction, genre_sort_kept, genre_sort_saved, genre_sorts};
 use nori_core::overview::{LibraryShelf, LibraryShelfItems};
 use nori_core::cache_policy::{Page, Read};
@@ -33,7 +32,7 @@ use nori_core::lyrics_follow::LyricsNow;
 use nori_core::search::SearchShown;
 use nori_covers::loader::Ticket;
 use nori_engine::State;
-use nori_host::session::{read_pages, read_pages_in, Chore};
+use nori_host::session::{read_pages, read_pages_in};
 use nori_host::pages::{HomePart, PageAsk, PageFailed, PageGot, ShelfItems};
 use nori_host::Fetch;
 use nori_core::settings::HomeRow;
@@ -77,7 +76,7 @@ pub const PAGE_DOWNLOADED_ARTIST: i32 = 22;
 pub const PAGE_DOWNLOADED_PLAYLIST: i32 = 23;
 /// A Home row in full: `arg` is its shelf's key, then a newline and the offset of a page past the first.
 pub const PAGE_HOME_ROW: i32 = 19;
-/// This iPod's listening history: `arg` empty for its newest page.
+/// This iPhone's listening history: `arg` empty for its newest page.
 pub const PAGE_HISTORY: i32 = 20;
 /// The listening stats: `arg` as [`stats`] reads it.
 pub const PAGE_STATS: i32 = 21;
@@ -93,19 +92,6 @@ pub const PAGE_FOLDER: i32 = 26;
 pub const PAGE_RADIO: i32 = 27;
 /// A source's own shelf of songs on Home, whole: `arg` Home's list and the shelf's first row in it.
 pub const PAGE_SHELF: i32 = 31;
-/// What the Downloads page shown last changes while songs download: `{same, running, work, active}`, `active`
-/// its rows on their way with how far each is. The whole of [`PAGE_DOWNLOADS`] once a song came, failed or
-/// joined.
-pub const PAGE_DOWNLOADS_NOW: i32 = 32;
-
-/// The Downloads page as last sent: the songs on their way, waiting and failed, and how many are here.
-type DownloadsStamp = ([Vec<nori_core::ItemKey>; 3], u32);
-static DOWNLOADS_SENT: Mutex<Option<DownloadsStamp>> = Mutex::new(None);
-
-fn downloads_stamp(core: &nori_core::Core, active: &[Song], queued: &[Song], failed: &[Song]) -> DownloadsStamp {
-    let keys = |v: &[Song]| v.iter().map(nori_core::Keyed::key).collect();
-    ([keys(active), keys(queued), keys(failed)], core.download_counts().done)
-}
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
 /// `(token, width, height, rgba, len, owner, stand_in)`: the pixels stay valid until `owner` is given to
@@ -562,7 +548,7 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, about: Option<&nori_core
 }
 
 /// The page an artist's own songs are the list of.
-const ARTIST_SONGS: OriginKind = if cfg!(feature = "iphone") { OriginKind::ArtistTop } else { OriginKind::Artist };
+const ARTIST_SONGS: OriginKind = OriginKind::ArtistTop;
 
 /// What a genre's page lists over its songs, read from the offline index with the genre locked in as the
 /// Library's lists read theirs: its picture and counts (`Core::scope_summary`), its artists A to Z, and its
@@ -578,8 +564,7 @@ fn genre_shelves(core: &nori_core::Core, name: &str, order: AlbumOrder) -> Resul
     scope_shelves(core, nori_core::browse::genre_scope(name.into()), order)
 }
 
-/// `songs`, all that is in `scope`, in the order kept for the Library's songs, as the iPhone's page lists them.
-#[cfg(feature = "iphone")]
+/// `songs`, all that is in `scope`, in the order kept for the Library's songs.
 fn scope_songs(core: &nori_core::Core, scope: &nori_core::browse::LibraryFilter, songs: Vec<Song>) -> Vec<Song> {
     let ordered = songs_left(core, false, scope).unwrap_or_default();
     // The index may know fewer than the source gave.
@@ -587,7 +572,6 @@ fn scope_songs(core: &nori_core::Core, scope: &nori_core::browse::LibraryFilter,
 }
 
 /// Every song `filter` leaves, in the order kept for the Library's songs.
-#[cfg(feature = "iphone")]
 fn songs_left(core: &nori_core::Core, favorites: bool, filter: &nori_core::browse::LibraryFilter) -> Result<Vec<Song>, nori_core::CoreError> {
     let prefs = list_prefs();
     let (turned, sort) = (turned(&prefs, PAGE_SONGS), song_sort_saved(prefs));
@@ -604,7 +588,6 @@ fn songs_left(core: &nori_core::Core, favorites: bool, filter: &nori_core::brows
 
 /// What a Filter leaves of the albums or the songs on the page of a genre or a decade (`scope`), as that page's
 /// section; the songs under a list of their own (`list`), which a tap plays from.
-#[cfg(feature = "iphone")]
 pub(crate) fn scope_left(core: &nori_core::Core, scope: nori_core::browse::LibraryFilter, albums: bool, to: Narrowed, from: PageOrigin) -> Result<Value, nori_core::CoreError> {
     let filter = nori_core::browse::scoped(scope.clone(), to.filter);
     if !albums {
@@ -621,24 +604,19 @@ pub(crate) fn scope_left(core: &nori_core::Core, scope: nori_core::browse::Libra
 /// The shelves of what is in `scope`: a genre, or a decade.
 fn scope_shelves(core: &nori_core::Core, scope: nori_core::browse::LibraryFilter, order: AlbumOrder) -> Result<Option<GenreShelves>, nori_core::CoreError> {
     let Some(summary) = core.scope_summary(scope.clone())? else { return Ok(None) };
-    // The iPhone's page has the Library's own lists, in their orders; the iPod's has none to choose.
-    let (by, turned) = if cfg!(feature = "iphone") {
-        let prefs = list_prefs();
-        (artist_sort_saved(prefs.clone()), turned(&prefs, PAGE_ARTISTS))
-    } else {
-        (nori_core::browse::ArtistSort::ByName, false)
-    };
+    let prefs = list_prefs();
+    let (by, turned) = (artist_sort_saved(prefs.clone()), turned(&prefs, PAGE_ARTISTS));
     let artists = core.artists_in_order(core.artists_in(scope.clone())?, by, turned)?;
     // All its albums: a heading's arrow opens the whole shelf as a grid.
     let albums = if summary.albums > 0 { core.albums_filtered(order.sort, order.reversed, false, scope, 0, summary.albums)? } else { Vec::new() };
     Ok(Some(GenreShelves { summary, artists, albums }))
 }
 
-/// A genre's page, the classic iPod's way down a genre: its artists and its albums (`shelves`, each heading's
+/// A genre's page: its artists and its albums (`shelves`, each heading's
 /// arrow opening the whole list as a grid), then all its songs under its hero, as a mix's page has them, kept
 /// for `token` to play from a tap and for Play and Shuffle. Its picture is its tile's mosaic on the All page
-/// (four covers, fewer the first), else `cover`. The iPod has no orders or filters on a page, so it
-/// keeps no choice of views. Without an index, its songs alone.
+/// (four covers, fewer the first), else `cover`.
+/// Without an index, its songs alone.
 fn genre_page(token: u64, name: &str, songs: Vec<Song>, shelves: Option<GenreShelves>, cover: Option<String>, from: PageOrigin) -> Value {
     let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
     let mut sections = Vec::new();
@@ -696,7 +674,7 @@ fn playlist_page(client: &Arc<nori_core::client::Client>, token: u64, v: &nori_c
 fn album_page(v: &nori_core::AlbumDetail) -> Value {
     let a = &v.album;
     let quality = |s: &Song| nori_core::numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate).map(|q| q.trim_end_matches(".0").replace(' ', "\u{a0}"));
-    let sections: Vec<Value> = if cfg!(feature = "iphone") && v.discs.iter().any(|d| d.headed) {
+    let sections: Vec<Value> = if v.discs.iter().any(|d| d.headed) {
         v.discs.iter().map(|d| {
             let rows = d.songs.iter().filter_map(|&i| v.songs.get(i as usize).map(|s| song_json(s, i as usize))).collect();
             let mut disc = section("disc", false, rows);
@@ -758,17 +736,10 @@ fn shared_playlist_json(p: &Playlist) -> Value {
     v
 }
 
-/// How many of a shelf's items Library > All lists before its More row. Under the Library's title, chips
-/// and order bar, the 4-inch iPod touch shows about five 60-point rows at once: a shelf with its heading
-/// and More row is about a screen, so each flick brings the next section and the whole page stays a few
-/// screens long. The section's own page has the rest. The iPhone scrolls each shelf sideways, whole.
-const ALL_SHELF_ROWS: usize = if SHELVES_WHOLE { usize::MAX } else { 5 };
-/// The `arg` of a list with a single order, turned around: the iPhone's decades and folders.
+/// The `arg` of a list with a single order, turned around: decades and folders.
 const TURNED: &str = "turned";
-const SHELVES_WHOLE: bool = cfg!(feature = "iphone");
 
-/// The key the app titles a shelf of `section` by (`Say.shelf`) and the Library page its More row opens;
-/// None for a section the app has no page for (Decades on the iPod).
+/// The key the app titles a shelf of `section` by (`Say.shelf`) and the Library page its More row opens.
 fn shelf_page(section: LibrarySection) -> Option<(&'static str, i32)> {
     match section {
         LibrarySection::Playlists => Some(("playlists", PAGE_PLAYLISTS)),
@@ -776,30 +747,29 @@ fn shelf_page(section: LibrarySection) -> Option<(&'static str, i32)> {
         LibrarySection::Artists => Some(("artists", PAGE_ARTISTS)),
         LibrarySection::Songs => Some(("songs", PAGE_SONGS)),
         LibrarySection::Genres => Some(("genres", PAGE_GENRES)),
-        LibrarySection::Decades if SHELVES_WHOLE => Some(("decades", PAGE_DECADES)),
+        LibrarySection::Decades => Some(("decades", PAGE_DECADES)),
         _ => None,
     }
 }
 
-/// Library > All as the app draws it: a titled list per shelf, in the core's order, of its first
-/// [`ALL_SHELF_ROWS`] items as their own pages list them, then a `more` row; `page` is the section's page.
-/// The songs shown are kept as one list for `token`, so a tap plays from them.
+/// Library > All as the app draws it: a titled list per shelf, in the core's order; `page` is the
+/// section's page. The songs shown are kept as one list for `token`, so a tap plays from them.
 fn library_page(token: u64, shelves: &[LibraryShelf]) -> Value {
     let mut songs: Vec<Song> = Vec::new();
     let mut sections = Vec::new();
     for shelf in shelves {
         let Some((key, page)) = shelf_page(shelf.section) else { continue };
         let mut items: Vec<Value> = match &shelf.items {
-            LibraryShelfItems::Playlists { v } => v.iter().take(ALL_SHELF_ROWS).map(playlist_json).collect(),
-            LibraryShelfItems::Albums { v } => v.iter().take(ALL_SHELF_ROWS).map(album_json).collect(),
-            LibraryShelfItems::Artists { v } => v.iter().take(ALL_SHELF_ROWS).map(artist_json).collect(),
-            LibraryShelfItems::Genres { v } => v.iter().take(ALL_SHELF_ROWS).map(genre_json).collect(),
+            LibraryShelfItems::Playlists { v } => v.iter().map(playlist_json).collect(),
+            LibraryShelfItems::Albums { v } => v.iter().map(album_json).collect(),
+            LibraryShelfItems::Artists { v } => v.iter().map(artist_json).collect(),
+            LibraryShelfItems::Genres { v } => v.iter().map(genre_json).collect(),
             LibraryShelfItems::Songs { v } => {
                 let from = songs.len();
-                songs.extend(v.iter().take(ALL_SHELF_ROWS).cloned());
+                songs.extend(v.iter().cloned());
                 songs[from..].iter().enumerate().map(|(i, s)| song_json(s, from + i)).collect()
             }
-            LibraryShelfItems::Decades { v } => v.iter().take(ALL_SHELF_ROWS).map(decade_json).collect(),
+            LibraryShelfItems::Decades { v } => v.iter().map(decade_json).collect(),
         };
         // A genre, or a playlist its source gives no cover for, shows one of its albums', as a mix's row does.
         for (item, covers) in items.iter_mut().zip(&shelf.covers) {
@@ -807,9 +777,6 @@ fn library_page(token: u64, shelves: &[LibraryShelf]) -> Value {
                 item["c"] = json!(first);
                 item["covers"] = json!(covers);
             }
-        }
-        if !SHELVES_WHOLE {
-            items.push(json!({ "k": "more", "id": "" }));
         }
         let mut s = section(key, false, items);
         s["page"] = json!(page);
@@ -1049,7 +1016,6 @@ pub(crate) struct Narrowed {
     pub filter: nori_core::browse::LibraryFilter,
 }
 
-#[cfg(feature = "iphone")]
 pub(crate) fn narrow(albums: bool, to: Narrowed) {
     lock(&NARROWED)[usize::from(!albums)] = Some(to);
 }
@@ -1537,26 +1503,19 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 _ => None,
             })
         }
-        // The genres with songs, by name (`Core::genres_listed`); on the iPhone in the order kept for them.
+        // The genres with songs, in the order kept for them.
         PAGE_GENRES => pages(&client, token, Read::GenreList, &|p| match p {
             Page::Genres { v } => {
-                #[allow(unused_mut)]
-                let mut genres = core.genres_listed(v);
-                #[cfg(feature = "iphone")]
-                {
-                    let prefs = list_prefs();
-                    genres = nori_core::browse::sort_genre_tiles(genres, genre_sort_saved(prefs.clone()), turned(&prefs, kind));
-                }
+                let prefs = list_prefs();
+                let genres = nori_core::browse::sort_genre_tiles(core.genres_listed(v), genre_sort_saved(prefs.clone()), turned(&prefs, kind));
                 Some(json!({ "sections": [section("genres", false, genres.iter().map(genre_json).collect())] }))
             }
             _ => None,
         }),
         // A genre's artists and albums over its songs, under its hero ([`genre_page`]).
         PAGE_GENRE => match nori_core::transport::block_on(client.genre_songs(arg.clone())) {
-            #[allow(unused_mut)]
             Ok(mut songs) => {
                 let order = AlbumOrder::saved(list_prefs(), core.rules().indexed);
-                #[cfg(feature = "iphone")]
                 if core.rules().indexed {
                     songs = scope_songs(&core, &nori_core::browse::genre_scope(arg.clone()), songs);
                 }
@@ -1584,9 +1543,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             let order = AlbumOrder::saved(list_prefs(), core.rules().indexed);
             let read = core.decade_songs(start).and_then(|songs| Ok((songs, scope_shelves(&core, nori_core::browse::decade_scope(start), order)?)));
             match read {
-                #[allow(unused_mut)]
                 Ok((mut songs, shelves)) => {
-                    #[cfg(feature = "iphone")]
                     if shelves.is_some() {
                         songs = scope_songs(&core, &nori_core::browse::decade_scope(start), songs);
                     }
@@ -1608,10 +1565,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         }),
         // Top-level music folders (`Read::FolderIndex`).
         PAGE_FOLDERS => pages(&client, token, Read::FolderIndex, &|p| match p {
-            Page::Artists { mut v } => {
-                if cfg!(feature = "iphone") {
-                    v = core.artists_in_order(v, nori_core::browse::ArtistSort::ByName, arg == TURNED).unwrap_or_default();
-                }
+            Page::Artists { v } => {
+                let v = core.artists_in_order(v, nori_core::browse::ArtistSort::ByName, arg == TURNED).unwrap_or_default();
                 Some(json!({ "sections": [section("folders", false, v.iter().map(folder_json).collect())] }))
             }
             _ => None,
@@ -1661,7 +1616,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 },
             );
         }
-        // What this iPod played, newest first, a page from the place the last one ended.
+        // What this iPhone played, newest first, a page from the place the last one ended.
         PAGE_HISTORY => {
             let after = paging::From::history(&arg);
             let at = paging::From::History(after);
@@ -1757,16 +1712,8 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 DownloadKind::Songs => "songs",
                 DownloadKind::Playlists => "playlists",
             };
-            // The iPhone lists what is still to come on a page of its own ([`PAGE_DOWNLOADING`]).
-            let (active, queued, failed) = if cfg!(feature = "iphone") {
-                Default::default()
-            } else {
-                match core.download_sections() {
-                    Ok(s) => (s.active, s.queued, s.failed),
-                    Err(e) => return send_error(token, &e.into()),
-                }
-            };
-            *lock(&DOWNLOADS_SENT) = Some(downloads_stamp(&core, &active, &queued, &failed));
+            // Active, queued and failed downloads live on PAGE_DOWNLOADING.
+            let (active, queued, failed): (Vec<Song>, Vec<Song>, Vec<Song>) = Default::default();
             let mut all = Vec::new();
             let mut out = Vec::new();
             let album_cards = || -> Vec<Value> {
@@ -1855,25 +1802,6 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 "list": list,
             }));
         }
-        PAGE_DOWNLOADS_NOW => {
-            let now = core.download_sections().ok();
-            let stamp = now.as_ref().map(|s| downloads_stamp(&core, &s.active, &s.queued, &s.failed));
-            let Some(now) = now.filter(|_| *lock(&DOWNLOADS_SENT) == stamp) else { return read(token, PAGE_DOWNLOADS, arg) };
-            let mut rows = songs_section("active", &now.active, 0);
-            with_progress(&core, &mut rows);
-            // With their sources' circles, as the whole page has them.
-            let marked = with_session(|s| with_source_marks(s, json!({ "sections": [rows.clone()] })));
-            if let Some(mut marked) = marked {
-                rows = marked["sections"][0].take();
-            }
-            let work = with_session(|s| s.progress()).flatten();
-            send(token, &json!({
-                "same": true,
-                "running": !now.active.is_empty() || work.is_some(),
-                "work": work.as_ref().map(work_json),
-                "active": rows["items"],
-            }));
-        }
         PAGE_DOWNLOADING => match core.download_sections() {
             Ok(s) => {
                 let (mut out, mut all) = (Vec::new(), Vec::new());
@@ -1931,8 +1859,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                     }
                     send(token, &value);
                 }
-                Ok(None) if cfg!(feature = "iphone") => read(token, PAGE_ARTIST, arg),
-                Ok(None) => send_error(token, &nori_core::transport::NetError::Parse { reason: "Not downloaded".into() }),
+                Ok(None) => read(token, PAGE_ARTIST, arg),
                 Err(e) => send_error(token, &e.into()),
             }
         }
@@ -1940,26 +1867,12 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             let it = ItemRef::taken(&arg);
             let show_notes = core.session.settings.in_effect(|p| p.playlist_notes);
             match core.downloaded_playlist(it.id.clone(), it.source.clone(), it.mixed) {
-                // As its own page, in its orders; the iPod's stands in the playlist's own.
-                Ok(Some(v)) if cfg!(feature = "iphone") => {
+                Ok(Some(v)) => {
                     let mut page = playlist_page(&client, token, &v, list_prefs(), show_notes, false);
                     page["head"]["k"] = json!("downloadedPlaylist");
                     send(token, &page);
                 }
-                Ok(Some(v)) => {
-                    let pl = &v.playlist;
-                    let list = keep_list(token, v.songs.clone(), Some(v.queue.origin()));
-                    send(token, &with_list(json!({
-                        "head": {
-                            "k": "downloadedPlaylist", "id": pl.id, "ref": ItemRef::sent(&pl.id, &pl.source, pl.mixed), "t": pl.name, "s": pl.owner.as_deref().unwrap_or(""),
-                            "c": cover(&pl.cover_art), "sec": v.seconds, "n": v.total,
-                            "note": nori_core::pages::playlist_description(pl.comment.clone(), show_notes).unwrap_or_default(),
-                        },
-                        "sections": [songs_section("songs", &v.songs, 0)],
-                    }), list));
-                }
-                Ok(None) if cfg!(feature = "iphone") => read(token, PAGE_PLAYLIST, arg),
-                Ok(None) => send_error(token, &nori_core::transport::NetError::Parse { reason: "Not downloaded".into() }),
+                Ok(None) => read(token, PAGE_PLAYLIST, arg),
                 Err(e) => send_error(token, &e.into()),
             }
         }
@@ -1979,7 +1892,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             // artist from one read of them. A page without them is still the page.
             let Some(v) = last.into_inner().unwrap_or_else(|e| e.into_inner()) else { return };
             let mut top = Vec::new();
-            if let Some(read) = nori_core::library::artist_top_songs(v.artist.clone(), !v.songs.is_empty()).filter(|_| cfg!(feature = "iphone")) {
+            if let Some(read) = nori_core::library::artist_top_songs(v.artist.clone(), !v.songs.is_empty()) {
                 let _ = read_pages_in(&client, it.source.clone(), read, |p| {
                     if let Page::Songs { v: songs } = p {
                         top = songs;
@@ -2018,13 +1931,9 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             if view.query.is_empty() {
                 let recent = core.search_history().unwrap_or_default();
                 // Ways in that need no words: the library's biggest genres and its decades.
-                let sections = if SHELVES_WHOLE {
-                    let genres = core.genre_tiles(nori_core::browse::search_genres_shown()).unwrap_or_default();
-                    let decades = core.browse_decades().unwrap_or_default();
-                    vec![section("genres", false, genres.iter().map(genre_json).collect()), section("decades", false, decades.iter().map(decade_json).collect())]
-                } else {
-                    Vec::new()
-                };
+                let genres = core.genre_tiles(nori_core::browse::search_genres_shown()).unwrap_or_default();
+                let decades = core.browse_decades().unwrap_or_default();
+                let sections = vec![section("genres", false, genres.iter().map(genre_json).collect()), section("decades", false, decades.iter().map(decade_json).collect())];
                 return send(token, &json!({ "recent": recent, "sections": sections }));
             }
             if matches!(view.answer, SearchShown::Found { .. } | SearchShown::NothingFound) {
@@ -2033,34 +1942,29 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             if h.offline && matches!(view.answer, SearchShown::Failed { index: None, .. }) {
                 return send(token, &json!({ "error": crate::account::LOGIN_DATABASE }));
             }
-            if view.answer.result().is_some() || cfg!(feature = "iphone") {
-                send(token, &found(token, &view, false));
-            }
+            send(token, &found(token, &view, false));
             let show = |v| send(token, &found(token, &v, false));
             let Some(answered) = h.search_server_showing_now(view.query, search_failure, show) else { return };
             match answered.answer {
                 SearchShown::Found { .. } | SearchShown::NothingFound => send(token, &found(token, &answered, true)),
                 // The index found nothing either: the page says why, as `send_error` would.
                 SearchShown::Failed { index: None, fallback } => send(token, &serde_json::from_str(&fallback.reason.unwrap_or_default()).unwrap_or(Value::Null)),
-                SearchShown::Failed { .. } if cfg!(feature = "iphone") => send(token, &found(token, &answered, false)),
-                SearchShown::Failed { .. } | SearchShown::Asking { .. } | SearchShown::Blank => {}
+                SearchShown::Failed { .. } => send(token, &found(token, &answered, false)),
+                SearchShown::Asking { .. } | SearchShown::Blank => {}
             }
         }
         _ => send(token, &json!({ "sections": [] })),
     }
 }
 
-/// The queue the player shows (`Handle::queue_shown`): this iPod's, the device's it mirrors (`remote`:
-/// read only but for a tap, which plays that song there), or a jam guest's host's (`jam`), each song
+/// The queue the player shows (`Handle::queue_shown`): this iPhone's, the device's it mirrors (`remote`),
+/// or a jam guest's host's (`jam`), each song
 /// with who asked for it in the jam (`by`) where someone did. `offers`: what its head offers for the whole
 /// queue, by name (`menus::queue_actions`); `settings`: AutoMix and autofill as Settings has them
 /// (`queue_settings`, `[{ name, options, value, on }]`), none for another device's queue.
 fn queue_json(s: &nori_host::session::Session) -> Value {
-    #[allow(unused_mut)]
     let mut q = s.queue_shown(None);
     let shown = q.heard().map_or(-1, |i| i as i32);
-    // The iPhone edits the queue of the device it controls, and a jam's admin moves its songs.
-    #[cfg(feature = "iphone")]
     if q.mirrored {
         q.rows = nori_core::stage::mirrored_queue_rows(q.songs.iter().map(|s| (**s).clone()).collect(), shown);
         if q.jam {
@@ -2119,7 +2023,7 @@ fn queue_sections(songs: &[std::sync::Arc<Song>], rows: &QueueRows, repeat: u8, 
     })
 }
 
-/// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPod's, the
+/// What plays now (`Handle::now`), for the mini player, the card and the lock screen: this iPhone's, the
 /// device's it mirrors (`device` its name), or for a jam guest the jam's (`jam`). `remote`: the
 /// controls reach another device, or remote control is on here. `offline`: the devices sheet offers offline
 /// mode's switch (`Client::offline_mode_offered`). `system`: the lock screen shows it
@@ -2345,13 +2249,6 @@ pub unsafe extern "C" fn nori_ios_search_pick(key: *const c_char) {
     })
 }
 
-#[no_mangle]
-pub extern "C" fn nori_ios_search_library_only(on: i32) {
-    nori_core::door::door(|| {
-        with_session(|s| s.search_library_only(on != 0));
-    })
-}
-
 /// Adds song `index` of list `list` (or all of them for -1) next or at the end.
 #[no_mangle]
 pub extern "C" fn nori_ios_enqueue_list(list: u64, index: i32, next: i32) {
@@ -2480,16 +2377,7 @@ fn collection(core: &nori_core::Core, client: &Arc<nori_core::client::Client>, k
     Ok(read)
 }
 
-/// List `list`'s download entries ([`entries_of`]) as JSON to free.
-#[no_mangle]
-pub extern "C" fn nori_ios_download_entries(list: u64) -> *mut c_char {
-    nori_core::door::door(|| {
-        let Some((songs, _)) = list_songs(list) else { return std::ptr::null_mut() };
-        with_session(|s| owned(&entries_of(s, &songs))).unwrap_or(std::ptr::null_mut())
-    })
-}
-
-/// Forgets what this iPod played (`Core::history_clear`); 1 when it did.
+/// Forgets what this iPhone played (`Core::history_clear`); 1 when it did.
 #[no_mangle]
 pub extern "C" fn nori_ios_history_clear() -> i32 {
     nori_core::door::door(|| {
@@ -2506,11 +2394,10 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
     nori_core::door::door(|| {
         use nori_core::sketch::{sketch, Art, Reading, Sketch};
         let reading = match kind {
-            PAGE_HOME => Reading::Home,
+            PAGE_HOME | PAGE_LIBRARY => Reading::Home,
             PAGE_ALBUMS | PAGE_HOME_ROW => Reading::Albums,
             PAGE_ARTISTS => Reading::Artists,
-            PAGE_LIBRARY if SHELVES_WHOLE => Reading::Home,
-            PAGE_PLAYLISTS | PAGE_SMARTS | PAGE_LIBRARY => Reading::Playlists,
+            PAGE_PLAYLISTS | PAGE_SMARTS => Reading::Playlists,
             PAGE_SONGS | PAGE_HISTORY | PAGE_QUEUE => Reading::Songs,
             PAGE_GENRES | PAGE_DECADES | PAGE_FOLDERS | PAGE_RADIO | PAGE_STATS => Reading::Genres,
             PAGE_STARRED | PAGE_DOWNLOADS => Reading::Favorites,
@@ -2561,11 +2448,9 @@ pub unsafe extern "C" fn nori_ios_page_actions(list: u64, kind: i32, flag: i32, 
         let kind = match kind {
             // A genre's songs offer what an album's do, as Android's genre page.
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM | PAGE_GENRE | PAGE_DECADE | PAGE_FOLDER => PageKind::Album,
-            PAGE_ARTIST => PageKind::Artist,
+            PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => PageKind::Artist,
             PAGE_PLAYLIST => PageKind::Playlist { imported: flag != 0 },
-            // The iPhone's page of what is downloaded of one is the page itself.
-            PAGE_DOWNLOADED_ARTIST if cfg!(feature = "iphone") => PageKind::Artist,
-            PAGE_DOWNLOADED_PLAYLIST if cfg!(feature = "iphone") => PageKind::Playlist { imported: false },
+            PAGE_DOWNLOADED_PLAYLIST => PageKind::Playlist { imported: false },
             PAGE_MIX => PageKind::Mix { refreshable: flag != 0 },
             PAGE_SMART => PageKind::Smart,
             _ => return std::ptr::null_mut(),
@@ -3050,7 +2935,6 @@ pub extern "C" fn nori_ios_lyrics_closed() {
 
 /// The lyrics shown a step sooner (`dir` 1) or later (-1), or back as the check timed them (0), kept for these
 /// words.
-#[cfg(feature = "iphone")]
 #[no_mangle]
 pub extern "C" fn nori_ios_lyrics_nudge(dir: i32) {
     nori_core::door::door(|| {
@@ -3070,7 +2954,6 @@ pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_cha
         let Some(now) = with_session(|s| s.lyrics_now()).filter(|n| n.song() == Some(&song)) else {
             return std::ptr::null_mut();
         };
-        #[cfg_attr(not(feature = "iphone"), allow(unused_variables))]
         let (l, origin) = match &now {
             LyricsNow::Shown { pick, .. } => (&pick.lyrics, &pick.origin),
             LyricsNow::Failed { .. } => return owned(&json!({ "id": song.text(), "failed": true })),
@@ -3080,37 +2963,27 @@ pub unsafe extern "C" fn nori_ios_lyrics_page(song: *const c_char) -> *mut c_cha
             .lines
             .iter()
             .map(|line| {
-                #[allow(unused_mut)]
                 let mut v = json!({ "s": line.start_ms, "e": line.end_ms, "t": line.text, "b": line.backing });
-                // What the iPhone draws besides: each word's place and time, who sings it and its translation.
-                #[cfg(feature = "iphone")]
-                {
-                    let timed = |words: &[nori_core::LyricWord]| words.iter().map(|w| json!([w.start, w.end, w.start_ms, w.end_ms])).collect::<Value>();
-                    (v["w"], v["bw"]) = (timed(&line.words), timed(&line.backing_words));
-                    (v["voice"], v["quiet"], v["tr"]) = (json!(line.voice), json!(line.background), json!(line.translation));
-                }
+                let timed = |words: &[nori_core::LyricWord]| words.iter().map(|w| json!([w.start, w.end, w.start_ms, w.end_ms])).collect::<Value>();
+                (v["w"], v["bw"]) = (timed(&line.words), timed(&line.backing_words));
+                (v["voice"], v["quiet"], v["tr"]) = (json!(line.voice), json!(line.background), json!(line.translation));
                 v
             })
             .collect();
-        #[allow(unused_mut)]
         let mut page = json!({ "id": song.text(), "synced": l.synced, "offset": l.timing.offset_ms(), "lines": lines });
-        // For its sheet on the lyrics' timing: where they came from, and who timed them.
-        #[cfg(feature = "iphone")]
-        {
-            use nori_core::{lyrics_sources::LyricsOrigin, LyricsTiming};
-            page["origin"] = match origin {
-                LyricsOrigin::Plugin { id } => json!({ "plugin": id }),
-                o => json!(format!("{o:?}")),
-            };
-            page["words"] = json!(l.word_timed);
-            page["timing"] = json!(match l.timing {
-                LyricsTiming::NotChecked => "unchecked",
-                LyricsTiming::Automatic { .. } => "automatic",
-                LyricsTiming::DoesNotFit => "unfit",
-                LyricsTiming::Unsure => "unsure",
-                LyricsTiming::Yours { .. } => "yours",
-            });
-        }
+        use nori_core::{lyrics_sources::LyricsOrigin, LyricsTiming};
+        page["origin"] = match origin {
+            LyricsOrigin::Plugin { id } => json!({ "plugin": id }),
+            o => json!(format!("{o:?}")),
+        };
+        page["words"] = json!(l.word_timed);
+        page["timing"] = json!(match l.timing {
+            LyricsTiming::NotChecked => "unchecked",
+            LyricsTiming::Automatic { .. } => "automatic",
+            LyricsTiming::DoesNotFit => "unfit",
+            LyricsTiming::Unsure => "unsure",
+            LyricsTiming::Yours { .. } => "yours",
+        });
         owned(&page)
     })
 }
@@ -3127,10 +3000,9 @@ fn way(d: SortDirection) -> i32 {
     }
 }
 
-/// Whether list `kind` runs against its order's own way: on the iPhone picking the order it is in turns it
-/// around, as on Android. The iPod's lists but All and Albums run one way.
+/// Whether list `kind` runs against its order's own way: picking the order it is in turns it around, as on Android.
 fn turned(prefs: &HashMap<String, String>, kind: i32) -> bool {
-    cfg!(feature = "iphone") && list_kept(kind).is_some_and(|l| sort_reversed_saved(prefs.clone(), l))
+    list_kept(kind).is_some_and(|l| sort_reversed_saved(prefs.clone(), l))
 }
 
 fn list_kept(kind: i32) -> Option<SortedList> {
@@ -3162,7 +3034,6 @@ fn list_orders(prefs: &HashMap<String, String>, kind: i32) -> Option<(String, Ve
         }
         PAGE_ARTISTS => (artist_sort_saved(prefs).name().into(), artist_sorts().into_iter().map(|s| (s.name().into(), artist_sort_direction(s))).collect()),
         PAGE_PLAYLISTS => (playlist_sort_saved(prefs).name().into(), playlist_sorts().into_iter().map(|s| (s.name().into(), playlist_sort_direction(s))).collect()),
-        #[cfg(feature = "iphone")]
         PAGE_GENRES => (genre_sort_saved(prefs).name().into(), genre_sorts().into_iter().map(|s| (s.name().into(), genre_sort_direction(s))).collect()),
         _ => return None,
     })
@@ -3291,17 +3162,14 @@ fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String, inde
             let (now, all) = list_orders(prefs, kind)?;
             let at = |n: &str| all.iter().position(|(o, _)| o == n);
             let picked = at(&name)?;
-            if cfg!(feature = "iphone") {
-                let was = SortPick { order: at(&now).unwrap_or(0) as u32, reversed: turned(prefs, kind) };
-                let pick = sort_picked(was, picked as u32, all[picked].1 != SortDirection::Shuffled);
-                let direction = sort_reversed_kept(list_kept(kind)?, pick.reversed);
-                prefs.insert(direction.key, direction.value);
-            }
+            let was = SortPick { order: at(&now).unwrap_or(0) as u32, reversed: turned(prefs, kind) };
+            let pick = sort_picked(was, picked as u32, all[picked].1 != SortDirection::Shuffled);
+            let direction = sort_reversed_kept(list_kept(kind)?, pick.reversed);
+            prefs.insert(direction.key, direction.value);
             match kind {
                 PAGE_SONGS => Some(song_sort_kept(name)),
                 PAGE_ARTISTS => artist_sorts().into_iter().find(|s| s.name() == name).map(artist_sort_kept),
                 PAGE_PLAYLISTS => playlist_sorts().into_iter().find(|s| s.name() == name).map(playlist_sort_kept),
-                #[cfg(feature = "iphone")]
                 PAGE_GENRES => genre_sorts().into_iter().find(|s| s.name() == name).map(genre_sort_kept),
                 _ => None,
             }
@@ -3309,19 +3177,6 @@ fn keep_order(prefs: &mut HashMap<String, String>, kind: i32, name: String, inde
     }?;
     prefs.insert(kept.key, kept.value);
     Some(())
-}
-
-/// Home's rows as JSON to free: `{shown, hidden}`, each the rows' names, `shown` in their order.
-#[no_mangle]
-pub extern "C" fn nori_ios_home_rows() -> *mut c_char {
-    nori_core::door::door(|| {
-        with_session(|s| {
-            let rows = s.core.session.settings.prefs(|p| p.home_rows.clone());
-            let names = |rows: &[HomeRow]| rows.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>();
-            owned(&json!({ "shown": names(&rows), "hidden": names(&nori_core::browse::home_rows_hidden(rows.clone())) }))
-        })
-        .unwrap_or(std::ptr::null_mut())
-    })
 }
 
 /// The kept Home rows changed by `change`.
@@ -3365,8 +3220,8 @@ pub extern "C" fn nori_ios_credits() -> *mut c_char {
                 .collect()
         };
         owned(&json!({
-            "core": list(nori_core::credits::core_credits(nori_core::credits::CreditClient::Ipod)),
-            "data": list(nori_core::credits::data_credits(nori_core::credits::CreditClient::Ipod)),
+            "core": list(nori_core::credits::core_credits(nori_core::credits::CreditClient::Iphone)),
+            "data": list(nori_core::credits::data_credits(nori_core::credits::CreditClient::Iphone)),
         }))
     })
 }
@@ -3459,9 +3314,9 @@ pub extern "C" fn nori_ios_music_folders() -> *mut c_char {
     })
 }
 
-/// The first run's steps: pairing last while the iPod is in no group.
+/// The first run's steps: pairing last while the iPhone is in no group.
 fn setup_steps() -> Vec<SetupStep> {
-    nori_core::setup::setup_steps(cfg!(feature = "iphone"), !crate::sync::paired())
+    nori_core::setup::setup_steps(true, !crate::sync::paired())
 }
 
 /// The first run's questions as JSON to free, in order: `[{step, answers, settings}]`, each by its name in the
@@ -3480,7 +3335,7 @@ pub extern "C" fn nori_ios_setup() -> *mut c_char {
 }
 
 /// The settings first-run page `step` holds as Settings' own rows, by name: the online lookups as a phone's
-/// page has them, of which the iPod draws those its Settings shows.
+/// page has them.
 fn setup_rows(step: SetupStep) -> Vec<String> {
     use nori_core::settings_model::{self, Output};
     use nori_core::settings_pages::{self, PageFacts, RowItem, SettingsClient, SettingsPage, SettingsPart};
@@ -3490,7 +3345,7 @@ fn setup_rows(step: SetupStep) -> Vec<String> {
     let p = nori_core::settings::StoredPrefs::default();
     let state = settings_model::state(&p, Output::default());
     let facts = PageFacts { parts: vec![SettingsPart::Playback, SettingsPart::Sound, SettingsPart::Lyrics], ..PageFacts::default() };
-    settings_pages::page(SettingsPage::SetupOnline, if cfg!(feature = "iphone") { SettingsClient::Iphone } else { SettingsClient::Phone }, &p, &state, &facts)
+    settings_pages::page(SettingsPage::SetupOnline, SettingsClient::Iphone, &p, &state, &facts)
         .into_iter()
         .flat_map(|s| s.rows)
         .filter_map(|r| match r.item {
@@ -3671,14 +3526,6 @@ pub unsafe extern "C" fn nori_ios_remember(query: *const c_char) {
     })
 }
 
-/// Fills the offline index from the server again.
-#[no_mangle]
-pub extern "C" fn nori_ios_sync() {
-    nori_core::door::door(|| {
-        with_session(|s| s.action(Chore::SyncLibrary));
-    })
-}
-
 /// The index and storage in numbers, as JSON to free.
 #[no_mangle]
 pub extern "C" fn nori_ios_facts() -> *mut c_char {
@@ -3712,7 +3559,7 @@ mod tests {
         }
     }
 
-    /// Library > All: a titled list per shelf the iPod has a page for, in the core's order, each its head
+    /// Library > All: a titled list per shelf the iPhone has a page for, in the core's order, each its head
     /// and a More row that names the section's page; the songs shown play from one kept list.
     /// A tap on a song of one of Home's shelves plays that shelf, as its page, not all of Home's songs.
     #[test]
@@ -3758,15 +3605,8 @@ mod tests {
         assert!(ItemRef::taken(items(0)[0]["ref"].as_str().unwrap()).mixed);
         assert_eq!(items(2)[4]["i"], 4);
         let kept = list_songs(page["list"].as_u64().unwrap()).unwrap().0;
-        if SHELVES_WHOLE {
-            want.insert(3, ("decades", PAGE_DECADES, false));
-            assert_eq!((heads, kinds(0), items(2).len(), kept.len()), (want, vec!["playlist".to_string()], 8, 8), "each shelf whole");
-            return;
-        }
-        assert_eq!(heads, want, "no page for decades here");
-        assert_eq!(kinds(0), ["playlist", "more"]);
-        assert_eq!(kinds(2), ["song", "song", "song", "song", "song", "more"], "the head of the shelf, then the rest a tap away");
-        assert_eq!(kept.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s0", "s1", "s2", "s3", "s4"], "a tap plays from the songs shown");
+        want.insert(3, ("decades", PAGE_DECADES, false));
+        assert_eq!((heads, kinds(0), items(2).len(), kept.len()), (want, vec!["playlist".to_string()], 8, 8), "each shelf whole");
     }
 
     #[test]
@@ -3791,7 +3631,6 @@ mod tests {
     }
 
     /// Android's lists each turn around when the order they are in is picked again, and keep it.
-    #[cfg(feature = "iphone")]
     #[test]
     fn an_order_picked_again_turns_its_list_around() {
         for (kind, name, other) in [(PAGE_ARTISTS, "name", "albums"), (PAGE_PLAYLISTS, "name", "songs"), (PAGE_GENRES, "songs", "name")] {
@@ -4135,17 +3974,14 @@ mod tests {
         assert_eq!((keys, &v["head"]["c"]), (vec!["songs"], &json!("cv-genre")), "without an index: the songs alone");
 
         // Its Filter leaves some of the genre's own, and the songs it leaves play from a list of theirs.
-        #[cfg(feature = "iphone")]
-        {
-            let left = |albums, find: &str| {
-                let filter = nori_core::browse::LibraryFilter { find: find.into(), genre: Some("Rock".into()), ..Default::default() };
-                scope_left(&core, nori_core::browse::genre_scope("Jazz".into()), albums, Narrowed { favorites: false, filter }, PageOrigin::new(OriginKind::Genre, "Jazz")).unwrap()
-            };
-            let songs = left(false, "Song 2");
-            assert_eq!(songs["sections"][0]["items"].as_array().map(|i| (i.len(), i[0]["id"].clone())), Some((1, json!("2"))), "the page's genre holds: {songs}");
-            assert_eq!(list_songs(songs["list"].as_u64().unwrap()).map(|(kept, from)| (kept.len(), from)), Some((1, Some(PageOrigin::new(OriginKind::Genre, "Jazz")))));
-            assert_eq!(left(true, "")["sections"][0]["items"].as_array().map(Vec::len), Some(2));
-        }
+        let left = |albums, find: &str| {
+            let filter = nori_core::browse::LibraryFilter { find: find.into(), genre: Some("Rock".into()), ..Default::default() };
+            scope_left(&core, nori_core::browse::genre_scope("Jazz".into()), albums, Narrowed { favorites: false, filter }, PageOrigin::new(OriginKind::Genre, "Jazz")).unwrap()
+        };
+        let songs = left(false, "Song 2");
+        assert_eq!(songs["sections"][0]["items"].as_array().map(|i| (i.len(), i[0]["id"].clone())), Some((1, json!("2"))), "the page's genre holds: {songs}");
+        assert_eq!(list_songs(songs["list"].as_u64().unwrap()).map(|(kept, from)| (kept.len(), from)), Some((1, Some(PageOrigin::new(OriginKind::Genre, "Jazz")))));
+        assert_eq!(left(true, "")["sections"][0]["items"].as_array().map(Vec::len), Some(2));
     }
 
     /// An artist page's about part: the biography and the pages to read on over its releases, the similar

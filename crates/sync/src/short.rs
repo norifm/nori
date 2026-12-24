@@ -1,4 +1,4 @@
-//! A pairing code short enough to type, for a TV, an iPod or a terminal: nine characters such as
+//! A pairing code short enough to type, for a TV or a terminal: nine characters such as
 //! `K7M-2QX-9HD`, shown beside the QR code. Its first four characters only name a meeting room on the
 //! sync server; the last five never leave the two devices. In that room the two run SPAKE2 with the
 //! whole code as the password, and each proves it holds the same key before anything else is said. Only

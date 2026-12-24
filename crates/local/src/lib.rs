@@ -45,7 +45,7 @@ pub struct DevicePlaylist {
 pub enum MusicPlace {
     /// Folders the user picks.
     Folders,
-    /// The device's own music, nothing to pick: Android's media library, the iPod's shared folder.
+    /// The device's own music, nothing to pick: Android's media library, the iPhone's shared folder.
     Device,
 }
 
@@ -164,7 +164,7 @@ fn xdg_music_dir(user_dirs: &str, home: &str) -> Option<String> {
 }
 
 /// Files on this device's disk: the folders a profile names (this computer's Music folder until it names
-/// others), or one folder that is the device's music (the iPod's shared Documents).
+/// others), or one folder that is the device's music (the iPhone's shared Documents).
 pub struct Disk {
     /// The device's music folder; None where the user picks folders.
     device: Option<String>,

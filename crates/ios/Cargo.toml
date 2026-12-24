@@ -6,33 +6,37 @@ license.workspace = true
 description = "nori's iOS client library: nori-host and the engine behind a C ABI for the iPhone app (docs/developers/iphone.md)"
 publish = false
 
-# libnori_ios.a: linked into the app by tools/ios-build/build.sh.
+# libnori_ios.a: linked into the iPhone app by tools/iphone.sh.
 [lib]
 crate-type = ["staticlib"]
 name = "nori_ios"
 
 [features]
-# The iPhone app (docs/developers/iphone.md): plugins, interpreted as iOS runs no code made on the device, the
-# better beat detection, and what a phone has that the iPod lacks. Without it, the iPod's library.
-iphone = ["dep:nori-plugins", "dep:serde", "dep:base64", "nori-host/plugins", "nori-core/plugins", "nori-core/neural-beats"]
+# Better beat detection for AutoMix (Beat This! small0). Kept opt-in here as on Android and the terminal
+# so workspace tests match the default feature set.
+neural-beats = ["nori-engine/neural-beats"]
 
 [dependencies]
-nori-plugins = { path = "../plugins", features = ["interpreted"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
-base64 = { version = "0.22", optional = true }
-# The providers this client offers: a Subsonic server's (no plugins here).
-nori-core = { path = "../core", default-features = false, features = ["cert"] }
+nori-plugins = { path = "../plugins" }
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"
+nori-core = { path = "../core", default-features = false, features = ["cert", "plugins"] }
 nori-engine = { path = "../engine", features = ["core"] }
-nori-host = { path = "../host", default-features = false }
+nori-host = { path = "../host", default-features = false, features = ["plugins"] }
 nori-http = { path = "../http" }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
 nori-player = { path = "../player" }
 serde_json = "1"
 
+# On iOS, plugins run in Wasmtime's Pulley interpreter (iOS refuses to run code compiled on the device).
+# Scoped to target_os = "ios" so workspace builds on computers keep Cranelift.
+[target.'cfg(target_os = "ios")'.dependencies]
+nori-plugins = { path = "../plugins", features = ["interpreted"] }
+
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }
-# The phone the iPod is paired with meets it in a sync server kept in memory.
+# The paired device meets this one in a sync server kept in memory.
 nori-sync = { path = "../sync", features = ["testing"] }
 nori-tasks = { path = "../tasks" }
 # The test plugin (phone/tests.rs).
@@ -42,6 +46,6 @@ nori-remote = { path = "../remote" }
 # The virtual clock the output's engine test runs on.
 nori-engine = { path = "../engine", features = ["core", "testing"] }
 # The session's engine on that clock.
-nori-host = { path = "../host", default-features = false, features = ["testing"] }
+nori-host = { path = "../host", default-features = false, features = ["plugins", "testing"] }
 nori-player = { path = "../player", features = ["synth"] }
 parking_lot = "0.13"

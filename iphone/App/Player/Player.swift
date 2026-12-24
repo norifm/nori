@@ -335,7 +335,7 @@ struct DevicesSheet: View {
         let remote = Setting.value("remoteControl") != "false", jams = remote && !now.jam
         SheetPage(title: L("Playing on")) {
             Group {
-                PlaceRow(title: Say.thisIPod, glyph: Iconoir.smartphoneDevice, plays: d["here"] as? Bool ?? true && casts.now == nil) { pick("") }
+                PlaceRow(title: Say.thisIPhone, glyph: Iconoir.smartphoneDevice, plays: d["here"] as? Bool ?? true && casts.now == nil) { pick("") }
                 // A plugin's device, playing: picking this phone above ends the cast.
                 if let cast = casts.now { PlaceRow(title: cast.name, glyph: Casts.glyph(cast.look), detail: casts.target ? L("Playing there") : L("Casting"), end: casts.volume.map { "\($0) %" }, plays: true) {} }
                 // What plugins found on the network, as any other place the music can go.

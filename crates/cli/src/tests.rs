@@ -6481,7 +6481,7 @@ fn a_double_click_is_timed_by_the_clicks() {
     }
 }
 
-/// Playback waiting for the server says so, as 1.1.1 did and Android and the iPod do; so does the queue
+/// Playback waiting for the server says so, as 1.1.1 did and Android and the iPhone do; so does the queue
 /// going on with the downloads once the server dropped, once, as it starts.
 #[test]
 fn the_player_says_when_it_waits_or_plays_downloads() {
@@ -6743,7 +6743,7 @@ fn seen(name: &str, ago_min: i64, online: bool) -> nori_core::sync::Seen {
     nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: SYNC_NOW - ago_min * 60_000, online }
 }
 
-/// This computer in a group with a phone online and an iPod seen three hours ago.
+/// This computer in a group with a phone online and an iPhone seen three hours ago.
 /// A screen's words as they read, their lines joined.
 fn said(screen: &str) -> String {
     screen.split_whitespace().collect::<Vec<_>>().join(" ")

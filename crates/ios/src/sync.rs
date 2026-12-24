@@ -1,5 +1,5 @@
-//! Pairing and profile sync for the iPod (nori-sync's `Syncing`), over nori-http's WebSockets and the
-//! app's settings (`crate::app`). The iPod is reached as a phone is: while open or playing, its
+//! Pairing and profile sync for the iPhone (nori-sync's `Syncing`), over nori-http's WebSockets and the
+//! app's settings (`crate::app`). The iPhone is reached as Android is: while open or playing, its
 //! keep-alive riding on the engine's wakes in the background. What sync tells the app comes as
 //! `REPORT_SYNC`.
 
@@ -110,7 +110,6 @@ pub(crate) fn playing(on: bool) {
 }
 
 /// The plugins the synced profiles play from that are not here.
-#[cfg(feature = "iphone")]
 pub(crate) fn needed_plugins() -> Vec<nori_core::sync::NeededPlugin> {
     SYNC.get().map(|s| s.needed_plugins()).unwrap_or_default()
 }
@@ -120,7 +119,7 @@ pub(crate) fn settings() -> Option<Arc<Settings>> {
     SETTINGS.get().cloned()
 }
 
-/// Whether this iPod is in a group.
+/// Whether this iPhone is in a group.
 pub(crate) fn paired() -> bool {
     SETTINGS.get().is_some_and(|s| nori_core::sync::paired(s))
 }
@@ -160,7 +159,7 @@ fn state(sync: &Syncing) -> String {
     v.to_string()
 }
 
-/// Starts sync over the database under `data_dir`: nothing runs unless the iPod is paired with sync on.
+/// Starts sync over the database under `data_dir`: nothing runs unless the iPhone is paired with sync on.
 /// `NULL` on success; otherwise an English error to free with `nori_ios_free`.
 ///
 /// # Safety
@@ -175,7 +174,7 @@ pub unsafe extern "C" fn nori_ios_sync_open(data_dir: *const c_char) -> *mut c_c
     })
 }
 
-/// Whether to ask the user, once after the update that made devices pair, to pair this iPod; 0 when not.
+/// Whether to ask the user, once after the update that made devices pair, to pair this iPhone; 0 when not.
 #[no_mangle]
 pub extern "C" fn nori_ios_moved_notice() -> i32 {
     nori_core::door::door(|| SETTINGS.get().is_some_and(|s| s.moved_notice_due() && !paired()) as i32)
@@ -194,7 +193,7 @@ pub extern "C" fn nori_ios_moved_seen() {
 
 /// Where sync stands, as JSON: `{ state, refused, retryMs, name, devices: [{ device, name, kind, online, lastMs }], nearby,
 /// pairing, paired, on, ownServer, serverFixed, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
-/// a pairing screen opens on (`pair_side`), `gives` whether the iPod has profiles to give.
+/// a pairing screen opens on (`pair_side`), `gives` whether the iPhone has profiles to give.
 /// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
@@ -203,7 +202,7 @@ pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
     })
 }
 
-/// Shows a code to pair this iPod into a group; `REPORT_SYNC` follows with it.
+/// Shows a code to pair this iPhone into a group; `REPORT_SYNC` follows with it.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_code() {
     nori_core::door::door(|| {
@@ -243,7 +242,7 @@ pub unsafe extern "C" fn nori_ios_sync_take_nearby(link: *const c_char) {
 }
 
 /// The pairing screen opened (`on` 1) or closed: while open, `nearby` in the state lists the devices
-/// waiting to be paired that have a server account of this iPod's.
+/// waiting to be paired that have a server account of this iPhone's.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_look(on: i32) {
     nori_core::door::door(|| {
@@ -376,7 +375,7 @@ pub unsafe extern "C" fn nori_ios_sync_use_other(id: *const c_char) {
     })
 }
 
-/// Yes to joining the group whose device took this iPod's code.
+/// Yes to joining the group whose device took this iPhone's code.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_join() {
     nori_core::door::door(|| {
@@ -412,7 +411,7 @@ pub unsafe extern "C" fn nori_ios_sync_remove_device(id: *const c_char) -> i32 {
     nori_core::door::door(|| i32::from(SYNC.get().is_some_and(|s| s.remove_device(c_text(id)))))
 }
 
-/// Reset pairing: this iPod leaves its group for one of its own.
+/// Reset pairing: this iPhone leaves its group for one of its own.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_reset() {
     nori_core::door::door(|| {
@@ -520,17 +519,8 @@ pub unsafe extern "C" fn nori_ios_sync_auth_key(key: *const c_char) -> i32 {
     })
 }
 
-/// What Reset pairing does, as JSON to free: `{ others }`; `NULL` while not paired.
-#[no_mangle]
-pub extern "C" fn nori_ios_sync_reset_notice() -> *mut c_char {
-    nori_core::door::door(|| {
-        let Some(notice) = SYNC.get().and_then(|s| s.reset_notice()) else { return std::ptr::null_mut() };
-        c(&json!({ "others": notice.others }).to_string()).into_raw()
-    })
-}
-
-/// The name of the device that unpaired this iPod, to free; `NULL` once the notice is closed
-/// ([`nori_ios_sync_unpaired_seen`]) or the iPod paired again.
+/// The name of the device that unpaired this iPhone, to free; `NULL` once the notice is closed
+/// ([`nori_ios_sync_unpaired_seen`]) or the iPhone paired again.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_unpaired_by() -> *mut c_char {
     nori_core::door::door(|| match SYNC.get().and_then(|s| s.unpaired_by()) {
@@ -539,22 +529,12 @@ pub extern "C" fn nori_ios_sync_unpaired_by() -> *mut c_char {
     })
 }
 
-/// The user closed the notice that another device unpaired this iPod.
+/// The user closed the notice that another device unpaired this iPhone.
 #[no_mangle]
 pub extern "C" fn nori_ios_sync_unpaired_seen() {
     nori_core::door::door(|| {
         if let Some(s) = SYNC.get() {
             s.unpaired_seen();
-        }
-    })
-}
-
-/// The sync or sync server setting changed.
-#[no_mangle]
-pub extern "C" fn nori_ios_sync_settings_changed() {
-    nori_core::door::door(|| {
-        if let Some(s) = SYNC.get() {
-            s.settings_changed();
         }
     })
 }

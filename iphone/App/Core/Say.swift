@@ -49,7 +49,7 @@ enum Say {
         let tag = sys.withCString { taken(nori_ios_language($0)) } ?? "en"
         let changed = tag != lang
         lang = tag
-        // English has no table on the iPod; the iPhone's says "iPhone" where these words say "iPod".
+        // English has no table: L(...) falls back to the canonical English strings directly.
         if let path = Bundle.main.path(forResource: tag, ofType: "lproj") {
             bundle = Bundle(path: path)
         } else {
@@ -62,7 +62,7 @@ enum Say {
     static var copyLink: String { L("Copy link") }
     static var openInBrowser: String { L("Open in browser") }
     static var signInBrowserFailed: String { L("Couldn’t open the browser. Copy the link to open it yourself.") }
-    // Your devices and pairing, as Android's strings_ui.xml sync_* says them, "this device" as "this iPod".
+    // Your devices and pairing, as Android's strings_ui.xml sync_* says them, "this device" as "this iPhone".
     static var yourDevices: String { L("Your devices") }
     static var syncNotPaired: String { L("Share profiles and control playback") }
     static var syncPair: String { L("Pair a device") }
@@ -138,8 +138,8 @@ enum Say {
     static func syncEvent(_ kind: String, name: String, refused: String) -> String? {
         switch kind {
         case "NewDevice": return LF("New device paired: %@", name)
-        case "DeviceLeft": return LF("%@ stopped syncing with this iPod.", name)
-        case "Unpaired": return LF("%@ unpaired this iPod.", name)
+        case "DeviceLeft": return LF("%@ stopped syncing with this iPhone.", name)
+        case "Unpaired": return LF("%@ unpaired this iPhone.", name)
         case "UpdateThis": return L("Update nori to keep syncing.")
         case "UpdateOther": return LF("Update nori on %@ to keep syncing.", name)
         case "Refused": return syncRefused(refused)
@@ -156,7 +156,7 @@ enum Say {
     static var mixing: String { L("Mixing") }
     static var jamNotPlayingHere: String { L("Not playing here") }
     static var syncPaired: String { L("Paired") }
-    static var syncShowCode: String { L("Show this iPod’s code") }
+    static var syncShowCode: String { L("Show this iPhone’s code") }
     static var syncLink: String { L("Code or link") }
     static var syncTypeCode: String { L("Type or paste a code") }
     static var syncCopyLink: String { L("Copy link") }
@@ -166,7 +166,7 @@ enum Say {
     static var syncStarting: String { L("Reaching the sync server…") }
     static var syncSectionNearby: String { L("Waiting nearby") }
     static func syncConfirmTitle(_ name: String, _ profiles: Int) -> String {
-        // An iPod with no profile yet gives none: the question names only the device.
+        // A device with no profile yet gives none: the question names only the device.
         profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name) : LF("Give %@ your sign-ins for %lld profiles?", name, profiles)
     }
     static var syncConfirmWords: String { L("Same words on the other screen?") }
@@ -438,7 +438,7 @@ enum Say {
 
     /// The settings this client shows by section, in its order, with their labels: the other clients' sections
     /// (`SectionId` in `crates/settings/src/settings_pages.rs`) in Android's words. One with no settings here
-    /// holds only rows of the iPod's own (`SettingsGroupPage.lay`).
+    /// is empty.
     static var settings: [(id: String, section: String, rows: [(name: String, label: String)])] {
         [
             ("Between", L("Between songs"), [
@@ -464,7 +464,6 @@ enum Say {
                 ("replayGain", L("Volume leveling")),
                 ("loudnessLevel", L("Level")),
             ]),
-            // Mono and the limiter are on the phone's equalizer screen; the iPod's compact one has no room.
             ("Output", output, [
                 ("profilePerOutput", L("Remember sound per device")),
                 ("mono", L("Mono")),
@@ -637,7 +636,7 @@ enum Say {
     static var profileWaitsNoPlugins: String { L("Plays from a plugin, which can’t run here") }
     static func forgetServer(_ name: String) -> String { LF("Forget %@?", name) }
     static var profilesUnsaved: String { L("Could not save the profiles.") }
-    static var forgetServerNote: String { L("Its downloads stay on this iPod until you add it again.") }
+    static var forgetServerNote: String { L("Its downloads stay on this iPhone until you add it again.") }
     static var forget: String { L("Forget") }
     static var rename: String { L("Rename") }
     static var renameServer: String { L("Rename server") }
@@ -693,7 +692,7 @@ enum Say {
         case "group":
             return ProviderWords(name: L("Group"), about: "", note: "", add: newGroup)
         default:
-            // A plugin's kind, which the iPod never offers.
+            // A plugin's kind.
             return ProviderWords(name: L("Plugin"), about: "", note: "", add: connect)
         }
     }
@@ -703,7 +702,7 @@ enum Say {
     static var setupBack: String { L("Back") }
     static var setupSkip: String { L("Skip") }
     static var setupStart: String { L("Start listening") }
-    /// A first-run question's title, by its name in the core. The iPod is never asked about mobile data.
+    /// A first-run question's title, by its name in the core. `phoneSetupStep` adds mobile data's.
     static func setupStep(_ step: String) -> String {
         switch step {
         case "Listening": return L("Between songs")
@@ -838,8 +837,6 @@ enum Say {
 
     // The settings' groups, from Android's strings.xml (settings_group_*).
     static var groupPlaying: String { L("Playback") }
-    // The iPod's own where it lacks something: Appearance has no screen settings, Library no listening
-    // history and About no updates (the app is installed by hand).
     static var groupPlayingSummary: String { L("Transitions, queue and autoplay") }
     static var groupSoundSummary: String { L("Equalizer, effects and output") }
     static var lookSummary: String { L("Theme and layout") }
@@ -1092,7 +1089,7 @@ enum Say {
 
     // Remote control, from Android's strings_ui.xml (devices_*).
     static var playOn: String { L("Play on") }
-    static var thisIPod: String { L("This iPod") }
+    static var thisIPhone: String { L("This iPhone") }
     static var volume: String { L("Volume") }
     static var deviceIdle: String { L("Idle") }
     static func playingOn(_ device: String) -> String { LF("Playing on %@", device) }
@@ -1161,11 +1158,11 @@ enum Say {
         return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }
     static func downloadAskTitle(_ n: Int) -> String { LP("download_ask_title", n, "Download %d song?", "Download %d songs?") }
-    /// What the songs take and the room left for them, when the iPod knows it.
+    /// What the songs take and the room left for them, when iOS reports free space.
     static func downloadAskText(bytes: Int, free: Int?, fits: Bool) -> String {
         let size = Fmt.bytes(bytes)
         guard let free else { return LF("They take about %@.", size) }
-        return fits ? LF("They take about %@; this iPod has %@ free.", size, Fmt.bytes(free)) : LF("They take about %@, more than the %@ free on this iPod.", size, Fmt.bytes(free))
+        return fits ? LF("They take about %@; this iPhone has %@ free.", size, Fmt.bytes(free)) : LF("They take about %@, more than the %@ free on this iPhone.", size, Fmt.bytes(free))
     }
     static var share: String { L("Share") }
     static var shareLasts: String { L("Link works for") }
@@ -1200,7 +1197,6 @@ enum Say {
         case 1: return jamWaitingToJoin
         case 2: return L("The host left. The Jam ends in 5 minutes.")
         case 3: return LF("Paused by %@", host)
-        // Plugins can't run on the iPod: none to install.
         case 4: return L("You can only listen on the host’s network")
         default: return nil
         }
@@ -1280,7 +1276,7 @@ enum Say {
     /// What the output button says to VoiceOver: "Output: Wired headphones".
     static func outputDescription(port: Int, name: String?) -> String { LF("Output: %@", outputLabel(port: port, name: name)) }
 
-    /// A device's name: its own, or the app's for one without. The iPod is no phone.
+    /// A device's name: its own, or the app's for one without.
     static func outputName(port: Int, name: String?) -> String {
         switch port {
         #if NORI_IPHONE
