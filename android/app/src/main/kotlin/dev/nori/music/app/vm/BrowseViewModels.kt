@@ -1171,14 +1171,30 @@ fun scopeOf(handle: androidx.lifecycle.SavedStateHandle): LibraryFilter? =
     handle.get<String>(SCOPE_GENRE)?.let { dev.nori.music.ffi.library.genreScope(it) }
         ?: handle.get<Int>(SCOPE_DECADE)?.let { dev.nori.music.ffi.library.decadeScope(it.toUInt()) }
 
-/** A genre's or a decade's page as read: its songs, for Play and the songs alone without an index, and what its lists hold (null without an index). */
-class ScopePage(val songs: List<Song>, val summary: dev.nori.music.ffi.library.ScopeSummary?)
+/**
+ * A genre's or a decade's page as read: its songs, for Play and the songs alone without an index, and what its
+ * lists hold (null without an index). Null songs are still on their way: the page shows without them.
+ */
+class ScopePage(val songs: List<Song>?, val summary: dev.nori.music.ffi.library.ScopeSummary?)
 
 /** A genre's or a decade's page: its head and which of the Library's lists it shows, one choice for every such page. */
 abstract class ScopePageViewModel(app: Application) : DetailViewModel<ScopePage>(app) {
     private val _view = MutableStateFlow(dev.nori.music.ffi.library.songsViewSaved(nori.settings.value.listPrefs))
     /** The view pages of songs were left in; a page shows it where it offers it (`songs_view_shown`). */
     val view: StateFlow<dev.nori.music.ffi.library.SongsView> = _view
+
+    /** The songs last read: they stay while the index is read again. */
+    private var last: List<Song>? = null
+
+    /** The page locked to [scope], [songs] all of it: what its lists hold first, where a large genre's songs take a while. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    protected fun pageOf(scope: LibraryFilter, songs: suspend () -> List<Song>) = nori.library.indexVersion.flatMapLatest {
+        flow {
+            val summary = nori.library.scopeSummary(scope)
+            if (summary != null) emit(ScopePage(last, summary))
+            emit(ScopePage(songs().also { last = it }, summary))
+        }
+    }
 
     fun pickView(view: dev.nori.music.ffi.library.SongsView) {
         _view.value = view
@@ -1188,18 +1204,11 @@ abstract class ScopePageViewModel(app: Application) : DetailViewModel<ScopePage>
 }
 
 class GenreViewModel(app: Application) : ScopePageViewModel(app) {
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override fun load(id: String, source: String?) = nori.library.indexVersion.mapLatest {
-        ScopePage(nori.library.songsByGenre(id), nori.library.scopeSummary(dev.nori.music.ffi.library.genreScope(id)))
-    }
+    override fun load(id: String, source: String?) = pageOf(dev.nori.music.ffi.library.genreScope(id)) { nori.library.songsByGenre(id) }
 }
 
 class DecadeViewModel(app: Application) : ScopePageViewModel(app) {
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override fun load(id: String, source: String?) = nori.library.indexVersion.mapLatest {
-        val start = id.toInt()
-        ScopePage(nori.library.decadeSongs(start), nori.library.scopeSummary(dev.nori.music.ffi.library.decadeScope(start.toUInt())))
-    }
+    override fun load(id: String, source: String?) = pageOf(dev.nori.music.ffi.library.decadeScope(id.toUInt())) { nori.library.decadeSongs(id.toInt()) }
 }
 
 /** The orders of the "all songs" list; what each sorts on is the core's (`song_sorts`), its name Say's. */
@@ -1236,21 +1245,24 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
     /** The list could not be read, and nothing of it shows. */
     val failed: StateFlow<Load.Failed?> = _failed
     private val pages = Pager(viewModelScope) { if (!_read.value) _failed.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(it)) { loadMore() } }
-    /** The list ended in its first page. */
-    private var short = false
+    /** The list was read to its end. */
+    private var ended = false
+    /** How many songs a list read again over itself is read to at least, so its place in it stays. */
+    private var upTo = 0
 
     init {
         loadMore()
         resetPagesWhenReopened(_songs, ::reset)
         retryWhenBack(_failed, _songs) { loadMore() }
-        // Opened while the first sync ran, it ended at the songs there were: read on as more come. A longer
-        // list keeps its place, and reads what is new as it is opened again.
+        // Opened while the first sync ran, it ended at the songs there were: read again as more come, as far as
+        // it was. One not read to its end goes on into them by itself.
         viewModelScope.launch {
             nori.library.indexVersion.drop(1).collectLatest {
                 _songs.subscriptionCount.first { it > 0 }
-                if (!_read.value || !short) return@collectLatest
+                if (!_read.value || !ended) return@collectLatest
                 pages.reset()
                 anew = true
+                upTo = _songs.value.size
                 loadMore()
             }
         }
@@ -1285,9 +1297,10 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
         if (!asked) return
         pages.reset()
         anew = true
+        upTo = 0
         loadMore(FIND_RESTS_MS)
     }
-    private fun reset() { pages.reset(); anew = false; _songs.value = Grown.empty(); _read.value = false; loadMore() }
+    private fun reset() { pages.reset(); anew = false; upTo = 0; _songs.value = Grown.empty(); _read.value = false; loadMore() }
 
     fun loadMore(afterMs: Long = 0) {
         _failed.value = null
@@ -1299,10 +1312,16 @@ class SongsViewModel(app: Application, private val handle: androidx.lifecycle.Sa
         pages.next {
             if (afterMs > 0) kotlinx.coroutines.delay(afterMs)
             val from = if (anew) 0 else _songs.value.size
-            val next = nori.library.songsListedFiltered(s.name, turned, st, filter, from.toUInt())
+            var next = nori.library.songsListedFiltered(s.name, turned, st, filter, from.toUInt())
+            var got = next.songs
+            while (from == 0 && got.size < upTo && !next.exhausted) {
+                next = nori.library.songsListedFiltered(s.name, turned, st, filter, got.size.toUInt())
+                got = got + next.songs
+            }
             anew = false
-            short = from == 0 && next.exhausted
-            _songs.value = _songs.value.from(from, next.songs)
+            upTo = 0
+            ended = next.exhausted
+            _songs.value = _songs.value.from(from, got)
             _foundFor.value = words
             _read.value = true
             !next.exhausted

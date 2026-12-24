@@ -1054,6 +1054,30 @@ mod tests {
         fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N","created":"2026-12-09T17:27:45Z"}}]}}}}}}"#));
     }
 
+    /// A library never synced is due on mobile data too, unless it is a large one.
+    #[test]
+    fn a_first_sync_does_not_wait_for_wifi() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"N"}]}}}"#);
+        let holds = |count: u32| {
+            fake.unroute("getScanStatus");
+            fake.route("getScanStatus", &format!(r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"count":{count}}}}}}}"#));
+        };
+        *fake.metered.lock() = true;
+        holds(80_000);
+        assert!(!block(c.sync_due()), "too much for mobile data");
+        holds(2_000);
+        assert!(block(c.sync_due()));
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_automatic(false)).unwrap();
+        assert!(!block(c.sync_due()));
+        *fake.offline.lock() = true;
+        let asked = fake.asked().len();
+        assert!(!block(c.sync_due()));
+        assert_eq!(fake.asked().len(), asked, "nothing asked offline");
+    }
+
     /// A scan of the server that found nothing new does not have its whole library read again but once a
     /// day, unless a song would not play; a first sync cut short is due at once.
     #[test]

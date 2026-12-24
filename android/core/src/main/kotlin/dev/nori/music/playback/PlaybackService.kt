@@ -449,7 +449,16 @@ class PlaybackService : MediaLibraryService() {
         pickPlayer()
         showRoute()
         refreshButtons()
+        // A shelf widget's tile of the page that plays opens the player, on another device too.
+        val page = m?.let { listOf(it.page) }
+        if (page != pageThere) {
+            pageThere = page
+            announce()
+        }
     }
+
+    /** The page the queue on another device is from, as last announced; null while this phone plays. */
+    private var pageThere: List<PageOrigin?>? = null
 
     /** A plugin's cast started, its device's state changed, or it ended (null): the session shows its device while it runs. */
     private fun casted(c: dev.nori.music.ffi.plugins.Cast?) {

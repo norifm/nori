@@ -287,6 +287,8 @@ const SYNCED_FOLDERS: &str = "index.synced_folders";
 /// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
 /// not every server gives its whole library to one.
 const SYNCED_ALBUMS: &str = "index.synced_albums";
+/// The most songs a first sync reads on mobile data: about 2 MB, compressed.
+const FIRST_ON_MOBILE: u32 = 20_000;
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
 const STATE_CHECKED: &str = "index.state_checked_ms";
 /// How often a source is asked whether its library changed, unless a song failed from it.
@@ -1350,14 +1352,28 @@ impl Client {
         if rescans && !asked {
             return true;
         }
-        if !asked && self.transport.network() != crate::transport::Network::Unmetered {
+        let network = self.transport.network();
+        if !asked && network == crate::transport::Network::Offline {
             return false;
         }
+        let metered = !asked && network == crate::transport::Network::Metered;
         let now = self.core.session.index_doubted() || asked;
         let others = self.core.others();
         let own = std::iter::once(self).filter(|_| !self.core.is_group());
-        let asks = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).map(|c| c.library_changed(now));
-        let changed = futures_util::future::join_all(asks).await.contains(&true);
+        let indexed: Vec<&Client> = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).collect();
+        // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
+        // page waits for the server.
+        let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
+            let changed = c.library_changed(now).await;
+            (changed, !changed || !metered || c.first_sync_is_small().await)
+        });
+        let answers = futures_util::future::join_all(asks).await;
+        let changed = answers.iter().any(|(changed, _)| *changed) && answers.iter().all(|(_, small)| *small);
+        if !changed && !metered {
+            for c in &indexed {
+                c.index_playlists_daily().await;
+            }
+        }
         self.sync_asked.store(asked, std::sync::atomic::Ordering::Relaxed);
         changed || rescans
     }
@@ -1500,6 +1516,12 @@ impl Client {
         }
     }
 
+    /// Whether the source holds few enough songs to read them all on mobile data; false where it doesn't say.
+    async fn first_sync_is_small(&self) -> bool {
+        let Ok(Some(LibraryState::At { holds, .. })) = self.core.provider().library_state(self).await else { return false };
+        holds.split(' ').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|songs| songs <= FIRST_ON_MOBILE)
+    }
+
     /// Whether this client's own source says its library is not what the index last synced. Asked at
     /// most once per [`STATE_CHECK_EVERY_MS`] unless `now`, or while the index was never filled whole (a
     /// first sync the app was closed in).
@@ -1559,7 +1581,8 @@ impl Client {
     /// Whether the offline index should be synced now: a library of files to read again, or a source
     /// whose library changed since the index's last sync (a song added, removed or moved). A source is
     /// asked at most once an hour, at once after a song would not play from its source; one still
-    /// scanning is asked again next time. On a metered network a changed library waits.
+    /// scanning is asked again next time. On a metered network a changed library waits; one of a size for it
+    /// that was never synced does not.
     pub async fn sync_due(&self) -> bool {
         self.sync_due_now(false).await
     }

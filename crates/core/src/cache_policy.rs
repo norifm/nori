@@ -41,6 +41,9 @@ const SAVED_FOR: i64 = 30 * DAY;
 const SAVED: &str = "saved:";
 /// The `kv` key of the playlists kept for the offline index, by id, with when each had last changed.
 const INDEXED_CHANGED: &str = "indexed_playlists";
+/// When they were last gone through, in Unix ms, and how often they are.
+const PLAYLISTS_AT: &str = "indexed_playlists_at";
+const PLAYLISTS_EVERY_MS: i64 = 24 * 3_600_000;
 const HOME: &str = "page:home";
 
 /// A read of the profile's source. Variants up to `FolderById`, and `HomeFeed`, are kept; the rest
@@ -854,8 +857,10 @@ impl Client {
             let read = Read::PlaylistById { id: list.id.clone() };
             let changed = list.changed_ms;
             let unchanged = changed.is_some() && then.get(&list.id) == Some(&changed);
-            // Asked first: a sync finds nearly every playlist as it was, and reads none of their songs then.
-            if unchanged && self.is_kept(&read)? {
+            // Asked first: a sync finds nearly every playlist as it was, and reads none of their songs then. One
+            // the server fills by its rules can hold others all the same: read again once a day.
+            let good = |at: i64| list.read_only != Some(true) || crate::db::now_ms() - at < PLAYLISTS_EVERY_MS;
+            if unchanged && self.kept_at(&read)?.is_some_and(good) {
                 now.insert(list.id.clone(), changed);
                 continue;
             }
@@ -877,7 +882,20 @@ impl Client {
             }
         }
         self.core.kv_put(INDEXED_CHANGED, &serde_json::to_string(&now).expect("plain data"));
+        self.core.kv_put(PLAYLISTS_AT, &crate::db::now_ms().to_string());
         failed.map_or(Ok(()), Err)
+    }
+
+    /// [`Client::index_playlists`] where that was a day ago: playlists change while the library stays as it is,
+    /// and no sync then brings them.
+    pub(crate) async fn index_playlists_daily(&self) {
+        let at = self.core.kv_get(PLAYLISTS_AT).and_then(|t| t.parse::<i64>().ok());
+        if !self.core.index_synced() || at.is_some_and(|t| crate::db::now_ms() - t < PLAYLISTS_EVERY_MS) {
+            return;
+        }
+        if let Err(e) = self.index_playlists().await {
+            crate::alog::info(&format!("offline index: the playlists stay as kept: {e}"));
+        }
     }
 
     /// Playlist `id`'s page as kept, which [`Client::index_playlists`] keeps up to date for the offline
@@ -969,15 +987,15 @@ impl Client {
         Ok(stored.page.filter(|_| at.is_some_and(|at| crate::db::now_ms() - at < window)))
     }
 
-    /// Whether a page is kept for `read`, in memory or on disk; its songs are not read.
-    fn is_kept(&self, read: &Read) -> NetResult<bool> {
-        let Some((k, _)) = self.kept_key(read) else { return Ok(false) };
-        if self.core.kept.lock().contains_key(&k) {
-            return Ok(true);
+    /// When the page kept for `read`, in memory or on disk, was read, in Unix ms; its songs are not. None where none is.
+    fn kept_at(&self, read: &Read) -> NetResult<Option<i64>> {
+        let Some((k, _)) = self.kept_key(read) else { return Ok(None) };
+        if let Some(kept) = self.core.kept.lock().get(&k) {
+            return Ok(Some(kept.at));
         }
         let c = self.core.db.lock();
-        let mut st = c.prepare_cached("SELECT 1 FROM cache WHERE server=sid() AND key=?1")?;
-        Ok(st.exists([&k])?)
+        let mut st = c.prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?;
+        Ok(st.query_row([&k], |r| r.get(0)).optional()?)
     }
 
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own
