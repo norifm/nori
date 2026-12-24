@@ -18,7 +18,9 @@ runs:
       run: |
         case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
-        if [ -z "$(find target -path '*fingerprint/*' -newermt "@$NORI_CARGO_CACHE_RESTORED" -print -quit)" ]; then
+        # A file to compare with, since a Mac's find reads no epoch times. A failing find fails the step.
+        built=$(find target -path '*fingerprint/*' -newer "$RUNNER_TEMP/nori-cargo-restored" -print -quit)
+        if [ -z "$built" ]; then
           echo "Nothing was compiled; the cache stays as it was."
           exit 0
         fi
