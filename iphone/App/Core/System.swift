@@ -13,7 +13,8 @@ enum Network {
             let kind = path.status != .satisfied ? "offline" : path.isExpensive || path.isConstrained ? "metered" : "unmetered"
             Ask.network(kind).send()
             if path.status == .satisfied { nori_ios_network_back() }
-            DispatchQueue.main.async { Nori.shared.networkChanged() }
+            let up = path.status == .satisfied
+            DispatchQueue.main.async { Nori.shared.networkChanged(up: up) }
         }
         monitor.start(queue: DispatchQueue(label: "nori.network", qos: .utility))
     }

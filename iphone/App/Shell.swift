@@ -370,6 +370,7 @@ struct Shell: View {
             }))
         }
         .environment(\.tab, t.rawValue)
+        .environment(\.tabShows, t == tab)
         .environment(\.push) { place.paths[t, default: []].append($0) }
         .onPreferenceChange(PaperKey.self) { look in MainActor.assumeIsolated {
             papers[t, default: [:]][place.paths[t]?.count ?? 0] = look

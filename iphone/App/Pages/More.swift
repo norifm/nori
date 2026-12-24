@@ -129,6 +129,7 @@ struct StatsPage: View {
             } else { Sketch(kind: NORI_PAGE_STATS) }
         }
         .onAppear { if !page.answered { page.reload() } }
+        .readsAgain(page)
         .onChange(of: page.raw["server"] as? String) { if let s = page.raw["server"] as? String { server = s } }
         .onChange(of: Nori.shared.changes.opened) { server = nil; page.arg = ""; page.reload() }
     }
