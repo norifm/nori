@@ -428,6 +428,13 @@ impl RowSpec {
     }
 }
 
+/// A level's or meter's ends as written, 0 and 1 where left out, in order: the clients' sliders hold a
+/// value between them.
+fn range(min: Option<f64>, max: Option<f64>) -> (Option<f64>, Option<f64>) {
+    let (min, max) = (min.filter(|v| v.is_finite()), max.filter(|v| v.is_finite()));
+    if min.unwrap_or(0.0) <= max.unwrap_or(1.0) { (min, max) } else { (Some(max.unwrap_or(1.0)), Some(min.unwrap_or(0.0))) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum RowKind {
@@ -566,13 +573,15 @@ impl Manifest {
             .rows
             .iter()
             .map(|r| {
+                let kind = *RowKind::ALL.get(r.kind as usize)?;
+                let (min, max) = if matches!(kind, RowKind::Level | RowKind::Meter) { range(r.min, r.max) } else { (r.min, r.max) };
                 Some(RowSpec {
                     id: r.id.clone(),
-                    kind: *RowKind::ALL.get(r.kind as usize)?,
+                    kind,
                     options: r.options.clone(),
-                    min: r.min,
-                    max: r.max,
-                    step: r.step,
+                    min,
+                    max,
+                    step: r.step.filter(|s| s.is_finite()),
                     default: r.default,
                     hint: r.hint.clone(),
                     unit: r.unit.clone(),
@@ -714,6 +723,17 @@ mod tests {
     fn written(m: &sdk::Manifest, points: u32) -> Manifest {
         let bytes: [u8; 1024] = sdk::encode::<1024>(m, "1.2.3", points);
         Manifest::decode(&bytes[..sdk::encoded_len(m, "1.2.3")]).unwrap()
+    }
+
+    /// A slider whose ends are turned around, or whose one end passes the other's default, has them in
+    /// order: Android and the terminal hold a value between them, and stop on ends that cross.
+    #[test]
+    fn a_levels_ends_are_in_order() {
+        const ROWS: [sdk::Row; 2] = [sdk::Row::level("turned", 5.0, 1.0, 0.5, 2.0), sdk::Row::level("same", 0.0, 1.0, 0.1, 0.5)];
+        let read = written(&sdk::Manifest { rows: &ROWS, ..sdk::Manifest::new("fm.nori.level") }, 1);
+        assert_eq!(read.rows.iter().map(|r| (r.min, r.max)).collect::<Vec<_>>(), [(Some(1.0), Some(5.0)), (Some(0.0), Some(1.0))]);
+        assert_eq!((range(Some(2.0), None), range(None, Some(-1.0))), ((Some(1.0), Some(2.0)), (Some(-1.0), Some(0.0))), "against the end left out");
+        assert_eq!(range(Some(f64::NAN), Some(3.0)), (None, Some(3.0)));
     }
 
     #[test]

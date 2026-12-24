@@ -38,7 +38,9 @@ pub fn debugging() -> bool {
 macro_rules! debug {
     ($($t:tt)*) => {
         if $crate::term::debugging() {
-            eprintln!("nori debug {:?}: {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 100_000), format!($($t)*));
+            // Not `eprintln!`, which panics when the log's disk is full.
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "nori debug {:?}: {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 100_000), format!($($t)*));
         }
     };
 }
@@ -235,7 +237,7 @@ fn tmux(args: &[&str]) -> Option<String> {
 /// sixel support regardless, and on a terminal without it shows a "SIXEL IMAGE" placeholder box.
 pub fn tmux_draws_sixel() -> bool {
     let features = tmux(&["display", "-p", "#{client_termfeatures}"]);
-    eprintln!("nori: tmux's terminal features: {}", features.as_deref().unwrap_or("(tmux did not say)"));
+    let _ = writeln!(std::io::stderr(), "nori: tmux's terminal features: {}", features.as_deref().unwrap_or("(tmux did not say)"));
     features.is_some_and(|f| sixel_feature(&f))
 }
 
@@ -275,7 +277,7 @@ pub fn tmux_focus_events() {
     }
     if tmux(&["show", "-sv", "focus-events"]).is_some_and(|v| v.trim() != "on") {
         let set = tmux(&["set", "-s", "focus-events", "on"]).is_some();
-        eprintln!("nori: tmux focus-events switched on ({set}), so covers are sent again when the window comes back");
+        let _ = writeln!(std::io::stderr(), "nori: tmux focus-events switched on ({set}), so covers are sent again when the window comes back");
     }
 }
 

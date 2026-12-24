@@ -1317,7 +1317,7 @@ fn cover(f: &mut Frame, area: Rect, art: Option<&mut Art>, key: Option<&str>) {
     // Encoded for this area now: this frame transmits it.
     if let Some(rect) = encode {
         match p.last_encoding_result() {
-            Some(Err(e)) => eprintln!("nori: cover {} would not encode for {}x{} cells: {e}", key.unwrap_or_default(), rect.width, rect.height),
+            Some(Err(e)) => crate::term::debug!("cover {} would not encode for {}x{} cells: {e}", key.unwrap_or_default(), rect.width, rect.height),
             _ => crate::term::debug!("cover {} encoded for {}x{} cells at {},{}: sent with this frame", key.unwrap_or_default(), rect.width, rect.height, area.x, area.y),
         }
     }
@@ -2514,7 +2514,7 @@ fn lyrics(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let translate = app.effective.lyrics_translation;
     let active = frame.active;
     // After the last line `active` is past the end; stay on the last line.
-    let focus = app.lyrics_sel.unwrap_or((active.max(0) as usize).min(l.pick.lyrics.lines.len().saturating_sub(1)));
+    let focus = app.lyrics_sel.unwrap_or(active.max(0) as usize).min(l.pick.lyrics.lines.len().saturating_sub(1));
     let credit = l.credit(&|id| app.settings.own.plugins.iter().find(|c| c.id == id).map(|c| c.name.clone()));
     let body = if credit.is_some() { Rect { height: area.height.saturating_sub(1), ..area } } else { area };
     let w = body.width as usize;

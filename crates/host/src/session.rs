@@ -891,16 +891,24 @@ impl Handle {
     /// [`Session::sync`], its start and end noted or not; followed either way ([`Said::Syncing`]).
     fn sync_saying(&self, said: bool, automatic: bool) {
         use std::sync::atomic::Ordering;
+        /// A sync counted as running until it ends, a panic included.
+        struct Counted(Handle);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.syncs.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
         self.syncs.fetch_add(1, Ordering::AcqRel);
         (self.out)(Said::Syncing);
-        let me = self.clone();
+        let counted = Counted(self.clone());
         crate::spawn("nori-sync", move || {
+            let me = counted.0.clone();
             let out = me.out.clone();
             if said {
                 out(Said::Note(Note::Indexing));
             }
             let synced = if automatic { block_on(me.client.sync_automatic(me.offline)) } else { block_on(me.client.sync_library()) };
-            me.syncs.fetch_sub(1, Ordering::AcqRel);
+            drop(counted);
             out(Said::Syncing);
             match synced {
                 Ok(total) if said => out(Said::Note(Note::Indexed(total))),

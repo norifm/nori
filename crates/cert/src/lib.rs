@@ -3,6 +3,7 @@
 //! OpenSSL 3's default) or with PKCS#12's own PBE (3DES and RC2 over SHA-1: older exports); its MAC is
 //! checked with the password first.
 
+use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -60,7 +61,9 @@ pub fn import_client_cert(data_dir: &str, profile: SavedServer, p12: Vec<u8>, pa
 
 /// [`import_client_cert`] of the PKCS#12 file at `from`.
 pub fn import_client_cert_file(data_dir: &Path, profile: SavedServer, from: &Path, password: String) -> Result<SavedServer, CertError> {
-    let p12 = std::fs::read(from).map_err(|_| CertError::ReadFile)?;
+    let mut p12 = Vec::new();
+    // No certificate is this long: the wrong file picked is read no further.
+    std::fs::File::open(from).and_then(|f| f.take(32 << 20).read_to_end(&mut p12)).map_err(|_| CertError::ReadFile)?;
     import_client_cert(&data_dir.to_string_lossy(), profile, p12, password)
 }
 

@@ -317,10 +317,15 @@ fn check(path: &str, files: &dyn Files, whole: bool) -> Result<Connection, Found
         return Err(Found::Damaged);
     }
     let c = crate::opened(path)?;
+    // Read, not mapped: a page the disk can't give is an error here, not a signal that ends the app at
+    // every start.
+    let unmapped = |c: &Connection| c.pragma_update(None, "mmap_size", 0);
+    unmapped(&c)?;
     // Damage found closes the connection, and the last one to close would fold the log into the
     // damaged file and delete it: the log goes aside with its file instead, as it is.
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     let c = crate::set_up(c)?;
+    unmapped(&c)?;
     let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='table'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let checks: Vec<String> = match whole {
         true => vec!["PRAGMA quick_check".into()],

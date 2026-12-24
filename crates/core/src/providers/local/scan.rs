@@ -176,9 +176,15 @@ async fn turn(read: u32) {
     let _ = read;
 }
 
-/// The file at `path` read; None for one that is no music nori plays.
+/// The file at `path` read; None for one that is no music nori plays, or that its reader panics on: one
+/// damaged file would end every scan before the rest.
 fn read_file(files: &dyn Files, path: &str) -> Option<tags::Read> {
-    tags::read(files.open(path).ok()?, &nori_local::extension(path)).ok()
+    let source = files.open(path).ok()?;
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tags::read(source, &nori_local::extension(path)).ok()));
+    read.unwrap_or_else(|_| {
+        crate::alog::info("local files: a damaged file could not be read, and is left out");
+        None
+    })
 }
 
 /// The text of the file at `path`.

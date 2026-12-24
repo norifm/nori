@@ -6,7 +6,7 @@
 //! exit reasons), only a panic in a call counts.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -128,7 +128,10 @@ fn map(path: &Path) -> Option<(Mapped, Vec<u8>)> {
     }
     let mut old = Vec::new();
     let _ = file.read_to_end(&mut old);
-    file.set_len(0).ok()?;
+    // Written, not only made longer: a store into a hole of the mapped file asks the disk for a block then,
+    // and a full disk answers with a signal that ends the app.
+    file.rewind().ok()?;
+    file.write_all(&[0; SLOT * SLOTS]).ok()?;
     file.set_len((SLOT * SLOTS) as u64).ok()?;
     // SAFETY: the file is locked by this run, so nothing else changes it under the mapping.
     let mut map = unsafe { memmap2::MmapMut::map_mut(&file) }.ok()?;
@@ -170,6 +173,10 @@ impl Marks {
 
     /// Whether this run is starting: a start that doesn't finish is found at the next.
     pub(crate) fn starting(&self, on: bool) {
+        // Nothing marked yet, nothing to take back: without plugins the file is not made.
+        if !on && self.mapped.get().is_none() {
+            return;
+        }
         if let Some(b) = self.byte(0) {
             b.store(on as u8, Ordering::Relaxed);
         }

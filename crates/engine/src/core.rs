@@ -1221,7 +1221,17 @@ impl Measurer {
                 self.decoded.fetch_add(1, Ordering::Relaxed);
                 let cpu = crate::arriving::thread_cpu_ms();
                 let job = Job { classical, model: listen.then_some(&model) };
-                let Some(stored) = self.measure(core, id, pieces, hint.as_deref(), job) else { continue };
+                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.measure(core, id, pieces, hint.as_deref(), job)));
+                let stored = match measured {
+                    Ok(Some(stored)) => stored,
+                    Ok(None) => continue,
+                    // A song that can't be decoded is not tried again; the ones after it are.
+                    Err(p) => {
+                        nori_core::alog::info(&format!("measuring {id} ahead: {}", crate::panic_words(&*p)));
+                        self.plan.lock().tried(id, bytes, true);
+                        continue;
+                    }
+                };
                 if let (Some(a), Some(b)) = (cpu, crate::arriving::thread_cpu_ms()) {
                     nori_core::alog::info(&format!("measuring {id} ahead from the disk took {} ms of CPU", b.saturating_sub(a)));
                 }
@@ -1501,7 +1511,11 @@ impl Heard for AsItComes {
         let AsItComes { id, core, analyses, expected_ms, stream, cpu_from } = *self;
         let stored = match stream {
             Some(stream) if whole => {
-                let a = core.analysis_finish_whole(&id, stream, expected_ms).ok().flatten();
+                let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.analysis_finish_whole(&id, stream, expected_ms).ok().flatten()));
+                let a = finished.unwrap_or_else(|p| {
+                    nori_core::alog::info(&format!("measuring {id} as it came: {}", crate::panic_words(&*p)));
+                    None
+                });
                 let cpu = match (cpu_from, crate::arriving::thread_cpu_ms()) {
                     (Some(a), Some(b)) => format!(", {} ms of CPU", b.saturating_sub(a)),
                     _ => String::new(),

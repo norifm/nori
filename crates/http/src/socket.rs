@@ -3,15 +3,16 @@
 //! environment names (an `http://` one, by CONNECT). A profile's proxy and client certificate do not
 //! apply: the sync server is no profile's server.
 //!
-//! Each socket has a thread that reads, blocked in the read; a send writes from the caller's thread
+//! Each socket has a thread that reads, blocked in the read, and one that writes what is queued for it,
 //! under the TLS state's lock, which the reader takes only to decrypt what came. So nothing polls, and a
-//! send never waits for the read.
+//! send never waits: sync sends under its own lock, which the interface takes too, and a route that
+//! stalled would hold both until its write timed out.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -24,6 +25,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest message read: the sync server's kept copy, at most 1 MiB by default, and its head.
 const MAX_MESSAGE: usize = 2 << 20;
+/// The most bytes queued for a socket: past it the route takes nothing, and the socket is given up.
+const MAX_QUEUED: usize = 8 << 20;
+/// How long closing a socket waits for its goodbye to go out, which takes well under a millisecond on a
+/// route that is not stalled; an app that quits ends the writing thread.
+const GOODBYE_WAIT: Duration = Duration::from_millis(100);
 /// The largest handshake answer read.
 const MAX_ANSWER: usize = 16 << 10;
 
@@ -52,19 +58,63 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One socket.
 #[derive(Default)]
 struct Conn {
-    /// The writing half, once connected.
-    writer: Mutex<Option<Writer>>,
+    /// What goes to the writing thread, once connected.
+    out: Mutex<Option<Outbox>>,
     /// Closed by sync: nothing more is told of it.
     closed: AtomicBool,
 }
 
 impl Conn {
+    /// Queues a frame; the writing thread sends it.
     fn write(&self, op: Op, payload: &[u8]) {
-        if let Some(w) = lock(&self.writer).as_mut() {
-            if let Err(e) = w.write(&frame(op, payload, mask())) {
-                nori_core::alog::info(&format!("sync socket: could not send: {e}"));
-            }
+        let mut out = lock(&self.out);
+        let Some(o) = out.as_ref() else { return };
+        let bytes = frame(op, payload, mask());
+        if o.waiting.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len() > MAX_QUEUED {
+            nori_core::alog::info("sync socket: the route takes nothing: given up");
+            let _ = o.stream.shutdown(Shutdown::Both);
+            *out = None;
+            return;
         }
+        let _ = o.frames.send(bytes);
+    }
+
+    /// Ends the writing: the thread sends what is queued, then shuts the socket.
+    fn hang_up(&self) -> Option<mpsc::Receiver<()>> {
+        lock(&self.out).take().map(|o| o.done)
+    }
+}
+
+/// The queue of a socket's writing thread; dropped, the thread ends once it is empty.
+struct Outbox {
+    frames: mpsc::Sender<Vec<u8>>,
+    /// The bytes queued and not sent yet.
+    waiting: Arc<AtomicUsize>,
+    /// Closed when the thread has ended.
+    done: mpsc::Receiver<()>,
+    stream: TcpStream,
+}
+
+impl Outbox {
+    /// Starts the thread that writes to `writer`. A write that fails shuts the socket, which ends its
+    /// reader: a frame partly written leaves nothing the server could read after it.
+    fn start(mut writer: Writer) -> io::Result<Outbox> {
+        let (frames, queued) = mpsc::channel::<Vec<u8>>();
+        let (ended, done) = mpsc::channel();
+        let (waiting, stream) = (Arc::new(AtomicUsize::new(0)), writer.stream().try_clone()?);
+        let left = waiting.clone();
+        std::thread::Builder::new().name("nori-sync-send".into()).spawn(move || {
+            let _ended: mpsc::Sender<()> = ended;
+            for bytes in queued {
+                if let Err(e) = writer.write(&bytes) {
+                    nori_core::alog::info(&format!("sync socket: could not send: {e}"));
+                    break;
+                }
+                left.fetch_sub(bytes.len(), Ordering::Relaxed);
+            }
+            let _ = writer.stream().shutdown(Shutdown::Both);
+        })?;
+        Ok(Outbox { frames, waiting, done, stream })
     }
 }
 
@@ -91,9 +141,11 @@ impl Sockets for WebSockets {
                 shared.hear(|s| s.ended(id, how));
             }
         });
-        if spawned.is_err() {
+        if let Err(e) = spawned {
+            // Not told: sync opens a socket under its own lock, which hearing of it would wait for. An
+            // opening that hears nothing times out and is tried again.
+            nori_core::alog::info(&format!("sync socket: no thread: {e}"));
             lock(&self.0.open).remove(&id);
-            self.0.hear(|s| s.ended(id, Ended::Dropped));
         }
     }
 
@@ -112,10 +164,9 @@ impl Sockets for WebSockets {
     fn close(&self, id: SocketId) {
         let Some(c) = lock(&self.0.open).remove(&id) else { return };
         c.closed.store(true, Ordering::Relaxed);
-        let writer = lock(&c.writer).take();
-        if let Some(mut w) = writer {
-            let _ = w.write(&frame(Op::Close, &1000u16.to_be_bytes(), mask()));
-            w.shut();
+        c.write(Op::Close, &1000u16.to_be_bytes());
+        if let Some(done) = c.hang_up() {
+            let _ = done.recv_timeout(GOODBYE_WAIT);
         }
     }
 }
@@ -131,12 +182,18 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
         }
     };
     {
-        let mut w = lock(&conn.writer);
+        let mut out = lock(&conn.out);
         if conn.closed.load(Ordering::Relaxed) {
-            writer.shut();
+            let _ = writer.stream().shutdown(Shutdown::Both);
             return Ended::Dropped;
         }
-        *w = Some(writer);
+        *out = match Outbox::start(writer) {
+            Ok(o) => Some(o),
+            Err(e) => {
+                nori_core::alog::info(&format!("sync socket: no thread: {e}"));
+                return Ended::Dropped;
+            }
+        };
     }
     loop {
         loop {
@@ -152,18 +209,14 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
                 Ok(Some(Got::Ping(data))) => conn.write(Op::Pong, &data),
                 Ok(Some(Got::Close(code))) => {
                     conn.write(Op::Close, &code.unwrap_or(1000).to_be_bytes());
-                    if let Some(w) = lock(&conn.writer).take() {
-                        w.shut();
-                    }
+                    conn.hang_up();
                     // A close frame without a code is told as no refusal: 1005.
                     return Ended::Closed { code: code.unwrap_or(1005) };
                 }
                 Ok(None) => break,
                 Err(e) => {
                     nori_core::alog::info(&format!("sync socket: the server broke the protocol: {e}"));
-                    if let Some(w) = lock(&conn.writer).take() {
-                        w.shut();
-                    }
+                    conn.hang_up();
                     return Ended::Closed { code: 1002 };
                 }
             }
@@ -171,9 +224,7 @@ fn run(id: SocketId, url: &str, conn: &Conn, shared: &Shared) -> Ended {
         match reader.read_into(&mut frames.buf) {
             Ok(true) => {}
             Ok(false) | Err(_) => {
-                if let Some(w) = lock(&conn.writer).take() {
-                    w.shut();
-                }
+                conn.hang_up();
                 return Ended::Dropped;
             }
         }
@@ -436,20 +487,27 @@ impl Writer {
         match self {
             Writer::Plain(s) => s.write_all(bytes),
             Writer::Tls(tls, s) => {
-                let mut c = lock(tls);
-                c.writer().write_all(bytes)?;
-                while c.wants_write() {
-                    c.write_tls(s)?;
+                let (mut c, mut rest) = (lock(tls), bytes);
+                // rustls takes 64 KiB before what it holds is written out.
+                while !rest.is_empty() || c.wants_write() {
+                    let taken = c.writer().write(rest)?;
+                    if taken == 0 && !c.wants_write() {
+                        return Err(io::ErrorKind::WriteZero.into());
+                    }
+                    rest = &rest[taken..];
+                    while c.wants_write() {
+                        c.write_tls(s)?;
+                    }
                 }
                 Ok(())
             }
         }
     }
 
-    fn shut(&self) {
-        let _ = match self {
-            Writer::Plain(s) | Writer::Tls(_, s) => s.shutdown(Shutdown::Both),
-        };
+    fn stream(&self) -> &TcpStream {
+        match self {
+            Writer::Plain(s) | Writer::Tls(_, s) => s,
+        }
     }
 }
 
@@ -557,10 +615,8 @@ impl Frames {
 mod tests {
     use super::*;
 
-    /// TLS takes nothing after the server's goodbye: more bytes behind it end the socket, not its thread's
-    /// rest.
-    #[test]
-    fn bytes_after_the_server_s_goodbye_end_the_socket() {
+    /// A TLS connection past its handshake, the server's end in `serve` on a thread of its own.
+    fn tls_pair(serve: impl FnOnce(rustls::ServerConnection, TcpStream) + Send + 'static) -> (ClientConnection, TcpStream) {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
         #[allow(deprecated)]
         let ring = || Arc::new(rustls::crypto::ring::default_provider());
@@ -578,6 +634,20 @@ mod tests {
             while tls.is_handshaking() {
                 tls.complete_io(&mut c).unwrap();
             }
+            serve(tls, c);
+        });
+        let mut tls = ClientConnection::new(Arc::new(client), ServerName::try_from("127.0.0.1").unwrap()).unwrap();
+        while tls.is_handshaking() {
+            tls.complete_io(&mut stream).unwrap();
+        }
+        (tls, stream)
+    }
+
+    /// TLS takes nothing after the server's goodbye: more bytes behind it end the socket, not its thread's
+    /// rest.
+    #[test]
+    fn bytes_after_the_server_s_goodbye_end_the_socket() {
+        let (tls, stream) = tls_pair(|mut tls, mut c| {
             tls.send_close_notify();
             let mut last = Vec::new();
             while tls.wants_write() {
@@ -588,16 +658,71 @@ mod tests {
             // Open until the client leaves: only the goodbye ends it.
             while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
         });
-        let mut tls = ClientConnection::new(Arc::new(client), ServerName::try_from("127.0.0.1").unwrap()).unwrap();
-        while tls.is_handshaking() {
-            tls.complete_io(&mut stream).unwrap();
-        }
         let mut reader = Reader::Tls(Arc::new(Mutex::new(tls)), stream);
         let (ended, end) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(true) = reader.read_into(&mut Vec::new()) {}
             ended.send(())
         });
+        assert_eq!(end.recv_timeout(nori_testdir::STUCK), Ok(()));
+    }
+
+    /// A frame longer than the 64 KiB rustls holds (a catalog's part is 65,550 bytes, a kept copy up to
+    /// 1 MiB) reaches the server whole over TLS, and the frame after it too.
+    #[test]
+    fn a_long_frame_goes_out_whole_over_tls() {
+        let (heard, came) = std::sync::mpsc::channel();
+        let (tls, stream) = tls_pair(move |mut tls, mut c| {
+            let mut all = Vec::new();
+            let _ = rustls::Stream::new(&mut tls, &mut c).read_to_end(&mut all);
+            let _ = heard.send(all);
+        });
+        let tls = Arc::new(Mutex::new(tls));
+        // Read meanwhile, as a socket's is: Linux drops what is still on its way out of one closed with
+        // something unread, here the server's session tickets.
+        let mut reader = Reader::Tls(tls.clone(), stream.try_clone().unwrap());
+        std::thread::spawn(move || while let Ok(true) = reader.read_into(&mut Vec::new()) {});
+        let conn = Conn { out: Mutex::new(Some(Outbox::start(Writer::Tls(tls, stream)).unwrap())), closed: AtomicBool::new(false) };
+        let frames = [vec![7u8; 65_550], vec![8; 1 << 20], vec![9; 3]];
+        for f in &frames {
+            conn.write(Op::Binary, f);
+        }
+        conn.hang_up();
+        let mut all = came.recv_timeout(nori_testdir::STUCK).unwrap();
+        // As the server unmasks them.
+        for f in &frames {
+            let head = frame(Op::Binary, f, [0; 4]).len() - f.len();
+            let mask = [all[head - 4], all[head - 3], all[head - 2], all[head - 1]];
+            let rest = all.split_off(head + f.len());
+            let got: Vec<u8> = all[head..].iter().enumerate().map(|(i, b)| b ^ mask[i % 4]).collect();
+            assert!(got == *f, "a frame of {} bytes came as {}", f.len(), got.len());
+            all = rest;
+        }
+        assert!(all.is_empty());
+    }
+
+    /// A route that stalls holds up no send: sync sends under the lock the interface takes. One that takes
+    /// nothing for long is given up, and its reader hears it.
+    #[test]
+    fn a_stalled_route_holds_up_no_send() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_unread, _) = listener.accept().unwrap();
+        let mut reader = Reader::Plain(stream.try_clone().unwrap());
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(true) = reader.read_into(&mut Vec::new()) {}
+            ended.send(())
+        });
+        let conn = Conn { out: Mutex::new(Some(Outbox::start(Writer::Plain(stream)).unwrap())), closed: AtomicBool::new(false) };
+        let (sent, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 * MAX_QUEUED / (1 << 20) {
+                conn.write(Op::Binary, &vec![1; 1 << 20]);
+            }
+            sent.send(lock(&conn.out).is_none())
+        });
+        assert_eq!(done.recv_timeout(nori_testdir::STUCK), Ok(true), "given up, and never waited for");
         assert_eq!(end.recv_timeout(nori_testdir::STUCK), Ok(()));
     }
 
