@@ -47,6 +47,8 @@ final class PageModel {
     private(set) var list: UInt64 = 0
     private(set) var answered = false
     private(set) var failure: (title: String, detail: String)?
+    /// Could not be read. Home says nothing of it: each shelf is read by itself, and only its mixes are left.
+    var failed: Bool { failure != nil || kind == NORI_PAGE_HOME && answered && !sections.contains { $0.key != "mixes" } }
     private(set) var more = false
     /// The page's colors once its cover's were measured; nil wears the theme's.
     private(set) var dyed: Look?

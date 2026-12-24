@@ -118,6 +118,8 @@ final class Nori {
     private(set) var serverWaits = false
     /// Counts the network's changes.
     private(set) var networks = 0
+    /// Counts the times a network came up: what could not be had is worth asking for again.
+    private(set) var returns = 0
     /// Counts taps on Search while it shows: its field takes the keyboard.
     var searchTaps = 0
     /// Search is asked for from outside the app, its field ready to type in.
@@ -431,7 +433,10 @@ final class Nori {
 
     func downloadsChanged() { changes.downloads += 1 }
     func playlistsChanged() { changes.playlists += 1 }
-    func networkChanged() { networks += 1 }
+    func networkChanged(up: Bool) {
+        networks += 1
+        if up { returns += 1 }
+    }
     func settingsChanged() {
         changes.settings += 1
         readLanguage()

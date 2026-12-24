@@ -92,6 +92,7 @@ struct PageView<Top: View, Lead: View>: View {
         .environment(\.colorScheme, look.dark ? .dark : .light)
         .sheet(item: $sheet) { SheetView(sheet: $0, page: page, push: push).environment(\.look, look) }
         .onAppear { if !page.answered { page.reload() } }
+        .readsAgain(page, shows: shows)
         .onChange(of: Nori.shared.changes) { if shows { page.changed($0, $1) } }
         .onChange(of: Theme.shared.look) { page.redye() }
         .onChange(of: Nori.shared.stage) { if shows { page.reload() } }
@@ -694,6 +695,32 @@ extension EnvironmentValues {
     @Entry var push: (Route) -> Void = { _ in }
     /// The tab a page is in.
     @Entry var tab = -1
+    /// Whether that tab is the one shown: the others stay laid out behind it.
+    @Entry var tabShows = true
+}
+
+extension View {
+    /// Reads `page` again after it failed, once a network is back. One out of sight waits until it is seen again.
+    func readsAgain(_ page: PageModel, shows: Bool = true) -> some View { modifier(ReadsAgain(page: page, shows: shows)) }
+}
+
+private struct ReadsAgain: ViewModifier {
+    let page: PageModel, shows: Bool
+    @Environment(\.tabShows) private var tabShows
+    /// On top of its tab's pages.
+    @State private var stands = false
+
+    private var seen: Bool { shows && tabShows && stands }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { stands = true }
+            .onDisappear { stands = false }
+            .onChange(of: seen) { if seen { again() } }
+            .onChange(of: Nori.shared.returns) { if seen { again() } }
+    }
+
+    private func again() { if page.failed { page.reload() } }
 }
 
 /// The name of a page that was pushed. No arrow: a swipe goes back, as on Android.

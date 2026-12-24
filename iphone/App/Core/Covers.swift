@@ -146,6 +146,7 @@ struct Cover: View {
         .onAppear(perform: load)
         .onChange(of: id) { load() }
         .onChange(of: px) { load() }
+        .onChange(of: Nori.shared.returns) { if missing { load() } }
         .onDisappear {
             if let token { Covers.cancel(token) }
             token = nil
