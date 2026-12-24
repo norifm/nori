@@ -64,6 +64,8 @@ pub struct UpdatePlan {
     pub removed: Vec<u32>,
     /// The places in `kept` to look for: songs new to the list and those not found before.
     pub look: Vec<usize>,
+    /// Which of `look` the list did not name before.
+    pub new: Vec<bool>,
 }
 
 /// What two reads of a list name the same song by.
@@ -82,6 +84,7 @@ pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>
         before.iter().enumerate().for_each(|(i, b)| named.entry(name_of(&b.entry)).or_default().push_back(i));
         list.iter().map(|e| named.get_mut(&name_of(e))?.pop_front()).collect()
     };
+    let fresh: Vec<bool> = was.iter().map(Option::is_none).collect();
     let mut left: Vec<Option<Imported>> = before.into_iter().map(Some).collect();
     let mut kept: Vec<Imported> = list
         .into_iter()
@@ -97,8 +100,9 @@ pub fn update_plan(before: Vec<Imported>, playlist: &[Song], list: Vec<M3uEntry>
     }
     let mut removed: Vec<u32> = left.iter_mut().flatten().filter_map(|i| rows.take(i)).collect();
     removed.sort_unstable_by(|a, b| b.cmp(a));
-    let look = kept.iter().enumerate().filter(|(_, i)| matches!(i.stands, Stands::Missing { .. })).map(|(at, _)| at).collect();
-    UpdatePlan { kept, removed, look }
+    let look: Vec<usize> = kept.iter().enumerate().filter(|(_, i)| matches!(i.stands, Stands::Missing { .. })).map(|(at, _)| at).collect();
+    let new = look.iter().map(|&at| fresh.get(at).copied().unwrap_or(false)).collect();
+    UpdatePlan { kept, removed, look, new }
 }
 
 /// A playlist's rows not taken yet, by the id of the song in each.

@@ -155,9 +155,9 @@ fun SongMenu(
             SheetHead(actions.cover(song.coverArt, CoverSize.ROW), song.title, "", trailing = { at(dev.nori.music.ffi.library.SongMenuPlace.TITLE).forEach { titleGlyph(it) } }) {
                 SongNames(song, names) { a ->
                     when (a) {
-                        is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, source = song.source)
+                        is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, song.albumHint(), song.source)
                         // The song's own cover stands in for a lone artist's until their page has one.
-                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, Artist(a.id, a.name, song.coverArt.takeIf { song.artists.size <= 1 }, null, 0u, false, isExternal = false, source = song.source))
+                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, song.artistHint(a.id, a.name))
                         else -> Unit
                     }
                     onDismiss()
@@ -193,6 +193,19 @@ private fun SheetGlyph(
     icon: ImageVector, description: String, modifier: Modifier = Modifier,
     enabled: Boolean = true, lit: Boolean = false, quiet: Boolean = false, onClick: () -> Unit,
 ) = GlyphButton(icon, description, modifier.size(SHEET_GLYPH), enabled = enabled, lit = lit, quiet = quiet, iconSize = SHEET_GLYPH_ICON, onClick = onClick)
+
+/** What this song says of its album, for the head of the album's page until that is read. */
+internal fun Song.albumHint(): dev.nori.music.ffi.model.Album? = albumId?.let { id ->
+    dev.nori.music.ffi.model.Album(
+        id = id, name = album, artist = "", artistId = null, coverArt = coverArt, songCount = 0u, duration = 0u, year = year, genre = null, starred = false,
+        isExternal = isExternal, releaseTypes = emptyList(), isCompilation = false, userRating = 0u, playCount = 0u, created = null,
+        explicitStatus = dev.nori.music.ffi.model.ExplicitStatus.UNMARKED, musicBrainzId = null, source = source,
+    )
+}
+
+/** The same of the artist [id] named [name]. The song's cover stands in for a lone artist's until the page has one. */
+internal fun Song.artistHint(id: String, name: String): Artist =
+    Artist(id, name, coverArt.takeIf { artists.size <= 1 }, null, 0u, false, isExternal = false, source = source)
 
 /**
  * The song's artists, then its album: each name in [names] in ink, opening its page through [open]; what
@@ -491,7 +504,8 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
         SheetTitle(say.sleepTimer)
         val running = state.sleep !is dev.nori.music.ffi.queue.Sleep.Off
         // The choices are the core's (`menus::sleep_choices`); "Off" is all zeros.
-        val choices = remember(running) { dev.nori.music.ffi.library.sleepChoices(running) }
+        val elsewhere = state.playingOn != null
+        val choices = remember(running, elsewhere) { dev.nori.music.ffi.library.sleepChoices(running, elsewhere) }
         val words = remember(choices, say) { choices.map(say::sleepChoice) }
         SheetGroup {
             choices.forEachIndexed { n, c -> Item(words[n], divider = n < choices.lastIndex) { player.sleep(c.minutes.toInt(), c.endOfTrack, c.songs.toInt()); onDone() } }

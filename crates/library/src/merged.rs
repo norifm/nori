@@ -428,6 +428,8 @@ struct Lane<T> {
     given: HashSet<String>,
     asked: u32,
     ended: bool,
+    /// When it could not be read, ms: it waits for [`ListMerge::again`].
+    out: Option<i64>,
 }
 
 /// A list read across sources a page at a time, in the list's order: each source is read on from where
@@ -445,7 +447,7 @@ pub struct ListMerge<T> {
 impl<T: OneItem> ListMerge<T> {
     /// A list over sources holding `kinds`, in their order.
     pub fn new(kinds: Vec<SourceKind>, order: Option<fn(&T, &T) -> Ordering>) -> Self {
-        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false }).collect();
+        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false, out: None }).collect();
         ListMerge { lanes, order, shown: Vec::new(), candidates: Candidates::default(), turn: 0 }
     }
 
@@ -456,7 +458,7 @@ impl<T: OneItem> ListMerge<T> {
             if self.shown.len() >= upto {
                 return None;
             }
-            if let Some(at) = self.lanes.iter().position(|l| l.waiting.is_empty() && !l.ended) {
+            if let Some(at) = self.lanes.iter().position(|l| l.waiting.is_empty() && !l.ended && l.out.is_none()) {
                 return Some((at, self.lanes[at].asked));
             }
             let at = self.next()?;
@@ -467,8 +469,7 @@ impl<T: OneItem> ListMerge<T> {
     }
 
     /// Source `at`'s items from where it was read up to, `size` asked: fewer means it has no more, and
-    /// so does a page with nothing it had not given before (a server answering every offset alike). A
-    /// source that could not be read is `ended` with none.
+    /// so does a page with nothing it had not given before (a server answering every offset alike).
     pub fn got(&mut self, at: usize, items: Vec<T>, size: u32) {
         let lane = &mut self.lanes[at];
         let read = items.len() as u32;
@@ -476,6 +477,17 @@ impl<T: OneItem> ListMerge<T> {
         lane.ended = read < size || new.is_empty();
         lane.asked += read;
         lane.waiting.extend(new);
+    }
+
+    /// Source `at` could not be read at `now_ms`: the list goes on without it until [`ListMerge::again`].
+    pub fn failed(&mut self, at: usize, now_ms: i64) {
+        self.lanes[at].out = Some(now_ms);
+    }
+
+    /// The sources that failed at `until_ms` or before are asked again as the list goes on; their items then
+    /// follow those shown.
+    pub fn again(&mut self, until_ms: i64) {
+        self.lanes.iter_mut().filter(|l| l.out.is_some_and(|at| at <= until_ms)).for_each(|l| l.out = None);
     }
 
     /// Items `from..from + n`, as far as they show.

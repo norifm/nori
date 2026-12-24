@@ -281,6 +281,7 @@ pub fn for_guest(state: &mut DeviceState) {
     state.packed_library_max = None;
     state.library_sources.clear();
     state.handed_to = None;
+    state.page = None;
     let pending = state.jam.iter_mut().flat_map(|j| j.pending.iter_mut().map(|p| &mut p.song));
     for entry in state.entries.iter_mut().chain(pending) {
         entry.starred = false;

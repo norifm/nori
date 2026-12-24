@@ -9,7 +9,7 @@
   // Pairing from the welcome brings another device's profiles: the one in use opens once sync brings it.
   // A nori link to a song, album or playlist (`/share`) opens on its page where the open profile's library
   // has it; else on a page that offers the installed app and the public link it carries.
-  import { ask, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
+  import { ask, playerUp, boot, endWhenLeft, facts, lastCrash, onMovedAway, onPlayerUp, onRestart, onUnopened, takeOver } from "../rpc";
   import { folder, pick } from "../state/folder.svelte";
   import { hostConfig, publicApp, publicRelay } from "../state/hostConfig.svelte";
   import { handOver } from "../state/handover";
@@ -63,6 +63,8 @@
 
   /** Longest a start waits for a new build to arrive, ms: on a slow network the page starts as it is. */
   const UPDATE_WAIT_MS = 8000;
+  /** Longest a start waits to learn whether there is one, ms. */
+  const UPDATE_CHECK_MS = 1500;
 
   /** Whether `worker`, installing or waiting, is ready to take over within the wait. */
   function installed(worker: ServiceWorker): Promise<boolean> {
@@ -80,15 +82,19 @@
    * nothing old ever runs beside what is new. True then. */
   async function updated(): Promise<boolean> {
     if (!("serviceWorker" in navigator)) return false;
-    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+    // Refused for a certificate the browser was told to accept, or a proxy's sign-in page in its place:
+    // nori runs without it.
+    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => void console.warn("No service worker", e));
+    if (!reg) return false;
     facts.serviceWorker = true;
-    // Offline the running build goes on.
-    await reg.update().catch(() => {});
+    // Offline the running build goes on, and on a network that drops the check: a build found later takes over
+    // at the next start.
+    if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), new Promise((r) => setTimeout(r, UPDATE_CHECK_MS))]);
     const next = reg.installing ?? reg.waiting;
     if (!next || !navigator.serviceWorker.controller || !(await installed(next))) return false;
     const taken = new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }));
     next.postMessage("take over");
-    await taken;
+    if (!(await Promise.race([taken.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), UPDATE_WAIT_MS))]))) return false;
     location.reload();
     return true;
   }
@@ -354,6 +360,11 @@
       phase = "elsewhere";
       return;
     }
+    if (facts.stored === false) {
+      ui.say(W.storesNothing, 10_000);
+      // The one worker holds all there is: moved to later, the player would start signed out.
+      await playerUp().catch(() => {});
+    }
     const invitation = location.pathname === "/jam" ? location.href : null;
     const sharedLink = location.pathname === "/share" ? location.href : null;
     if (invitation || sharedLink) history.replaceState(null, "", "/");
@@ -370,8 +381,12 @@
     // Before any page: a count's words take the language's plural rule, and what moves the core's timings.
     await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
-    await configReady;
+    // Signed in here before, nori opens though its host does not answer, as on another network.
+    // An invitation needs to know the host's relay.
+    const before = !invitation && (JSON.parse(await ask<string>("profiles")) as Profiles).saved.length > 0;
+    const told = await Promise.race([configReady.then(() => true), ...(before ? [new Promise<boolean>((r) => setTimeout(r, 1500, false))] : [])]);
     if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
+    if (!told) void configReady.then(() => hostConfig.syncServer && ask("sync_default", hostConfig.syncServer)).catch(() => {});
     const relay = publicApp ? publicRelay : hostConfig.syncServer;
     if (invitation && relay) return openJam(invitation, relay);
     let saved = false;
@@ -439,7 +454,7 @@
   /** Whether `at` answers as a Subsonic server: any answer of its API, signed in or not. */
   async function isServer(at: string): Promise<boolean> {
     try {
-      const answer = await fetch(`${at}/rest/ping?f=json`);
+      const answer = await fetch(`${at}/rest/ping?f=json`, { signal: AbortSignal.timeout(5000) });
       return "subsonic-response" in ((await answer.json()) as object);
     } catch {
       return false;

@@ -39,14 +39,18 @@
   const shownPeriod = $derived(period ?? choices?.opened);
   const shownSource = $derived(source ?? choices?.sources[0]);
 
-  const page = reading("stats", () => "stats", async () => {
+  const page = reading("stats", () => "stats", async (_, shown: (part: Stats) => void) => {
     const [p, s] = [period, source];
     const c = await offered;
     choices = c;
     const from = s ?? c.sources[0];
     const [opened, said] = untrack(() => [library.opened, server] as const);
     const sync = from === "ServerAccount" && said === null;
-    const d = JSON.parse(await ask<string>("stats", p ?? c.opened, from, sync)) as Stats;
+    const of = async (sync: boolean) => JSON.parse(await ask<string>("stats", p ?? c.opened, from, sync)) as Stats;
+    // The plays kept from before show while the server is asked for the new ones.
+    const kept = sync && (await of(false));
+    if (kept && kept.plays) shown(kept);
+    const d = await of(sync);
     if (d.server) synced = { opened, said: d.server };
     return d;
   });
@@ -67,7 +71,7 @@
   const TICKS = [0, 6, 12, 18, 23];
 </script>
 
-<Page title={W.listening} back ready={!!page.data} error={page.error}>
+<Page title={W.listening} back ready={!!page.data} error={page.error} again={page.again}>
   {#if choices}
     <div class="choices-bar">
       <span class="sources" use:underline={shownSource}>

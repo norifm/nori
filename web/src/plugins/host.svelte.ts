@@ -2,6 +2,7 @@
 // once a plugin is installed, or by the Plugins page.
 
 import { untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { ask, onPlayerUp, onRestart, unlessElsewhere } from "../rpc";
 import { player } from "../state/player.svelte";
 import { refreshTheme } from "../state/theme.svelte";
@@ -26,10 +27,14 @@ export async function proxyAnswers() {
   return r?.headers.get("X-Plugin-Http") === "1";
 }
 
+/** Longest a plugin may take over one call, ms: its requests wait 30 s at most. One that never returns is stopped. */
+const CALL_MS = 60_000;
+
 /** A running plugin's thread. */
 class Running {
   private worker = new Worker(new URL("./runner.ts", import.meta.url), { type: "module" });
   private next = 1;
+  private ended = false;
   private calls = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
   started: Promise<void>;
   private startFailed!: (e: Error) => void;
@@ -76,18 +81,33 @@ class Running {
     const { plugin, values } = $state.snapshot(i);
     const start: Start = { code, net: plugin.net, servers, anyHost: !!i.anyHost, overrides: plugin.overrides, proxy, rows: plugin.rows, values, data };
     this.worker.postMessage(start);
+    let up = false;
+    void this.started.then(() => (up = true), () => (up = true));
+    this.within(() => !up);
   }
 
   call<T>(at: Call["at"], call: string, ...args: unknown[]): Promise<T> {
+    if (this.ended) return Promise.reject(new Error("the plugin stopped"));
     const n = this.next++;
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       this.calls.set(n, { resolve: resolve as (v: unknown) => void, reject });
       this.worker.postMessage({ n, at, call, args } satisfies Call);
+      this.within(() => this.calls.has(n));
     });
+  }
+
+  /** Ends the worker when `waits` still holds after the longest a call takes. */
+  private within(waits: () => boolean) {
+    setTimeout(() => {
+      if (!waits()) return;
+      console.warn("a plugin did not answer: stopped");
+      this.stop();
+    }, CALL_MS);
   }
 
   /** Ends the worker: what it was asked and has not answered fails. */
   stop() {
+    this.ended = true;
     this.worker.terminate();
     const stopped = new Error("the plugin stopped");
     this.startFailed(stopped);
@@ -128,8 +148,9 @@ class Plugins {
   proxied = $state(false);
   /** The switch over every plugin (`pluginsOff`). */
   allOff = $state(false);
-  /** The workers of the plugins on, starting or started; one that could not start has none. */
-  private running = new Map<string, Running>();
+  /** The workers of the plugins on, starting or started; one that could not start has none. A page open as one
+   * starts shows what it says. */
+  private running = new SvelteMap<string, Running>();
   /** Stages added to the worklet, as `id` at `version`: a worklet can't take a module away. */
   private added = new Set<string>();
   private loaded?: Promise<void>;
@@ -154,13 +175,15 @@ class Plugins {
         });
         $effect(() => {
           const event = player.playing ? "playback-started" : "playback-paused";
-          for (const r of this.withHooks()) void r.call("hooks", "on", { tag: event });
+          for (const r of untrack(() => this.withHooks())) void r.call("hooks", "on", { tag: event });
         });
       });
-      for (const i of this.installed) if (this.runs(i)) await this.begin(i);
+      // Each on its own: one that hangs holds up no other, nor the page that turns it off.
+      void Promise.all(this.installed.filter((i) => this.runs(i)).map((i) => this.begin(i))).then(() => {
+        this.lay();
+        void this.asked(player.song);
+      });
       await this.stages();
-      this.lay();
-      await this.asked(player.song);
     })());
   }
 

@@ -68,7 +68,7 @@ fn file_fetch(file: Box<dyn crate::SongBytes>, content_type: &str) -> crate::doo
     use std::io::{Read, Seek, SeekFrom};
     let file = Mutex::new(file);
     let kind = if content_type.is_empty() { "application/octet-stream" } else { content_type }.to_string();
-    Arc::new(move |range: &str| {
+    Arc::new(move |range: &str, _: Option<u64>| {
         let (from, to) = crate::door::byte_range(range).ok_or("not a byte range")?;
         // A read that panicked left only a position behind, which each read sets anew.
         let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
@@ -396,7 +396,7 @@ impl Cx {
     fn relayed_stream_url(&self, url: String, kind: Option<&'static str>) -> Result<SongUrl, String> {
         let p = self.plugins().ok_or("gone")?;
         let plugins = self.plugins.clone();
-        let fetch: crate::door::Fetch = Arc::new(move |range: &str| {
+        let fetch: crate::door::Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             let p = plugins.upgrade().ok_or("gone")?;
             let transport = p.transport.lock().expect("not poisoned").clone().ok_or("no transport yet")?;
             let exchange = Exchange {
@@ -404,6 +404,7 @@ impl Cx {
                 headers: [("Range".to_string(), range.to_string())].into(),
                 method: Some(HttpMethod::Get),
                 timeout_ms: RELAY_WAIT_MS,
+                most,
                 ..Default::default()
             };
             let r = nori_tasks::block_on(transport.send(exchange)).map_err(|e| e.to_string())?;

@@ -32,7 +32,7 @@ const BROWSE: i64 = 2 * MINUTE;
 /// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
 /// When a random draw that is over was kept: never fresh, whatever its window.
-const DRAW_OVER: i64 = -1;
+pub(crate) const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
 /// How long a saved provider page is shown before its source answers again.
@@ -442,12 +442,35 @@ fn merged(mut shown: Vec<FeedShelf>, fresh: Vec<FeedShelf>) -> Vec<FeedShelf> {
 
 /// The reads on their way to the source, by kept key ([`Client::turn`]).
 #[derive(Default)]
-pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<()>>>>);
+pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<Asked>>>>);
+
+/// How the last read of a page's row of reads ended; those in the row waited for it.
+#[derive(Default)]
+pub(crate) enum Asked {
+    #[default]
+    Nothing,
+    /// It came, and is kept as of this revision of the kept pages.
+    Came(u64),
+    /// The source could not be reached.
+    Failed(crate::transport::NetError),
+}
 
 /// A read's turn to ask the source, and whether it waited for another read of its page.
 pub(crate) struct Turn {
-    _held: futures_util::lock::OwnedMutexGuard<()>,
+    held: futures_util::lock::OwnedMutexGuard<Asked>,
     pub(crate) waited: bool,
+}
+
+impl Turn {
+    /// How the read waited for ended.
+    pub(crate) fn heard(&self) -> &Asked {
+        if self.waited { &self.held } else { &Asked::Nothing }
+    }
+
+    /// Tells the reads waiting how this one ended.
+    pub(crate) fn tell(&mut self, asked: Asked) {
+        *self.held = asked;
+    }
 }
 
 /// A page kept in memory for the session, when it came and its digest.
@@ -513,6 +536,9 @@ pub(crate) fn records(page: &mut Page) -> (Vec<&mut Song>, Vec<&mut Album>, Vec<
     (songs, albums, artists)
 }
 
+/// Set once this server listed a provider's item ([`crate::Core::adds_provider_items`]).
+const ADDS_PROVIDER_ITEMS: &str = "adds_provider_items";
+
 /// Whether `page` lists a provider item. Such answers change as provider songs get downloaded, so they
 /// are never fresh.
 fn lists_provider_items(page: &Page) -> bool {
@@ -543,6 +569,9 @@ impl Client {
             Page::Found { v } => (v.artists.as_slice(), v.albums.as_slice(), v.songs.as_slice()),
             _ => none,
         };
+        if (artists.iter().any(Artist::is_provider) || albums.iter().any(Album::is_provider) || songs.iter().any(Song::is_provider)) && !self.core.adds_provider_items() {
+            self.core.kv_put(ADDS_PROVIDER_ITEMS, "1");
+        }
         // A local page was read from this very index. Writing it back can undo a
         // change from a paired device between the SELECT and this point.
         if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) && !self.core.owns_local_files() {
@@ -610,6 +639,20 @@ impl Client {
             // session starred is added there, once.
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
+            // Without the songs taken out here that the server still has, in the order made here.
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+                if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
+                    v.playlist.song_count = Some(v.songs.len() as u32);
+                    v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
+                    let (filling, imported) = (v.filling, v.imported);
+                    v = crate::PlaylistDetail { filling, imported, ..crate::PlaylistDetail::new(v.playlist, v.songs) };
+                }
+                Page::PlaylistPage { v }
+            }
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+                self.core.rows_edited(id, &mut v, |s| &s.id);
+                Page::Songs { v }
+            }
             (Read::PlaylistList, Page::Playlists { v }) if self.lists_hold_favorites(Starrable::Playlist) => Page::Playlists { v: self.marked_playlists(v) },
             (_, page) => page,
         };
@@ -755,15 +798,15 @@ impl Client {
             match asking.get(&key).and_then(std::sync::Weak::upgrade) {
                 Some(lock) => lock,
                 None => {
-                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(()));
+                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(Asked::Nothing));
                     asking.insert(key, std::sync::Arc::downgrade(&lock));
                     lock
                 }
             }
         };
         Some(match lock.clone().try_lock_owned() {
-            Some(held) => Turn { _held: held, waited: false },
-            None => Turn { _held: lock.lock_owned().await, waited: true },
+            Some(held) => Turn { held, waited: false },
+            None => Turn { held: lock.lock_owned().await, waited: true },
         })
     }
 
@@ -857,7 +900,7 @@ impl Client {
         if others.is_empty() {
             return self.read_now_own(read).await;
         }
-        self.read_now_merged(read, others, None::<fn(Page)>).await
+        self.read_now_merged(read, others, None::<(fn(Page), fn(Page))>).await
     }
 }
 
@@ -866,7 +909,7 @@ impl Client {
     /// comes, an item's page as the offline index holds it ([`Client::indexed_page`]).
     pub(crate) async fn read_now_own(&self, read: Read) -> NetResult<Page> {
         match self.read_now_parts(read.clone(), None).await {
-            Err(e) if e.outcome() == nori_net::transport::Outcome::Offline => self.indexed_page(&read)?.ok_or(e),
+            Err(e) if e.unserved() => self.indexed_page(&read)?.ok_or(e),
             answer => answer,
         }
     }
@@ -899,12 +942,31 @@ impl Client {
                 return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
             }
         }
+        if let Some(page) = self.listed_by_index(&read)? {
+            return Ok(Stored { digest: Some(page_digest(&page)), page: Some(self.overlaid(&read, page)), fresh: true });
+        }
         self.stored(read, None)
     }
 
     /// [`Client::read_stored`] with a custom freshness window (for kept reads only).
     pub(crate) fn read_stored_within(&self, read: Read, fresh_ms: i64) -> NetResult<Stored> {
         self.stored(read, Some(fresh_ms))
+    }
+
+    /// The page kept for `read` when it was read within its window: to play from, also one that lists a
+    /// provider's items, which a screen asks for again each time it opens.
+    pub(crate) fn read_lately(&self, read: Read) -> NetResult<Option<Page>> {
+        let stored = self.read_stored(read.clone())?;
+        if stored.fresh || stored.page.is_none() {
+            return Ok(stored.page);
+        }
+        let Some((key, window)) = self.kept_key(&read) else { return Ok(None) };
+        let kept = self.core.kept.lock().get(&key).map(|k| k.at);
+        let at = match kept {
+            Some(at) => Some(at),
+            None => self.core.db.lock().prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?.query_row([&key], |r| r.get(0)).optional()?,
+        };
+        Ok(stored.page.filter(|_| at.is_some_and(|at| crate::db::now_ms() - at < window)))
     }
 
     /// Whether a page is kept for `read`, in memory or on disk; its songs are not read.
@@ -1114,6 +1176,12 @@ impl Client {
 }
 
 impl crate::Core {
+    /// Whether this server lists a provider's items beside its library's (octo-fiesta): it answers an
+    /// album or an artist with more than the offline index knows.
+    pub(crate) fn adds_provider_items(&self) -> bool {
+        self.kv_get(ADDS_PROVIDER_ITEMS).is_some()
+    }
+
     /// Saves `saved` on disk for kept key `key`, unless a write since `revision` made it stale; the oldest
     /// saved pages beyond [`SAVED_PAGES`], and those older than [`SAVED_FOR`], go.
     fn save_checked(&self, key: &str, saved: Saved, revision: u64) -> crate::Result<()> {

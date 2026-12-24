@@ -119,12 +119,17 @@ fun MediaItem.shuffled(order: IntArray): MediaItem = withExtra { putIntArray(SHU
  */
 private const val ORIGIN_KIND = "originKind"
 private const val ORIGIN_ID = "originId"
+private const val ORIGIN_SOURCE = "originSource"
 fun MediaItem.origin(): PageOrigin? {
     val extras = mediaMetadata.extras ?: return null
     val kind = extras.getString(ORIGIN_KIND)?.let { runCatching { OriginKind.valueOf(it) }.getOrNull() } ?: return null
-    return PageOrigin(kind, extras.getString(ORIGIN_ID).orEmpty())
+    return PageOrigin(kind, extras.getString(ORIGIN_ID).orEmpty(), extras.getString(ORIGIN_SOURCE))
 }
-fun MediaItem.from(origin: PageOrigin): MediaItem = withExtra { putString(ORIGIN_KIND, origin.kind.name); putString(ORIGIN_ID, origin.id) }
+fun MediaItem.from(origin: PageOrigin): MediaItem = withExtra {
+    putString(ORIGIN_KIND, origin.kind.name)
+    putString(ORIGIN_ID, origin.id)
+    putString(ORIGIN_SOURCE, origin.source)
+}
 
 /** [items] with [origin] marked on the first. */
 fun startedFrom(items: List<MediaItem>, origin: PageOrigin?): List<MediaItem> =

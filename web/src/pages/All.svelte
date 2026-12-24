@@ -4,7 +4,7 @@
   // section, which keeps its own order; Find keeps what is typed in each of them. Random is shuffled once per opening of the page: a heart or a
   // refresh leaves it in place. Genres and decades are tiles as Search's genres, in two rows that scroll
   // sideways together as Home's songs; an item with no picture of its own shows the core's mosaic.
-  import { ask, read } from "../rpc";
+  import { ask, readShowing } from "../rpc";
   import { keyAt } from "../state/keys";
   import { collections } from "../state/library.svelte";
   import type { Album, Artist, Decade, Genre, Playlist, Song } from "../state/types";
@@ -35,7 +35,7 @@
   const seed = crypto.getRandomValues(new Uint32Array(1))[0];
   /** Rows a shelf of tiles has. */
   const ROWS = 2;
-  const page = collections("all", "library", (by) => read<LibraryShelf[]>({ kind: "library", sort: by.name, reversed: by.reversed, seed }));
+  const page = collections<LibraryShelf>("all", "library", (by, shown) => readShowing<LibraryShelf[]>({ kind: "library", sort: by.name, reversed: by.reversed, seed }, shown));
 
   let find = $state("");
   /** What Find looks at in each of a shelf's items. */
@@ -63,7 +63,7 @@
   });
 </script>
 
-<Page bind:find section="All" sketch="Home" ready={!!page.data} error={page.error}>
+<Page bind:find section="All" sketch="Home" ready={!!page.data} error={page.error} again={page.again}>
   <CollectionOrder {page} labels={W.librarySorts} />
   {#if page.data && !kept.length}
     <Empty icon="album-list" title={W.none.All} line={W.noneYet} find={page.data.length ? find : ""} />

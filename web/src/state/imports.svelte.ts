@@ -4,6 +4,7 @@
 import { ask } from "../rpc";
 import { library } from "./library.svelte";
 import type { ImportList, LinkRead, Playlist, Song } from "./types";
+import { ui } from "./ui.svelte";
 import { W } from "../words";
 
 export type ImportAsked = { link: string } | { list: ImportList };
@@ -60,7 +61,12 @@ export async function importOpen(asked: ImportAsked) {
       from = page.next;
     }
   } catch (e) {
-    if (current()) imports.error = W.pageFailed(e);
+    if (!current()) return;
+    // What was found and chosen stays; the rest is as good as not found.
+    if (imports.picks.some((p) => p.kind !== "looking")) {
+      imports.picks = imports.picks.map((p) => (p.kind === "looking" ? { kind: "missing" } : p));
+      ui.say(W.pageFailed(e));
+    } else imports.error = W.pageFailed(e);
   }
 }
 

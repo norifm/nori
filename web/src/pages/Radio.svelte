@@ -1,7 +1,7 @@
 <script lang="ts">
   // The radio stations the server keeps, as Android's list: a new one first, then each under its logo with the
   // site it is from; a click plays it. The one playing wears the bars and the accent, and says what is on.
-  import { ask, Elsewhere, read } from "../rpc";
+  import { ask, Elsewhere, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { keyAt } from "../state/keys";
   import { library, reading } from "../state/library.svelte";
@@ -15,7 +15,7 @@
   import Page from "../ui/Page.svelte";
   import PlayingBars from "../ui/PlayingBars.svelte";
 
-  const page = reading("radio", () => "radio", async () => (await read<{ stations: Station[] }>({ kind: "stations" })).stations ?? []);
+  const page = reading("radio", () => "radio", async (_, shown: (part: Station[]) => void) => (await readShowing<{ stations: Station[] }>({ kind: "stations" }, (p) => shown(p.stations ?? []))).stations ?? []);
   let find = $state("");
   const kept = found(() => page.data ?? [], (s) => [s.name], () => find);
 
@@ -65,7 +65,7 @@
   }
 </script>
 
-<Page bind:find section="Radio" ready={!!page.data} error={page.error}>
+<Page bind:find section="Radio" ready={!!page.data} error={page.error} again={page.again}>
   <div class="bar list-bar">
     <button class="chip list-action" id="new-station" onclick={start}><Icon name="plus" /><span>{W.newStation}</span></button>
   </div>

@@ -118,7 +118,7 @@ fun LyricsView(vm: PlayerViewModel, actions: ActionsViewModel, playing: Boolean,
     // one comes.
     val current = playerState.current?.key
     val looking = loaded.songKey != current || loaded is dev.nori.music.ffi.lyrics.LyricsNow.Looking
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val shown = LocalPlayerShown.current
     // When the screen stays on is the core's (`lyrics_keep_screen_on`).
@@ -277,7 +277,7 @@ private val HEADER_FADE = FadeTimes(inMs = 220f, outMs = 160f)
 @Composable
 private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyrics, song: dev.nori.music.ffi.model.ItemKey?, playing: Boolean, following: Boolean, anchor: LyricsAnchor) {
     val lyrics = found.lyrics
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val shown = LocalPlayerShown.current
     // Which line is lit, how long its change takes, how far the singing is and when to look again are all
@@ -796,7 +796,7 @@ private fun SungText(
         text, bright, style = style, textAlign = align,
         onTextLayout = { l ->
             val n = text.length
-            d.laid = Laid(l, Array(words.size) { k -> l.getPathForRange(words[k].start.toInt().coerceIn(0, n), words[k].end.toInt().coerceIn(0, n)) })
+            d.laid = Laid(l, Array(words.size) { k -> words[k].start.toInt().coerceIn(0, n).let { from -> l.getPathForRange(from, words[k].end.toInt().coerceIn(from, n)) } })
             slot.poke()
         },
         modifier = modifier.island(slot).drawWithContent {

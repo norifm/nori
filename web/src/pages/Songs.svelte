@@ -12,6 +12,7 @@
   import { library } from "../state/library.svelte";
   import { paged } from "../state/paged.svelte";
   import { player } from "../state/player.svelte";
+  import { keepPart, keptPart } from "../state/route.svelte";
   import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
   import Empty from "../ui/Empty.svelte";
@@ -26,25 +27,24 @@
   type Sort = { name: string; reversed: boolean; way: string };
   let sorts = $state<string[]>([]);
   let sort = $state<Sort>();
-  let favorites = $state(false);
-  let metaFilter = $state<LibraryFilter>({});
+  const left = keptPart<{ favorites: boolean; metaFilter: LibraryFilter }>("filter");
+  let favorites = $state(left?.favorites ?? false);
+  let metaFilter = $state<LibraryFilter>(left?.metaFilter ?? {});
   let facets = $state<LibraryFacets | null>(null);
   let filterOpen = $state(false);
   void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort")]).then(([all, kept]) => {
     sorts = JSON.parse(all);
     sort = JSON.parse(kept);
   });
-  // The filter and its choices are the profile's: another opened, the filter goes and they are read again.
+  // The filter is the profile's: another opened, it goes and its choices are read again.
+  let of = library.opened;
   $effect.pre(() => {
-    void library.opened;
+    if (library.opened === of) return;
+    of = library.opened;
     metaFilter = {};
     facets = null;
-    let gone = false;
-    void ask<string>("library_facets", false, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
-    return () => {
-      gone = true;
-    };
   });
+  $effect(() => keepPart("filter", { favorites, metaFilter: $state.snapshot(metaFilter) }));
   const chips = $derived(filterChips(metaFilter));
   const filtered = $derived(favorites || !filterEmpty(metaFilter));
   let find = $state("");
@@ -65,6 +65,17 @@
     const p = await read<{ songs: Song[]; exhausted: boolean }>({ ...list, offset: from });
     return { rows: p.songs ?? [], next: p.exhausted ? null : from + p.songs.length };
   });
+  // What the Filter offers takes looking through the whole index: after the list, which waits for nothing else.
+  const due = $derived(!!page.rows || filterOpen);
+  $effect(() => {
+    void library.opened;
+    if (!due || facets) return;
+    let gone = false;
+    void ask<string>("library_facets", false, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
+    return () => {
+      gone = true;
+    };
+  });
   /** What is listed narrows with each letter, before the core's answer and where it has no index to ask. */
   const kept = found(() => page.rows ?? [], (s) => [s.title, s.artist, s.album], () => find);
   /** None listed are none there: the answer to these words is in, whole. */
@@ -75,7 +86,7 @@
   }
 </script>
 
-<Page bind:find findLabel={W.findIn(W.songs)} section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error}>
+<Page bind:find findLabel={W.findIn(W.songs)} section={scope ? undefined : "Songs"} inner={!!scope} {lead} sketch="Songs" ready={!!page.rows} error={page.error} again={page.again}>
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />

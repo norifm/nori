@@ -80,6 +80,9 @@ class Imports(private val context: Context, private val language: AppLanguage, p
     /** The import open and what became of it; null when there is none. */
     val state: StateFlow<Pair<ImportSource, ImportState>?> = _state.asStateFlow()
     private var job: Job? = null
+    private val _failures = kotlinx.coroutines.flow.MutableSharedFlow<Exception>(extraBufferCapacity = 1)
+    /** Why the looking ended before every song was looked for, those found kept. */
+    val failures: kotlinx.coroutines.flow.SharedFlow<Exception> = _failures
 
     /** Opens the import of [source] in place of any other; the one open already stays as it is. */
     fun open(source: ImportSource) {
@@ -121,8 +124,11 @@ class Imports(private val context: Context, private val language: AppLanguage, p
                 throw e
             } catch (e: Exception) {
                 NoriLog.w("import", e)
-                show(ImportState.Failed(e))
-                ended(null)
+                // What was found and chosen stays; the rest is as good as not found.
+                if ((review()?.looked ?: 0) == 0) { show(ImportState.Failed(e)); return@launch ended(null) }
+                _failures.tryEmit(e)
+                edit { picks -> picks.replaceAll { if (it == ImportPick.Looking) ImportPick.Missing else it } }
+                ended(review())
             }
         }
     }
@@ -133,6 +139,19 @@ class Imports(private val context: Context, private val language: AppLanguage, p
 
     /** Row [index] takes [song], or is left out. */
     fun choose(index: Int, song: Song?) = edit { it[index] = song?.let(ImportPick::Found) ?: ImportPick.LeftOut }
+
+    private val _sending = MutableStateFlow<ImportSource?>(null)
+    /** The import whose playlist is being made, or its songs added: it is not sent twice. */
+    val sending: StateFlow<ImportSource?> = _sending.asStateFlow()
+
+    /** The import open is sent now; null when it is already, or none is open. */
+    fun sends(): ImportSource? = _state.value?.first?.takeIf { _sending.value == null }?.also { _sending.value = it }
+
+    /** Import [source] was sent: [done], it is over, unless another was opened since. */
+    fun sent(source: ImportSource, done: Boolean) {
+        _sending.value = null
+        if (done && _state.value?.first == source) close()
+    }
 
     /** The import is over (made a playlist, or given up): it stops, and its notifications go. */
     fun close() {

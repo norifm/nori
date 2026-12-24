@@ -50,6 +50,15 @@ use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
 
+/// The file at `path`, picked to be restored or imported, no further than any such file goes: a video or a
+/// disk image picked by mistake is not read whole into memory to learn it is none.
+pub fn read_picked(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(64 << 20).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Whether a store installed this build (Flatpak, Nix, a distribution's package): its updates come from
 /// there, and nori checks for none. A package in `/usr/bin` looks like nori's own `.deb` once installed, so
 /// its build sets `NORI_STORE_BUILD`.

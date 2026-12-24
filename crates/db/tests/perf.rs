@@ -118,6 +118,9 @@ fn open_check_perf() {
         step("open", || drop(nori_db::open_app(&path).unwrap()));
         step("open checked", || drop(nori_db::repair::ready(&path, &files).unwrap()));
     }
+    step("open checked, marked, as the app starts", || drop(nori_db::repair::first(&path, &files).unwrap()));
+    std::fs::File::create(format!("{path}-check")).unwrap();
+    step("whole check beside it", || assert!(nori_db::repair::sound(&path, &files)));
     std::fs::File::create(format!("{path}-check")).unwrap();
     step("open, whole check", || drop(nori_db::repair::ready(&path, &files).unwrap()));
 }

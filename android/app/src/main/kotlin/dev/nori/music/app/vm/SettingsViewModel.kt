@@ -375,7 +375,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
      */
     fun restoreBackup(uri: android.net.Uri, password: String) = backupStep(true) {
         val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("no stream for $uri")
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: throw java.io.IOException("no stream for $uri")
         }
         val r = nori.plugins.restore(file, password)
         took(r.settings)
@@ -393,8 +393,9 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             BackupUi.Failed(restore, e)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
-            // The file (I/O, a permission taken back), or the core failing outright.
+        } catch (e: Throwable) {
+            // The file (I/O, a permission taken back), or the core failing outright; an Error too, or the
+            // page would say it is working until the app is started again.
             dev.nori.music.NoriLog.w("backup", e)
             BackupUi.Failed(restore, null)
         }
@@ -994,7 +995,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     suspend fun importClientCert(profile: SavedServer, uri: android.net.Uri, password: String): SavedServer = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val app = getApplication<Application>()
         val p12 = try {
-            app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw CertException.ReadFile()
+            app.contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: throw CertException.ReadFile()
         } catch (e: Exception) {
             if (e !is java.io.IOException && e !is SecurityException) throw e
             dev.nori.music.NoriLog.w("client certificate input", e)
@@ -1353,6 +1354,9 @@ fun memberName(members: List<SavedServer>, member: SavedServer, pluginNames: Map
     dev.nori.music.ffi.settings.memberLabel(members, member).ifBlank {
         dev.nori.music.app.ui.say.provider(member.kind, (member.kind as? dev.nori.music.ffi.settings.ServerKind.Plugin)?.id?.let(pluginNames::get)).name
     }
+
+/** The most read of a file picked to be restored or imported: a video picked by mistake is no backup, cut short or whole. */
+internal const val PICKED_MOST = 32 * 1024 * 1024
 
 /** [stream]'s bytes up to [most]. */
 internal fun readAtMost(stream: java.io.InputStream, most: Int): ByteArray {

@@ -41,7 +41,7 @@ class Player {
     this.onDemand = !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
     facts.playerEarly = !this.onDemand;
     if (this.onDemand) return;
-    const go = () => void rpc.playerUp().catch((e) => {
+    const go = () => void rpc.playerUp(true).catch((e) => {
       this.onDemand = true;
       console.error("Could not load the player", e);
     });
@@ -213,8 +213,8 @@ class Player {
     return this.command("artist_radio", [id, kept.source ?? null], true, W.mixEmpty);
   }
 
-  /** An album, a playlist, or everything an artist has in the library. */
-  playWhole(kind: Whole, id: string, shuffle: boolean, kept: Kept) {
+  /** An album, a playlist, everything an artist has in the library, or a genre's or decade's songs. */
+  playWhole(kind: Whole | "genre" | "decade", id: string, shuffle: boolean, kept: Kept) {
     return this.command("play_whole", [kind, id, shuffle, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
@@ -411,6 +411,8 @@ class Player {
       if (document.hidden) hide();
     });
     addEventListener("pagehide", hide);
+    // A song waiting for the server is asked for at once.
+    addEventListener("online", () => rpc.player && void ask("network_back").catch(() => {}));
     addEventListener("pointerdown", () => this.unhold(), { capture: true });
     addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;

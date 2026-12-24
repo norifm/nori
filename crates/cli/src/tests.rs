@@ -1289,6 +1289,44 @@ fn load_error_shown() {
     assert!(s.contains("unreachable"), "{s}");
 }
 
+/// A list is read again each time it is opened: it shows as it was until the answer, and one that failed
+/// tries again by itself, as does the page in view once the network is back.
+#[test]
+fn a_list_come_back_to_is_read_again() {
+    let mut a = app();
+    let playlists = |names: &[&str]| {
+        let mine = names.iter().map(|n| nori_core::Playlist { id: n.to_string(), name: n.to_string(), ..Default::default() }).collect();
+        Msg::Data(Req::Playlists, Ok(Data::Playlists(nori_core::browse::SplitPlaylists { mine, shared: Vec::new() })))
+    };
+    let ask = Cmd::Load(Req::Playlists);
+    a.go(View::Playlists);
+    a.handle(playlists(&["Morning"]));
+    a.go(View::Home);
+    a.cmds.clear();
+    a.go(View::Playlists);
+    assert!(a.cmds.contains(&ask) && draw(&mut a, 120, 24).contains("Morning"));
+    a.handle(Msg::Data(Req::Playlists, Err("HTTP 522".into())));
+    assert!(draw(&mut a, 120, 24).contains("Morning"), "a refresh that fails leaves the list");
+    a.handle(playlists(&["Morning", "Evening"]));
+    assert!(draw(&mut a, 120, 24).contains("Evening"));
+
+    a.go(View::Genres);
+    a.handle(Msg::Data(Req::Genres, Err("HTTP 522".into())));
+    a.cmds.clear();
+    a.handle(Msg::NetworkBack);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Genres)), "what failed is asked for again");
+    a.handle(Msg::Data(Req::Genres, Err("HTTP 522".into())));
+    a.go(View::Home);
+    a.cmds.clear();
+    a.go(View::Genres);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Genres)));
+    assert!(!draw(&mut a, 120, 24).contains("Could not load this page"));
+    a.handle(Msg::Data(Req::Genres, Ok(Data::Genres(Vec::new()))));
+    a.cmds.clear();
+    a.handle(Msg::NetworkBack);
+    assert!(a.cmds.is_empty(), "nothing failed");
+}
+
 #[test]
 fn queue_panel_editing() {
     let mut a = app();
@@ -5841,7 +5879,7 @@ fn jazz_page(summary: Option<nori_core::browse::ScopeSummary>) -> Box<crate::app
 
 /// What Jazz's lists hold: two albums, two artists, four songs.
 fn jazz_summary() -> nori_core::browse::ScopeSummary {
-    nori_core::browse::ScopeSummary { albums: 2, artists: 2, songs: 4, covers: Vec::new() }
+    nori_core::browse::ScopeSummary { albums: 2, artists: 2, songs: 4, ..Default::default() }
 }
 
 /// `req` as Jazz's page asks the Library's read, its genre locked in.
@@ -7345,7 +7383,10 @@ fn an_import_is_reviewed_before_its_playlist_is_made() {
     }
     key(&mut a, KeyCode::Enter);
     let picks = vec![ImportPick::Found { song: one }, ImportPick::Found { song: two }];
-    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { name: "Road trip 2".into(), link: None, list, picks }));
+    assert_eq!(a.cmds.last(), Some(&Cmd::ImportPlaylist { serial, name: "Road trip 2".into(), link: None, list, picks }));
+    a.handle(Msg::ImportMade(serial, false));
+    assert!(draw(&mut a, 120, 30).contains("2 of 2 found"), "not made: the songs chosen stay");
+    a.handle(Msg::ImportMade(serial, true));
     assert!(a.page().is_none(), "back where the import began");
 }
 
@@ -7364,7 +7405,9 @@ fn a_sync_says_what_changed_and_asks_about_songs_not_found() {
     assert!(s.contains("2 added · 1 removed") && s.contains("Gone · Band") && s.contains("Not found") && s.contains("Done"), "{s}");
     let done = hit_rect(&a, Hit::Button(Button::CreateImport));
     click(&mut a, done.x, done.y);
-    assert_eq!(a.cmds.last(), Some(&Cmd::ImportAnswer { playlist: pl, asked, picks: vec![ImportPick::Missing] }));
+    let Some(Cmd::ImportAnswer { serial, playlist, asked: answered, picks }) = a.cmds.last().cloned() else { panic!("{:?}", a.cmds) };
+    assert_eq!((playlist, answered, picks), (pl, asked, vec![ImportPick::Missing]));
+    a.handle(Msg::ImportMade(serial, true));
     assert!(a.page().is_none(), "back on the playlist");
 }
 

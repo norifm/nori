@@ -137,6 +137,22 @@ impl SearchSession {
     }
 }
 
+/// How long the songs, albums and artists found wait for the playlists among them.
+const PLAYLISTS_WAIT: std::time::Duration = std::time::Duration::from_millis(1_000);
+
+/// `shown` with what it lacks of `found` after each kind's own.
+fn added_below(mut shown: SearchResult, found: SearchResult) -> SearchResult {
+    fn add<T: crate::Keyed>(shown: &mut Vec<T>, found: Vec<T>) {
+        let had: std::collections::HashSet<crate::ItemKey> = shown.iter().map(crate::Keyed::key).collect();
+        shown.extend(found.into_iter().filter(|i| !had.contains(&i.key())));
+    }
+    add(&mut shown.artists, found.artists);
+    add(&mut shown.albums, found.albums);
+    add(&mut shown.songs, found.songs);
+    add(&mut shown.playlists, found.playlists);
+    shown
+}
+
 impl SearchSession {
     /// A page reusing the same query needs fresh playlist matches after a write.
     pub fn playlists_changed(&self) {
@@ -161,20 +177,48 @@ impl SearchSession {
         Some(s.view())
     }
 
-    pub async fn ask_each(&self, client: Arc<Client>, query: String, mut show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
+    /// What the sources that answered found, while one is late: added below what the index shows, which stays
+    /// where it is.
+    fn late(&self, query: &str, page: Page) -> Option<SearchView> {
+        let Page::Found { v } = page else { return None };
+        let mut s = self.session.lock();
+        if s.query() != query || found_nothing(&v) {
+            return None;
+        }
+        let shown = match &mut s.answer {
+            Answer::Asking(shown) => shown.take(),
+            // A first part of it shows already: the rest goes under it.
+            Answer::Preview(shown) => Some(std::mem::take(shown)),
+            _ => return None,
+        };
+        let found = match shown {
+            Some(shown) => added_below(shown, search_ranked(v, query)),
+            None => search_ranked(v, query),
+        };
+        s.answer = Answer::Preview(found);
+        Some(s.view())
+    }
+
+    pub async fn ask_each(&self, client: Arc<Client>, query: String, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
         use futures_util::{future::{select, Either}, FutureExt};
         let sizes = crate::browse::library_sizes();
         let read = Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
+        let show = parking_lot::Mutex::new(show);
         let fetch = async {
             let mut part = |page| {
                 if let Some(view) = self.preview(&query, page) {
-                    show(view);
+                    (show.lock())(view);
+                }
+            };
+            let mut late = |page| {
+                if let Some(view) = self.late(&query, page) {
+                    (show.lock())(view);
                 }
             };
             let others = client.others_for(&read);
             let mut playlists = std::pin::pin!(client.search_playlists(&query));
             let (page, ready) = {
-                let search = std::pin::pin!(client.read_now_merged(read, others, Some(&mut part)));
+                let search = std::pin::pin!(client.read_now_merged(read, others, Some((&mut part, &mut late))));
                 match select(search, playlists.as_mut()).await {
                     Either::Left((page, rest)) => (page?, rest.now_or_never()),
                     Either::Right((ready, rest)) => (rest.await?, Some(ready)),
@@ -185,7 +229,14 @@ impl SearchSession {
                 Some(ready) => ready,
                 None => {
                     part(Page::Found { v: v.clone() });
-                    playlists.await
+                    // The lists of playlists are being read again: what was found does not wait for long.
+                    match select(playlists.as_mut(), std::pin::pin!(crate::sources::after(PLAYLISTS_WAIT))).await {
+                        Either::Left((more, _)) => more,
+                        Either::Right(_) => {
+                            late(Page::Found { v: v.clone() });
+                            playlists.await
+                        }
+                    }
                 }
             };
             v.playlists.extend(more);
@@ -213,7 +264,7 @@ impl SearchSession {
         };
         let read = Read::SearchMore { query: query.clone(), kind, offset, count };
         let others = client.others_for(&read);
-        let fetch = std::pin::pin!(client.read_now_merged(read, others, None::<fn(Page)>));
+        let fetch = std::pin::pin!(client.read_now_merged(read, others, None::<(fn(Page), fn(Page))>));
         let page = match select(self.typed_over(&query), fetch).await {
             Either::Left(_) => return None,
             Either::Right((Ok(Page::Found { v }), _)) => Some(v),
@@ -270,11 +321,29 @@ impl SearchSession {
         if view.query.is_empty() {
             return view;
         }
+        self.whole(core, view.query.clone()).unwrap_or(view)
+    }
+
+    /// The index's answer to `query` as the whole one, for a session that asks no server; None when stale.
+    fn whole(&self, core: std::sync::Arc<Core>, query: String) -> Option<SearchView> {
         let limit = crate::browse::library_sizes().local_search;
-        let Ok(found) = core.local_search_ranked(view.query.clone(), limit) else { return self.failed(view.query.clone(), None).unwrap_or(view) };
+        let Ok(found) = core.local_search_ranked(query.clone(), limit) else { return self.failed(query, None) };
         let mut s = self.session.lock();
+        if s.query() != query {
+            return None;
+        }
         s.answer = Answer::Server(found);
-        s.view()
+        Some(s.view())
+    }
+
+    /// The index's answer to `query`, the whole one with `alone` (no server is asked); None when it changes
+    /// nothing shown.
+    pub fn indexed(&self, core: std::sync::Arc<Core>, query: String, alone: bool) -> Option<SearchView> {
+        if alone {
+            return self.whole(core, query);
+        }
+        let limit = crate::browse::library_sizes().local_search;
+        self.local(core, query, limit).ok().flatten()
     }
 
     /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when

@@ -338,7 +338,7 @@
   <!-- One block centered in the page, in the top bar's column: the title, the categories as a rail at its
        left on a wide window (the settings' column ending at its right) and as chips under the title
        otherwise. The rail's first row stands level with the column's first header. -->
-  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error}>
+  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error} again={page.again}>
     <div class="framed">
       {#if searching}
         <div class="column">{@render matches()}</div>
@@ -358,7 +358,7 @@
     </div>
   </Page>
 {:else if !name}
-  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error}>
+  <Page title={W.settings} narrow bind:find={query} findLabel={W.search} ready={!!page.data} error={page.error} again={page.again}>
     {#if searching}{@render matches()}{:else}
     <div class="group root">
       <a class="group-row" href={href("settings", "Servers")}><Icon name="server" /><span class="words"><span>{W.profiles}</span>{#if inUse}<span class="sub">{named(inUse)}</span>{/if}</span><Icon name="nav-arrow-right" /></a>
@@ -372,9 +372,9 @@
 {:else if name === "Support"}
   <Support />
 {:else if name === "Servers"}
-  <Page title={W.profiles} back narrow ready={!!page.data} error={page.error}>{@render serversPage()}</Page>
+  <Page title={W.profiles} back narrow ready={!!page.data} error={page.error} again={page.again}>{@render serversPage()}</Page>
 {:else}
-  <Page title={W.settingsPages[name]?.[0] ?? name} back narrow ready={!!page.data} error={page.error}>{@render settingsPage()}</Page>
+  <Page title={W.settingsPages[name]?.[0] ?? name} back narrow ready={!!page.data} error={page.error} again={page.again}>{@render settingsPage()}</Page>
 {/if}
 
 {#snippet rootRow(n: string)}

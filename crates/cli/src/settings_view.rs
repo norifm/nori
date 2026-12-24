@@ -296,6 +296,8 @@ pub struct Storage {
 /// Non-setting facts shown on the page, loaded when Settings opens.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
+    /// Whether the server was asked for `folders` and `identities`; before, those known last stay.
+    pub asked: bool,
     /// Offline index counts: songs, albums, artists.
     pub indexed: (u32, u32, u32),
     /// A sync of the library runs, and how far it is where it can say: followed by the app.
@@ -482,7 +484,10 @@ impl SettingsView {
     }
 
     /// The facts loaded, the folders shut as they were.
-    pub fn set_facts(&mut self, f: Facts) {
+    pub fn set_facts(&mut self, mut f: Facts) {
+        if !f.asked {
+            (f.folders, f.identities) = (std::mem::take(&mut self.facts.folders), std::mem::take(&mut self.facts.identities));
+        }
         // The folders shut, and the sync, are followed here.
         self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..f };
         self.invalidate();
@@ -1447,7 +1452,7 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
             }
         }
         Row::Slider { target, value, min, max, step, .. } => {
-            let v = (value + if up { step } else { -step }).clamp(min, max);
+            let v = (value + if up { step } else { -step }).min(max).max(min);
             target.cmd(v.to_string()).into_iter().collect()
         }
         Row::Plugin { id, on, .. } if on != up => vec![Cmd::Plugin(PluginCmd::Turn(id, up))],

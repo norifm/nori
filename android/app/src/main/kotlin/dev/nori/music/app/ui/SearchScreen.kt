@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
@@ -169,7 +170,9 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     }
     val list = rememberLazyListState()
     val found = rememberSealed(r.songs, actions)
-    LaunchedEffect(page.query) { list.requestScrollToItem(0) }
+    // Only for a new search: a page come back to keeps its place.
+    var shownFor by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(page.query) }
+    LaunchedEffect(page.query) { if (page.query != shownFor) { shownFor = page.query; list.requestScrollToItem(0) } }
     if (picked == SearchKind.SONGS) NearEnd(list, vm::more)
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {

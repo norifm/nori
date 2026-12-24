@@ -74,7 +74,7 @@ fun ControlledDevicePage(vm: PluginsViewModel, d: ControlledDevice) {
 /** The headphones the music plays on, when a plugin controls them. */
 @Composable
 internal fun outputHeadphones(): ControlledDevice? {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
     val controlled by viewModel<PluginsViewModel>().controlled.collectAsStateWithLifecycle()
     return remember(controlled, output) {
@@ -86,7 +86,7 @@ internal fun outputHeadphones(): ControlledDevice? {
 /** [outputHeadphones], when they have noise control and the music plays on this phone ([playingOn]: another device). */
 @Composable
 internal fun noiseHeadphones(playingOn: String?): ControlledDevice? {
-    val cast by viewModel<SettingsViewModel>().pluginCast.collectAsStateWithLifecycle()
+    val cast by appViewModel<SettingsViewModel>().pluginCast.collectAsStateWithLifecycle()
     return outputHeadphones()?.takeIf { playingOn == null && cast == null && it.noiseModes.isNotEmpty() }
 }
 

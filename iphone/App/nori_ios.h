@@ -49,7 +49,6 @@ typedef struct NoriReport {
 #define NORI_REPORT_NOTE 9
 #define NORI_REPORT_REACHABLE 10
 #define NORI_REPORT_LYRICS 11
-#define NORI_REPORT_SEARCH 12
 #define NORI_REPORT_TITLE 13
 #define NORI_REPORT_MIXING 14
 #define NORI_REPORT_BRIDGE 15
@@ -407,6 +406,11 @@ void nori_ios_play_list(uint64_t list, int32_t index, int32_t shuffle);
 /// `index` -1 for the whole list.
 void nori_ios_enqueue_list(uint64_t list, int32_t index, int32_t next);
 void nori_ios_download_list(uint64_t list, int32_t index);
+/// The download marks (a row's `dl`) as they are now of `count` songs of list `list` from `from`, into `out`; how
+/// many it wrote. `page` 1: the list is a page with a head, which marks no row once all of it is here.
+int32_t nori_ios_list_marks(uint64_t list, int32_t page, int32_t from, int32_t count, uint8_t *out);
+/// 1 while a song of list `list` is on its way.
+int32_t nori_ios_list_downloading(uint64_t list);
 /// Runs a download entry on list `list`: the songs downloaded, or removed for act 2.
 int32_t nori_ios_download_act(uint64_t list, int32_t act);
 /// What page `kind` (NORI_PAGE_*) shows while its first answer comes, JSON to free: {after, pass, ease, parts:
@@ -704,6 +708,9 @@ void nori_ios_sleep_set(uint32_t minutes, int32_t end_of_track, uint32_t songs);
 void nori_ios_remember(const char *query);
 /// A search result kind by key, or an empty string for All.
 void nori_ios_search_pick(const char *key);
+/// The field holds `query`: what the index has comes to the page callback with `token`, as NORI_PAGE_SEARCH
+/// answers; nothing when it has none.
+void nori_ios_search_typed(uint64_t token, const char *query);
 /// A headed page's Play and Shuffle (album 8, artist 9, playlist 10, mix 15, smart 17) against the queue
 /// now, packed as the core's HeroButtons::pack: bit 0 Shuffle lit, 2 pausing, bits 4-5 Shuffle's press
 /// and 6-7 Play's (0 start, 1 toggle). `playing` and `buffering` as the app shows them.

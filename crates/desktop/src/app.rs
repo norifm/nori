@@ -56,6 +56,8 @@ const LARGE_BYTES: usize = 24 * 1024 * 1024;
 const PENDING_KEPT: usize = 1000;
 /// A pending cover not looked up for this long is off screen, and its request is cancelled.
 const GONE: Duration = Duration::from_millis(1500);
+/// How long a cover that could not be had is let be, looked up again meanwhile.
+const FAILED_REST: Duration = Duration::from_secs(15);
 /// How long a row leaving the queue takes to fold away (app.slint's QueueView).
 const QUEUE_FOLD_MS: u64 = 180;
 
@@ -349,9 +351,12 @@ fn words_model<const N: usize>(words: [&str; N]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(words.map(SharedString::from).to_vec()))
 }
 
-/// An artist's line of counts: its albums, their songs and its own.
+/// An artist's line of counts: its albums, their songs and its own; none while more may come.
 fn artist_caption(d: &nori_core::ArtistDetail) -> String {
-    words::artist_caption(d.albums.len(), d.albums.iter().map(|a| a.song_count as usize).sum(), d.songs.len())
+    if d.filling {
+        return String::new();
+    }
+    words::artist_caption(d.albums.len(), d.release_songs.unwrap_or_default() as usize, d.songs.len())
 }
 
 /// An artist's releases, a shelf per kind, each album under its year.
@@ -786,6 +791,9 @@ struct Art {
     missing: HashMap<CoverKey, Instant>,
     /// Covers drawn from a stand-in while their own picture comes.
     standing: HashSet<CoverKey>,
+    /// Covers that could not be had, and when: asked for again once the network is back, or when looked up
+    /// [`FAILED_REST`] later, not with every cover that comes.
+    failed: HashMap<CoverKey, Instant>,
     /// The card covers looked up since the covers last changed (`covers-rev`), when everything on screen
     /// looks its own up again: about those on screen.
     on_screen: HashSet<String>,
@@ -859,6 +867,20 @@ impl Art {
         self.missing.remove(&key);
         self.tickets.retain(|(k, _)| *k != key);
         self.keep(key, image, colours, now);
+    }
+
+    /// Cover `key` could not be had: nothing waits for it any more.
+    fn failed(&mut self, key: CoverKey, now: Instant) {
+        self.tickets.retain(|(k, _)| *k != key);
+        self.failed.insert(key, now);
+    }
+
+    /// Lets the covers that failed be asked for as they are next drawn; whether there were any.
+    fn try_failed(&mut self) -> bool {
+        for k in self.failed.keys() {
+            self.asked.remove(k);
+        }
+        !std::mem::take(&mut self.failed).is_empty()
     }
 
     /// Draws `image` for `key` while the cover's own picture is still on its way.
@@ -947,6 +969,10 @@ fn cover_image(art: &RefCell<Art>, app: &AppHandle, id: SharedString, size: i32)
         return i;
     }
     a.missing.insert(k.clone(), Instant::now());
+    if a.failed.get(&k).is_some_and(|at| at.elapsed() >= FAILED_REST) {
+        a.failed.remove(&k);
+        a.asked.remove(&k);
+    }
     if a.asked.insert(k.clone()) {
         if a.wanted.is_empty() {
             // Requested after this frame is drawn, not from inside it.
@@ -1165,6 +1191,8 @@ pub struct App {
     songs: Rc<Vec<Song>>,
     /// The search's songs listed: beside the top result, or every one with Songs picked.
     search_songs: Rc<Vec<Song>>,
+    /// The page in view that failed to load, to read again ([`App::retry`]).
+    failed: Option<Req>,
     /// The search's answer shown, as the core laid it out, and its kind chips after All.
     search_found: nori_core::SearchResult,
     search_layout: nori_core::search::SearchLayout,
@@ -1227,6 +1255,8 @@ pub struct App {
     form: Option<crate::form::Form>,
     /// The album list's pages, its order, and whether only the favorites.
     album_pages: Paged<u32>,
+    /// The next page of an order the server keeps, read as the grid nears its end ([`App::albums_more`]).
+    albums_next: Option<Req>,
     album_order: AlbumOrder,
     albums_favorites: bool,
     albums_filter: LibraryFilter,
@@ -2022,6 +2052,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             mixes: Vec::new(),
             songs: Rc::default(),
             search_songs: Rc::default(),
+            failed: None,
             search_found: Default::default(),
             search_layout: Default::default(),
             search_kinds: Vec::new(),
@@ -2057,6 +2088,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             editing: None,
             form: None,
             album_pages: Paged::new(0),
+            albums_next: None,
             song_pages: Paged::new(0),
             song_sort: String::new(),
             song_reversed: false,
@@ -2589,6 +2621,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     card_menus(ui, h);
     on!(ui.on_shelf_more_asked, h, |a| a.row_more());
+    on!(ui.on_albums_more_asked, h, |a| a.albums_more());
     on!(ui.on_home_song, h, |a, shelf, i, how| a.home_song(shelf.max(0) as usize, i.max(0) as usize, how));
     let menu = h.clone();
     ui.on_home_song_menu(move |shelf, i| {
@@ -3000,8 +3033,13 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_find_edited, h, |a, t| {
         a.find = t.to_string();
-        a.narrowed();
+        a.narrowed_here();
+        // Find looks through every album: the pages left are read.
+        if !a.find.trim().is_empty() && a.ui().get_view() == View::Albums {
+            a.albums_more();
+        }
     });
+    on!(ui.on_try_again, h, |a| a.retry());
     on!(ui.on_choose_artist, h, |a, id, source| {
         let source = source_of(&source);
         // Initial selection when the list loads is not a navigation step, nor one on a genre's or decade's page.
@@ -3564,10 +3602,10 @@ impl App {
                 // The last profile's places are not this one's: Back and Forward start again.
                 self.history.clear();
                 self.compositor.end_transition();
-                self.lists.album_query = None;
                 // Reuse is local to one profile, even when two servers share IDs.
-                self.lists.albums.clear();
-                self.lists.artists.clear();
+                self.lists = Lists::default();
+                self.library.clear();
+                self.songs = Rc::default();
                 self.chosen_artist_source = None;
                 ui.set_artist_chosen("".into());
                 ui.set_artist_chosen_source("".into());
@@ -3578,6 +3616,12 @@ impl App {
                 ui.set_import_progress(-1.0);
                 library_waits_shown(&ui, s.core.library_waits());
                 self.session = Some(s);
+                self.narrowed();
+                // What the last profile's library had for the words typed is not this one's.
+                if let Some(top) = &self.top {
+                    top.set_search_text("".into());
+                }
+                self.search_edited("");
                 self.update_plugins();
                 // The last profile's song leaves the screen; the new one's, if it has one, comes with follow.
                 self.song_shown(None);
@@ -3916,7 +3960,7 @@ impl App {
         self.plugged.stack.clear();
         self.plugged.choosing &= view == View::Login;
         let ui = self.ui();
-        ui.set_failed("".into());
+        self.failure_over();
         ui.set_loading(false);
         if ui.get_artist_reading() {
             ui.set_artist_reading(false);
@@ -3981,7 +4025,7 @@ impl App {
         let ui = self.ui();
         if ui.get_library_waits() && needs_library(view, ui.get_offline_mode()) {
             ui.set_loading(false);
-            ui.set_failed("".into());
+            self.failure_over();
             return;
         }
         let req = match view {
@@ -3994,6 +4038,7 @@ impl App {
                 self.show_album_sorts();
                 self.load_facets_if_needed(true);
                 self.album_pages.reset();
+                self.albums_next = None;
                 let (order, favorites, filter) = (self.album_order, self.albums_favorites, self.locked(&self.albums_filter));
                 self.album_pages.ask().map(|offset| Req::Page(PageAsk::Albums { order, offset, favorites, filter: filter.clone() }))
             }
@@ -4111,6 +4156,7 @@ impl App {
 
     fn load(&mut self, req: Req) {
         if self.session.is_none() { return; }
+        self.failure_over();
         let ui = self.ui();
         let parts = sketch(&req);
         if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
@@ -4344,7 +4390,7 @@ impl App {
         self.follow_sound_page(View::Page);
         ui.set_view(View::Page);
         self.library_timer.stop();
-        ui.set_failed("".into());
+        self.failure_over();
         self.mirror();
         let about = match &ask {
             PageAsk::Artist(id, source) => Some(PageAsk::ArtistAbout(id.clone(), source.clone())),
@@ -4567,12 +4613,16 @@ impl App {
                 if awaited {
                     ui.set_loading(false);
                 }
-                if self.page_failed(&req) && shown && show_err {
+                if self.page_failed(&req) && shown && show_err && !self.stands(&req) {
                     ui.set_failed(e.into());
+                    self.failed = Some(req);
                 }
                 return;
             }
         };
+        if self.failed.as_ref() == Some(&req) {
+            self.failure_over();
+        }
         match d {
             // A star draws the tiles again from the core (`Msg::Starred`): offline mode's Home keeps none.
             Data::Home(HomePart::Mixes(tiles)) if ui.get_offline_mode() && !tiles.is_empty() => {}
@@ -4616,11 +4666,22 @@ impl App {
                     }
                 }
                 let (next, changed) = albums_paged(&mut self.lists.albums, &mut self.album_pages, order.sort, favorites && filter.is_empty(), offset, &v);
-                if let Some(next) = next {
-                    self.on_session(|s| s.load(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })));
+                // An order the index has costs no requests; one the server keeps is read as far as it is looked at,
+                // to where it was read before, or whole for Find.
+                let whole = !matches!(order.sort, AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent) || !self.find.trim().is_empty() || next.is_some_and(|n| self.lists.albums.len() > n as usize);
+                // The server's copy of a page says nothing new of the next, which is held or on its way already.
+                match next {
+                    Some(next) => self.albums_next = Some(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })),
+                    None if self.album_pages.more() => {}
+                    None => self.albums_next = None,
                 }
                 if changed || self.lists.albums.is_empty() {
-                    self.narrowed();
+                    self.narrow(|v| v == View::Albums);
+                }
+                if whole {
+                    self.albums_more();
+                } else {
+                    self.ui().set_albums_more(self.albums_next.is_some());
                 }
             }
             // The Library's artists or a genre's or decade's page's, whichever shows.
@@ -4631,7 +4692,7 @@ impl App {
                 }
                 self.lists.artists = v;
                 let ordered = self.ordered_artists();
-                self.narrowed();
+                self.narrow(|v| v == View::Artists);
                 // The Artists view opens on its first artist, unless one of these is chosen already (the last
                 // profile's is not).
                 let chosen = ui.get_artist_chosen();
@@ -4648,14 +4709,14 @@ impl App {
             }
             Data::Page(PageGot::Playlists(v)) => {
                 self.lists.playlists = v;
-                self.narrowed();
+                self.narrow(|v| v == View::Playlists);
             }
             Data::Page(PageGot::LibraryShelves(v)) => {
                 if req != self.library_req() {
                     return;
                 }
                 self.library = v;
-                self.narrowed();
+                self.narrow(|v| v == View::All);
             }
             // Songs, Favorites, History and Downloads draw one list: an answer is taken only by its own view.
             Data::Page(PageGot::Favorites(v)) => {
@@ -4781,19 +4842,19 @@ impl App {
             }
             Data::Page(PageGot::Genres(v)) => {
                 self.lists.genres = v;
-                self.narrowed();
+                self.narrow(|v| v == View::Genres);
             }
             Data::Page(PageGot::Browse { genres, decades }) if shown => {
                 ui.set_search_genres(cards(genres.iter().map(genre_card)));
                 ui.set_decades(decade_lines(&decades));
             }
-            Data::Page(PageGot::Decades(v)) if shown => {
+            Data::Page(PageGot::Decades(v)) => {
                 self.lists.decades = v;
-                self.narrowed();
+                self.narrow(|v| v == View::Decades);
             }
             Data::Page(PageGot::Stations(v)) => {
                 self.lists.stations = v;
-                self.narrowed();
+                self.narrow(|v| v == View::Radio);
             }
             Data::Page(PageGot::Decade { songs, summary }) if shown => {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
@@ -4812,10 +4873,15 @@ impl App {
                     } else {
                         self.show_chosen_folder();
                     }
+                } else if let Some(key) = self.folders.selected().cloned().filter(|k| !self.folders.loaded.contains_key(k) && !self.folders.loading.contains(k)) {
+                    // Its read failed, or never came.
+                    self.folders.loading.insert(key.clone());
+                    self.load(Req::Page(PageAsk::Folder(key.1, key.0)));
                 }
                 self.show_folders();
             }
-            Data::Page(PageGot::Folder(d)) if shown => {
+            // Kept whatever is in view: the explorer shows it when it is come back to.
+            Data::Page(PageGot::Folder(d)) => {
                 let Req::Page(PageAsk::Folder(id, source)) = req else { return };
                 self.folder_read((source, id), *d);
             }
@@ -4846,7 +4912,7 @@ impl App {
                 self.scope_read(PageAsk::Genre(name.clone()), name, songs, summary);
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade { .. } | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decade { .. } | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
         }
     }
 
@@ -5425,18 +5491,71 @@ impl App {
 
     /// Re-applies the find filter to every list.
     fn narrowed(&self) {
+        self.narrow(|_| true);
+    }
+
+    /// Re-applies the find filter to what is in view as it is typed: leaving the view clears it, and draws
+    /// every list again.
+    fn narrowed_here(&self) {
+        let (view, scoped) = (self.ui().get_view(), self.scope.is_some());
+        self.narrow(|v| v == view || (scoped && matches!(v, View::Albums | View::Artists | View::Songs)));
+    }
+
+    /// Draws the lists of the views `on` names from what is loaded, filtered by the find field.
+    fn narrow(&self, on: impl Fn(View) -> bool) {
         let ui = self.ui();
         ui.set_find_note(words::nothing_has(&self.find).into());
         let find = nori_core::pages::Find::new(&self.find);
-        if ui.get_view() == View::Decades {
-            ui.set_decade_list(decade_lines(&decades_shown(&self.lists.decades, ui.get_oldest_first(), &self.find)));
-            return;
-        }
-        if ui.get_view() == View::Radio {
-            put_cards(ui.get_stations(), self.lists.stations.iter().filter(|s| find.keeps(&[&s.name])).map(station_card).collect(), |m| ui.set_stations(m));
-            return;
-        }
         let pick = |v: &[Card]| kept_cards(&find, v);
+        if on(View::Decades) {
+            ui.set_decade_list(decade_lines(&decades_shown(&self.lists.decades, ui.get_oldest_first(), &self.find)));
+        }
+        if on(View::Radio) {
+            put_cards(ui.get_stations(), self.lists.stations.iter().filter(|s| find.keeps(&[&s.name])).map(station_card).collect(), |m| ui.set_stations(m));
+        }
+        if on(View::Albums) {
+            self.show_albums(&find);
+        }
+        if on(View::Artists) {
+            let artists: Vec<Card> = self.ordered_artists().iter().map(artist_card).collect();
+            put_cards(ui.get_artists(), pick(&artists), |m| ui.set_artists(m));
+        }
+        if on(View::Playlists) {
+            let ordered_playlists = self.session.as_ref().and_then(|s| s.core.playlists_in_order(self.lists.playlists.clone(), self.playlist_sort, self.playlist_reversed).ok()).unwrap_or_else(|| self.lists.playlists.clone());
+            let split = self.session.as_ref().map(|s| s.core.split_playlists(ordered_playlists)).unwrap_or_default();
+            let keep_playlist = |p: &nori_core::Playlist| {
+                let owner = p.owner.as_deref().unwrap_or("");
+                find.keeps(&[p.name.as_str(), owner])
+            };
+            put_cards(ui.get_playlists(), split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card).collect(), |m| ui.set_playlists(m));
+            put_cards(ui.get_shared_playlists(), split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card).collect(), |m| ui.set_shared_playlists(m));
+        }
+        if on(View::Genres) {
+            let ordered_genres: Vec<Card> = nori_core::browse::sort_genre_tiles(self.lists.genres.clone(), self.genre_sort, self.genre_reversed).iter().map(genre_card).collect();
+            put_cards(ui.get_genres(), pick(&ordered_genres), |m| ui.set_genres(m));
+        }
+        if on(View::Folders) {
+            self.show_folders();
+        }
+        if on(View::All) {
+            let shelves: Vec<Shelf> = self.library.iter().map(|s| library_shelf(s, &find)).filter(|s| s.cards.row_count() > 0).collect();
+            ui.set_library_shelves(ModelRc::new(VecModel::from(shelves)));
+        }
+        if on(View::Favorites) {
+            self.show_favorites();
+        }
+        // One list, whichever of them is in view.
+        if on(View::Songs) || on(View::Favorites) || on(View::History) || on(View::Downloads) {
+            self.show_songs();
+        }
+        if on(View::Page) {
+            self.show_page_songs();
+        }
+    }
+
+    /// The Albums list, or its rows by artist, with what `find` keeps of it.
+    fn show_albums(&self, find: &nori_core::pages::Find) {
+        let ui = self.ui();
         let albums: Vec<nori_core::Album> = self.lists.albums.iter().filter(|a| find.keeps(&[&a.name, &a.artist])).cloned().collect();
         ui.set_albums_in_rows(self.album_order.sort == AlbumSort::ArtistRows);
         if self.album_order.sort == AlbumSort::ArtistRows {
@@ -5466,24 +5585,6 @@ impl App {
             ui.set_album_rows(ModelRc::default());
         }
         put_cards(ui.get_albums(), albums.iter().map(album_card).collect(), |m| ui.set_albums(m));
-        let artists: Vec<Card> = self.ordered_artists().iter().map(artist_card).collect();
-        put_cards(ui.get_artists(), pick(&artists), |m| ui.set_artists(m));
-        let ordered_playlists = self.session.as_ref().and_then(|s| s.core.playlists_in_order(self.lists.playlists.clone(), self.playlist_sort, self.playlist_reversed).ok()).unwrap_or_else(|| self.lists.playlists.clone());
-        let split = self.session.as_ref().map(|s| s.core.split_playlists(ordered_playlists)).unwrap_or_default();
-        let keep_playlist = |p: &nori_core::Playlist| {
-            let owner = p.owner.as_deref().unwrap_or("");
-            find.keeps(&[p.name.as_str(), owner])
-        };
-        put_cards(ui.get_playlists(), split.mine.iter().filter(|p| keep_playlist(p)).map(playlist_card).collect(), |m| ui.set_playlists(m));
-        put_cards(ui.get_shared_playlists(), split.shared.iter().filter(|p| keep_playlist(p)).map(shared_playlist_card).collect(), |m| ui.set_shared_playlists(m));
-        let ordered_genres: Vec<Card> = nori_core::browse::sort_genre_tiles(self.lists.genres.clone(), self.genre_sort, self.genre_reversed).iter().map(genre_card).collect();
-        put_cards(ui.get_genres(), pick(&ordered_genres), |m| ui.set_genres(m));
-        self.show_folders();
-        let shelves: Vec<Shelf> = self.library.iter().map(|s| library_shelf(s, &find)).filter(|s| s.cards.row_count() > 0).collect();
-        ui.set_library_shelves(ModelRc::new(VecModel::from(shelves)));
-        self.show_favorites();
-        self.show_songs();
-        self.show_page_songs();
     }
 
     /// Whether the Albums (`albums`) or the Songs list offers its metadata filter: the profile is indexed and
@@ -5533,8 +5634,24 @@ impl App {
         self.show_meta_filter_dialog();
     }
 
+    /// The grid may ask for the page held for it.
+    fn albums_wanted(&mut self) {
+        self.ui().set_albums_more(self.albums_next.is_some());
+    }
+
+    /// The next page of the Albums list, if one was left for when it is wanted.
+    fn albums_more(&mut self) {
+        self.ui().set_albums_more(false);
+        if let Some(req) = self.albums_next.take() {
+            // One that failed is on its way again.
+            self.album_pages.ask();
+            self.on_session(|s| s.load(req));
+        }
+    }
+
     /// Reads the album list again from the top, in its order and filter.
     fn reload_albums(&mut self) {
+        self.albums_next = None;
         self.want.retain(|r| !matches!(r, Req::Page(PageAsk::Albums { .. })));
         self.show_album_sorts();
         self.album_pages.reset();
@@ -5962,12 +6079,50 @@ impl App {
         self.go(View::History);
     }
 
+    /// Whether the list `req` read again shows as it was read last: a refresh that failed leaves it.
+    fn stands(&self, req: &Req) -> bool {
+        let Req::Page(page) = req else { return false };
+        match page {
+            PageAsk::Albums { .. } => !self.lists.albums.is_empty(),
+            PageAsk::Artists => !self.lists.artists.is_empty(),
+            PageAsk::Playlists => !self.lists.playlists.is_empty(),
+            PageAsk::Genres => !self.lists.genres.is_empty(),
+            PageAsk::Songs { .. } | PageAsk::Favorites => !self.songs.is_empty(),
+            PageAsk::LibraryShelves { .. } => !self.library.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// No page's failure shows any more.
+    fn failure_over(&mut self) {
+        self.failed = None;
+        self.ui().set_failed("".into());
+    }
+
+    /// Reads what failed in the page in view again: Try again pressed, or the network back.
+    fn retry(&mut self) {
+        let Some(req) = self.failed.clone() else { return };
+        let view = self.ui().get_view();
+        let part = matches!(req, Req::Page(PageAsk::Artist(..) | PageAsk::Folder(..)));
+        if part || view == View::Page || !is_library_section(view) {
+            self.load(req);
+        } else {
+            self.read_view(view, false);
+        }
+    }
+
     /// Page `req` could not be read. A paged list's later page is asked for again as the list goes on
     /// (scrolled, or opened again) and keeps what it lists; true when the failure is to be shown.
     fn page_failed(&mut self, req: &Req) -> bool {
         match req {
             Req::Page(PageAsk::Albums { offset, .. }) => {
                 self.album_pages.failed(offset);
+                // A later page is wanted again after a rest, or once the network is back.
+                if *offset > 0 {
+                    self.albums_next = Some(req.clone());
+                    let app = self.me.clone();
+                    Timer::single_shot(FAILED_REST, move || app.with(App::albums_wanted));
+                }
                 *offset == 0
             }
             Req::Page(PageAsk::Songs { offset, .. }) => {
@@ -6125,7 +6280,7 @@ impl App {
         } else {
             self.folders.trail = vec![key.clone()];
         }
-        self.ui().set_failed("".into());
+        self.failure_over();
         self.show_chosen_folder();
         self.show_folders();
         // One read ahead shows at once, and is read again behind it: it may be a day old.
@@ -6194,9 +6349,15 @@ impl App {
         if ui.get_view() != View::Search {
             ui.set_search_preview_open(!text.trim().is_empty());
         }
-        let view = s.search_typed(text);
-        let query = view.query.clone();
-        self.show_search(view);
+        let query = text.trim().to_string();
+        match s.search_typed_soon(text) {
+            Some(view) => self.show_search(view),
+            // The index is busy: its answer replaces what is shown (`Msg::Search`).
+            None => {
+                ui.set_search_query(query.as_str().into());
+                ui.set_search_busy(true);
+            }
+        }
         let delay = nori_core::search::live_delay_ms(&query, nori_core::search::LIVE_SEARCH_DELAY_MS) as u64;
         let me = self.me.clone();
         self.search.start(TimerMode::SingleShot, Duration::from_millis(delay), move || {
@@ -6713,8 +6874,8 @@ impl App {
         match how {
             16 => self.lyrics_sheet(true),
             17 => {
-                let running = self.session.as_ref().is_some_and(|s| s.sleep() != nori_core::sleep::Sleep::Off);
-                self.sleep_choices = nori_core::menus::sleep_choices(running);
+                let (running, elsewhere) = self.session.as_ref().map(|s| (s.sleep() != nori_core::sleep::Sleep::Off, s.elsewhere().is_some())).unwrap_or_default();
+                self.sleep_choices = nori_core::menus::sleep_choices(running, elsewhere);
                 let ui = self.ui();
                 ui.set_sleep_choices(ModelRc::new(VecModel::from(self.sleep_choices.iter().map(|c| SharedString::from(words::sleep_choice(c))).collect::<Vec<_>>())));
                 ui.invoke_show_sleep();
@@ -6929,7 +7090,7 @@ impl App {
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-file", move || {
             let Some(file) = pollster::block_on(rfd::AsyncFileDialog::new().pick_file()) else { return };
-            let lists = std::fs::read(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
+            let lists = nori_host::read_picked(file.path()).map(|bytes| nori_core::m3u::playlist_file_read(Some(file.file_name()), bytes)).unwrap_or_default();
             tx.send(Msg::ImportFile(lists));
         });
     }
@@ -7023,8 +7184,13 @@ impl App {
                 review.review.matched(from, page.found);
                 self.review_shown();
             }
-            (Err(e), _) => self.import_failed(words::net_error(&e)),
-            (Ok(_), None) => {}
+            // What was found and chosen stays.
+            (Err(e), Some(review)) => {
+                review.review.cut_short();
+                self.review_shown();
+                self.say(&words::net_error(&e), true);
+            }
+            (_, None) => {}
         }
     }
 
@@ -7046,8 +7212,8 @@ impl App {
         ui.set_import_title(review.title().into());
         ui.set_import_line(review.line().into());
         ui.set_import_rows(ModelRc::new(VecModel::from(review.rows())));
-        ui.set_import_can_create(review.review.ready());
-        ui.set_import_answering(review.answering.is_some());
+        ui.set_import_can_create(review.review.ready() && !review.sending);
+        ui.set_import_answering(review.answering.is_some() && !review.sending);
         ui.set_import_progress(review.progress().unwrap_or(-1.0));
     }
 
@@ -7095,23 +7261,48 @@ impl App {
         self.review_shown();
     }
 
-    /// The import made a playlist named `name` of the songs chosen; Back goes to the playlists.
+    /// The import made a playlist named `name` of the songs chosen ([`App::import_made`]).
     fn import_create(&mut self, name: &str) {
         if name.is_empty() {
             return;
         }
-        let Some(review) = self.review.take().filter(|r| r.review.ready()) else { return };
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let serial = self.import_serial.load(std::sync::atomic::Ordering::Relaxed);
         self.ui().set_import_naming(false);
+        let Some(review) = self.review.as_mut().filter(|r| r.review.ready() && !r.sending) else { return };
+        review.sending = true;
+        let (link, list, picks) = (review.link.clone(), review.review.list.clone(), review.review.picks.clone());
+        self.review_shown();
         let name = name.to_string();
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-create", move || {
-            tx.send(match handle.playlist_import_make(name.clone(), review.link, review.review.list, review.review.picks) {
-                Ok(()) => Msg::Playlist { text: words::playlist_created(&name), change: PlaylistChange::Made },
-                Err(e) => Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true },
-            })
+            let made = handle.playlist_import_make(name.clone(), link, list, picks);
+            tx.send(Msg::ImportMade(serial, made.map(|()| Some((words::playlist_created(&name), PlaylistChange::Made)))));
         });
-        self.go(View::Playlists);
+    }
+
+    /// Import `serial` was made a playlist, or its songs added to one: the page goes, and what changed is said
+    /// (`done`). Failed, it stays as it was, with every song chosen.
+    fn import_made(&mut self, serial: u32, done: Result<Option<(String, PlaylistChange)>, nori_core::transport::NetError>) {
+        let current = self.import_current(serial);
+        match done {
+            Ok(done) => {
+                let answered = if current { self.review.take().is_some_and(|r| r.answering.is_some()) } else { false };
+                if current && self.ui().get_view() == View::Import {
+                    if answered { self.back() } else { self.go(View::Playlists) }
+                }
+                if let Some((text, change)) = done {
+                    self.playlist_changed(&text, change);
+                }
+            }
+            Err(e) => {
+                if let Some(review) = self.review.as_mut().filter(|_| current) {
+                    review.sending = false;
+                    self.review_shown();
+                }
+                self.say(&words::playlist_failed(&words::net_error(&e)), true);
+            }
+        }
     }
 
     /// The imported playlist shown read again from its link ([`Msg::Synced`]).
@@ -7155,22 +7346,20 @@ impl App {
         self.ui().set_loading(false);
     }
 
-    /// The songs a sync asked about, answered with what was chosen for them; Back goes to the playlist.
+    /// The songs a sync asked about, answered with what was chosen for them ([`App::import_made`]).
     fn import_done(&mut self) {
-        let Some(review) = self.review.take() else { return };
-        let Some((playlist, asked)) = review.answering else { return };
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
+        let serial = self.import_serial.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(review) = self.review.as_mut().filter(|r| !r.sending) else { return };
+        let Some((playlist, asked)) = review.answering.clone() else { return };
+        review.sending = true;
         let (picks, chosen) = (review.review.picks.clone(), review.review.found());
+        self.review_shown();
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-answer", move || {
-            let (text, change) = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
-            match handle.playlist_import_answer(playlist, asked, picks) {
-                Ok(()) if chosen > 0 => tx.send(Msg::Playlist { text, change }),
-                Ok(()) => {}
-                Err(e) => tx.send(Msg::Note { text: words::playlist_failed(&words::net_error(&e)), error: true }),
-            }
+            let done = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
+            tx.send(Msg::ImportMade(serial, handle.playlist_import_answer(playlist, asked, picks).map(|()| (chosen > 0).then_some(done))));
         });
-        self.back();
     }
 
     /// The playlist shown, while the profile may change it.
@@ -8921,6 +9110,7 @@ impl App {
             }
             Msg::FolderAhead(read) => self.folders_ahead(read),
             Msg::Cover { key, image, colours, shown } => self.cover(key, &image, colours, shown),
+            Msg::NoCover(key) => self.art.borrow_mut().failed(key, Instant::now()),
             // A keystroke may have changed the field since the host sent this answer.
             Msg::Search(v) => {
                 if v.query == self.ui().get_search_query().as_str() {
@@ -8930,7 +9120,8 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Facts(f) => {
                 // The folders shut, and the sync, are followed here.
-                self.facts = crate::settings::Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f };
+                let folders = if f.asked { f.folders } else { std::mem::take(&mut self.facts.folders) };
+                self.facts = crate::settings::Facts { folders, folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, library_progress: self.facts.library_progress, ..*f };
                 self.settings_shown();
             }
             Msg::Note { text, error } => self.say(&text, error),
@@ -8938,6 +9129,7 @@ impl App {
             Msg::Synced(playlist, done) => self.synced(playlist, done),
             Msg::Imported => self.imports_synced(),
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportMade(serial, done) => self.import_made(serial, done),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, i, found) => self.stand_ins_found(serial, i, found),
             #[cfg(unix)]
@@ -9008,6 +9200,13 @@ impl App {
             }
             Msg::Reachable(Err(e)) => self.say(&e, true),
             Msg::Opened(id, opened) => self.opened(id, *opened),
+            Msg::NetworkBack => {
+                self.retry();
+                self.albums_wanted();
+                if self.art.borrow_mut().try_failed() {
+                    self.covers_moved();
+                }
+            }
             Msg::Reachable(Ok(())) | Msg::From(..) => {}
             Msg::Cast => {
                 self.devices_shown();
@@ -9500,6 +9699,15 @@ impl App {
         });
     }
 
+    /// The windows look their covers up again.
+    fn covers_moved(&self) {
+        let ui = self.ui();
+        ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1));
+        if let Some(p) = &self.player {
+            p.set_covers_rev(ui.get_covers_rev());
+        }
+    }
+
     fn cover(&mut self, key: CoverKey, image: &Picture, colours: Option<Box<CoverColours>>, shown: Shown) {
         let id = key.id.clone();
         let large = key.size != CoverSize::Card;
@@ -9515,11 +9723,8 @@ impl App {
             self.settings_shown();
             self.identities_shown();
         }
+        self.covers_moved();
         let ui = self.ui();
-        ui.set_covers_rev(ui.get_covers_rev().wrapping_add(1));
-        if let Some(p) = &self.player {
-            p.set_covers_rev(ui.get_covers_rev());
-        }
         if large {
             let c = self.art.borrow().colours.get(&id).cloned();
             if ui.get_now_art() == id.as_str() {
@@ -21269,7 +21474,7 @@ pub(crate) mod tests {
     #[test]
     fn a_genres_page_offers_its_views_and_shows_the_one_left_on() {
         use nori_core::browse::{songs_view_kept, ScopeSummary, SongsView};
-        let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, covers: Vec::new() };
+        let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, ..Default::default() };
         let genre = Scope::of(PageAsk::Genre("Test".into()), Some(summary.clone())).expect("a page with views");
         let mut prefs = HashMap::new();
         assert_eq!(genre.view(prefs.clone()), SongsView::Albums, "its albums the first time");
@@ -21300,7 +21505,7 @@ pub(crate) mod tests {
         assert!(Scope::of(PageAsk::Genre("Test".into()), None).is_none(), "no index");
         assert!(Scope::of(PageAsk::Decade(2000), None).is_none());
         assert!(Scope::of(PageAsk::Genre("Test".into()), Some(ScopeSummary { songs: 3, ..Default::default() })).is_none(), "songs on no album and by no artist");
-        let summary = ScopeSummary { albums: 1, artists: 1, songs: 3, covers: Vec::new() };
+        let summary = ScopeSummary { albums: 1, artists: 1, songs: 3, ..Default::default() };
         assert!(Scope::of(PageAsk::Mix("m".into()), Some(summary)).is_none(), "only a genre or a decade");
     }
 
@@ -21310,7 +21515,7 @@ pub(crate) mod tests {
     #[test]
     fn each_view_reads_the_librarys_list_locked_to_the_page() {
         use nori_core::browse::{decade_scope, genre_scope, ScopeSummary};
-        let summary = ScopeSummary { albums: 2, artists: 1, songs: 3, covers: Vec::new() };
+        let summary = ScopeSummary { albums: 2, artists: 1, songs: 3, ..Default::default() };
         let genre = Scope::of(PageAsk::Genre("Test".into()), Some(summary.clone())).unwrap();
         let decade = Scope::of(PageAsk::Decade(2000), Some(summary)).unwrap();
         let calm = LibraryFilter { mood: Some("Calm".into()), ..Default::default() };
@@ -21387,7 +21592,7 @@ pub(crate) mod tests {
         click(ui, "Play");
         assert!(heard.borrow().is_empty(), "nothing to play yet");
         ui.set_scope_reading(false);
-        let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, covers: Vec::new() };
+        let summary = ScopeSummary { albums: 11, artists: 8, songs: 42, ..Default::default() };
         show_scope_tabs(ui, &summary);
         rig.settle();
         assert_eq!((filter_y(ui), ui.global::<crate::Frame>().get_lead()), (reading, lead), "nothing moves as the answer comes");

@@ -3268,6 +3268,8 @@
     "⏎ add · d no": "⏎ dodaj · d nie",
     "⏎ let in · d no": "⏎ wpuść · d nie",
     "⏎ listen": "⏎ słuchaj",
-    "⏎ stop": "⏎ zatrzymaj"
+    "⏎ stop": "⏎ zatrzymaj",
+    "Android System WebView isn’t working": "Android System WebView nie działa",
+    "This browser keeps nothing. You'll sign in each time.": "Ta przeglądarka nic nie zapisuje. Zalogujesz się za każdym razem."
   }
 }

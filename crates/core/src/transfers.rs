@@ -526,6 +526,12 @@ impl Core {
         Ok(out.into_iter().map(|(_, p)| p).collect())
     }
 
+    /// Each song's state in the downloads table, from memory.
+    pub fn download_held(&self, ids: &[ItemKey]) -> Vec<HeldState> {
+        let held = self.downloads.held();
+        ids.iter().map(|id| held.state(id)).collect()
+    }
+
     /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
     pub fn download_waiting(&self) -> crate::Result<std::collections::HashSet<ItemKey>> {
         let [active, queued, _, _] = self.download_id_sections()?;
@@ -710,6 +716,9 @@ impl Core {
     }
 }
 
+/// How long a kept playlist the list says did not change goes without its songs being read.
+const KEPT_READ_MS: i64 = 24 * 60 * 60 * 1000;
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Brings the playlists kept downloaded up to date with the source, when `check` is due
@@ -730,13 +739,13 @@ impl Client {
         let failed = if self.core.is_group() {
             let mut failed = None;
             for (id, member) in self.core.others() {
-                if let Err(e) = self.kept_sync_in(Some((&id, &member)), &mut change).await {
+                if let Err(e) = nori_tasks::background(self.kept_sync_in(Some((&id, &member)), &mut change)).await {
                     failed = Some(e);
                 }
             }
             failed
         } else {
-            self.kept_sync_in(None, &mut change).await.err()
+            nori_tasks::background(self.kept_sync_in(None, &mut change)).await.err()
         };
         match failed {
             None => Ok(change),
@@ -767,11 +776,20 @@ impl Client {
         }
         let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
         for id in kept {
-            if listed.iter().any(|p| p.id == id) {
+            if let Some(p) = listed.iter().find(|p| p.id == id) {
+                // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
+                // fills a smart playlist, and says it changed, only as its songs are read.
+                let (key, version) = (format!("kept_read:{id}"), p.changed_ms.unwrap_or(0));
+                let read = c.core.kv_get(&key).and_then(|v| v.split_once(' ').and_then(|(v, at)| Some((v.parse::<i64>().ok()?, at.parse::<i64>().ok()?))));
+                let now = crate::db::now_ms();
+                if version != 0 && read.is_some_and(|(v, at)| v == version && (0..KEPT_READ_MS).contains(&(now - at))) {
+                    continue;
+                }
                 // One that fails to come is looked at again next time; what the others changed stands.
                 let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 change.add(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id, songs)?);
+                c.core.kv_put(&key, &format!("{version} {now}"));
             } else {
                 change.gone.extend(nori_transfers::kept::vanished(&mut c.core.db.lock(), &id)?.into_iter().map(|id| ItemKey { source: source.clone(), id }));
             }

@@ -237,10 +237,14 @@ impl MediaSource for Reader {
 fn decode(pipe: Arc<Pipe>, hint: Option<String>, mut heard: Box<dyn Heard>) {
     lower_priority();
     let reader = Reader { pipe: pipe.clone(), at: 0, taken: 0, head: Vec::with_capacity(HEAD) };
-    let decoded = crate::demux::decode_as_it_comes(Box::new(reader), hint.as_deref(), |rate, channels, samples| {
-        heard.samples(rate, channels, samples);
-        true
-    });
+    // A decoder that panics on a damaged song ends like one that fails: the fetch waits for this side.
+    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::demux::decode_as_it_comes(Box::new(reader), hint.as_deref(), |rate, channels, samples| {
+            heard.samples(rate, channels, samples);
+            true
+        })
+    }))
+    .unwrap_or_else(|p| Err(crate::panic_words(&*p)));
     // Drop the rest (tags after the music) and wait for the fetch's verdict.
     let whole = {
         let mut s = pipe.s.lock();
@@ -538,6 +542,31 @@ mod tests {
         l.take(&song[..PIPE / 2]);
         drop(l);
         assert!(!rx.recv().unwrap().1);
+    }
+
+    /// A decoder or analyser that panics on a song ends its measuring, not the fetch, which waits for it
+    /// with the pipe full.
+    #[test]
+    fn a_panic_while_measuring_lets_the_fetch_go_on() {
+        struct Fails(Sender<bool>);
+        impl Heard for Fails {
+            fn samples(&mut self, _rate: u32, _channels: usize, _samples: &[f32]) {
+                panic!("a damaged song");
+            }
+            fn done(self: Box<Self>, whole: bool) {
+                let _ = self.0.send(whole);
+            }
+        }
+        let song = wav(44_100 * 40);
+        let ((tx, ended), (fetched, done)) = (channel(), channel());
+        std::thread::spawn(move || {
+            let mut l = Listening::start(Some("wav".into()), true, Box::new(Fails(tx))).unwrap();
+            song.chunks(64 << 10).for_each(|p| l.take(p));
+            l.end(true);
+            fetched.send(())
+        });
+        assert_eq!(done.recv_timeout(nori_testdir::STUCK), Ok(()), "every byte fetched");
+        assert_eq!(ended.recv_timeout(nori_testdir::STUCK), Ok(false), "and not a measured song");
     }
 
     /// The turns' clock: each reading a millisecond of work after the last.

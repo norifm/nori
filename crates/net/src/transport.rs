@@ -224,6 +224,11 @@ pub struct Exchange {
     pub method: Option<HttpMethod>,
     /// As in [`Transport::get`].
     pub timeout_ms: u32,
+    /// Take this many bytes of the answer at most and leave the rest unread. A request for a part of a song sets
+    /// it: a server that ignores `Range` sends the whole file. None: the whole answer, and one too long for
+    /// the platform to hold fails the request.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub most: Option<u64>,
 }
 
 /// The platform's HTTP client.
@@ -301,6 +306,16 @@ impl NetError {
             NetError::Transport { .. } => Outcome::Offline,
             NetError::Http { status } if (400..500).contains(status) && !matches!(status, 401 | 403 | 407 | 408 | 429) => Outcome::Refused,
             NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } | NetError::LocalScan { .. } => Outcome::Later,
+        }
+    }
+
+    /// The server is not there to answer: out of reach, down behind its proxy (502, 503), too busy, or a
+    /// captive portal's page in its place. What the device knows of its library stands in for it then.
+    pub fn unserved(&self) -> bool {
+        match self {
+            NetError::Http { status } => *status >= 500 || matches!(status, 408 | 429),
+            NetError::Parse { .. } => true,
+            e => e.outcome() == Outcome::Offline,
         }
     }
 

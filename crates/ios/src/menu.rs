@@ -537,8 +537,8 @@ pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut c_char 
 #[no_mangle]
 pub extern "C" fn nori_ios_sleep_choices() -> *mut c_char {
     nori_core::door::door(|| {
-        let running = with_session(|s| s.sleep() != nori_core::sleep::Sleep::Off).unwrap_or(false);
-        let rows: Vec<Value> = sleep_choices(running)
+        let (running, elsewhere) = with_session(|s| (s.sleep() != nori_core::sleep::Sleep::Off, s.elsewhere().is_some())).unwrap_or_default();
+        let rows: Vec<Value> = sleep_choices(running, elsewhere)
             .iter()
             .map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs }))
             .collect();

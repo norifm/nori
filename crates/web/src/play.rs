@@ -488,8 +488,8 @@ impl Nori {
     /// The sleep timer's choices (JSON): `[{minutes, end, songs}]`, all zeros for "Off" (first, while one
     /// runs).
     pub fn sleep_choices(&self) -> String {
-        let running = self.with(|h| h.sleep() != nori_core::sleep::Sleep::Off).unwrap_or(false);
-        let rows: Vec<Value> = nori_core::menus::sleep_choices(running).iter().map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs })).collect();
+        let (running, elsewhere) = self.with(|h| (h.sleep() != nori_core::sleep::Sleep::Off, h.elsewhere().is_some())).unwrap_or_default();
+        let rows: Vec<Value> = nori_core::menus::sleep_choices(running, elsewhere).iter().map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs })).collect();
         Value::from(rows).to_string()
     }
 
@@ -502,6 +502,11 @@ impl Nori {
     pub fn in_sight(&self, seen: bool) {
         self.live.hidden.set(!seen);
         self.with(|h| h.in_sight(seen));
+    }
+
+    /// The browser has a network again ([`nori_host::session::Handle::network_back`]).
+    pub fn network_back(&self) {
+        self.with(|h| h.network_back());
     }
 
     /// The page went out of sight, where a browser may close it without a word: the queue is kept as
@@ -739,7 +744,7 @@ impl Nori {
     /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
     /// deviceKind, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
-    /// `page` the page this browser's queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
+    /// `page` the page that queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...); `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
@@ -761,7 +766,7 @@ impl Nori {
                 "playing": n.playing,
                 "index": n.index,
                 "id": n.song.as_ref().map(|s| nori_core::Keyed::key(s).text().into_owned()),
-                "page": h.core.session.origin(),
+                "page": h.page_playing(),
                 "positionMs": n.position_now(),
                 "fadingMs": n.fading_ms(),
                 "pace": n.pace,
@@ -1158,7 +1163,7 @@ fn told(s: &Said) -> Option<Value> {
         Said::Starred => json!({ "kind": "starred" }),
         // The page keeps no downloads and no account pictures, the server it comes from updates it, it has
         // no plugins, whose rules come late, and the pages' worker syncs imported playlists and the library.
-        Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::DownloadMobile(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
+        Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::AnalysisOffer(_) | Said::DownloadAsk(_) | Said::DownloadMobile(_) | Said::Overridden | Said::Rules | Said::Imported | Said::Syncing | Said::OnboardEq(_) => return None,
     })
 }
 
@@ -1198,6 +1203,8 @@ fn whole(kind: &str, id: String, source: Option<String>, mixed: bool) -> Result<
         "playlist" => Ok(nori_host::Fetch::Playlist(id, if mixed { nori_host::PlaylistAt::Device } else { nori_host::PlaylistAt::Source { source } })),
         "artist" => Ok(nori_host::Fetch::Artist(id, source)),
         "mix" => Ok(nori_host::Fetch::Mix(id)),
+        "genre" => Ok(nori_host::Fetch::Genre(id)),
+        "decade" => id.parse().map(nori_host::Fetch::Decade).map_err(|_| error(format!("no such decade: {id}"))),
         _ => Err(error(format!("no such kind: {kind}"))),
     }
 }

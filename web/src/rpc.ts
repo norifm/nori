@@ -24,7 +24,11 @@ let workerFailure: unknown;
 let worker: Worker;
 let build: Build = { kind: "core" };
 let calls = 0;
-const waiting = new Map<number, { done: (v: unknown) => void; failed: (e: Error) => void; part?: (v: unknown) => void }>();
+type Call = { call: string; args: unknown[]; done: (v: unknown) => void; failed: (e: Error) => void; part?: (v: unknown) => void };
+const waiting = new Map<number, Call>();
+/** Reads a new worker is asked again where the old one had not answered: they change nothing, and stand on
+ * nothing asked before them. */
+const ASKED_AGAIN = new Set(["read", "read_showing", "search_showing", "home_row_page_showing", "mix_page_showing"]);
 let opened!: () => void;
 /** Settles when calls may go on; pending while a worker is on its way. */
 let gate = new Promise<void>((r) => (opened = r));
@@ -53,7 +57,7 @@ export function unlessElsewhere(e: unknown) {
 function dropWaiting(why: () => Error) {
   for (const [, c] of waiting) c.failed(why());
   waiting.clear();
-  quiet.splice(0).forEach((r) => r());
+  answeredOne();
 }
 
 const listeners: ((s: Said) => void)[] = [];
@@ -93,11 +97,19 @@ export function onUnopened(f: (failure: RpcError) => void) {
   unopened.push(f);
 }
 
-/** Who waits for every call to be answered. */
-const quiet: (() => void)[] = [];
+/** Who waits for calls to be answered: every one, or all but those asked again of the next worker. */
+let quiet: { reads: boolean; go: () => void }[] = [];
+const over = (reads: boolean) => [...waiting.values()].every((c) => reads && ASKED_AGAIN.has(c.call));
 
-function settled(): Promise<void> {
-  return waiting.size === 0 ? Promise.resolve() : new Promise((r) => quiet.push(r));
+function settled(reads = false): Promise<void> {
+  return over(reads) ? Promise.resolve() : new Promise((go) => quiet.push({ reads, go }));
+}
+
+/** A call was answered or dropped. */
+function answeredOne() {
+  const go = quiet.filter((q) => over(q.reads));
+  quiet = quiet.filter((q) => !go.includes(q));
+  go.forEach((q) => q.go());
 }
 
 /** Starts a worker over `b`; resolves once it is up. */
@@ -134,7 +146,7 @@ function start(b: Build): Promise<void> {
       } else if (m.id) {
         const c = waiting.get(m.id);
         waiting.delete(m.id);
-        if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
+        answeredOne();
         if (m.error !== undefined) {
           facts.error = m.error;
           c?.failed(new RpcError(m.error));
@@ -147,12 +159,12 @@ function start(b: Build): Promise<void> {
 function send<T>(call: string, args: unknown[], transfer: Transferable[] = [], part?: (v: unknown) => void): Promise<T> {
   const id = ++calls;
   return new Promise((done, failed) => {
-    waiting.set(id, { done: done as (v: unknown) => void, failed, part });
+    waiting.set(id, { call, args, done: done as (v: unknown) => void, failed, part });
     try {
       worker.postMessage({ id, call, args }, transfer);
     } catch (e) {
       waiting.delete(id);
-      if (waiting.size === 0) quiet.splice(0).forEach((r) => r());
+      answeredOne();
       failed(e);
     }
   });
@@ -177,11 +189,19 @@ export async function read<T = Record<string, unknown>>(ask_: Record<string, unk
   return JSON.parse(await ask<string>("read", JSON.stringify(ask_)));
 }
 
-/** [`read`], telling `shown` a long playlist's first pages as they come before the whole (the worker's
- * `read_showing`). */
-export async function readShowing<T = Record<string, unknown>>(ask_: Record<string, unknown>, shown: (part: T) => void): Promise<T> {
+/** [`read`], telling `shown` each page as it comes: what is kept of it at once, a long playlist's first pages,
+ * then the server's (the worker's `read_showing`). */
+export function readShowing<T = Record<string, unknown>>(ask_: Record<string, unknown>, shown: (part: T) => void): Promise<T> {
+  return askShowing<T>("read_showing", [JSON.stringify(ask_)], shown);
+}
+
+/** The worker's `call` (one ending in `_showing`), its JSON read; `shown` hears each answer before the last. */
+export async function askShowing<T>(call: string, args: unknown[], shown: (part: T) => void): Promise<T> {
   await callable();
-  return JSON.parse(await send<string>("read_showing", [JSON.stringify(ask_)], [], (p) => shown(JSON.parse(p as string) as T)));
+  let last: T;
+  const answer = await send<string>(call, args, [], (p) => shown((last = JSON.parse(p as string) as T)));
+  // Empty: the last one shown is the answer.
+  return answer ? (JSON.parse(answer) as T) : last!;
 }
 
 /** The complete search view, with any earlier matches sent to the same caller. */
@@ -206,15 +226,31 @@ export async function handFolder(id: string, files: unknown[]) {
   await ask("local_files", id, files);
 }
 
+/** Longest a new worker waits for a moment the old one has nothing left to answer, ms; not at all once a press
+ * waits for it ([`playerUp`]). */
+const SETTLE_MS = 6000;
+/** Longest every call then waits for the old one's answers, ms: the reads left are asked again. */
+const HOLD_MS = 1000;
+const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+let hurry!: () => void;
+const hurried = new Promise<void>((r) => (hurry = r));
+
 /** Replaces the worker with one over `b` while calls wait: the old one answers what it was asked and
  * goes, the new one opens the profile signed in last. */
 async function replace(b: Build, answered: boolean) {
   while (phase === "booting" || phase === "switching" || phase === "restarting") await gate;
   if (phase === "failed") throw workerFailure;
   if (phase !== "core" && phase !== "player") return;
+  // Calls go on to the old worker until it has answered them all, or a slow server's answer would hold up
+  // every page and press made meanwhile; for a while, as calls may never stop coming.
+  if (answered) await Promise.race([settled(), after(SETTLE_MS), hurried]);
+  if (phase !== "core" && phase !== "player") return replace(b, answered);
   enter(answered ? "switching" : "restarting");
-  if (answered) await settled();
-  else dropWaiting(() => new Error("the worker stopped"));
+  if (answered) {
+    await Promise.race([settled(), after(HOLD_MS)]);
+    await settled(true);
+  } else dropWaiting(() => new Error("the worker stopped"));
+  const left = [...waiting];
   worker.terminate();
   try {
     await start(b);
@@ -226,16 +262,22 @@ async function replace(b: Build, answered: boolean) {
       if (!(e instanceof RpcError && e.failure.unopened !== undefined)) throw e;
       unopened.forEach((f) => f(e));
     }
+    for (const [id, c] of left) if (waiting.get(id) === c) worker.postMessage({ id, call: c.call, args: c.args });
     if (sound && b.kind === "player") await connectSound(sound());
   } catch (e) {
     worker.terminate();
     workerFailure = e;
     player = false;
     enter("failed");
+    dropWaiting(() => e as Error);
     throw e;
   }
   player = b.kind === "player";
   enter(b.kind);
+  if (crashedMeanwhile) {
+    crashedMeanwhile = false;
+    if (!restart) restarted.forEach((f) => f());
+  }
   if (player) {
     up.forEach((f) => f());
     // Here, not before: this worker stays, where a call on the core's would hold up the move or be cut.
@@ -244,10 +286,12 @@ async function replace(b: Build, answered: boolean) {
 }
 
 let restart: Promise<void> | undefined;
+/** A worker crashed while another was taking its place: said once that one is up. */
+let crashedMeanwhile = false;
 
 /** The worker `w` crashed (a panic in Rust aborts its module): another starts over the saved session. */
 function crashed(w: Worker, why: string) {
-  if (w !== worker || restart) return;
+  if (w !== worker) return;
   facts.crashes = ((facts.crashes as number) ?? 0) + 1;
   facts.crashed = why;
   // The page open: its kind and the opaque id of what it shows; not a search's typed words.
@@ -255,6 +299,13 @@ function crashed(w: Worker, why: string) {
   const page = !top ? "home" : top === "search" || !arg ? top : `${top} ${arg}`;
   lastCrash = `${panicked ? `${panicked}\n\n${why}` : why}\n\n## Page open\n${page}`;
   panicked = "";
+  // Its module is gone: nothing it was asked is answered any more. A change of workers under way waits for
+  // those answers, and goes on with a new worker without them.
+  dropWaiting(() => new Error("the worker stopped"));
+  if (restart || phase === "switching" || phase === "restarting") {
+    crashedMeanwhile = true;
+    return;
+  }
   restart = replace(build, false)
     .then(() => restarted.forEach((f) => f()))
     .catch((e) => console.error("Could not restart the worker", e))
@@ -265,8 +316,10 @@ let switching: Promise<void> | undefined;
 
 /** Moves to the player module, once. Its build is downloaded and compiled here while the core worker
  * goes on answering; then the core worker makes way for one over the compiled module. Started in the
- * background once the first page shows; a Play before then waits for the same move. */
-export function playerUp(): Promise<void> {
+ * background once the first page shows (`soon`); a Play before then waits for the same move, which no longer
+ * waits for a quiet moment. */
+export function playerUp(soon = false): Promise<void> {
+  if (!soon) hurry();
   if (switching) return switching;
   switching = (async () => {
     const t0 = performance.now();
@@ -318,12 +371,12 @@ export function onMovedAway(f: () => void) {
 /** Holds the databases for this tab until another asks for them (`take`); false, at once, when another
  * tab holds them. Asked and taken in one step, so two tabs opening together never both think them free. */
 function hold(): Promise<boolean> {
-  return new Promise((held) => {
-    void navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
+  return new Promise((held, failed) => {
+    navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => {
       held(lock !== null);
       if (lock === null) return;
       return new Promise<void>((r) => (release = r));
-    });
+    }).catch(failed);
   });
 }
 

@@ -180,7 +180,7 @@ fn query_picker() -> (Picker, bool) {
         let _ = event::read();
     }
     let by = if kept_by_tmux { " (by tmux)" } else { "" };
-    eprintln!("nori: pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
+    crate::term::debug!("pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
     (picker, kept_by_tmux)
 }
 
@@ -368,7 +368,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.repair = r.root.app.settings.repair();
     let result = r.run(&mut app, &mut terminal, rx);
     if let Some(s) = r.session.take() {
-        eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);
+        crate::term::debug!("output underruns this run: {}", s.engine.status().underruns);
         s.close();
     }
     r.sync.shutdown();
@@ -1198,7 +1198,7 @@ impl Runner {
         let moved = e.is_some() != self.playback.mirrored().is_some();
         let device = e.filter(|_| !guest);
         d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
-        d.hearts = device.map(|e| e.mirror.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
+        d.hearts = device.map(|e| e.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
         if let Some(v) = e.and_then(|e| e.volume()) {
             app.volume = v;
         }
@@ -1697,13 +1697,15 @@ impl Runner {
                 self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said, None);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
-            Cmd::ImportPlaylist { name, link, list, picks } => {
+            Cmd::ImportPlaylist { serial, name, link, list, picks } => {
                 let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
                 nori_host::spawn("nori-import-create", move || {
                     let send = |m: Msg| {
                         let _ = tx.send(Msg::From(id, Box::new(m)));
                     };
-                    match handle.playlist_import_make(name.clone(), link, list, picks) {
+                    let made = handle.playlist_import_make(name.clone(), link, list, picks);
+                    send(Msg::ImportMade(serial, made.is_ok()));
+                    match made {
                         Ok(()) => {
                             send(Msg::Note { text: crate::text::created(&name), error: false });
                             send(Msg::Reload(crate::backend::Req::Playlists));
@@ -1713,7 +1715,7 @@ impl Runner {
                 });
             }
             Cmd::SyncPlaylist(playlist) => self.on_thread(s, "nori-import-sync", move |h| Msg::Synced(playlist.clone(), h.playlist_import_update(playlist).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::ImportAnswer { playlist, asked, picks } => {
+            Cmd::ImportAnswer { serial, playlist, asked, picks } => {
                 let chosen = picks.iter().any(|p| matches!(p, nori_core::m3u::ImportPick::Found { .. }));
                 let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
                 nori_host::spawn("nori-import-answer", move || {
@@ -1721,7 +1723,9 @@ impl Runner {
                         let _ = tx.send(Msg::From(id, Box::new(m)));
                     };
                     let (text, reload) = (crate::text::added_to(&playlist.name), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
-                    match handle.playlist_import_answer(playlist, asked, picks) {
+                    let answered = handle.playlist_import_answer(playlist, asked, picks);
+                    send(Msg::ImportMade(serial, answered.is_ok()));
+                    match answered {
                         Ok(()) if chosen => {
                             send(Msg::Note { text, error: false });
                             send(Msg::Reload(reload));
@@ -1739,7 +1743,7 @@ impl Runner {
                 nori_host::spawn("nori-import-file", move || {
                     let path = std::path::PathBuf::from(path);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                    let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
                 });
             }
             Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
@@ -1976,8 +1980,10 @@ impl Runner {
             }
             Cmd::OnboardEq(c) => crate::onboard::run(s, c),
             Cmd::SearchTyped(text) => {
-                let v = s.search_typed(&text);
-                app.search.view = Some(v);
+                // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
+                if let Some(v) = s.search_typed_soon(&text) {
+                    app.search.view = Some(v);
+                }
             }
             Cmd::SearchServer(q) => {
                 s.search_server(q);

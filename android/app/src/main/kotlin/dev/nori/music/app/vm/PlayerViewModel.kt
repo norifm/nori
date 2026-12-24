@@ -68,9 +68,10 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
 
     /**
      * Whether the queue is the one [page] started (nori-queue `playlist_from`): its Play or Shuffle, or a
-     * row of its list, and any edit since. Asked when [PlayerState.origin] moves, not on every event.
+     * row of its list, and any edit since. Asked when [PlayerState.origin] or
+     * [PlayerState.originThere] moves, not on every event.
      */
-    fun playsFrom(page: dev.nori.music.ffi.library.PageQueue): Boolean = nori.session.playlistFrom(page)
+    fun playsFrom(page: dev.nori.music.ffi.library.PageQueue): Boolean = nori.player.playsFrom(page.origin())
 
     /** Whether previous restarts the song at [positionMs] (the player's own rule, `queue_previous_restarts`). */
     fun previousRestarts(positionMs: Long, hasPrevious: Boolean): Boolean = nori.session.queuePreviousRestarts(positionMs, hasPrevious)

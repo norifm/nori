@@ -412,12 +412,13 @@ fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
 
 /// The ids of the artists a song's `artists` column credits (its lead and its guests), as the index packs them.
 pub fn credited_ids(packed: &str) -> impl Iterator<Item = &str> {
-    packed.split(RECORD).map(|a| a.split_once(UNIT).map_or(a, |(id, _)| id)).filter(|id| !id.is_empty())
+    packed.split(RECORD).map(|a| a.rsplit_once(UNIT).map_or(a, |(id, _)| id)).filter(|id| !id.is_empty())
 }
 
 fn unpack_artists(t: &str) -> Vec<ArtistRef> {
+    // From the end: a jam's artist id names its source after the same separator.
     let artist = |a: &str| {
-        let (id, name) = a.split_once(UNIT).unwrap_or((a, ""));
+        let (id, name) = a.rsplit_once(UNIT).unwrap_or((a, ""));
         ArtistRef { id: id.into(), name: name.into() }
     };
     let Some((first, rest)) = t.split_once(RECORD) else {

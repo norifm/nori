@@ -87,14 +87,14 @@ fn late_autofill_respects_playback_and_new_queues() {
         if action == "replaced" {
             let before = card.heard.lock().len();
             crate::remote::HostPlayer((*s).clone()).apply(nori_remote::wire::Op::Replace {
-                songs: vec![songs[3].clone()], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
+                songs: vec![songs[3].clone()], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
             });
             assert!(time.until(Duration::from_secs(3), || card.heard.lock().len() >= before + 88_200), "a remote play starts without local playback");
             assert!((card.last_second_hz() - 880.0).abs() <= 1.0);
         }
         if action == "stale_resume" {
             crate::remote::HostPlayer((*s).clone()).apply(nori_remote::wire::Op::Replace {
-                songs: vec![songs[3].clone(), songs[1].clone()], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
+                songs: vec![songs[3].clone(), songs[1].clone()], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
             });
             assert!(time.until(Duration::from_secs(2), || s.engine.status().state == State::Playing));
             assert!(time.until(Duration::from_secs(5), || s.engine.status().state == State::Ended));
@@ -372,6 +372,39 @@ fn picking_the_playing_song_as_track_one_replaces_the_queue_without_restarting()
     let heard = card.secs();
     s.close();
     assert!(heard < 7.5, "track one restarted, heard {heard:.1} seconds through track two");
+}
+
+/// Play pressed on a page that answers late does not take over from what was picked after it.
+#[test]
+fn a_late_play_leaves_what_was_picked_after_it() {
+    let dir = nori_testdir::TempDir::new("host-late");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (answer, answers) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"al","name":"al","song":[{"id":"x","title":"x","duration":1,"suffix":"wav"},{"id":"y","title":"y","duration":1,"suffix":"wav"}]}}}"#;
+        let _ = answers.recv();
+        for mut c in listener.incoming().flatten() {
+            let _ = c.read(&mut [0u8; 4096]);
+            let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let (s, songs) = session_of_songs(&dir, &url, &card, clock);
+    let album = || Fetch::Album("al".into(), None);
+    s.play_later(album(), false);
+    s.play(vec![songs[1].clone()], 0, false, None);
+    // Asked after the first press: once these songs are in, the first press has its own too.
+    s.enqueue_later(album(), false);
+    answer.send(()).unwrap();
+    let core = s.core.clone();
+    assert!(!time.clock.hang_while(move || core.session.playlist(|p| p.len()) != 3, nori_testdir::STUCK).held(), "the album is added");
+    caught_up(&s);
+    let ids: Vec<String> = s.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect());
+    s.close();
+    assert_eq!(ids, ["b", "x", "y"]);
 }
 
 /// A radio from the song playing goes on with it where it is; only the songs after it change.

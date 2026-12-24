@@ -49,7 +49,7 @@ struct Item {
     /// The line under its name where that is not who it is by: "Album · 1979" on its artist's page.
     let line: String?
     /// A song's download mark (`dl`): 0 none, 1 on its way, 2 downloaded.
-    let download: Int
+    var download: Int
     let downloadFailure: (kind: Int32, detail: String?)?
 
     init(_ d: [String: Any]) {
@@ -95,7 +95,7 @@ struct Item {
 struct Section {
     let key: String
     let grid: Bool
-    let items: [Item]
+    var items: [Item]
     /// A source's own title for it (its feed's shelves, an artist's shelf); empty: the key's words.
     var title = ""
     /// The section as answered, for what only some carry (an artist shelf's `artistId`, a release's `kind`).

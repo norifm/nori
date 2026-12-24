@@ -3109,6 +3109,8 @@
     "⏎ add · d no": "⏎ 新增 · d 拒絕",
     "⏎ let in · d no": "⏎ 允許加入 · d 拒絕",
     "⏎ listen": "⏎ 收聽",
-    "⏎ stop": "⏎ 停止"
+    "⏎ stop": "⏎ 停止",
+    "Android System WebView isn’t working": "Android System WebView 無法使用",
+    "This browser keeps nothing. You'll sign in each time.": "此瀏覽器不儲存任何內容，每次都需要登入。"
   }
 }

@@ -4,8 +4,9 @@
 //! `app_kv` as a [`Repair`] until the client has said it.
 //!
 //! Damage is looked for where it costs little: the schema and the tables read as the app opens. A read
-//! that meets damage later marks the file (`<file>-check`), and the next open checks all of it. A
-//! profile's core that meets it as it opens has it repaired then ([`now`]). Either way a file is
+//! that meets damage later marks the file (`<file>-check`), and the next open checks all of it: the settings'
+//! at once ([`ready`]) or, as an app starts with its main thread waiting ([`first`]), the first profile's core
+//! beside them ([`sound`]). A profile's core that meets it as it opens has it repaired then ([`now`]). Either way a file is
 //! repaired only while no connection holds it.
 
 use std::collections::HashMap;
@@ -186,14 +187,56 @@ pub struct Ready {
 /// connection holds it, it opens as that connection has it, and is repaired once none does. While another
 /// process repairs it, it fails for the moment (busy, the repair under way), after a short wait.
 pub fn ready(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+    opened(path, files, marked(path, files))
+}
+
+/// [`ready`] that checks only what is read as the app opens, whatever the mark says: every page of a big
+/// library takes seconds, and [`sound`] checks them elsewhere.
+pub fn first(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+    opened(path, files, false)
+}
+
+/// Whether a read of an earlier run met damage in the database at `path`, which was not all checked since.
+pub fn marked(path: &str, files: &dyn Files) -> bool {
+    !path.is_empty() && files.exists(&format!("{path}-check"))
+}
+
+/// Checks every page of the marked database at `path` beside the connections that have it open; true when it is
+/// sound, its mark gone then. Not for the main thread.
+pub fn sound(path: &str, files: &dyn Files) -> bool {
+    let check = || -> rusqlite::Result<Vec<String>> {
+        let c = crate::opened(path)?;
+        c.pragma_update(None, "mmap_size", 0)?;
+        c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        let said = c.prepare("PRAGMA quick_check")?.query_map([], |r| r.get(0))?.collect();
+        said
+    };
+    match check() {
+        Ok(said) if said == ["ok"] => {
+            let _ = files.remove(&format!("{path}-check"));
+            true
+        }
+        Ok(said) => {
+            alog::info(&format!("db: quick_check: {}", said.join("; ")));
+            false
+        }
+        // It could not be read for another reason: looked at again at the next start.
+        Err(e) if !damaged(&e) => {
+            alog::info(&format!("db: could not check: {e}"));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn opened(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Ready> {
     if path.is_empty() {
         return Ok(Ready { connection: crate::open_app("")?, path: String::new() });
     }
-    let marked = files.exists(&format!("{path}-check"));
-    if let Some(ready) = unheld(path, files, marked)? {
+    if let Some(ready) = unheld(path, files, whole)? {
         return Ok(ready);
     }
-    if marked {
+    if whole {
         alog::info("db: marked damaged, and held open: repaired at the next start");
     }
     match crate::open_app(path) {
@@ -317,10 +360,15 @@ fn check(path: &str, files: &dyn Files, whole: bool) -> Result<Connection, Found
         return Err(Found::Damaged);
     }
     let c = crate::opened(path)?;
+    // Read, not mapped: a page the disk can't give is an error here, not a signal that ends the app at
+    // every start.
+    let unmapped = |c: &Connection| c.pragma_update(None, "mmap_size", 0);
+    unmapped(&c)?;
     // Damage found closes the connection, and the last one to close would fold the log into the
     // damaged file and delete it: the log goes aside with its file instead, as it is.
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     let c = crate::set_up(c)?;
+    unmapped(&c)?;
     let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type='table'")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let checks: Vec<String> = match whole {
         true => vec!["PRAGMA quick_check".into()],

@@ -10,8 +10,10 @@
   import { ask, read } from "../rpc";
   import { addToPlaylist } from "../state/menus";
   import { reading } from "../state/library.svelte";
+  import { dropParts } from "../state/route.svelte";
   import { player } from "../state/player.svelte";
   import type { LibraryFilter, ScopeRead, SongsView } from "../state/types";
+  import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Albums from "../pages/Albums.svelte";
   import Artists from "../pages/Artists.svelte";
@@ -56,22 +58,30 @@
   });
   async function pick(view: SongsView) {
     const of = summaryJson;
-    views = { of, ...JSON.parse(await ask<string>("songs_view", of, view)) };
+    const next = JSON.parse(await ask<string>("songs_view", of, view));
+    if (next.shown !== views?.shown) dropParts("filter", "find", "picked");
+    views = { of, ...next };
   }
   const now = $derived(views?.of === summaryJson ? views : undefined);
   const alone = $derived(!!page.data && (!summary || now?.views.length === 0));
   /** The view shown: the one its summary picks, and until then the one it was left on. */
   const shown = $derived(now?.shown ?? opening?.shown);
   const sections = { albums: "Albums", artists: "Artists", songs: "Songs" };
-  const seconds = $derived(songs.reduce((n, s) => n + (s.duration ?? 0), 0));
-  const play = (shuffle: boolean) => void player.play(songs, 0, shuffle, kind, id);
+  /** How many songs it has and how long they are: said by its summary where the page came without them. */
+  const count = $derived(songs.length || (summary?.songs ?? 0));
+  const seconds = $derived(songs.length ? songs.reduce((n, s) => n + (s.duration ?? 0), 0) : (summary?.seconds ?? 0));
+  const play = (shuffle: boolean) => {
+    const asked = asks() as { kind: "genre" | "decade"; name?: string; start?: number };
+    void (songs.length ? player.play(songs, 0, shuffle, kind, id) : player.playWhole(asked.kind, String(asked.name ?? asked.start), shuffle, { source: null }));
+  };
+  const save = async () => void addToPlaylist(songs.length ? songs : (await read<ScopeRead>({ ...asks(), songs: true })).songs);
 </script>
 
-<Page libraryPage title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} head={alone ? songsHead : undefined}>
+<Page libraryPage title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} again={page.again} head={alone ? songsHead : undefined}>
   {#if alone}
     <SongList {songs} {kind} {id} />
   {:else if shown && scope}
-    <Hero cover={summary?.covers[0]} mosaic={summary?.covers ?? []} collection pending={!page.data} {title} label={songs.length ? W.listCaption(songs.length, seconds) : ""} playable={songs.length > 0} page={id ? { kind, id } : undefined} onplay={play}>
+    <Hero cover={summary?.covers[0]} mosaic={summary?.covers ?? []} collection pending={!page.data} {title} label={count ? W.listCaption(count, seconds) : ""} playable={count > 0} page={id ? { kind, id } : undefined} onplay={play}>
       {#snippet actions()}{@render more()}{/snippet}
     </Hero>
     <!-- Another genre's lists start over: their filter and Find were this one's. -->
@@ -84,7 +94,7 @@
 </Page>
 
 <!-- Its songs into a playlist, a new one or another, as an album's ⋯ offers. -->
-{#snippet more()}<button class="glyph" aria-label={W.more} title={W.more} disabled={!songs.length} onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>{/snippet}
+{#snippet more()}<button class="glyph" aria-label={W.more} title={W.more} disabled={!count} onclick={() => void save().catch((e) => ui.say(W.pageFailed(e)))}><Icon name="more-horiz" /></button>{/snippet}
 
 <!-- Without lists to choose, the head the page always had over its songs. -->
 {#snippet songsHead()}
