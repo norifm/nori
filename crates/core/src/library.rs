@@ -591,13 +591,16 @@ impl Client {
         if matches!(read, Read::ArtistIndex | Read::GenreList) {
             return if self.index_current() { self.indexed_page(read) } else { Ok(None) };
         }
-        if !matches!(read, Read::ArtistById { .. } | Read::AlbumById { .. }) {
-            return Ok(None);
-        }
-        Ok(match self.indexed_page(read)? {
+        let page = match read {
+            // The server lists no songs on others' albums.
+            Read::ArtistById { id } if self.core.rules().indexed => {
+                crate::providers::local::reads::artist_releases(&self.core, id)?.map(|v| self.overlaid(read, Page::ArtistPage { v }))
+            }
+            Read::AlbumById { .. } => self.indexed_page(read)?,
+            _ => None,
+        };
+        Ok(match page {
             Some(Page::ArtistPage { mut v }) if !v.albums.is_empty() => {
-                // The server lists no songs on others' albums.
-                v.songs.clear();
                 v.filling = !self.index_current() || self.core.adds_provider_items();
                 Some(Page::ArtistPage { v })
             }
@@ -832,6 +835,13 @@ pub(crate) mod tests {
         };
         let artist = |albums: &str| format!(r#"{{"subsonic-response":{{"status":"ok","artist":{{"id":"ar1","name":"Arca","album":[{albums}]}}}}}}"#);
         let album_answer = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","album":{{"id":"{id}","name":"{id}","songCount":1,"song":[{{"id":"one","title":"one","isDir":false}}]}}}}}}"#);
+
+        // A song on another's album is no part of the page the server answers, only of the one offline.
+        index(&[album("others", "ar9", 1)], &[song("guest", "others")]);
+        let Some(Page::ArtistPage { v: ahead }) = c.page_ahead(&Read::ArtistById { id: "ar1".into() }).unwrap() else { panic!() };
+        let Some(Page::ArtistPage { v: offline }) = c.indexed_page(&Read::ArtistById { id: "ar1".into() }).unwrap() else { panic!() };
+        assert_eq!((ahead.albums.len(), ahead.release_songs, ahead.songs.len()), (2, Some(3), 0));
+        assert_eq!((offline.albums.len(), offline.release_songs, offline.songs.len()), (2, Some(3), 1));
 
         let (before, pages) = read(Read::ArtistById { id: "ar1".into() }, &artist(r#"{"id":"whole","name":"whole","songCount":1},{"id":"part","name":"part","songCount":2},{"id":"new","name":"new","songCount":3}"#));
         let [Page::ArtistPage { v: ahead }, Page::ArtistPage { v }] = &pages[..] else { panic!("the index's page, then the server's: {pages:?}") };
