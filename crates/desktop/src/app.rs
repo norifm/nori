@@ -4667,7 +4667,12 @@ impl App {
                 // An order the index has costs no requests; one the server keeps is read as far as it is looked at,
                 // to where it was read before, or whole for Find.
                 let whole = !matches!(order.sort, AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent) || !self.find.trim().is_empty() || next.is_some_and(|n| self.lists.albums.len() > n as usize);
-                self.albums_next = next.map(|next| Req::Page(PageAsk::Albums { order, offset: next, favorites, filter }));
+                // The server's copy of a page says nothing new of the next, which is held or on its way already.
+                match next {
+                    Some(next) => self.albums_next = Some(Req::Page(PageAsk::Albums { order, offset: next, favorites, filter })),
+                    None if self.album_pages.more() => {}
+                    None => self.albums_next = None,
+                }
                 if changed || self.lists.albums.is_empty() {
                     self.narrow(|v| v == View::Albums);
                 }
@@ -5627,10 +5632,17 @@ impl App {
         self.show_meta_filter_dialog();
     }
 
+    /// The grid may ask for the page held for it.
+    fn albums_wanted(&mut self) {
+        self.ui().set_albums_more(self.albums_next.is_some());
+    }
+
     /// The next page of the Albums list, if one was left for when it is wanted.
     fn albums_more(&mut self) {
         self.ui().set_albums_more(false);
         if let Some(req) = self.albums_next.take() {
+            // One that failed is on its way again.
+            self.album_pages.ask();
             self.on_session(|s| s.load(req));
         }
     }
@@ -6103,6 +6115,12 @@ impl App {
         match req {
             Req::Page(PageAsk::Albums { offset, .. }) => {
                 self.album_pages.failed(offset);
+                // A later page is wanted again after a rest, or once the network is back.
+                if *offset > 0 {
+                    self.albums_next = Some(req.clone());
+                    let app = self.me.clone();
+                    Timer::single_shot(FAILED_REST, move || app.with(App::albums_wanted));
+                }
                 *offset == 0
             }
             Req::Page(PageAsk::Songs { offset, .. }) => {
@@ -7192,8 +7210,8 @@ impl App {
         ui.set_import_title(review.title().into());
         ui.set_import_line(review.line().into());
         ui.set_import_rows(ModelRc::new(VecModel::from(review.rows())));
-        ui.set_import_can_create(review.review.ready());
-        ui.set_import_answering(review.answering.is_some());
+        ui.set_import_can_create(review.review.ready() && !review.sending);
+        ui.set_import_answering(review.answering.is_some() && !review.sending);
         ui.set_import_progress(review.progress().unwrap_or(-1.0));
     }
 
@@ -7248,10 +7266,11 @@ impl App {
         }
         let Some(handle) = self.session.as_ref().map(|s| nori_host::session::Handle::clone(s)) else { return };
         let serial = self.import_serial.load(std::sync::atomic::Ordering::Relaxed);
+        self.ui().set_import_naming(false);
         let Some(review) = self.review.as_mut().filter(|r| r.review.ready() && !r.sending) else { return };
         review.sending = true;
         let (link, list, picks) = (review.link.clone(), review.review.list.clone(), review.review.picks.clone());
-        self.ui().set_import_naming(false);
+        self.review_shown();
         let name = name.to_string();
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-create", move || {
@@ -7277,6 +7296,7 @@ impl App {
             Err(e) => {
                 if let Some(review) = self.review.as_mut().filter(|_| current) {
                     review.sending = false;
+                    self.review_shown();
                 }
                 self.say(&words::playlist_failed(&words::net_error(&e)), true);
             }
@@ -7332,6 +7352,7 @@ impl App {
         let Some((playlist, asked)) = review.answering.clone() else { return };
         review.sending = true;
         let (picks, chosen) = (review.review.picks.clone(), review.review.found());
+        self.review_shown();
         let tx = self.tx.clone();
         nori_host::spawn("nori-import-answer", move || {
             let done = (words::added_to_playlist(&playlist.name), PlaylistChange::Changed(playlist_ask(&playlist)));
@@ -9171,6 +9192,7 @@ impl App {
             Msg::Opened(id, opened) => self.opened(id, *opened),
             Msg::NetworkBack => {
                 self.retry();
+                self.albums_wanted();
                 if self.art.borrow_mut().try_failed() {
                     self.covers_moved();
                 }

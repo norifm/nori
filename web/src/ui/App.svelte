@@ -382,7 +382,8 @@
     await Promise.all([refreshLanguage(), readMotion().catch(() => {})]);
     await repairAsked();
     // Signed in here before, nori opens though its host does not answer, as on another network.
-    const before = (JSON.parse(await ask<string>("profiles")) as Profiles).saved.length > 0;
+    // An invitation needs to know the host's relay.
+    const before = !invitation && (JSON.parse(await ask<string>("profiles")) as Profiles).saved.length > 0;
     const told = await Promise.race([configReady.then(() => true), ...(before ? [new Promise<boolean>((r) => setTimeout(r, 1500, false))] : [])]);
     if (hostConfig.syncServer) await ask("sync_default", hostConfig.syncServer);
     if (!told) void configReady.then(() => hostConfig.syncServer && ask("sync_default", hostConfig.syncServer)).catch(() => {});

@@ -938,6 +938,8 @@ struct Held {
     /// The rows it names, as they were then.
     row: Entry,
     to: Option<Entry>,
+    /// Their songs stood once in that queue: the first found in the newer one is the one meant.
+    once: bool,
 }
 
 /// A mirrored queue's rows as built from `window` (the state's entries) and the pages as of `pages_rev`.
@@ -1158,26 +1160,23 @@ impl Mirrored {
         self.foreseen.iter().filter_map(|f| f.until).chain(self.asking.map(|(_, until)| until)).min()
     }
 
-    /// Row `row` of an earlier queue in the one there is now: the nearest one of its song. None while it may
-    /// still be on a page to come, or once it is not there.
+    /// Row `row` of an earlier queue in the one there is now: the nearest one of its song.
     fn row_now(&self, row: &Entry) -> Option<u32> {
-        let same = |e: &&Entry| e.id == row.id && e.source == row.source;
-        let twice = || self.before.as_ref().is_some_and(|(_, rows)| rows.iter().filter(same).count() > 1);
-        if !self.whole() && twice() {
-            return None;
-        }
-        self.pages.iter().flatten().filter(same).min_by_key(|e| e.turn.abs_diff(row.turn)).map(|e| e.index)
+        self.pages.iter().flatten().filter(|e| same_song(e, row)).min_by_key(|e| e.turn.abs_diff(row.turn)).map(|e| e.index)
     }
 
-    /// `op` with the row it names, one of a queue from before an edit, as it is now; None when it is not
-    /// known there.
-    fn renamed(&self, op: &Op, row: &Entry, to: Option<&Entry>) -> Option<Op> {
+    /// Press `h` with the row it names, one of a queue from before an edit, as it is now. None while that may
+    /// still be on a page to come, or once it is not there.
+    fn renamed(&self, h: &Held) -> Option<Op> {
+        if !h.once && !self.whole() {
+            return None;
+        }
         let rev = self.shown.as_ref()?.rev;
-        let index = self.row_now(row)?;
-        Some(match op {
+        let index = self.row_now(&h.row)?;
+        Some(match h.op {
             Op::Jump { .. } => Op::Jump { index, rev },
             Op::Remove { .. } => Op::Remove { index, rev },
-            Op::Move { .. } => Op::Move { from: index, to: self.row_now(to?)?, rev },
+            Op::Move { .. } => Op::Move { from: index, to: self.row_now(h.to.as_ref()?)?, rev },
             _ => return None,
         })
     }
@@ -1191,23 +1190,39 @@ impl Mirrored {
         let row = |index: u32| rows.iter().find(|e| e.index == index).cloned();
         let to = match op { Op::Move { to, .. } => row(to), _ => None };
         let Some(row) = row(from) else { return Some(op) };
-        let now = self.renamed(&op, &row, to.as_ref());
-        if let (Op::Remove { .. }, Some((_, rows))) = (&op, &mut self.before) {
+        let once = [Some(&row), to.as_ref()].into_iter().flatten().all(|named| rows.iter().filter(|e| same_song(e, named)).count() == 1);
+        let removes = matches!(op, Op::Remove { .. });
+        let held = Held { id, op, row, to, once };
+        let now = self.renamed(&held);
+        if let (true, Some((_, rows))) = (removes, &mut self.before) {
             rows.retain(|e| e.index != from);
             self.pages_rev += 1;
         }
         if now.is_none() {
-            self.held.push(Held { id, op, row, to });
+            self.held.push(held);
         }
         now
     }
 
-    /// The presses held whose rows are known now, and those whose never will be (None).
+    /// Song `key`'s removal taken back while it is still held: its row stands where it was. False when none is.
+    fn keeps(&mut self, key: &crate::ItemKey) -> bool {
+        let Some(at) = self.held.iter().rposition(|h| matches!(h.op, Op::Remove { .. }) && h.row.id == key.id && h.row.source == key.source) else { return false };
+        let row = self.held.remove(at).row;
+        if let Some((_, rows)) = &mut self.before {
+            let place = rows.partition_point(|e| e.turn < row.turn);
+            rows.insert(place, row);
+            self.pages_rev += 1;
+        }
+        true
+    }
+
+    /// The presses held whose rows are known now, and those whose never will be (None): the queue is whole
+    /// without them, or no more of it comes.
     fn released(&mut self) -> Vec<(u64, Option<Op>)> {
-        let over = self.before.is_none();
+        let over = self.before.is_none() && (self.whole() || self.asking.is_none() && self.wanted().is_none());
         let mut out = Vec::new();
         for h in std::mem::take(&mut self.held) {
-            match self.renamed(&h.op, &h.row, h.to.as_ref()) {
+            match self.renamed(&h) {
                 None if !over => self.held.push(h),
                 op => out.push((h.id, op)),
             }
@@ -1439,6 +1454,11 @@ impl Mirrored {
         };
         Some((mirror, rows))
     }
+}
+
+/// Whether `a` and `b` are the same song.
+fn same_song(a: &Entry, b: &Entry) -> bool {
+    a.id == b.id && a.source == b.source
 }
 
 /// A queue's pages after this device alone took out the song at list index `index`: `rows` are the others as
@@ -2787,6 +2807,11 @@ impl Remote {
         let taken = {
             let mut i = self.inner.lock();
             let Some(m) = i.active.mirror_mut().filter(|m| m.id == device) else { return false };
+            if m.keeps(&key) {
+                drop(i);
+                self.shown.changed();
+                return true;
+            }
             let Some(at) = m.taken.iter().rposition(|(s, _)| crate::Keyed::is(s, &key)) else { return false };
             m.taken.remove(at)
         };
@@ -4832,7 +4857,7 @@ impl Remote {
         }
         let mut page = None;
         let mut pressed = Vec::new();
-        let mut gone = false;
+        let mut gone = None;
         let mut liked = Vec::new();
         let next = {
             let mut i = self.inner.lock();
@@ -4873,11 +4898,8 @@ impl Remote {
                 for (press, op) in m.released() {
                     match op {
                         Some(op) => pressed.push((press, id.clone(), op)),
-                        None => gone = true,
+                        None => gone = Some(id.clone()),
                     }
-                }
-                if gone {
-                    i.refused.insert(id, Refusal::Stale);
                 }
             }
             moved
@@ -4892,7 +4914,9 @@ impl Remote {
         for (press, id, op) in pressed {
             self.clone().command(press, id, op);
         }
-        if gone {
+        // Last: a command sent takes the refusal before it away.
+        if let Some(id) = gone {
+            self.inner.lock().refused.insert(id, Refusal::Stale);
             self.shown.changed();
         }
     }
@@ -7012,6 +7036,10 @@ mod tests {
         assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None, "not known yet");
         assert!(view(&mut m).rows.iter().all(|r| r.song.id != "s250"), "gone from the rows at once");
         assert!(m.released().is_empty());
+        // Taken back before it was sent, the song stands where it was; and is taken out again.
+        assert!(m.keeps(&crate::ItemKey::own("s250")) && !m.keeps(&crate::ItemKey::own("s250")));
+        assert_eq!(view(&mut m).rows.iter().position(|r| r.song.id == "s250"), Some(250));
+        assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None);
         m.page(2, 41, entries(&fewer, 41..299));
         assert_eq!(m.released(), [(9, Some(Op::Remove { index: 249, rev: 2 }))]);
         let now = view(&mut m);
@@ -7036,7 +7064,12 @@ mod tests {
             assert_eq!(m.wanted(), Some(41));
             m.asking = Some((41, 100));
             assert_eq!(m.foreseen_until(), Some(100));
+            // A press far down waits while the page is asked for again, and no longer.
+            if ask == 0 {
+                assert_eq!(m.placed(10, Op::Jump { index: 200, rev: 3 }), None);
+            }
             assert!(m.forget(None, 100), "ask {ask}");
+            assert_eq!(m.released().len(), usize::from(ask + 1 == PAGES_LOST), "ask {ask}");
         }
         assert_eq!((view(&mut m).rows.len(), view(&mut m).rev, m.wanted()), (41, 4, None));
 

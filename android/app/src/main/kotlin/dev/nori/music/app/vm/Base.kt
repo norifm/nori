@@ -132,8 +132,9 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
     /** Waits until the device gets another network than the one it has now, or is let on it again. Asked again
      * at once, as when that network led nowhere, it rests first. */
     protected suspend fun networkReturned() {
-        kotlinx.coroutines.delay(returnedAt + RETRY_REST_MS - android.os.SystemClock.elapsedRealtime())
+        // Waited for first: the network may come while it rests.
         awaitNetwork()
+        kotlinx.coroutines.delay(returnedAt + RETRY_REST_MS - android.os.SystemClock.elapsedRealtime())
         returnedAt = android.os.SystemClock.elapsedRealtime()
     }
 
@@ -197,6 +198,9 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
  * the next [next] (a scroll back to the end).
  */
 class Pager(private val scope: CoroutineScope, private val onFailure: (Exception) -> Unit = {}) {
+    /** Reads on after a list that had ended; a page on its way stays so. */
+    fun reopen() { if (reading?.isActive != true) pages.reset() }
+
     private val pages = Pages()
     private var reading: Job? = null
 

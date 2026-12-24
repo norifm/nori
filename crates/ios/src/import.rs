@@ -256,13 +256,18 @@ fn missed(playlist: Playlist, asked: Vec<ImportAsk>) {
 #[no_mangle]
 pub extern "C" fn nori_ios_import_done() -> *mut c_char {
     nori_core::door::door(|| {
-        let Some((playlist, asked, picks)) = with_import(|i| i.answering.clone().zip(i.review.as_ref().map(|r| r.picks.clone()))).map(|((p, a), picks)| (p, a, picks)) else { return std::ptr::null_mut() };
         let Some(h) = handle() else { return std::ptr::null_mut() };
+        let Some((playlist, asked, picks)) = with_import(|i| i.review.as_ref().map(|r| r.picks.clone()).zip(i.answering.take())).map(|(picks, (p, a))| (p, a, picks)) else { return std::ptr::null_mut() };
+        let serial = with_import(|i| i.serial);
         let added = picks.iter().filter(|p| matches!(p, ImportPick::Found { .. })).count();
+        // Taken while it is sent, so a second press finds nothing to send; there again if that failed.
+        let kept = (playlist.clone(), asked.clone());
         let answered = h.playlist_import_answer(playlist, asked, picks);
-        if answered.is_ok() {
-            with_import(|i| (i.answering, i.review) = (None, None));
-        }
+        with_import(|i| match &answered {
+            _ if i.serial != serial => {}
+            Ok(()) => i.review = None,
+            Err(_) => i.answering = Some(kept),
+        });
         action(answered.map(|()| added))
     })
 }

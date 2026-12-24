@@ -24,7 +24,7 @@ use nori_time::Duration;
 
 use super::{kept_jam, note, songs_of_guest_state, GuestJam, Hosted, HostJam, JamError, Remote, Via};
 use crate::client::NetResult;
-use crate::jam_share::{GuestFetch, JamShareEvent, JamShareHeard};
+use crate::jam_share::{GuestFetch, JamShareEvent, JamShareHeard, ShareError};
 use crate::settings::ServerKind;
 use crate::transport::NetError;
 use crate::Song;
@@ -560,13 +560,16 @@ impl Remote {
                 if !me.inner.lock().hosted().is_some_and(|h| h.jam.room == heard.room.as_str()) {
                     return;
                 }
-                match me.client.start_jam_share(&me.id, me.tasks.clone(), heard.clone()).await {
-                    // Out of reach, the server has not said whether it shares: it is asked again.
-                    Err(crate::jam_share::ShareError::Failed(e)) if e.outcome() != crate::transport::Outcome::Refused => {
-                        crate::alog::info(&format!("remote: the jam's share waits for the server: {e}"));
-                    }
-                    started => break (me, started),
-                }
+                // Out of reach, the server has not said whether it shares: it is asked again. A share it may
+                // have begun is not begun twice.
+                let away = match me.client.navidrome().await {
+                    Err(ShareError::Failed(e)) if e.outcome() == crate::transport::Outcome::Offline => e,
+                    _ => match me.client.start_jam_share(&me.id, me.tasks.clone(), heard.clone()).await {
+                        Err(ShareError::Failed(e)) if e.nothing_sent() => e,
+                        started => break (me, started),
+                    },
+                };
+                crate::alog::info(&format!("remote: the jam's share waits for the server: {away}"));
                 drop(me);
                 tasks.sleep(rest).await;
                 rest = (rest * 2).min(SHARE_REST_MOST);

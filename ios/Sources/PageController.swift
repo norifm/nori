@@ -97,6 +97,8 @@ class PageController: TablePage {
         NotificationCenter.default.addObserver(self, selector: #selector(paintVisibleRows), name: .noriJam, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(downloadsChanged), name: .noriDownloads, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(networkBack), name: .noriNetworkBack, object: nil)
+        // The marks are not followed while the screen is off.
+        NotificationCenter.default.addObserver(self, selector: #selector(followDownloads), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(playlistsSynced), name: .noriPlaylists, object: nil)
         if PageController.libraryPages.contains(kind) {
             NotificationCenter.default.addObserver(self, selector: #selector(filesChanged), name: .noriDevices, object: nil)

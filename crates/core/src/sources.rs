@@ -696,7 +696,13 @@ impl Client {
     pub(crate) async fn read_soon(&self, read: Read) -> NetResult<Option<Page>> {
         use futures_util::future::{select, Either};
         use nori_tasks::Tasks;
-        let (Some(whole), Some(me)) = (self.stand_in(&read)?, self.me.upgrade()) else { return self.cached_or_fetched_merged(read).await };
+        let (Some(whole), Some(me)) = (self.stand_in(&read)?, self.me.upgrade()) else {
+            // Out of the source's reach, what the offline index holds of it is all there is.
+            return match self.cached_or_fetched_merged(read.clone()).await {
+                Err(e) if e.unserved() => self.indexed_page(&read)?.map(Some).ok_or(e),
+                answer => answer,
+            };
+        };
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         let tasks = nori_tasks::Local;
         // Its thread ends with the read.
@@ -707,7 +713,8 @@ impl Client {
             let _ = answered.send(me.cached_or_fetched_merged(read).await);
         }));
         match select(answer, tasks.sleep(SOON)).await {
-            Either::Left((Ok(answer), _)) => Ok(answer?.or(Some(whole))),
+            Either::Left((Ok(Err(e)), _)) if !e.unserved() => Err(e),
+            Either::Left((Ok(Ok(Some(answer))), _)) => Ok(Some(answer)),
             _ => Ok(Some(whole)),
         }
     }

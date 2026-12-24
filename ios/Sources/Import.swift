@@ -179,8 +179,11 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
 
     /// The songs a sync could not find answered with those chosen; back to the playlist.
     private func done() {
+        guard !sending else { return }
+        sending = true
         let name = Say.importName(review["name"] as? String)
         off({ takeAction(nori_ios_import_done()) as Result<Int, BridgeFailure> }) { [weak self] result in
+            self?.sending = false
             switch result {
             case .success(let added):
                 if added > 0 { Toast.show(Say.addedToPlaylist(name)) }
@@ -209,8 +212,14 @@ final class ImportPage: UIViewController, UITableViewDataSource, UITableViewDele
         present(ask, animated: true)
     }
 
+    /// The playlist is being made, or its songs added: one press does it.
+    private var sending = false
+
     private func create(named name: String) {
+        guard !sending else { return }
+        sending = true
         off({ name.withCString { takeAction(nori_ios_import_create($0)) } as Result<Bool, BridgeFailure> }) { [weak self] result in
+            self?.sending = false
             switch result {
             case .success:
                 Toast.show(Say.playlistCreated(name))

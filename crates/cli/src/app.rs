@@ -3623,10 +3623,12 @@ impl App {
     fn import_made(&mut self, serial: u32, made: bool) {
         self.import_sending = self.import_sending.filter(|s| *s != serial);
         let Some(at) = self.pages.iter().rposition(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)).filter(|_| made) else { return };
-        if at + 1 == self.pages.len() {
-            self.back();
-        } else {
-            self.pages.remove(at);
+        // Not as Back does, which leaves the full player first.
+        let shown = at + 1 == self.pages.len();
+        self.pages.remove(at);
+        if shown {
+            self.end_sketch();
+            self.reveal_library();
         }
         self.dirty = true;
     }

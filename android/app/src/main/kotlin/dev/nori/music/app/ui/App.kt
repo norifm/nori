@@ -746,7 +746,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("home") { HomeScreen(actions, settings) }
                     page("home/{row}") { entry ->
                         val row = entry.arguments!!.getString("row")!!
-                        if (row.startsWith("feed-") || dev.nori.music.ffi.settings.HomeRow.entries.any { it.name == row }) HomeRowScreen(row, actions)
+                        if (row.startsWith("feed-") || dev.nori.music.ffi.settings.HomeRow.entries.any { it.name == row }) HomeRowScreen(row, actions, { UnknownPage(controller, entry) })
                         else UnknownPage(controller, entry)
                     }
                     page("search") { SearchScreen(actions) }

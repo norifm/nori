@@ -1428,6 +1428,10 @@ impl Client {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
         let folders = self.folders_named();
+        // Its pages go into the index as they come: one of other folders is of neither until it is whole.
+        if self.core.index_synced() && !self.index_current() {
+            crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
+        }
         // First: a few requests, where the songs may take minutes.
         if let Err(e) = self.index_playlists().await {
             crate::alog::info(&format!("offline index: a playlist could not be kept: {e}"));

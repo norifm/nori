@@ -140,6 +140,19 @@ class Imports(private val context: Context, private val language: AppLanguage, p
     /** Row [index] takes [song], or is left out. */
     fun choose(index: Int, song: Song?) = edit { it[index] = song?.let(ImportPick::Found) ?: ImportPick.LeftOut }
 
+    private val _sending = MutableStateFlow<ImportSource?>(null)
+    /** The import whose playlist is being made, or its songs added: it is not sent twice. */
+    val sending: StateFlow<ImportSource?> = _sending.asStateFlow()
+
+    /** The import open is sent now; null when it is already, or none is open. */
+    fun sends(): ImportSource? = _state.value?.first?.takeIf { _sending.value == null }?.also { _sending.value = it }
+
+    /** Import [source] was sent: [done], it is over, unless another was opened since. */
+    fun sent(source: ImportSource, done: Boolean) {
+        _sending.value = null
+        if (done && _state.value?.first == source) close()
+    }
+
     /** The import is over (made a playlist, or given up): it stops, and its notifications go. */
     fun close() {
         job?.cancel()

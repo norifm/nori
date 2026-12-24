@@ -1492,7 +1492,9 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
             awake()
             moving = false
             clock.removeCallbacks(tick)
-            if (shows) show()
+            // Only while the service stays, for a network or the saved songs' work: else its notification goes
+            // with it, and one drawn now would be left behind.
+            if (shows && (m.isWaitingForRequirements || Nori.get(this@DownloadWorker).downloads.processingNow() != null)) show()
         }
         override fun onDownloadsPausedChanged(m: DownloadManager, paused: Boolean) = awake()
         override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = awake()

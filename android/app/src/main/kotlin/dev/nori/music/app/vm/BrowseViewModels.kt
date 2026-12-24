@@ -481,12 +481,13 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
     private var albums = Grown.empty<Album>()
     private var songs = Grown.empty<Song>()
     private val pages = Pager(viewModelScope) { e ->
-        if (_entries.value !is Load.Ready) _entries.value = Load.Failed(dev.nori.music.app.ui.say.pageFailure(e), ::again)
+        if (_entries.value !is Load.Ready) Load.Failed(dev.nori.music.app.ui.say.pageFailure(e), ::again).let { _failed.value = it; _entries.value = it }
     }
+    private val _failed = MutableStateFlow<Load.Failed?>(null)
 
-    init { retryWhenBack(_entries.map { it as? Load.Failed }, _entries, ::again) }
+    init { retryWhenBack(_failed, _entries, ::again) }
 
-    private fun again() { _entries.value = Load.Loading; loadMore() }
+    private fun again() { _failed.value = null; _entries.value = Load.Loading; loadMore() }
 
     /** Whether row [key] can be shown: a filtered shelf is handed over ([filtered]) or open already. */
     fun opens(key: String, filtered: FeedShelf?) = filtered != null || !key.endsWith("-filtered") || key == this.key
@@ -499,6 +500,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         pages.reset()
         albums = Grown.empty()
         songs = Grown.empty()
+        _failed.value = null
         _entries.value = Load.Loading
         _title.value = null
         row = if (key.startsWith("feed-")) null else HomeRow.valueOf(key)
@@ -691,13 +693,16 @@ class AlbumsViewModel(app: Application, private val handle: androidx.lifecycle.S
         val listed = _albums.value.size.coerceAtLeast(pageSize)
         val sort = _sort.value
         val filter = asked()
+        val (reversed, favorites) = _reversed.value to _favorites.value
         val page = when {
-            !libraryFilterEmpty(filter) || filter.find.isNotBlank() -> nori.library.albumsFiltered(sort, _reversed.value, _favorites.value, filter, 0, listed)
-            _favorites.value || sort !in INDEXED_ORDERS -> return
-            else -> nori.library.albumsIndexed(sort, _reversed.value, 0, listed)
+            !libraryFilterEmpty(filter) || filter.find.isNotBlank() -> nori.library.albumsFiltered(sort, reversed, favorites, filter, 0, listed)
+            favorites || sort !in INDEXED_ORDERS -> return
+            else -> nori.library.albumsIndexed(sort, reversed, 0, listed)
         }
+        // Another order or filter was picked meanwhile, whose own read is on its way.
+        if (sort != _sort.value || reversed != _reversed.value || favorites != _favorites.value || filter != asked()) return
         // As long as was asked for: the list goes on after it, though it had ended before (a first scan).
-        if (page.size == listed) pages.reset()
+        if (page.size == listed) pages.reopen()
         if (page == _albums.value.toList()) return
         if (sort == AlbumSort.ARTIST_ROWS) regroup(page, 0)
         _albums.value = Grown.empty<Album>().from(0, page)

@@ -46,10 +46,10 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     LaunchedEffect(vm) { vm.failures.collect { tell(say.pageFailure(it)) } }
     var reviewing by remember { mutableStateOf<Int?>(null) }
     var naming by remember { mutableStateOf(false) }
-    // The playlist being made: the review stays until it is, and is not sent twice.
-    var sending by remember { mutableStateOf(false) }
+    // The playlist being made: the review stays until it is.
+    val sending = vm.sending.collectAsStateWithLifecycle().value != null
     val scope = rememberCoroutineScope()
-    val send: (suspend () -> Boolean) -> Unit = { done -> if (!sending) scope.launch { sending = true; if (done()) nav.back() else sending = false } }
+    val send: (suspend () -> Boolean) -> Unit = { done -> scope.launch { if (done()) nav.back() } }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
         val name = remember(review.list, say) { say.importName(review.list) }
         val chosen = review.chosen

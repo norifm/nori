@@ -30,6 +30,7 @@ class ImportViewModel(app: Application) : NoriViewModel(app) {
     fun choose(index: Int, song: Song?) = imports.choose(index, song)
 
     val failures get() = imports.failures
+    val sending get() = imports.sending
 
     private fun load(state: ImportState?): Load<ImportReview> = when (state) {
         null, ImportState.Reading -> Load.Loading

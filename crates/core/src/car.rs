@@ -706,4 +706,17 @@ pub(crate) mod tests {
             assert!(std::time::Instant::now() < until, "the read went on");
         }
     }
+
+    /// Out of the server's reach, an album never opened here lists and plays as the offline index has it.
+    #[test]
+    fn the_index_answers_the_car_out_of_reach() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let album = crate::Album { id: "al".into(), name: "Blue".into(), song_count: 3, ..Default::default() };
+        let song = |id: &str| crate::Song { id: id.into(), title: id.into(), album_id: Some("al".into()), ..Default::default() };
+        // One of its songs is not in the index: no whole page of it.
+        crate::db::index(&mut c.core.db.lock(), &[], &[album], &[song("a"), song("b")]).unwrap();
+        fake.fail(crate::transport::FailureKind::Connect);
+        let page = block(c.browse_children("album:al".into(), 0, 100));
+        assert_eq!((page.failed, page.songs.len()), (false, 2), "{page:?}");
+    }
 }

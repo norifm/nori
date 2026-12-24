@@ -413,8 +413,13 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** [block], after which the import under review is over; failed, it stays with every song chosen. Whether it was done. */
     private suspend fun importEnds(done: String?, block: suspend () -> Unit): Boolean {
+        val sent = nori.imports.sends() ?: return false
         var ended = false
-        attempt(done) { block(); nori.imports.close(); ended = true }.join()
+        try {
+            attempt(done) { block(); ended = true }.join()
+        } finally {
+            nori.imports.sent(sent, ended)
+        }
         return ended
     }
     /**
