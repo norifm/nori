@@ -801,7 +801,6 @@
 "Offline" = "离线";
 "Offline index: %@" = "离线索引：%@";
 "Offline mode" = "离线模式";
-"Offline mode: downloads only" = "离线模式：仅限已下载";
 "Offline search" = "离线搜索";
 "Offset" = "偏移";
 "Oldest goes first. Downloads stay." = "最旧的先清除。下载保留。";

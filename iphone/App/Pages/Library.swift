@@ -24,7 +24,7 @@ struct HomePage: View {
             if Setting.offline {
                 HStack(spacing: 8) {
                     Glyph(Iconoir.cloudXmark, 18).foregroundStyle(look.soft)
-                    Text(Say.homeOffline).type(15).foregroundStyle(look.soft).lineLimit(1)
+                    Text(Say.offlineMode).type(15).foregroundStyle(look.soft).lineLimit(1)
                     Spacer(minLength: 0)
                     Button(Say.turnOff) { Setting.offline = false }.type(15, .semibold).buttonStyle(Pressed())
                 }

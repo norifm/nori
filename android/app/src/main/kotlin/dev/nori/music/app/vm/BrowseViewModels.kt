@@ -378,17 +378,17 @@ class HomeViewModel(app: Application) : NoriViewModel(app) {
     }.distinctUntilChanged().asLibraryLoad()
 
     /**
-     * Offline mode's Home: the downloads in each row's order (the core's `home_kept` reads only them then),
-     * read again as downloads finish or go, as a star or a kept playlist moves, and on a pull. Nothing here
+     * Offline mode's Home: the downloads and cached songs in each row's order (the core's `home_kept` reads only
+     * them then), read again as downloads finish or go, as songs are cached, as a star or a kept playlist moves, and on a pull. Nothing here
      * asks the server: no mixes, feed, filters or queue offer.
      */
     private fun offline(shown: List<HomeRow>, shelves: List<HomeShelf>, shapes: List<dev.nori.music.ffi.library.HomeShape>): kotlinx.coroutines.flow.Flow<HomeUi> {
         _offer.value = null
         // No mix tiles and no offer, so no colours for the first frame to wait for.
         _firstTints.value = emptyList()
-        return combine(refreshes, nori.downloads.state, nori.library.starsVersion, nori.library.playlistsVersion) { _, _, _, _ -> }
+        return combine(refreshes, nori.downloads.state, nori.cachedVersion, nori.library.starsVersion, nori.library.playlistsVersion) { _, _, _, _, _ -> }
             .mapLatest {
-                val kept = runCatching { nori.library.homeKept(shown, false) }.onFailure { dev.nori.music.NoriLog.w("home: downloads not read: ${it.message}") }.getOrNull()
+                val kept = runCatching { nori.library.homeKept(shown, false) }.onFailure { dev.nori.music.NoriLog.w("home: the songs on this device not read: ${it.message}") }.getOrNull()
                 val rows = shown.zip(shelves).mapIndexed { i, (r, shelf) -> shelfOf(r, shelf, kept?.shelves?.getOrNull(i)) }
                 HomeUi(rows, places = kept?.places.orEmpty(), shapes = shapes, offline = true)
             }

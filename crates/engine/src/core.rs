@@ -330,8 +330,9 @@ impl Library for CoreLibrary {
         let name = {
             let held = self.client.core().transfers().held();
             (held.state(id) == transfers::HeldState::Done).then(|| held.name(id))
-        }?;
-        store.downloaded(&name).map(|p| vec![p])
+        };
+        // Cached at another quality, it plays too when the stream fails.
+        name.and_then(|n| store.downloaded(&n)).or_else(|| store.peek(&self.client.core().cached_copy(id)?)).map(|p| vec![p])
     }
 
     fn forget(&mut self, id: &ItemKey) {
@@ -1147,7 +1148,7 @@ impl Measurer {
         let shelf = StoreShelf { analyses: Arc::downgrade(&analyses), store: store.clone() };
         let m = Measurer::on_shelf(analyses, Box::new(shelf), None);
         let weak = Arc::downgrade(&m);
-        store.on_whole(Box::new(move || {
+        store.on_whole(Box::new(move |_| {
             if let Some(m) = weak.upgrade() {
                 m.arrived();
             }

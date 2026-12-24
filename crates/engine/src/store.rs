@@ -230,6 +230,9 @@ impl DownloadDirs {
     }
 }
 
+/// Told the key of a streamed song that became whole ([`Store::on_whole`]).
+pub type OnWhole = Box<dyn Fn(&str) + Send + Sync>;
+
 /// The songs on disk, shared by loaders, the downloader and the measurer.
 pub struct Store {
     dir: PathBuf,
@@ -240,7 +243,7 @@ pub struct Store {
     /// [`Store::fetch_ahead`].
     pub(crate) ahead: Arc<crate::ahead::Ahead>,
     /// [`Store::on_whole`] listeners.
-    whole: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    whole: Mutex<Vec<OnWhole>>,
     me: std::sync::Weak<Store>,
 }
 
@@ -289,8 +292,8 @@ impl Store {
         }))
     }
 
-    /// Registers `told`, called (on the writing thread) whenever a streamed song becomes whole.
-    pub fn on_whole(&self, told: Box<dyn Fn() + Send + Sync>) {
+    /// Registers `told`, called (on the writing thread) with a streamed song's key whenever it becomes whole.
+    pub fn on_whole(&self, told: OnWhole) {
         self.whole.lock().push(told);
     }
 
@@ -749,9 +752,22 @@ impl Store {
             self.trim(&mut h, len);
         }
         for told in self.whole.lock().iter() {
-            told();
+            told(key);
         }
         true
+    }
+}
+
+/// The songs whole in the stream cache, for the core's offline mode and bridge.
+#[cfg(feature = "core")]
+impl nori_core::cached::StreamCache for Store {
+    fn whole(&self) -> Result<Vec<String>, nori_core::cached::StreamCacheFailure> {
+        let dir = fs::read_dir(self.dir.join(STREAM)).map_err(|e| nori_core::cached::StreamCacheFailure::Failed { detail: e.to_string() })?;
+        Ok(dir.filter_map(|e| key_of(e.ok()?.file_name().to_str()?)).collect())
+    }
+
+    fn first_held(&self, keys: Vec<String>) -> Result<Option<String>, nori_core::cached::StreamCacheFailure> {
+        Ok(keys.into_iter().find(|k| self.peek(k).is_some()))
     }
 }
 

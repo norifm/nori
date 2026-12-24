@@ -1,4 +1,4 @@
-//! Offline bridge calls over the downloads in the core's database. The policy is nori-queue's.
+//! Offline bridge calls over the songs on this device: the downloads, then the stream cache's. The policy is nori-queue's.
 
 use crate::cache_policy::Read;
 use crate::client::Client;
@@ -12,8 +12,8 @@ impl Core {
     /// Handles a network failure routed to the bridge (`OnError::Bridge`): jump to a queued download,
     /// else start a bridge, else skip or stop like any failure.
     pub fn bridge_take(&self) -> BridgeTake {
-        let next = self.bridge_next_downloaded().unwrap_or_else(|e| {
-            nori_model::alog::info(&format!("bridge: the downloads could not be read: {e}"));
+        let next = self.bridge_next_here().unwrap_or_else(|e| {
+            nori_model::alog::info(&format!("bridge: the songs on this device could not be read: {e}"));
             None
         });
         if let Some(index) = next {
@@ -21,7 +21,7 @@ impl Core {
             return BridgeTake::Jump { index };
         }
         if let Some(edit) = self.bridge_start().ok().flatten() {
-            nori_model::alog::info(&format!("bridge: bridging with {} downloads", edit.songs.len()));
+            nori_model::alog::info(&format!("bridge: bridging with {} songs", edit.songs.len()));
             self.session.bridged();
             return BridgeTake::Bridged { edit };
         }
@@ -84,11 +84,12 @@ impl Client {
 }
 
 impl Core {
-    /// Inserts downloads most similar to the current song (none already queued), parking the queue
-    /// behind them. None when no download qualifies.
+    /// Inserts songs on this device most similar to the current song (none already queued), parking the queue
+    /// behind them. None when no song qualifies.
     pub fn bridge_start(&self) -> Result<Option<QueueEdit>> {
         let (current, queued) = self.session.snapshot();
-        let pool = self.downloads(true)?;
+        let mut pool = self.downloads(true)?;
+        pool.extend(self.cached_songs()?);
         let seed = current.and_then(|id| self.session.song(&id));
         let picks = pick(seed.as_ref(), &pool, &queued, BATCH as usize, db::now_ms() as u64);
         if picks.is_empty() {
@@ -99,17 +100,23 @@ impl Core {
         Ok(self.session.edit_splice(|p| p.bridge(ids), picks))
     }
 
-    /// The first downloaded song after the current one in play order.
-    pub(crate) fn bridge_next_downloaded(&self) -> Result<Option<u32>> {
+    /// The first song after the current one in play order that is on this device.
+    pub(crate) fn bridge_next_here(&self) -> Result<Option<u32>> {
         let after: Vec<(usize, crate::ItemKey)> = self.session.playlist(|p| p.upcoming().skip(1).map(|i| (i, p.ids()[i].clone())).collect());
-        let c = self.db.lock();
-        let mut st = c.prepare_cached(concat!("SELECT 1 FROM downloads WHERE ", crate::db::of_key!(), " AND done=1"))?;
-        for (i, id) in after {
-            if st.exists(crate::db::key_params(&id))? {
-                return Ok(Some(i as u32));
+        let downloaded = {
+            let c = self.db.lock();
+            let mut st = c.prepare_cached(concat!("SELECT 1 FROM downloads WHERE ", crate::db::of_key!(), " AND done=1"))?;
+            let mut found = None;
+            for (at, (_, id)) in after.iter().enumerate() {
+                if st.exists(crate::db::key_params(id))? {
+                    found = Some(at);
+                    break;
+                }
             }
-        }
-        Ok(None)
+            found
+        };
+        let before = &after[..downloaded.unwrap_or(after.len())];
+        Ok(before.iter().find(|(_, id)| self.cached_copy(id).is_some()).or(downloaded.map(|at| &after[at])).map(|(i, _)| *i as u32))
     }
 }
 
@@ -143,7 +150,7 @@ pub(crate) mod tests {
             core.download_done(ItemKey::own(id)).unwrap();
         }
         core.session.register(vec![song("on1", "Muse", "y", false), song("on2", "Muse", "y", false)]);
-        assert_eq!(core.bridge_next_downloaded().unwrap(), None);
+        assert_eq!(core.bridge_next_here().unwrap(), None);
         let e = core.bridge_start().unwrap().unwrap();
         assert_eq!((e.at, e.seek, e.songs.len(), e.remove.len()), (0, Some(0), 2, 0));
         assert!(core.session.bridge_state().bridging);
@@ -166,6 +173,32 @@ pub(crate) mod tests {
             t => panic!("{t:?}"),
         }
         assert!(core.session.bridge_state().bridging);
+    }
+
+    /// Songs whole in the stream cache keep the music going as downloads do, at whatever quality they are.
+    #[test]
+    fn cached_songs_bridge() {
+        use crate::client::tests::client;
+        let (c, _) = client(crate::client::NetProfile { url: "h".into(), ..Default::default() });
+        c.core.session.set(["on1", "on2", "on3"].map(ItemKey::own).to_vec(), Some(0), false, None);
+        c.core.session.register(["on1", "on2", "on3", "kept"].map(|id| Song { title: id.into(), ..song(id, "Muse", "y", false) }).to_vec());
+        let shelf = std::sync::Arc::new(crate::cached::Shelf::default());
+        c.core.stream_cache_opened(shelf.clone());
+        let cache = |key: &str| {
+            shelf.0.lock().push(key.into());
+            c.core.stream_cached(key.into());
+        };
+        cache("on3:192opus");
+        assert!(matches!(c.core.bridge_take(), BridgeTake::Jump { index: 2 }), "still queued");
+        c.core.session.moved_to(2);
+        cache("kept:192opus");
+        match c.core.bridge_take() {
+            BridgeTake::Bridged { edit } => assert_eq!(edit.songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["kept"]),
+            t => panic!("{t:?}"),
+        }
+        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept:192opus", "bridging, the copy that is here plays");
+        shelf.0.lock().clear();
+        assert_eq!(c.resolve_now(&ItemKey::own("kept")).unwrap().key, "kept:0", "evicted");
     }
 
     /// The parked queue comes back when the server answers a ping, on the parked song or another network.

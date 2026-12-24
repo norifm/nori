@@ -122,30 +122,45 @@ pub fn shelf_items(shelf: &HomeShelf, page: Page, core: &crate::Core) -> Option<
     }
 }
 
-/// One finished download as offline mode's Home ranks it.
+/// One song on this device as offline mode's Home ranks it: a finished download, or one whole in the
+/// stream cache.
 struct Heard {
     song: Song,
+    /// Downloaded, so it stays; a cached song may be evicted.
+    downloaded: bool,
     /// The last time it was heard anywhere this device knows of, in milliseconds; 0 for never.
     last_ms: i64,
     plays: u32,
 }
 
 impl crate::Core {
-    /// Every finished download of the profile, newest download first, with the freshest listening this
-    /// device knows. A download's own play count and last play are the server's when it was downloaded and
+    /// Every song of the profile on this device, the newest download first and then the newest cached, with
+    /// the freshest listening this device knows. A download's own play count and last play are the server's when it was downloaded and
     /// never move after, so this device's plays (`song_stats`) and the offline index's copy of the server's
     /// counts are read beside them. Each count is the largest of the three, not their sum: a play here
     /// reaches the server and then the index, and would otherwise count twice.
-    fn downloads_heard(&self) -> crate::Result<Vec<Heard>> {
+    fn songs_here(&self) -> crate::Result<Vec<Heard>> {
+        let cached: std::collections::HashSet<_> = self.cached_songs()?.iter().map(crate::Keyed::key).collect();
+        let mut heard = self.heard_in("downloads", "i.done=1", true)?;
+        if !cached.is_empty() {
+            // One song may be cached at several qualities; a download is not cached beside it.
+            let mut left = cached;
+            heard.extend(self.heard_in("stream_cached", "1", false)?.into_iter().filter(|h| left.remove(&crate::Keyed::key(&h.song))));
+        }
+        Ok(heard)
+    }
+
+    /// The songs of `table` (`i`) that are `kept`, newest first.
+    fn heard_in(&self, table: &str, kept: &str, downloaded: bool) -> crate::Result<Vec<Heard>> {
         let c = self.db.lock();
         let sql = format!(
             concat!(
-                "SELECT coalesce(st.last_played_ms, 0), coalesce(st.plays, 0), coalesce(ix.play_count, 0), ix.played, {} FROM downloads i ",
+                "SELECT coalesce(st.last_played_ms, 0), coalesce(st.plays, 0), coalesce(ix.play_count, 0), ix.played, {} FROM {} i ",
                 "LEFT JOIN song_stats st ON st.server=i.server AND st.song_id=i.id ",
                 "LEFT JOIN items ix ON ix.server=i.server AND ix.kind=?1 AND ix.id=i.id ",
-                "WHERE i.server ", crate::db::in_profile!(), " AND i.done=1 ORDER BY i.ts DESC"
+                "WHERE i.server ", crate::db::in_profile!(), " AND {} ORDER BY i.ts DESC"
             ),
-            crate::db::items::SONG
+            crate::db::items::SONG, table, kept
         );
         let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map([crate::db::ItemKind::Song], |r| {
@@ -157,20 +172,23 @@ impl crate::Core {
                 last_ms: r.get::<_, i64>(0)?.max(played(indexed.as_deref())).max(played(song.played.as_deref())),
                 plays: count(r.get(1)?).max(count(r.get(2)?)).max(song.play_count),
                 song,
+                downloaded,
             })
         })?;
-        Ok(crate::db::decoded(rows, "downloads")?)
+        Ok(crate::db::decoded(rows, "songs on this device")?)
     }
 
     /// What `shelf` holds in offline mode, `offset` entries in: the same kinds and lengths as the server's
-    /// shelf, drawn from the finished downloads alone. Recently played and most played leave out what was
-    /// never heard, the favourites what is not starred; random is drawn once a local day, so the shelf and
+    /// shelf, drawn from the songs on this device alone. Recently played and most played leave out what was
+    /// never heard, the favourites what is not starred; the top songs end with the cached songs never heard
+    /// (fetched ahead), which no other page lists; random is drawn once a local day, so the shelf and
     /// its full view agree.
     fn downloaded_shelf(&self, heard: &[Heard], shelf: &HomeShelf, offset: u32) -> crate::Result<ShelfItems> {
         let page = |len: usize, size: u32| (offset as usize).min(len)..(offset as usize).saturating_add(size as usize).min(len);
         Ok(match shelf {
             HomeShelf::Albums { sort, size, .. } => {
-                let mut albums = downloaded_albums(heard, *sort, |a| self.starred_in(a.source.clone(), crate::Starrable::Album, &a.id, a.starred));
+                let whole = self.whole_albums(heard)?;
+                let mut albums = downloaded_albums(&whole, *sort, |a| self.starred_in(a.source.clone(), crate::Starrable::Album, &a.id, a.starred));
                 let at = page(albums.len(), *size);
                 ShelfItems::Albums { v: albums.drain(at).collect() }
             }
@@ -178,7 +196,7 @@ impl crate::Core {
                 let mut songs: Vec<&Heard> = heard.iter().collect();
                 // Only Top songs reads songs on Home; any other order stays the newest download first.
                 if sort == "playCount" {
-                    songs.retain(|h| h.plays > 0);
+                    songs.retain(|h| h.plays > 0 || !h.downloaded);
                     songs.sort_by_key(|h| std::cmp::Reverse(h.plays));
                     if !descending {
                         songs.reverse();
@@ -188,19 +206,45 @@ impl crate::Core {
                 ShelfItems::Songs { v: songs[at].iter().map(|h| h.song.clone()).collect() }
             }
             HomeShelf::Playlists { take } => {
-                let songs: Vec<Song> = heard.iter().map(|h| h.song.clone()).collect();
+                let songs: Vec<Song> = heard.iter().filter(|h| h.downloaded).map(|h| h.song.clone()).collect();
                 let kept = self.downloaded_playlists(&songs)?;
                 let mut v = self.home_playlists(kept, offset.saturating_add(*take));
                 ShelfItems::Playlists { v: v.split_off((offset as usize).min(v.len())) }
             }
         })
     }
+
+    /// `heard` without the cached songs of an album this device holds only in part: such an album would
+    /// look ready to play. One with a download stays with all its songs here, as the downloads show it.
+    fn whole_albums<'a>(&self, heard: &'a [Heard]) -> crate::Result<Vec<&'a Heard>> {
+        type Key<'a> = (Option<&'a str>, &'a str);
+        fn album(h: &Heard) -> Option<Key<'_>> {
+            Some((h.song.source.as_deref(), h.song.album_id.as_deref()?))
+        }
+        // Each album's songs here, and whether one is a download.
+        let mut of = std::collections::HashMap::<Key<'a>, (u32, bool)>::new();
+        for h in heard {
+            let Some(key) = album(h) else { continue };
+            let at = of.entry(key).or_default();
+            at.0 += 1;
+            at.1 |= h.downloaded;
+        }
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(concat!("SELECT 1 FROM items WHERE ", crate::db::of_key!(), " AND kind=?3 AND song_count BETWEEN 1 AND ?4"))?;
+        let mut shown = std::collections::HashSet::new();
+        for ((source, id), (songs, downloaded)) in of {
+            if downloaded || st.exists(rusqlite::params![source, id, crate::db::ItemKind::Album, songs])? {
+                shown.insert((source, id));
+            }
+        }
+        Ok(heard.iter().filter(|h| h.downloaded || album(h).is_some_and(|a| shown.contains(&a))).collect())
+    }
 }
 
-/// The downloaded albums (`downloaded_library`'s, newest download first) in `sort`'s order, as an album
+/// The albums on this device (`downloaded_library`'s, newest download first) in `sort`'s order, as an album
 /// list of the server's would hold them: recently played by the last song heard, most played by the plays
 /// of all its songs, newest by when the server first saw it, favourites (`starred`) in download order.
-fn downloaded_albums(heard: &[Heard], sort: crate::browse::AlbumSort, starred: impl Fn(&Album) -> bool) -> Vec<Album> {
+fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: impl Fn(&Album) -> bool) -> Vec<Album> {
     use crate::browse::AlbumSort;
     use std::cmp::Reverse;
     let mut albums = crate::library::downloaded_library(heard.iter().map(|h| h.song.clone()).collect()).albums;
@@ -258,7 +302,7 @@ impl Client {
     /// keeps. Nothing is asked of the server: the stored favourites are handed to the mixes and the
     /// period's missing mixes drawn from the index, so it all comes at once. A profile of several sources
     /// has one Home: its rows across every source, the feeds of those that have their own Home woven in.
-    /// In offline mode ([`Client::offline_mode`]), the rows from the downloads alone.
+    /// In offline mode ([`Client::offline_mode`]), the rows from the songs on this device alone.
     pub fn home_kept(&self, rows: Vec<HomeRow>, mixes: bool) -> NetResult<HomeKept> {
         if self.offline_mode() {
             return self.home_downloaded(rows);
@@ -285,23 +329,17 @@ impl Client {
         Ok(HomeKept { mixes, feed, shelves, places, offer: self.queue_offer_kept(false, None)? })
     }
 
-    /// Whether offline mode is on: Home shows only the downloads ([`Client::home_kept`]) and nothing of it
+    /// Whether offline mode is on: Home shows only what is on this device ([`Client::home_kept`]) and nothing of it
     /// asks the server, so a client skips its refreshes, the mixes, the sources' feeds and the queue offer.
     pub fn offline_mode(&self) -> bool {
         self.core.session.settings.in_effect(|p| p.offline_mode)
     }
 
-    /// Whether the devices panel offers offline mode's switch: once this device holds a finished download,
-    /// and while the mode is on, so it can always be turned off where it was turned on.
-    pub fn offline_mode_offered(&self) -> bool {
-        self.offline_mode() || self.core.download_counts().done > 0
-    }
-
-    /// Page `offset` entries into `row`'s full view in offline mode, from the downloads, in the shelf's
+    /// Page `offset` entries into `row`'s full view in offline mode, from the songs on this device, in the shelf's
     /// order and pages (`browse::home_row_page`); None past its end.
     pub fn home_row_downloaded(&self, row: HomeRow, offset: u32) -> NetResult<Option<ShelfItems>> {
         let Some(shelf) = crate::browse::home_row_page(row, offset) else { return Ok(None) };
-        Ok(Some(self.core.downloaded_shelf(&self.core.downloads_heard()?, &shelf, offset)?))
+        Ok(Some(self.core.downloaded_shelf(&self.core.songs_here()?, &shelf, offset)?))
     }
 
     /// The server's answer to `read` when it differs from the page kept for it; None when it is the same,
@@ -319,10 +357,10 @@ impl Client {
 }
 
 impl Client {
-    /// Home in offline mode: `rows` from the finished downloads, whatever the profile's sources are. No
+    /// Home in offline mode: `rows` from the songs on this device, whatever the profile's sources are. No
     /// mixes (an index draw would stream), no feed (a service's own), no queue offer (the server's).
     fn home_downloaded(&self, rows: Vec<HomeRow>) -> NetResult<HomeKept> {
-        let heard = self.core.downloads_heard()?;
+        let heard = self.core.songs_here()?;
         let shelves = home_shelves(rows).iter().map(|shelf| self.core.downloaded_shelf(&heard, shelf, 0).map(Some)).collect::<crate::Result<Vec<_>>>()?;
         let places = home_woven(&shelves, &[]);
         Ok(HomeKept { mixes: Vec::new(), feed: None, shelves, places, offer: None })
@@ -492,9 +530,7 @@ mod tests {
             song("p1", "pending", "2024-01-01T00:00:00Z", 50, Some("2024-02-01T00:00:00Z")),
         ];
         c.core.download_queue(songs.clone()).unwrap();
-        assert!(!c.offline_mode_offered(), "nothing downloaded yet: the devices panel has no switch");
         c.core.download_settle(["o1", "l1", "n1"].map(crate::ItemKey::own).to_vec(), vec![true; 3]).unwrap();
-        assert!(c.offline_mode_offered(), "downloaded: the switch is offered");
         for (at, id) in ["o1", "l1", "n1", "p1"].iter().enumerate() {
             c.core.db.lock().execute("UPDATE downloads SET ts=?1 WHERE id=?2", rusqlite::params![at as i64 + 1, id]).unwrap();
         }
@@ -530,6 +566,40 @@ mod tests {
 
         offline(false);
         assert_eq!(c.home_kept(vec![HomeRow::Newest], false).unwrap().shelves[0], None, "off, Home is the server's again");
+    }
+
+    /// Songs whole in the stream cache stand beside the downloads in offline mode: each among the songs, an
+    /// album once all of it is on this device, and gone as soon as the cache evicts them.
+    #[test]
+    fn offline_mode_shows_cached_songs() {
+        let (c, _) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let song = |id: &str, album: &str, plays: u32| Song { id: id.into(), title: id.into(), album: album.into(), album_id: Some(album.into()), play_count: plays, ..Default::default() };
+        let songs = [song("d1", "half", 3), song("d2", "half", 0), song("w1", "whole", 5), song("w2", "whole", 0), song("p1", "part", 9), song("b1", "both", 0), song("b2", "both", 0)];
+        let album = |id: &str, n: u32| Album { id: id.into(), name: id.into(), song_count: n, ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &[], &[album("half", 2), album("whole", 2), album("part", 12), album("both", 2)], &songs).unwrap();
+        c.core.download_queue(vec![songs[0].clone(), songs[5].clone()]).unwrap();
+        c.core.download_settle(["d1", "b1"].map(crate::ItemKey::own).to_vec(), vec![true; 2]).unwrap();
+        let shelf = std::sync::Arc::new(crate::cached::Shelf::default());
+        *shelf.0.lock() = ["w1:0", "w2:192opus", "p1:0", "b2:0", "d1:0"].map(String::from).to_vec();
+        c.core.stream_cache_opened(shelf.clone());
+        c.core.session.settings.open("").unwrap();
+        c.core.session.settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });
+        let home = || {
+            let kept = c.home_kept(vec![HomeRow::Newest, HomeRow::TopSongs], false).unwrap();
+            let Some(ShelfItems::Songs { v: top }) = &kept.shelves[1] else { panic!("{:?}", kept.shelves[1]) };
+            let mut shown = albums(&kept.shelves[0]);
+            shown.sort();
+            (shown, top.iter().map(|s| s.id.clone()).collect::<Vec<_>>())
+        };
+        let (shown, mut top) = home();
+        assert_eq!(shown, ["both", "half", "whole"], "one of twelve songs is no album; a download's stays as it was");
+        assert_eq!(top[..3], ["p1", "w1", "d1"], "the most played, downloaded and cached together");
+        top.sort();
+        assert_eq!(top, ["b2", "d1", "p1", "w1", "w2"], "then the cached never heard; a download never heard is on its own page");
+
+        shelf.0.lock().retain(|k| !k.starts_with('w'));
+        let (shown, top) = home();
+        assert_eq!((shown, top), (vec!["both".to_string(), "half".into()], vec!["p1".to_string(), "d1".into(), "b2".into()]), "evicted");
     }
 
     #[test]

@@ -175,9 +175,10 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 28] = [
+const SERVER_TABLES: [&str; 29] = [
     "items", "cache", "kv", "queue_songs", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
     "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists", "copy_matches", "copy_rows",
+    "stream_cached",
 ];
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
@@ -215,6 +216,7 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     upgrade::downloads(&c)?;
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
+    c.execute_batch(items::STREAM_CACHED)?;
     add_metadata_columns(&c)?;
     add_download_columns(&c)?;
     // Older downloads acquire `named` above. Only pre-1.3 names can collide across profiles.

@@ -1711,7 +1711,6 @@ class Say(private val r: Resources) {
         is dev.nori.music.ffi.JamCall.Song -> call.request?.let { r.getString(R.string.jam_accept) }
     }
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
-    val homeOffline: String get() = r.getString(R.string.home_offline)
     val homeOfflineOff: String get() = r.getString(R.string.home_offline_off)
     val offlineMode: String get() = r.getString(R.string.settings_offline_mode)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)

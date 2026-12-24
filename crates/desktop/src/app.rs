@@ -8780,8 +8780,6 @@ impl App {
             None => {
                 self.work.stop();
                 ui.set_working(false);
-                // The downloads settled: the devices panel may offer offline mode now.
-                self.devices_shown();
             }
         }
         if let Some(top) = &self.top {
@@ -10230,7 +10228,6 @@ impl App {
         let prefs = self.root.app.settings.current().unwrap_or_default();
         ui.set_can_pair(prefs.sync);
         ui.set_offline_label(crate::i18n_gen::tr("Offline mode").into());
-        ui.set_offline_status(crate::i18n_gen::tr("Offline mode: downloads only").into());
         ui.set_offline_off(crate::i18n_gen::tr("Turn off").into());
         if ui.get_offline_mode() != prefs.offline_mode {
             ui.set_offline_mode(prefs.offline_mode);
@@ -18763,7 +18760,6 @@ pub(crate) mod tests {
         ui.set_offline_offered(true);
         ui.global::<crate::Chrome>().set_top_w(1200.);
         ui.set_offline_label("Offline mode".into());
-        ui.set_offline_status("Offline mode: downloads only".into());
         ui.set_offline_off("Turn off".into());
         let weak = ui.as_weak();
         ui.on_setting_toggled(move |name, on| {

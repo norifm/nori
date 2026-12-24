@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, dl_quality TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
+/// The songs whole in the platform's stream cache: their columns as in `items`, when each became whole, and
+/// the cache key each copy is under. The cache evicts by itself, so a row alone does not mean it is there.
+pub(crate) const STREAM_CACHED: &str = "
+CREATE TABLE IF NOT EXISTS stream_cached(server TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, ts INTEGER NOT NULL,
+  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
+  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, PRIMARY KEY(server, id, key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS stream_cached_key ON stream_cached(key);
+";
+
 pub const COPY_VIEW: &str = "index.copy_view";
 
 /// Only these song fields affect OneItem::same and file_ending. Updating a play count,
@@ -129,6 +140,20 @@ pub fn download_params(song: &Song, ts: i64, quality: Option<&str>) -> Vec<Value
     let mut p = vec![Value::Text(song.id.clone()), Value::Integer(ts), song.source.clone().map_or(Value::Null, Value::Text)];
     p.extend(song.values());
     p.push(quality.map_or(Value::Null, |q| Value::Text(q.into())));
+    p
+}
+
+/// The statement that notes a song whole in the stream cache, replacing what was noted of that copy: id ?1,
+/// its cache key ?2, when ?3, its source ?4 (NULL: the connection's own), then the song's columns.
+pub fn add_cached_sql() -> String {
+    let marks = (0..Song::COLUMNS.len()).map(|k| format!("?{}", k + 5)).collect::<Vec<_>>().join(", ");
+    format!("INSERT OR REPLACE INTO stream_cached(server, id, key, ts, {}) VALUES(coalesce(?4, sid()), ?1, ?2, ?3, {marks})", Song::COLUMNS.join(", "))
+}
+
+/// [`add_cached_sql`]'s parameters for `song`, whole under `key` since `ts`.
+pub fn cached_params(song: &Song, key: &str, ts: i64) -> Vec<Value> {
+    let mut p = vec![Value::Text(song.id.clone()), Value::Text(key.into()), Value::Integer(ts), song.source.clone().map_or(Value::Null, Value::Text)];
+    p.extend(song.values());
     p
 }
 

@@ -692,7 +692,6 @@ extension Now {
             sleepAt = (sleep["left"] as? NSNumber).map { Date(timeIntervalSinceNow: $0.doubleValue / 1000) }
             sleepEnds = sleep["end"] as? Bool ?? false
         }
-        offline = d["offline"] as? Bool ?? false
         system = d["system"] as? Bool ?? false
         buffering = d["buffering"] as? Bool ?? false
         stamp = Date()
