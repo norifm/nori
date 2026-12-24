@@ -121,6 +121,11 @@ fn run() -> Result<(), String> {
             given if app::takes_link(given) => link = Some(a),
             // A link of a kind a newer nori takes: the app opens without it.
             given if given.starts_with("nori:") => {}
+            // Asked for, so no error: one opens a dialog where there is no terminal (`unopened`), and a script waits on it.
+            "--help" => {
+                println!("{}", usage());
+                return Ok(());
+            }
             _ => return Err(usage()),
         }
     }
