@@ -80,12 +80,15 @@
 "Add to playlist" = "Añadir a playlist";
 "Add to queue" = "Añadir a la cola";
 "Added" = "Añadido";
+"Added by %@" = "Añadida por %@";
+"Added by you" = "Añadido por ti";
 "Added to %@" = "Añadida a %@";
 "Added to queue" = "Añadida a la cola";
 "Address (optional)" = "Dirección (opcional)";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "Dirección: vacía para ListenBrainz; Maloja, Koito: su dirección de API de ListenBrainz.";
 "Adjusted automatically by %1$+d ms" = "Ajustada automáticamente en %1$+d ms";
 "Adjusted by you: %1$+d ms" = "Ajustada por ti: %1$+d ms";
+"Admin" = "Admin";
 "Advanced" = "Avanzado";
 "After %lld songs" = "Tras %lld canciones";
 "Album" = "Álbum";
@@ -113,6 +116,7 @@
 "At least %@" = "Mínimo %@";
 "At most %@" = "Máximo %@";
 "Audio channel" = "Canal de audio";
+"Audio output" = "Salida de audio";
 "Australian Dollar" = "Dólar australiano";
 "Auth key" = "Clave de acceso";
 "AutoEQ curves" = "Curvas de AutoEQ";
@@ -140,6 +144,7 @@
 "Canadian Dollar" = "Dólar canadiense";
 "Cancel" = "Cancelar";
 "Card and receipts" = "Tarjeta y recibos";
+"Casting" = "Transmitiendo";
 "Check the sync server’s auth key." = "Revisa la clave de acceso del servidor.";
 "Checked against the singing: can't tell" = "Comparada con el canto: no se sabe";
 "Checked against the singing: does not fit" = "Comparada con el canto: no encaja";
@@ -253,6 +258,7 @@
 "Edit" = "Editar";
 "Edit playlist" = "Editar playlist";
 "Effects" = "Efectos";
+"End" = "Terminar";
 "End of track" = "Fin de la canción";
 "End-to-end encrypted" = "Cifrado de extremo a extremo";
 "Ends %@" = "Termina el %@";
@@ -328,6 +334,7 @@
 "Hold a row to move it" = "Mantén una fila para moverla";
 "Home" = "Inicio";
 "Home rows" = "Filas de Inicio";
+"Host" = "Anfitrión";
 "Hosting a Jam needs a sync server. Turn it on under Your devices." = "Para crear un Jam hace falta un servidor de sincronización. Actívalo en Tus dispositivos.";
 "Icon" = "Icono";
 "Id" = "ID";
@@ -357,6 +364,7 @@
 "Join" = "Unirse";
 "Join %@’s devices?" = "¿Unirte a los dispositivos de %@?";
 "Join a Jam" = "Unirse a una Jam";
+"Join a Jam…" = "Unirse a una Jam…";
 "Joining…" = "Uniéndote…";
 "Keep" = "Conservar";
 "Keep albums gapless" = "Álbumes sin pausas";
@@ -397,6 +405,7 @@
 "Listening stats" = "Estadísticas de escucha";
 "Lists and search" = "Listas y búsqueda";
 "Live" = "En directo";
+"Loading" = "Cargando";
 "Local files" = "Archivos locales";
 "Long tracks" = "Canciones largas";
 "Longest" = "Más largas";
@@ -435,6 +444,7 @@
 "Move to group" = "Mover a un grupo";
 "Move up" = "Subir";
 "MusicBrainz" = "MusicBrainz";
+"Mute Jam on this device" = "Silenciar la Jam en este dispositivo";
 "My playlists" = "Mis playlists";
 "Name" = "Nombre";
 "Name: value" = "Nombre: valor";
@@ -442,6 +452,7 @@
 "Navidrome and other servers" = "Navidrome y otros servidores";
 "Navidrome counts plays from when it was updated to 0.59, without skips or time listened." = "Navidrome cuenta las reproducciones desde que se actualizó a 0.59, sin saltos ni tiempo escuchado.";
 "Navidrome, octo-fiesta or any Subsonic server" = "Navidrome, octo-fiesta o cualquier servidor Subsonic";
+"Nearby" = "Cerca";
 "Needs Last.fm Pro" = "Requiere Last.fm Pro";
 "Network" = "Red";
 "Never played" = "Nunca escuchado";
@@ -464,6 +475,7 @@
 "No group" = "Sin grupo";
 "No license text to reproduce." = "No hay texto de licencia que mostrar.";
 "No limit" = "Sin límite";
+"No lyrics" = "Sin letra";
 "No lyrics for this song" = "No hay letra para esta canción";
 "No mixing" = "Sin mezcla";
 "No one yet" = "Nadie aún";
@@ -549,10 +561,13 @@
 "Paste the invite link" = "Pega el enlace de invitación";
 "Path" = "Ruta";
 "Pause" = "Pausa";
+"Pause on this device" = "Pausar en este dispositivo";
 "Paused by %@" = "En pausa por %@";
+"Paused by host" = "En pausa por el anfitrión";
 "Paused here · Jam still playing" = "En pausa aquí · La Jam sigue sonando";
 "Paused in the background" = "En pausa en segundo plano";
 "Peak" = "Campana";
+"People" = "Personas";
 "Phone speaker" = "Altavoz del teléfono";
 "Play" = "Reproducir";
 "Play downloads when offline" = "Sin conexión, usar descargas";
@@ -561,9 +576,12 @@
 "Playback" = "Reproducción";
 "Played" = "Escuchado";
 "Playing Here" = "Sonando aquí";
+"Playing downloads until you’re online" = "Reproduciendo descargas hasta que vuelva la conexión";
 "Playing next" = "A continuación";
 "Playing now" = "Sonando ahora";
+"Playing on" = "Sonando en";
 "Playing on %@" = "Sonando en %@";
+"Playing there" = "Sonando allí";
 "Playlist" = "Playlist";
 "Playlist or album link" = "Enlace de playlist o álbum";
 "Playlist saved" = "Playlist guardada";
@@ -598,6 +616,7 @@
 "Refresh it in AltStore. Your music and settings stay." = "Actualízala en AltStore. Tu música y tus ajustes se quedan.";
 "Refresh list" = "Actualizar lista";
 "Refresh the offline index" = "Actualizar el índice sin conexión";
+"Rejoin live Jam" = "Volver al Jam en vivo";
 "Release type" = "Tipo de lanzamiento";
 "Remember sound per device" = "Recordar el sonido por dispositivo";
 "Remixes" = "Remixes";
@@ -670,6 +689,7 @@
 "Shares artist and song names" = "Comparte artistas y títulos de canciones";
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "Comparte el registro de la app del último día, lo que suena y los ajustes que cambiaste, para adjuntarlo a una incidencia";
 "Show all" = "Ver todo";
+"Show current song" = "Mostrar canción actual";
 "Show profiles" = "Mostrar perfiles";
 "Show sources" = "Mostrar fuentes";
 "Show this iPod’s code" = "Mostrar el código de este iPhone";
@@ -692,6 +712,8 @@
 "Skipped here" = "Omitida aquí";
 "Skips" = "Saltos";
 "Sleep timer" = "Temporizador";
+"Sleep · %lld min" = "Dormir · %lld min";
+"Sleep · end of track" = "Dormir · al final de la canción";
 "Small speakers" = "Altavoces pequeños";
 "Smart" = "Inteligentes";
 "Smart playlist" = "Playlist inteligente";
@@ -828,6 +850,7 @@
 "This iPod" = "Este iPhone";
 "This isn’t a .p12 certificate with its key." = "No es un certificado .p12 con su clave.";
 "This isn’t a nori pairing code." = "Esto no es un código de vinculación de nori.";
+"This library can’t play for guests" = "Esta biblioteca no suena para invitados";
 "This playlist changed. Reopen it and try again." = "Esta playlist cambió. Vuelve a abrirla e inténtalo de nuevo.";
 "This playlist has rules within rules, which this editor can’t show." = "Esta playlist tiene reglas dentro de reglas, que este editor no puede mostrar.";
 "This playlist is read-only for your account." = "Esta playlist es de solo lectura para tu cuenta.";
@@ -846,6 +869,7 @@
 "This song could not be played." = "No se pudo reproducir esta canción.";
 "This song’s audio is unsupported or damaged." = "El audio de esta canción no es compatible o está dañado.";
 "This user is not allowed to do that." = "Este usuario no tiene permiso para hacer eso.";
+"Through %@" = "A través de %@";
 "Thursdays" = "los jueves";
 "Title" = "Título";
 "To pair, turn on “Use a sync server”." = "Para vincular, activa «Usar un servidor de sincronización».";
@@ -878,6 +902,7 @@
 "Under the hood" = "Bajo el capó";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar favorito";
+"Unmute Jam on this device" = "Activar el sonido de la Jam en este dispositivo";
 "Unpair" = "Desvincular";
 "Unpair %@?" = "¿Desvincular %@?";
 "Unpair this device" = "Desvincular este dispositivo";
@@ -940,6 +965,7 @@
 "You have the latest version (%@)" = "Tienes la última versión (%@)";
 "You keep coming back every week, and that already means a lot. Chipping in is up to you." = "Vuelves cada semana, y eso ya significa mucho. Si quieres echar una mano, genial; si no, también.";
 "You left the Jam" = "Saliste de la Jam";
+"You · %@" = "Tú · %@";
 "You're offline" = "Estás sin conexión";
 "Your Jam" = "Tu Jam";
 "Your devices" = "Tus dispositivos";

@@ -80,12 +80,15 @@
 "Add to playlist" = "添加到歌单";
 "Add to queue" = "添加到播放队列";
 "Added" = "添加时间";
+"Added by %@" = "由 %@ 添加";
+"Added by you" = "由你添加";
 "Added to %@" = "已添加到 %@";
 "Added to queue" = "已添加到播放队列";
 "Address (optional)" = "地址（可选）";
 "Address: empty for ListenBrainz; Maloja, Koito: their ListenBrainz API address." = "地址：ListenBrainz 留空；Maloja、Koito：填其 ListenBrainz API 地址。";
 "Adjusted automatically by %1$+d ms" = "已自动调整 %1$+d ms";
 "Adjusted by you: %1$+d ms" = "由你调整：%1$+d ms";
+"Admin" = "管理员";
 "Advanced" = "高级";
 "After %lld songs" = "%lld 首歌后";
 "Album" = "专辑";
@@ -113,6 +116,7 @@
 "At least %@" = "至少 %@";
 "At most %@" = "最多 %@";
 "Audio channel" = "声道";
+"Audio output" = "音频输出";
 "Australian Dollar" = "澳元";
 "Auth key" = "访问密钥";
 "AutoEQ curves" = "AutoEQ 曲线";
@@ -140,6 +144,7 @@
 "Canadian Dollar" = "加元";
 "Cancel" = "取消";
 "Card and receipts" = "银行卡和收据";
+"Casting" = "投放中";
 "Check the sync server’s auth key." = "请检查同步服务器的访问密钥。";
 "Checked against the singing: can't tell" = "已与演唱核对：无法判断";
 "Checked against the singing: does not fit" = "已与演唱核对：不匹配";
@@ -253,6 +258,7 @@
 "Edit" = "编辑";
 "Edit playlist" = "编辑歌单";
 "Effects" = "音效";
+"End" = "结束";
 "End of track" = "本曲结束时";
 "End-to-end encrypted" = "端到端加密";
 "Ends %@" = "%@ 结束";
@@ -328,6 +334,7 @@
 "Hold a row to move it" = "长按一行即可移动";
 "Home" = "首页";
 "Home rows" = "首页分区";
+"Host" = "主持人";
 "Hosting a Jam needs a sync server. Turn it on under Your devices." = "发起 Jam 需要同步服务器。请在“你的设备”中开启。";
 "Icon" = "图标";
 "Id" = "ID";
@@ -357,6 +364,7 @@
 "Join" = "加入";
 "Join %@’s devices?" = "要加入 %@ 的设备组吗？";
 "Join a Jam" = "加入 Jam";
+"Join a Jam…" = "加入 Jam…";
 "Joining…" = "正在加入…";
 "Keep" = "保留";
 "Keep albums gapless" = "专辑无缝播放";
@@ -397,6 +405,7 @@
 "Listening stats" = "收听统计";
 "Lists and search" = "列表和搜索";
 "Live" = "直播";
+"Loading" = "正在加载";
 "Local files" = "本地文件";
 "Long tracks" = "长曲目";
 "Longest" = "最长";
@@ -435,6 +444,7 @@
 "Move to group" = "移到群组";
 "Move up" = "上移";
 "MusicBrainz" = "MusicBrainz";
+"Mute Jam on this device" = "在此设备上静音 Jam";
 "My playlists" = "我的歌单";
 "Name" = "名称";
 "Name: value" = "名称: 值";
@@ -442,6 +452,7 @@
 "Navidrome and other servers" = "Navidrome 等服务器";
 "Navidrome counts plays from when it was updated to 0.59, without skips or time listened." = "Navidrome 从更新到 0.59 时开始计数，不含跳过次数和收听时长。";
 "Navidrome, octo-fiesta or any Subsonic server" = "Navidrome、octo-fiesta 或任意 Subsonic 服务器";
+"Nearby" = "附近";
 "Needs Last.fm Pro" = "需要 Last.fm Pro";
 "Network" = "网络";
 "Never played" = "从未播放";
@@ -464,6 +475,7 @@
 "No group" = "不分组";
 "No license text to reproduce." = "没有需要展示的许可证文本。";
 "No limit" = "不限";
+"No lyrics" = "暂无歌词";
 "No lyrics for this song" = "这首歌没有歌词";
 "No mixing" = "不混音";
 "No one yet" = "还没有人";
@@ -549,10 +561,13 @@
 "Paste the invite link" = "粘贴邀请链接";
 "Path" = "路径";
 "Pause" = "暂停";
+"Pause on this device" = "在此设备上暂停";
 "Paused by %@" = "%@ 已暂停播放";
+"Paused by host" = "主持人已暂停";
 "Paused here · Jam still playing" = "此处已暂停 · Jam 仍在播放";
 "Paused in the background" = "后台已暂停";
 "Peak" = "峰值";
+"People" = "成员";
 "Phone speaker" = "手机扬声器";
 "Play" = "播放";
 "Play downloads when offline" = "离线时播放已下载";
@@ -561,9 +576,12 @@
 "Playback" = "播放";
 "Played" = "播放";
 "Playing Here" = "正在此处播放";
+"Playing downloads until you’re online" = "联网前先播放已下载的歌曲";
 "Playing next" = "下一首播放";
 "Playing now" = "正在播放";
+"Playing on" = "播放设备";
 "Playing on %@" = "正在 %@ 上播放";
+"Playing there" = "在那里播放";
 "Playlist" = "歌单";
 "Playlist or album link" = "歌单或专辑链接";
 "Playlist saved" = "歌单已保存";
@@ -598,6 +616,7 @@
 "Refresh it in AltStore. Your music and settings stay." = "请在 AltStore 中刷新。你的音乐和设置会保留。";
 "Refresh list" = "刷新列表";
 "Refresh the offline index" = "刷新离线索引";
+"Rejoin live Jam" = "重新加入实时 Jam";
 "Release type" = "发行类型";
 "Remember sound per device" = "按设备记住音效";
 "Remixes" = "混音版";
@@ -670,6 +689,7 @@
 "Shares artist and song names" = "会分享艺人和歌名";
 "Shares the app's log of the last day, what is playing and the settings you changed, to attach to an issue" = "分享应用最近一天的日志、正在播放的内容和你更改过的设置，以附到问题报告中";
 "Show all" = "显示全部";
+"Show current song" = "显示当前歌曲";
 "Show profiles" = "显示档案";
 "Show sources" = "显示来源";
 "Show this iPod’s code" = "显示此 iPhone 的配对码";
@@ -692,6 +712,8 @@
 "Skipped here" = "已在此跳过";
 "Skips" = "跳过次数";
 "Sleep timer" = "睡眠定时";
+"Sleep · %lld min" = "睡眠 · %lld 分钟";
+"Sleep · end of track" = "睡眠 · 本曲结束";
 "Small speakers" = "小音箱";
 "Smart" = "智能";
 "Smart playlist" = "智能歌单";
@@ -828,6 +850,7 @@
 "This iPod" = "此 iPhone";
 "This isn’t a .p12 certificate with its key." = "这不是包含密钥的 .p12 证书。";
 "This isn’t a nori pairing code." = "这不是 nori 配对码。";
+"This library can’t play for guests" = "此音乐库无法为客人播放";
 "This playlist changed. Reopen it and try again." = "歌单已更改。请重新打开歌单后再试。";
 "This playlist has rules within rules, which this editor can’t show." = "此歌单含有嵌套规则，此编辑器无法显示。";
 "This playlist is read-only for your account." = "此歌单对你的账户只读。";
@@ -846,6 +869,7 @@
 "This song could not be played." = "无法播放这首歌。";
 "This song’s audio is unsupported or damaged." = "这首歌的音频不受支持或已损坏。";
 "This user is not allowed to do that." = "此用户无权执行该操作。";
+"Through %@" = "通过 %@";
 "Thursdays" = "周四";
 "Title" = "标题";
 "To pair, turn on “Use a sync server”." = "请开启“使用同步服务器”以进行配对。";
@@ -878,6 +902,7 @@
 "Under the hood" = "底层";
 "Undo" = "撤销";
 "Unfavorite" = "取消收藏";
+"Unmute Jam on this device" = "在此设备上取消静音 Jam";
 "Unpair" = "取消配对";
 "Unpair %@?" = "要取消与 %@ 的配对吗？";
 "Unpair this device" = "取消配对此设备";
@@ -940,6 +965,7 @@
 "You have the latest version (%@)" = "已是最新版本（%@）";
 "You keep coming back every week, and that already means a lot. Chipping in is up to you." = "你每周都回来，对我们来说已经很珍贵了。想不想支持一下，都随你。";
 "You left the Jam" = "你已离开 Jam";
+"You · %@" = "你 · %@";
 "You're offline" = "你已离线";
 "Your Jam" = "你的 Jam";
 "Your devices" = "你的设备";

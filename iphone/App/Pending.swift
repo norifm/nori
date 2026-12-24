@@ -3,107 +3,6 @@ import SwiftUI
 // Temporary stand-in declarations for screens and subsystems added in later PRs of this stack.
 // Each following PR removes its section; the final PR removes this file.
 
-// MARK: - Player (next PR)
-
-@MainActor
-@Observable
-final class PlayerSheet {
-    static let shared = PlayerSheet()
-    let progress = Mover(0)
-    var miniCover = CGRect.zero
-    var miniTop: CGFloat = 0
-    var screen = CGSize(width: 390, height: 844)
-    var isOpen = false
-    var stands: Bool { isOpen }
-    var shown: Bool { isOpen }
-    var coverInFlight: Bool { false }
-    func open() { isOpen = true }
-    func close() { isOpen = false }
-    func drag(_ d: CGFloat) {}
-    func release(_ velocity: CGFloat) {}
-}
-
-struct PlayerLayer: View {
-    let push: (Route) -> Void
-    var body: some View { EmptyView() }
-}
-
-enum Player { enum Panel { case art, lyrics, queue } }
-
-@Observable
-final class PanelAsked {
-    static let shared = PanelAsked()
-    var panel: Player.Panel?
-}
-
-struct SleevePlace: Equatable {
-    static let rise = Space.titleRise + 98
-    var rect: CGRect
-    var across = false
-    var side: CGFloat { max(rect.width, rect.height) }
-}
-
-final class SleevePicture {
-    static let px = 1200
-    let cover: String
-    let sharp: Image
-    init(_ cover: String, _ image: UIImage) { (self.cover, self.sharp) = (cover, Image(uiImage: image)) }
-    func soft(_ band: [Float]?) -> Image { sharp }
-}
-
-struct SoftSleeve<Content: View>: View {
-    let place: SleevePlace
-    var blur: CGFloat = 1
-    @ViewBuilder let content: (Bool) -> Content
-    var body: some View { content(false) }
-}
-
-struct SleeveShade: View { var body: some View { EmptyView() } }
-
-@Observable
-final class SleeveDeck {
-    static let shared = SleeveDeck()
-    var look: Look?
-    func follow(_ now: Now, _ beside: (before: Item?, after: Item?, restarts: Bool)) {}
-    func dress(_ key: String, in url: String) {}
-    func dyed() {}
-}
-
-final class SleeveLoop {
-    static let shared = SleeveLoop()
-    var present = false
-    var touching = false
-}
-
-struct LoadingDots: View { var dot: CGFloat = 6; var body: some View { EmptyView() } }
-
-struct LyricWords {
-    let synced = false, byWord = false, offset = 0, timing = "", origin = ""
-    let plugin: String? = nil
-    static func shown(_ song: String) -> LyricWords? { nil }
-}
-
-@Observable
-final class Casts {
-    static let shared = Casts()
-    func read() async {}
-}
-
-struct JamButton: View {
-    var size: CGFloat = 24
-    var body: some View { EmptyView() }
-}
-
-extension View {
-    func dragsSheet(_ on: Bool = true, across: ((DragGesture.Value, Bool) -> Void)? = nil) -> some View { self }
-}
-
-struct JamAudioButton: View {
-    let audio: Int, size: CGFloat, side: CGFloat
-    var speaker = false
-    var body: some View { EmptyView() }
-}
-
 // MARK: - Settings, profiles, sync and sound (PR 8)
 
 struct SettingsRoot: View { var body: some View { EmptyView() } }
@@ -116,6 +15,8 @@ struct SettingsGroupPage: View {
 enum SettingWords {
     static func page(_ key: String) -> (name: String, detail: String) { (key, "") }
     static func title(_ key: String) -> String { key }
+    static func section(_ key: String) -> String { key }
+    static func option(_ name: String, _ value: String) -> String { value }
 }
 
 struct SettingsScroll<Content: View>: View {
@@ -163,6 +64,10 @@ struct ProfilesPage: View { var body: some View { EmptyView() } }
 struct UnopenedPage: View { let name: String, reason: String; var body: some View { EmptyView() } }
 struct ProvidersPage: View { var body: some View { EmptyView() } }
 struct LoginPage: View { let kind: String; var editing: String? = nil; var body: some View { EmptyView() } }
+struct SyncState {
+    var on = false
+    static func read() -> SyncState { SyncState() }
+}
 struct YourDevicesPage: View { var body: some View { EmptyView() } }
 struct PairPage: View { let link: String; var body: some View { EmptyView() } }
 struct SyncUpgrade: View { let open: () -> Void; var body: some View { EmptyView() } }
@@ -218,11 +123,34 @@ final class HostedJam {
         let id = UUID()
         let request: UInt64
     }
+    var on = false
+    var joined = 0
+    var call: String? = nil
+    var line = ""
+    var start = ""
     var knocking: [Person] = []
     var asks: [Asked] = []
     func read() async {}
     func does(_ ask: Ask) {}
     func admit(_ id: String, _ yes: Bool) {}
+}
+
+struct Avatar: View { let name: String; let side: CGFloat; var body: some View { EmptyView() } }
+struct JamKnocks: View {
+    init(_ who: [(id: String, name: String)], side: CGFloat = 40) {}
+    var body: some View { EmptyView() }
+}
+struct PersonRow<End: View>: View {
+    let name: String; var said: String? = nil; var line: String? = nil; var side: CGFloat = 40
+    @ViewBuilder let end: () -> End
+    var body: some View { EmptyView() }
+}
+struct JamPeople: View { let open: (JamSheet.Way) -> Void; var body: some View { EmptyView() } }
+struct JamRequests: View { var body: some View { EmptyView() } }
+struct JamSheet: View {
+    enum Way: Identifiable { case start, invite, settings, join; var id: Self { self } }
+    let way: Way
+    var body: some View { EmptyView() }
 }
 
 struct PluginItems: View {
@@ -233,6 +161,8 @@ struct PluginItems: View {
 }
 
 struct PluginInfo: View { let pick: SongPick; var body: some View { EmptyView() } }
+struct PluginDevices: View { var body: some View { EmptyView() } }
+struct PluginStatus: View { let song: String; var body: some View { EmptyView() } }
 struct PluginsPage: View { var body: some View { EmptyView() } }
 struct PluginPage: View { let id: String, sub: String?; var body: some View { EmptyView() } }
 struct GetPluginsPage: View { var body: some View { EmptyView() } }
