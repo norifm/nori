@@ -32,6 +32,8 @@ const INDEXED: usize = 1000;
 pub(super) const PLAYLISTS: &str = "local_playlists";
 /// The `kv` key of what the pictures and playlists listed were, to tell when they changed.
 const OTHERS: &str = "local_others";
+/// The `kv` key of the playlist files that could not be read as the index was last made.
+const LISTS_UNREAD: &str = "local_lists_unread";
 /// The `kv` key of the pictures the platform found for albums ([`Asked`]), by the music file asked of.
 const FOUND: &str = "local_found";
 /// The `kv` key of the highest row a file of the profile was kept as: a song's id is its file's row, so
@@ -95,21 +97,23 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         .chain(kept_lists.iter().map(|p| format!("{}\u{1f}{}\u{1f}{}", p.path, p.name, p.songs.join("\u{1f}"))))
         .collect::<Vec<_>>()
         .join("\u{1e}");
-    let (known, others_then) = {
+    let (known, others_then, lists_unread) = {
         let mut c = core.db.lock();
         if !files.root().is_empty() {
             follow_folder(&mut c, files)?;
         }
-        (known(&c)?, db::kv_get(&c, OTHERS)?)
+        let lists_unread: Vec<String> = db::kv_get(&c, LISTS_UNREAD)?.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
+        (known(&c)?, db::kv_get(&c, OTHERS)?, lists_unread)
     };
+    // An index without the songs kept was dropped (a repaired database leaves it to fill again): it is made
+    // again below from the files kept, none read.
+    let whole = |size: &IngestStats, songs_kept: bool| size.songs > 0 || !songs_kept;
     // A file kept with its tags is a song.
     let songs_kept = known.iter().any(|k| k.fingerprint.is_some() && !k.gone);
     let mut plan = scan::plan(known, &music);
-    if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) {
+    if plan.is_empty() && others_then.as_deref() == Some(others_now.as_str()) && !lists_unread.iter().any(|l| text(files, l).is_some()) {
         let size = core.index_size()?;
-        // An index without them was dropped (a repaired database leaves it to fill again): it is made
-        // again below from the files kept, none read.
-        if size.songs > 0 || !songs_kept {
+        if whole(&size, songs_kept) {
             return Ok(size);
         }
     }
@@ -157,17 +161,18 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     if unread > 0 {
         crate::alog::info(&format!("local: {unread} files could not be read, and are read again at the next scan"));
         // Every one that changed: the library is as it was.
-        if db::kv_get(&core.db.lock(), OTHERS)?.as_deref() == Some(others_now.as_str()) {
-            return Ok(IngestStats { skipped_files, ..core.index_size()? });
+        let size = core.index_size()?;
+        if db::kv_get(&core.db.lock(), OTHERS)?.as_deref() == Some(others_now.as_str()) && whole(&size, songs_kept) {
+            return Ok(IngestStats { skipped_files, ..size });
         }
     }
     let pictures: Vec<String> = of_kind(FileKind::Picture).map(|f| f.path.clone()).collect();
-    let mut lists_failed = false;
+    let mut lists_unread = Vec::new();
     let mut playlists: Vec<DevicePlaylist> = of_kind(FileKind::Playlist)
         .filter_map(|f| {
             let Some(text) = text(files, &f.path) else {
                 skipped_files += 1;
-                lists_failed = true;
+                lists_unread.push(f.path.clone());
                 return None;
             };
             let m = nori_local::playlist::parse(&f.path, &text);
@@ -175,12 +180,17 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
         })
         .collect();
     playlists.extend(kept_lists);
+    // It is written in parts: one stopped between two is made again at the next sync.
+    db::kv_delete(&core.db.lock(), OTHERS)?;
     let pictures_failed = index(core, files, &pictures, &playlists)?;
-    // An index missing pictures or playlists that failed is made again at the next sync, which asks for
-    // those again.
-    match pictures_failed {
-        0 if !lists_failed => db::kv_put(&core.db.lock(), OTHERS, &others_now)?,
-        _ => db::kv_delete(&core.db.lock(), OTHERS)?,
+    // So is one missing pictures that failed, which asks for those again. A playlist that could not be read
+    // is tried by itself: one never readable would have the whole library made again each time.
+    {
+        let c = core.db.lock();
+        db::kv_put(&c, LISTS_UNREAD, &serde_json::to_string(&lists_unread).expect("paths are plain data"))?;
+        if pictures_failed == 0 {
+            db::kv_put(&c, OTHERS, &others_now)?;
+        }
     }
     core.cache_stale("page:")?;
     if skipped_files > 0 {
@@ -475,6 +485,8 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     let found_now = serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data");
     let mut c = core.db.lock();
     db::prune(&mut c, &kept)?;
+    // What was sealed or let go while the parts were written.
+    c.execute("UPDATE items SET starred=1-starred WHERE server=sid() AND starred<>EXISTS(SELECT 1 FROM local_sealed s WHERE s.server=items.server AND s.kind=items.kind AND s.id=items.id)", [])?;
     // A seal goes with its item for good only once no file it may be of can come back.
     let gone: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM local_files WHERE server=sid() AND gone IS NOT NULL)", [], |r| r.get(0))?;
     if !gone {

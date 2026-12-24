@@ -469,17 +469,17 @@ impl Plugins {
     pub fn updates_due(&self, now_ms: i64) -> bool {
         let since = now_ms - self.checked_ms();
         let looked = now_ms - self.stuck_looked_ms.load(std::sync::atomic::Ordering::Relaxed);
-        since >= UPDATE_EVERY_MS || since < 0 || (looked >= STUCK_EVERY_MS && !self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
+        !(0..UPDATE_EVERY_MS).contains(&since) || (looked >= STUCK_EVERY_MS && !self.asks_before_updates() && self.installed().iter().any(|i| !i.runs_here()))
     }
 
     /// Looks for the newest version of each plugin not held that its own repo offers, and installs
     /// them, unless they wait for the user ([`Plugins::asks_before_updates`]). One built for another
     /// API, which can't run here, takes the newest this host runs, held or not.
     pub async fn update(&self, now_ms: i64) -> Looked {
-        self.stuck_looked_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
         let offers = self.offers().await;
         // With no repo read (offline), the next opening looks.
         if offers.failed.len() < self.repos().len() {
+            self.stuck_looked_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
             self.keep_checked(now_ms);
         }
         let mut looked = Looked { updated: Vec::new(), waiting: Vec::new() };

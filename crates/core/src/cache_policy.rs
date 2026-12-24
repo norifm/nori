@@ -882,7 +882,9 @@ impl Client {
             }
         }
         self.core.kv_put(INDEXED_CHANGED, &serde_json::to_string(&now).expect("plain data"));
-        self.core.kv_put(PLAYLISTS_AT, &crate::db::now_ms().to_string());
+        // One that failed is tried again in an hour.
+        let done = if failed.is_none() { 0 } else { PLAYLISTS_EVERY_MS - 3_600_000 };
+        self.core.kv_put(PLAYLISTS_AT, &(crate::db::now_ms() - done).to_string());
         failed.map_or(Ok(()), Err)
     }
 

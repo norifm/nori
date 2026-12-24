@@ -113,7 +113,13 @@ impl Error {
         }
     }
 
-    /// The server is not there to answer: every other cover fails alike.
+    /// Nothing answers where the server is: every other cover fails alike.
+    fn unreached(&self) -> bool {
+        use FailureKind::{Connect, Metered, NoRoute, ProxyNoRoute, ProxyUnreachable, UnknownHost};
+        matches!(self, Error::Transport { kind: Metered | UnknownHost | Connect | NoRoute | ProxyUnreachable | ProxyNoRoute, .. })
+    }
+
+    /// The server did not get to this one: it may be down, or slow with this cover alone.
     fn unserved(&self) -> bool {
         match self {
             Error::Transport { kind, .. } => *kind != FailureKind::Other,
@@ -300,6 +306,9 @@ impl<P> Jobs<P> {
     }
 }
 
+/// Covers unserved in a row before the server is taken to be away ([`Loader::keep_only`]).
+const UNSERVED_MOST: usize = 8;
+
 struct Inner<P: Paint> {
     net: Arc<CoverNet>,
     dir: Option<PathBuf>,
@@ -311,6 +320,8 @@ struct Inner<P: Paint> {
     /// Provider covers' files, which never reach the disk: the page a list's tile opens measures the
     /// picture the tile just drew without asking the provider again.
     provider_files: Mutex<Lru<Key, Arc<[u8]>>>,
+    /// Where in the covers missing the next [`Loader::keep_only`] begins.
+    kept_from: AtomicUsize,
     /// Covers the server answered without a picture, and when; unreachable servers are not kept.
     failures: Mutex<HashMap<Key, (Instant, Error)>>,
     jobs: Mutex<Jobs<P::Picture>>,
@@ -424,6 +435,7 @@ impl<P: Paint> Loader<P> {
             kept: config.kept_dir.map(KeptCovers::new),
             memory: MemoryCache::new(config.memory_bytes),
             provider_files: Mutex::new(Lru::default()),
+            kept_from: AtomicUsize::new(0),
             failures: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Jobs::default()),
             work: WorkSignal::new(),
@@ -575,18 +587,27 @@ impl<P: Paint> Loader<P> {
             return;
         }
         // As many at once as a screen of covers. Once the server is away the rest are left for the next pass,
-        // rather than have each wait out its connecting.
-        let (next, away) = (AtomicUsize::new(0), AtomicBool::new(false));
+        // rather than have each wait out its connecting; a cover it can't make alone is passed over.
+        let (next, away, failing) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicUsize::new(0));
         let failed: Mutex<Vec<Error>> = Mutex::new(Vec::new());
+        // Those it stopped at are not the next pass's first again.
+        let from = self.inner.kept_from.load(Ordering::Relaxed);
         let work = || {
             while !away.load(Ordering::Relaxed) {
-                let Some(url) = missing.get(next.fetch_add(1, Ordering::Relaxed)) else { return };
-                if let Err(e) = self.keep(kept, owner, url) {
-                    if e.unserved() {
-                        away.store(true, Ordering::Relaxed);
-                    }
-                    failed.lock().push(e);
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                if at >= missing.len() {
+                    return;
                 }
+                let Err(e) = self.keep(kept, owner, missing[(from + at) % missing.len()]) else {
+                    failing.store(0, Ordering::Relaxed);
+                    continue;
+                };
+                let in_a_row = if e.unserved() { failing.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                if e.unreached() || in_a_row >= UNSERVED_MOST {
+                    away.store(true, Ordering::Relaxed);
+                    self.inner.kept_from.store(from + at + 1, Ordering::Relaxed);
+                }
+                failed.lock().push(e);
             }
         };
         thread::scope(|s| {

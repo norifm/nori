@@ -67,7 +67,7 @@ function dropWaiting(why: () => Error) {
 
 const listeners: ((s: Said) => void)[] = [];
 const up: (() => void)[] = [];
-const restarted: (() => void)[] = [];
+const restarted: ((crash: boolean) => void)[] = [];
 
 export function onSaid(f: (s: Said) => void) {
   listeners.push(f);
@@ -85,8 +85,9 @@ export function onPlayerUp(f: () => void) {
   up.push(f);
 }
 
-/** `f` runs once a crashed worker is up again over the saved session. */
-export function onRestart(f: () => void) {
+/** `f` runs once another worker is up over the saved session: in place of one that crashed (`crash`), or of one
+ * that did not start. */
+export function onRestart(f: (crash: boolean) => void) {
   restarted.push(f);
 }
 
@@ -272,9 +273,10 @@ async function replace(b: Build, answered: boolean) {
     if (b.kind === "player") {
       try {
         await bring({ kind: "core" }, left);
+        const crash = !answered || crashedMeanwhile;
         crashedMeanwhile = false;
         enter("core");
-        restarted.forEach((f) => f());
+        restarted.forEach((f) => f(crash));
         throw e;
       } catch (e2) {
         if (e2 === e) throw e;
@@ -288,7 +290,7 @@ async function replace(b: Build, answered: boolean) {
   enter(b.kind);
   if (crashedMeanwhile) {
     crashedMeanwhile = false;
-    if (!restart) restarted.forEach((f) => f());
+    if (!restart) restarted.forEach((f) => f(true));
   }
   if (player) {
     up.forEach((f) => f());
@@ -329,9 +331,10 @@ function revive(): Promise<void> {
     enter("restarting");
     try {
       await bring({ kind: "core" }, []);
+      const crash = crashedMeanwhile;
       crashedMeanwhile = false;
       enter("core");
-      restarted.forEach((f) => f());
+      restarted.forEach((f) => f(crash));
     } catch (e) {
       worker.terminate();
       failed(e);
@@ -361,7 +364,7 @@ function crashed(w: Worker, why: string) {
     return;
   }
   restart = replace(build, false)
-    .then(() => restarted.forEach((f) => f()))
+    .then(() => restarted.forEach((f) => f(true)))
     .catch((e) => console.error("Could not restart the worker", e))
     .finally(() => (restart = undefined));
 }
@@ -376,6 +379,8 @@ export function playerUp(soon = false): Promise<void> {
   if (!soon) hurry();
   if (switching) return switching;
   switching = (async () => {
+    // None at all: the library's comes back first.
+    await callable();
     const t0 = performance.now();
     // dist/decoder.js, built on its own for the player's glue; asked here which build decodes what.
     const { playerFile, probe } = (await import(/* @vite-ignore */ new URL("decoder.js", document.baseURI).href)) as typeof import("./decoder");

@@ -272,6 +272,8 @@ enum Scan {
     Changed,
     /// The sources found changed ([`Client::library_changed`]), and those whose index was never filled.
     Due,
+    /// On mobile data: files, and the servers never synced that are small enough ([`FIRST_ON_MOBILE`]).
+    Metered,
 }
 
 /// How long an index stays as it is when only its server's scan moved: retagged files change neither the
@@ -1413,7 +1415,11 @@ impl Client {
                 match scan {
                     Scan::Files => continue,
                     Scan::Due if c.index_current() && c.core.has_indexed_song()? && !c.sync_wanted.load(std::sync::atomic::Ordering::Relaxed) => continue,
-                    Scan::Changed if c.index_current() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => continue,
+                    Scan::Changed if c.index_current() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => {
+                        c.index_playlists_daily().await;
+                        continue;
+                    }
+                    Scan::Metered if c.core.index_synced() || !c.library_changed(false).await || !c.first_sync_is_small().await => continue,
                     _ => {}
                 }
             }
@@ -1437,6 +1443,7 @@ impl Client {
         match (synced, err) {
             (true, _) => Ok(total),
             (false, Some(e)) => Err(e),
+            (false, None) if scan == Scan::Metered => Ok(self.core.index_size()?),
             (false, None) => self.sync_source().await,
         }
     }
@@ -1568,9 +1575,14 @@ impl Client {
     /// that changed are read.
     pub async fn sync_automatic(&self, offline: bool) -> NetResult<crate::IngestStats> {
         let asked = self.sync_asked.swap(false, std::sync::atomic::Ordering::Relaxed);
-        let scan = if !self.core.any_rescans() || asked && !offline {
+        let network = self.transport.network();
+        let scan = if asked && !offline {
             Scan::Due
-        } else if offline || self.transport.network() != crate::transport::Network::Unmetered {
+        } else if !offline && network == crate::transport::Network::Metered {
+            Scan::Metered
+        } else if !self.core.any_rescans() {
+            Scan::Due
+        } else if offline || network == crate::transport::Network::Offline {
             Scan::Files
         } else {
             Scan::Changed

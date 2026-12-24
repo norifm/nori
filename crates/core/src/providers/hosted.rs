@@ -949,9 +949,9 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
         return Ok(nori_remote::lan::Audio { bytes, start: from, total, content_type });
     }
     let id = key.id.clone();
-    let mut held = client.guests_song.lock().await;
-    if held.as_ref().is_some_and(|(song, _)| *song == id) {
-        return part_of(&mut held, from, last);
+    if from > 0 && client.guests_songs.lock().iter().any(|s| s.id == id) {
+        let url = provider.stream(&client, key.id, StreamQuality::default()).url;
+        return part_of_whole(&client, &id, url, from, last).await;
     }
     let url = provider.stream(&client, key.id, StreamQuality::default()).url;
     let headers = HashMap::from([("Range".to_string(), format!("bytes={from}-{last}"))]);
@@ -959,6 +959,10 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
     let r = client.transport.send(Exchange { url: url.clone(), headers, timeout_ms: SOURCE_TIMEOUT_MS, most: Some(last - from + 1), ..Default::default() }).await?;
     let header = |name: &str| r.headers.iter().find(|h| h.name == name).map(|h| h.value.clone());
     let content_type = header("content-type").unwrap_or_else(|| "application/octet-stream".into());
+    // An error said as Subsonic says one, or a proxy's page: no part of a song.
+    if (200..300).contains(&r.status) && !song_type(&content_type) {
+        return Err(NetError::Http { status: 502 });
+    }
     match r.status {
         206 => {
             let range = header("content-range").unwrap_or_default();
@@ -974,32 +978,65 @@ pub(crate) async fn answer_audio(client: &Arc<Client>, key: ItemKey, from: u64, 
             let total = header("content-length").and_then(|l| l.parse().ok()).or((got <= last).then_some(got));
             Ok(nori_remote::lan::Audio { bytes: r.body, start: 0, total, content_type })
         }
-        200..=299 => {
-            // Beside the database, where one is kept: a phone has no folder for passing files.
-            let kept = client.core.db.lock().path().filter(|p| !p.is_empty()).and_then(|p| Some(std::path::Path::new(p).parent()?.to_path_buf()));
-            let dir = kept.unwrap_or_else(std::env::temp_dir);
-            nori_net::whole::sweep(&dir);
-            let song = nori_net::whole::Whole::fetch(&*client.transport, url, &dir).await?.map_err(|status| NetError::Http { status })?;
-            *held = Some((id, song));
-            part_of(&mut held, from, last)
-        }
+        200..=299 => part_of_whole(&client, &id, url, from, last).await,
         status => Err(NetError::Http { status }),
     }
 }
 
-/// The part from `from` to `last` of the song `held` whole, let go of once its end was read.
+/// Whether an answer of `content_type` can be a song.
 #[cfg(not(target_arch = "wasm32"))]
-fn part_of(held: &mut Option<(String, nori_net::whole::Whole)>, from: u64, last: u64) -> NetResult<nori_remote::lan::Audio> {
-    let Some((_, song)) = held.as_mut() else { return Err(NetError::Http { status: 416 }) };
-    if from > 0 && from >= song.len {
+fn song_type(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    !kind.starts_with("text/") && !kind.ends_with("json") && !kind.ends_with("xml")
+}
+
+/// A song guests read here in parts, held whole: None until it came, and one of them waits for it for all.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct GuestsSong {
+    id: String,
+    song: Arc<futures_util::lock::Mutex<Option<nori_net::whole::Whole>>>,
+}
+
+/// The songs held whole at once: the one playing and the next.
+#[cfg(not(target_arch = "wasm32"))]
+const GUESTS_SONGS: usize = 2;
+
+/// The part from `from` to `last` of song `id` held whole, fetched from `url` where it is not yet.
+#[cfg(not(target_arch = "wasm32"))]
+async fn part_of_whole(client: &Arc<Client>, id: &str, url: String, from: u64, last: u64) -> NetResult<nori_remote::lan::Audio> {
+    let slot = {
+        let mut songs = client.guests_songs.lock();
+        let held = songs.iter().position(|s| s.id == id).map(|at| songs.remove(at));
+        let held = held.unwrap_or_else(|| GuestsSong { id: id.into(), song: Default::default() });
+        let slot = held.song.clone();
+        if songs.len() >= GUESTS_SONGS {
+            songs.remove(0);
+        }
+        songs.push(held);
+        slot
+    };
+    let failed = |e: std::io::Error| NetError::Transport { kind: crate::transport::FailureKind::Io, detail: Some(e.to_string()) };
+    let mut held = slot.lock().await;
+    if held.is_none() {
+        // Beside the database, where one is kept: a phone has no folder for passing files.
+        let kept = client.core.db.lock().path().filter(|p| !p.is_empty()).and_then(|p| Some(std::path::Path::new(p).parent()?.to_path_buf()));
+        let dir = kept.unwrap_or_else(std::env::temp_dir);
+        nori_net::whole::sweep(&dir);
+        let song = nori_net::whole::Whole::fetch(&*client.transport, url, &dir).await?.map_err(|status| NetError::Http { status })?;
+        if !song.content_type.as_deref().is_none_or(song_type) {
+            return Err(NetError::Http { status: 502 });
+        }
+        *held = Some(song);
+    }
+    let Some(song) = held.as_mut() else { return Err(NetError::Http { status: 502 }) };
+    let total = song.len;
+    if from >= total {
+        // Cut short, or another file by now: the next ask has it come again.
+        *held = None;
         return Err(NetError::Http { status: 416 });
     }
-    let bytes = song.read(from, last).map_err(|e| NetError::Transport { kind: crate::transport::FailureKind::Io, detail: Some(e.to_string()) })?;
-    let total = song.len;
+    let bytes = song.read(from, last).map_err(failed)?;
     let content_type = song.content_type.clone().unwrap_or_else(|| "application/octet-stream".into());
-    if last + 1 >= total {
-        *held = None;
-    }
     Ok(nori_remote::lan::Audio { bytes, start: from, total: Some(total), content_type })
 }
 
@@ -1039,7 +1076,13 @@ mod tests {
         assert!(read == song);
         assert_eq!(wire.asked().len(), 3, "its first part, the second, and the whole for all others");
         assert!(wire.sent.lock().iter().all(|x| x.most.is_some() != x.to_file.is_some()), "never whole in memory");
-        assert!(block(c.guests_song.lock()).is_none(), "let go of at its end");
+        // Another guest reads the next song meanwhile, and neither has the other's come again.
+        let part = |id: &str| block(answer_audio(&c, ItemKey::from_text(id), AUDIO_PART, None)).unwrap().bytes.len() as u64;
+        for id in ["s2", "s1", "s2", "s1"] {
+            assert_eq!(part(id), AUDIO_PART);
+        }
+        assert_eq!(wire.asked().len(), 5);
+        assert!(block(answer_audio(&c, key(), AUDIO_PART * 9, None)).is_err(), "past its end");
     }
 
     /// Navidrome answers a PNG cover with a PNG, at 320 pixels often more than a guest is sent.

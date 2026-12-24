@@ -103,13 +103,21 @@ class Player {
         this.sound = { ctx, made };
       }
       const { ctx, made } = this.sound;
-      await Promise.all([made, resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
+      await Promise.all([made.then(() => this.playerBack()), resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
       this.restLater();
       return true;
     } catch (e) {
       this.audioFailed(e);
       return false;
     }
+  }
+
+  /** The player worker again where the library's took its place, as it does after one that would not start. */
+  private async playerBack() {
+    if (rpc.player) return;
+    ui.say(W.loadingPlayer);
+    await rpc.playerUp();
+    if (ui.toast === W.loadingPlayer) ui.say("");
   }
 
   /** Adds the worklet to `ctx` and joins it to the player worker. */
@@ -233,8 +241,9 @@ class Player {
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
   async control(call: string, ...args: unknown[]) {
-    if (!rpc.player) return;
     const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
+    // Gone after a crash, the player comes back with the press that starts music.
+    if (!rpc.player && !(starts && this.sound)) return;
     await this.command(call, args, starts && !this.elsewhere && !this.now?.jam);
   }
 
@@ -372,14 +381,22 @@ class Player {
       if (this.lyricsViews > 0) this.tellLyrics();
       void this.refresh().catch(unlessElsewhere);
     });
-    rpc.onRestart(() => {
+    rpc.onRestart((crash) => {
+      if (crash) ui.say(W.restarted);
+      if (!rpc.player) {
+        // The library's worker alone came up: nothing plays until the next press brings the player.
+        this.up = false;
+        this.key = "";
+        if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused" };
+        this.anchor = { ...this.anchor, ms: this.position(), at: performance.now(), pace: 0 };
+        return;
+      }
       // The player worker crashed and started again over the saved queue: it plays on if it played.
       // A song that crashed it moments ago too stays paused, or it would crash and start again without end.
       const [song, at, now] = [this.now?.id, this.position(), performance.now()];
       const again = !!song && song === this.crashed.song && now - this.crashed.at < 30_000;
       const was = this.now?.state === "Playing" && !again;
       this.crashed = { song, at: now };
-      ui.say(W.restarted);
       facts.restartedAt = { song, ms: Math.round(at) };
       void (async () => {
         if (song) await ask("carry_on", song, Math.round(at), was);

@@ -138,6 +138,8 @@ struct Index {
 
 /// The list of plugins installed, in the plugins' folder.
 const INDEX: &str = "index.json";
+/// What the index is renamed to once it can't be read.
+const DAMAGED: &str = "index.json.damaged";
 
 impl Index {
     /// The plugins whose folders stand in `dir`, off, each with the repo its record names.
@@ -267,12 +269,19 @@ impl Plugins {
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
         package::recover(&dir);
         nori_net::whole::sweep(&dir);
+        let mut found = false;
         let index = match std::fs::read(dir.join(INDEX)) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
                 nori_model::alog::info(&format!("the list of plugins can't be read ({e}): it is made again from their folders, each off"));
-                let _ = std::fs::rename(dir.join(INDEX), dir.join("index.json.damaged"));
+                let _ = std::fs::rename(dir.join(INDEX), dir.join(DAMAGED));
+                found = true;
                 Index::found(&dir)
             }),
+            // Found damaged by a start that could not write it anew.
+            Err(_) if dir.join(DAMAGED).exists() => {
+                found = true;
+                Index::found(&dir)
+            }
             Err(_) => Index::default(),
         };
         let mut installed: Vec<Installed> = index
@@ -349,7 +358,7 @@ impl Plugins {
             casting: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
-        if crashed || replaced {
+        if crashed || replaced || found {
             plugins.keep(&plugins.installed());
         }
         plugins.marks.starting(starts);

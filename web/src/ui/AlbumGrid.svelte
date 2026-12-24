@@ -62,7 +62,8 @@
       const seen = new Set(p?.albums?.map((a) => itemKey(a.id, a)));
       // A page that fails is said and ends the reading here; the grid shown again reads it again.
       for (let more = p?.more; more && !gone; ) {
-        const next = await page(false).catch((e) => {
+        let part: GridPage = null;
+        const next = await page(false, (p) => (part = p)).catch((e) => {
           if (!gone) ui.say(W.pageFailed(e));
           return undefined;
         });
@@ -73,12 +74,14 @@
           of = rpc.workers;
           return first.again();
         }
-        if (!next) return;
-        const fresh = (next.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
+        // What came of a page that failed is listed: a source is away, and the others hold no more.
+        const came: GridPage = next ?? part;
+        if (!came) return;
+        const fresh = (came.albums ?? []).filter((a) => !seen.has(itemKey(a.id, a)) && !!seen.add(itemKey(a.id, a)));
         // A page of none but those seen: the server ignores the offset, and would send it without end.
-        if (next.albums?.length && !fresh.length) return;
+        if (came.albums?.length && !fresh.length) return;
         read = [...read, ...fresh];
-        more = next.more;
+        more = next?.more;
         if (read.length >= before || !more) rest = read;
       }
     })();

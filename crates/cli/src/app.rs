@@ -3910,6 +3910,10 @@ impl App {
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => {
                 self.cmds.push(Cmd::Load(Req::Work));
+                // Many downloads are removed on a thread of their own, which says so once it is done.
+                if self.view == View::Downloads {
+                    self.cmds.push(Cmd::Load(Req::Downloads));
+                }
                 if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
                     self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
                 }

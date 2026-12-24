@@ -3734,12 +3734,12 @@ impl Outward {
             Out::Send(Link::Group(device), outgoing) => {
                 let paged = |entries: Vec<Entry>| match (&outgoing.to, &outgoing.body) {
                     (Some(to), Some(Body::Page { id, rev, from, .. })) => {
-                        Some(GroupSaid::Event { from: self.me.id.clone(), to: to.clone(), body: Body::Page { id: *id, rev: *rev, from: *from, entries }, at: None })
+                        Some(GroupSaid::Event { from: self.me.id.clone(), to: to.clone(), body: Body::Page { id: *id, rev: *rev, from: *from, entries, waits: true }, at: None })
                     }
                     _ => None,
                 };
                 // A page past the relay's allowance goes empty: asked for again later.
-                if let (Some(group), Some(Body::Page { entries, .. })) = (&self.group, &outgoing.body) {
+                if let (Some(group), Some(Body::Page { entries, waits: true, .. })) = (&self.group, &outgoing.body) {
                     if let Some(page) = paged(entries.clone()) {
                         let message = |said: GroupSaid| said.message().expect("what is said serializes");
                         group.remote_page(&self.profile, device, message(page), |_| message(paged(Vec::new()).expect("a page")));
@@ -4963,7 +4963,7 @@ impl Remote {
                     }
                     self.end_foresight();
                 }
-                None => self.clone().send(id, Op::Page { from, count: PAGE }),
+                None => self.clone().send(id, Op::Page { from, count: PAGE, waits: true }),
             }
         }
         for (press, id, op) in pressed {
@@ -4997,12 +4997,12 @@ impl Remote {
                 Body::Ack { id, refusal }
             }
             Op::Clock { t1 } => Body::Clock { t1, t2: received, t3: self.now() },
-            Op::Page { from: turn, count } if !matches!(via, Via::Jam(_) | Via::LanJam) => {
+            Op::Page { from: turn, count, waits } if !matches!(via, Via::Jam(_) | Via::LanJam) => {
                 let q = self.read_queue(|_, len| {
                     let start = (turn as usize).min(len);
                     start..(turn.saturating_add(count.min(PAGE_MAX)) as usize).min(len)
                 });
-                Body::Page { id, rev: q.rev, from: turn, entries: q.entries }
+                Body::Page { id, rev: q.rev, from: turn, entries: q.entries, waits }
             }
             op => {
                 let taken = Obeyed { from: from.clone(), id };
@@ -6024,7 +6024,7 @@ fn heard(i: &mut Inner, from: &str, body: Body, received: i64) -> Option<(u64, O
     match body {
         Body::Command { id, op } => return Some((id, *op)),
         Body::Ack { id, refusal } => note(i, from, id, refusal, received),
-        Body::Page { id, rev, from: turn, entries } => {
+        Body::Page { id, rev, from: turn, entries, .. } => {
             // The page is the answer. It has no separate acknowledgment.
             i.answered(from, id);
             paged(i, from, rev, turn, entries, received);
@@ -6172,9 +6172,9 @@ impl Naming {
     fn out_body(&self, body: Body) -> Body {
         match body {
             Body::Command { id, op } => Body::Command { id, op: Box::new(self.out_op(*op)) },
-            Body::Page { id, rev, from, mut entries } => {
+            Body::Page { id, rev, from, mut entries, waits } => {
                 self.out_entries(&mut entries);
-                Body::Page { id, rev, from, entries }
+                Body::Page { id, rev, from, entries, waits }
             }
             body => body,
         }
@@ -6884,9 +6884,9 @@ mod tests {
         let mut i = Inner::default();
         let link = Link::Group("player".into());
         for id in [1, 2] {
-            assert!(i.keep_unanswered("desk", id, Some(&link), &Op::Page { from: id as u32 * PAGE, count: PAGE }, 0));
+            assert!(i.keep_unanswered("desk", id, Some(&link), &Op::Page { from: id as u32 * PAGE, count: PAGE, waits: true }, 0));
         }
-        let page = || Body::Page { id: 1, rev: 7, from: PAGE, entries: Vec::new() };
+        let page = || Body::Page { id: 1, rev: 7, from: PAGE, entries: Vec::new(), waits: true };
         heard(&mut i, "other", page(), 1);
         assert_eq!(i.again("desk", 2).len(), 2, "another player cannot answer");
         heard(&mut i, "desk", page(), 3);

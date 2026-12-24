@@ -96,8 +96,14 @@ fn fetch(transport: &dyn Transport, spec: &AssetSpec, to: &Path, said: &dyn Fn(u
         // A host that ignores ranges sends the file whole: a small one is taken so, no more is held.
         let most = Some(WHOLE_MOST.min(spec.size.saturating_add(1)));
         let r = nori_tasks::block_on(transport.send(Exchange { url: spec.url.clone(), headers, most, ..Default::default() })).map_err(|e| Unfetched::Away(e.to_string()))?;
-        let whole = r.status == 200 && done == 0 && r.body.len() as u64 == spec.size;
-        if !(whole || (r.status == 206 && r.body.len() as u64 == end + 1 - done)) {
+        let whole = r.status == 200 && r.body.len() as u64 == spec.size;
+        let part = r.status == 206 && r.body.len() as u64 == end + 1 - done;
+        // What an earlier try left is no use where the host sends no parts.
+        if !part && done > 0 {
+            (hash, done) = (Sha256::new(), 0);
+            file.set_len(0).and_then(|()| file.rewind()).map_err(|e| e.to_string())?;
+        }
+        if !(whole || part) {
             return Err(format!("{} answered {} with {} bytes", spec.url, r.status, r.body.len()).into());
         }
         file.write_all(&r.body).map_err(|e| e.to_string())?;

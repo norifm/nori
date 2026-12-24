@@ -4,6 +4,7 @@
   // page's paper; it drifts up slower than the page as the page scrolls and fades as it goes. Over its foot,
   // at the gutter (centered on a phone), the name and, as Android's and the desktop's pages, Shuffle as a
   // bare glyph, Play as the ink pill (Pause while the queue this page started sounds), then the page's own buttons. The page and the chrome wear the picture's colors while it is open.
+  import { held, heldCover } from "../state/heldCover";
   import { itemMark } from "../state/menus";
   import { pagePlay } from "../state/pagePlay.svelte";
   import type { Snippet } from "svelte";
@@ -55,7 +56,8 @@
 <div class="banner" bind:this={banner} aria-hidden="true">
   <!-- Another picture's wash comes in afresh; the same one's goes as the colors do (Midnight wears none). -->
   {#if lent.look?.own}{#key lent.look.cover}<canvas class="wash" use:paint={lent.look.own} out:fade={{ duration: still() ? 0 : RECOLOR_MS }}></canvas>{/key}{/if}
-  {#if picture}<img src={picture} alt="" class:loaded onload={() => (loaded = true)} />{/if}
+  {#if picture && held(picture)}{#key picture}<img use:heldCover={picture} alt="" class:loaded onload={() => (loaded = true)} />{/key}
+  {:else if picture}<img src={picture} alt="" class:loaded onload={() => (loaded = true)} />{/if}
 </div>
 <header class="head">
   <h1 {...itemMark("artist", id, { title: name, cover }, { source })}>{name}</h1>

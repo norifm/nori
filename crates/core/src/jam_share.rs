@@ -333,10 +333,16 @@ impl Shared {
             let tried = AtomicBool::new(false);
             let add = || async {
                 let _edit = self.edits.lock().await;
-                if tried.swap(true, Ordering::Relaxed) && self.client.playlist_song_ids(&self.playlist).await?.contains(&song.id) {
-                    return Ok(());
+                // The queue can hold the song twice, the playlist a copy for each.
+                let others = || self.state.lock().entries.values().filter(|e| e.song.as_ref().is_some_and(|(id, _)| *id == song.id)).count();
+                let added = tried.swap(true, Ordering::Relaxed) && self.client.playlist_song_ids(&self.playlist).await?.iter().filter(|id| **id == song.id).count() > others();
+                if !added {
+                    self.client.add_to_playlist(&self.playlist, &song.id, 0).await?;
                 }
-                self.client.add_to_playlist(&self.playlist, &song.id, 0).await
+                if let Some(e) = self.state.lock().entries.get_mut(&entry) {
+                    e.song = Some((song.id.clone(), song.album_id.clone()));
+                }
+                Ok(())
             };
             match self.reached(|| self.shares(entry), add).await {
                 None => return,

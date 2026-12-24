@@ -514,10 +514,9 @@ impl Client {
             }
             let (v, short) = self.albums_merged(first, offset, size, others).await?;
             if let Some(e) = short {
-                // What the others hold shows at the list's start, which is all a shelf is; further on the page
-                // is asked for again whole.
+                // What the others hold shows, and is all a shelf is; a longer list asks for the page again.
                 let some = !v.is_empty();
-                if offset == 0 && some && kept.as_ref().is_none_or(|k| *k != v && k.len() <= v.len()) {
+                if some && kept.as_ref().is_none_or(|k| *k != v && k.len() <= v.len()) {
                     each(Page::Albums { v });
                 }
                 let shelf = offset == 0 && size < nori_library::browse::ALBUM_PAGE as usize;
@@ -705,8 +704,11 @@ impl Client {
             return self.cached_or_fetched(read).await;
         }
         let mut latest = None;
-        self.read_each(read, |p| latest = Some(p)).await?;
-        Ok(latest)
+        match self.read_each(read, |p| latest = Some(p)).await {
+            Err(e) if latest.is_none() => Err(e),
+            // What the sources in reach hold of it.
+            _ => Ok(latest),
+        }
     }
 
     /// [`Client::cached_or_fetched_merged`] that waits for a slow answer no longer than `SOON` where a whole
@@ -1822,15 +1824,15 @@ pub(crate) mod tests {
         reply(&b, &["Beech", "Cedar"]);
         assert_eq!(pages(0), [["Birch", "Cedar"], ["Beech", "Cedar"]], "as kept, then as it is");
 
-        // The rest of the list would seem to end where the member that is away goes on: the page fails, to be
-        // asked for again, and comes whole once it answers.
+        // The rest of the list would seem to end where the member that is away goes on: what is held of the page
+        // shows and it fails, to be asked for again, and comes whole once that member answers.
         let (_dir, g, a, b) = saved_group();
         reply(&a, &["Ash", "Dogwood"]);
         reply(&b, &["Birch"]);
         assert_eq!(ask(&g, 2, 0).0, [["Ash", "Birch"]]);
         a.fail(crate::transport::FailureKind::Connect);
         let (shown, asked) = ask(&g, 2, 2);
-        assert!(shown.is_empty() && asked.is_err(), "{shown:?}, {asked:?}");
+        assert!(shown == [["Dogwood"]] && asked.is_err(), "{shown:?}, {asked:?}");
         reply(&a, &["Elm"]);
         assert_eq!(ask(&g, 2, 2).0, [["Dogwood", "Elm"]]);
 
