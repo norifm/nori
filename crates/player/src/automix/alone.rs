@@ -36,6 +36,11 @@ impl Alone {
         self.fed = from.saturating_sub(self.warm);
     }
 
+    /// Frames the network needs to tell the singer from the band when it has heard nothing of the song before.
+    pub fn cold(&self) -> usize {
+        self.hold.delay()
+    }
+
     pub fn rescale(&mut self, gain: f32) {
         self.hold.rescale(gain);
     }

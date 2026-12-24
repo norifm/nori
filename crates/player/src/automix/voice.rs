@@ -23,8 +23,9 @@ const HIGH_HZ: f64 = 12_000.0;
 /// Each band is heard against its own level over about this long, seconds, so that no volume or balance matters.
 const SETTLE_S: f64 = 4.0;
 const QUIET: f32 = 1e-9;
-/// The energy of a step in which a song is heard to have begun: about 60 dB under full scale.
-const BEGUN: f32 = 1e-6;
+/// The energy of a step in which a song is heard to have begun: that of a tone 60 dB under full scale, well over the
+/// noise a silent opening may be made of.
+const BEGUN: f32 = 4.0;
 
 /// Signed bytes with a scale per output.
 struct Matrix {
@@ -448,7 +449,9 @@ mod tests {
             let mut y = Vec::new();
             for i in 0..silence * step + 3 * 44_100 {
                 let t = i.checked_sub(silence * step).map(|n| n as f64 / 44_100.0);
-                let v = t.map_or(0.0, |t| [196.0, 392.0, 587.0].iter().map(|hz| 0.1 * (std::f64::consts::TAU * hz * t).sin()).sum::<f64>() * (1.0 + (std::f64::consts::TAU * 2.0 * t).sin()));
+                // The last bit of a quiet recording's noise.
+                let hiss = if i * 7_919 % 5 < 2 { 1.0 / 32_768.0 } else { 0.0 };
+                let v = t.map_or(hiss, |t| [196.0, 392.0, 587.0].iter().map(|hz| 0.1 * (std::f64::consts::TAU * hz * t).sin()).sum::<f64>() * (1.0 + (std::f64::consts::TAU * 2.0 * t).sin()));
                 let mut frame = [v, 0.8 * v];
                 hold.run(&mut frame);
                 if t.is_some() { y.push(frame[0]); }

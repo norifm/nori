@@ -761,9 +761,10 @@ impl Nori {
         }
     }
 
-    /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON.
+    /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON, empty where it broke on it.
     pub fn end_read(&self, key: &str, intro: bool, read: &str) {
-        let Ok(read) = serde_json::from_str(read) else { return };
+        let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
+        let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
             o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, &read);
         }

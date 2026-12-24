@@ -15,10 +15,18 @@ const ready = (async () => {
 
 scope.onmessage = async (e: MessageEvent<End>) => {
   const { key, intro, from, rate, x } = e.data;
+  let model: Rhythm;
   try {
-    scope.postMessage({ key, intro, read: (await ready).read(x, rate, intro, from) });
+    model = await ready;
   } catch (err) {
     // No SIMD here, which stays so, or the module did not come.
     scope.postMessage({ failed: String(err), never: err instanceof WebAssembly.CompileError });
+    return;
+  }
+  try {
+    scope.postMessage({ key, intro, read: model.read(x, rate, intro, from) });
+  } catch (err) {
+    // This end breaks it, and would again: it has been read, and nothing was found.
+    scope.postMessage({ key, intro, read: "", broke: String(err) });
   }
 };

@@ -45,7 +45,7 @@ let deaf = false;
 const REST = 30_000;
 
 function hear(end: End) {
-  if (deaf) return;
+  if (deaf) return noReader();
   clearTimeout(resting);
   if (!listener) {
     if (typeof Worker === "undefined") return unheard("no workers in a worker", true);
@@ -54,6 +54,7 @@ function hear(end: End) {
       if (e.data.failed) return unheard(e.data.failed, e.data.never);
       reading--;
       nori!.end_read(e.data.key, e.data.intro, e.data.read);
+      if (e.data.broke) return unheard(e.data.broke, false);
       if (reading === 0) resting = setTimeout(rest, REST) as unknown as number;
       wake();
     };
@@ -77,7 +78,12 @@ function unheard(why: string, never: boolean) {
   rest();
   if (!never) return;
   deaf = true;
-  nori!.no_reader();
+  noReader();
+}
+
+/** Tells the player, once it is out of the turn that asked: each profile has one of its own to tell. */
+function noReader() {
+  queueMicrotask(() => nori!.no_reader());
 }
 
 function tell(said: string) {

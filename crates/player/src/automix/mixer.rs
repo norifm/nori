@@ -1825,6 +1825,8 @@ impl Mixer {
             let delay = hold.delay();
             let mut input = inc.chunks_exact(ch);
             hold.full_scale(full);
+            // Its band is what is not to be heard yet, so the singer comes up from nothing.
+            let alone = hold.part() == Part::Band;
             let feed = |hold: &mut Hold, frame: &mut [f64], src: Option<&[S]>| {
                 if let Some(src) = src {
                     for (y, &x) in frame.iter_mut().zip(src) {
@@ -1851,8 +1853,11 @@ impl Mixer {
                     // A seek has no history. Let the original note cover the first few hops. The
                     // two signals now share phase, so the weights must sum to one throughout.
                     let warm = (pos - from) as f64 / delay as f64;
-                    if warm < 1.0 || pos >= span.start {
-                        let dry = (1.0 - warm).max(span.progress(pos));
+                    if alone && warm < 1.0 {
+                        frame.iter_mut().for_each(|y| *y *= warm);
+                    }
+                    if !alone && warm < 1.0 || pos >= span.start {
+                        let dry = if alone { 0.0 } else { 1.0 - warm }.max(span.progress(pos));
                         for (y, &x) in frame.iter_mut().zip(live) {
                             *y += dry * (load(x) - *y);
                         }
