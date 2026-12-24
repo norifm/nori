@@ -270,12 +270,20 @@ impl Drop for Door {
         self.shared.inside.lock().ring();
         // Wakes the accepting thread so it sees the door closed. Whoever closes it (a session ending, on
         // the window's thread) waits no longer than WAKE_WAIT, though a firewall holds the connection.
-        let _ = TcpStream::connect_timeout(&self.wake, WAKE_WAIT);
+        wake(&self.wake);
     }
 }
 
 /// How long a closing door waits to reach its own port.
-pub(super) const WAKE_WAIT: Duration = Duration::from_secs(1);
+const WAKE_WAIT: Duration = Duration::from_secs(1);
+/// The tries it makes in that time. On macOS a connection to the computer itself now and then takes a whole
+/// second, as if its first packet was lost, while another try gets through at once.
+const WAKE_TRIES: u32 = 4;
+
+/// Connects to a closed door's own port, `at`, so its accepting thread sees it closed.
+pub(super) fn wake(at: &SocketAddr) {
+    let _ = (0..WAKE_TRIES).any(|_| TcpStream::connect_timeout(at, WAKE_WAIT / WAKE_TRIES).is_ok());
+}
 
 /// How long the door waits, on its tasks' clock, after an accept that failed without taking a connection
 /// (the process is out of descriptors): accepting again at once would fail the same way.

@@ -17,6 +17,9 @@ const HEAD_MOST: u64 = 16 << 10;
 const BODY_MOST: usize = 1 << 20;
 /// How long a closing door waits to reach its own port, which wakes its accepting thread.
 const WAKE_WAIT: Duration = Duration::from_secs(1);
+/// The tries it makes in that time. On macOS a connection to the computer itself now and then takes a whole
+/// second, as if its first packet was lost, while another try gets through at once.
+const WAKE_TRIES: u32 = 4;
 /// How long the door waits after an accept that failed (the process is out of descriptors): accepting
 /// again at once would fail the same way.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
@@ -132,7 +135,7 @@ impl Drop for Door {
         // Wakes the accepting thread so it sees the door closed; the port is closed once it has gone. A
         // wake that doesn't connect (a firewall holding it) leaves the thread to end at the next
         // connection: whoever closes the door (a plugin turned off, from the window) never waits on it.
-        if TcpStream::connect_timeout(&self.wake, WAKE_WAIT).is_ok() {
+        if (0..WAKE_TRIES).any(|_| TcpStream::connect_timeout(&self.wake, WAKE_WAIT / WAKE_TRIES).is_ok()) {
             if let Some(t) = self.accepting.take() {
                 let _ = t.join();
             }
