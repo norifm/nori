@@ -8,11 +8,12 @@
 //! sizes the buffers so mixing allocates nothing.
 
 use super::drums::DrumHold;
+use super::plan::{SECOND_VOICE_DB, VOCAL_DUCK_HZ, VOCAL_RELEASE_MS};
 #[cfg(any(test, feature = "voice-mute"))]
 use super::solo::Solo;
 use crate::pcm::{Encoding, Format};
 use crate::stage::CEILING_KNEE;
-use crate::types::{DeckEq, FadeCurve, Opening, Part, TransitionPlan, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
+use crate::types::{DeckEq, FadeCurve, Opening, Part, TransitionPlan, VocalDuck, BRAKE_POWER, EQ_HIGH_HZ, EQ_LOW_HZ};
 use std::f64::consts::PI;
 
 pub(super) const MAX_CHANNELS: usize = 8;
@@ -1251,6 +1252,13 @@ struct Holding {
     release: Span,
 }
 
+/// How far the incoming singer is turned down. One who should wait, in a mix planned on another device, and cannot be told
+/// from the band here (`holds`) is turned down like any second voice.
+fn duck(p: &TransitionPlan, holds: bool) -> Option<VocalDuck> {
+    let waits = p.held_back.filter(|h| h.part == Part::Voice && !holds);
+    p.vocal_duck.or(waits.map(|h| VocalDuck { until_ms: h.at_ms, release_ms: VOCAL_RELEASE_MS.min(h.at_ms), db: SECOND_VOICE_DB, hz: VOCAL_DUCK_HZ }))
+}
+
 /// What holds a part of the incoming song back.
 #[allow(clippy::large_enum_variant, reason = "one, boxed, per mixer")]
 enum Hold {
@@ -1479,6 +1487,13 @@ impl Mixer {
         (ms >= 1).then(|| self.frames(ms as f64).clamp(1, self.rate as u64) as usize)
     }
 
+    /// Lets go of what held a part back, megabytes for a singer, unless the mix that plays still needs it.
+    pub(crate) fn forget_hold(&mut self) {
+        if self.held_back.is_none_or(|h| self.pos >= h.release.end) {
+            self.hold = None;
+        }
+    }
+
     /// Sizes the buffers `p` needs, kept for later transitions: configuring and mixing it then allocate nothing.
     pub fn prepare(&mut self, p: &TransitionPlan) {
         if let Some(d) = p.echo.and_then(|e| self.echo_delay(e.delay_ms)) {
@@ -1490,8 +1505,10 @@ impl Mixer {
         if p.reverb.is_some() {
             self.room.size(self.rate);
         }
-        if let Some(h) = p.held_back.filter(|h| self.hold.as_ref().is_none_or(|hold| hold.part() != h.part)) {
-            self.hold = Hold::new(h.part, self.rate, self.ch).map(Box::new);
+        match p.held_back {
+            Some(h) if self.hold.as_ref().is_none_or(|hold| hold.part() != h.part) => self.hold = Hold::new(h.part, self.rate, self.ch).map(Box::new),
+            Some(_) => {}
+            None => self.forget_hold(),
         }
         if let Some(b) = p.brake {
             let need = brake_kept(self.frames(b.len_ms as f64).max(1)) * self.ch;
@@ -1627,7 +1644,7 @@ impl Mixer {
         self.in_high_pass = p.in_high_pass.map(|s| sweep(s, false).incoming(comes_in, len, entry));
         self.in_low_pass = p.in_low_pass.map(|s| sweep(s, true).incoming(comes_in, len, entry));
         self.sweep_entry = entry;
-        self.duck = p.vocal_duck.filter(|d| d.db < 0.0).map(|d| {
+        self.duck = duck(p, self.hold.is_some()).filter(|d| d.db < 0.0).map(|d| {
             let end = frames(d.until_ms as f64).min(len);
             let start = end.saturating_sub(frames(d.release_ms as f64));
             self.duck_coef = Coef::band_pass(rate, d.hz as f64, VOX_Q);
@@ -2438,7 +2455,7 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Band, BassSwap, Duck, Echo, MidDip, Reverb, Sweep, Tail, TransitionKind, VocalDuck, Window};
+    use crate::types::{Band, BassSwap, Duck, Echo, HeldBack, MidDip, Reverb, Sweep, Tail, TransitionKind, Window};
     use rustfft::FftPlanner;
     use rustfft::num_complex::Complex32;
     use std::f64::consts::SQRT_2;
@@ -2805,6 +2822,31 @@ mod tests {
         assert!((y[48000] - 0.5).abs() < 1e-6 && (y[144000] - 0.25).abs() < 1e-3, "outgoing holds, then falls linearly");
         let y = mix(&p, &zeros, &halves);
         assert!(y[48000].abs() < 1e-6 && (y[144000] - 0.25).abs() < 1e-3, "incoming waits, then rises linearly");
+    }
+
+    /// A singer that waits in a mix planned on a faster device is turned down where there is no telling them from the band.
+    #[test]
+    fn a_singer_who_cannot_wait_is_turned_down() {
+        let mut p = TransitionPlan { vocal_duck: None, ..plan() };
+        assert!(duck(&p, false).is_none());
+        p.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 5_000, db: -60.0 });
+        assert!(duck(&p, true).is_none());
+        assert_eq!(duck(&p, false).map(|d| (d.until_ms, d.db)), Some((5_000, SECOND_VOICE_DB)));
+        p.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: 5_000, db: -24.0 });
+        assert!(duck(&p, false).is_none());
+    }
+
+    /// What holds a part back goes with the plan that needed it, but not while its mix still plays.
+    #[test]
+    fn a_hold_is_let_go_when_no_mix_needs_it() {
+        let held = TransitionPlan { held_back: Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: 1_000, db: -24.0 }), duration_ms: 2_000, ..plan() };
+        let mut m = Mixer::new(44_100, 2);
+        m.configure(&held);
+        m.prepare(&plan());
+        assert!(m.hold.is_some(), "it is playing");
+        m.seek(44_100);
+        m.prepare(&plan());
+        assert!(m.hold.is_none());
     }
 
     /// Both decks up at once (the incoming one in before the outgoing one goes) hold one song's power, the

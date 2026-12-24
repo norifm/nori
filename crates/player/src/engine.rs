@@ -1301,6 +1301,8 @@ impl TransitionEngine {
             if !self.fresh {
                 if let Some(p) = self.plan().cloned() {
                     self.prepare(&p);
+                } else if let Some((m, ..)) = self.mixer.as_mut() {
+                    m.forget_hold();
                 }
             }
         }
@@ -2216,6 +2218,10 @@ impl TransitionEngine {
                 *at += span_us(r.left, r.pace, out);
             }
             self.end_repeat(host, r, out);
+            // With a part held back, what came after the loop has only now been read ahead.
+            if !self.drum_input.data.is_empty() {
+                self.finish_drum_input(host, out);
+            }
         }
         let (from, end) = match self.flight.phase {
             Phase::Hold(h) => (0, h.len),
@@ -3248,6 +3254,29 @@ mod tests {
         assert!(e.play_to_end_of_stream(&mut d, &mut h));
         let made = (d.samples().len() / 2 - passed) as f64 / RATE as f64;
         assert!((made - (2.0 + 3.0 - heard)).abs() < 0.005, "2 s of mix play {heard:.3} s of b, and the rest at its own speed: {made:.3} s");
+    }
+
+    /// A song that ends while its opening goes round is still heard to its last frame, a part of it held back or not.
+    #[test]
+    fn a_cut_incoming_loop_plays_what_waits_for_a_held_part() {
+        let heard = |held| {
+            let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+            let mut p = fade("b", 1_000_000);
+            p.mixer.in_loop = Some(crate::types::InLoop { ms: 250, repeats: 2 });
+            p.mixer.held_back = held;
+            h.plans.insert("a".into(), p);
+            e.configure(&mut d, &mut h, stream("a", FMT));
+            feed(&mut e, &mut d, &mut h, &tone(0, 3.0), 0);
+            e.configure(&mut d, &mut h, stream("b", FMT));
+            e.handle_discontinuity(&mut d, &mut h);
+            feed(&mut e, &mut d, &mut h, &[tone(4000, 0.25), tone(-4000, 0.002)].concat(), 3_000_000);
+            assert!(e.flight.repeat.is_some(), "it is still going round");
+            assert!(e.play_to_end_of_stream(&mut d, &mut h));
+            assert!(e.drum_input.data.is_empty(), "nothing is left waiting");
+            d.samples().len()
+        };
+        let held = crate::types::HeldBack { part: crate::types::Part::Drums, from_ms: 0, at_ms: 1500, db: -24.0 };
+        assert_eq!(heard(Some(held)), heard(None));
     }
 
     /// A quarter-second incoming loop of a 55 Hz sine (13.75 periods), repeated twice: no step at its seams larger than

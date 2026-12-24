@@ -45,14 +45,18 @@ fn weights() -> Option<&'static [u8]> {
     return FETCHED.get().map(|x| &x[..]);
 }
 
-/// Whether a singer can be told from the band by now, and as fast as the song plays. A phone whose processor has no products
-/// of bytes takes six times as long: more than all of a small core, where its audio may well be made.
+/// Whether this processor tells them apart as fast as the song plays. An ARM without products of bytes takes six times as
+/// long, more than all of a small core, where the audio may well be made; a browser's engine without vectors is no faster.
+fn fast_enough() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return narrow::available();
+    #[cfg(not(target_arch = "aarch64"))]
+    return !cfg!(any(target_arch = "arm", all(target_arch = "wasm32", not(target_feature = "simd128"))));
+}
+
+/// Whether a singer can be told from the band by now, and as fast as the song plays.
 pub(super) fn ready() -> bool {
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    if !narrow::available() {
-        return false;
-    }
-    if cfg!(all(target_os = "android", target_arch = "arm")) {
+    if !fast_enough() {
         return false;
     }
     let ready = weights().is_some();
@@ -355,7 +359,7 @@ impl Network {
         network
     }
 
-    /// The network in memory, once for all that use it; None before it is [`ready`].
+    /// The network in memory, once for all that use it; None before its bytes have come.
     fn shared() -> Option<Arc<Self>> {
         static LOADED: Mutex<Weak<Network>> = Mutex::new(Weak::new());
         let mut loaded = LOADED.lock().unwrap_or_else(|broken| broken.into_inner());
@@ -446,9 +450,9 @@ pub(crate) struct Solo {
 }
 
 impl Solo {
-    /// None where the network is not [`ready`].
+    /// None where the network is not [`ready`]: a mix may have been planned on another device.
     pub fn new(rate: f64, ch: usize) -> Option<Self> {
-        Some(Self::with(rate, ch, Network::shared()?))
+        ready().then(Network::shared).flatten().map(|network| Self::with(rate, ch, network))
     }
 
     fn with(rate: f64, ch: usize, network: Arc<Network>) -> Self {

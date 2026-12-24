@@ -5,8 +5,8 @@
 //!   `neural` reads each end again and `beats` combines the two measurements.
 //! - `plan`: two analyses and the settings to a `TransitionPlan`; `curve`: an end's beats as a tempo curve for it;
 //!   `phrase`: where an end's phrases start.
-//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `frames`, `drums`, `solo`: the incoming song's drums,
-//!   its singer or its band held back for it.
+//! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `frames`, `drums`, `solo`: the incoming song's drums
+//!   or its singer held back for it.
 //! - `vocal`: the vocal activity curve synced lyrics are checked against.
 //! - `synth`, `eval` (tests and `synth`): synthetic songs the analysis and plans are scored on.
 
