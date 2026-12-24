@@ -43,7 +43,7 @@ impl RhythmModel {
             MixEnd::Outro => i < edge,
         };
         let parts = logits.iter().enumerate().map(|(i, row)| if cut(i, PART_EDGE) { None } else { Some(probability(row[2] + PART_LIMIT)) }).collect();
-        let voice = logits.iter().enumerate().map(|(i, row)| if cut(i, EDGE) { None } else { Some(probability(row[3] - VOICE_LIMIT)) }).collect();
+        let voice = logits.iter().enumerate().map(|(i, row)| if cut(i, EDGE) { None } else { Some(probability(row[3])) }).collect();
         let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, ..])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
         if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
             Tracked { beats, downbeats, parts, voice }
@@ -61,10 +61,6 @@ const EDGE: usize = 6;
 const PART_EDGE: usize = 3 * FPS as usize;
 /// Added to a part's logit so that a third is the best place to draw the line (`phrase::SECTION_CHANGE`).
 const PART_LIMIT: f32 = 0.6;
-/// Taken from the logit of someone singing so that a half is the best place to draw the line: at 0.7 of the model's own
-/// chance both the start and the end of the singing are found most often.
-const VOICE_LIMIT: f32 = 0.85;
-
 #[cfg(test)]
 mod tests {
     use super::*;
