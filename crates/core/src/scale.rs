@@ -198,6 +198,20 @@ fn run(t: &mut Table, n: usize) {
         *core.first_songs.lock() = None;
         core.songs_page("TITLE".into(), false, true, 0, 0, 0).unwrap()
     });
+    // Its releases alone are shown until the server answers; the whole page is for a server out of reach.
+    let artist = Read::ArtistById { id: "ar7".into() };
+    let (ahead, _) = client(crate::client::NetProfile { url: "http://s".into(), ..Default::default() });
+    db::index(&mut ahead.core.db.lock(), &artists, &albums, &songs).unwrap();
+    t.row("artist: page ahead", || ahead.page_ahead(&artist).unwrap().unwrap());
+    t.row("artist: page offline", || ahead.indexed_page(&artist).unwrap().unwrap());
+    // Ten lists hold the whole library between them; "night" names none of them, "list" all.
+    let lists: Vec<_> = songs.chunks(n / 10).enumerate().map(|(i, s)| serde_json::json!({"name": format!("List {i}"), "songs": s.iter().map(|s| &s.id).collect::<Vec<_>>()})).collect();
+    lists.iter().enumerate().for_each(|(i, l)| ahead.core.kv_put(&format!("local_list/l{i}"), &l.to_string()));
+    for (name, query) in [("none named", "night"), ("one named", "list 3"), ("all named", "list")] {
+        let read = Read::Search { query: query.into(), songs: 20, albums: 20, artists: 20 };
+        t.row(&format!("local search: playlists, {name}"), || crate::providers::local::reads::page(&ahead.core, read.clone(), &[]).unwrap().unwrap());
+    }
+
     let genre = LibraryFilter { genre: Some("river".into()), ..Default::default() };
     let find = |words: &str| LibraryFilter { find: words.into(), ..Default::default() };
     t.row("songs: found by a letter", || core.songs_filtered("TITLE".into(), false, false, find("n"), 0).unwrap());
@@ -238,6 +252,26 @@ fn run(t: &mut Table, n: usize) {
         t.row("mixes: discover", || mixes::discover(&core.db.lock(), 50, 7, now).unwrap());
         t.row("mixes: instant", || mixes::instant(&core.db.lock(), &songs[n / 2].id, 50, 7, now).unwrap());
         t.row("mixes: weighted shuffle", || mixes::weighted_shuffle_order(&songs, 7));
+    }
+    {
+        use nori_library::mixes::radio::{songs_of, Recording};
+        // What ListenBrainz answers for three seeds: the first half named by title, the rest not in the library.
+        let said: Vec<Vec<Recording>> = (0..3)
+            .map(|seed| {
+                (0..50)
+                    .map(|i| {
+                        let s = &songs[(seed * 50 + i) % n];
+                        let title = if i < 25 { s.title.clone() } else { format!("not here {seed} {i}") };
+                        Recording { music_brainz_id: format!("mb-{seed}-{i}"), artist: s.artist.clone(), title }
+                    })
+                    .collect()
+            })
+            .collect();
+        t.row("radio: named songs, three seeds", || {
+            let found = songs_of(&core.db.lock(), &[&said[0], &said[1], &said[2]]).unwrap();
+            assert!(found.iter().all(|f| f.len() == 25));
+            found
+        });
     }
     t.row("mixes: favourites", || core.mix_favourites(songs.clone()));
     core.mix_favourites(songs.clone());
