@@ -1556,7 +1556,7 @@ struct Job<'m, 'a> {
     model: Option<&'m Model<'a>>,
 }
 
-/// Runs Beat This! over each unread end of `id`; returns whether an end was checked, which a plan waits for.
+/// Runs the rhythm model over each unread end of `id`; returns whether an end was checked, which a plan waits for.
 pub(crate) fn listen(core: &Core, id: &ItemKey, model: &Model, ends: &mut Ends) -> bool {
     let Some(beats_model) = &model.loaded else { return false };
     let _one = model.models.running.lock();

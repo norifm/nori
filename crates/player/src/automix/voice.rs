@@ -23,6 +23,8 @@ const HIGH_HZ: f64 = 12_000.0;
 /// Each band is heard against its own level over about this long, seconds, so that no volume or balance matters.
 const SETTLE_S: f64 = 4.0;
 const QUIET: f32 = 1e-9;
+/// The energy of a step in which a song is heard to have begun: about 60 dB under full scale.
+const BEGUN: f32 = 1e-6;
 
 /// Signed bytes with a scale per output.
 struct Matrix {
@@ -193,7 +195,10 @@ pub(super) struct VoiceHold {
     count: usize,
     /// Steps heard since the start.
     steps: usize,
+    /// Each band's own level, followed from the first step with something in it: a song that comes in some bars into the
+    /// mix is no sudden rise over the silence before it.
     level: [f32; BANDS],
+    begun: bool,
     follow: f32,
     gains: [f32; BANDS],
     mask: Vec<f32>,
@@ -221,6 +226,7 @@ impl VoiceHold {
             count: 0,
             steps: 0,
             level: [0.0; BANDS],
+            begun: false,
             follow: 1.0 - (-1.0 / (SETTLE_S * steps_a_second)).exp() as f32,
             gains: [1.0; BANDS],
             mask: vec![1.0; frames.bins()],
@@ -243,13 +249,16 @@ impl VoiceHold {
         self.frames.clear();
         self.network.clear();
         self.energy = [[0.0; BANDS]; 2];
-        (self.count, self.steps) = (0, 0);
+        (self.count, self.steps, self.begun) = (0, 0, false);
         self.gains = [1.0; BANDS];
         self.mask.fill(1.0);
     }
 
     pub fn rescale(&mut self, gain: f32) {
         self.frames.rescale(gain);
+        let power = gain * gain;
+        self.energy.iter_mut().flatten().for_each(|e| *e *= power);
+        self.level.iter_mut().for_each(|x| *x += power.max(QUIET).ln());
     }
 
     /// Takes a frame of the song in and gives the one [`VoiceHold::delay`] before it, without its voice.
@@ -277,10 +286,15 @@ impl VoiceHold {
         }
         self.count = 0;
         let mut x = [0f32; 2 * BANDS];
+        if !self.begun && self.energy.iter().flatten().sum::<f32>() > BEGUN {
+            // As if the mix opened with it.
+            self.network.clear();
+            (self.steps, self.begun) = (0, true);
+        }
         for b in 0..BANDS {
             let (middle, sides) = (self.energy[0][b], self.energy[1][b]);
             let now = (middle + sides + QUIET).ln();
-            self.level[b] = if self.steps == 0 { now } else { self.level[b] + self.follow * (now - self.level[b]) };
+            self.level[b] = if self.steps == 0 || !self.begun { now } else { self.level[b] + self.follow * (now - self.level[b]) };
             for (i, e) in [middle, sides].into_iter().enumerate() {
                 x[2 * b + i] = ((e + QUIET).ln() - self.level[b]).clamp(-12.0, 12.0) / 4.0;
             }
@@ -344,6 +358,29 @@ mod tests {
             }
         }
         assert!(wrong < 1e-4, "{wrong}");
+    }
+
+    /// A song that comes in after bars of silence is held as one that opens the mix is.
+    #[test]
+    fn silence_before_a_song_changes_nothing() {
+        let held = |silence: usize| {
+            let mut hold = VoiceHold::new(44_100.0, 2);
+            hold.full_scale(1.0);
+            let step = STEP * hold.frames.bins() / 2;
+            let mut y = Vec::new();
+            for i in 0..silence * step + 3 * 44_100 {
+                let t = i.checked_sub(silence * step).map(|n| n as f64 / 44_100.0);
+                let v = t.map_or(0.0, |t| [196.0, 392.0, 587.0].iter().map(|hz| 0.1 * (std::f64::consts::TAU * hz * t).sin()).sum::<f64>() * (1.0 + (std::f64::consts::TAU * 2.0 * t).sin()));
+                let mut frame = [v, 0.8 * v];
+                hold.run(&mut frame);
+                if t.is_some() { y.push(frame[0]); }
+            }
+            y
+        };
+        let (at_once, later) = (held(0), held(200));
+        let power = |y: &[f64]| y[44_100 / 2..].iter().map(|x| x * x).sum::<f64>();
+        let apart = 10.0 * (power(&later) / power(&at_once)).log10();
+        assert!(apart.abs() < 0.5, "{apart:.1} dB louder after silence");
     }
 
     #[test]

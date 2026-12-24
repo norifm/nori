@@ -1783,7 +1783,7 @@ impl Mixer {
         }
     }
 
-    /// Extra incoming frames to supply after this block. Only the drum separator needs them.
+    /// Extra incoming frames to supply after this block. Only a part held back needs them.
     pub fn lookahead_frames(&self) -> usize {
         if self.held_back.is_some_and(|(_, span)| self.pos < span.end) { self.hold_delay() } else { 0 }
     }
@@ -2252,6 +2252,11 @@ impl Mixer {
             m.feed(0, &o[..ch], per_full);
             m.feed(2, &i[..ch], per_full);
         }
+        // As they come: what the filters leave of each is the meter's to say.
+        if let Some(b) = &mut self.balance {
+            b.feed(0, &o[..ch]);
+            b.feed(1, &i[..ch]);
+        }
         let (rate, entry) = (self.rate, self.sweep_entry);
         for f in [&mut self.high_pass, &mut self.low_pass].into_iter().flatten() {
             f.apply(rate, entry, p, &mut o[..ch]);
@@ -2295,10 +2300,6 @@ impl Mixer {
         }
         if let Some(bass) = self.bass.as_mut().filter(|b| (b.active.start..b.active.end).contains(&p)) {
             bass.feed(&o[..ch], &i[..ch]);
-        }
-        if let Some(b) = &mut self.balance {
-            b.feed(0, &o[..ch]);
-            b.feed(1, &i[..ch]);
         }
         // The lows go to one deck at a time, so only the highs are held to one song's power, by a shelf
         // that is no filter at all once nothing is held.
