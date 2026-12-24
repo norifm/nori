@@ -295,6 +295,11 @@ pub(super) fn pre_roll(m: &mut TransitionPlan, b: &TrackAnalysis) {
     if !b.vocals.is_empty() && sings_before(b, b.mixramp_start_ms as f64) {
         return;
     }
+    // A switch that lets its opening in, thin, under the old song's last beats has its hit on the exit already.
+    let switches = matches!(m.kind, TransitionKind::EchoOut | TransitionKind::ReverbWash);
+    if switches && m.in_high_pass.is_some_and(|h| h.start_ms == m.in_delay_ms && h.end_ms == m.out_fade_start_ms) {
+        return;
+    }
     let head = b.mixramp_start_ms - m.in_start_ms;
     let pre = head.min(m.in_delay_ms);
     if head > QUIET_HEAD_MS && pre > 0 {
@@ -582,6 +587,9 @@ fn cuts(a: &TrackAnalysis, out_dur: i64, beat: f64, on_grid: bool) -> Vec<Cut> {
         })
         .collect();
     cuts.sort_by(|x, y| x.cost.total_cmp(&y.cost));
+    // Where it comes down near its end both ways back meet the same bars.
+    let mut seen: Vec<f64> = Vec::new();
+    cuts.retain(|x| seen.iter().all(|t| (t - x.at).abs() > 1.0) && { seen.push(x.at); true });
     cuts
 }
 
@@ -615,7 +623,9 @@ pub(super) fn switch(p: &Pair) -> Vec<Move> {
 pub(super) fn switches(p: &Pair) -> Vec<Move> {
     let Some(b) = p.b else { return Vec::new() };
     let Some((beat, on_grid)) = beat_of(p.a).filter(|_| p.s.filter_effects) else { return Vec::new() };
-    let into: Vec<Entrance> = all_hits(b).into_iter().map(Some).chain([None]).map(|hit| entrance(b, p.room, hit, BLENDED_MS)).filter(|e| !e.soft).collect();
+    let mut into: Vec<Entrance> = all_hits(b).into_iter().map(Some).chain([None]).map(|hit| entrance(b, p.room, hit, BLENDED_MS)).filter(|e| !e.soft).collect();
+    // A hit that cannot be cued is the start again.
+    into.dedup_by_key(|e| (e.from.round() as i64, e.pickup.round() as i64));
     cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, *e, beat, on_grid))).collect()
 }
 
@@ -681,7 +691,7 @@ fn switch_at(p: &Pair, b: &TrackAnalysis, x: &Cut, Entrance { from, pickup, soft
     let bar = bar_beats(a) as f64 * beat;
     // A DJ builds into a hit: the outgoing song thins out over the bars before it, after its last word.
     let builds = s.style == MixStyle::Dj && !soft;
-    let riser = (1..=((RISER_MS / bar).round() as i64).max(1)).rev().map(|n| n as f64 * bar).find(|&ms| builds && !sings_after(a, x.at - ms) && x.at - ms >= a.silence_start_ms as f64);
+    let riser = (1..=((RISER_MS / bar).round() as i64).max(1)).rev().map(|n| n as f64 * bar).find(|&ms| builds && !sings_after(a, x.at - ms) && x.at - ms >= a.silence_start_ms as f64 && ms + ECHO_TAIL_BARS * bar <= p.room.max_len as f64);
     let lead = pickup.max(beat).max(riser.unwrap_or(0.0));
     let dur = lead + ECHO_TAIL_BARS * bar;
     if x.at - lead < a.silence_start_ms as f64 || dur > p.room.max_len as f64 || (p.room.in_dur as f64) - from < 2.0 * dur {

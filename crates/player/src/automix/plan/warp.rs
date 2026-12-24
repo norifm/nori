@@ -575,7 +575,9 @@ fn lateness(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Vec<Pai
     let Some(beat) = beat_between(&b.intro_beats).map(|ms| ms / p.tempo_ratio) else { return Vec::new() };
     let near: Vec<Pair> = news.iter()
         .filter_map(|&(at, sure)| {
-            let old = olds.iter().min_by(|x, y| (at - x.0).abs().total_cmp(&(at - y.0).abs()))?;
+            // In order, so the nearest is one of the two around it.
+            let next = olds.partition_point(|x| x.0 < at);
+            let old = olds[next.saturating_sub(1)..(next + 1).min(olds.len())].iter().min_by(|x, y| (at - x.0).abs().total_cmp(&(at - y.0).abs()))?;
             Some(Pair { at, song: at - old.0, sure: sure && old.1 })
         })
         .filter(|x| x.song.abs() <= FOLLOWED_BEATS * beat)

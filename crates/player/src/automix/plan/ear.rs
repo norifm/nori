@@ -87,7 +87,8 @@ pub(super) struct Heard {
     pub cut_s: f64,
     /// How much quieter it is after the change than before it, dB (0 or more).
     pub falls_db: f64,
-    /// The longest it stays down around the change, seconds: the end of one song and the quiet opening of the other.
+    /// The longest it stays down around the change, seconds past the two it is averaged over: the end of one song and the
+    /// quiet opening of the other.
     pub lull_s: f64,
     /// How much of a moment to change over it is (the end of [`Ear::listen`]).
     pub moment: f64,
@@ -119,7 +120,8 @@ const CUT_COST: f64 = 3.0;
 const CUT_FREE_S: f64 = 0.4;
 const FALLS_COST: f64 = 2.0;
 const FALLS_FREE_DB: f64 = 1.5;
-/// Down by this much, dB. Two or three seconds of it are a breath before the drop.
+/// Down by this much, dB. Up to about five seconds of it, the two they are averaged over among them, are a breath before
+/// the drop.
 const LULL_DB: f64 = 5.0;
 const LULL_COST: f64 = 2.0;
 const LULL_FREE_S: f64 = 3.0;
@@ -203,29 +205,30 @@ impl Ear {
         let mut new = [[0f32; 4]; MOST];
         let mut at = [(0f64, 0f64); MOST];
         let silent_singer = 10f32.powf(-0.1 * HELD_DB as f32);
-        for i in 0..n {
-            let t = time(i);
-            at[i] = places(t);
-            let [x, y] = faders(t);
+        let play = |t: f64| {
+            let (place, [x, y]) = (places(t), faders(t));
             let heard = |p: [f32; 4], g: [f64; 3]| {
                 let [low, mid, high] = g.map(|g| (g * g) as f32);
                 [p[DRUMS] * mid.max(high), p[BASS] * low, p[BAND] * mid, p[VOICE] * mid]
             };
-            old[i] = heard(self.old.power(at[i].0), x);
-            if t >= enters as f64 {
-                new[i] = heard(self.new.power(at[i].1), y);
-                if (held.0 as f64..held.1 as f64).contains(&t) { new[i][VOICE] *= silent_singer; }
-            }
-        }
+            let mut new = if t >= enters as f64 { heard(self.new.power(place.1), y) } else { [0.0; 4] };
+            if (held.0 as f64..held.1 as f64).contains(&t) { new[VOICE] *= silent_singer; }
+            (place, heard(self.old.power(place.0), x), new)
+        };
+        for i in 0..n { (at[i], old[i], new[i]) = play(time(i)); }
         let (old, new) = (&old[..n], &new[..n]);
         let share = |db: f64| 10f32.powf(-0.1 * db as f32);
         let total = |i: usize| old[i].iter().sum::<f32>() + new[i].iter().sum::<f32>();
         let mut totals = [0f32; MOST];
         for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
         let top = { let t = &mut totals[..n]; t.sort_by(f32::total_cmp); t[n * 4 / 5] };
-        let level = |part: usize, up: f64, near: f64| {
+        let two = |up: f64, near: f64| {
             let (up, near) = (top * share(up), share(near));
-            move |i: &usize| { let (x, y) = (old[*i][part], new[*i][part]); x > up && y > up && x.min(y) > near * x.max(y) }
+            move |x: f32, y: f32| x > up && y > up && x.min(y) > near * x.max(y)
+        };
+        let level = |part: usize, up: f64, near: f64| {
+            let two = two(up, near);
+            move |i: &usize| two(old[*i][part], new[*i][part])
         };
         let both = |part: usize, up: f64, near: f64| (0..n).filter(level(part, up, near)).count() as f64 * STEP as f64 / 1000.0;
         let second = |of: &dyn Fn(usize) -> f32, i: usize| {
@@ -253,8 +256,12 @@ impl Ear {
         let holes_s = if held.1 > held.0 { seconds(near(held.0.max(enters) as f64, held.1 as f64).filter(|&i| hollow(i)).count()) } else { 0.0 };
         // Down a third of the fade a line is on its way out, and what is sung just past it was the same line.
         let cut_s = seconds(near(fade.0 + 0.35 * (fade.1 - fade.0), fade.1 + 2_000.0).filter(|&i| self.old.power(at[i].0)[VOICE] > top * share(LINE_DB)).count());
-        let mut clash = (0..n).filter(level(VOICE, SUNG_DB, NEAR_VOICES_DB)).map(|i| time(i) as i64);
-        let clash_ms = clash.next().map(|first| (first, clash.next_back().unwrap_or(first)));
+        // Two singers are two singers in all of a long mix, not only near the change.
+        let clash = two(SUNG_DB, NEAR_VOICES_DB);
+        let early = (enters..from).step_by(STEP as usize).map(|t| t + STEP / 2).filter(|&t| { let (_, x, y) = play(t as f64); clash(x[VOICE], y[VOICE]) });
+        let mut both_sing = 0;
+        let clash_ms = early.chain((0..n).filter(level(VOICE, SUNG_DB, NEAR_VOICES_DB)).map(|i| time(i) as i64))
+            .inspect(|_| both_sing += 1).fold(None, |c: Option<(i64, i64)>, t| Some((c.map_or(t, |c| c.0), t)));
         // DJs change over on the drums: the old song's tune and singer gone quiet, and the next one's beat there at once.
         let around = |song: &[[f32; 4]], part: usize, from_ms: f64, to_ms: f64| {
             let at = near(swap as f64 + from_ms, swap as f64 + to_ms);
@@ -282,7 +289,7 @@ impl Ear {
         }
         let lull_s = seconds(longest);
         let falls_db = (10.0 * f64::from((mean(-6_200.0, -200.0) + 1e-9) / (mean(200.0, 6_200.0) + 1e-9)).log10()).clamp(0.0, 20.0);
-        Heard { falls_db, lull_s, moment, blend_s: both(BAND, HEARD_DB, NEAR_DB), voices_s: both(VOICE, SUNG_DB, NEAR_VOICES_DB), clash_ms, no_bass_s, dip_db, holes_s, cut_s }
+        Heard { falls_db, lull_s, moment, blend_s: both(BAND, HEARD_DB, NEAR_DB), voices_s: seconds(both_sing), clash_ms, no_bass_s, dip_db, holes_s, cut_s }
     }
 }
 
@@ -320,6 +327,17 @@ mod tests {
     fn hear(old: Option<Edge>, new: Option<Edge>, m: &TransitionPlan) -> Heard {
         let (a, b) = songs(old, new);
         Ear::of(&a, &b).expect("both were listened to").hear(m)
+    }
+
+    /// The bass changes hands 35 s into a mix: both sing at its start, long before that.
+    #[test]
+    fn two_singers_early_in_a_long_mix_are_heard() {
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 15_000, 0, 45_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (1_000, 37_000, 45_000);
+        m.bass_swap = Some(BassSwap { at_ms: 35_000, len_ms: 500, cut_hz: 180.0 });
+        let h = hear(end(FULL, 0..120), end(FULL, 15..45), &m);
+        assert!(h.voices_s > 5.0 && h.clash_ms.is_some_and(|(first, last)| first < 4_000 && (8_000..10_000).contains(&last)), "{h:?}");
+        assert_eq!(hear(end(FULL, 0..80), end(FULL, 60..80), &m).voices_s, 0.0);
     }
 
     #[test]
