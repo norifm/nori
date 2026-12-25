@@ -116,6 +116,7 @@ impl LyricsShown for Screen {
         if let Some(Some(placed)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
             pick.lyrics = placed;
         }
+        nori_lyrics::stretched::mend(&mut pick.lyrics);
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
         if self.put(pick.clone()) {
             if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
@@ -810,6 +811,22 @@ pub(crate) mod tests {
         block(c.lyrics_found(ItemKey::own(s.id), &lrclib(), again.clone())).unwrap();
         let origins: Vec<_> = again.0.lock().iter().map(|p| p.origin.clone()).collect();
         assert_eq!(origins, [LyricsOrigin::Lrclib], "the server's plain words must not show first");
+    }
+
+    /// Every view gets its lyrics here, so a word that a service runs through a solo stands still in none of them.
+    #[test]
+    fn a_stretched_word_is_mended_before_it_is_shown() {
+        let (c, fake) = setup();
+        let s = Song { id: "stretched".into(), title: "Through the Solo".into(), ..song() };
+        c.core.session.register(vec![s.clone()]);
+        c.core.cache_put(format!("page:lyrics/{}", s.id), NONE.as_bytes().to_vec()).unwrap();
+        fake.answer(r#"{"statusCode":404}"#);
+        fake.answer(r#"[{"duration":1022,"syncedLyrics":"[00:02.00]<00:02.00>line <00:02.50>one <00:50.00>here\n[01:00.00]<01:00.00>line <01:01.00>two\n[02:00.00]<02:00.00>a <02:01.00>third\n[03:00.00]<03:00.00>the <03:01.00>fourth"}]"#);
+        let screen = Arc::new(Screen::default());
+        block(c.lyrics_found(ItemKey::own(s.id), &lrclib(), screen.clone())).unwrap();
+        let shown = screen.0.lock().last().unwrap().lyrics.clone();
+        assert!(shown.word_timed);
+        assert_eq!(shown.lines.iter().map(|l| l.words.len()).collect::<Vec<_>>(), [0, 2, 2, 2]);
     }
 
     #[test]
