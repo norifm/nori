@@ -13,7 +13,8 @@ workspace_features() {
 }
 case "${1:-}" in
   rust) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo nextest run "$@" ;;
-  changed) workspace_features; exec python3 "$here/with-resource.py" build python3 "$here/check-changed.py" ;;
+  # Joins the queue itself, when something is left to check.
+  changed) workspace_features; exec python3 "$here/check-changed.py" ;;
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
