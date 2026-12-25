@@ -121,6 +121,9 @@ const PAGES_REST_US: i64 = 5_000_000;
 /// stays listed as last heard, µs. A reconnect takes from under a second to a few (crates/sync's link
 /// tries once quickly, then waits 1 to 5 s): through it the device controlled stays the one controlled.
 const AWAY_US: i64 = 10_000_000;
+/// How long the queue of a mirrored device that went is kept, for one that comes back with it unchanged.
+/// A heart given there meanwhile, far from the song playing, is not said: past this the pages are read again.
+const KEPT_US: i64 = 120_000_000;
 /// The least a device has to say it is here once this one is back in the room, µs.
 const BACK_US: i64 = 3_000_000;
 /// A command this old is not carried out by a device that slept when it came: whoever pressed saw
@@ -906,8 +909,13 @@ struct Mirrored {
     device_at: Option<i64>,
     /// The device's clock less this one's, µs.
     offset: Option<i64>,
-    /// The queue by turn, at `shown`'s revision, as its pages arrive.
+    /// The queue by turn, at revision and length `pages_of`, as its pages arrive.
     pages: Vec<Option<Entry>>,
+    pages_of: Option<(u64, u32)>,
+    /// Its queue from before it went, until its first state says whether it is the same.
+    kept: Option<KeptQueue>,
+    /// Songs whose heart moved here or was told here since it is mirrored.
+    hearts: HashSet<crate::ItemKey>,
     /// Goes up with every change of `pages` or `before` that changes what shows.
     pages_rev: u64,
     /// The last whole queue known and its revision, shown while the pages of a newer one come.
@@ -933,6 +941,32 @@ struct Mirrored {
     /// Its state (instance, seq) when playback was handed to it: a hand-off said in that state or an
     /// older one came before, and is not followed.
     handed_at: Option<(Option<u64>, u64)>,
+}
+
+/// The queue of a mirrored device that went, by turn, as far as it was known.
+struct KeptQueue {
+    id: String,
+    instance: u64,
+    rev: u64,
+    pages: Vec<Option<Entry>>,
+    /// When it was let go, on this device's clock.
+    at: i64,
+}
+
+impl KeptQueue {
+    /// Song `key`'s heart may be another there: its rows are to be read again.
+    fn heart_moved(&mut self, key: &crate::ItemKey) {
+        for slot in self.pages.iter_mut().filter(|s| s.as_ref().is_some_and(|e| e.id == key.id && e.source == key.source)) {
+            *slot = None;
+        }
+    }
+
+    /// Its rows, if `state` is of the very same queue.
+    fn rows_for(self, state: &DeviceState) -> Option<Vec<Option<Entry>>> {
+        let same = state.instance == Some(self.instance) && state.rev == self.rev && state.len as usize == self.pages.len();
+        let there = |e: &Entry| self.pages.get(e.turn as usize).is_some_and(|slot| slot.as_ref().is_none_or(|k| k.index == e.index && same_song(k, e)));
+        (same && state.entries.iter().all(there)).then_some(self.pages)
+    }
 }
 
 /// A press on a row of a mirrored queue from before an edit, waiting for the queue after it.
@@ -1034,7 +1068,34 @@ fn song_at(state: &DeviceState) -> Option<&str> {
 
 impl Mirrored {
     fn new(id: String, now: i64) -> Mirrored {
-        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
+        Mirrored { id, known: Known::Nothing, shown: None, at: now, device_at: None, offset: None, pages: Vec::new(), pages_of: None, kept: None, hearts: HashSet::new(), pages_rev: 0, before: None, built: None, asking: None, lost: 0, resting: None, removed: None, held: Vec::new(), taken: Vec::new(), cleared: false, foreseen: Vec::new(), handed_at: None }
+    }
+
+    /// Its queue as it stands, for when the device is mirrored again. None when nothing of it had to be asked.
+    fn let_go(self, now: i64) -> Option<KeptQueue> {
+        if self.kept.is_some() {
+            return self.kept;
+        }
+        let Known::Heard { state, .. } = self.known else { return None };
+        if self.pages_of != Some((state.rev, state.len)) || self.pages.len() <= state.entries.len() {
+            return None;
+        }
+        let mut kept = KeptQueue { id: self.id, instance: state.instance?, rev: state.rev, pages: self.pages, at: now };
+        for e in state.entries {
+            if let Some(slot) = kept.pages.get_mut(e.turn as usize) {
+                *slot = Some(e);
+            }
+        }
+        self.hearts.iter().for_each(|key| kept.heart_moved(key));
+        Some(kept)
+    }
+
+    /// Song `key`'s heart moved here, or was told here.
+    fn heart_moved(&mut self, key: &crate::ItemKey) {
+        match &mut self.kept {
+            Some(kept) => kept.heart_moved(key),
+            None => { self.hearts.insert(key.clone()); }
+        }
     }
 
     /// A state arrived from the device at `at` on this device's clock. `offset` is the difference
@@ -1062,6 +1123,7 @@ impl Mirrored {
                 }
                 self.foreseen.clear();
                 self.pages.clear();
+                self.pages_of = None;
                 self.before = None;
                 self.pages_rev += 1;
                 self.asking = None;
@@ -1084,7 +1146,7 @@ impl Mirrored {
                 f.until = None;
             }
         }
-        let rev = self.shown.as_ref().map(|s| (s.rev, s.len));
+        let rev = self.pages_of.replace((state.rev, state.len));
         if rev != Some((state.rev, state.len)) {
             let whole = self.whole();
             let pages = std::mem::replace(&mut self.pages, vec![None; state.len as usize]);
@@ -1100,6 +1162,11 @@ impl Mirrored {
                     Some(now) => self.pages = now,
                     None => self.before = Some((rev, rows)),
                 }
+            }
+            if let Some(kept) = self.kept.take().and_then(|k| k.rows_for(state)) {
+                self.pages = kept;
+                // The songs around the one playing are as the state has them.
+                state.entries.iter().for_each(|e| self.pages[e.turn as usize] = None);
             }
             self.asking = None;
             self.lost = 0;
@@ -1409,6 +1476,9 @@ impl Mirrored {
     /// Command `id`, `op`, as expected: until the player reports it, it is refused, or an unanswered
     /// command expires.
     fn foresee(&mut self, id: u64, op: &Op, here: i64) {
+        if let Op::Star { id, source, .. } = op {
+            self.heart_moved(&crate::ItemKey { source: source.clone(), id: id.clone() });
+        }
         let at = self.shown_at();
         let Some(st) = &self.shown else { return };
         let now = nori_remote::position_now(st, (here - at) / 1000);
@@ -1678,6 +1748,8 @@ struct Inner {
     /// through the group's room) is answered without being carried out twice.
     taken: VecDeque<Obeyed>,
     active: Active,
+    /// The queue of the device last mirrored, which went without the playback coming here.
+    kept: Option<KeptQueue>,
     /// A task lets the mirrored device's foresights go as they end ([`Remote::end_foresight`]).
     ending_foresight: bool,
     /// Bumped to end the running time keeper (each runs while its generation is current).
@@ -1846,6 +1918,37 @@ impl Inner {
     fn end_peer_polls(&mut self) {
         for p in &mut self.peers {
             p.poller = None;
+        }
+    }
+
+    /// Device `id` as it is mirrored from now on, with its queue from before if it went a moment ago.
+    fn mirror_of(&mut self, id: String, now: i64) -> Mirrored {
+        let kept = self.kept.take().filter(|k| k.id == id && now - k.at <= KEPT_US);
+        Mirrored { kept, ..Mirrored::new(id, now) }
+    }
+
+    /// The mirrored device went by itself: its queue is kept.
+    fn mirror_went(&mut self, now: i64) {
+        self.kept = match std::mem::take(&mut self.active) {
+            Active::There(m) => m.let_go(now),
+            Active::Taking(m, t) => {
+                self.active = Active::Awaiting(t);
+                m.let_go(now)
+            }
+            other => {
+                self.active = other;
+                return;
+            }
+        };
+    }
+
+    /// Song `key`'s heart moved here, or another device told of it.
+    fn heart_moved(&mut self, key: &crate::ItemKey) {
+        if let Some(m) = self.active.mirror_mut() {
+            m.heart_moved(key);
+        }
+        if let Some(k) = &mut self.kept {
+            k.heart_moved(key);
         }
     }
 
@@ -3224,6 +3327,7 @@ impl Remote {
             i.stopped = true;
             i.catalogs.disconnected();
             i.active.here();
+            i.kept = None;
             i.guest.watch();
             i.end_door_poll();
             i.end_peer_polls();
@@ -4209,6 +4313,9 @@ impl Remote {
     fn marked(&self, marks: Vec<wire::LibraryMark>) {
         let mut changed = false;
         for mark in marks {
+            if mark.kind == crate::client::Starrable::Song {
+                self.inner.lock().heart_moved(&crate::ItemKey { source: mark.source.clone(), id: mark.id.clone() });
+            }
             let Ok(kept) = self.client.in_source(&mark.source) else { continue };
             // Older peers also announced playlist favorites kept only on their device.
             if mark.kind == crate::client::Starrable::Playlist && kept.seals_playlist_here(&mark.id) { continue }
@@ -4223,6 +4330,9 @@ impl Remote {
     /// A like made here, of item `key`: shown in this device's state, and sent to nearby devices that keep
     /// marks.
     pub(crate) fn sync_mark(self: &Arc<Self>, kind: crate::client::Starrable, key: crate::ItemKey) {
+        if kind == crate::client::Starrable::Song {
+            self.inner.lock().heart_moved(&key);
+        }
         // Only songs in the published queue window can change a heart in that state.
         // An unrelated like should not rebuild the queue or send a clock correction.
         if kind == crate::client::Starrable::Song && self.inner.lock().published.as_ref().is_some_and(|(state, _)| {
@@ -4761,19 +4871,23 @@ impl Remote {
         let browse = {
             let mut i = self.inner.lock();
             i.handed_at_rev = None;
+            if to.is_none() {
+                i.kept = None;
+            }
             if i.active.mirror().map(|m| &m.id) == to.as_ref() || (to.is_some() && i.jams()) {
                 return;
             }
             let handed = !matches!(how, Becomes::Followed);
             let handed_at = to.as_deref().filter(|_| handed).and_then(|id| i.state_of(id)).map(|(s, _)| (s.instance, s.seq));
             let before = i.browsing();
-            i.active.set_mirror(to.map(|id| {
-                let mut m = Mirrored { handed_at, ..Mirrored::new(id, self.now()) };
+            let mirror = to.map(|id| {
+                let mut m = Mirrored { handed_at, ..i.mirror_of(id, self.now()) };
                 if let Becomes::HandedAs { id, state, at } = how {
                     m.handed(id, state, at);
                 }
                 m
-            }));
+            });
+            i.active.set_mirror(mirror);
             (before != i.browsing()).then_some(i.browsing())
         };
         if let (Some(d), Some(on)) = (&self.discovery, browse) {
@@ -4886,7 +5000,7 @@ impl Remote {
             };
             to.map(|id| {
                 let before = i.browsing();
-                i.active = Active::There(Mirrored::new(id, self.now()));
+                i.active = Active::There(i.mirror_of(id, self.now()));
                 if !i.watching {
                     i.end_peer_polls();
                 }
@@ -4908,7 +5022,7 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(id) = i.active.mirror().map(|m| m.id.clone()) else { return };
             if !i.listed(&id) {
-                i.active.set_mirror(None);
+                i.mirror_went(self.now());
                 drop(i);
                 self.retime();
                 self.keep_polling();
@@ -5703,6 +5817,7 @@ impl Remote {
             self.follow_active();
             self.shown.changed();
         }
+        self.inner.lock().kept = None;
     }
 
     /// Where this device stands in the group's room: in it afresh or out of it, the devices heard
@@ -5758,6 +5873,10 @@ impl Remote {
         }
         self.end_away();
         self.follow_active();
+        // Its songs are named by the sources shared until now.
+        if now == InRoom::Left {
+            self.inner.lock().kept = None;
+        }
         self.shown.changed();
     }
 
@@ -7147,6 +7266,62 @@ mod tests {
         m.heard(&DeviceState { seq: 6, rev: 5, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
         let new = view(&mut m);
         assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 5, "s1000"));
+    }
+
+    #[test]
+    fn a_device_back_with_its_queue_unchanged_is_not_asked_for_it_again() {
+        let entry = |turn: u32| Entry { index: turn, turn, id: format!("s{turn}"), ..Default::default() };
+        let state = DeviceState { instance: Some(7), seq: 1, index: Some(0), rev: 3, len: 300, entries: (0..41).map(entry).collect(), ..Default::default() };
+        let gone = |read: u32| {
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&state, 0, "me", None);
+            m.page(3, 41, (41..read).map(entry).collect(), 0);
+            m
+        };
+        let back = |m: Mirrored, state: &DeviceState| {
+            let mut m = Mirrored { kept: m.let_go(0), ..Mirrored::new("desk".into(), 0) };
+            m.heard(state, 0, "me", None);
+            m
+        };
+        let later = DeviceState { seq: 9, position_ms: 7_000, ..state.clone() };
+        let m = back(gone(300), &later);
+        assert!(m.whole() && m.rows().into_iter().eq((0..300).map(entry).collect::<Vec<_>>().iter()));
+        assert_eq!(back(gone(200), &later).wanted(), Some(200), "a load cut short goes on where it was");
+        assert!(back(back(gone(300), &DeviceState { instance: None, ..later.clone() }), &later).wanted().is_some());
+
+        // Another queue, or no telling: read again.
+        let mut other = later.clone();
+        other.entries[5].id = "x".into();
+        for (what, state) in [
+            ("edited", DeviceState { rev: 4, ..later.clone() }),
+            ("started again", DeviceState { instance: Some(8), ..later.clone() }),
+            ("no instance", DeviceState { instance: None, ..later.clone() }),
+            ("another length", DeviceState { len: 301, ..later.clone() }),
+            ("other songs", other),
+        ] {
+            assert_eq!(back(gone(300), &state).wanted(), Some(41), "{what}");
+        }
+
+        // Hearts: those said last count, and one that moved here is read again.
+        let mut loved = later.clone();
+        loved.entries[5].starred = true;
+        assert!(back(gone(300), &loved).starred(&crate::ItemKey::own("s5")).unwrap());
+        let mut m = gone(300);
+        m.heart_moved(&crate::ItemKey::own("s250"));
+        assert_eq!(back(m, &later).wanted(), Some(250));
+        let mut m = gone(300);
+        m.foresee(1, &Op::Star { id: "s251".into(), on: true, source: None }, 0);
+        let mut kept = m.let_go(0).unwrap();
+        kept.heart_moved(&crate::ItemKey::own("s260"));
+        assert_eq!(kept.pages.iter().enumerate().filter(|(_, s)| s.is_none()).map(|(t, _)| t).collect::<Vec<_>>(), [251, 260]);
+
+        // Kept for the same device alone, for a while.
+        let mut i = Inner { kept: Some(kept), ..Default::default() };
+        assert!(i.mirror_of("tv".into(), 0).kept.is_none() && i.kept.is_none());
+        i.kept = gone(300).let_go(0);
+        assert!(i.mirror_of("desk".into(), KEPT_US + 1).kept.is_none());
+        i.kept = gone(300).let_go(0);
+        assert!(i.mirror_of("desk".into(), KEPT_US).kept.is_some());
     }
 
     #[test]

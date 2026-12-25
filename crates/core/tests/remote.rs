@@ -3796,6 +3796,44 @@ fn a_drop_that_lasts_ends_the_mirror() {
     relay.close();
 }
 
+/// A long queue is asked for once: a device back with it unchanged after a drop that hid it says only that
+/// it is here, and one whose queue was edited meanwhile is asked again.
+#[test]
+fn a_mirrored_queue_is_read_again_after_a_drop_only_if_it_changed() {
+    for edited in [false, true] {
+        let relay = Relay::new();
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        let ids: Vec<String> = (0..1_000).map(|n| format!("s{n}")).collect();
+        desk.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        desk.remote.clone().serve(true);
+        let desk_id = desk.remote.id();
+        phone.remote.clone().watch(true);
+        phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        phone.until("the whole queue", |r| r.active().filter(|m| m.rows.len() == 1_000));
+
+        let net = &phone.group.as_ref().unwrap().1;
+        net.blackhole(true);
+        net.drop_all();
+        phone.until("the desk gone", |r| r.active().is_none().then_some(()));
+        if edited {
+            desk.core.session.remove(900, 901);
+            desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        }
+        let said = desk.billed();
+        net.blackhole(false);
+        phone.until("the desk again", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        let there: Vec<String> = desk.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect());
+        phone.until("its queue", |r| r.active().filter(|m| m.rows.iter().map(|r| &r.song.id).eq(&there)));
+        relay.sim.settle();
+        let pages = desk.billed() - said;
+        assert!(if edited { pages >= 5 } else { pages < 5 }, "edited {edited}: the desk said {pages} messages");
+        relay.close();
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Did {
     /// Plays a queue of its own.

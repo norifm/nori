@@ -741,6 +741,9 @@ Remote control sends playback updates only when something changes.
   arrives. Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once, and
   again after an edit: until they are in, it shows the queue as it was, with the revision its places are of.
+  A device that drops out and returns within two minutes with the same instance, revision and length is not
+  asked again, except for songs whose heart moved on the mirroring device meanwhile. A heart given on the
+  player to a song outside the published window shows once the pages are read again.
 - Other profiles need to know whether a device is playing. When every peer supports it, a message
   reaching the whole group carries this bit alongside the player state. This includes a message
   directed to the only other device. Otherwise the player sends the update separately within 50 ms.
