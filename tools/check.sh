@@ -18,7 +18,7 @@ case "${1:-}" in
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
-    # CI's wasm clippy, the four modules, with web/build.sh's clang for the wasm C parts.
+    # CI's wasm clippy, every module, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"
     wasm_clang || exit 1
     # All in one turn: between two, other worktrees' builds would go first.

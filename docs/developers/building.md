@@ -401,7 +401,7 @@ If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` wit
 To check that the web crate compiles, without a full build:
 
 ```sh
-tools/check.sh web                 # CI's wasm clippy of the three modules
+tools/check.sh web                 # CI's wasm clippy of every module
 cargo check --target wasm32-unknown-unknown -p nori-web                        # the player module
 cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
 ```
