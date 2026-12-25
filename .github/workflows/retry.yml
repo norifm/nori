@@ -1,0 +1,29 @@
+name: Retry
+# A release is left to whoever started it.
+on:
+  workflow_run:
+    workflows: [Checks, Nightly]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    steps:
+      # This job can start runs. Only run the script from the trusted default branch.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: tools/ci-retry.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: tools/ci-retry.py "$RUN"
