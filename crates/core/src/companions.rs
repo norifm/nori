@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use futures_util::future::{select, BoxFuture, Either};
 use futures_util::FutureExt;
-use nori_model::companions::{Companions, Kind, SearchEntry, ShelfEntry};
+pub use nori_model::companions::{Companions, Kind, Named, SearchEntry, ShelfEntry};
 use nori_time::Duration;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};

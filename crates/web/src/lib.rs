@@ -6,6 +6,7 @@
 
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
+mod companions;
 mod eq;
 mod fetch;
 mod files;
@@ -134,6 +135,8 @@ pub struct Nori {
     search: Arc<nori_core::search::SearchSession>,
     /// The folder a local profile reads, as the page handed it this visit.
     files: Arc<files::WebFiles>,
+    /// What the page's plugins add to Home and Search.
+    companions: companions::PagePlugins,
     #[cfg(not(feature = "engine"))]
     client: std::cell::RefCell<Option<Arc<Client>>>,
     #[cfg(feature = "engine")]
@@ -182,6 +185,7 @@ impl Nori {
         }
         .map_err(error)?;
         let sync = sync::syncing(settings.clone(), tell.clone());
+        let companions = companions::PagePlugins::new(tell.clone());
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
         let _ = (tell, wake);
@@ -193,6 +197,7 @@ impl Nori {
             stored,
             search: nori_core::search::SearchSession::new(),
             files: Arc::default(),
+            companions,
             #[cfg(not(feature = "engine"))]
             client: Default::default(),
             welcome: Default::default(),
@@ -349,7 +354,7 @@ impl Nori {
 
     /// The kinds of profile a browser opens: a server's, and the files of a folder picked.
     fn kinds(&self) -> Arc<nori_core::providers::Kinds> {
-        let kinds = nori_core::providers::Kinds::builtin();
+        let kinds = nori_core::providers::Kinds::with_companions(Arc::new(self.companions.clone()));
         kinds.set_files(self.files.clone());
         kinds
     }
@@ -2135,6 +2140,28 @@ impl Nori {
             }
         }
         true
+    }
+
+    /// What the plugins fill of Home and Search now, as JSON (`companions::Slots`): said whenever that, or a row
+    /// of one that fills Home, changes. The search shown without the groups that went, as `search_typed` gives
+    /// it; null when it stays.
+    pub fn plugin_slots(&self, slots: String) -> Result<String, JsValue> {
+        self.companions.fill(serde_json::from_str(&slots).map_err(error)?);
+        let without = self.client().and_then(|client| Some(pages::search_view(&client, self.search.plugins_changed(client.clone())?)));
+        Ok(without.unwrap_or_else(|| "null".into()))
+    }
+
+    /// What a plugin found for call `id` (`pluginAsk`), `[[kind, id]]` as JSON; null when its call failed.
+    pub fn plugin_items(&self, id: u32, items: String) -> Result<(), JsValue> {
+        self.companions.found(id, companions::items(&items).map_err(error)?);
+        Ok(())
+    }
+
+    /// The plugins' shelves on Home, in their places among its rows (`pages::HomeFeed`): as kept, then again
+    /// each time a plugin brings another.
+    pub async fn home_feed_showing(&self, shown: js_sys::Function) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        pages::home_feed(&client, shown).await
     }
 
     /// What the plugins on override: `[[key, value]]`, as text.

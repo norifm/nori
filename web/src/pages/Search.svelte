@@ -5,7 +5,7 @@
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found). All shows the top result with the best
   // songs beside it (under it on a phone), then a row of albums, artists and playlists; with a kind picked,
-  // all of it in place. A click on a song plays that song alone (a search's results are not an album).
+  // all of it in place. What each plugin found shows below, whatever the answer. A click on a song plays that song alone (a search's results are not an album).
   import { facts, read } from "../rpc";
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
@@ -225,6 +225,15 @@
         </div>
       {/key}
     </div>
+  {/if}
+  {#if !error && query}
+    {#each v?.groups ?? [] as g (g.plugin)}
+      <section data-group={g.plugin} in:come out:go>
+        <SectionTitle title={g.title} />
+        {#if g.songs.length}<SongList libraryOnly={v!.libraryOnly} songs={g.songs} kind="Search" id={v!.query} one />{/if}
+        {#if g.albums.length || g.artists.length || g.playlists.length}<Cards libraryOnly={v!.libraryOnly} albums={g.albums} artists={g.artists} playlists={g.playlists} row />{/if}
+      </section>
+    {/each}
   {/if}
 </Page>
 

@@ -701,6 +701,19 @@ pub fn search_preview(layout: &SearchLayout) -> Vec<PreviewLine> {
     lines
 }
 
+/// The most of a plugin's group the preview lists.
+const GROUP_PREVIEW: usize = 3;
+
+/// What the preview lists of a plugin's group, under its title: the first of what it found, songs first, then
+/// the kinds in the page's order.
+pub fn group_preview(found: &SearchResult) -> Vec<PreviewLine> {
+    let songs = (0..found.songs.len() as u32).map(|at| PreviewLine::Song { at });
+    let albums = (0..found.albums.len() as u32).map(|at| PreviewLine::Album { at });
+    let artists = (0..found.artists.len() as u32).map(|at| PreviewLine::Artist { at });
+    let playlists = (0..found.playlists.len() as u32).map(|at| PreviewLine::Playlist { at });
+    songs.chain(albums).chain(artists).chain(playlists).take(GROUP_PREVIEW).collect()
+}
+
 /// Shorter than this, a query is a keystroke on the way to one, not one worth remembering.
 pub const REMEMBER_MIN_UTF16: usize = 2;
 

@@ -12150,9 +12150,6 @@ fn put_groups(ui: &AppWindow, groups: &[nori_core::search::SearchGroup]) {
     }
 }
 
-/// The most of a plugin's group the search field's preview lists.
-const GROUP_PREVIEW: usize = 3;
-
 /// The search field's preview: the answer's own `lines` of `found`, the first of what each plugin found under
 /// its title, and the way to every result; each line as a click takes it and as it is drawn.
 fn preview_lines(lines: &[nori_core::search::PreviewLine], found: &nori_core::SearchResult, groups: &[nori_core::search::SearchGroup]) -> Vec<(Hit, Card)> {
@@ -12170,8 +12167,12 @@ fn preview_lines(lines: &[nori_core::search::PreviewLine], found: &nori_core::Se
     let all = out.pop().unwrap_or_else(|| (Hit::All, preview_cards(&[PreviewLine::All], found).remove(0)));
     for (i, g) in groups.iter().enumerate() {
         out.push((Hit::Head, Card { kind: -1, title: g.title.to_uppercase().into(), ..Default::default() }));
-        let songs = g.result.songs.iter().enumerate().map(|(at, s)| (Hit::Song { group: Some(i), at }, song_card(s)));
-        out.extend(songs.chain(group_cards(&g.result).into_iter().map(|c| (Hit::Page, c))).take(GROUP_PREVIEW));
+        let lines = nori_core::search::group_preview(&g.result);
+        let hit = |l: &PreviewLine| match *l {
+            PreviewLine::Song { at } => Hit::Song { group: Some(i), at: at as usize },
+            _ => Hit::Page,
+        };
+        out.extend(lines.iter().map(hit).zip(preview_cards(&lines, &g.result)));
     }
     out.push(all);
     out

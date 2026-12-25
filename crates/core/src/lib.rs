@@ -27,7 +27,7 @@ pub mod playlist;
 pub mod library;
 mod discover;
 /// What plugins add to Home and Search.
-mod companions;
+pub mod companions;
 pub mod home;
 pub mod overview;
 pub mod stage;

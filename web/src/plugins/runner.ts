@@ -20,6 +20,9 @@ export type Start = { code: Code; net: string[]; servers: string[]; anyHost: boo
 /** A call on one of its exports: `at` the interface, `call` the function. */
 export type Call = { n: number; at: "lifecycle" | "hooks" | "slots"; call: string; args: unknown[] };
 
+/** A row's value as set since it started. */
+export type RowSet = { row: string; value: Value };
+
 type Header = { name: string; value: string };
 type HttpRequest = { method: string; url: string; headers: Header[]; body?: Uint8Array; timeoutMs?: number };
 type HttpResponse = { status: number; headers: Header[]; body: Uint8Array };
@@ -170,9 +173,11 @@ async function run(start: Start) {
 }
 
 let ready: Promise<void> | undefined;
+let values: Record<string, Value>;
 
 scope.onmessage = async (e: MessageEvent) => {
   if (!ready) {
+    values = (e.data as Start).values;
     ready = run(e.data as Start);
     ready.then(
       () => scope.postMessage({ started: true }),
@@ -181,6 +186,11 @@ scope.onmessage = async (e: MessageEvent) => {
     return;
   }
   await ready;
+  if ("row" in e.data) {
+    const { row, value } = e.data as RowSet;
+    values[row] = value;
+    return;
+  }
   const { n, at, call, args } = e.data as Call;
   try {
     scope.postMessage({ n, value: exportsOf![at][call](...args) });
