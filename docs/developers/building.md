@@ -970,6 +970,8 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
+each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
