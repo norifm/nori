@@ -145,19 +145,24 @@ public final class UiDump {
             automation.setServiceInfo(info);
             if (args.length == 1 && args[0].equals("session")) {
                 BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                java.io.PrintStream replies = System.out;
                 String last = "";
                 for (String line; (line = input.readLine()) != null; ) {
                     changed.drainPermits();
                     if (!automation.clearCache()) throw new IllegalStateException("stale accessibility cache");
-                    // The caller's own number comes back first, so it can tell its reply from an older one.
                     String[] request = line.split(" ", 2);
                     if (request[0].equals(last)) continue;
                     last = request[0];
-                    System.out.print(request[0] + "\n");
+                    java.io.ByteArrayOutputStream reply = new java.io.ByteArrayOutputStream();
+                    System.setOut(new java.io.PrintStream(reply, true, "UTF-8"));
                     run(automation, changed, request[1].split(" ", -1));
-                    // XML can span lines. An empty reply means the requested action failed.
-                    System.out.write(0);
-                    System.out.flush();
+                    // Sent at once, between the caller's own number twice, so that it can tell its whole reply
+                    // from an older or a cut one. XML can span lines. An empty one means the action failed.
+                    replies.print(last + "\n");
+                    reply.writeTo(replies);
+                    replies.print("\n" + last);
+                    replies.write(0);
+                    replies.flush();
                 }
             } else if (!run(automation, changed, args)) {
                 System.exit(1);

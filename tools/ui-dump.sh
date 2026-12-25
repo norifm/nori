@@ -43,11 +43,12 @@ keep_session() { # keep_session <pid of the command>
     if [ -p "$session/in" ] && ! kill -0 "$server"; then
       if [ -n "$server" ]; then
         if [ $((SECONDS - began)) -lt 3 ]; then short=$((short + 1)); else short=0; fi
-        # Ends a reply that was cut off, and has a call that still waits for its reply ask again.
-        printf '\0' >&6
-        echo >>"$session/ended"
         # Three that end at once: it doesn't work here, and each call connects by itself.
-        if [ "$short" -ge 3 ] || ! timeout 30 adb wait-for-device; then rm -f "$session/in"; continue; fi
+        if [ "$short" -ge 3 ] || ! timeout 30 adb wait-for-device; then rm -f "$session/in"; fi
+        # Has a call that still waits for its reply look again, and ends a reply that was cut off.
+        echo >>"$session/ended"
+        printf '\0' >&6
+        [ -p "$session/in" ] || continue
       fi
       began=$SECONDS
       adb shell -T "exec env $dump session" <&5 >&6 5>&- 6>&- &
@@ -73,20 +74,23 @@ if [ "${1:-}" = --session ]; then
   fi
   exec "$@"
 fi
-# Prints the session's reply, empty when the action failed. Fails itself if no session answers.
+# Prints the session's reply, empty when the action failed or none came. Fails itself without a session.
 ask_session() {
   local reply ended='' asked=no now end=$((SECONDS + 10))
-  while [ -p "${NORI_UI_SESSION:-}/in" ] && [ "$SECONDS" -lt "$end" ]; do
+  while [ -p "${NORI_UI_SESSION:-}/in" ]; do
+    # Another connection could not open beside the session's.
+    [ "$SECONDS" -lt "$end" ] || return 0
     now=$(wc -c <"$NORI_UI_SESSION/ended")
     # Again after a new connection: UiDump acts once on a request it gets twice.
     if [ "$asked" = no ] || [ "$now" != "$ended" ]; then
       printf '%s %s\n' "$$" "$*" 1<>"$NORI_UI_SESSION/in"
       asked=yes ended=$now
     fi
-    IFS= read -r -d '' -t 1 reply 0<>"$NORI_UI_SESSION/out" || continue
-    # Not one that an earlier call gave up on.
-    [[ $reply == "$$"$'\n'* ]] || continue
-    printf '%s' "${reply#*$'\n'}"
+    IFS= read -r -d '' -t $((end - SECONDS)) reply 0<>"$NORI_UI_SESSION/out" || continue
+    # Whole, and not one that an earlier call gave up on.
+    [[ $reply == "$$"$'\n'*$'\n'"$$" ]] || continue
+    reply=${reply#*$'\n'}
+    printf '%s' "${reply%$'\n'*}"
     return 0
   done
   return 1
