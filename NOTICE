@@ -14,10 +14,10 @@ Icons (android/app/src/main/kotlin/dev/nori/music/app/ui/Iconoir.kt, the widget,
   iphone/Shared/Iconoir.swift)
   Iconoir — Copyright (c) 2021 Luca Burgio, MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
-Beat This! small0 (crates/player/models/beat-this-small0.weights, included with neural-beats)
+Beat This! small0 (crates/beat-model/beat-this-small0.weights, included with neural-beats)
   Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria.
   Foscarin, Schlüter and Widmer, ISMIR 2024, https://github.com/CPJKU/beat_this.
-  MIT, full text in crates/player/models/LICENSE. The compact weights are generated from
+  MIT, full text in crates/beat-model/LICENSE. The compact weights are generated from
   the authors' small0 checkpoint by tools/beat-this/export.py.
 
 Linked into the Rust core (crates/core and the crates under it; every client unless named)

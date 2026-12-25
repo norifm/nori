@@ -143,7 +143,7 @@ These properties change what the Android build makes:
 | --- | --- | --- |
 | `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
-| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value leaves out the [bundled beat model](../../crates/player/models/README.md) and keeps classical beat detection. |
+| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value leaves out the [bundled beat model](../../crates/beat-model/README.md) and keeps classical beat detection. |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
@@ -944,7 +944,7 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
-| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
@@ -970,6 +970,8 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
+each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 

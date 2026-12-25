@@ -25,6 +25,7 @@ use parking_lot::{Condvar, Mutex};
 use symphonia::core::io::MediaSource;
 
 use crate::arriving::Listening;
+use crate::fragment::Entry;
 use crate::store::Writer;
 use crate::Clock;
 
@@ -721,6 +722,14 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
+    /// Where the stream of `url`, bytes `held` of which are at hand, is entered to hear `ms` without
+    /// reading all that lies before: a stream in segments (HLS), whose bytes are only counted as they are
+    /// read. A segment whose byte isn't known starts at a multiple of [`APART`]. None to read it as any
+    /// stream.
+    fn enter(&self, _url: &str, _ms: i64, _held: std::ops::Range<u64>) -> Option<Entry> {
+        None
+    }
+
     /// Whether the device has no network at all now to reach `url`'s server by, as against that server being out
     /// of reach: a download that failed then waits for the network instead of failing. Asked of the system, nothing is sent. False where
     /// the platform can't tell, or never says that the network came back.
@@ -767,6 +776,10 @@ pub trait ByteSource: Send + Sync {
         false
     }
 }
+
+/// Bytes from a multiple of this on are a stream read from a segment on ([`ByteSource::enter`]): counted
+/// from there, they follow none of the song's others and never make it whole.
+pub const APART: u64 = 1 << 40;
 
 /// Fill up to `high` bytes ahead of the reader, start again below `low`, hold at most `cap`
 /// (from `nori_player::transport::load_control`).
@@ -970,8 +983,12 @@ impl State {
         }
     }
 
-    /// The resource ends at `at`, shortening a promised length.
+    /// The resource ends at `at`, shortening a promised length. Read from a segment on, how long it is
+    /// stays unknown.
     fn ends_at(&mut self, at: u64) {
+        if at >= APART {
+            return;
+        }
         match self.len {
             Some(l) if l <= at => {}
             Some(_) => {
@@ -1731,6 +1748,19 @@ impl Loader {
         }
     }
 
+    /// Where the song is entered to hear `ms` ([`ByteSource::enter`]), unless all of it is here.
+    pub(crate) fn enter(&self, ms: i64) -> Option<Entry> {
+        let (held, len) = {
+            let s = self.0.state.lock();
+            if s.disk.is_some() || (s.base == 0 && s.at_end()) {
+                return None;
+            }
+            (s.base..s.end(), s.len)
+        };
+        // A length known ends the song: nothing is read past it.
+        self.1.enter(&self.2, ms, held).filter(|e| len.is_none() || e.at < APART)
+    }
+
     /// Its server is waited for as `patience` says from now: the song is opened again.
     pub fn wait_for_server(&self, patience: Patience) {
         self.0.state.lock().patience = patience;
@@ -2164,7 +2194,8 @@ impl Loaded {
             // Another way to the song: opened at once before any bytes came; after, not spliced on.
             Err(OpenError::Moved) => {
                 let mut s = self.state.lock();
-                if s.came {
+                // A segment's own bytes are of the playlist that is gone, whatever came.
+                if s.came || from >= APART {
                     s.moved = true;
                     self.wake(&mut s);
                 }

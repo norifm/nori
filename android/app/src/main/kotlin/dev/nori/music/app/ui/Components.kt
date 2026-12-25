@@ -1020,12 +1020,13 @@ private fun noteIcon(note: Note): androidx.compose.ui.graphics.vector.ImageVecto
  * asked for, which on a real library is the better part of a second per cover; asking for the next
  * screenful while the current one is being read turns that wait into something already done. They go
  * through the same loader, decoded at the rendition's own size into memory, so a prefetched cover is
- * simply there when its view appears, whatever size that is. For a caller that works out [urls] outside
+ * simply there when its view appears, whatever size that is. A picture of the device's own is decoded for a
+ * view [side] pixels wide, and waits for that to be known (0). For a caller that works out [urls] outside
  * composition, from a scroll observer. Main thread.
  */
-fun prefetchCovers(context: android.content.Context, urls: List<String?>) {
+fun prefetchCovers(context: android.content.Context, urls: List<String?>, side: Int) {
     val loader = dev.nori.music.data.CoverLoader.get(context)
-    urls.forEach { url -> if (url != null) loader.prefetch(url) }
+    urls.forEach { url -> if (url != null && (side > 0 || !dev.nori.music.data.Covers.isLocal(url))) loader.prefetch(url, side) }
 }
 
 /**

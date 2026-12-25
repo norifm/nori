@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -324,6 +324,8 @@ pub struct Session {
     host: nori_host::session::Session,
     tx: Tx,
     ahead: Arc<Mutex<Ahead>>,
+    /// Home's "For you" came: its placeholder is gone, so a read of another day brings all of Home at once.
+    for_you: Arc<AtomicBool>,
 }
 
 /// The folders still to read ahead, by source and id, whether a thread is reading them, those read
@@ -396,6 +398,7 @@ impl Session {
             widgets: crate::macos_widgets::start(host.clone(), tx.clone(), id),
             id, host, tx,
             ahead: Arc::default(),
+            for_you: Arc::default(),
         })
     }
 
@@ -420,7 +423,15 @@ impl Session {
             Req::FilteredHome(filter) => self.host.read_filtered_home(filter, move |r| {
                 send(Msg::Data(req, r.map(|h| Data::Home(HomePart::Shelves(h))).map_err(|e| net_error(&e))))
             }),
-            Req::Home(rows) => self.host.read_home(rows, true, move |r| send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))))),
+            Req::Home(rows) => {
+                let shown = self.for_you.clone();
+                self.host.read_home(rows, true, !shown.load(Ordering::Relaxed), move |r| {
+                    if matches!(r, Ok(HomePart::Mixes(_))) {
+                        shown.store(true, Ordering::Relaxed);
+                    }
+                    send(Msg::Data(req.clone(), r.map(Data::Home).map_err(|e| net_error(&e))));
+                });
+            }
             Req::Page(ask) => {
                 let core = self.host.core.clone();
                 self.host.read_page(ask, move |r| {
@@ -567,7 +578,7 @@ impl Session {
     /// Gathers [`Facts`](crate::settings::Facts) on a worker (asks the server for music folders).
     pub fn facts(&self) {
         let (core, client, store, db, send) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.sender());
-        let cover_bytes = self.covers.as_ref().and_then(|l| l.disk()).map_or(0, |d| d.bytes());
+        let cover_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
         nori_host::spawn("nori-facts", move || {
             let index = core.index_size().unwrap_or_default();
             // Every profile's: they share this computer's download folder.

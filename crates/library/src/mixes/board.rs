@@ -3,12 +3,13 @@
 //! period's draw at once and the same one: a draw again over an index that has grown since would differ.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 
 use nori_look::theme::{Dye, Palette};
 use nori_model::{Keyed, Song};
 use rusqlite::Connection;
 
-use super::{discover, listen_again, quick_picks, rewind, top, Known};
+use super::{discover_in_turns, listen_again, quick_picks, rewind, top, Known};
 
 /// The id of the favourites tile and page; every other id names one of [MIXES].
 pub const FAVOURITES_MIX: &str = "favourites";
@@ -53,6 +54,11 @@ impl Spec {
     /// Top songs is a ranking, not a draw: asking for another would give the same list.
     pub fn refreshable(&self) -> bool {
         self.kind != Kind::Top
+    }
+
+    /// The period `today_epoch_day` (the local date) falls in, for this mix: its draw stands until the next.
+    pub fn period(&self, today_epoch_day: i64) -> i64 {
+        if self.weekly { today_epoch_day / 7 } else { today_epoch_day }
     }
 }
 
@@ -221,14 +227,15 @@ impl Board {
 }
 
 /// A draw that fails reads as an empty one, which then falls back to the server's random songs.
-/// `known` is for [`Kind::Discover`].
-pub fn draw(c: &Connection, kind: Kind, seed: u64, now_ms: i64, known: &Known) -> Vec<Song> {
+/// `known` is for [`Kind::Discover`], which takes the connection from `db` again for each of its reads
+/// ([`discover_in_turns`]).
+pub fn draw<C: Deref<Target = Connection>>(db: impl Fn() -> C, kind: Kind, seed: u64, now_ms: i64, known: &Known) -> Vec<Song> {
     match kind {
-        Kind::QuickPicks => quick_picks(c, DRAW, seed, now_ms),
-        Kind::Discover => discover(c, DRAW, seed, now_ms, known),
-        Kind::ListenAgain => listen_again(c, DRAW, seed, now_ms),
-        Kind::Rewind => rewind(c, DRAW, seed, now_ms),
-        Kind::Top => top(c, DRAW, now_ms),
+        Kind::QuickPicks => quick_picks(&db(), DRAW, seed, now_ms),
+        Kind::Discover => discover_in_turns(db, DRAW, seed, now_ms, known),
+        Kind::ListenAgain => listen_again(&db(), DRAW, seed, now_ms),
+        Kind::Rewind => rewind(&db(), DRAW, seed, now_ms),
+        Kind::Top => top(&db(), DRAW, now_ms),
     }
     .unwrap_or_default()
 }

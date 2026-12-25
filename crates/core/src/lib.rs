@@ -217,6 +217,9 @@ pub struct Core {
     aired: Mutex<Option<(String, String)>>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
+    /// Held through a mix's draw, so that none is drawn twice: Discover gives up `db` between its reads.
+    /// Taken before `db`.
+    drawing: Mutex<()>,
     /// This session's star changes, overlaid on the server's favourites.
     stars: Mutex<stars::Marks>,
     /// The favourites the source listed last, under this session's marks.
@@ -397,6 +400,7 @@ impl Core {
             server: RwLock::new(api::Server::default()),
             aired: Mutex::default(),
             board: Mutex::new(board),
+            drawing: Mutex::new(()),
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),
             artists_starred: Mutex::default(),

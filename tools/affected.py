@@ -15,7 +15,7 @@ CHECKS = ".github/workflows/checks.yml"
 SCOPED_ACTIONS = (".github/actions/android-toolchain/", ".github/actions/web-toolchain/", ".github/actions/release-key/")
 EVERYWHERE = (
     "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", CHECKS,
-    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/tested.py",
+    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py", "tools/tested.py",
 )
 # Read by a crate's build or tests from outside it.
 READ_BY = {
