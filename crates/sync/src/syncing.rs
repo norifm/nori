@@ -811,7 +811,7 @@ impl Syncing {
             running.leaving.retain(|l| {
                 let old = l.link.is_none() && now >= l.at && l.parting.old((now + unix_offset) / 1000);
                 if old {
-                    parting::update(&s.settings, &l.parting.key, None);
+                    parting::update(&s.settings, &l.parting.key, &l.parting.device, None);
                 }
                 !old
             });
@@ -1089,10 +1089,10 @@ impl Syncing {
                     then = l.parting.heard(link, h);
                     match then {
                         Then::Wait => {}
-                        Then::Moved => parting::update(&self.settings, &before, Some(&l.parting)),
+                        Then::Moved => parting::update(&self.settings, &before, &l.parting.device, Some(&l.parting)),
                         Then::Later => break,
                         Then::Done => {
-                            parting::update(&self.settings, &before, None);
+                            parting::update(&self.settings, &before, &l.parting.device, None);
                             break;
                         }
                     }
@@ -1160,14 +1160,14 @@ impl Syncing {
         }
         let stored = parting::load(&self.settings);
         running.leaving.retain(|l| {
-            let stays = stored.iter().any(|p| p.key == l.parting.key);
+            let stays = stored.iter().any(|p| p.is(&l.parting.key, &l.parting.device));
             if let Some(link) = l.link.as_ref().filter(|_| !stays) {
                 link.leave_all();
             }
             stays
         });
         for parting in stored {
-            if !running.leaving.iter().any(|l| l.parting.key == parting.key) {
+            if !running.leaving.iter().any(|l| l.parting.is(&parting.key, &parting.device)) {
                 running.leaving.push(Leaving { parting, link: None, at: now, failures: 0 });
             }
         }
@@ -1530,8 +1530,8 @@ impl Syncing {
     /// The sync and sync server settings, or whether the device is paired, may have changed: sync starts
     /// or stops to match. Off closes every connection and forgets nothing.
     pub fn settings_changed(&self) {
-        parting::drop_old(&self.settings, nori_time::unix_ms());
         self.with(|s, inner, now| {
+            parting::drop_old(&s.settings, Syncing::unix_ms(inner, now));
             // A group just made is written on the settings' own thread: the session held here says paired
             // before the database does.
             let wanted = s.sync_on() && (inner.running.as_ref().is_some_and(|r| r.paired.is_some() || r.pair.is_some()) || paired(&s.settings) || s.has_left() || s.seeks_home(inner, now));

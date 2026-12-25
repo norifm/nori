@@ -2160,6 +2160,7 @@ sync_checks() {
     return 1
   }
   peer_says() { [[ "$(peer "$1")" =~ $2 ]]; }
+  mac_lists() { peer devices | grep -o ':o[nf]' | wc -l | tr -d ' '; }
   peer_told() { grep -q -- "$1" "$work/told" 2>/dev/null; }
   peer_stop() { if [ -n "${sync_peer:-}" ]; then printf 'quit\n' >&7 2>/dev/null; exec 7>&- 8<&-; wait "$sync_peer" 2>/dev/null; sync_peer=; fi; }
   app_profiles() { "$app" sync profiles; }
@@ -2332,10 +2333,11 @@ sync_checks() {
   check "the sync server is back" sync_server_start
   : > "$work/told"
   peer_start Mac
-  check "the Mac lists the phone, as nobody said otherwise" wait_until 20 peer_says devices ':offline'
+  # Its list also has the phone that sync_forget wiped above, which never said it left.
+  local listed; listed=$(mac_lists)
   "$app" launch >/dev/null
-  mac_alone() { peer_says devices '^devices *(none)?$'; }
-  check "the phone opened again, the Mac hears it left" wait_until 60 mac_alone
+  mac_dropped() { [ "$(mac_lists)" = $((listed - 1)) ]; }
+  check "the phone opened again, the Mac drops it from its $listed devices" wait_until 60 mac_dropped
   check "and tells its user" wait_until 10 peer_told DeviceLeft
 }
 # This phone in no group, as one that never paired: the group and the sync server address leave the app

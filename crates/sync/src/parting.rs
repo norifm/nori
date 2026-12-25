@@ -78,6 +78,11 @@ impl Parting {
         Parting { key, device, seed, server, access, left_ms, departed, tries: 0, noted: false }
     }
 
+    /// This device can leave a group twice, as another member each time.
+    pub(crate) fn is(&self, key: &GroupKey, device: &str) -> bool {
+        self.key == *key && self.device == device
+    }
+
     /// Nobody can be told anymore.
     pub(crate) fn old(&self, now_ms: i64) -> bool {
         now_ms - self.left_ms >= GIVEN_UP_MS
@@ -96,8 +101,15 @@ impl Parting {
         if serde_json::from_value::<Copy>(copy.clone()).ok()?.read_by > VERSION {
             return None;
         }
-        let was = copy.get_mut("contacts")?.as_object_mut()?.insert(self.device.clone(), Value::Null);
-        if was == Some(Value::Null) {
+        let contacts = copy.get_mut("contacts")?.as_object_mut()?;
+        let mut changed = contacts.insert(self.device.clone(), Value::Null) != Some(Value::Null);
+        for id in &self.departed {
+            if let Some(listed) = contacts.get_mut(id).filter(|c| !c.is_null()) {
+                *listed = Value::Null;
+                changed = true;
+            }
+        }
+        if !changed {
             return None;
         }
         let blob = self.key.seal(Sealed::Copy, &serde_json::to_vec(&copy).ok()?);
@@ -200,10 +212,10 @@ pub(crate) fn remember(settings: &Settings, parting: Parting) {
     keep(settings, &all);
 }
 
-/// Stores `now` for the parting from the group with `key`; None forgets it.
-pub(crate) fn update(settings: &Settings, key: &GroupKey, now: Option<&Parting>) {
+/// Stores `now` for the parting of `device` from the group with `key`; None forgets it.
+pub(crate) fn update(settings: &Settings, key: &GroupKey, device: &str, now: Option<&Parting>) {
     let mut all = load(settings);
-    match (all.iter().position(|p| p.key == *key), now) {
+    match (all.iter().position(|p| p.is(key, device)), now) {
         (Some(at), Some(now)) => all[at] = now.clone(),
         (Some(at), None) => drop(all.remove(at)),
         (None, _) => return,
@@ -225,7 +237,7 @@ pub(crate) fn drop_old(settings: &Settings, now_ms: i64) {
     }
     let member = Kept::load(settings).filter(|k| !k.unpaired).map(|k| (k.group.key, k.group.device));
     let before = all.len();
-    all.retain(|p| !p.old(now_ms) && member.as_ref().is_none_or(|(key, device)| *key != p.key || *device != p.device));
+    all.retain(|p| !p.old(now_ms) && !member.as_ref().is_some_and(|(key, device)| p.is(key, device)));
     if all.len() != before {
         keep(settings, &all);
     }

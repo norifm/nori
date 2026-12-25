@@ -379,3 +379,58 @@ fn sync_turned_on_during_a_jam_takes_up_what_is_left_to_say() {
     back(&mac, &all);
     assert!(mac.syncing.devices().is_empty());
 }
+
+#[test]
+fn a_device_that_left_the_same_group_twice_out_of_reach_tells_of_both() {
+    for copy in [true, false] {
+        let hub = Hub::new(NOW);
+        let (pixel, mac) = two(&hub, copy);
+        let ipad = Device::new(&hub, Reach::Computer, vec![]);
+        pixel.told.events.lock().unwrap().clear();
+        pair(&pixel, &ipad);
+        let all = [&pixel, &mac, &ipad];
+        settle(&all);
+        away(&ipad, &all);
+        hub.wall(true);
+        pixel.syncing.reset();
+        settle(&all);
+        hub.wall(false);
+        let_in(&mac, &pixel);
+        hub.wall(true);
+        pixel.syncing.reset();
+        settle(&all);
+        hub.wall(false);
+        assert_eq!(parting::load(&pixel.settings).len(), 2);
+        pass(&pixel, &all, 12);
+        assert!(told_all(&pixel));
+        away(&mac, &all);
+        back(&ipad, &all);
+        assert_eq!(ipad.syncing.devices().len(), 1, "copy {copy}: {:?}", ipad.syncing.devices());
+        back(&mac, &all);
+        assert_eq!(mac.syncing.devices().len(), 1);
+    }
+}
+
+/// Turned on again out of reach, the copy settles: no device takes back what another saved in it.
+#[test]
+fn a_copy_turned_on_again_is_saved_with_the_note_read_and_then_left_alone() {
+    let hub = Hub::new(NOW);
+    let (pixel, mac) = two(&hub, false);
+    let all = [&pixel, &mac];
+    mac.syncing.keep_copy(true);
+    settle(&all);
+    let group = crate::group::Kept::load(&mac.settings).unwrap().group;
+    let copy = || hub.copy(&group.key.room()).unwrap();
+    for d in [&mac, &pixel, &mac, &pixel] {
+        away(d, &all);
+        back(d, &all);
+    }
+    let plain: serde_json::Value = serde_json::from_slice(&group.key.open(crate::keys::Sealed::Copy, &copy()).unwrap()).unwrap();
+    assert_eq!(plain["noted"], true);
+    let settled = copy();
+    for d in [&mac, &pixel] {
+        away(d, &all);
+        back(d, &all);
+    }
+    assert_eq!(copy(), settled, "not saved again");
+}

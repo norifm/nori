@@ -1059,6 +1059,8 @@ impl Session {
                 if self.group().keep.on && (self.group().keep.replaces == Some(marker) || prior.is_some()) {
                     self.kept.prior_off.drain(..prior.unwrap_or(self.kept.prior_off.len()));
                     self.kept.observed_off = None;
+                    // The copy saved now may still list a device that left.
+                    self.kept.note_due = true;
                     self.save();
                     self.on_server = OnServer::Known(Replaces::Off(marker));
                     return Outcome { events: self.put_copy(relay).into_iter().collect(), ..Outcome::default() };
@@ -1291,13 +1293,16 @@ impl Session {
         for seen in &mut self.kept.group.seen {
             seen.kind = copy.kinds.get(&seen.device).copied().unwrap_or(seen.kind);
         }
-        let noted = copy.noted && !self.kept.note_due || self.alone();
-        if !noted && !self.note_seen {
+        let unnoted = !copy.noted && !self.alone();
+        if self.kept.note_due || unnoted && !self.note_seen {
             self.kept.note_due = true;
             self.save();
-            self.read_note(relay);
+            // Its answer saves the copy again.
+            if self.notes.is_none() {
+                self.read_note(relay);
+            }
         }
-        let behind = behind_contacts || !noted && self.note_seen || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
+        let behind = behind_contacts || unnoted && !self.kept.note_due || !self.kept.book.answer(&copy.changes, true).is_empty() || copy.keep.stamp < self.group().keep.stamp;
         let mut out = self.take(copy.changes, copy.keep, servers, here, now_ms, relay);
         if out.profiles_changed() {
             self.lan_targets = Some(LanTargets::Everyone);
