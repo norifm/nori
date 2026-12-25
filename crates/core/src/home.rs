@@ -188,7 +188,12 @@ impl crate::Core {
         Ok(match shelf {
             HomeShelf::Albums { sort, size, .. } => {
                 let whole = self.whole_albums(heard)?;
-                let mut albums = downloaded_albums(&whole, *sort, |a| self.starred_in(a.source.clone(), crate::Starrable::Album, &a.id, a.starred));
+                let mut albums = downloaded_albums(
+                    &whole,
+                    *sort,
+                    |a| self.starred_in(a.source.clone(), crate::Starrable::Album, &a.id, a.starred),
+                    |albums| self.with_indexed_dates(albums),
+                );
                 let at = page(albums.len(), *size);
                 ShelfItems::Albums { v: albums.drain(at).collect() }
             }
@@ -239,12 +244,31 @@ impl crate::Core {
         }
         Ok(heard.iter().filter(|h| h.downloaded || album(h).is_some_and(|a| shown.contains(&a))).collect())
     }
+
+    /// Fills `release_date` and `original_release_date` on `albums` from the offline index when present, so
+    /// offline mode's "New releases" orders by original release date too.
+    fn with_indexed_dates(&self, albums: &mut [Album]) {
+        let c = self.db.lock();
+        let Ok(mut st) = c.prepare_cached(concat!("SELECT release_date, original_release_date FROM items WHERE ", crate::db::of_key!(), " AND kind=?3")) else {
+            return;
+        };
+        for a in albums {
+            if let Ok((rel, orig)) = st.query_row(rusqlite::params![a.source.as_deref(), a.id.as_str(), crate::db::ItemKind::Album], |r| {
+                let date = |col: usize| -> rusqlite::Result<_> { Ok(r.get::<_, Option<i64>>(col)?.and_then(crate::ReleaseDate::from_number)) };
+                Ok((date(0)?, date(1)?))
+            }) {
+                a.release_date = a.release_date.or(rel);
+                a.original_release_date = a.original_release_date.or(orig);
+            }
+        }
+    }
 }
 
 /// The albums on this device (`downloaded_library`'s, newest download first) in `sort`'s order, as an album
 /// list of the server's would hold them: recently played by the last song heard, most played by the plays
-/// of all its songs, newest by when the server first saw it, favourites (`starred`) in download order.
-fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: impl Fn(&Album) -> bool) -> Vec<Album> {
+/// of all its songs, newest by when the server first saw it, new releases by original release date,
+/// favourites (`starred`) in download order.
+fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: impl Fn(&Album) -> bool, dated: impl Fn(&mut [Album])) -> Vec<Album> {
     use crate::browse::AlbumSort;
     use std::cmp::Reverse;
     let mut albums = crate::library::downloaded_library(heard.iter().map(|h| h.song.clone()).collect()).albums;
@@ -275,6 +299,15 @@ fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: 
             for i in (1..albums.len()).rev() {
                 albums.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
             }
+        }
+        AlbumSort::NewReleases => {
+            dated(&mut albums);
+            let today = crate::cache_policy::today_number();
+            albums.retain(|a| {
+                let day = a.released_day();
+                day > 0 && day <= today
+            });
+            albums.sort_by_key(|a| (Reverse(a.released_day()), Reverse(stats(a).2)));
         }
         AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByGenre | AlbumSort::ByYear => {}
     }
@@ -614,5 +647,68 @@ mod tests {
         assert!(block(c.read_refreshed(Read::PullQueue)).unwrap().is_some(), "changed");
         fake.fail(crate::transport::FailureKind::Connect);
         assert!(block(c.read_refreshed(Read::PullQueue)).unwrap().is_none(), "unreachable, one kept");
+    }
+
+    /// Home's "New releases" shelf reads from the synced dated index without asking the server, falls back
+    /// to Subsonic's `byYear` when undated, and orders offline downloads using indexed original release dates.
+    #[test]
+    fn new_releases_shelf_uses_index_and_offline_dates() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        c.core.set_rules(crate::browse::ProfileRules { account: true, indexed: true, ..c.core.rules() });
+        let today = crate::cache_policy::today_number();
+        let year = (today / 10_000) as u32;
+        let date = |y, m, d| Some(crate::ReleaseDate { year: y, month: m, day: d });
+        let album = |id: &str, y, release_date, original_release_date, created: &str| Album {
+            id: id.into(), name: id.into(), artist: "A".into(), year: y, release_date, original_release_date,
+            created: Some(created.into()), song_count: 1, ..Default::default()
+        };
+        let song = |id: &str, album_id: &str, y: u32, created: &str| Song {
+            id: id.into(), title: id.into(), album: album_id.into(), album_id: Some(album_id.into()), artist: "A".into(),
+            year: y, created: Some(created.into()), duration: 180, ..Default::default()
+        };
+        let indexed_albums = vec![
+            album("reissue", year, date(year, Some(1), Some(1)), date(1975, Some(5), Some(1)), "2026-12-20T00:00:00Z"),
+            album("fresh", year - 1, date(year - 1, Some(11), Some(20)), None, "2025-11-20T00:00:00Z"),
+            album("earlier", year - 1, date(year - 1, Some(4), Some(10)), None, "2025-04-10T00:00:00Z"),
+            album("future", year + 1, date(year + 1, Some(1), Some(1)), None, "2026-12-24T00:00:00Z"),
+        ];
+        let songs = vec![
+            song("sr", "reissue", year, "2026-12-20T00:00:00Z"),
+            song("sf", "fresh", year - 1, "2025-11-20T00:00:00Z"),
+            song("se", "earlier", year - 1, "2025-04-10T00:00:00Z"),
+            song("su", "future", year + 1, "2026-12-24T00:00:00Z"),
+        ];
+        crate::db::index(&mut c.core.db.lock(), &[], &indexed_albums, &songs).unwrap();
+        c.core.kv_put("index.synced_state", "4");
+        c.core.kv_put("index.synced_folders", "");
+        c.core.kv_put("index.synced_albums", "1");
+
+        // Undated index falls back to Subsonic getAlbumList2(type=byYear).
+        let read = shelf_read(&home_shelves(vec![HomeRow::NewReleases])[0]).unwrap();
+        assert_eq!(c.home_kept(vec![HomeRow::NewReleases], false).unwrap().shelves[0], None, "undated: waits for server");
+        let old = format!(r#"{{"id":"old","name":"Old","year":{0},"releaseDate":{{"year":{0},"month":1,"day":1}},"originalReleaseDate":{{"year":1980}}}}"#, year - 1);
+        let soon = format!(r#"{{"id":"soon","name":"Soon","year":{0},"releaseDate":{{"year":{0},"month":1,"day":1}}}}"#, year + 1);
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{soon},{old},{{"id":"srv","name":"Srv","year":{}}}]}}}}}}"#, year - 1));
+        let refreshed = block(c.read_refreshed(read.clone())).unwrap().unwrap();
+        assert_eq!(refreshed.albums().into_iter().map(|a| a.id).collect::<Vec<_>>(), ["srv", "old", "soon"], "the reissue behind, one not out yet last");
+        assert!(fake.asked().last().unwrap().contains("type=byYear"));
+
+        // Once release dates are indexed, home_kept and read_refreshed answer locally with zero requests.
+        // The fallback response also indexed "srv" (year-only), so it ranks after full-dated albums of that year.
+        c.core.kv_put("index.synced_dates", "1");
+        let asked = fake.asked().len();
+        let kept = c.home_kept(vec![HomeRow::NewReleases], false).unwrap();
+        assert_eq!(albums(&kept.shelves[0]), ["fresh", "earlier", "srv", "old", "reissue"], "reissue sinks to 1975, future excluded");
+        assert!(block(c.read_refreshed(read)).unwrap().is_none(), "fresh from index");
+        assert_eq!(fake.asked().len(), asked, "no server request");
+
+        // Offline mode also respects indexed original release dates and excludes future downloads.
+        c.core.download_queue(songs).unwrap();
+        c.core.download_settle(["sr", "sf", "se", "su"].map(crate::ItemKey::own).to_vec(), vec![true; 4]).unwrap();
+        c.core.session.settings.open("").unwrap();
+        c.core.session.settings.put(crate::settings::StoredPrefs { offline_mode: true, ..Default::default() });
+        let offline = c.home_kept(vec![HomeRow::NewReleases], false).unwrap();
+        assert_eq!(albums(&offline.shelves[0]), ["fresh", "earlier", "reissue"]);
+        assert_eq!(albums(&c.home_row_downloaded(HomeRow::NewReleases, 1).unwrap()), ["earlier", "reissue"]);
     }
 }

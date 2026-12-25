@@ -881,6 +881,7 @@
     <string name="top_kind_playlist">Playlist</string>
     <string name="home_row_recent">Escuchado recientemente</string>
     <string name="home_row_newest">Añadido recientemente</string>
+    <string name="home_row_new_releases">Nuevos lanzamientos</string>
     <string name="home_row_frequent">Álbumes más escuchados</string>
     <string name="home_row_top_songs">Canciones más escuchadas</string>
     <string name="home_row_random">Aleatorio</string>

@@ -44,6 +44,7 @@ fn shelf(row: HomeRow) -> HomeShelf {
     match row {
         HomeRow::Recent => albums(AlbumSort::Recent, false),
         HomeRow::Newest => albums(AlbumSort::Newest, false),
+        HomeRow::NewReleases => albums(AlbumSort::NewReleases, false),
         HomeRow::Frequent => albums(AlbumSort::Frequent, false),
         HomeRow::Random => albums(AlbumSort::Random, false),
         HomeRow::Starred => albums(AlbumSort::Starred, true),
@@ -228,12 +229,14 @@ pub enum AlbumSort {
     Starred,
     ByGenre,
     ByYear,
+    /// Original release date, newest first, excluding reissues and future releases (Home's "New releases").
+    NewReleases,
 }
 
 impl AlbumSort {
-    const ALL: [AlbumSort; 10] = [
+    const ALL: [AlbumSort; 11] = [
         AlbumSort::Newest, AlbumSort::Recent, AlbumSort::Frequent, AlbumSort::Random, AlbumSort::ByName, AlbumSort::ByArtist,
-        AlbumSort::ArtistRows, AlbumSort::Starred, AlbumSort::ByGenre, AlbumSort::ByYear,
+        AlbumSort::ArtistRows, AlbumSort::Starred, AlbumSort::ByGenre, AlbumSort::ByYear, AlbumSort::NewReleases,
     ];
 
     /// The `type` the server is asked for.
@@ -247,7 +250,7 @@ impl AlbumSort {
             AlbumSort::ByArtist | AlbumSort::ArtistRows => "alphabeticalByArtist",
             AlbumSort::Starred => "starred",
             AlbumSort::ByGenre => "byGenre",
-            AlbumSort::ByYear => "byYear",
+            AlbumSort::ByYear | AlbumSort::NewReleases => "byYear",
         }
     }
 
@@ -256,6 +259,7 @@ impl AlbumSort {
     pub fn name(self) -> &'static str {
         match self {
             AlbumSort::ArtistRows => "artistRows",
+            AlbumSort::NewReleases => "newReleases",
             s => s.api(),
         }
     }
@@ -692,7 +696,7 @@ pub enum SortDirection {
 pub fn album_sort_direction(sort: AlbumSort) -> SortDirection {
     match sort {
         AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByGenre => SortDirection::Ascending,
-        AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent | AlbumSort::Starred | AlbumSort::ByYear => SortDirection::Descending,
+        AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent | AlbumSort::Starred | AlbumSort::ByYear | AlbumSort::NewReleases => SortDirection::Descending,
         AlbumSort::Random => SortDirection::Shuffled,
     }
 }
@@ -1704,7 +1708,7 @@ mod tests {
     fn a_guest_home_shows_the_hosts_album_shelves_only() {
         let every = HomeRow::every().to_vec();
         assert_eq!(home_rows_shown(every.clone(), true), every);
-        assert_eq!(home_rows_shown(every, false), [HomeRow::Recent, HomeRow::Newest, HomeRow::Frequent, HomeRow::Random]);
+        assert_eq!(home_rows_shown(every, false), [HomeRow::Recent, HomeRow::Newest, HomeRow::Frequent, HomeRow::Random, HomeRow::NewReleases]);
     }
 
     /// A guest opens this device's settings, and the profiles to switch back with, but nothing of the
@@ -1766,6 +1770,8 @@ mod tests {
         let cases = [
             (HomeRow::Newest, 0, shelf_of(HomeRow::Newest)),
             (HomeRow::Newest, 20, albums(AlbumSort::Newest, false)),
+            (HomeRow::NewReleases, 0, shelf_of(HomeRow::NewReleases)),
+            (HomeRow::NewReleases, 20, albums(AlbumSort::NewReleases, false)),
             (HomeRow::Recent, 120, albums(AlbumSort::Recent, false)),
             (HomeRow::Starred, 0, shelf_of(HomeRow::Starred)),
             (HomeRow::Starred, 20, albums(AlbumSort::Starred, true)),
@@ -1826,7 +1832,7 @@ mod tests {
         for (rows, shapes) in cases {
             assert_eq!(home_shapes(rows.to_vec()), shapes, "{rows:?}");
         }
-        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Tiles, Cards, Songs, Cards, Cards, Cards, Cards], "a new install's Home");
+        assert_eq!(home_shapes(HomeRow::FRESH.to_vec()), [Tiles, Cards, Songs, Cards, Cards, Cards, Cards, Cards], "a new install's Home");
 
     }
 
