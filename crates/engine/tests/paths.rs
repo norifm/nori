@@ -785,6 +785,35 @@ impl OffloadOutput for Fake {
     }
 }
 
+/// A song that has not opened, as a radio station that does not answer, has no format: not that of the song
+/// it took the place of, wherever that was in its queue.
+#[test]
+fn a_song_that_never_opens_shows_no_format() {
+    let d = dir();
+    let (a, b) = (mp3(&d, "a", 5, 440), mp3(&d, "b", 5, 660));
+    for at in [0, 1] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &b)]);
+        server.down.lock().push("x".into());
+        let songs = ["a", "b", "x"].map(|id| (id.to_string(), "mp3".to_string(), 5_000)).to_vec();
+        let rig = Rig::new(server, songs, app(), None, Settings::default());
+        rig.queue.0.lock().set(["a", "b"].map(ItemKey::own).to_vec(), Some(0), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(at, 0);
+        let was = ItemKey::own(["a", "b"][at]);
+        assert!(rig.wait(5, |r| r.engine.file_quality_of(&was).is_some()), "{:?}", rig.engine.status());
+        rig.queue.0.lock().set(vec![ItemKey::own("x")], Some(0), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(0, 0);
+        let x = ItemKey::own("x");
+        assert!(rig.wait(5, |r| r.engine.status().id.as_ref() == Some(&x)), "{:?}", rig.engine.status());
+        assert_eq!(rig.engine.file_quality_of(&x), None, "after song {at}");
+        rig.run(200);
+        assert_eq!(rig.engine.file_quality_of(&x), None, "after song {at}, later");
+        rig.engine.stop();
+    }
+}
+
 /// The client edits the queue, then tells the engine: until told, the engine plays on in the list it knew.
 #[test]
 fn an_untold_edit_leaves_the_known_list() {
