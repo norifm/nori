@@ -2288,7 +2288,8 @@ sync_checks() {
   check "Unpair this device says the others keep their data" wait_until 10 on_screen 'Nothing is deleted'
   tapnode text Unpair
   heard_left() { peer devices >/dev/null; peer_told DeviceLeft; }
-  check "the Mac hears the phone left" wait_until 20 heard_left
+  # The Mac may still wait to try the restarted server again, as the phone did above.
+  check "the Mac hears the phone left" wait_until 60 heard_left
   check "Your devices lists no other device" wait_until 20 off_screen 'text="Mac"'
 }
 # This phone in no group, as one that never paired: the group and the sync server address leave the app
