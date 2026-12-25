@@ -35,6 +35,9 @@
     "folders": {
       "other": "%d 个文件夹"
     },
+    "jam_people": {
+      "other": "%1$d 人"
+    },
     "playlist_has_all": {
       "other": "已全部包含 %d 首"
     },
@@ -286,8 +289,8 @@
     "%1$s: %2$s": "%1$s: %2$s",
     "%1$s’s Jam": "%1$s 的 Jam",
     "%@  %@ dB": "%@  %@ dB",
-    "%@ It takes %@. Otherwise each is analyzed when it plays.": "%@需要 %@。否则会在播放时逐首分析。",
     "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.": "%@需要 %@，耗电较多，最好在充电时进行。否则会在播放时逐首分析。",
+    "%@ It takes %@. Otherwise each is analyzed when it plays.": "%@需要 %@。否则会在播放时逐首分析。",
     "%@ Key set.": "%@ 密钥已设置。",
     "%@ Trying again at %@.": "%@ 将于 %@ 重试。",
     "%@ ended the Jam": "%@ 结束了 Jam",
@@ -481,6 +484,7 @@
     "Analyzing {value}": "正在分析{value}",
     "Analyzing {value}…": "正在分析{value}…",
     "Analyzing…": "正在分析…",
+    "Android System WebView isn’t working": "Android System WebView 无法使用",
     "Android blocked the update": "Android 阻止了更新",
     "Android did not install the update": "Android 未安装更新",
     "Animations, less movement, reduce motion, e-ink screen, still player": "动画、减少动态效果、墨水屏、静止播放器",
@@ -542,7 +546,6 @@
     "AutoEQ has no curve for that one, so it's left out of the list from now on.": "AutoEQ 没有该耳机的曲线，今后将不再列出。",
     "AutoEQ has no curve for these headphones.": "AutoEQ 没有这款耳机的曲线。",
     "AutoEQ list updates": "更新 AutoEQ 列表",
-    "Automatic": "自动",
     "AutoMix": "AutoMix",
     "AutoMix mixes songs best once they are analyzed.": "歌曲分析后 AutoMix 混音效果最好。",
     "AutoMix mixes songs best once they're analyzed.": "歌曲分析后 AutoMix 混音效果最好。",
@@ -560,6 +563,7 @@
     "AutoMix: filter ride": "AutoMix：滤波扫频",
     "AutoMix: loop ramp": "AutoMix：循环变速",
     "AutoMix: reverb wash": "AutoMix：混响尾音",
+    "Automatic": "自动",
     "Autoplay": "自动播放",
     "Autumn": "秋季",
     "BPM": "BPM",
@@ -1180,6 +1184,7 @@
     "In a private browser window, sign in to %1$s.": "在浏览器的无痕窗口中登录 %1$s。",
     "In a private browser window, sign in to {service}.": "在浏览器的无痕窗口中登录 {service}。",
     "In nori": "在 nori 中",
+    "In the Jam": "Jam 成员",
     "In the full player": "在全屏播放器中",
     "In the full player: the next panel, playing, queue, lyrics, devices": "在全屏播放器中：下一个面板（播放、队列、歌词、设备）",
     "In the plugin browser, search the plugins": "在插件浏览器中搜索插件",
@@ -1218,8 +1223,8 @@
     "It sees your Discord name and sets your activity there.": "它能看到你的 Discord 名称并在那里设置你的动态。",
     "It stays assigned to %1$s.": "它仍分配给 %1$s。",
     "It stops syncing. Nothing is deleted.": "它将停止同步，不会删除任何内容。",
-    "It takes {value}.": "需要 {value}。",
     "It takes {value} and uses a lot of battery, so it is best while charging.": "需要 {value}，耗电较多，最好在充电时进行。",
+    "It takes {value}.": "需要 {value}。",
     "It turns on once installed.": "安装后即开启。",
     "It wasn’t allowed. Get a new code and try again.": "未获允许。请获取新代码后重试。",
     "It's {value}.": "这是{value}。",
@@ -2468,6 +2473,7 @@
     "This account doesn’t have access.": "此账户无权访问。",
     "This backup was made by a newer nori. Update nori to restore it.": "此备份由更新版本的 nori 创建。请更新 nori 后再恢复。",
     "This browser": "此浏览器",
+    "This browser keeps nothing. You'll sign in each time.": "此浏览器不保存任何内容，每次都需要登录。",
     "This can’t be undone.": "此操作无法撤销。",
     "This certificate is encrypted in a way nori doesn't read.": "此证书的加密方式 nori 无法读取。",
     "This certificate is encrypted in a way nori doesn’t read.": "此证书的加密方式 nori 无法读取。",
@@ -3116,8 +3122,6 @@
     "⏎ add · d no": "⏎ 添加 · d 拒绝",
     "⏎ let in · d no": "⏎ 允许加入 · d 拒绝",
     "⏎ listen": "⏎ 收听",
-    "⏎ stop": "⏎ 停止",
-    "Android System WebView isn’t working": "Android System WebView 无法使用",
-    "This browser keeps nothing. You'll sign in each time.": "此浏览器不保存任何内容，每次都需要登录。"
+    "⏎ stop": "⏎ 停止"
   }
 }

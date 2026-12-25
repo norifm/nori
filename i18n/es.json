@@ -43,6 +43,10 @@
       "one": "%d carpeta",
       "other": "%d carpetas"
     },
+    "jam_people": {
+      "one": "%1$d persona",
+      "other": "%1$d personas"
+    },
     "playlist_has_all": {
       "one": "La tiene",
       "other": "Tiene las %d"
@@ -339,8 +343,8 @@
     "%1$s: %2$s": "%1$s: %2$s",
     "%1$s’s Jam": "Jam de %1$s",
     "%@  %@ dB": "%@  %@ dB",
-    "%@ It takes %@. Otherwise each is analyzed when it plays.": "%@ Tarda %@. Si no, cada una se analiza al sonar.",
     "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.": "%@ Tarda %@ y gasta mucha batería, así que mejor mientras carga. Si no, cada una se analiza al sonar.",
+    "%@ It takes %@. Otherwise each is analyzed when it plays.": "%@ Tarda %@. Si no, cada una se analiza al sonar.",
     "%@ Key set.": "%@ Clave guardada.",
     "%@ Trying again at %@.": "%@ Se volverá a intentar a las %@.",
     "%@ ended the Jam": "%@ terminó la Jam",
@@ -534,6 +538,7 @@
     "Analyzing {value}": "Analizando {value}",
     "Analyzing {value}…": "Analizando {value}…",
     "Analyzing…": "Analizando…",
+    "Android System WebView isn’t working": "Android System WebView no funciona",
     "Android blocked the update": "Android bloqueó la actualización",
     "Android did not install the update": "Android no instaló la actualización",
     "Animations, less movement, reduce motion, e-ink screen, still player": "Animaciones, menos movimiento, reducir movimiento, pantalla e-ink, reproductor estático",
@@ -595,7 +600,6 @@
     "AutoEQ has no curve for that one, so it's left out of the list from now on.": "AutoEQ no tiene curva para ese, así que desde ahora no sale en la lista.",
     "AutoEQ has no curve for these headphones.": "AutoEQ no tiene curva para estos auriculares.",
     "AutoEQ list updates": "Actualizar la lista de AutoEQ",
-    "Automatic": "Automático",
     "AutoMix": "AutoMix",
     "AutoMix mixes songs best once they are analyzed.": "AutoMix mezcla mejor las canciones ya analizadas.",
     "AutoMix mixes songs best once they're analyzed.": "AutoMix mezcla mejor las canciones ya analizadas.",
@@ -613,6 +617,7 @@
     "AutoMix: filter ride": "AutoMix: barrido de filtro",
     "AutoMix: loop ramp": "AutoMix: cambio de tempo en bucle",
     "AutoMix: reverb wash": "AutoMix: cola de reverberación",
+    "Automatic": "Automático",
     "Autoplay": "Repr. automática",
     "Autumn": "Otoño",
     "BPM": "BPM",
@@ -1233,6 +1238,7 @@
     "In a private browser window, sign in to %1$s.": "En una ventana privada del navegador, inicia sesión en %1$s.",
     "In a private browser window, sign in to {service}.": "En una ventana privada del navegador, inicia sesión en {service}.",
     "In nori": "En nori",
+    "In the Jam": "En la Jam",
     "In the full player": "En el reproductor completo",
     "In the full player: the next panel, playing, queue, lyrics, devices": "En el reproductor completo: el siguiente panel, sonando, cola, letra, dispositivos",
     "In the plugin browser, search the plugins": "En el explorador de plugins, buscar plugins",
@@ -1271,8 +1277,8 @@
     "It sees your Discord name and sets your activity there.": "Ve tu nombre de Discord y pone tu actividad allí.",
     "It stays assigned to %1$s.": "Sigue asignado a %1$s.",
     "It stops syncing. Nothing is deleted.": "Deja de sincronizarse. No se borra nada.",
-    "It takes {value}.": "Tarda {value}.",
     "It takes {value} and uses a lot of battery, so it is best while charging.": "Tarda {value} y gasta mucha batería, así que mejor mientras carga.",
+    "It takes {value}.": "Tarda {value}.",
     "It turns on once installed.": "Se activa al instalarse.",
     "It wasn’t allowed. Get a new code and try again.": "No se autorizó. Obtén un código nuevo y vuelve a intentarlo.",
     "It's {value}.": "Es {value}.",
@@ -2521,6 +2527,7 @@
     "This account doesn’t have access.": "Esta cuenta no tiene acceso.",
     "This backup was made by a newer nori. Update nori to restore it.": "Esta copia la hizo un nori más nuevo. Actualiza nori para restaurarla.",
     "This browser": "Este navegador",
+    "This browser keeps nothing. You'll sign in each time.": "Este navegador no guarda nada. Iniciarás sesión cada vez.",
     "This can’t be undone.": "No se puede deshacer.",
     "This certificate is encrypted in a way nori doesn't read.": "Este certificado está cifrado de una forma que nori no lee.",
     "This certificate is encrypted in a way nori doesn’t read.": "Este certificado está cifrado de una forma que nori no lee.",
@@ -3169,8 +3176,6 @@
     "⏎ add · d no": "⏎ añadir · d no",
     "⏎ let in · d no": "⏎ dejar entrar · d no",
     "⏎ listen": "⏎ escuchar",
-    "⏎ stop": "⏎ detener",
-    "Android System WebView isn’t working": "Android System WebView no funciona",
-    "This browser keeps nothing. You'll sign in each time.": "Este navegador no guarda nada. Iniciarás sesión cada vez."
+    "⏎ stop": "⏎ detener"
   }
 }

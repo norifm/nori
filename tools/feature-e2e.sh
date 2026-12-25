@@ -2628,6 +2628,7 @@ jam_checks() {
     for _ in 1 2 3 4; do start_button && break; swiped; done
     wait_until 10 on_screen 'text="Your Jam"'
   }
+  end_jam() { tapnode text "Your Jam" && scrolled_to 'text="End the Jam"' && tapnode text "End the Jam"; }
   lib_song=$(song_id "Far Song Two"); first=$(song_id "Long Track 04")
   "$app" set remoteControl true >/dev/null
   "$app" play "song:$first" >/dev/null; sounds 20
@@ -2639,9 +2640,11 @@ jam_checks() {
   check "the devices sheet offers the invite" wait_until 10 on_screen 'text="Invite"'
   tapnode text Invite
   wait_until 10 on_screen 'text="Invite to your Jam"'
-  # A wide screen shows the code first; the link and Copy link below it.
-  check "Invite shows the code and the link" scrolled_to 'text="Copy link"'
-  link=$(ui | grep -oE 'text="https?://[^"]*/jam#[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g')
+  # A wide screen shows the code first; Copy link below it.
+  check "Invite shows the code and Copy link" scrolled_to 'text="Copy link"'
+  # The link itself is on no screen: it is a secret, and too long to read.
+  "$app" remote link >/dev/null
+  link=$(adb shell run-as "$pkg" cat cache/nori-jam)
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
   check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
@@ -2654,13 +2657,13 @@ jam_checks() {
   check "and it still hosts" bash -c "'$app' remote view | grep -q 'hosting=true'"
   check "on its own profile" wait_for server "$APP_URL" 5
   "$app" open devices >/dev/null
-  tapnode content-desc Settings
-  check "room settings replace the drawer" wait_until 10 on_screen 'text="Who can join"'
+  tapnode text "Your Jam"
+  check "the jam's page replaces the drawer" wait_until 10 on_screen 'text="Who can join"'
   # Remote songs are octo-fiesta's; this profile is Navidrome's. The switch would sit between these two.
   no_remote_songs() { local tree; tree=$(ui); [[ "$tree" == *"Let guests listen along"*"Show to people nearby"* && "$tree" != *"Allow remote songs"* ]]; }
   check "they offer no remote songs on navidrome" no_remote_songs
   adb shell input keyevent KEYCODE_BACK
-  check "back returns from settings to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
+  check "back returns from the jam to the room drawer" wait_until 10 off_screen 'text="Who can join"'
   adb shell input keyevent KEYCODE_BACK
   "$app" open queue >/dev/null
   jam_peer_start Gus; jam_peer_start Dee
@@ -2674,18 +2677,25 @@ jam_checks() {
   wait_until 20 jam_peer_says Dee "jam view" 'queue=[^ ]'
   jam_peer Dee "jam ask ext-e2e-refused Refused provider request" >/dev/null
   jam_peer Dee "jam ask $(song_id "Far Song One") Far Song One" >/dev/null
+  # A small screen folds the two over the queue into one line; the jam's page has both.
+  tapnode content-desc More
   check "and Dee's under it" wait_until 20 on_screen 'text="Asked by Dee"' || return 1
+  adb shell input keyevent KEYCODE_BACK
   check "the provider's song never comes in" bash -c "! '$app' remote view | grep -q 'Refused provider request'"
   "$app" open devices >/dev/null
-  # Who asks comes before how many joined; the people under it are both.
+  # Who asks comes before how many joined; the jam's page lists both.
   check "the devices sheet says who asks" wait_until 10 on_screen 'text="Gus asked for “Far Song Two”"'
   # On a small screen the second is below the fold.
   lists_both() { scrolled_to 'text="Gus"' && scrolled_to 'text="Dee"'; }
-  check "and lists both" lists_both
+  tapnode text "Your Jam"
+  check "and its page lists both" lists_both
+  adb shell input keyevent KEYCODE_BACK
   adb shell input keyevent KEYCODE_BACK
   check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
+  tapnode content-desc More
   check "Dee's Decline button can be tapped" tapnode content-desc Decline 2 || return 1
   check "Decline takes Dee's request away" wait_until 10 off_screen 'text="Asked by Dee"'
+  adb shell input keyevent KEYCODE_BACK
   tapnode content-desc Accept
   queued() { [[ "$(field upNext)" == *"$lib_song"* ]]; }
   check "Accept queues Gus's song" wait_until 15 queued
@@ -2695,7 +2705,7 @@ jam_checks() {
   tapnode text "Far Song Two"
   check "and it plays" wait_for title "Far Song Two" 15
   "$app" open devices >/dev/null
-  tapnode content-desc End
+  end_jam
   adb shell input keyevent KEYCODE_BACK
   check "End Jam ends it for the guests" wait_until 15 jam_peer_says Gus "jam view" '^jam none'
   check "and here" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
@@ -2709,7 +2719,7 @@ jam_checks() {
   check "the devices sheet offers a jam again" wait_until 10 on_screen 'text="Start a Jam"'
   check "restarting the jam expands the existing devices sheet" start_jam || return 1
   check "and it starts at once" wait_until 5 on_screen 'text="Your Jam"'
-  tapnode content-desc End
+  end_jam
   adb shell input keyevent KEYCODE_BACK
   check "and ends" wait_until 10 bash -c "'$app' remote view | grep -q 'no jam'"
 
@@ -2760,7 +2770,7 @@ jam_checks() {
   asked_row() {
     local size; size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
     for _ in 1 2 3 4; do wait_until 3 on_screen 'content-desc="Added by ' && return 0
-      adb shell input swipe $((${size%x*} / 2)) $((${size#*x} / 2)) $((${size%x*} / 2)) $((${size#*x} * 7 / 20)) 800; done
+      adb shell input swipe $((${size%x*} / 2)) $((${size#*x} * 2 / 5)) $((${size%x*} / 2)) $((${size#*x} / 4)) 800; done
     return 1
   }
   check "the host's queue says it was asked for here" asked_row
@@ -2796,11 +2806,11 @@ jam_checks() {
   "$app" do resume >/dev/null
   check "play joins the jam again" sounds 15
   check "the strip says the jam again" wait_until 10 off_screen 'text="Paused here · Jam still playing"'
-  tapnode content-desc Leave
+  tapnode text Leave
   check "leaving returns to the home server" wait_for server "$APP_URL" 20
   check "and its music stops at once" silent 5
   "$app" open queue >/dev/null
-  own_player() { local tree; tree=$(ui); [[ "$tree" == *'content-desc="Next"'* && "$tree" != *'content-desc="Leave"'* && "$tree" != *'Jam on this device"'* ]]; }
+  own_player() { local tree; tree=$(ui); [[ "$tree" == *'content-desc="Next"'* && "$tree" != *'text="Leave"'* && "$tree" != *'Jam on this device"'* ]]; }
   check "the player is the phone's own again" wait_until 10 own_player
   check "the host saw it leave" wait_until 15 jam_peer_says "$jam_host" "jam view" 'members=Mac Host:Host pending='
   jam_peer "$jam_host" "jam end" >/dev/null
@@ -2838,7 +2848,7 @@ jam_checks() {
   check "an admin's queue addition goes straight to the host" wait_until 15 jam_peer_says "$jam_host" "jam view" 'queue=.*Long Track 04'
   check "the admin sees the updated queue" wait_for queue "$((queue_before + 1))" 15
   check "the admin sees the queue confirmation" wait_until 5 on_screen 'text="Added to queue"'
-  tapnode content-desc Leave
+  tapnode text Leave
   check "leaving returns to the home server" wait_for server "$APP_URL" 20
   jam_peer "$jam_host" "jam end" >/dev/null
   jam_peers_stop
