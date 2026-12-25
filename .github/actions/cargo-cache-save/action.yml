@@ -1,5 +1,9 @@
 name: Save the Cargo cache
 description: On master and candidate branches, saves what cargo-cache restored, with the sources' mtimes, when this job compiled anything.
+inputs:
+  complete:
+    description: The job built everything this cache is for, so what it did not use is left out (tools/ci-sweep.py).
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -15,6 +19,7 @@ runs:
       shell: bash
       env:
         TOOLS: ${{ github.action_path }}/../../../tools
+        COMPLETE: ${{ inputs.complete }}
       run: |
         case "$GITHUB_REF" in refs/heads/master|refs/heads/candidate/*) ;; *) exit 0 ;; esac
         # Cargo keeps fingerprints in .fingerprint, and since 1.100 in each unit's fingerprint folder.
@@ -27,6 +32,7 @@ runs:
         find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
         rm -rf target/doc target/nextest target/cargo-timings target/tmp
         python=$(command -v python3 || command -v python)
+        if [[ "$COMPLETE" == true ]]; then "$python" "$TOOLS/ci-sweep.py" sweep; fi
         bash "$TOOLS/ci-target.sh" save
         "$python" "$TOOLS/ci-mtime.py" save "$HOME/.cache/nori-ci-mtimes/state.json"
         echo save=true >> "$GITHUB_OUTPUT"
