@@ -305,6 +305,8 @@ if want plugins && [ -n "${plugins_port:-}" ]; then
   check "the name's field takes the focus" wait_until 10 field_focused
   fill_field Local
   tapnode text Save
+  # The dialog's field reads the same until it closes.
+  wait_until 10 off_screen 'text="Save"'
   check "the repo has its new name" wait_until 10 on_screen 'text="Local"'
   adb exec-out screencap -p > "$shots/repos.png"
   adb shell input keyevent 4
