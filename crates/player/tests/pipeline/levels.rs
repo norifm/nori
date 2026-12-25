@@ -440,11 +440,13 @@ fn no_level_step() {
         if s + n <= end {
             return None;
         }
-        let l = levels(&left(&got.out), end - frames(0.2), end + frames(1.0));
+        // The next song hits as a switch leaves one that has died away: no step after that.
+        let from = if kind.name.starts_with("switch") { 0.1 } else { -0.2 };
+        let l = levels(&left(&got.out), (end as f64 + from * RATE as f64) as usize, end + frames(1.0));
         let (step, i) = largest_move(&l);
         let what = format!("{} (loudness match {})", kind.name, if *replay_gain { "off" } else { "on" });
-        println!("{what}: largest 100 ms move where the held audio ends: {step:.3} dB, {:.1} s after it ({})", i as f64 * WIN_S - 0.2, got.line);
-        Some((step, format!("{what}: {step:.2} dB in 100 ms, {:.1} s after the held audio ends ({})", i as f64 * WIN_S - 0.2, got.line)))
+        println!("{what}: largest 100 ms move where the held audio ends: {step:.3} dB, {:.1} s after it ({})", i as f64 * WIN_S + from, got.line);
+        Some((step, format!("{what}: {step:.2} dB in 100 ms, {:.1} s after the held audio ends ({})", i as f64 * WIN_S + from, got.line)))
     })
     .into_iter()
     .flatten()

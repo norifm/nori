@@ -3668,6 +3668,19 @@ mod tests {
         }
     }
 
+    /// Over a song that rings out the noise is most of what is heard, so it does not go down with it.
+    #[test]
+    fn noise_climbs_over_a_song_that_rings_out() {
+        let music = sine(200.0, 4 * 48000);
+        let ringing: Vec<f32> = music.iter().enumerate().map(|(i, x)| if i < 48000 { *x } else { x * 10f32.powf(-((i - 48000) as f32) / 48000.0) }).collect();
+        let mut p = outgoing_only(4000);
+        let dry = mix(&p, &ringing, &music);
+        p.noise = Some(crate::types::NoiseSweep { window: Window { start_ms: 1000, end_ms: 3000 }, from_hz: 400.0, to_hz: 8000.0, db: -12.0 });
+        let noise: Vec<f32> = mix(&p, &ringing, &music).iter().zip(&dry).map(|(y, d)| y - d).collect();
+        let db = 20.0 * (rms(&noise[2900 * 48..3000 * 48]) / rms(&music)).log10();
+        assert!((db + 12.0).abs() < 2.0, "{db:.1} dB as it lands");
+    }
+
     /// A band handed over in one window holds its level, and the incoming song leaves the mix as it is on its own.
     #[test]
     fn three_bands_change_hands_one_after_the_other() {

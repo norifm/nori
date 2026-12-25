@@ -67,7 +67,9 @@ impl Noise {
         let power = mix.iter().map(|x| x * x).sum::<f64>() / mix.len() as f64;
         // The first frames count at once, or the noise would start under nothing.
         let k = (1.0 / (FOLLOW_S * self.rate)).max(1.0 / (p + 1) as f64);
-        self.power += k * (power - self.power);
+        let power = self.power + k * (power - self.power);
+        // It rises over a song that rings out, not down with it.
+        self.power = if p < self.span.start { power } else { power.max(self.power) };
         if p < self.span.start || p >= self.end() {
             return;
         }
