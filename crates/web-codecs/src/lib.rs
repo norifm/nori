@@ -5,6 +5,22 @@
 use nori_player::decode::{Codec, Decoder, Fault};
 use wasm_bindgen::prelude::*;
 
+/// A panic, said to the page for the crash's report as the player's own are (crates/web's `said_panic`).
+#[wasm_bindgen(start)]
+fn start() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&message, &"panicked".into(), &format!("Rust panic in codecs.wasm: {info}").into());
+        post(&message);
+    }));
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = postMessage)]
+    fn post(message: &js_sys::Object);
+}
+
 /// The decoder of one stream: a packet in, its samples out, interleaved.
 #[wasm_bindgen]
 pub struct Codecs {

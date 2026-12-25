@@ -15,4 +15,5 @@ doctest = false
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 nori-player = { path = "../player", features = ["rust-codecs"] }
+js-sys = "0.3"
 wasm-bindgen = "=0.2.130"

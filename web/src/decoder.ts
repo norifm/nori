@@ -213,20 +213,21 @@ type Codecs = {
   reset(atStart: boolean): void;
   free(): void;
 };
-type CodecsModule = { default: () => Promise<unknown>; Codecs: { make(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined } };
+type CodecsModule = { default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>; Codecs: { make(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined } };
 
 /** `codecs.wasm`, loaded beside the player module, then kept. */
 let codecs: Promise<CodecsModule> | undefined;
 /** Set once loaded, so packets decode as they are fed. */
 let loaded: CodecsModule | undefined;
 
-export function codecsModule(): Promise<CodecsModule> {
+/** `codecs.wasm` as `module`, or downloaded here. */
+export function codecsModule(module?: WebAssembly.Module): Promise<CodecsModule> {
   codecs ??= (async () => {
     const t0 = performance.now();
     // dist/pkg beside this file (dist/decoder.js).
     const here = import.meta.url;
     const m = (await import(/* @vite-ignore */ new URL("pkg/codecs.js", here).href)) as unknown as CodecsModule;
-    await m.default();
+    await m.default(module && { module_or_path: module });
     loaded = m;
     console.info(`the Rust decoders loaded in ${Math.round(performance.now() - t0)} ms`);
     return m;

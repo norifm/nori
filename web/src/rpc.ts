@@ -9,7 +9,7 @@ import { RpcError } from "./errors";
 export type Said = { kind: string; [k: string]: unknown };
 export type Heard = { played: number; dry: number; dryAt: number[]; peak: number; silences: [number, number][]; lastLoud: number; soundAt: number; freshAt: number };
 /** A worker's build: the core, or the player with its compiled module. */
-type Build = { kind: "core" } | { kind: "player"; module: WebAssembly.Module };
+type Build = { kind: "core" } | { kind: "player"; module: WebAssembly.Module; codecs?: WebAssembly.Module };
 
 /** Timings and what was heard, for a headless browser checking the page. */
 export const facts: Record<string, unknown> = { shellMs: Math.round(performance.now()) };
@@ -131,7 +131,7 @@ function start(b: Build): Promise<void> {
   worker = w;
   workers++;
   build = b;
-  if (b.kind === "player") w.postMessage({ handed: { module: b.module } });
+  if (b.kind === "player") w.postMessage({ handed: { module: b.module, codecs: b.codecs } });
   let up = false;
   return new Promise((ready, failed) => {
     w.onerror = (e) => {
@@ -247,6 +247,8 @@ export async function handFolder(id: string, files: unknown[]) {
 const SETTLE_MS = 6000;
 /** Least time between two tries to start a worker after one did not, ms. */
 const REVIVE_MS = 3000;
+/** Longest the player waits for the decoders beside it (`codecs.wasm`) once its own module is here, ms. */
+const CODECS_MS = 2000;
 const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let hurry!: () => void;
 const hurried = new Promise<void>((r) => (hurry = r));
@@ -392,10 +394,14 @@ export function playerUp(soon = false): Promise<void> {
     // None at all: the library's comes back first.
     await callable();
     const t0 = performance.now();
-    const module = await WebAssembly.compileStreaming(fetch(new URL("pkg/player.wasm", document.baseURI)));
+    const compiled = (file: string) => WebAssembly.compileStreaming(fetch(new URL(`pkg/${file}`, document.baseURI)));
+    // Without them the player starts all the same, and its worker loads them itself.
+    const beside = compiled("codecs.wasm").catch(() => undefined);
+    const module = await compiled("player.wasm");
+    const codecs = await Promise.race([beside, after(CODECS_MS).then(() => undefined)]);
     facts.playerCompiledMs = Math.round(performance.now() - t0);
     const t1 = performance.now();
-    await replace({ kind: "player", module }, true);
+    await replace({ kind: "player", module, codecs }, true);
     facts.playerSwitchMs = Math.round(performance.now() - t1);
     facts.playerReadyAt = Math.round(performance.now());
   })().catch((e) => {
