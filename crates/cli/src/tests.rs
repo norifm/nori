@@ -3270,6 +3270,24 @@ fn join_a_jam_lists_the_jams_nearby_at_the_top() {
     assert!(!draw(&mut a, 120, 30).contains("› "), "typing a link picks none");
 }
 
+/// The devices panel lists the jam another of the user's devices hosts, and Enter there joins it.
+#[test]
+fn the_devices_panel_joins_a_jam_on_another_device() {
+    use crate::app::DeviceRow;
+    let link = "nori://jam?s=https%3A%2F%2Fsync.example&k=k1&h=h".to_string();
+    let mut a = app();
+    a.devices.on = true;
+    key(&mut a, KeyCode::Char('C'));
+    a.update_devices(|d| d.jams.push(nori_core::sync::NearbyJam { service: "desk".into(), host: "Desk".into(), link: link.clone() }));
+    assert!(draw(&mut a, 120, 30).contains("Desk’s Jam"));
+    a.devices.sel.at = a.devices.rows().iter().position(|r| *r == DeviceRow::Hosted(0)).unwrap();
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds, [Cmd::JoinJam(link)]);
+    assert!(matches!(a.overlay, Some(Overlay::Join { busy: true, .. })), "says how joining goes");
+    a.update_devices(|d| d.jam = Some(jam()));
+    assert!(!a.devices.rows().contains(&DeviceRow::Hosted(0)), "in a jam no other is offered");
+}
+
 #[test]
 fn a_guest_browses_the_hosts_library_and_asks_for_songs() {
     let mut a = guest();
