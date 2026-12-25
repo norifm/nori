@@ -2112,8 +2112,9 @@ if (!only || only.includes("switch")) {
 }
 
 if (!only || only.includes("filterswitch")) {
-  // Albums and Songs as another profile opens under them: the filter picked goes, and the filter's choices
-  // are read again.
+  // The Filter's choices look through the whole index: opening Albums or Songs does not ask for them, Filter
+  // does, once, and its dialog opens with them all in. As another profile opens under the page the filter
+  // picked goes, and the choices are read again for the next press.
   await noPane();
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
@@ -2121,12 +2122,42 @@ if (!only || only.includes("filterswitch")) {
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
   const unwatch = await watchCalls();
+  const facetReads = () => page.evaluate(() => window.sent.filter((c) => c.call === "library_facets").length);
+  /** Presses Filter; the rows of choices in its dialog as it first shows. */
+  const pressFilter = async () => {
+    await page.evaluate(() => {
+      window.firstRows = new Promise((done) => {
+        const look = () => {
+          const d = document.querySelector("dialog.menu");
+          if (d) done(d.querySelectorAll("button.group-row").length);
+          else requestAnimationFrame(look);
+        };
+        look();
+      });
+    });
+    await page.click(".bar .chip.filter");
+    return page.evaluate(() => window.firstRows);
+  };
+  const shutFilter = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector("dialog.menu"));
+  };
+  const listDrawn = () => page.waitForSelector("#main .songs li, #main .grid .card", { timeout: 30000 });
   const filtered = async (path, top) => {
+    await page.evaluate(() => (window.sent = []));
     await hash(path, top);
     // The sheet's first row is the Favorites switch; its facets are the buttons under it.
     await page.waitForSelector(".bar .chip.filter", { timeout: 30000 });
-    await page.click(".bar .chip.filter");
+    // The list is drawn, and what might follow it has had its time.
+    await listDrawn();
+    await new Promise((r) => setTimeout(r, 1000));
+    const opening = await facetReads();
+    const rows = await pressFilter();
     await page.waitForSelector("dialog button.group-row");
+    const rowsAfter = (await page.$$("dialog button.group-row")).length;
+    await shutFilter();
+    await pressFilter();
+    const pressed = await facetReads();
     await page.click("dialog button.group-row");
     await page.waitForFunction(() => document.querySelectorAll("dialog button.group-row").length > 1);
     await (await page.$$("dialog button.group-row"))[1].click();
@@ -2134,8 +2165,11 @@ if (!only || only.includes("filterswitch")) {
     await page.waitForSelector(".bar .active-filter", { timeout: 5000 });
     await page.evaluate(() => (window.sent = []));
     await switchTo(second.id);
-    await page.waitForFunction(() => window.sent.some((c) => c.call === "library_facets"), { timeout: 10000 }).catch(() => {});
-    const left = { chip: !!(await page.$(".bar .active-filter")), facets: await page.evaluate(() => window.sent.some((c) => c.call === "library_facets")) };
+    await listDrawn();
+    const chip = !!(await page.$(".bar .active-filter"));
+    const rowsThere = await pressFilter();
+    const left = { chip, opening, pressed, rows, rowsAfter, rowsThere, facets: await facetReads() };
+    await shutFilter();
     await switchTo(first.id);
     return left;
   };
@@ -2146,7 +2180,9 @@ if (!only || only.includes("filterswitch")) {
   ]) {
     const left = await filtered(path, pageName);
     report.filterswitch[reportKey] = left;
-    expect(!left.chip && left.facets, `another profile opened on ${pageName} drops the filter picked and reads the filter's choices again`);
+    expect(left.opening === 0 && left.pressed === 1, `opening ${pageName} leaves the filter's choices unread, and pressing Filter twice reads them once`);
+    expect(left.rows > 0 && left.rows === left.rowsAfter && left.rowsThere > 0, `the Filter on ${pageName} opens with all its choices in`);
+    expect(!left.chip && left.facets === 1, `another profile opened on ${pageName} drops the filter picked and reads the filter's choices again`);
   }
   await unwatch();
   await hash("#/settings/Servers", "settings");
