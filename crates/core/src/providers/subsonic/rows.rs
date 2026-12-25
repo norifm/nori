@@ -78,6 +78,11 @@ impl RowEdit {
     }
 }
 
+/// The most rows taken out in one request. Their numbers are the list's as it was read: a change made
+/// elsewhere in between can cost as many other songs. It also keeps the address short enough for servers
+/// that take no form.
+const AT_ONCE: usize = 10;
+
 /// The rows of `ids` the removals `edits` take out, one after the other, by their numbers in `ids`, and
 /// each removal as it is meant in this list.
 fn rows_out(edits: &[RowEdit], ids: &[String]) -> Vec<(usize, RowEdit)> {
@@ -142,8 +147,8 @@ impl Client {
     }
 
     /// Takes several rows out of server playlist `id`: `edits`, each removal meant in the list the one before
-    /// leaves. The server gets them in one request. Some servers answer OK and take out none or a few, so
-    /// the list is read again and what is still there goes one by one.
+    /// leaves. The server gets up to [`AT_ONCE`] in one request, worked out against the list read just before.
+    /// Some servers answer OK and take out none or a few: what is left then goes one by one.
     pub(crate) async fn playlist_rows_out(&self, id: &str, edits: Vec<RowEdit>) -> NetResult<()> {
         let _one = self.row_edits.lock().await;
         let made = self.rows_taken_out(id, edits).await;
@@ -154,13 +159,22 @@ impl Client {
 
     async fn rows_taken_out(&self, id: &str, mut edits: Vec<RowEdit>) -> NetResult<()> {
         let at_once = !self.offline() && !self.core.pending_any()?;
-        if let Some(ids) = if at_once { self.server_rows(id).await.ok() } else { None } {
+        let mut listed = if at_once { self.server_rows(id).await.ok() } else { None };
+        // How many of `edits` the last request was to make.
+        let mut asked = 0;
+        while let Some(ids) = listed.take() {
+            let left = edits.len() - asked;
             // As meant in the server's list, which may have another row of the same song by now.
             let (mut rows, meant): (Vec<_>, Vec<_>) = rows_out(&edits, &ids).into_iter().unzip();
             edits = meant;
-            if rows.is_empty() {
+            if edits.is_empty() {
                 return Ok(());
             }
+            if edits.len() > left {
+                break;
+            }
+            rows.truncate(AT_ONCE);
+            asked = rows.len();
             // From the end, for a server that takes them out one after the other.
             rows.sort_unstable_by(|a, b| b.cmp(a));
             let mut params = vec![("playlistId".to_string(), id.to_string())];
@@ -171,10 +185,11 @@ impl Client {
                 Err(e) => self.outcome_of(e).await != Outcome::Refused,
                 Ok(()) => false,
             };
-            if let Ok(now) = self.server_rows(id).await {
-                edits = rows_out(&edits, &now).into_iter().map(|(_, edit)| edit).collect();
-            }
+            listed = self.server_rows(id).await.ok();
             if lost {
+                if let Some(now) = &listed {
+                    edits = rows_out(&edits, now).into_iter().map(|(_, edit)| edit).collect();
+                }
                 // The server may still be at it: sent now, a row's number could be another song's by the time
                 // it is taken out. Queued, each is looked for again first.
                 for edit in &edits {
@@ -519,6 +534,22 @@ mod tests {
         let (c, server) = connected(Server { ignores: true, ..Default::default() }, SEEN);
         take_all_out(&c);
         assert_eq!((server.left().as_str(), server.requests()), ("adhl", 23));
+    }
+
+    /// More rows than one request takes go in several, each worked out against the list the last one left.
+    #[test]
+    fn many_rows_go_ten_at_a_time() {
+        let seen = "abcdefghijklmnopqrstuvwxyzabcd";
+        let (c, server) = connected(Server::default(), seen);
+        // All but the first and the last two, the last row first: a to d are there twice.
+        let out: Vec<u32> = (1..28).rev().collect();
+        block(c.clone().playlist_rows_removed(crate::Playlist { id: "p".into(), ..Default::default() }, ids(seen), &out)).unwrap();
+        assert_eq!((server.left().as_str(), server.requests()), ("acd", 7));
+        let sent: Vec<usize> = server.asked.lock().iter().map(|u| u.matches("songIndexToRemove=").count()).filter(|n| *n > 0).collect();
+        assert_eq!(sent, [10, 10, 7]);
+        let (c, server) = connected(Server { ignores: true, ..Default::default() }, seen);
+        block(c.clone().playlist_rows_removed(crate::Playlist { id: "p".into(), ..Default::default() }, ids(seen), &out)).unwrap();
+        assert_eq!((server.left().as_str(), server.requests()), ("acd", 3 + 2 * 27), "asked for several once");
     }
 
     /// An answer lost: rows already out are not taken out twice, and those left wait as what was meant.
