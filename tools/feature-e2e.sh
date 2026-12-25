@@ -2160,6 +2160,7 @@ sync_checks() {
     return 1
   }
   peer_says() { [[ "$(peer "$1")" =~ $2 ]]; }
+  mac_lists() { peer devices | grep -o ':o[nf]' | wc -l | tr -d ' '; }
   peer_told() { grep -q -- "$1" "$work/told" 2>/dev/null; }
   peer_stop() { if [ -n "${sync_peer:-}" ]; then printf 'quit\n' >&7 2>/dev/null; exec 7>&- 8<&-; wait "$sync_peer" 2>/dev/null; sync_peer=; fi; }
   app_profiles() { "$app" sync profiles; }
@@ -2309,12 +2310,41 @@ sync_checks() {
   heard_left() { peer devices >/dev/null; peer_told DeviceLeft; }
   check "the Mac hears the phone left" wait_until 20 heard_left
   check "Your devices lists no other device" wait_until 20 off_screen 'text="Mac"'
+
+  # Again with no encrypted copy, the Mac closed and the server out of reach, and the app killed before it
+  # could tell anyone: what is left to say outlives the process in the app database.
+  "$app" sync code >/dev/null
+  check "the phone shows a code again" wait_until 20 bash -c "'$app' sync pairing | grep -q 'pairing Code'"
+  peer "take $("$app" sync pairing | cut -d' ' -f3)" >/dev/null
+  check "the Mac asks to confirm again" wait_until 20 peer_says pairing Confirm
+  peer "confirm keep" >/dev/null
+  phone_asks() { "$app" sync pairing | grep -q 'pairing Join'; }
+  check "the phone asks to join again" wait_until 20 phone_asks
+  "$app" sync join >/dev/null
+  check "the two are paired again" wait_until 20 bash -c "'$app' sync devices | grep -q 'Mac:online'"
+  check "and the Mac lists the phone" wait_until 20 peer_says devices ':online'
+  peer "keep-copy off" >/dev/null
+  check "the group keeps no copy" wait_until 20 bash -c "'$app' sync keeps | grep -q false"
+  peer_stop
+  kill "$sync_server"; wait "$sync_server" 2>/dev/null
+  "$app" sync reset >/dev/null
+  check "the phone leaves with nobody in reach" wait_until 10 bash -c "! '$app' sync devices | grep -q Mac"
+  adb shell am force-stop "$pkg"
+  check "the sync server is back" sync_server_start
+  : > "$work/told"
+  peer_start Mac
+  # Its list also has the phone that sync_forget wiped above, which never said it left.
+  local listed; listed=$(mac_lists)
+  "$app" launch >/dev/null
+  mac_dropped() { [ "$(mac_lists)" = $((listed - 1)) ]; }
+  check "the phone opened again, the Mac drops it from its $listed devices" wait_until 60 mac_dropped
+  check "and tells its user" wait_until 10 peer_told DeviceLeft
 }
 # This phone in no group, as one that never paired: the group and the sync server address leave the app
 # database while the app is stopped, so nothing of it is open or being written.
 sync_forget() {
   adb shell am force-stop "$pkg"
-  adb shell "run-as $pkg sqlite3 files/nori.db \"DELETE FROM app_kv WHERE key='syncGroup'; DELETE FROM settings WHERE key='syncServer';\""
+  adb shell "run-as $pkg sqlite3 files/nori.db \"DELETE FROM app_kv WHERE key IN ('syncGroup', 'syncPartings'); DELETE FROM settings WHERE key='syncServer';\""
   app_up >/dev/null
 }
 sync_cleanup() {

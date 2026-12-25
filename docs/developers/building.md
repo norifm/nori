@@ -960,7 +960,7 @@ The workflows are in `.github/workflows/`:
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
-| Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
+| Caches (`caches.yml`) | After builds of master and `candidate/*`, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Retry (`retry.yml`) | After Checks and Nightly | Runs the jobs again that GitHub had no runner for, up to twice |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
@@ -1004,8 +1004,8 @@ the caches from master.
 branches and each open PR, and the newest two of each that Gradle's action saves. Caches expire
 after a week of inactivity on master and a day elsewhere. All of them share the repository's 10 GB,
 and a push to master briefly holds two of each, so keep what they hold at rest well below that:
-GitHub evicts the caches used least recently, which are the nightly's and the releases'. When a PR closes, cleanup verifies it
-is still closed and removes all caches under its merge ref, including Gradle and npm.
+GitHub evicts the caches used least recently, which are the nightly's and the releases'. Cleanup also removes all
+caches under a closed PR's merge ref, including Gradle and npm.
 
 The Linux jobs unpack one archive with every file that installing the system packages leaves behind
 (`.github/actions/apt`). `caches.yml` makes it for each runner image. Until it has, the jobs install

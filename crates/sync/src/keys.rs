@@ -178,6 +178,8 @@ pub(crate) enum Sealed {
     /// One part of a message too large for the server to pass whole.
     Part,
     Rotation,
+    /// The devices that left a group without a kept copy.
+    Departures,
     LibraryRequest,
     LibraryReply,
 }
@@ -221,6 +223,16 @@ impl GroupKey {
         self.derive(b"nori sync copy secret")
     }
 
+    /// The room of the note that says which devices left a group without a kept copy (parting.rs).
+    pub(crate) fn departures_room(&self) -> RoomName {
+        RoomName(b64(&self.derive(b"nori sync departures room")))
+    }
+
+    /// What that note's saves present.
+    pub(crate) fn departures_secret(&self) -> [u8; 32] {
+        self.derive(b"nori sync departures secret")
+    }
+
     /// `plain` sealed as `what`: a random nonce, then the ciphertext and its tag.
     pub(crate) fn seal(&self, what: Sealed, plain: &[u8]) -> Vec<u8> {
         let cipher = XChaCha20Poly1305::new(&self.derive(b"nori sync seal").into());
@@ -252,6 +264,7 @@ impl Sealed {
             Sealed::Home => b"nori sync home",
             Sealed::Part => b"nori sync part",
             Sealed::Rotation => b"nori sync rotation v1",
+            Sealed::Departures => b"nori sync departures v1",
             Sealed::LibraryRequest => b"nori library request",
             Sealed::LibraryReply => b"nori library reply",
         }
