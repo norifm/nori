@@ -1437,6 +1437,10 @@ component Hint inherits Rectangle {
     in property <string> label;
     width: label == "" ? 0px : min(260px, words.preferred-width + 20px);
     height: label == "" ? 0px : clamp(words.preferred-height + 14px, 30px, 94px);
+    // The popup a hint opens in takes these for its size and centers the hint on it. Slint draws a plate of its
+    // own in the popup, with sharper corners: 2 px in on each side, the hint covers it.
+    preferred-width: max(0px, self.width - 4px);
+    preferred-height: max(0px, self.height - 4px);
     background: Theme.text;
     border-radius: 8px;
     words := Text {
@@ -1590,7 +1594,6 @@ component TabButton inherits Rectangle {
         Icon {
             y: (parent.height - self.height) / 2;
             glyph: root.current && root.icon == Icons.seal-outline ? Icons.seal : root.icon;
-            transform-rotation: root.current && root.icon == Icons.seal-outline ? -4deg : 0deg;
             colour: root.current ? Theme.accent : (root.naming > 0 ? Theme.dim : Theme.idle-icon);
             width: 20px;
             height: 20px;
@@ -1759,7 +1762,6 @@ component Seal inherits Rectangle {
         colour: root.liked ? Theme.accent : root.muted;
         width: root.size;
         height: root.size;
-        transform-rotation: root.liked ? -4deg : 0deg;
         transform-scale: root.scale;
         animate transform-scale { duration: root.landing; enabled: root.landing > 0ms; easing: cubic-bezier(0.3, 1.9, 0.5, 1); }
     }
@@ -2344,6 +2346,9 @@ export global OverPage {
     in-out property <Pane> dialog;
     // The downloads' card in the window's corner.
     in-out property <Pane> work;
+    // The standing note, and the arrow of a swipe through the history.
+    in-out property <Pane> standing;
+    in-out property <Pane> arrow;
     // A pill's hint, kept clear of the fade beside the pill; `hint-shown` while it shows.
     in-out property <Pane> hint;
     in-out property <bool> hint-shown;
@@ -13188,8 +13193,9 @@ export component AppWindow inherits Window {
     // A song's details, in a sheet.
     in-out property <bool> details-open;
     in property <[Detail]> details;
-    // A dialog is over the page (the lyrics' focus blur is not drawn over it).
-    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
+    // A dialog is over the page: the lyrics' focus blur is not drawn over it, and the page's keys wait. Every
+    // `Dialog` below is named here.
+    out property <bool> dialog-open: root.sound-picker-open || root.eq-paste-open || root.eq-reset-open || root.ask-open || root.analysis-open || root.download-location-open || root.download-location-moving || root.key-open || root.lyrics-sheet-open || root.details-open || root.picker-open || root.rename-open || root.import-naming || root.profile-renaming != "" || root.scrobbler-step > 0 || root.share-open || root.licence-open || (root.support-monthly-open && root.support-monthly-value != "") || root.move-open || root.delete-open || root.station-open || root.import-open || root.link-import-open || root.import-lists.length > 0 || root.stand-in-open || root.join-open || root.signin-open || PairSheet.open || YourDevices.upgrade-open || root.device-open || root.login-proxy-open || root.login-cert-open || root.login-folders-open || root.meta-filter-open || root.shortcuts-open;
     // Closes every dialog but the two app.rs keeps state for (a device's, the sign-in), which it closes itself.
     public function close-dialogs() {
         root.eq-picker = EqPanel.bands;
@@ -13207,6 +13213,9 @@ export component AppWindow inherits Window {
         root.import-naming = false;
         root.profile-renaming = "";
         root.scrobbler-step = 0;
+        root.share-open = false;
+        root.licence-open = false;
+        root.support-monthly-open = false;
         root.delete-open = false;
         root.station-open = false;
         root.import-open = false;
@@ -13565,7 +13574,7 @@ export component AppWindow inherits Window {
     // accepted arrow fades away with the outgoing page.
     in property <float> history-swipe;
     in property <bool> history-accepted;
-    property <float> history-pull: root.history-swipe;
+    out property <float> history-pull: root.history-swipe;
     animate history-pull {
         enabled: root.history-swipe == 0 && !root.history-accepted && !Motion.reduced;
         duration: 140ms;
@@ -21739,6 +21748,9 @@ export component AppWindow inherits Window {
         }
 
         if root.history-pull != 0 && !root.history-accepted: HistoryArrow {
+            property <Pane> pane: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height, radius: self.radius };
+            init => { OverPage.arrow = self.pane; }
+            changed pane => { OverPage.arrow = self.pane; }
             pull: root.history-pull;
             room: root.pages-shown ? root.page-w : parent.width;
             y: (parent.height - self.height) / 2;
@@ -21747,6 +21759,9 @@ export component AppWindow inherits Window {
         // closes it; the passing note shows under it.
         standing := Glass {
             visible: root.standing-note != "";
+            property <Pane> pane: { x: self.absolute-position.x, y: self.absolute-position.y, width: self.width, height: self.height, radius: self.radius };
+            init => { OverPage.standing = self.pane; }
+            changed pane => { OverPage.standing = self.pane; }
             x: (parent.width - self.width) / 2;
             y: Chrome.top-room;
             // As wide as its words, as the passing note is, up to where they wrap.
@@ -21782,7 +21797,8 @@ export component AppWindow inherits Window {
         }
     }
     // A pill's hint, after the pointer rests on its button as long as a page's hint waits (500 ms), over
-    // everything on the page.
+    // everything on the page. Under a button it keeps further off than over one, as the cursor hangs down from
+    // its tip.
     pill-tip := Hint {
         property <bool> due;
         property <string> asked: root.pill-hint;
@@ -21790,7 +21806,7 @@ export component AppWindow inherits Window {
         label: root.pill-hint;
         visible: self.due && root.pill-hint != "";
         x: clamp(root.pill-hint-x + root.pill-hint-w / 2 - self.width / 2, 8px, max(8px, root.width - self.width - 8px));
-        y: root.pill-hint-above ? root.pill-hint-y - self.height - 8px : root.pill-hint-y + root.pill-hint-h + 8px;
+        y: root.pill-hint-above ? root.pill-hint-y - self.height - 8px : root.pill-hint-y + root.pill-hint-h + 16px;
         property <Pane> pane: { x: self.x, y: self.y, width: self.width, height: self.height, radius: self.border-radius };
         changed pane => { OverPage.hint = self.pane; }
         changed visible => {

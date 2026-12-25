@@ -25,12 +25,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.height
 import kotlin.math.roundToInt
-import androidx.compose.runtime.produceState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -581,7 +579,7 @@ private fun ValueField(name: String, shown: String, unit: String, enabled: Boole
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { done() }),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.primary),
             )
-            androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+            LaunchedEffect(Unit) { focus.take() }
         } else Text(shown, Modifier.weight(1f), style = style, maxLines = 1)
         if (unit.isNotEmpty()) Text(unit, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     }
@@ -763,7 +761,7 @@ private fun Curve(
             val pad = 8.dp.toPx()
             val w = t.size.width + pad * 2
             val bh = t.size.height + pad
-            val left = (c.x - w / 2f).coerceIn(0f, size.width - w)
+            val left = (c.x - w / 2f).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
             val top = 0f
             drawRoundRect(accent, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(w, bh), androidx.compose.ui.geometry.CornerRadius(bh / 2f))
             drawText(t, topLeft = androidx.compose.ui.geometry.Offset(left + pad, top + pad / 2f))

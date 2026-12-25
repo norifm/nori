@@ -1,5 +1,6 @@
 package dev.nori.music.playback
 
+import dev.nori.music.SafeHandler
 import dev.nori.music.data.key
 import android.content.ComponentName
 import android.content.Context
@@ -463,7 +464,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     private fun with(action: (MediaController) -> Unit) {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { with(action) }
+            SafeHandler().post { with(action) }
             return
         }
         if (link == Link.Disconnected) connect()
@@ -839,7 +840,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      */
     private val _pendingSeek = MutableStateFlow<Long?>(null)
     val pendingSeek: StateFlow<Long?> = _pendingSeek
-    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val main by lazy { SafeHandler() }
 
     /**
      * Lets the bar go once the engine has landed a jump sent after the seek (its position event), or the

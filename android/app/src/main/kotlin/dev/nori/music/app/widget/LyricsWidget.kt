@@ -6,11 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import dev.nori.music.SafeHandler
 import dev.nori.music.Nori
 import dev.nori.music.app.R
 import dev.nori.music.app.widget.Widgets.tint
@@ -61,7 +60,7 @@ class LyricsWidget : NoriWidget() {
  * only its words; the picture behind them is sent with the song.
  */
 internal object LyricsLine {
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     private var app: Context? = null
     private val next = Runnable { app?.let(::line) }
 

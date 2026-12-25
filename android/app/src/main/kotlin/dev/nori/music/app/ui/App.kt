@@ -24,7 +24,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
@@ -125,7 +123,8 @@ class Nav(
     // Switching tabs pops the detail pages. Keep the library's own choices with the tab controller.
     var libraryTab by section
 
-    fun go(route: String) { if (sheet.isOpen) sheet.close(); c.navigate(route) }
+    /** An address with nothing in one of its places (an artist a server sent no id for) is no page: Compose throws, and nothing opens. */
+    fun go(route: String) { if (sheet.isOpen) sheet.close(); dev.nori.music.logged("no page at ${route.substringBefore('/')}") { c.navigate(route) } }
 
     /**
      * What the row that opened an album already knew about it - name, artist, cover - kept for the page
@@ -421,7 +420,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         val pagesKept = pagesOf(session)
         val pageNavigator = remember { PageNavigator() }
         val controller = rememberNavController(pageNavigator)
-        val sheetScope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+        val sheetScope = rememberCoroutineScope()
         // Whether the player was open, kept with the rest of the saved state, so an app Android put back
         // together (stopped in the background, or a change of configuration as the phone is unlocked)
         // opens on the player it was left on, from its first frame: opened a frame later, the page under
@@ -448,8 +447,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                 // In the player it starts on play and pause, the one most pressed; without one, on the first control.
                 if (input.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
                     // On a TV back on the mini player that opened it.
-                    if (!open) { if (!onTv || !runCatching { miniFocus.requestFocus() }.getOrDefault(false)) pages.focus.requestFocus() }
-                    else if (runCatching { sheet.play.requestFocus() }.isFailure) sheet.focus.requestFocus()
+                    if (!open) { if (!onTv || !miniFocus.take()) pages.focus.take() }
+                    else if (!sheet.play.take()) sheet.focus.take()
                 }
                 else if (open) focusManager.clearFocus(force = true)
                 if (open) keyboard?.hide()
@@ -889,7 +888,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             if (tv) {
                 ChromeBack(pages, sheet, chromeFocus)
                 // A remote starts on the bar along the top: where to go and what plays are a press or two away.
-                LaunchedEffect(chromeFocus) { androidx.compose.runtime.withFrameNanos { }; runCatching { chromeFocus.requestFocus() } }
+                LaunchedEffect(chromeFocus) { androidx.compose.runtime.withFrameNanos { }; chromeFocus.take() }
             }
             SheetBack(sheet)
             SelectionBack(actions, sheet, controller)
@@ -970,7 +969,7 @@ private fun SheetBack(sheet: PlayerSheet) {
     // on down if the gesture is let go, or back up if it is called off.
     androidx.activity.compose.PredictiveBackHandler(sheet.restsOpen) { events ->
         try {
-            events.collect { sheet.backBy(it.progress) }
+            dev.nori.music.logged("back failed") { events.collect { sheet.backBy(it.progress) } }
             sheet.close()
         } catch (e: kotlinx.coroutines.CancellationException) {
             sheet.open()
@@ -989,7 +988,7 @@ private fun ChromeBack(pages: Pages, sheet: PlayerSheet, chrome: androidx.compos
     val root = stack.lastOrNull()?.destination?.route in Pages.ROOTS
     // On a TV it lands on the page's tab, as up off the page does (the tab is only there on a TV).
     androidx.activity.compose.BackHandler(root && pages.focused && !sheet.restsOpen) {
-        if (!runCatching { pages.tab.requestFocus() }.getOrDefault(false)) chrome.requestFocus()
+        if (!pages.tab.take()) chrome.take()
     }
 }
 

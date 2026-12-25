@@ -1,9 +1,8 @@
 package dev.nori.music.sync
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import dev.nori.music.Nori
+import dev.nori.music.SafeHandler
 import dev.nori.music.ffi.sync.Ended
 import dev.nori.music.ffi.sync.Here
 import dev.nori.music.ffi.sync.NearbyDevice
@@ -107,7 +106,7 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
         }
     }
 
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     /** Calls into the core leave the main thread here, one at a time. */
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "nori-sync-calls") }
     private val calls = worker.asCoroutineDispatcher()

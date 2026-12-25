@@ -36,7 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -246,7 +245,7 @@ private fun DownloadsHead(s: DownloadSections, unfinished: Int, onStop: () -> Un
     // screen is seen and something runs.
     val running = s.active.isNotEmpty()
     val seen = seen()
-    val beat by androidx.compose.runtime.produceState(0, running, seen) {
+    val beat by produceState(0, running, seen) {
         while (running && seen) { kotlinx.coroutines.delay(1_000); value++ }
     }
     val res = androidx.compose.ui.platform.LocalResources.current
@@ -295,7 +294,7 @@ private fun DownloadsHead(s: DownloadSections, unfinished: Int, onStop: () -> Un
 internal fun DownloadsStatusCard(waiting: Int, failed: Int, active: Boolean, onClick: () -> Unit) {
     val seen = seen()
     val running = active || waiting > 0
-    val beat by androidx.compose.runtime.produceState(0, running, seen) {
+    val beat by produceState(0, running, seen) {
         while (running && seen) { kotlinx.coroutines.delay(1_000); value++ }
     }
     val res = androidx.compose.ui.platform.LocalResources.current

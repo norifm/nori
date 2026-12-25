@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use nori_model::{Keyed, Song};
@@ -414,7 +414,7 @@ impl Cx {
         let whole: Mutex<Option<nori_net::whole::Whole>> = Mutex::default();
         let fetch: crate::door::Fetch = Arc::new(move |range: &str, most: Option<u64>| {
             let p = plugins.upgrade().ok_or("gone")?;
-            let transport = p.transport.lock().expect("not poisoned").clone().ok_or("no transport yet")?;
+            let transport = p.transport.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or("no transport yet")?;
             // A read that panicked left only a position behind, which each read sets anew.
             let mut whole = whole.lock().unwrap_or_else(|e| e.into_inner());
             if most.is_none() && whole.is_none() {
@@ -551,7 +551,7 @@ impl Cx {
             return Err(format!("{host} is not on the LAN"));
         }
         let p = self.plugins().ok_or("gone")?;
-        let transport = p.transport.lock().expect("not poisoned").clone().ok_or("no transport yet")?;
+        let transport = p.transport.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or("no transport yet")?;
         let exchange = Exchange {
             url: url.to_string(),
             headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),

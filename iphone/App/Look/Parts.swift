@@ -944,13 +944,15 @@ struct HoldToMove<ID: Hashable, Row: View>: View {
         let to = target(from), room = to > from ? (from + 1...to).reduce(0) { $0 + height($1) } : to < from ? -(to..<from).reduce(0) { $0 + height($1) } : 0
         withAnimation(Theme.shared.settle()) { shift = room } completion: {
             guard held == from else { return }
+            // The list can have lost rows while the held one settled.
+            let moves = to != from && order.indices.contains(from) && order.indices.contains(to)
             var still = Transaction()
             still.disablesAnimations = true
             withTransaction(still) {
                 (held, shift) = (nil, 0)
-                if to != from { order.insert(order.remove(at: from), at: to) }
+                if moves { order.insert(order.remove(at: from), at: to) }
             }
-            if to != from { DispatchQueue.main.async { move(from, to) } }
+            if moves { DispatchQueue.main.async { move(from, to) } }
         }
     }
 

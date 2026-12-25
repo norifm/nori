@@ -39,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -611,7 +610,7 @@ private fun HourLabels(hours: List<Int>, label: @Composable (Int) -> Unit) {
         layout(width, labels.maxOf { it.height }) {
             labels.forEachIndexed { index, item ->
                 val center = (hours[index] + 0.5f) * width / 24
-                item.place((center - item.width / 2f).toInt().coerceIn(0, width - item.width), 0)
+                item.place((center - item.width / 2f).toInt().coerceIn(0, (width - item.width).coerceAtLeast(0)), 0)
             }
         }
     }

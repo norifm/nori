@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use nori_model::{Album, Artist, ArtistRef, Song};
+use nori_model::{Album, Artist, ArtistRef, ReleaseDate, Song};
 
 use crate::tags::Tags;
 use crate::Fnv;
@@ -246,6 +246,11 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
         let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let year = songs.iter().filter_map(|e| e.tags.year).min().unwrap_or(0);
+        let earliest = |pick: fn(&Entry) -> Option<ReleaseDate>| {
+            songs.iter().copied().filter_map(pick).min_by_key(|d| (d.year, d.month.is_none(), d.day.is_none(), d.month, d.day))
+        };
+        let release_date = earliest(|e| e.tags.release_date);
+        let original_release_date = earliest(|e| e.tags.original_release_date);
         let mut seconds = 0;
         for e in &songs {
             let refs: Vec<ArtistRef> = e.tags.artists.iter().map(|a| credit(&mut artists, a)).collect();
@@ -275,6 +280,8 @@ pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(
                 song_count: songs.len() as u32,
                 duration: seconds,
                 year,
+                release_date,
+                original_release_date,
                 genre,
                 grouping,
                 moods,

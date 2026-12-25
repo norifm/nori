@@ -31,7 +31,7 @@ const BROWSE: i64 = 2 * MINUTE;
 /// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it
 /// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
-/// When a random draw that is over was kept: never fresh, whatever its window.
+/// When a page that is over was kept (a random draw, a playlist changed here): never fresh, whatever its window.
 pub(crate) const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
@@ -177,6 +177,13 @@ pub(crate) fn this_year() -> i32 {
     nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
+/// Today's local civil date as a [`crate::ReleaseDate::number`] (`YYYYMMDD`).
+pub(crate) fn today_number() -> i64 {
+    let now = crate::db::now_ms();
+    let (y, m, d, _) = nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000);
+    y * 10_000 + m * 100 + d
+}
+
 /// The last local midnight at `now_ms`, the local clock `offset_s` seconds ahead of UTC.
 fn local_midnight(now_ms: i64, offset_s: i64) -> i64 {
     now_ms - (now_ms + offset_s * 1000).rem_euclid(DAY)
@@ -189,6 +196,8 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
     let by_year = |from: i32, to: i32, size: i32, offset: i32| format!("page:albums/byYear/{from}/{to}/{size}/{offset}");
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => (by_year(this_year(), 0, *size, *offset), BROWSE),
+        // Without the day: yesterday's page still shows until the server answers, offline too.
+        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/{}/{size}/{offset}", AlbumSort::NewReleases.name()), BROWSE),
         Read::AlbumList { kind, size, offset, genre } => {
             let window = if *kind == AlbumSort::Random { UNTIL_REFRESH } else { BROWSE };
             (format!("page:albums/{}/{size}/{offset}{}", kind.api(), genre.as_ref().map(|g| format!("/{g}")).unwrap_or_default()), window)
@@ -323,6 +332,8 @@ impl Client {
             Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
             // A saved playlist is in the account's library list, as nothing else is.
             Starrable::Playlist => &["page:starred", "page:playlist/", "page:playlists"],
+            // Which albums are starred stays as it was.
+            Starrable::Song => &["page:starred", "page:album/", "page:artist/", "page:playlist/"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -354,11 +365,14 @@ impl Client {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
 
-    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window.
+    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window, and
+    /// on a Subsonic server one said not to be filled by rules holds the same songs at any age, a heart's
+    /// marks aside. One changed here is over ([`DRAW_OVER`]): read again even if its version stayed.
     pub(crate) async fn picker_page(&self, p: &Playlist) -> NetResult<Option<Page>> {
         let read = Read::PlaylistById { id: p.id.clone() };
         let Some(changed) = p.changed_ms else { return self.cached_or_fetched(read).await };
-        let stored = self.read_stored_within(read.clone(), DAY)?;
+        let window = if p.read_only == Some(false) && self.core.provider().subsonic_api() { UNTIL_REFRESH } else { DAY };
+        let stored = self.read_stored_within(read.clone(), window)?;
         if stored.fresh && matches!(&stored.page, Some(Page::PlaylistPage { v }) if v.playlist.changed_ms == Some(changed)) {
             return Ok(stored.page);
         }
@@ -1000,6 +1014,25 @@ impl Client {
         Ok(st.query_row([&k], |r| r.get(0)).optional()?)
     }
 
+    /// Whether `read` lists favourites that a star on its way changes, here or in a source of the group,
+    /// with a page kept of each source: with the marks over it, that shows more than the server knows yet.
+    pub(crate) fn star_on_its_way(&self, read: &Read) -> NetResult<bool> {
+        if !matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+            return Ok(false);
+        }
+        let others = self.others_for(read);
+        let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
+        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+            return Ok(false);
+        }
+        for c in sources() {
+            if c.kept_at(read)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own
     /// window).
     fn stored(&self, read: Read, within_ms: Option<i64>) -> NetResult<Stored> {
@@ -1416,6 +1449,27 @@ mod tests {
         assert!(over.page.is_some() && !over.fresh);
     }
 
+    /// A heart marks every page it may show on, most of them stale since an earlier one: those rows are not updated again.
+    #[test]
+    fn pages_already_stale_are_not_written_again() {
+        let (c, _) = setup();
+        for key in ["page:album/a", "page:album/b", "page:album/over"] {
+            c.core.cache_put(key.into(), b"{}".to_vec()).unwrap();
+        }
+        c.core.cache_over("page:album/over").unwrap();
+        let writes = || c.core.db.lock().total_changes();
+        let ts = |key: &str| c.core.db.lock().query_row("SELECT ts FROM cache WHERE key = ?1", [key], |r| r.get::<_, i64>(0)).unwrap();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
+        let before = writes();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(writes() - before, 0, "nothing written again");
+        c.core.cache_put("page:album/b".into(), b"{}".to_vec()).unwrap();
+        assert!(ts("page:album/b") > 0);
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
+    }
+
     #[test]
     fn freshness() {
         let (c, fake) = setup();
@@ -1531,6 +1585,10 @@ mod tests {
         let after = this_year();
         let asked_for = |year: i32| fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7"));
         assert!(asked_for(before) || asked_for(after), "the year as the request was made: {}", fake.asked()[1]);
+
+        // One page of new releases is kept, not one a day: the last stands past midnight, offline too.
+        let (key, _) = kept_as(&Read::AlbumList { kind: crate::browse::AlbumSort::NewReleases, size: 20, offset: 0, genre: None }).unwrap();
+        assert_eq!(key, "page:albums/newReleases/20/0");
 
         // A page of every song, as a profile without the offline index lists them.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);

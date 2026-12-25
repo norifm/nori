@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -166,7 +166,7 @@ impl Link {
 
     pub(crate) fn send(&self, namespace: &str, destination: &str, payload: &serde_json::Value) -> Result<(), String> {
         let message = Message { source: SENDER.into(), destination: destination.into(), namespace: namespace.into(), payload: payload.to_string() };
-        let mut tls = self.tls.lock().expect("not poisoned");
+        let mut tls = self.tls.lock().unwrap_or_else(PoisonError::into_inner);
         tls.writer().write_all(&encode(&message)).map_err(|e| e.to_string())?;
         let mut socket = &self.socket;
         while tls.wants_write() {
@@ -192,7 +192,7 @@ fn read(mut socket: TcpStream, tls: Arc<Mutex<ClientConnection>>, serial: u64, t
             Ok(n) => n,
             Err(e) => break e.to_string(),
         };
-        let mut conn = tls.lock().expect("not poisoned");
+        let mut conn = tls.lock().unwrap_or_else(PoisonError::into_inner);
         let mut fed = &raw[..n];
         let taken: Result<(), String> = (|| {
             // Once the device has said goodbye, TLS takes nothing of what follows.

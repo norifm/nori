@@ -59,7 +59,7 @@ impl Client {
         let mut out = Vec::new();
         let mut found = 0;
         for a in albums.into_iter().filter(|a| !a.is_provider()) {
-            let mut songs: Vec<Song> = self.album_songs_keyed(&a.key()).await.unwrap_or_default();
+            let mut songs: Vec<Song> = self.album_songs_keyed(&a.key(), false).await.unwrap_or_default();
             songs.retain(|s| !s.is_provider());
             if songs.is_empty() {
                 continue;
@@ -439,6 +439,39 @@ pub(crate) mod tests {
         assert_eq!(asked.len(), 2, "{asked:?}");
     }
 
+    /// Shuffle Albums plays an album the index holds whole from it, in the album's order, a group member's
+    /// too; one with a song missing is asked of the server.
+    #[test]
+    fn shuffled_albums_come_from_the_index() {
+        let list = r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"Al","songCount":3}]}}}"#;
+        let song = |id: &str, disc_number, track| Song { id: id.into(), title: id.into(), album_id: Some("al".into()), disc_number, track, ..Default::default() };
+        let songs = [song("third", 2, 1), song("second", 1, 2), song("first", 1, 1)];
+        let source = |held: &[Song]| {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            db::index(&mut c.core.db.lock(), &[], &[Album { id: "al".into(), name: "Al".into(), song_count: 3, ..Default::default() }], held).unwrap();
+            fake.route("getAlbumList2", list);
+            fake.route("getAlbum?", r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Al","songCount":3,"song":[{"id":"asked","title":"asked"}]}}}"#);
+            (c, fake)
+        };
+        let play = |c: &Client| block(c.shuffle_library(true)).unwrap().0.into_iter().map(|s| (s.id, s.source)).collect::<Vec<_>>();
+        let of = |ids: &[&str], source: Option<&str>| ids.iter().map(|id| (id.to_string(), source.map(String::from))).collect::<Vec<_>>();
+
+        let (c, fake) = source(&songs);
+        assert_eq!(play(&c), of(&["first", "second", "third"], None));
+        assert_eq!(fake.asked().len(), 1, "{:?}", fake.asked());
+
+        let (c, fake) = source(&songs[1..]);
+        assert_eq!(play(&c), of(&["asked"], None));
+        assert_eq!(fake.asked().len(), 2, "{:?}", fake.asked());
+
+        let (g, _) = client(NetProfile::default());
+        g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        let (a, fake) = source(&songs);
+        g.core.source_added("a".into(), a).unwrap();
+        assert_eq!(play(&g), of(&["first", "second", "third"], Some("a")));
+        assert_eq!(fake.asked().len(), 1, "{:?}", fake.asked());
+    }
+
     /// 300 songs by 30 artists, half of them jazz, named so that the list by artist starts with ten of "A00".
     fn big_library(c: &Client) -> Vec<Song> {
         let songs: Vec<Song> = (0..300).map(|i| Song {
@@ -447,6 +480,7 @@ pub(crate) mod tests {
             artist: format!("A{:02}", i / 10),
             artist_id: Some(format!("a{:02}", i / 10)),
             genre: Some(if i % 2 == 0 { "Jazz" } else { "Rock" }.into()),
+            year: if i < 250 { 2005 } else { 1995 },
             ..Default::default()
         }).collect();
         db::index(&mut c.core.db.lock(), &[], &[], &songs).unwrap();
@@ -486,6 +520,15 @@ pub(crate) mod tests {
 
         assert_eq!(start(LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }), 150);
         assert!(!c.core.session.shuffle(true).follows, "all of the filtered list is queued");
+
+        // A decade's page read whole starts with the same rows as the whole list, shown before it.
+        assert_eq!(start(LibraryFilter::default()), 200);
+        let decade = c.core.songs_filtered_whole("ARTIST", false, false, &crate::browse::decade_scope(2000)).unwrap();
+        c.core.session.register(decade.clone());
+        c.core.session.set(decade.iter().map(Keyed::key).collect(), Some(3), false, Some(crate::PageOrigin::new(crate::OriginKind::Songs, "")));
+        c.core.session.shuffle(true);
+        block(c.queue_follow());
+        assert_eq!(c.core.session.snapshot().1.len(), 250, "no song of another decade joins");
     }
 
     /// The songs list's Shuffle plays only what its filter keeps; with none it is the library's, from the

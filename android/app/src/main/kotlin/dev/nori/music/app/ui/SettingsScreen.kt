@@ -36,7 +36,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,11 +44,9 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,7 +174,7 @@ internal fun ChipRow(
         val room = constraints.maxWidth - gap * (measurables.size - 1)
         val shared = shareRow(IntArray(tight.size) { tight[it] + ease }, room) ?: shareRow(tight, room)
         val columns = if (shared != null) measurables.size else gridColumns(tight, constraints.maxWidth, gap)
-        val cell = (constraints.maxWidth - gap * (columns - 1)) / columns
+        val cell = ((constraints.maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0)
         val placeables = measurables.mapIndexed { i, m -> m.measure(androidx.compose.ui.unit.Constraints.fixedWidth(shared?.get(i) ?: cell)) }
         val spots = ArrayList<androidx.compose.ui.unit.IntOffset>(placeables.size)
         var y = 0
@@ -270,7 +267,7 @@ private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) 
 @Composable
 private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice, divider: Boolean) {
     val move by vm.downloadMove.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
     var change by remember { mutableStateOf<DownloadLocationChange?>(null) }
     val status = move
@@ -413,7 +410,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
             val p by vm.prefs.collectAsStateWithLifecycle()
             val facts by vm.settingsFacts.collectAsStateWithLifecycle()
             val search = remember(config, reported, p, facts) { lazy { vm.settingsSearch(res, p, facts) } }
-            val results by androidx.compose.runtime.produceState<List<SettingsHit>?>(null, search, query) {
+            val results by produceState<List<SettingsHit>?>(null, search, query) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { search.value.find(query) }
             }
             val hits = results ?: return@Column
@@ -658,7 +655,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
         val plate = MaterialTheme.colorScheme.surfaceContainer
         val raised = MaterialTheme.colorScheme.surfaceContainerHighest
-        val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+        val scope = rememberCoroutineScope()
         val mine = drag?.block?.contains(row.id) == true
         val target = drag?.onto == row.id
         val following = mine && drag?.active == true

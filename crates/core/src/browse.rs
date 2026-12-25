@@ -123,18 +123,37 @@ impl Core {
 }
 
 impl Core {
-    fn songs_filtered_read(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter, offset: u32) -> Result<SongsPage> {
+    fn songs_filtered_read(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter, offset: u32, limit: u32) -> Result<SongsPage> {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
         if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
-            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
+            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, limit)?;
+            return Ok(SongsPage { exhausted: (read as u32) < limit, songs });
         }
-        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, filter, offset, SONG_PAGE);
+        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, filter, offset, limit);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
-        let exhausted = (rows.len() as u32) < SONG_PAGE;
+        let exhausted = (rows.len() as u32) < limit;
         Ok(SongsPage { exhausted, songs: db::decoded(rows, "songs")? })
+    }
+
+    /// Every song [`Core::songs_filtered`] lists, in one read, for a page that shows its list whole. A shuffled
+    /// queue follows it as it follows the first page.
+    pub fn songs_filtered_whole(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter) -> Result<Vec<crate::Song>> {
+        let songs = self.songs_filtered_read(sort, reversed, starred_only, filter, 0, u32::MAX)?.songs;
+        if let Some(first) = songs.get(..SONG_PAGE as usize) {
+            self.first_page_listed(first, sort.into(), reversed, starred_only, filter.clone());
+        }
+        Ok(songs)
+    }
+
+    /// A list's first page, `songs`: a queue started from these rows and shuffled takes songs of the whole
+    /// list (`queue_follow`).
+    fn first_page_listed(&self, songs: &[crate::Song], sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter) {
+        if let [first, .., last] = songs {
+            let last = (songs.len() - 1, last.key());
+            self.session.songs_listed(crate::follow::SongList { first: first.key(), last, sort, reversed, starred_only, filter });
+        }
     }
 
     /// Up to `count` songs drawn evenly by `seed` from the whole songs list `starred_only` and `filter`
@@ -192,11 +211,9 @@ impl Core {
 
     /// A page of indexed songs at `offset`, sorted by `sort` and narrowed by `starred_only` and `filter`.
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
-        let page = self.songs_filtered_read(&sort, reversed, starred_only, &filter, offset)?;
-        // A queue started from these rows and shuffled takes songs of the whole list (`queue_follow`).
-        if let (0, false, [first, .., last]) = (offset, page.exhausted, page.songs.as_slice()) {
-            let last = (page.songs.len() - 1, last.key());
-            self.session.songs_listed(crate::follow::SongList { first: first.key(), last, sort, reversed, starred_only, filter });
+        let page = self.songs_filtered_read(&sort, reversed, starred_only, &filter, offset, SONG_PAGE)?;
+        if offset == 0 && !page.exhausted {
+            self.first_page_listed(&page.songs, sort, reversed, starred_only, filter);
         }
         Ok(page)
     }
@@ -639,6 +656,7 @@ fn in_order(mut albums: Vec<crate::Album>, sort: AlbumSort) -> Vec<crate::Album>
             albums.sort_by(|a, b| db::natural_cmp(&a.artist, &b.artist).then_with(|| a.artist_id.cmp(&b.artist_id)).then(a.year.cmp(&b.year)).then_with(|| name(a, b)))
         }
         AlbumSort::ByYear => albums.sort_by(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| name(a, b))),
+        AlbumSort::NewReleases => albums.sort_by(|a, b| b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| name(a, b))),
         AlbumSort::Newest => albums.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| name(a, b))),
         AlbumSort::Frequent => albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| name(a, b))),
         AlbumSort::Random => return crate::autofill::shuffled(albums),
@@ -728,6 +746,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
         AlbumSort::ByName => format!("{name} {up}, {artist} {up}"),
         AlbumSort::ByArtist | AlbumSort::ArtistRows => format!("{artist} {up}, artist_id {up}, year, {name}"),
         AlbumSort::ByYear => format!("{} {down}, {name}", db::items::ALBUM_YEAR_DAY),
+        AlbumSort::NewReleases => format!("{} {down}, coalesce(created, '') {down}, {name}", db::items::ALBUM_RELEASED_DAY),
         AlbumSort::Newest => format!("created {down}, {name}"),
         AlbumSort::Recent => {
             if reversed {
@@ -1361,6 +1380,48 @@ pub(crate) mod tests {
         assert_eq!((all, seen.len()), (n, n), "each song once");
     }
 
+    /// A list read whole has the songs of its pages in their order, through ties, in every sort: a genre's,
+    /// a decade's, and both across a group's members.
+    #[test]
+    fn a_whole_list_is_its_pages_joined() {
+        let dir = nori_testdir::TempDir::new("browse-whole");
+        let path = dir.join("nori.db").display().to_string();
+        let tied = |id: &str, n: u32| -> Vec<Song> {
+            (0..n)
+                .map(|k| Song {
+                    duration: 100 + k % 3,
+                    created: Some(format!("2020-01-0{}T00:00:00Z", 1 + k % 3)),
+                    play_count: k % 2,
+                    played: (k % 4 == 0).then(|| format!("2024-01-0{}T00:00:00Z", 1 + k % 3)),
+                    ..song(&format!("{id}-{k}"), &format!("T{}", k % 3), &format!("A{}", k % 2), &format!("B{}", k % 4), "Rock", 1990 + k % 3)
+                })
+                .collect()
+        };
+        let member = |id: &str, n: u32| {
+            let core = Core::new(path.clone(), id.into(), Default::default()).unwrap();
+            db::index(&mut core.db.lock(), &[], &[], &tied(id, n)).unwrap();
+            crate::client::Client::new(core, std::sync::Arc::new(crate::client::tests::Fake::default()), Default::default())
+        };
+        let alone = member("alone", 450);
+        let group = Core::new(path.clone(), "g".into(), Default::default()).unwrap();
+        group.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        for (id, n) in [("a", 300), ("b", 150)] {
+            group.source_added(id.into(), member(id, n)).unwrap();
+        }
+        for (whose, core) in [("alone", &alone.core), ("group", &group)] {
+            for scope in [genre_scope("rock".into()), decade_scope(1990)] {
+                for (sort, ..) in SONG_SORTS {
+                    for reversed in [false, true] {
+                        let whole = core.songs_filtered_whole(sort, reversed, false, &scope).unwrap();
+                        let pages: Vec<Song> = [0, SONG_PAGE, 2 * SONG_PAGE].into_iter().flat_map(|at| core.songs_filtered(sort.into(), reversed, false, scope.clone(), at).unwrap().songs).collect();
+                        assert_eq!(whole.len(), 450);
+                        assert!(whole == pages, "{whose}: {sort}, reversed {reversed}, {scope:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Find looks through every song, not the pages read: in its title, artist and album, whatever the case
     /// and accents, a page at a time in the list's order, and within the Filter and the favorites.
     #[test]
@@ -1768,6 +1829,63 @@ pub(crate) mod tests {
             assert_eq!(ids(favorites_in_order(albums.clone(), AlbumSort::ByYear, reversed)), want, "favorites, reversed: {reversed}");
             want.reverse();
         }
+    }
+
+    /// Home's "New releases" orders by original release date (excluding reissues, future tags and undated
+    /// albums), breaks ties by `created` DESC then name, and matches `Album::released_day` in SQL.
+    #[test]
+    fn new_releases_orders_by_original_release_date_and_excludes_reissues_and_future() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let today = crate::cache_policy::today_number();
+        let year = (today / 10_000) as u32;
+        let date = |y, m, d| Some(crate::ReleaseDate { year: y, month: m, day: d });
+        let album = |id: &str, y, release_date, original_release_date, created: &str| crate::Album {
+            id: id.into(),
+            name: id.into(),
+            artist: "A".into(),
+            year: y,
+            release_date,
+            original_release_date,
+            created: (!created.is_empty()).then(|| created.into()),
+            ..Default::default()
+        };
+        let albums = vec![
+            album("FutureYear", year + 1, date(year + 1, Some(1), Some(1)), None, "2026-12-01T00:00:00Z"),
+            album("Undated", 0, None, None, "2026-12-01T00:00:00Z"),
+            album("Reissue", year, date(year, Some(1), Some(1)), date(1973, Some(3), Some(1)), "2026-12-20T00:00:00Z"),
+            album("SameYearOrig", year - 1, date(year - 1, Some(11), Some(15)), date(year - 1, None, None), "2025-11-15T00:00:00Z"),
+            album("SameMonthOrig", year - 1, date(year - 1, Some(11), Some(10)), date(year - 1, Some(11), None), "2025-11-10T00:00:00Z"),
+            album("ZeroOrig", year - 1, date(year - 1, Some(11), Some(5)), date(year - 1, Some(0), Some(0)), "2025-11-05T00:00:00Z"),
+            album("DeluxeLater", year - 1, date(year - 1, Some(12), Some(1)), date(year - 1, Some(2), None), "2025-12-01T00:00:00Z"),
+            album("YearOnlyNew", year - 1, None, None, "2025-09-01T00:00:00Z"),
+            album("YearOnlyOld", year - 1, None, None, "2025-01-01T00:00:00Z"),
+            album("Older", year - 2, date(year - 2, Some(12), Some(31)), None, "2026-12-24T00:00:00Z"),
+        ];
+        db::index(&mut core.db.lock(), &[], &albums, &[]).unwrap();
+        // Verify SQL ALBUM_RELEASED_DAY matches Rust Album::released_day for every test album.
+        {
+            let c = core.db.lock();
+            let mut st = c.prepare(&format!("SELECT id, {} FROM items i WHERE server=sid() AND kind=1", db::items::ALBUM_RELEASED_DAY)).unwrap();
+            let got: std::collections::HashMap<String, i64> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(std::result::Result::unwrap).collect();
+            for a in &albums {
+                assert_eq!(got.get(&a.id).copied(), Some(a.released_day()), "SQL vs Rust for {}", a.id);
+            }
+        }
+        let read = |offset, size| {
+            let page = crate::providers::local::reads::page(
+                &core,
+                Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, genre: None },
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+            page.albums().into_iter().map(|a| a.id).collect::<Vec<_>>()
+        };
+        let want = ["SameYearOrig", "SameMonthOrig", "ZeroOrig", "DeluxeLater", "YearOnlyNew", "YearOnlyOld", "Older", "Reissue"];
+        assert_eq!(read(0, 20), want);
+        assert_eq!(read(0, 3), &want[..3], "first page");
+        assert_eq!(read(3, 3), &want[3..6], "second page");
+        assert_eq!(read(6, 3), &want[6..], "last page");
     }
 
     #[test]
