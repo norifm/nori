@@ -397,8 +397,8 @@ the same. It writes in two places:
 - The encrypted copy, if the group keeps one: the device marks itself as gone there. Older versions of
   nori read that too.
 
-With a copy, devices read who left from the copy. Without one, a device reads the note each time it joins
-the group's room, which costs one short connection. A copy says whether its writer had read the note
+With a copy, devices read who left from the copy. Without one, a device reads the note when it joins the
+group's room and one of the devices it knows is missing there, which costs one short connection. A copy says whether its writer had read the note
 (`noted`). Where it had not, as after a copy went missing or when an older nori saved it, the next reader
 looks at the note and saves the copy again.
 

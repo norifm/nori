@@ -364,6 +364,9 @@ pub struct Session {
     notes: Option<RoomName>,
     /// It was read on this connection.
     note_seen: bool,
+    /// The devices known when it was passed over because as many were in the room: any other there means
+    /// that one of these may be missing.
+    note_passed: Option<BTreeSet<String>>,
     /// The kept copy was last too large to save.
     too_large: bool,
     /// When a kept copy the server refused is read and saved again (Unix ms), and how often it was
@@ -437,6 +440,7 @@ impl Session {
             left_out: false,
             notes: None,
             note_seen: false,
+            note_passed: None,
             too_large: false,
             copy_again: (None, 0),
             parts: BTreeMap::new(),
@@ -668,7 +672,7 @@ impl Session {
         self.playing_at.set(None);
         self.on_server = OnServer::Unknown;
         self.too_large = false;
-        (self.notes, self.note_seen) = (None, false);
+        (self.notes, self.note_seen, self.note_passed) = (None, false, None);
     }
 
     /// Leaves the group for none, telling its devices: only the profiles stay here.
@@ -1001,7 +1005,7 @@ impl Session {
                 self.members.clear();
                 self.parts.clear();
                 self.copy_again = (None, 0);
-                self.note_seen = false;
+                (self.note_seen, self.note_passed) = (false, None);
                 // A phone that rested dropped that connection before it answered.
                 if let Some(notes) = self.notes.take() {
                     relay.leave(&notes);
@@ -1030,7 +1034,12 @@ impl Session {
                         self.on_server = OnServer::Unknown;
                     }
                 } else if unknown {
-                    self.read_copy(relay);
+                    self.note_passed = None;
+                    if self.keeps_copy() {
+                        self.read_copy(relay);
+                    } else {
+                        self.read_note(relay);
+                    }
                 }
 
                 let Some(card) = self.members.remove(&member) else { return Outcome::default() };
@@ -1053,7 +1062,7 @@ impl Session {
             Heard::Retired { room: r, blob } if r == room => self.retired(relay, &blob, now_ms),
             Heard::Copy { room: r, blob } if r == room => self.copy(relay, blob, servers, here, now_ms),
             Heard::OffMarker { room: r, marker } if r == room => {
-                self.read_note(relay);
+                self.look_for_missing(relay);
                 // Replies to earlier opt-outs may arrive after more toggles. They cannot
                 // replace a newer local opt-out or retire approvals made after them.
                 let prior = self.kept.prior_off.iter().position(|&approved| approved == marker);
@@ -1189,6 +1198,10 @@ impl Session {
                 if card.device == self.group().device || card.public.as_ref().is_some_and(|key| !self.kept.group.pin(&card.device, key)) {
                     return out;
                 }
+                if from != DIRECT && self.note_passed.as_ref().is_some_and(|known| !known.contains(&card.device)) {
+                    self.note_passed = None;
+                    self.read_note(relay);
+                }
                 let news = new && !self.group().seen.iter().any(|s| s.device == card.device);
                 self.kept.group.saw(&card.device, &card.name, card.kind, now_ms);
                 if news {
@@ -1275,7 +1288,7 @@ impl Session {
                 self.kept.note_due = true;
                 self.save();
             }
-            self.read_note(relay);
+            self.look_for_missing(relay);
             self.on_server = OnServer::Known(self.group().keep.replaces.map_or(Replaces::Nothing, Replaces::Off));
             let events = self.keeps_copy().then(|| self.put_copy(relay)).flatten().into_iter().collect();
             return Outcome { events, ..Outcome::default() };
@@ -1443,8 +1456,17 @@ impl Session {
         }
     }
 
-    /// Reads the note of the devices that left (parting.rs): on each connection without a kept copy, and
-    /// where a copy may have been saved by a device that had not.
+    /// Without a kept copy: a device missing from the room may have left. With all of them there nothing
+    /// is read, as after a short loss of the connection.
+    fn look_for_missing(&mut self, relay: &dyn Relay) {
+        if !self.kept.note_due && !self.note_seen && self.peers.len() >= self.group().seen.len() {
+            self.note_passed = Some(self.group().seen.iter().map(|s| s.device.clone()).collect());
+        } else {
+            self.read_note(relay);
+        }
+    }
+
+    /// Reads the note of the devices that left (parting.rs).
     fn read_note(&mut self, relay: &dyn Relay) {
         if self.alone() {
             return;
@@ -1510,7 +1532,7 @@ impl Session {
         self.on_server = OnServer::Unknown;
         self.playing_at.set(None);
         self.members.clear();
-        (self.notes, self.note_seen) = (None, false);
+        (self.notes, self.note_seen, self.note_passed) = (None, false, None);
     }
 }
 

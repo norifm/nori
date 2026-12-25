@@ -292,16 +292,42 @@ fn a_phone_in_the_background_waits_with_it_until_it_is_opened() {
 }
 
 #[test]
-fn the_note_is_read_only_without_a_copy() {
+fn the_note_is_read_only_without_a_copy_and_with_a_device_missing() {
     for copy in [true, false] {
         let hub = Hub::new(NOW);
         let (pixel, mac) = two(&hub, copy);
-        away(&mac, &[&pixel, &mac]);
+        let opens = || {
+            let before = mac.net.opened.load(Ordering::Relaxed);
+            away(&mac, &[&pixel, &mac]);
+            back(&mac, &[&pixel, &mac]);
+            mac.net.opened.load(Ordering::Relaxed) - before
+        };
+        assert_eq!(opens(), 1, "everyone is there");
         away(&pixel, &[&pixel, &mac]);
-        let before = mac.net.opened.load(Ordering::Relaxed);
-        back(&mac, &[&pixel, &mac]);
-        assert_eq!((mac.net.opened.load(Ordering::Relaxed) - before, mac.net.open_sockets()), (if copy { 1 } else { 2 }, 1));
+        assert_eq!((opens(), mac.net.open_sockets()), (if copy { 1 } else { 2 }, 1));
         assert_eq!(mac.syncing.devices().len(), 1, "away, not gone");
+    }
+}
+
+/// As many devices are in the room as this one knows, but one of them joined while it was away.
+#[test]
+fn a_new_device_in_the_room_does_not_hide_one_that_left() {
+    let hub = Hub::new(NOW);
+    let (pixel, mac) = two(&hub, false);
+    let ipad = Device::new(&hub, Reach::Computer, vec![]);
+    let all = [&pixel, &mac, &ipad];
+    away(&mac, &all);
+    pixel.told.events.lock().unwrap().clear();
+    pair(&pixel, &ipad);
+    away(&ipad, &all);
+    pixel.syncing.reset();
+    settle(&all);
+    // Both at once: neither has read the note when they meet.
+    ipad.set_sync(true);
+    mac.set_sync(true);
+    settle(&all);
+    for d in [&mac, &ipad] {
+        assert_eq!((d.syncing.devices().len(), left(d, "Pixel")), (1, 1), "{:?}", d.syncing.devices());
     }
 }
 
