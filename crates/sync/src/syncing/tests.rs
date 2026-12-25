@@ -2076,3 +2076,14 @@ fn a_new_device_follows_the_server_picked_on_the_one_that_lets_it_in() {
         assert_eq!(d.settings.current().unwrap().sync_server.as_deref(), Some(OWN), "and for a pairing after this one");
     }
 }
+
+/// A clock sample ages: a later one replaces it once it is surer, and the server is asked again once for
+/// each ten minutes, answered better or not.
+#[test]
+fn an_old_clock_sample_gives_way_to_a_newer_one() {
+    let mut clock = ServerClock { offset: 0, rtt_us: 20_000, at: 0, asked: 0 };
+    assert!(!clock.asks(OLD_CLOCK_US) && clock.asks(OLD_CLOCK_US + 1), "asked again after ten minutes");
+    assert!(!clock.asks(OLD_CLOCK_US + 2) && !clock.asks(2 * OLD_CLOCK_US), "and not with each word until it answers");
+    assert!(clock.asks(2 * OLD_CLOCK_US + 2));
+    assert!(clock.unsure_us(0) < 60_000 / 2 && clock.unsure_us(OLD_CLOCK_US) > 60_000 / 2, "a slower answer is the surer one by then");
+}

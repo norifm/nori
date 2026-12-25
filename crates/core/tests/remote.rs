@@ -5354,7 +5354,8 @@ fn the_controller_checks_a_slow_clock_reply_but_accepts_a_fast_one() {
 }
 
 /// The sync server bills each message it is sent, so nothing goes on a timer: an hour of listening, with
-/// another device showing the music on screen, costs one message a song.
+/// another device showing the music on screen, costs one message a song. Each device also asks the server's
+/// time again beside one of those every ten minutes or more, as its own clock drifts.
 #[test]
 fn an_hour_of_listening_watched_costs_a_message_a_song() {
     let relay = Relay::new();
@@ -5379,7 +5380,7 @@ fn an_hour_of_listening_watched_costs_a_message_a_song() {
         desk.until("the next song shown", |r| r.active().filter(|m| m.at.is_some_and(|at| m.rows[at as usize].song.id == format!("s{song}"))));
     }
     relay.sim.pass(Duration::from_secs(180));
-    assert_eq!(phone.billed() + desk.billed() - said, 19, "an hour, 19 songs after the first");
+    assert_eq!(phone.billed() + desk.billed() - said, 19 + 2 * 4, "an hour, 19 songs after the first, and four looks at the server's clock by each");
     relay.close();
 }
 

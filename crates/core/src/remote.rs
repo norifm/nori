@@ -106,6 +106,10 @@ const POSITION_SLACK_MS: i64 = 5;
 /// The sync server's clock learned this close to as last published is not sent again, µs.
 const SERVER_SLACK_US: i64 = 1_000;
 
+/// The same for the clock a watched playhead moves by, which is heard by nobody: less than one sample of
+/// it is off by.
+const SYNC_SLACK_US: i64 = 5_000;
+
 /// Time exchanges of a burst go out this far apart: more than most round trips, so an answer does not
 /// wait behind the one before.
 const BURST_GAP_MS: u64 = 250;
@@ -2061,11 +2065,13 @@ impl Inner {
         }
     }
 
-    /// How far ahead the player is, by the shared clock or a direct exchange with its door.
+    /// How far ahead the player is: by quick direct exchanges with its door, whose error is a few
+    /// milliseconds, else by the shared clock, each of whose two readings crossed the internet.
     fn player_offset(&self, id: &str, state: &DeviceState, clock: Option<i64>, at: i64) -> Option<i64> {
-        state.sync_us.zip(clock).map(|(there, here)| here - there).or_else(|| {
-            self.peers.iter().find(|p| p.member.id == id)?.clock.offset_at(at)
-        })
+        let door = self.peers.iter().find(|p| p.member.id == id).map(|p| &p.clock);
+        door.and_then(|d| d.sure_offset_at(at))
+            .or_else(|| state.sync_us.zip(clock).map(|(there, here)| here - there))
+            .or_else(|| door?.offset_at(at))
     }
 
     /// The group devices with this profile open that do not hear this device on the network: its state
@@ -6689,7 +6695,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
     };
     // Each field named, so a new one is compared too.
     let sync_same = match (last.sync_us, now.sync_us) {
-        (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
+        (Some(a), Some(b)) => (a - b).abs() <= SYNC_SLACK_US,
         (a, b) => a == b,
     };
     let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;

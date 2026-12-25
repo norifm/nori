@@ -677,8 +677,11 @@ reopen the profile. The handoff waits up to 20 seconds for its remote to appear 
 
 ### Local files on another device
 
-Keep the owning Android or desktop app open on the same local profile or synced group,
-with remote control enabled. Each owner advertises its catalog by shared source identity,
+Keep the owning Android or desktop app open with remote control enabled. It can have any profile
+open. Its other local-files profiles are opened when a paired device with one of them open first asks,
+and close with its remote (`crates/core/src/remote/shelves.rs`). It tells such a device what it holds,
+and at which doors, with `GroupSaid::Library`. A device in the browser holds no files, so it never does.
+Each owner advertises its catalog by shared source identity,
 independently of its LAN addresses. Other paired devices prefer a direct read. If that path
 is unavailable, they can browse, search and fetch thumbnails through the encrypted group room.
 Only the owner can answer. A catalog request names a read and a source, never a path or audio
@@ -769,7 +772,10 @@ Remote control sends playback updates only when something changes.
   twice more and uses the fastest reply (`Syncing::server_clock`). Waiting for that first reply keeps
   a single delayed packet from holding up all three samples. A moving playhead carries the offset
   in `DeviceState::sync_us`. A stationary playhead needs no correction when a better clock sample
-  arrives. Listening along in a jam uses a separate clock.
+  arrives. Clocks drift apart, so a sample older than ten minutes is taken again beside the next message
+  sent or heard, with no timer. On one network the exchanges with the player's door place the playhead
+  instead (`Inner::player_offset`): they take a few milliseconds there and back.
+  Listening along in a jam uses a separate clock.
 - A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
   After an edit it asks for one more, naming the revision it has (`Op::Page::since`), and is told what
   changed in place of the page's rows (`Edited`), with a digest of the whole queue. It keeps the result
@@ -802,8 +808,8 @@ each admitted guest an individual update. Once the whole room can listen, one br
 everyone. [Audio takes a separate path](#how-a-guest-gets-the-music). It never crosses the sync relay.
 
 The simulated hour in [the remote tests](../../crates/core/tests/remote.rs) starts counting
-once the controller shows the first of 20 songs. It receives 19 song changes. A pause and
-resume on the player add two messages. The 21 encrypted messages total about 62 KB for the
+once the controller shows the first of 20 songs. It receives 19 song changes. Each
+device also asks for the server's clock four times, beside one of those. A pause and resume on the player add two messages. The 21 encrypted updates total about 62 KB for the
 test queue of 200 songs. Each state includes a window of up to 51 songs, omits default fields
 and compresses the rest. The test stops counting before the queue ends. Commands from a
 controller, their answers and the final position after a fade can add messages.
@@ -1063,9 +1069,13 @@ expires after 30 minutes without renewal. The host deletes it when the jam ends.
 from an account or a password. Anyone on the network can join it, as anyone with the link can. Join a
 Jam looks for these only while it is open (`Syncing::jam_look`) and lists them at the top
 (`Syncing::nearby_jams`); joining one is joining its link. Ending the jam or turning the choice off
-withdraws it. A browser can neither announce nor look, so the web has neither the list nor the switch.
+withdraws it. A browser can neither announce nor look, so the web has neither that list nor the switch.
 On Android 17, Join a Jam asks for the local network
 first, as a pairing screen does; refused, it finds nothing and the camera and a pasted link remain.
+
+A jam one of the user's own devices hosts needs no switch: the host names its invite in the group's
+encrypted room (`Syncing::jam_hosted`), and the other devices list it first in `nearby_jams`, on the web
+too, for as long as it runs. It joins as any guest does.
 
 ## Links to a song, album or playlist
 

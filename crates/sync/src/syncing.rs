@@ -101,6 +101,43 @@ pub enum InRoom {
 /// delay is one way. Listening along in a jam uses a separate clock.
 const FAST_CLOCK_US: i64 = 20_000;
 
+/// A sample of the server's clock this old is taken again the next time the group's room is used.
+const OLD_CLOCK_US: i64 = 600_000_000;
+
+/// How the server's clock stands to the executor's, as one answer of it told.
+#[derive(Clone, Copy)]
+struct ServerClock {
+    /// The server's clock less the executor's, µs.
+    offset: i64,
+    rtt_us: i64,
+    /// When the answer came, on the executor's clock.
+    at: i64,
+    /// When the server was last asked again.
+    asked: i64,
+}
+
+impl ServerClock {
+    /// How far off the offset may be at `now`, µs: the answer's way back may have taken any part of the
+    /// way there and back, and two clocks drift apart by up to 0.05 ms a second.
+    fn unsure_us(&self, now: i64) -> i64 {
+        self.rtt_us / 2 + (now - self.at) / 20_000
+    }
+
+    fn old(&self, now: i64) -> bool {
+        now - self.at > OLD_CLOCK_US
+    }
+
+    /// Whether the server is asked again now, which counts as asked: once for each [`OLD_CLOCK_US`],
+    /// though the answer be slower than what is known.
+    fn asks(&mut self, now: i64) -> bool {
+        let due = now - self.at.max(self.asked) > OLD_CLOCK_US;
+        if due {
+            self.asked = now;
+        }
+        due
+    }
+}
+
 /// The remote attached, the profile it is for, and what it was last told.
 struct Attached {
     playing: bool,
@@ -409,9 +446,8 @@ struct Inner {
     running: Option<Running>,
     pairing: PairingView,
     remote: Option<Attached>,
-    /// The server's clock less the executor's (µs), from the answer that came back fastest since the
-    /// group room last opened: (the way there and back, the offset).
-    clock: Option<(i64, i64)>,
+    /// The server's clock, from the surest answer since the group room last opened.
+    clock: Option<ServerClock>,
     nearby: NearbyState,
 }
 
@@ -1014,10 +1050,17 @@ impl Syncing {
                             paired.link.sample_group_clock(room, 1);
                         }
                     }
+                    // Beside a word that came anyway: the radio is up, and what it says of a playhead
+                    // is read by this clock.
+                    if let Heard::Message { room, .. } = &h {
+                        if remote.as_ref().is_some_and(|a| a.in_room.is_some()) && clock.as_mut().is_some_and(|c| c.asks(now)) {
+                            paired.link.sample_group_clock(room, 1);
+                        }
+                    }
                     if let Heard::Time { room, ms, rtt_us } = &h {
-                        if *room == paired.session.room() && clock.is_none_or(|(best, _)| *rtt_us < best) {
-                            let slow_start = clock.is_none() && *rtt_us > FAST_CLOCK_US;
-                            *clock = Some((*rtt_us, ms * 1000 - now));
+                        if *room == paired.session.room() && clock.is_none_or(|had| rtt_us / 2 < had.unsure_us(now)) {
+                            let slow_start = clock.is_none_or(|had| had.old(now)) && *rtt_us > FAST_CLOCK_US;
+                            *clock = Some(ServerClock { offset: ms * 1000 - now, rtt_us: *rtt_us, at: now, asked: now });
                             if let Some(a) = remote.as_ref().filter(|a| a.in_room.is_some()) {
                                 // A burst sent together can put all three requests behind the same
                                 // slow packet. After a slow first trip, sample again and keep the best.
@@ -2406,17 +2449,21 @@ impl Syncing {
             let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| !p.resting && p.link.room(&p.session.room()) == Some(RoomState::Open)) else { return false };
             let left_as = inner.remote.as_ref().filter(|a| a.local == local).and_then(|a| a.left_as.clone());
             let Some(profile) = p.session.sync_id(local).map(str::to_string).or(left_as) else { return false };
-            p.session.remote_say(&p.link, to.as_deref(), &profile, message, |frames, bytes| {
+            let said = p.session.remote_say(&p.link, to.as_deref(), &profile, message, |frames, bytes| {
                 let wait = wait?;
                 p.link.page_wait(&p.session.room(), now, frames, bytes).map(wait)
-            })
+            });
+            if said && inner.clock.as_mut().is_some_and(|c| c.asks(now)) {
+                p.link.sample_group_clock(&p.session.room(), 1);
+            }
+            said
         })
     }
 
     /// The sync server's clock less the clock this device's executors read, µs, once the server told it
     /// in the room remote control is in.
     pub fn server_clock(&self) -> Option<i64> {
-        self.inner().clock.map(|(_, offset)| offset)
+        self.inner().clock.map(|c| c.offset)
     }
 
     /// What the group's devices with profile `local` open sign their requests to each other's LAN doors
