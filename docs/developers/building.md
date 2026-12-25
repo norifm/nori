@@ -59,7 +59,8 @@ workers everywhere.
 
 ## Build and test the Rust workspace
 
-To test a change in one crate, run `cargo test -p nori-player` with that crate's name.
+To test a change in one crate, run `tools/check.sh rust -p nori-player` with that crate's name. Plain `cargo test -p`
+[compiles the dependencies a second time](#share-the-machine-with-other-worktrees).
 For the full suite, install the WebAssembly target first. The plugin host tests compile a
 test plugin and fail at “the fixture builds” if the target is missing.
 
@@ -568,7 +569,10 @@ worktree can run beside it on those four, at a low priority, on a machine with a
 free memory. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
-alone, so switching between the two compiles the dependencies twice.
+alone, so switching between the two compiles the dependencies twice: 172 of them for nori-core, 206 for nori-cli.
+
+The queue protects memory as much as cores. Send anything that starts several processes or needs more than
+2 GB through `python3 tools/with-resource.py build <command>` too, such as an analysis over many songs.
 
 `tools/check.sh web` and `tools/check.sh iphone` catch what a workspace build misses. Natively, nori-web is
 empty, and a workspace build turns on the desktop parts of nori-host that the iPhone app leaves out.
