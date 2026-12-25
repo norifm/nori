@@ -31,10 +31,11 @@ class Idle(unittest.TestCase):
         for silent in ("", "error: device offline"):
             self.assertIsNone(emulator_idle.idle_seconds(silent))
 
-    def watched(self, answer, lease=False):
+    def watched(self, answer, lease=False, asked=False, port=None):
         """Whether an emulator giving `answer` still runs after three times the limit."""
         serial = "test-" + uuid.uuid4().hex
-        emulator = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "-avd", "fake"])
+        port = port or serial.rsplit("-", 1)[-1]
+        emulator = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "-avd", "fake", "-port", port])
         self.addCleanup(emulator.wait)
         self.addCleanup(emulator.kill)
         threading.Thread(target=emulator.wait, daemon=True).start()
@@ -52,8 +53,11 @@ class Idle(unittest.TestCase):
         with mock.patch.object(emulator_idle, "adb", adb):
             watcher = threading.Thread(target=emulator_idle.watch, args=(serial, emulator.pid, 0.5, 0.1), daemon=True)
             watcher.start()
-            watcher.join(1.5)
-            running = watcher.is_alive()
+            for _ in range(15):
+                if asked:
+                    subprocess.run([sys.executable, str(HERE / "with-resource.py"), f"device:{serial}", "true"], check=True)
+                watcher.join(0.1)
+            running = emulator.poll() is None
             emulator.terminate()
             watcher.join(5)
         return running
@@ -67,6 +71,12 @@ class Idle(unittest.TestCase):
     def test_one_in_use_or_leased_by_a_check_keeps_running(self):
         self.assertTrue(self.watched(reply(5000, 5000)))
         self.assertTrue(self.watched(reply(5000, 100), lease=True))
+
+    def test_asking_for_a_running_emulator_counts_as_use(self):
+        self.assertTrue(self.watched(reply(5000, 100), asked=True))
+
+    def test_another_emulator_with_the_same_process_number_is_left_alone(self):
+        self.assertTrue(self.watched("", port="5556"))
 
 
 if __name__ == "__main__":

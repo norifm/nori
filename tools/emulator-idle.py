@@ -52,33 +52,41 @@ def open_lease(serial):
     return (directory / hashlib.sha256(f"device:{serial}".encode()).hexdigest()).open("a+")
 
 
-def running(pid):
-    """Whether `pid` is still an emulator, and not a later process with its number."""
-    found = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-    return "-avd" in found
+def running(serial, pid):
+    """Whether `pid` is still this emulator, and not a later process or another emulator with its number."""
+    found = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return "-avd" in found and f"-port {serial.rsplit('-', 1)[-1]} " in found.strip() + " "
 
 
 def stop(serial, pid):
     adb(serial, "emu", "kill")
-    for _ in range(30):
-        if not running(pid):
+    # One that hangs doesn't answer adb, and may not end on the first signal either.
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        for _ in range(30):
+            if not running(serial, pid):
+                return
+            time.sleep(1)
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:
             return
-        time.sleep(1)
-    os.kill(pid, signal.SIGTERM)
 
 
 def watch(serial, pid, limit, every=CHECK_EVERY):
     used = time.monotonic()
     while True:
         time.sleep(every)
-        if not running(pid):
-            return
         with open_lease(serial) as lease:
             try:
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 used = time.monotonic()
                 continue
+            # Under the lease, so no new emulator takes the port meanwhile.
+            if not running(serial, pid):
+                return
+            # Whoever took the lease since the last look used it, also to ask for an emulator that already ran.
+            used = max(used, time.monotonic() - (time.time() - os.fstat(lease.fileno()).st_mtime))
             # An emulator that stopped answering counts as unused.
             idle = idle_seconds(adb(serial, "shell", LAST_USED))
             if idle is not None:
