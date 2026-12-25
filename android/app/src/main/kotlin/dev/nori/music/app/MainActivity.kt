@@ -69,6 +69,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && inOthersTask()) {
+            // Gone first, or the link would be handed back to this one.
+            finish()
+            startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            return
+        }
         enableEdgeToEdge()
         // A turn of the phone dissolves the old layout into the new one rather than spinning a picture of the
         // whole screen round, bar and all. Seamless, as this
@@ -126,6 +132,12 @@ class MainActivity : ComponentActivity() {
         addContentView(islands, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
         shownSignedIn()
     }
+
+    /**
+     * Whether another app opened a link in its own task, where singleTop doesn't reach the nori already running:
+     * two would show, each with its own pages. The link goes on to nori's task.
+     */
+    private fun inOthersTask(): Boolean = intent.action == Intent.ACTION_VIEW && !isTaskRoot
 
     /** The app already running: singleTop hands the notification's intent here instead of to a new activity. */
     override fun onNewIntent(intent: Intent) {
