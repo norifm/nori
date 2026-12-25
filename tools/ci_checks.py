@@ -156,6 +156,14 @@ def workflow(revision):
     return data
 
 
+def shared_edit(before, after, old, new):
+    """The jobs an edit outside a single job reaches. Nix builds in a workflow of its own (nix.yml), where Checks'
+    environment doesn't apply: only its job here and the permissions it gets can change it."""
+    if old.get("nix") == new.get("nix") and before.get("permissions") == after.get("permissions"):
+        return ALL - {"nix"}
+    return ALL
+
+
 def changed_jobs(base):
     try:
         before, after = workflow(base), workflow("HEAD")
@@ -163,10 +171,10 @@ def changed_jobs(base):
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, StopIteration):
         print("::warning::Cannot compare Checks workflows. Running all checks.")
         return ALL
-    if before != after or old.keys() != new.keys():
-        return ALL
-    changed = {job for job in new if old[job] != new[job]}
-    return changed if changed <= ALL else ALL
+    changed = {job for job in new if old.get(job) != new[job]}
+    if before != after or old.keys() != new.keys() or not changed <= ALL:
+        return shared_edit(before, after, old, new)
+    return changed
 
 
 def plan(base, dirs, users):
@@ -174,9 +182,9 @@ def plan(base, dirs, users):
     edited = set()
     if paths and CHECKS in paths:
         edited = changed_jobs(base)
-        if edited == ALL:
-            return ALL, None, False
         paths.remove(CHECKS)
+        if edited >= ALL - {"nix"}:
+            return edited | select(paths, dirs, users)[0], None, False
     jobs, tests = select(paths, dirs, users)
     jobs, repository = runner_jobs(jobs, tests)
     if "rust" in edited:
