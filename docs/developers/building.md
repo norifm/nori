@@ -389,8 +389,9 @@ The development server accepts `--port`, `--server URL` and `--log`. Use `--kbps
 to throttle API traffic or `--files-kbps N` to simulate slow app downloads.
 
 The initial page loads `core.wasm` for sign-in and library access. On first playback it
-loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
-ALAC and Opus when the browser lacks support. With AutoMix on, the first song it measures
+loads `player.wasm`, which decodes with the browser's WebCodecs. Beside it
+comes `codecs.wasm` (`crates/web-codecs`): Vorbis, ALAC and Opus decoded in Rust, to play what the browser
+can't and to measure those songs for volume leveling and AutoMix. With AutoMix on, the first song it measures
 fetches `rhythm.wasm`, Nori's rhythm model, into a worker of its own, and the first mix that
 could use it fetches `solo.weights`, the network that takes a singer out of a song. The first
 lyrics whose words have no times fetch `letters.wasm`, which finds them in the song, into another
@@ -566,7 +567,7 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
-| `tools/check.sh web` | CI's wasm clippy of both web modules |
+| `tools/check.sh web` | CI's wasm clippy of the web modules |
 | `tools/check.sh iphone` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
@@ -963,7 +964,7 @@ The workflows are in `.github/workflows/`:
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
-| Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
+| Caches (`caches.yml`) | After builds of master and `candidate/*`, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Retry (`retry.yml`) | After Checks and Nightly | Runs the jobs again that GitHub had no runner for, up to twice |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
@@ -1007,8 +1008,8 @@ the caches from master.
 branches and each open PR, and the newest two of each that Gradle's action saves. Caches expire
 after a week of inactivity on master and a day elsewhere. All of them share the repository's 10 GB,
 and a push to master briefly holds two of each, so keep what they hold at rest well below that:
-GitHub evicts the caches used least recently, which are the nightly's and the releases'. When a PR closes, cleanup verifies it
-is still closed and removes all caches under its merge ref, including Gradle and npm.
+GitHub evicts the caches used least recently, which are the nightly's and the releases'. Cleanup also removes all
+caches under a closed PR's merge ref, including Gradle and npm.
 
 The Linux jobs unpack one archive with every file that installing the system packages leaves behind
 (`.github/actions/apt`). `caches.yml` makes it for each runner image. Until it has, the jobs install

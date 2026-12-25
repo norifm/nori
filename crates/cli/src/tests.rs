@@ -2322,11 +2322,28 @@ fn search_sketch_waits_for_the_first_usable_answer() {
     assert!(frame(&mut a, end).contains("Nothing found"));
 
     a.prefs.motion = nori_core::settings::Motion::Reduced;
+    // Asked anew: a view made before the one shown is dropped.
+    pending.turn = u64::MAX;
     a.handle(Msg::Search(pending));
     frame(&mut a, end);
     let slow = end + crate::app::QUICK_LOAD;
     assert!(frame(&mut a, slow).contains('░'));
     assert_eq!(a.next_wake(slow), None, "reduced motion stays still");
+}
+
+#[test]
+fn an_answer_made_before_a_kind_was_picked_does_not_undo_it() {
+    use nori_core::search::{Answer, SearchKind, Session};
+    let mut a = app();
+    a.go(View::Search);
+    a.search.text = "one".into();
+    let found = nori_core::SearchResult { albums: vec![Default::default()], ..Default::default() };
+    let mut s = Session { text: "one".into(), answer: Answer::Server(found), ..Default::default() };
+    let late = s.view();
+    s.pick(Some(SearchKind::Albums));
+    a.search.view = Some(s.view());
+    a.handle(Msg::Search(late));
+    assert_eq!(a.search.view.as_ref().unwrap().kind, Some(SearchKind::Albums));
 }
 
 #[test]

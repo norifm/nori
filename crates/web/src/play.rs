@@ -353,6 +353,7 @@ impl Nori {
             decoders: nori_engine::Platform { aac: None, later: Some(crate::later::decoder) },
             out,
         };
+        nori_player::decode::lend(crate::later::beside);
         let wake = live.wake.clone();
         let (host, mut driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
         let hear = live.hear.clone();

@@ -154,8 +154,9 @@ function pkg(name: string): string {
   return new URL(`../pkg/${name}.js`, self.location.href).href;
 }
 
-/** The player module as the page compiled it while it downloaded, and its build's name. */
-type Handed = { module: WebAssembly.Module; file: string };
+/** The player module, and the decoders' beside it if they came in time, as the page compiled them while they
+ * downloaded. */
+type Handed = { module: WebAssembly.Module; codecs?: WebAssembly.Module };
 let hand: (h: Handed) => void = () => {};
 const handed = new Promise<Handed>((r) => (hand = r));
 
@@ -163,9 +164,12 @@ const ready = (async () => {
   const t0 = performance.now();
   // The browser's own decoders, asked before the player starts: it decodes with them what they can.
   // dist/decoder.js, the very module the player's glue imports (so the codecs probed are its).
-  const codecs = player ? await ((await import(/* @vite-ignore */ new URL("../decoder.js", self.location.href).href)) as typeof import("./decoder")).probe(wake) : [];
+  const decoder = player ? ((await import(/* @vite-ignore */ new URL("../decoder.js", self.location.href).href)) as typeof import("./decoder")) : undefined;
+  const codecs = (await decoder?.probe(wake)) ?? [];
   const given = player ? await handed : undefined;
-  const m = (await import(/* @vite-ignore */ pkg(given?.file ?? "core"))) as Module;
+  // The decoders no browser or not this one has. Without them (the network went away) the rest still plays.
+  const beside = decoder?.codecsModule(given?.codecs).catch(() => {});
+  const m = (await import(/* @vite-ignore */ pkg(given ? "player" : "core"))) as Module;
   await m.default(given && { module_or_path: given.module });
   // The databases' files are this worker's while it lives. A worker started after another (the player's
   // after the core's, one after a crash, another tab's) waits here until the browser has let the old one
@@ -174,6 +178,8 @@ const ready = (async () => {
     got();
     return new Promise<void>(() => {});
   }));
+  // Not waited for while they still download: every call would wait with them.
+  if (given?.codecs) await beside;
   nori = await m.Nori.open(tell, wake, hear, spell);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
   void forgetPictures();

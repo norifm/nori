@@ -541,7 +541,9 @@ impl Welcomed {
 
     pub(crate) fn join_profiles(self, previous: Option<(Session, &dyn Relay)>, store: Arc<Settings>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Option<(Session, Outcome)> {
         let (book, rejoining) = match previous {
-            Some((session, relay)) => (session.leave(relay).book, false),
+            Some((session, relay)) => {
+                (session.leave(relay, now_ms).book, false)
+            }
             None => (Kept::previous_book(&store), true),
         };
         let mut out = Outcome::default();
@@ -551,7 +553,14 @@ impl Welcomed {
             book.welcomed(self.profiles, &mut list, here, &self.group.device, now_ms);
             (book, (list != current).then_some(list))
         })?;
-        let session = Session::with(Kept::new(*self.group, book), store, true);
+        let mut group = *self.group;
+        // Back in a group it left: this device is its member again, and says itself that its old id is gone.
+        for before in crate::parting::before(&store, &group.key) {
+            group.pins.remove(&before);
+            group.seen.retain(|d| d.device != before);
+            group.departed.insert(before);
+        }
+        let session = Session::with(Kept { note_due: true, ..Kept::new(group, book) }, store, true);
         session.save_pairing();
         Some((session, out))
     }

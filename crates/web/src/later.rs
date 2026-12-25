@@ -1,9 +1,10 @@
 //! The browser's own decoders (WebCodecs, through `web/src/decoder.ts`) as the engine's decoders that
 //! answer later: a song's packets are fed ahead, and each one's samples taken back once decoded. A codec
-//! the browser lacks and this module does not decode (Vorbis, ALAC, Opus in `player.wasm`) is decoded by
-//! the Rust decoders of `player-codecs.wasm`, loaded beside it once a song needs them (`Codecs`).
+//! the browser lacks and this module does not decode (Vorbis, ALAC, Opus) is decoded by the Rust decoders
+//! of `codecs.wasm` (crates/web-codecs), which the worker loads with the player: at once, as this module's own
+//! would, so they measure songs too. A song asked for before they came (the network was away) waits for them.
 
-use nori_player::decode::{Codec, Fault, LaterDecoder, Setup};
+use nori_player::decode::{BesideDecoder, Codec, Fault, LaterDecoder, Setup};
 use nori_tasks::OneThread;
 use wasm_bindgen::prelude::*;
 
@@ -13,7 +14,13 @@ extern "C" {
 
     #[wasm_bindgen(static_method_of = Decoding)]
     fn make(codec: &str, rate: u32, channels: u32, config: Option<Box<[u8]>>) -> Option<Decoding>;
-    /// The same over `player-codecs.wasm`'s `Codecs`, loaded on first use.
+    /// Whether `codecs.wasm` is loaded.
+    #[wasm_bindgen(static_method_of = Decoding)]
+    fn loaded() -> bool;
+    /// `codecs.wasm`'s decoder, once that is loaded.
+    #[wasm_bindgen(static_method_of = Decoding)]
+    fn beside(codec: &str, rate: u32, channels: u32, config: Option<Box<[u8]>>) -> Option<Codecs>;
+    /// The same as a decoder that answers later, loading it first.
     #[wasm_bindgen(static_method_of = Decoding)]
     fn rust(codec: &str, rate: u32, channels: u32, config: Option<Box<[u8]>>) -> Decoding;
     #[wasm_bindgen(method)]
@@ -34,6 +41,56 @@ extern "C" {
     fn reset(this: &Decoding);
     #[wasm_bindgen(method)]
     fn free(this: &Decoding);
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// crates/web-codecs' `Codecs`.
+    type Codecs;
+
+    #[wasm_bindgen(method)]
+    fn decode(this: &Codecs, unit: &[u8]) -> Option<js_sys::Float32Array>;
+    #[wasm_bindgen(method)]
+    fn bad(this: &Codecs) -> bool;
+    #[wasm_bindgen(method)]
+    fn channels(this: &Codecs) -> u32;
+    #[wasm_bindgen(method)]
+    fn rate(this: &Codecs) -> u32;
+    #[wasm_bindgen(method)]
+    fn reset(this: &Codecs, at_start: bool);
+    #[wasm_bindgen(method)]
+    fn free(this: &Codecs);
+}
+
+struct Rust(OneThread<Codecs>);
+
+impl BesideDecoder for Rust {
+    fn decode(&mut self, unit: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        let samples = self.0.decode(unit).ok_or(Fault::Broken)?;
+        if self.0.bad() {
+            return Err(Fault::BadPacket);
+        }
+        let at = out.len();
+        out.resize(at + samples.length() as usize, 0.0);
+        samples.copy_to(&mut out[at..]);
+        Ok((self.0.channels() as usize, self.0.rate()))
+    }
+
+    fn reset(&mut self, at_start: bool) {
+        self.0.reset(at_start);
+    }
+}
+
+impl Drop for Rust {
+    fn drop(&mut self) {
+        self.0.free();
+    }
+}
+
+/// `codecs.wasm`'s decoder for `setup`'s stream, once it is loaded ([`nori_player::decode::lend`]).
+pub fn beside(setup: &Setup) -> Option<Box<dyn BesideDecoder>> {
+    let d = Decoding::beside(name(setup.codec), setup.rate, setup.channels as u32, setup.config.map(Box::from))?;
+    Some(Box::new(Rust(OneThread(d))))
 }
 
 struct Web(OneThread<Decoding>);
@@ -85,66 +142,14 @@ fn name(codec: Codec) -> &'static str {
     }
 }
 
-/// The codecs this module decodes only through `player-codecs.wasm` (that one has them itself).
-fn beside(codec: Codec) -> bool {
-    !cfg!(feature = "rust-codecs") && matches!(codec, Codec::Vorbis | Codec::Alac | Codec::Opus)
-}
-
-/// The browser's decoder for `setup`'s stream, else `player-codecs.wasm`'s where only that has one
-/// ([`nori_player::decode::PlatformLater`]); None where this module decodes the stream itself.
+/// The browser's decoder for `setup`'s stream ([`nori_player::decode::PlatformLater`]); None where this module
+/// decodes the stream itself, or with `codecs.wasm`.
 pub fn decoder(setup: &Setup) -> Option<Box<dyn LaterDecoder>> {
     let (codec, rate, channels, config) = (name(setup.codec), setup.rate, setup.channels as u32, setup.config.map(Box::from));
     let d = match Decoding::make(codec, rate, channels, config.clone()) {
         Some(d) => d,
-        None if beside(setup.codec) => Decoding::rust(codec, rate, channels, config),
+        None if matches!(setup.codec, Codec::Vorbis | Codec::Alac | Codec::Opus) && !Decoding::loaded() => Decoding::rust(codec, rate, channels, config),
         None => return None,
     };
     Some(Box::new(Web(OneThread(d))))
-}
-
-/// `player-codecs.wasm`'s Rust decoders for another module: a packet in, its samples out, interleaved.
-#[cfg(feature = "rust-codecs")]
-#[wasm_bindgen]
-pub struct Codecs {
-    dec: nori_player::decode::Decoder,
-    /// The last packet's shape.
-    channels: u32,
-    rate: u32,
-}
-
-#[cfg(feature = "rust-codecs")]
-#[wasm_bindgen]
-impl Codecs {
-    /// A decoder for `codec` (as `decoder` names them), or None.
-    pub fn make(codec: &str, rate: u32, channels: u32, config: Option<Box<[u8]>>) -> Option<Codecs> {
-        let codec = [Codec::Vorbis, Codec::Alac, Codec::Opus].into_iter().find(|&c| name(c) == codec)?;
-        let dec = nori_player::decode::Decoder::new(codec, rate, channels as usize, config.as_deref(), false).ok()?;
-        Some(Codecs { channels: dec.channels() as u32, rate: dec.rate(), dec })
-    }
-
-    /// One packet's samples (none for a bad packet); None once the decoder broke.
-    pub fn decode(&mut self, unit: &[u8]) -> Option<Box<[f32]>> {
-        match self.dec.decode_lent(unit) {
-            Ok(lent) => {
-                (self.channels, self.rate) = (lent.channels as u32, lent.rate);
-                Some(lent.samples.into())
-            }
-            Err(Fault::Broken) => None,
-            Err(_) => Some(Box::new([])),
-        }
-    }
-
-    pub fn channels(&self) -> u32 {
-        self.channels
-    }
-
-    pub fn rate(&self) -> u32 {
-        self.rate
-    }
-
-    /// A seek: the decoder starts afresh, dropping the codec's own priming again as a browser's does
-    /// (Opus's pre-skip; the reader drops the rest of its pre-roll).
-    pub fn reset(&mut self) {
-        self.dec.reset(true);
-    }
 }

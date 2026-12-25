@@ -24,6 +24,7 @@ The plan behind it, with the owner's decisions, is `docs/research/sync-server.md
 | `pairing.rs` | The code, the new device's side (`Joining`), the other device's side (`Admitting`) |
 | `short.rs` | The short code to type: its room, the key both devices agree on from it, and the link handed over under that key (`Showing`, `Seeking`) |
 | `group.rs` | The group as a device keeps it, and where it is kept |
+| `parting.rs` | What a device that left a group still has to tell it (`Parting`) |
 | `auth.rs` | The auth keys of private servers, as a device keeps them |
 | `home.rs` | How a device with an auth key finds its owner's group (`Home`) |
 | `session.rs` | A paired device in its group's room (`Session`) |
@@ -143,8 +144,9 @@ paired device may still be listed after it went to sleep, and a jam's guests che
 |---|---|---|
 | The group key | 256 random bits | `getrandom` |
 | The group room's name | HKDF-SHA256 of the key | `hkdf`, `sha2` |
-| What the group's devices say, its parts, and the kept copy | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
+| What the group's devices say, its parts, and the kept copy or note of departures | XChaCha20-Poly1305 under a key from HKDF | `chacha20poly1305` |
 | The kept copy's write secret | HKDF-SHA256 of the key | `hkdf` |
+| The room and write secret of the note of departures | HKDF-SHA256 of the key | `hkdf` |
 | The group key sent to a new device | HPKE (RFC 9180): X25519, HKDF-SHA256, ChaCha20-Poly1305 | `hpke`, `x25519-dalek` |
 | The commitment and the three words | SHA-256 of their parts, each after its length | `sha2` |
 | The kept copy's name on the server | SHA-256 of the sealed copy | `sha2` |
@@ -343,21 +345,22 @@ current sender ID. Only then does the receiver accept that peer's profile change
 commands. Directed messages name their recipient and every message carries an increasing sequence
 number. A duplicate, an older sequence or a message from a previous connection is ignored.
 
-A proof advertises whether the device reads the compact encoding in
+After that exchange, devices speak only the binary encoding in
 [`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
 `0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
-the target token. The body uses MessagePack with named fields so an older reader can retain
+the target token. The body uses MessagePack with named fields so a reader can retain
 unknown profile fields. Catalog replies omit fields that the reader restores by default.
 An explicit zero album count survives because the default is unknown. Catalog replies and
 edits can use zlib, one independent stream per message. Playback states outside jams and
-queue pages can also use it if the peer advertises `deflate`. The receiver checks the connection
+queue pages also use it. The receiver checks the connection
 and sequence before inflating and caps decoded bytes. Profile credentials, keys and a jam's
 share addresses never enter the compressor.
 
-The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
-copy retain the JSON format. A transport only handles opaque frames and connection events.
+The initial exchange, the direct profile exchange on a local network and the encrypted copy are JSON.
+The envelope names the versions that can read it, so a device too old for the binary messages says it
+needs an update. A transport only handles opaque frames and connection events.
 
-Both devices need version 2 of the encrypted group messages for live sync. The relay protocol
+Both devices need version 3 of the encrypted group messages for live sync. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.
 Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
 merge rules to handle duplicates.
@@ -383,6 +386,29 @@ profiles the group still shares, including their positions in groups on the remo
 The notice names the device that removed it (`SyncEvent::Unpaired`), even after an offline removal.
 It survives restart until the user closes it or pairs again (`Syncing::unpaired_by`). Closing the
 notice leaves the device unpaired.
+
+**Unpair this device** tells the connected devices with a message. For those that are away, the device
+that left writes it where they read it when they are back (`parting.rs`). Moving to another group does
+the same. It writes in two places:
+
+- A note in a second room, whose name and write secret also come from the group key. The note holds only
+  the IDs of devices that left, sealed with that key. It stays when the encrypted copy is turned off or
+  runs out.
+- The encrypted copy, if the group keeps one: the device marks itself as gone there. Older versions of
+  nori read that too.
+
+With a copy, devices read who left from the copy. Without one, a device reads the note when it joins the
+group's room and one of the devices it knows is missing there, which costs one short connection. A copy says whether its writer had read the note
+(`noted`). Where it had not, as after a copy went missing or when an older nori saved it, the next reader
+looks at the note and saves the copy again.
+
+What is left to say is in `app_kv` under `syncPartings`, apart from the group, and has a connection of its
+own to the server the group was on. It is therefore finished after a restart, in a group on another server
+and in no group. For a private server it holds the access value derived from the auth key, not the key,
+until it is done. A try lasts up to a minute. The next follows after ten minutes, then ever later up to
+six hours. A phone starts one only while nori is open. The server deletes a copy or a note 8 weeks after
+the last connection to its room, and the device that left gives up after as long. A device away for longer
+may keep listing the one that left: unpair it there.
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins
@@ -694,11 +720,10 @@ to avoid hiding or repeating a song. Closing the profile drops the in-memory ver
 
 A like or playlist edit goes to the owner in one request. On confirmation, a known song enters
 or leaves the displayed favorites without another read of the list. A playlist's own favorite
-mark stays on the device that set it. An owner that recognizes repeated writes advertises
-the largest packed request its LAN door accepts. These devices exchange named MessagePack
-directly. They compress messages of at least 512 bytes only when it saves space. The reader
-checks the size of the sealed POST body before falling back to the group for a large batch.
-Earlier doors still receive the original JSON requests. In a group, each door names only the
+mark stays on the device that set it. Requests to the owner's LAN door and their answers are named
+MessagePack, compressed from 512 bytes when that saves space. The owner recognizes a repeated write.
+The reader checks the size of the sealed POST body before falling back to the group for a large batch.
+In a group, each door names only the
 local sources it serves, so the reader can choose the right computer even without the relay.
 
 Moving or removing a song sends its position and a short version of the displayed order.
@@ -706,10 +731,7 @@ In the same transaction the owner checks the order and edits the matching entry,
 repeated tracks and files temporarily missing from the index. If the order has changed, reopen
 the playlist before trying again. A confirmed edit also updates a matching open page.
 
-With an older owner, the reader can still use the LAN for reads and likes up to 16 KiB.
-Creating a playlist, adding songs and removing by index require the group connection until
-that owner upgrades. A current reader checks the order again before a legacy move or removal.
-Upgrade both devices to cover concurrent edits between that read and the write. Once the
+Once the
 owner could have received a nonrepeatable write, the reader waits for confirmation and
 never sends it down a second route.
 A jam guest sees neither the private lists nor the owner's favorites.
@@ -879,9 +901,8 @@ The core joins the room when that profile's remote starts.
 
 The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
 to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
-jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed, while every
-guest in the room said in its `Hello` that it reads it so (`packed`); with an older guest there it is
-JSON. Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
+jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed
+(`pack_state`). Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
 hour of 20 songs weighs about 62 KB sealed, where JSON weighed 291 KB (`a_jams_hour_stays_small`). A
 state larger than the server's message (`JAM_MOST`) leaves out the songs farthest from the one playing
 until it fits; guests page the rest. Each guest

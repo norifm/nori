@@ -363,6 +363,9 @@ for behavior that specifically depends on elapsed time, such as a 20-second paus
 | Inspect a list | Call `scrolled_to` before `tools/ui-dump.sh`. Rows behind the player are absent from the accessibility tree. |
 
 For a time-limited action like Undo, act before dumping the tree. A dump can take a second.
+`feature-e2e.sh` keeps one accessibility connection open on Android 14 and later, where a dump of a screen
+at rest takes 0.1 to 0.3 seconds. One that moves is read after a second at most. No other accessibility client, such as `uiautomator`, can connect while it runs.
+`NORI_UI_SESSION=0` goes back to a connection for each dump.
 A device disconnect lasting over 30 seconds stops the run. A normal adbd restart should
 finish within that limit.
 
@@ -480,7 +483,7 @@ with that reason.
 | `switch-queue` | Each of two profiles gets its own queue back, same songs and place, after a switch to the other, a restart, and Try Again after a failed open; a profile with no queue stays empty and is never given another's; quick switches back and forth settle on the last one's queue; a queue played from the app or the car the moment a profile is switched to is that profile's, the other's left as it was; a switch mid-song stops the song and keeps its place; the profile playing removed hands over to the next one's own queue; a group opened again for a member change plays on (local server) | The queue and its saving are Rust's (`crates/queue`); here the playback service's media3 items and the queue session, saved on the core of the profile they were played on, let go of together on a switch, restored as each profile opens, and kept when the same profile opens again |
 | `first-sign-in` | With the app's data cleared, signing in on screen starts the playback service and announces the phone over mDNS, with no restart; the first song played then gets autofill's songs after it (local server; runs last, signing the fixture in afresh) | Binding the service from the activity, NsdManager, and the service owning its first queue as media3 reports the song |
 | `offline-launch` (opt-in) | Thirty cold starts with no network: none stops answering or crashes (`NORI_OFFLINE_LAUNCHES` sets how many) | What the main thread waits for at start, and the first frame against the threads opening the profile, are the platform's scheduling, not anything Rust runs |
-| `sync` | Pairing from the welcome, Your devices and Pair a device both ways round, a used code, Sync this profile, removing, Reset pairing, the server going | The screens, OkHttp's WebSockets through `adb reverse` |
+| `sync` | Pairing from the welcome, Your devices and Pair a device both ways round, a used code, Sync this profile, removing, Reset pairing, the server going, unpairing with the other device and the server away and the app killed | The screens, OkHttp's WebSockets through `adb reverse` |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
 | `remote-closed` | Control the terminal from the phone. Start local audio in AOSP Music, then dismiss nori. The terminal keeps playing. When nori plays locally, dismissing it also leaves music playing. | Check audio focus, service shutdown, media session and mDNS cleanup in remote mode. |
 | `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
@@ -804,6 +807,7 @@ interruptions, AirPods/CarPlay controls, screen-off downloads and battery use).
 | `python3 tools/test-release.py` | The bot sends only release files. Publishing pins Flatpak to that commit without pushing a branch. Corrupt artifacts stop publication |
 | `python3 tools/test-altstore.py` | The AltStore source names what the iPhone app asks for, and nothing a free Apple ID can't sign |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
+| `python3 tools/test-ui-dump.py` | The feature checks' shared connection: slow replies, `adb root` and what is left behind |
 | `python3 tools/test-emulator-idle.py` | An unused emulator is stopped, one in use or leased by a check is not |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 tools/test-warm-target.py` | A new worktree reuses another's build for the same sources, and only for those |
