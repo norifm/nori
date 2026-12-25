@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import dev.nori.music.app.ui.Nav
+import dev.nori.music.app.ui.PageNavigator
 import dev.nori.music.app.ui.PlayerSheet
 import dev.nori.music.app.vm.ActionsViewModel
 import dev.nori.music.app.vm.PlayerViewModel
@@ -71,9 +72,11 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
     // On its side or upright, from the configuration the app lays itself out by (App's LocalWide).
     val config = androidx.compose.ui.platform.LocalConfiguration.current
     val wide by androidx.compose.runtime.rememberUpdatedState(dev.nori.music.app.ui.isWide(config.screenWidthDp, config.screenHeightDp))
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     DisposableEffect(controller) {
+        val pages = controller.navigatorProvider.getNavigator<PageNavigator>(PageNavigator.NAME)
         // "queue" is the player on its queue (where a jam's header is), "lyrics" on its lyrics, "devices" the devices sheet.
-        val open = { route: String ->
+        val open = { route: String, inPlace: () -> Unit ->
             when (route) {
                 "player" -> sheet.open()
                 "queue" -> nav.player(dev.nori.music.app.ui.Panel.QUEUE)
@@ -82,6 +85,12 @@ fun TestDriver(controller: NavHostController, nav: Nav, sheet: PlayerSheet, sett
                 "sign-in" -> settings.openSignInPage()
                 else -> nav.go(route)
             }
+            scope.launch {
+                pages.transitions.first { it.isEmpty() }
+                androidx.compose.runtime.snapshotFlow { sheet.restsOpen == sheet.isOpen }.first { it }
+                inPlace()
+            }
+            Unit
         }
         val state = {
             val st = player2.state.value
