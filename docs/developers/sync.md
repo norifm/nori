@@ -389,20 +389,26 @@ notice leaves the device unpaired.
 
 **Unpair this device** tells the connected devices with a message. For those that are away, the device
 that left writes it where they read it when they are back (`parting.rs`). Moving to another group does
-the same.
+the same. It writes in two places:
 
-- With an encrypted copy, it marks itself as gone there. Older versions of nori read that too.
-- Without one, it adds its ID to a note in a second room, whose name and write secret also come from
-  the group key. The note holds only the IDs of devices that left, sealed with that key. A device opens
-  that room when it joins the group's room and another device is missing, reads the note and leaves.
-  This costs one extra short connection, and only in a group without a copy.
+- A note in a second room, whose name and write secret also come from the group key. The note holds only
+  the IDs of devices that left, sealed with that key. It stays when the encrypted copy is turned off or
+  runs out.
+- The encrypted copy, if the group keeps one: the device marks itself as gone there. Older versions of
+  nori read that too.
+
+With a copy, devices read who left from the copy. Without one, a device reads the note each time it joins
+the group's room, which costs one short connection. A copy says whether its writer had read the note
+(`noted`). Where it had not, as after a copy went missing or when an older nori saved it, the next reader
+looks at the note and saves the copy again.
 
 What is left to say is in `app_kv` under `syncPartings`, apart from the group, and has a connection of its
 own to the server the group was on. It is therefore finished after a restart, in a group on another server
 and in no group. For a private server it holds the access value derived from the auth key, not the key,
 until it is done. A try lasts up to a minute. The next follows after ten minutes, then ever later up to
-six hours, and none wakes a phone in the background. The server deletes a copy or a note 8 weeks after the
-last connection to its room, so a device away for longer keeps listing the one that left: unpair it there.
+six hours. A phone starts one only while nori is open. The server deletes a copy or a note 8 weeks after
+the last connection to its room, and the device that left gives up after as long. A device away for longer
+may keep listing the one that left: unpair it there.
 
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins

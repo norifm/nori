@@ -1,18 +1,18 @@
 //! What a device that left its group still has to tell it. The server keeps no messages, so a device that is
-//! away misses the goodbye. It reads the group's kept copy when it is back, which is to say there that this
-//! device left. A group that keeps no copy has a note for this in a room of its own: the ids of the devices
-//! that left and nothing else, sealed with the group's key.
+//! away misses the goodbye. What it reads when it is back is to say that this device left: the group's kept
+//! copy, and a note in a room of its own, which holds the ids of the devices that left and nothing else,
+//! sealed with the group's key. The note outlives a copy that is turned off or goes missing.
 //!
 //! This is stored apart from the group and has its own connection, so it goes on when this device is in
 //! no group, in one on another server, or was restarted. [`crate::Syncing`] runs it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nori_settings::settings_store::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::group::{key_text, Group};
+use crate::group::{key_text, Group, Kept};
 use crate::keys::{sha256, GroupKey, Sealed};
 use crate::room::{Asked, Heard, Refusal, Relay, Replaces, RoomKind};
 use crate::session::{Copy, COPY_BYTES, VERSION};
@@ -40,6 +40,9 @@ pub(crate) struct Parting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
     left_ms: i64,
+    /// The devices that left before this one: the group may have nobody else who can note them.
+    #[serde(default)]
+    departed: BTreeSet<String>,
     #[serde(skip)]
     tries: u32,
     /// The group's note says so.
@@ -61,18 +64,23 @@ pub(crate) enum Then {
 /// The devices that left a group, in its note.
 #[derive(Default, Serialize, Deserialize)]
 struct Note {
-    left: Vec<String>,
+    left: BTreeSet<String>,
 }
 
 /// The devices the note `blob` of the group with `key` says left.
-pub(crate) fn left(key: &GroupKey, blob: &[u8]) -> Vec<String> {
+pub(crate) fn left(key: &GroupKey, blob: &[u8]) -> BTreeSet<String> {
     key.open(Sealed::Departures, blob).and_then(|p| serde_json::from_slice::<Note>(&p).ok()).unwrap_or_default().left
 }
 
 impl Parting {
     pub(crate) fn new(group: &Group, access: Option<String>, left_ms: i64) -> Parting {
-        let Group { key, device, seed, server, .. } = group.clone();
-        Parting { key, device, seed, server, access, left_ms, tries: 0, noted: false }
+        let Group { key, device, seed, server, departed, .. } = group.clone();
+        Parting { key, device, seed, server, access, left_ms, departed, tries: 0, noted: false }
+    }
+
+    /// Nobody can be told anymore.
+    pub(crate) fn old(&self, now_ms: i64) -> bool {
+        now_ms - self.left_ms >= GIVEN_UP_MS
     }
 
     pub(crate) fn start(&mut self, relay: &dyn Relay) {
@@ -99,11 +107,9 @@ impl Parting {
     /// The group's note `blob` with this device in it; None when it is already.
     fn note(&self, blob: Option<&[u8]>) -> Option<Vec<u8>> {
         let mut note = Note { left: blob.map(|blob| left(&self.key, blob)).unwrap_or_default() };
-        if note.left.contains(&self.device) {
-            return None;
-        }
-        note.left.push(self.device.clone());
-        Some(self.key.seal(Sealed::Departures, &serde_json::to_vec(&note).expect("ids serialize")))
+        let before = note.left.len();
+        note.left.extend(self.departed.iter().chain([&self.device]).cloned());
+        (note.left.len() > before).then(|| self.key.seal(Sealed::Departures, &serde_json::to_vec(&note).expect("ids serialize")))
     }
 
     /// Takes what was heard on this parting's own connection. The group's room is left last: a device
@@ -132,12 +138,16 @@ impl Parting {
                 }
                 None => {
                     relay.leave(&notes);
-                    // The group may keep a copy by now, which is then read instead of the note.
                     (self.noted, self.tries) = (true, 0);
                     relay.get_copy(&room);
                     Then::Wait
                 }
             },
+            // The note first: a copy says so only until it is turned off or runs out.
+            Heard::Copy { .. } | Heard::OffMarker { .. } if !at_notes && !self.noted => {
+                relay.join(&notes, RoomKind::Group);
+                Then::Wait
+            }
             Heard::Copy { blob: Some(blob), .. } => match self.without_me(&blob) {
                 Some(_) if self.tries == TRIES => Then::Later,
                 Some(without) => {
@@ -148,13 +158,6 @@ impl Parting {
                 }
                 None => Then::Done,
             },
-            Heard::Copy { blob: None, .. } | Heard::OffMarker { .. } if !at_notes => {
-                if self.noted {
-                    return Then::Done;
-                }
-                relay.join(&notes, RoomKind::Group);
-                Then::Wait
-            }
             // The group went on under a new key. That still counts this device in unless it was the one
             // removed: it says so there.
             Heard::Retired { blob, .. } => match crate::session::rotated(&self.key, &self.device, &self.seed, &BTreeMap::new(), &blob) {
@@ -167,7 +170,7 @@ impl Parting {
                 }
                 None => Then::Done,
             },
-            Heard::OffMarker { .. } | Heard::Closed { .. } | Heard::Refused { reason: Refusal::WrongSecret, .. } => Then::Done,
+            Heard::Copy { blob: None, .. } | Heard::OffMarker { .. } | Heard::Closed { .. } | Heard::Refused { reason: Refusal::WrongSecret, .. } => Then::Done,
             Heard::Refused { asked: Asked::GetCopy | Asked::PutCopy, .. } => Then::Later,
             // A save that came too late is read back anyway, and the connection tries a refused join again
             // by itself where that can help.
@@ -208,20 +211,21 @@ pub(crate) fn update(settings: &Settings, key: &GroupKey, now: Option<&Parting>)
     keep(settings, &all);
 }
 
-/// This device is in the group with `key` again, which it tells itself: the ids it had there before.
-pub(crate) fn back_in(settings: &Settings, key: &GroupKey) -> Vec<String> {
-    let (back, rest): (Vec<_>, Vec<_>) = load(settings).into_iter().partition(|p| p.key == *key);
-    if !back.is_empty() {
-        keep(settings, &rest);
-    }
-    back.into_iter().map(|p| p.device).collect()
+/// The ids this device had before in the group with `key`, which it is in again.
+pub(crate) fn before(settings: &Settings, key: &GroupKey) -> Vec<String> {
+    load(settings).into_iter().filter(|p| p.key == *key).map(|p| p.device).collect()
 }
 
-/// Forgets those whose group's devices can no longer be told.
+/// Forgets those whose group's devices can no longer be told, and one this device did not leave after all:
+/// nori ended before the new group was stored.
 pub(crate) fn drop_old(settings: &Settings, now_ms: i64) {
     let mut all = load(settings);
+    if all.is_empty() {
+        return;
+    }
+    let member = Kept::load(settings).filter(|k| !k.unpaired).map(|k| (k.group.key, k.group.device));
     let before = all.len();
-    all.retain(|p| now_ms - p.left_ms < GIVEN_UP_MS);
+    all.retain(|p| !p.old(now_ms) && member.as_ref().is_none_or(|(key, device)| *key != p.key || *device != p.device));
     if all.len() != before {
         keep(settings, &all);
     }

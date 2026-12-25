@@ -159,11 +159,14 @@ pub(crate) struct Kept {
     /// The home room of a private server this device looked in, or that its pairing settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<AtHome>,
+    /// The note of the devices that left (parting.rs) is to be read, kept copy or not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_due: bool,
 }
 
 impl Kept {
     pub(crate) fn new(group: Group, book: Book) -> Kept {
-        Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new(), home: None }
+        Kept { unpaired: false, group, book, observed_off: None, prior_off: Vec::new(), home: None, note_due: false }
     }
 
     /// The group kept in `settings`' database; None on a device that never paired.

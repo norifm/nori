@@ -555,12 +555,12 @@ impl Welcomed {
         })?;
         let mut group = *self.group;
         // Back in a group it left: this device is its member again, and says itself that its old id is gone.
-        for before in crate::parting::back_in(&store, &group.key) {
+        for before in crate::parting::before(&store, &group.key) {
             group.pins.remove(&before);
             group.seen.retain(|d| d.device != before);
             group.departed.insert(before);
         }
-        let session = Session::with(Kept::new(group, book), store, true);
+        let session = Session::with(Kept { note_due: true, ..Kept::new(group, book) }, store, true);
         session.save_pairing();
         Some((session, out))
     }

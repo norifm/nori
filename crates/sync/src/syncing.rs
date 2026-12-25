@@ -594,6 +594,7 @@ impl Syncing {
             hosting_jam: AtomicBool::new(false),
             me: me.clone(),
         });
+        parting::drop_old(&syncing.settings, nori_time::unix_ms());
         // The client is told nothing yet: it has no sync to read until this returns.
         if syncing.sync_on() && (paired(&syncing.settings) || !matches!(first, GroupStart::BeforePlayer) && (syncing.has_left() || syncing.seeks_home(&syncing.inner(), nori_time::device_us()))) {
             syncing.start(&mut syncing.inner(), first);
@@ -774,7 +775,7 @@ impl Syncing {
         let home = r.home.as_ref().and_then(|h| [link_due(&h.link), h.again_at(), p.let_go_at()].into_iter().flatten().min());
         let leaving = r.leaving.iter().filter_map(|l| match &l.link {
             Some(link) => [link_due(link), Some(l.at), p.let_go_at()].into_iter().flatten().min(),
-            None => p.reconnects().then_some(l.at),
+            None => (p.pings() == Pings::Timer).then_some(l.at),
         }).min();
         [session, pair, jam, home, leaving].into_iter().flatten().min()
     }
@@ -806,10 +807,18 @@ impl Syncing {
                 }
             }
             let unix_offset = running.unix_offset;
+            // One tried for too long ends here too: this device may run for months.
+            running.leaving.retain(|l| {
+                let old = l.link.is_none() && now >= l.at && l.parting.old((now + unix_offset) / 1000);
+                if old {
+                    parting::update(&s.settings, &l.parting.key, None);
+                }
+                !old
+            });
             for l in &mut running.leaving {
                 if l.link.is_some() && (now >= l.at || !p.wants(now)) {
                     l.give_up(now);
-                } else if l.link.is_none() && now >= l.at && p.reconnects() {
+                } else if l.link.is_none() && now >= l.at && p.pings() == Pings::Timer {
                     l.link = Some(s.leaving_link(&mut l.parting, unix_offset, now));
                     l.at = now + LEAVING_US;
                 }
@@ -1088,7 +1097,7 @@ impl Syncing {
                         }
                     }
                 }
-                let unreached = !presence.reconnects() && matches!(link.room(&l.parting.key.room()), Some(RoomState::Waiting { .. }));
+                let unreached = presence.pings() != Pings::Timer && matches!(link.room(&l.parting.key.room()), Some(RoomState::Waiting { .. }));
                 if then == Then::Done {
                     link.leave_all();
                     l.link = None;
@@ -1145,10 +1154,10 @@ impl Syncing {
     /// Takes up what is stored of the groups this device left: tells those not told yet, and stops for one
     /// it is in again.
     fn see_off(&self, running: &mut Running, now: i64) {
+        parting::drop_old(&self.settings, (now + running.unix_offset) / 1000);
         if !self.sync_on() {
             return;
         }
-        parting::drop_old(&self.settings, (now + running.unix_offset) / 1000);
         let stored = parting::load(&self.settings);
         running.leaving.retain(|l| {
             let stays = stored.iter().any(|p| p.key == l.parting.key);
@@ -1521,6 +1530,7 @@ impl Syncing {
     /// The sync and sync server settings, or whether the device is paired, may have changed: sync starts
     /// or stops to match. Off closes every connection and forgets nothing.
     pub fn settings_changed(&self) {
+        parting::drop_old(&self.settings, nori_time::unix_ms());
         self.with(|s, inner, now| {
             // A group just made is written on the settings' own thread: the session held here says paired
             // before the database does.
@@ -1528,9 +1538,11 @@ impl Syncing {
             let jam = inner.running.as_ref().is_some_and(|r| r.jam.is_some());
             match (wanted, inner.running.is_some()) {
                 (true, false) => s.start(inner, GroupStart::Resume),
-                (true, true) if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) => {
+                (true, true) => {
                     s.see_off(inner.running.as_mut().expect("running"), now);
-                    s.open_session(inner, now, GroupStart::Resume);
+                    if inner.running.as_ref().is_some_and(|r| r.paired.is_none()) {
+                        s.open_session(inner, now, GroupStart::Resume);
+                    }
                 }
                 (false, true) if !jam => s.stop(inner),
                 (false, true) => {

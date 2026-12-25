@@ -176,8 +176,8 @@ fn a_device_back_in_the_group_before_it_told_is_there_under_its_new_id_only() {
     settle(&[&pixel, &mac]);
     hub.wall(false);
     let_in(&mac, &pixel);
-    assert!(told_all(&pixel));
     pass(&pixel, &[&pixel, &mac], 12);
+    assert!(told_all(&pixel));
     for d in [&pixel, &mac] {
         let others = d.syncing.devices();
         assert!(others.len() == 1 && others[0].online);
@@ -272,7 +272,12 @@ fn a_phone_in_the_background_waits_with_it_until_it_is_opened() {
     hub.wall(true);
     phone.syncing.reset();
     settle(&all);
+    phone.syncing.playing(true);
     phone.syncing.foreground(false);
+    pass(&phone, &all, 20);
+    // Its own group waits out the server's day; telling the one it left would come within minutes.
+    assert!(phone.tasks.waits().iter().all(|w| *w > 60 * MIN), "nor while it plays with the screen off: {:?}", phone.tasks.waits());
+    phone.syncing.playing(false);
     pass(&phone, &all, 20);
     let opened = phone.net.opened.load(Ordering::Relaxed);
     assert!(phone.tasks.waits().is_empty(), "no timer wakes it: {:?}", phone.tasks.waits());
@@ -287,18 +292,90 @@ fn a_phone_in_the_background_waits_with_it_until_it_is_opened() {
 }
 
 #[test]
-fn without_a_copy_only_a_device_that_misses_another_looks_for_the_note() {
+fn the_note_is_read_only_without_a_copy() {
+    for copy in [true, false] {
+        let hub = Hub::new(NOW);
+        let (pixel, mac) = two(&hub, copy);
+        away(&mac, &[&pixel, &mac]);
+        away(&pixel, &[&pixel, &mac]);
+        let before = mac.net.opened.load(Ordering::Relaxed);
+        back(&mac, &[&pixel, &mac]);
+        assert_eq!((mac.net.opened.load(Ordering::Relaxed) - before, mac.net.open_sockets()), (if copy { 1 } else { 2 }, 1));
+        assert_eq!(mac.syncing.devices().len(), 1, "away, not gone");
+    }
+}
+
+/// The copy that said so is turned off, or saved anew by a device that has not read the note.
+#[test]
+fn a_departure_outlives_the_copy_that_recorded_it() {
+    for renewed in [false, true] {
+        let hub = Hub::new(NOW);
+        let (pixel, mac) = two(&hub, true);
+        let ipad = Device::new(&hub, Reach::Computer, vec![]);
+        pixel.told.events.lock().unwrap().clear();
+        pair(&pixel, &ipad);
+        let all = [&pixel, &mac, &ipad];
+        settle(&all);
+        let group = crate::group::Kept::load(&mac.settings).unwrap().group;
+        let old_copy = hub.copy(&group.key.room()).unwrap();
+        away(&ipad, &all);
+        if renewed {
+            away(&mac, &all);
+        }
+        pixel.syncing.reset();
+        settle(&all);
+        if renewed {
+            // As an older nori saves it, which knows of no note.
+            let mut copy: serde_json::Value = serde_json::from_slice(&group.key.open(crate::keys::Sealed::Copy, &old_copy).unwrap()).unwrap();
+            copy.as_object_mut().unwrap().remove("noted");
+            hub.forget_copy(&group.key.room());
+            let link = hub.link();
+            link.join(&group.key.room(), RoomKind::Group);
+            link.swap_copy(&group.key.room(), group.key.copy_secret(), crate::room::Replaces::Nothing, group.key.seal(crate::keys::Sealed::Copy, &serde_json::to_vec(&copy).unwrap()));
+            link.drop_connection();
+        } else {
+            mac.syncing.keep_copy(false);
+            settle(&all);
+            away(&mac, &all);
+        }
+        back(&ipad, &all);
+        assert_eq!((ipad.syncing.devices().len(), left(&ipad, "Pixel")), (1, 1), "renewed {renewed}");
+    }
+}
+
+/// nori ended after storing that it left, before it stored that it did.
+#[test]
+fn a_device_still_in_its_group_never_says_it_left() {
     let hub = Hub::new(NOW);
-    let (pixel, mac) = two(&hub, false);
-    let opens = |d: &Device| d.net.opened.load(Ordering::Relaxed);
-    let before = opens(&mac);
-    away(&mac, &[&pixel, &mac]);
-    back(&mac, &[&pixel, &mac]);
-    assert_eq!(opens(&mac) - before, 1, "the other device is there");
+    let (pixel, mac) = two(&hub, true);
+    let group = crate::group::Kept::load(&pixel.settings).unwrap().group;
     away(&pixel, &[&pixel, &mac]);
-    away(&mac, &[&pixel, &mac]);
-    let before = opens(&mac);
-    back(&mac, &[&pixel, &mac]);
-    assert_eq!((opens(&mac) - before, mac.net.open_sockets()), (2, 1));
-    assert_eq!(mac.syncing.devices().len(), 1, "away, not gone");
+    parting::remember(&pixel.settings, Parting::new(&group, None, nori_time::unix_ms()));
+    back(&pixel, &[&pixel, &mac]);
+    assert!(told_all(&pixel));
+    assert!(mac.syncing.devices()[0].online && left(&mac, "Pixel") == 0);
+}
+
+#[test]
+fn sync_turned_on_during_a_jam_takes_up_what_is_left_to_say() {
+    struct Jam;
+    impl JamRoom for Jam {
+        fn heard(&self, _: JamHeard) {}
+    }
+    let hub = Hub::new(NOW);
+    let (pixel, mac) = two(&hub, true);
+    let all = [&pixel, &mac];
+    away(&mac, &all);
+    hub.wall(true);
+    pixel.syncing.reset();
+    settle(&all);
+    away(&pixel, &all);
+    hub.wall(false);
+    pixel.syncing.jam_open(crate::NORI_SERVER.into(), RoomName::random(), false, Arc::new(Jam));
+    settle(&all);
+    assert!(!parting::load(&pixel.settings).is_empty(), "sync is off");
+    back(&pixel, &all);
+    assert!(told_all(&pixel));
+    back(&mac, &all);
+    assert!(mac.syncing.devices().is_empty());
 }
