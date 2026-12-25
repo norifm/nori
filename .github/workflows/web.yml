@@ -44,13 +44,11 @@ env:
   # Cargo's jobs on the runner; a developer's machine uses all its cores.
   CARGO_BUILD_JOBS: '4'
 jobs:
-  # Whole-program optimization keeps to one core, so the four modules build side by side instead of in a row.
-  module:
+  # One runner for the four modules. On a runner each they compiled in half the time, but waited longer than that
+  # for the runners: the repository gets 20 at once, for everything.
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        module: [player-codecs, player, core, rhythm]
+    timeout-minutes: 40
     env:
       RUSTC_WRAPPER: ''
     steps:
@@ -59,46 +57,12 @@ jobs:
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
-      # One cache, of the largest module: core shares its dependencies. player and rhythm compile their own,
-      # with vector instructions.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: web-image
-          save-if: ${{ github.ref == 'refs/heads/master' && matrix.module == 'player-codecs' }}
+          key: web
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: ./.github/actions/web-toolchain
-      - run: web/build.sh --module "$MODULE"
-        env:
-          MODULE: ${{ matrix.module }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: web-module-${{ matrix.module }}
-          path: |
-            web/dist/pkg/
-            web/src/pkg/${{ matrix.module }}.d.ts
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-  # The shell around the modules: the complete web/dist.
-  build:
-    needs: module
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - uses: ./.github/actions/apt
-        with:
-          packages: brotli
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: web-module-*
-          merge-multiple: true
-          path: web
-      - run: web/build.sh --shell
+      - run: web/build.sh
       # With the .br and .gz twins, which the image serves.
       - uses: actions/upload-artifact@v7
         if: ${{ !inputs.player_only }}
@@ -121,15 +85,15 @@ jobs:
           overwrite: true
           retention-days: 1
 
+  # Beside the deploy, which does not wait for it.
   image:
+    needs: build
     if: ${{ !inputs.player_only }}
     runs-on: ubuntu-24.04
-    # Includes the wait for the module and build jobs, up to 45 minutes.
-    timeout-minutes: 75
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: write
-      actions: read
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
@@ -141,29 +105,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # The relay compiles while the player does. The build below finds it in this builder's cache.
-      - name: Compile the relay
-        uses: docker/build-push-action@v7
-        with:
-          context: web
-          target: relay
-          platforms: linux/amd64,linux/arm64
-          outputs: type=cacheonly
-      - name: Wait for the player
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ATTEMPT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-        # Waits for this attempt's build job: a run started again still holds the last attempt's files.
-        run: |
-          while true; do
-            jobs=$(gh api --paginate "$ATTEMPT/jobs?per_page=100" --jq '.jobs[] | "\(.name) \(.conclusion)"')
-            if grep -qE '^(module|build)\b.* (failure|cancelled|timed_out)$' <<< "$jobs"; then
-              echo "::error::The player did not build, so there is no image"
-              exit 1
-            fi
-            if grep -qx 'build success' <<< "$jobs"; then break; fi
-            sleep 5
-          done
       - uses: actions/download-artifact@v8
         with:
           name: web-files

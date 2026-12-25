@@ -484,9 +484,10 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * [edit], songs added or removed, on the session's own player. A controller announces an edit before the
      * service has made it, so the page would read the whole queue twice for each: as the controller foresaw
      * it, then as it is. Behind something [c] was just asked, and while the session shows another device or
-     * a cast, the edit goes through [c]; one of [many] songs through the session's player.
+     * a cast, the edit goes through [c]; one of [many] songs on the session's player, once [c]'s are there.
      */
     private fun change(c: MediaController, many: Boolean = false, edit: (Player) -> Unit) {
+        if (many && turns.commanded) return turns.past(through = { edit(c) }) { change(c, many = true, edit) }
         val own = local()?.takeIf { !turns.commanded && PlaybackService.near?.invoke() === it }
         if (own == null) return edit(if (many) PlaybackService.near?.invoke() ?: c else c)
         edit(own)

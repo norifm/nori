@@ -59,7 +59,8 @@ workers everywhere.
 
 ## Build and test the Rust workspace
 
-To test a change in one crate, run `cargo test -p nori-player` with that crate's name.
+To test a change in one crate, run `tools/check.sh rust -p nori-player` with that crate's name. Plain `cargo test -p`
+[compiles the dependencies a second time](#share-the-machine-with-other-worktrees).
 For the full suite, install the WebAssembly target first. The plugin host tests compile a
 test plugin and fail at “the fixture builds” if the target is missing.
 
@@ -132,6 +133,10 @@ tools/test-avd.sh nori-test-2
 tools/emulator.sh nori-test 5554
 tools/emulator.sh nori-test-2 5556
 ```
+
+An emulator that gets no input, opens no screen and runs no device check for two hours is stopped, since each one
+holds several gigabytes of memory. Set `NORI_EMULATOR_IDLE_MINUTES` to change that, or to `0` to keep it running,
+for example while music plays untouched.
 
 [Testing](testing.md) shows how the device checks share these emulators.
 
@@ -415,9 +420,8 @@ which reloads the page once.
 ### Web image
 
 `.github/workflows/web.yml` publishes `ghcr.io/norifm/nori-web` for `linux/amd64` and `linux/arm64`
-with the tags `latest` and the commit SHA. Each module builds on its own runner (`web/build.sh --module`), and
-the player deploys without waiting for the image. To copy only the static files into another image, build
-`web/Dockerfile` with `--target files`.
+with the tags `latest` and the commit SHA. The player deploys without waiting for the image. To copy
+only the static files into another image, build `web/Dockerfile` with `--target files`.
 
 The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
 files and answers health checks at `/healthz`. See [Web app](https://norifm.com/docs/clients/web/)
@@ -571,7 +575,10 @@ worktree can run beside it on those four, at a low priority, on a machine with a
 free memory. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
-alone, so switching between the two compiles the dependencies twice.
+alone, so switching between the two compiles the dependencies twice: 172 of them for nori-core, 206 for nori-cli.
+
+The queue protects memory as much as cores. Send anything that starts several processes or needs more than
+2 GB through `python3 tools/with-resource.py build <command>` too, such as an analysis over many songs.
 
 `tools/check.sh web` and `tools/check.sh iphone` catch what a workspace build misses. Natively, nori-web is
 empty, and a workspace build turns on the desktop parts of nori-host that the iPhone app leaves out.
@@ -580,6 +587,11 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
+
+The first queued build in a worktree without build output starts from the fullest build of another worktree
+(`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
+Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+Set `NORI_COLD_BUILD=1` to build from nothing.
 
 The worktrees share these caches:
 
@@ -950,6 +962,7 @@ The workflows are in `.github/workflows/`:
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
+| Retry (`retry.yml`) | After Checks and Nightly | Runs the jobs again that GitHub had no runner for, up to twice |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 Full release can build any `source` revision for testing. With `publish` on, the source must

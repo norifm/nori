@@ -99,18 +99,27 @@ function keepNow() {
   const main = document.getElementById("main");
   if (!main) return;
   const focused = document.activeElement;
-  const item = focused instanceof HTMLElement && main.contains(focused) ? [...main.querySelectorAll(ITEM)].indexOf(focused) : -1;
+  const pane = focused?.closest<HTMLElement>("main [data-key-pane]")?.dataset.keyPane;
+  const item = focused instanceof HTMLElement && main.contains(focused) ? itemsOf(main, pane).indexOf(focused) : -1;
   try {
-    history.replaceState({ ...history.state, scroll: main.scrollTop, item, place: item >= 0 ? placeInLong(focused!) : undefined, own: { era: era(), parts } }, "");
+    history.replaceState({ ...history.state, scroll: main.scrollTop, item, pane, place: item >= 0 ? placeInLong(focused!) : undefined, own: { era: era(), parts } }, "");
   } catch {
     // A browser's cap on how often an entry changes: the next keeps it.
   }
 }
+/** The page's items, or pane `pane`'s where it shows one list beside another: how many of the other's rows are
+ * drawn changes with its scroll, and both number their own. */
+function itemsOf(main: HTMLElement, pane?: string): HTMLElement[] {
+  const within = pane ? main.querySelector(`[data-key-pane="${pane}"]`) : main;
+  return within ? [...within.querySelectorAll<HTMLElement>(ITEM)] : [];
+}
 /** The place in its list of the row `el` is in, where that list draws only its rows near sight (near.svelte.ts):
- * such a row is not told by its place among what is drawn. */
+ * such a row is not told by its place among what is drawn. With the list's own class: a pane may show two
+ * (a folder's subfolders over its songs), each numbering its rows. */
 function placeInLong(el: Element): string | undefined {
   const row = el.closest<HTMLElement>("[data-piece]");
-  return row?.parentElement?.querySelector(":scope > .gap") ? row.dataset.piece : undefined;
+  const list = row?.parentElement;
+  return list?.querySelector(":scope > .gap") ? `${list.classList[0] ?? ""}:${row!.dataset.piece}` : undefined;
 }
 const keepSoon = () => (keeping ??= setTimeout(keepNow, 300));
 const keepPressed = () => keeping !== undefined && keepNow();
@@ -119,16 +128,16 @@ addEventListener("focusin", keepSoon);
 addEventListener("pointerdown", keepPressed, { capture: true });
 addEventListener("keydown", keepPressed, { capture: true });
 
-/** Scrolls the page back to `scroll` and gives item `item`, or the one at `place` in a long list, the focus
+/** Scrolls the page back to `scroll` and gives item `item` of `pane`, or the one at `place` in its long list, the focus
  * again, once the page has drawn that far; three seconds at most. */
-function restore(scroll: number, item: number, place?: string) {
+function restore(scroll: number, item: number, pane?: string, place?: string) {
   let tries = 0;
   const again = () => {
     const main = document.getElementById("main");
     if (!main) return;
     main.scrollTop = scroll;
     const reached = Math.abs(main.scrollTop - scroll) < 2;
-    const all = item >= 0 ? [...main.querySelectorAll<HTMLElement>(ITEM)] : [];
+    const all = item >= 0 ? itemsOf(main, pane) : [];
     const el = place === undefined ? all[item] : all.find((x) => placeInLong(x) === place);
     if (reached && (item < 0 || el)) return el?.focus({ preventScroll: true });
     if (tries++ < 60) setTimeout(again, 50);
@@ -142,8 +151,8 @@ addEventListener("hashchange", () => {
   keeping = undefined;
   parts = keptParts();
   route.read();
-  const kept = history.state as { scroll?: number; item?: number; place?: string } | null;
-  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.place);
+  const kept = history.state as { scroll?: number; item?: number; pane?: string; place?: string } | null;
+  if (typeof kept?.scroll === "number") return restore(kept.scroll, kept.item ?? -1, kept.pane, kept.place);
   scrollTo(0, 0);
   document.getElementById("main")?.scrollTo(0, 0);
 });

@@ -180,7 +180,7 @@ class Incremental(unittest.TestCase):
             target = root / "target"
             tools = root / "tools"
             tools.mkdir()
-            for name in ("with-resource.py", "incremental.py", "sccache_roots.py"):
+            for name in ("with-resource.py", "incremental.py", "sccache_roots.py", "warm_target.py", "ci-mtime.py"):
                 shutil.copyfile(Path(__file__).with_name(name), tools / name)
             # TMPDIR: a queue of its own, not a turn behind the machine's builds.
             env = dict(os.environ, CARGO_INCREMENTAL="1", CARGO_TARGET_DIR=str(target), RUSTC_WRAPPER="", TMPDIR=str(root))
