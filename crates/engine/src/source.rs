@@ -1992,6 +1992,67 @@ impl Loader {
     }
 }
 
+impl Loader {
+    /// The song's bytes for someone beside the player, whose reads the loader does not follow; None until all are here.
+    pub(crate) fn beside(&self) -> Option<Box<dyn MediaSource>> {
+        let s = self.0.state.lock();
+        let len = (s.whole() == Some(true) && s.disk.is_none()).then_some(s.data.len() as u64)?;
+        Some(Box::new(Beside { loaded: self.0.clone(), at: 0, len }))
+    }
+}
+
+/// Copies `data` from `from` on into `buf`: how many bytes.
+fn copied(data: &VecDeque<u8>, from: usize, buf: &mut [u8]) -> usize {
+    let n = buf.len().min(data.len() - from);
+    let (front, back) = data.as_slices();
+    let a = front.len().saturating_sub(from).min(n);
+    buf[..a].copy_from_slice(&front[from.min(front.len())..][..a]);
+    let b = (from + a).saturating_sub(front.len());
+    buf[a..n].copy_from_slice(&back[b..b + n - a]);
+    n
+}
+
+/// Reads a song kept whole in memory ([`Loader::beside`]), as long as it is.
+struct Beside {
+    loaded: Arc<Loaded>,
+    at: u64,
+    len: u64,
+}
+
+impl Read for Beside {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let s = self.loaded.state.lock();
+        if s.closed || s.base != 0 || (s.data.len() as u64) < self.len {
+            return Err(io::Error::other("the song was let go"));
+        }
+        let n = copied(&s.data, self.at.min(self.len) as usize, buf);
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Beside {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+            SeekFrom::End(d) => self.len.checked_add_signed(d),
+        }
+        .ok_or_else(|| io::Error::other("seek before the start"))?;
+        Ok(self.at)
+    }
+}
+
+impl MediaSource for Beside {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
 impl Drop for Loader {
     /// Stops the loader and cancels its request at once.
     fn drop(&mut self) {
@@ -2507,12 +2568,7 @@ impl Read for LoadedReader {
             }
             if self.pos >= s.base && self.pos < end {
                 let from = (self.pos - s.base) as usize;
-                let n = buf.len().min(s.data.len() - from);
-                let (front, back) = s.data.as_slices();
-                let a = front.len().saturating_sub(from).min(n);
-                buf[..a].copy_from_slice(&front[from.min(front.len())..][..a]);
-                let b = (from + a).saturating_sub(front.len());
-                buf[a..n].copy_from_slice(&back[b..b + n - a]);
+                let n = copied(&s.data, from, buf);
                 self.pos += n as u64;
                 s.reader_at = self.pos;
                 s.in_piece = None;

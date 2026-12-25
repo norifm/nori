@@ -1,0 +1,18 @@
+[package]
+name = "nori-web-letters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hears where the words of a song's lyrics are sung, for the web client: a module of its own, in a worker of its own, fetched with the first lyrics whose words have no times"
+publish = false
+
+[lib]
+name = "nori_web_letters"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+nori-lyrics = { path = "../lyrics" }
+nori-player = { path = "../player", default-features = false, features = ["neural-beats", "serde"] }
+wasm-bindgen = "=0.2.130"

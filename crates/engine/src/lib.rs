@@ -30,6 +30,10 @@ pub mod core;
 mod hls;
 #[cfg(feature = "core")]
 pub mod processing;
+#[cfg(feature = "neural-beats")]
+mod words;
+#[cfg(feature = "core")]
+pub mod words_elsewhere;
 
 #[cfg(test)]
 mod no_alloc;

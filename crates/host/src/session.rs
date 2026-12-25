@@ -28,6 +28,7 @@ use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_core::automix::beats::{EndRead, MixEnd};
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
+use nori_engine::words_elsewhere::Elsewhere;
 use nori_engine::{Announced, AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store, Tuning};
 use nori_look::cover::CoverColours;
 
@@ -160,6 +161,8 @@ pub struct Driven {
     analyses: Arc<Analyses>,
     /// Analyses stored as songs came ([`Analyses::news`]), as last seen: a new one replans the transition.
     measured: u64,
+    /// Songs heard for the words of their lyrics, once someone can.
+    words: Option<Arc<Elsewhere>>,
 }
 
 impl Driven {
@@ -178,6 +181,22 @@ impl Driven {
         self.analyses.end_read(id, end, read);
     }
 
+    /// Has `worker` place the words of the lyrics shown whose words have no times (`nori_engine::words_elsewhere`); `wake`
+    /// asks for a turn.
+    pub fn place_words_by(&mut self, worker: nori_engine::words_elsewhere::Worker, wake: impl Fn() + Send + Sync + 'static) {
+        self.words = Some(Elsewhere::new(self.analyses.clone(), worker, Box::new(wake)));
+    }
+
+    /// Who places them, to be told what that worker answers.
+    pub fn words(&self) -> Option<&Elsewhere> {
+        self.words.as_deref()
+    }
+
+    /// The worker cannot run here: no song is decoded for it any more.
+    pub fn places_no_words(&mut self) {
+        self.words = None;
+    }
+
     /// Something mixes are planned by has come.
     pub fn replan(&self) {
         self.player.replan();
@@ -187,6 +206,9 @@ impl Driven {
     /// due (`None`: when woken), or `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {
         let next = self.engine.turn()?;
+        if let Some(words) = &self.words {
+            words.turn(|id| self.engine.held(id));
+        }
         let measuring = self.analyses.turn();
         let measured = self.analyses.news();
         if measured != self.measured {
@@ -585,7 +607,7 @@ impl Session {
         })?;
         let (engine, analyses) = driven.expect("the engine was made");
         let player = s.engine.clone();
-        Ok((s, Driven { engine, player, analyses, measured: 0 }))
+        Ok((s, Driven { engine, player, analyses, measured: 0, words: None }))
     }
 
     /// [`Session::open`] with the engine on `clock`: a test's, which moves only when the test moves it.
@@ -765,6 +787,8 @@ impl Session {
             m.mpris.serve(None);
         }
         self.keep(QueueMoment::Closing);
+        // What waits for the songs ahead holds the profile, and they no longer come.
+        self.lyrics_view(false);
         self.remotes.set(None);
         self.keeper.stop();
         if !self.engine.stop_within(ENGINE_STOP_WAIT) {

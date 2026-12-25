@@ -1,4 +1,4 @@
-# AutoMix analysis models
+# Nori's networks
 
 ## The beats, bars, parts and singing at a song's ends
 
@@ -54,3 +54,23 @@ NORI_SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute
 ```
 
 Where somebody sings, the difference should be more than 40 dB under the voice.
+
+## The words of a song's lyrics
+
+Most lyrics come with a time for each line, or with none. A third network hears where each word is sung. The
+[runner](../player/src/automix/neural/letters.rs) reads the spectrum in 64 bands and says, 86 times a second, which
+letter is sung, and half as often whether someone sings and whether a syllable starts. It doesn't have to understand the
+song: [the lyrics are known](../lyrics/src/place.rs), and what is looked for is the best way of all their
+letters through what was heard. Lyrics that fit no better than with their halves swapped are another song's, and are left
+alone. Letters other than a to z are taken for the ones they come from, so languages written in other scripts keep
+the times they came with.
+
+`letters.weights` holds its 3.2 million signed bytes, with a scale for each output of a matrix. A song is heard only
+while its lyrics are shown, or right before it plays with them open, and only once for each version of its lyrics.
+
+To check a new file, put the exporter's `letters.weights` and `letters.test.f32` in a folder and compare:
+
+```sh
+NORI_LETTERS=<folder> cargo test --release -j4 -p nori-player --features neural-beats --lib \
+  automix::neural::letters::tests::files -- --ignored --nocapture
+```

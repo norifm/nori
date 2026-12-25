@@ -1,8 +1,9 @@
-//! The Slaney mel filters the rhythm model hears through.
+//! The Slaney mel filters the models hear through.
 
 pub(super) const MELS: usize = 128;
-const F_MIN: f64 = 30.0;
-const F_MAX: f64 = 11000.0;
+/// The rhythm model's lowest and highest frequency, and what it multiplies the bands by before the logarithm.
+pub(super) const SPAN: (f64, f64) = (30.0, 11000.0);
+pub(super) const GAIN: f32 = 1000.0;
 
 fn hz_to_mel(f: f64) -> f64 {
     // Slaney mel.
@@ -24,34 +25,40 @@ fn mel_to_hz(m: f64) -> f64 {
     }
 }
 
-pub(super) fn points() -> [f64; MELS + 2] {
-    let (lo, hi) = (hz_to_mel(F_MIN), hz_to_mel(F_MAX));
-    std::array::from_fn(|i| mel_to_hz(lo + (hi - lo) * i as f64 / (MELS + 1) as f64))
+/// The edges and centres of `bands` triangles that overlap by half.
+pub(super) fn points(bands: usize, span: (f64, f64)) -> Vec<f64> {
+    let (lo, hi) = (hz_to_mel(span.0), hz_to_mel(span.1));
+    (0..bands + 2).map(|i| mel_to_hz(lo + (hi - lo) * i as f64 / (bands + 1) as f64)).collect()
 }
 
 /// Only the weights that are not zero are kept.
-pub(super) struct Bank {
+pub(super) struct Bank<const BANDS: usize> {
     filters: Vec<(usize, Vec<f32>)>,
+    gain: f32,
 }
 
-impl Bank {
-    pub(super) fn new(rate: f64, n_fft: usize, bins: usize) -> Self {
-        let pts = points();
+impl<const BANDS: usize> Bank<BANDS> {
+    pub(super) fn new(rate: f64, n_fft: usize, bins: usize, span: (f64, f64), gain: f32) -> Self {
+        let pts = points(BANDS, span);
         let hz = |k: usize| k as f64 * rate / n_fft as f64;
         let filters = pts.windows(3).map(|p| {
             let first = (0..bins).find(|&k| hz(k) > p[0]).unwrap_or(bins);
             let weights = (first..bins).map(hz).take_while(|&f| f < p[2]).map(|f| ((f - p[0]) / (p[1] - p[0])).min((p[2] - f) / (p[2] - p[1])) as f32).collect();
             (first, weights)
         }).collect();
-        Self { filters }
+        Self { filters, gain }
     }
 
-    pub(super) fn log_mel(&self, magnitude: &[f32]) -> [f32; MELS] {
-        let mut row = [0.; MELS];
+    /// Each band before the logarithm.
+    pub(super) fn energies(&self, magnitude: &[f32]) -> [f32; BANDS] {
+        let mut row = [0.; BANDS];
         for (r, (first, weights)) in row.iter_mut().zip(&self.filters) {
-            let energy: f32 = weights.iter().zip(&magnitude[*first..]).map(|(a, b)| a * b).sum();
-            *r = (1.0 + 1000.0 * energy).ln();
+            *r = self.gain * weights.iter().zip(&magnitude[*first..]).map(|(a, b)| a * b).sum::<f32>();
         }
         row
+    }
+
+    pub(super) fn log_mel(&self, magnitude: &[f32]) -> [f32; BANDS] {
+        self.energies(magnitude).map(|energy| (1.0 + energy).ln())
     }
 }

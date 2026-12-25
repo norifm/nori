@@ -8,3 +8,5 @@
 pub static ENDS: [u8; 9_593_264] = *include_bytes!("../tracker.weights");
 /// The singer told from the band.
 pub static SOLO: [u8; 5_268_608] = *include_bytes!("../solo.weights");
+/// The letters sung in a song, for its lyrics.
+pub static LETTERS: [u8; 3_217_536] = *include_bytes!("../letters.weights");

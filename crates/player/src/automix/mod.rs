@@ -7,6 +7,7 @@
 //!   `phrase`: where an end's phrases start.
 //! - `mixer`, `stretch`, `resample`: per-buffer rendering of a plan; `frames`, `drums`, `solo`: the incoming song's drums
 //!   or its singer held back for it.
+//! - `sung`: the letters the letter model (`neural`) hears in a song, which lyrics are timed by.
 //! - `vocal`: the vocal activity curve synced lyrics are checked against.
 //! - `synth`, `eval` (tests and `synth`): synthetic songs the analysis and plans are scored on.
 
@@ -33,6 +34,7 @@ pub mod resample;
 pub mod solo;
 pub mod stretch;
 pub mod structure;
+pub mod sung;
 pub mod tempo;
 pub mod vocal;
 

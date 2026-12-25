@@ -159,12 +159,17 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    /** The profile the lyrics view opened in, which hears of its end even if another is in use by then. */
+    private var lyricsIn: dev.nori.music.ffi.Client? = null
+
     /**
      * The lyrics view came in sight ([open]) or left it: the core warms the songs ahead's lyrics only while one
      * is. Main thread: nothing while the profile is not open.
      */
     fun lyricsView(open: Boolean) {
-        nori.clientNow?.let { c -> logged("lyrics view") { c.lyricsView(open) } }
+        val client = if (open) nori.clientNow else lyricsIn
+        lyricsIn = client.takeIf { open }
+        client?.let { c -> logged("lyrics view") { c.lyricsView(open) } }
         if (open) viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { nori.client.lyricsPrefetch() } }
     }
 

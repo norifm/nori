@@ -21,9 +21,22 @@ use symphonia::core::io::MediaSource;
 
 use crate::demux::Decoding;
 
+/// What becomes of the rest of a song.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    Decode,
+    /// Decoded once whoever hears it asks for a turn.
+    Wait,
+    Leave,
+}
+
 /// What hears the samples a [`Listening`] decodes.
 pub trait Heard: Send {
     fn samples(&mut self, rate: u32, channels: usize, samples: &[f32]);
+    /// What to do with the rest, asked on turns ([`Steps`]).
+    fn rest(&self) -> Rest {
+        Rest::Decode
+    }
     /// Decoding ended: `whole` when decoded to the end and the fetch got every byte.
     fn done(self: Box<Self>, whole: bool);
 }
@@ -306,6 +319,13 @@ enum Turn {
 }
 
 impl Steps {
+    /// Decodes `song`, whose bytes are all here, for `heard`.
+    pub(crate) fn decode(&self, song: Decoding, heard: Box<dyn Heard>) {
+        let pipe = Arc::new(Pipe::default());
+        pipe.s.lock().ended = Some(true);
+        self.songs.lock().push(Turned { pipe, hint: None, phase: Phase::Decoding(song), heard: Some(heard) });
+    }
+
     /// Decodes a slice of the songs arriving if one is due: ms until the next is due, None while every
     /// song waits for bytes (their fetch wakes the caller).
     pub fn turn(&self) -> Option<i64> {
@@ -359,8 +379,12 @@ impl Turned {
                 (s.bytes.len(), s.ended)
             };
             // The fetch broke off: the song is not measured, so the rest is not decoded.
-            if ended == Some(false) {
+            let rest = self.heard.as_ref().map_or(Rest::Decode, |h| h.rest());
+            if ended == Some(false) || rest == Rest::Leave {
                 return self.over(false);
+            }
+            if rest == Rest::Wait {
+                return Turn::Waits;
             }
             // Out of time only with something to do: a song waiting for bytes waits.
             let d = match &mut self.phase {

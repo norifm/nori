@@ -5692,6 +5692,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nori-web-letters"
+version = "1.3.7"
+dependencies = [
+ "nori-lyrics",
+ "nori-player",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "nori-web-rhythm"
 version = "1.3.7"
 dependencies = [

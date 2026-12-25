@@ -16,7 +16,7 @@ def sizes(label, *names):
     print(f"{label:22} {raw:9} raw {sent:8} br")
 
 
-for name in ["core.wasm", "core.js", "player.wasm", "player.js", "codecs.wasm", "rhythm.wasm", "solo.weights"]:
+for name in ["core.wasm", "core.js", "player.wasm", "player.js", "codecs.wasm", "rhythm.wasm", "letters.wasm", "solo.weights"]:
     sizes(name + (" (glue)" if name.endswith(".js") else ""), f"pkg/{name}")
 for name in ["index.html", "sw.js", "decoder.js"]:
     sizes(name, name)

@@ -2,8 +2,11 @@
 //! minute at either end of a song, where a mix may happen.
 
 mod counting;
+mod letters;
 mod network;
 mod rhythm;
+
+pub use letters::{LetterListener, LetterModel};
 
 use std::sync::Arc;
 
@@ -12,7 +15,7 @@ use rustfft::{Fft, FftPlanner};
 
 use super::{beats::MixEnd, tempo};
 
-use super::mel::{Bank, MELS};
+use super::mel::{Bank, GAIN, MELS, SPAN};
 
 pub(crate) const FPS: f64 = 50.0;
 /// The most frames the model reads at once: 30 s.
@@ -29,7 +32,7 @@ pub struct LogMel {
     hop: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
-    filters: Bank,
+    filters: Bank<MELS>,
     norm: f32,
 }
 
@@ -41,7 +44,7 @@ impl LogMel {
         // Periodic Hann, as torch.hann_window.
         let window = (0..n_fft).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n_fft as f64).cos()) as f32).collect();
         let bins = n_fft / 2 + 1;
-        let filters = Bank::new(rate, n_fft, bins);
+        let filters = Bank::new(rate, n_fft, bins, SPAN, GAIN);
         LogMel { n_fft, hop, fft, window, filters, norm: 1.0 / (n_fft as f32).sqrt() }
     }
 
@@ -264,7 +267,7 @@ mod tests {
         assert_eq!(frames.len(), 22050 / 441 + 1);
         let mid = frames[frames.len() / 2];
         let top = (0..MELS).max_by(|a, b| mid[*a].total_cmp(&mid[*b])).unwrap();
-        let centre = |m: usize| super::super::mel::points()[m + 1];
+        let centre = |m: usize| super::super::mel::points(MELS, SPAN)[m + 1];
         assert!((centre(top) / 1000.0 - 1.0).abs() < 0.05, "loudest band centred at {} Hz", centre(top));
         assert!(mid[10] < 0.1 * mid[top], "a band far below stays quiet");
         assert!(mel.frames(&vec![0.0; 22050]).iter().all(|f| f.iter().all(|v| *v == 0.0)));

@@ -1140,6 +1140,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E,
     pub fn turn(&mut self) -> Option<Option<i64>> {
         self.0.step()
     }
+
+    /// Song `id` to read again, while all of it is kept in memory to play.
+    pub fn held(&self, id: &ItemKey) -> Option<Box<dyn symphonia::core::io::MediaSource>> {
+        self.0.p.tracks.held(id)
+    }
 }
 
 struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {

@@ -1214,7 +1214,7 @@ impl Shelf for StoreShelf {
 /// dropped with the thread.
 pub struct Measurer {
     /// The profile to store into, asked per look (a profile switch replaces it).
-    analyses: Arc<Analyses>,
+    pub(crate) analyses: Arc<Analyses>,
     shelf: Box<dyn Shelf>,
     plan: Mutex<Schedule>,
     /// Signalled when the measuring thread ends, for [`Measurer::wait`].
@@ -1226,6 +1226,9 @@ pub struct Measurer {
     /// Called on the measuring thread whenever something was stored.
     told: Option<Box<dyn Fn() + Send + Sync>>,
     decoded: AtomicU64,
+    /// Songs heard for the words of their lyrics (words.rs).
+    #[cfg(feature = "neural-beats")]
+    pub(crate) words: Mutex<crate::words::Listening>,
 }
 
 /// When the measurer looks and at what, apart from threads and the disk.
@@ -1316,8 +1319,10 @@ impl Measurer {
     /// Measures songs `shelf` has whole, storing into the profile `analyses` work for; `told` hears of
     /// each stored song.
     pub fn on_shelf(analyses: Arc<Analyses>, shelf: Box<dyn Shelf>, told: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Measurer> {
-        let m = Arc::new(Measurer { analyses, shelf, plan: Mutex::new(Schedule::default()), idle: Condvar::new(), asked: AtomicU64::new(0), measured: AtomicBool::new(false), told, decoded: AtomicU64::new(0) });
+        let m = Arc::new(Measurer { analyses, shelf, plan: Mutex::new(Schedule::default()), idle: Condvar::new(), asked: AtomicU64::new(0), measured: AtomicBool::new(false), told, decoded: AtomicU64::new(0), #[cfg(feature = "neural-beats")] words: Default::default() });
         m.analyses.arrivals.lock().watch(&m);
+        #[cfg(feature = "neural-beats")]
+        m.hears();
         m
     }
 
@@ -1345,6 +1350,8 @@ impl Measurer {
 
     /// Measures `ids` (current song first), replacing the old list; an empty one stops.
     pub fn ask(self: &Arc<Self>, ids: Vec<ItemKey>) {
+        #[cfg(feature = "neural-beats")]
+        self.hears();
         let mut plan = self.plan.lock();
         if ids != plan.ids {
             self.asked.fetch_add(1, Ordering::AcqRel);
@@ -1358,6 +1365,11 @@ impl Measurer {
 
     /// A song became whole on disk: look again.
     pub fn arrived(self: &Arc<Self>) {
+        #[cfg(feature = "neural-beats")]
+        {
+            self.hears();
+            nori_core::words::Ear::listen(self.clone());
+        }
         let start = self.plan.lock().arrived();
         if start {
             self.spawn();
@@ -1462,7 +1474,7 @@ impl Measurer {
 
     /// Song `id` to read, with its container hint, once all of it is on this device: its own file, as
     /// playback opens it, or what the shelf holds.
-    fn on_device(&self, client: &Client, id: &ItemKey) -> Option<(Box<dyn MediaSource>, Option<String>)> {
+    pub(crate) fn on_device(&self, client: &Client, id: &ItemKey) -> Option<(Box<dyn MediaSource>, Option<String>)> {
         if let Some(file) = client.file_of(id) {
             return Some((file.open().ok()?, Some(file.extension())));
         }
@@ -1647,6 +1659,13 @@ impl Analyses {
     /// Measures a slice of the songs arriving, if one is due ([`Steps::turn`]): ms until the next is.
     pub fn turn(&self) -> Option<i64> {
         self.steps.as_ref()?.turn()
+    }
+
+    /// Decodes `song`, all of it here, for `heard` on those turns.
+    pub(crate) fn decode_on_turns(&self, song: crate::demux::Decoding, heard: Box<dyn Heard>) {
+        if let Some(steps) = &self.steps {
+            steps.decode(song, heard);
+        }
     }
 
     /// Has `reader` read the ends of each song measured as it comes while AutoMix is on. Set once, before the first song.

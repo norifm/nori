@@ -148,7 +148,7 @@ These properties change what the Android build makes:
 | --- | --- | --- |
 | `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
-| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the analysis of the sound and omits the [rhythm model](../../crates/beat-model/README.md) and the [singer held back in a mix](../../crates/beat-model/README.md#the-singer-held-back-in-a-mix). |
+| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the analysis of the sound and omits the [rhythm model](../../crates/beat-model/README.md), the [singer held back in a mix](../../crates/beat-model/README.md#the-singer-told-from-the-band-in-a-mix) and the [words heard for lyrics](../../crates/beat-model/README.md#the-words-of-a-songs-lyrics). |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
@@ -393,7 +393,9 @@ loads `player.wasm`, which decodes with the browser's WebCodecs. Beside it
 comes `codecs.wasm` (`crates/web-codecs`): Vorbis, ALAC and Opus decoded in Rust, to play what the browser
 can't and to measure those songs for volume leveling and AutoMix. With AutoMix on, the first song it measures
 fetches `rhythm.wasm`, Nori's rhythm model, into a worker of its own, and the first mix that
-could use it fetches `solo.weights`, the network that takes a singer out of a song.
+could use it fetches `solo.weights`, the network that takes a singer out of a song. The first
+lyrics whose words have no times fetch `letters.wasm`, which finds them in the song, into another
+worker.
 
 If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
 `python3 tools/glyphs.py <iconoir>/icons`.

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::client::{Client, NetResult};
-use crate::{Core, ItemKey, Song};
+use crate::{Core, ItemKey, Lyrics, Song};
 
 pub use nori_lyrics::race::*;
 use nori_settings::lyrics_sources::{lyrics_lookup, LyricsLookup};
@@ -30,8 +30,8 @@ impl LyricsCache for Core {
 
 #[derive(Default)]
 pub(crate) struct Prefetch {
-    /// Queue entries already warmed, of those last asked for.
-    warmed: Vec<u64>,
+    /// Queue entries already warmed, of those last asked for, and the lyrics found for each.
+    warmed: Vec<(u64, Option<(ItemKey, Lyrics)>)>,
     /// While a lyrics view is open: only then are the songs ahead warmed.
     view: Option<Viewed>,
 }
@@ -51,9 +51,9 @@ struct PrefetchRun<'a> {
 }
 
 impl PrefetchRun<'_> {
-    fn warmed(&self, entry: u64) {
+    fn warmed(&self, entry: u64, found: Option<(ItemKey, Lyrics)>) {
         let mut work = self.work.lock();
-        if work.view.as_ref().is_some_and(|v| v.entries == self.entries) { work.warmed.push(entry); }
+        if work.view.as_ref().is_some_and(|v| v.entries == self.entries) { work.warmed.push((entry, found)); }
     }
 
     fn finish(self) {
@@ -113,6 +113,9 @@ impl LyricsShown for Screen {
         if self.sent.load(Ordering::Relaxed) {
             return;
         }
+        if let Some(Some(placed)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
+            pick.lyrics = placed;
+        }
         pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, self.core.lyrics_yours(&self.song_id, &pick));
         if self.put(pick.clone()) {
             if pick.lyrics.synced && pick.lyrics.timing != nori_model::LyricsTiming::NotChecked {
@@ -164,9 +167,10 @@ impl Core {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// A lyrics view opened (`open`) or closed. While one is open [`Client::lyrics_prefetch`] warms the
-    /// songs ahead, so their words are there as each comes (call it as the view opens); with none, nothing
-    /// is fetched ahead and a running warm-up stops. Cheap: called from the main thread, in order.
+    /// songs ahead, so their words are there as each comes (call it as the view opens), and songs are heard for
+    /// words without times (words.rs); with none, nothing is fetched ahead or heard and a running warm-up stops. Cheap: called from the main thread, in order.
     pub fn lyrics_view(&self, open: bool) {
+        self.core.words_view(open);
         let mut work = self.prefetch.lock();
         if open {
             work.view.get_or_insert_default();
@@ -177,6 +181,7 @@ impl Client {
 
     /// Warms the lyrics of the songs prepared ahead ([`nori_queue::Session::lyrics_ahead`]) one after
     /// another, without publishing them to a screen; only while a lyrics view is open ([`Client::lyrics_view`]).
+    /// Runs until the songs were heard for words without times too, which waits for each to be on this device.
     pub async fn lyrics_prefetch(&self) {
         use futures_util::future::{AbortHandle, Abortable};
         if self.prefetch.lock().view.is_none() {
@@ -190,11 +195,12 @@ impl Client {
             // Closed meanwhile: nothing is warmed.
             let Some(view) = work.view.as_mut() else { return };
             if view.entries == entries { return; }
-            work.warmed.retain(|e| entries.contains(e));
-            let todo: Vec<(u64, ItemKey)> = next.into_iter().filter(|(e, _)| !work.warmed.contains(e)).collect();
+            work.warmed.retain(|(e, _)| entries.contains(e));
+            let todo: Vec<(u64, ItemKey)> = next.into_iter().filter(|(e, _)| work.warmed.iter().all(|(w, _)| w != e)).collect();
             view.entries = entries.clone();
             let old = view.cancel.take();
-            let registration = (!todo.is_empty()).then(|| {
+            // Those warmed before still wait for their words.
+            let registration = (!entries.is_empty()).then(|| {
                 let (cancel, registration) = AbortHandle::new_pair();
                 view.cancel = Some(cancel);
                 registration
@@ -207,13 +213,16 @@ impl Client {
         let warm = async {
             let mut all = true;
             for (entry, id) in todo {
-                if self.lyrics_warm(id.clone()).await.is_ok() {
+                if let Ok(pick) = self.lyrics_warm(id.clone()).await {
                     crate::alog::info(&format!("lyrics: prefetched {id}"));
-                    run.warmed(entry);
+                    run.warmed(entry, pick.map(|p| (id, p.lyrics)));
                 } else {
                     all = false;
                 }
             }
+            // Their words too, as each song comes.
+            let found: Vec<(ItemKey, Lyrics)> = self.prefetch.lock().warmed.iter().filter_map(|(_, found)| found.clone()).collect();
+            futures_util::future::join_all(found.iter().map(|(id, lyrics)| self.core.words_asked(id, lyrics))).await;
             all
         };
         // A failed song is tried again at the next visit.
@@ -225,7 +234,8 @@ impl Client {
     /// Streams song `id`'s lyrics to `shown`: the server's (cached, then changed), then the services'
     /// when those are not timed, and an empty server answer last if nobody had any. No pick is shown
     /// twice. Timed lyrics shown before the song playing is measured are shown again once
-    /// it is, checked against its voice. Dropping the future cancels its requests.
+    /// it is, checked against its voice, and those without times for their words once these were heard in
+    /// it (words.rs). Dropping the future cancels its requests.
     ///
     /// With remote control on it runs until dropped. Shown here while another device plays the song,
     /// the lyrics are that device's as it sends them, timed there (only it hears the song); shown for
@@ -243,7 +253,14 @@ impl Client {
             None => self.lyrics_asked(),
         };
         // The device playing the song sent its lyrics: nothing is looked up here.
-        let lookup = async { if sent { Ok(()) } else { self.lyrics_for_with(&id, &asked, &screen).await } };
+        let lookup = async {
+            if sent {
+                return Ok(());
+            }
+            self.lyrics_in_source(&id, &asked, &screen).await?;
+            futures_util::future::join(self.lyrics_checked(&id, &screen), self.words_heard_for(&id, &screen)).await;
+            Ok(())
+        };
         let Some(remote) = remote else { return lookup.await };
         // Until let go: the lyrics the device playing the song sends, or these retimed on another device.
         let elsewhere = async {
@@ -277,10 +294,11 @@ impl Client {
         self.settings().in_effect(lyrics_lookup)
     }
 
-    /// Song `id`'s lyrics looked up and cached, shown nowhere.
-    async fn lyrics_warm(&self, id: ItemKey) -> NetResult<()> {
+    /// Song `id`'s lyrics looked up and cached, shown nowhere: what a view would show.
+    async fn lyrics_warm(&self, id: ItemKey) -> NetResult<Option<LyricsPick>> {
         let screen = Screen::new(Arc::new(Unseen), self.core.clone(), id.clone(), false);
-        self.lyrics_in_source(&id, &self.lyrics_asked(), &screen).await
+        self.lyrics_in_source(&id, &self.lyrics_asked(), &screen).await?;
+        Ok(screen.last.into_inner())
     }
 
     /// Song `id`'s lyrics looked up with the services `asked` and shown to `shown` up to the check against
@@ -296,19 +314,34 @@ impl Client {
         other.as_deref().unwrap_or(self).lyrics_look_up(id.id.clone(), asked, screen).await
     }
 
-    /// [`Client::lyrics_for`]'s lookup with the services given.
+    /// [`Client::lyrics_for`]'s lookup with the services given, up to the check against the voice.
+    #[cfg(any(test, feature = "plugins"))]
     async fn lyrics_for_with(&self, id: &ItemKey, asked: &LyricsLookup, screen: &Screen) -> NetResult<()> {
         self.lyrics_in_source(id, asked, screen).await?;
+        self.lyrics_checked(id, screen).await;
+        Ok(())
+    }
+
+    /// Checks what the lookup showed last against the song's voice, once it is measured.
+    async fn lyrics_checked(&self, id: &ItemKey, screen: &Screen) {
         let last = screen.last.lock().clone();
-        let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return Ok(()) };
+        let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return };
         if !matches!(pick.lyrics.timing, nori_model::LyricsTiming::NotChecked | nori_model::LyricsTiming::Yours { automatic: None, .. }) {
-            return Ok(());
+            return;
         }
         if let Some(voice) = self.core.voice_measured(id).await {
             pick.lyrics.timing = nori_lyrics::sync::timing_against(&pick.lyrics, &voice);
             screen.show(pick);
         }
-        Ok(())
+    }
+
+    /// Shows what the lookup showed last again once its words were heard in the song (words.rs).
+    async fn words_heard_for(&self, id: &ItemKey, screen: &Screen) {
+        let shown = || screen.last.lock().clone();
+        let Some(pick) = shown() else { return };
+        self.core.words_asked(id, &pick.lyrics).await;
+        // As they are now: they may have been checked against the voice meanwhile.
+        shown().into_iter().for_each(|pick| screen.show(pick));
     }
 
     /// The lookup of [`Client::lyrics_for`], up to its last answer, shown on `screen`.
