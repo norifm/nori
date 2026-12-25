@@ -370,8 +370,8 @@ impl Client {
     }
 
     /// Brings the index up to a library that `holds` other than it did without reading every song: all album
-    /// and artist records, then the songs of the albums whose record differs from the index's or that hold a
-    /// song starred or unstarred. The rest of a song's record that its album's does not show (a title, a
+    /// and artist records, then the songs of the albums whose record differs from the index's, that have
+    /// fewer songs there than their record says, or that hold a song starred or unstarred. The rest of a song's record that its album's does not show (a title, a
     /// rating) stays as it was.
     ///
     /// True only where the index then has the very albums and artists the server lists, and as many songs as
@@ -407,12 +407,17 @@ impl Client {
             let albums: Vec<_> = found.albums.into_iter().filter(|a| !a.is_provider()).collect();
             listed[1].extend(albums.iter().map(|a| a.id.clone()));
             let kept = compared(&db, &albums)?;
+            // A list of albums read meanwhile, as Home's, keeps a new record without the songs it came with.
+            let short = {
+                let mut held = db.prepare_cached("SELECT count(*) FROM items WHERE server=sid() AND kind=2 AND album_id=?1")?;
+                albums.iter().map(|a| Ok(held.query_row([&a.id], |r| r.get::<_, u32>(0))? < a.song_count)).collect::<rusqlite::Result<Vec<bool>>>()?
+            };
             drop(db);
-            for (a, kept) in albums.into_iter().zip(kept) {
+            for ((a, kept), short) in albums.into_iter().zip(kept).zip(short) {
                 let unplayed = |had: crate::Album| compared(&self.core.db.lock(), &[crate::Album { play_count: had.play_count, ..a.clone() }]);
                 match kept {
-                    Kept::Same => {}
-                    Kept::Other if self.core.indexed_album(&a.id).map(unplayed).transpose()?.is_some_and(|k| k == [Kept::Same]) => played.push(a.id),
+                    Kept::Same if !short => {}
+                    Kept::Other if !short && self.core.indexed_album(&a.id).map(unplayed).transpose()?.is_some_and(|k| k == [Kept::Same]) => played.push(a.id),
                     _ => drop(changed.insert(a.id)),
                 }
             }
@@ -1696,7 +1701,7 @@ mod tests {
             let (c, server) = synced(&[], NOTHING);
             changes(&server, tagged);
             assert_eq!(look(&c, &server, false), Some(false));
-            assert_eq!(retagged(&c), 1, "the new album alone");
+            assert_eq!(retagged(&c), 2, "the new album, and the one that counts a deleted song");
             // No scan since, and a day after the last full read.
             let day = |ms: i64| c.core.kv_put("index.synced_at", &(crate::db::now_ms() - ms).to_string());
             day(23 * 3_600_000);
@@ -1788,6 +1793,30 @@ mod tests {
             changes(&server, |l| l.albums.push(album("next", 6, "cat", 4)));
             block(c.read_now(crate::cache_policy::Read::AlbumById { id: "next".into() })).unwrap();
             assert_eq!(look(&c, &server, false), Some(false));
+        }
+
+        /// A list of albums, as Home reads, brings their new records and none of their songs: those are still read.
+        #[test]
+        fn a_list_of_albums_read_before_hides_none_of_their_songs() {
+            let cases: [(&str, Change, bool); 2] = [
+                ("a new album", |l| l.albums.push(album("next", 6, "cat", 4)), false),
+                // As many songs as before the one that is gone, so the count alone does not tell.
+                ("a song more in one, one less in another", |l| {
+                    l.albums[0].songs.push(("old-90".into(), "ann", ""));
+                    l.albums[2].songs.pop();
+                    l.albums.push(album("next", 6, "ann", 4));
+                }, true),
+            ];
+            for (what, change, whole) in cases {
+                let ((c, server), (full, full_server)) = (synced(&[], NOTHING), synced(&[], NOTHING));
+                changes(&server, change);
+                changes(&full_server, change);
+                let kind = crate::browse::AlbumSort::Newest;
+                block(c.read_now(crate::cache_policy::Read::AlbumList { kind, size: 20, offset: 0, genre: None })).unwrap();
+                assert_eq!(look(&c, &server, false), Some(whole), "{what}");
+                block(full.sync_library()).unwrap();
+                assert_eq!(rows(&c), rows(&full), "{what}");
+            }
         }
 
         /// Each server of a group is judged by its own index: one gained an album, the other lost one.
