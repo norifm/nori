@@ -32,19 +32,20 @@ push_dex() {
 # replies from another; by name, as feature-e2e.sh has its own use for file descriptors. `adb root` ends the
 # connection, so it is made again.
 keep_session() { # keep_session <pid of the command>
-  local server='' began=0 lost=$SECONDS short=0
+  local server='' job began=0 lost=$SECONDS short=0
   exec </dev/null >/dev/null 2>&1
   # A connection that ends is no error here.
   set +e
   trap 'end_session; exit 0' TERM HUP
   end_session() {
-    [ -z "$server" ] || kill "$server"
+    for job in $(jobs -pr); do kill "$job"; done
     rm -rf "$session"
   }
   # Has a call that still waits for its reply look again, and ends a reply that was cut off.
   look_again() {
     echo >>"$session/ended"
-    printf '\0' >&6
+    # By itself, as a reply nobody read can have filled the FIFO.
+    printf '\0' >&6 &
   }
   while kill -0 "$1"; do
     if [ -n "$server" ] && ! kill -0 "$server"; then
@@ -73,7 +74,7 @@ if [ "${1:-}" = --session ]; then
   # Reading the screen afresh over an open connection (UiAutomation.clearCache) came with Android 14.
   if [ "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ]; then
     adb shell -n "[ -f $dex ]" || push_dex
-    session=$(mktemp -d)
+    session=$(mktemp -d "${TMPDIR:-/tmp}/nori-ui.XXXXXX")
     mkfifo "$session/in" "$session/out"
     : >"$session/ended"
     # Open both ways, so that neither end sees the other close between two calls, and before the first call: what

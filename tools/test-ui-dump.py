@@ -86,18 +86,33 @@ class Session(unittest.TestCase):
         done = self.session('"$0"', "drop drop drop drop")
         self.assertEqual((done.returncode, done.stdout), (0, "<?xml one-shot</hierarchy>\n"))
 
-    def test_nothing_is_left_behind(self):
-        (self.root / "bin/plan").write_text("")
-        command = subprocess.Popen([self.dump, "--session", "sleep", "60"], env=self.env)
-        time.sleep(1)
-        command.kill()
-        command.wait()
+    def assert_nothing_left(self):
         left = lambda: [*(self.root / "tmp").iterdir()] or subprocess.run(
             ["pgrep", "-f", str(self.root)], capture_output=True).stdout
-        end = time.monotonic() + 10
+        end = time.monotonic() + 5
         while left() and time.monotonic() < end:
             time.sleep(0.1)
         self.assertFalse(left())
+
+    def test_a_killed_command_leaves_nothing_behind(self):
+        (self.root / "bin/plan").write_text("")
+        command = subprocess.Popen([self.dump, "--session", "sleep", "60"], env=self.env)
+        time.sleep(1)
+        self.assertTrue([*(self.root / "tmp").iterdir()])
+        command.kill()
+        command.wait()
+        self.assert_nothing_left()
+
+    def test_a_reply_nobody_read_leaves_nothing_behind(self):
+        # The FIFO full, the connection then drops.
+        self.session("""python3 -c 'import os, sys
+out = os.open(sys.argv[1] + "/out", os.O_RDWR | os.O_NONBLOCK)
+try:
+    while os.write(out, bytes(512)): pass
+except BlockingIOError: pass' "$NORI_UI_SESSION"
+printf '1 dump\\n' 1<>"$NORI_UI_SESSION/in"
+sleep 1""", "drop")
+        self.assert_nothing_left()
 
 
 if __name__ == "__main__":
