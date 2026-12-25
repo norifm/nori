@@ -184,7 +184,7 @@ impl cast::Host for Host {
             cast::Kind::Sink => CastKind::Sink,
             cast::Kind::Target => CastKind::Target,
         };
-        self.lan.start_cast(&self.id, kind, device_name);
+        self.lan.start_cast(&self.id, kind, device_name, None);
     }
 
     fn report(&mut self, playing: bool, position_ms: u64, volume: Option<u8>) {
@@ -270,6 +270,7 @@ impl Plugins {
 
     /// Casts to `target`, as the plugin offering it does.
     pub fn cast_to(&self, target: CastTarget) {
+        self.lan.pick_target(&target.plugin, &target.id);
         self.act(target.plugin, format!("cast:{}", target.id));
     }
 

@@ -167,6 +167,9 @@ struct Inner {
     /// The sink nori's music plays into: the engine plays into one.
     audio: Option<Audio>,
     cast: Option<Cast>,
+    playing_target: Option<String>,
+    // A plugin reports only the display name when it starts, after receiving cast:<id>.
+    picked: BTreeMap<String, String>,
     door: Option<Door>,
     /// The device last cast to: the door's URLs are at the address it reaches this device at.
     facing: Option<IpAddr>,
@@ -589,19 +592,26 @@ impl Lan {
     /// The devices plugins can cast to, but the one playing.
     pub(crate) fn targets(&self) -> Vec<CastTarget> {
         let i = self.inner();
-        let playing = i.cast.as_ref().map(|c| c.device.as_str());
-        i.targets.values().flatten().filter(|t| Some(t.name.as_str()) != playing).cloned().collect()
+        let playing = i.cast.as_ref().map(|c| &c.plugin).zip(i.playing_target.as_ref());
+        i.targets.values().flatten().filter(|t| Some((&t.plugin, &t.id)) != playing).cloned().collect()
     }
 
-    pub(crate) fn start_cast(&self, id: &str, kind: CastKind, device: String) {
+    pub(crate) fn pick_target(&self, plugin: &str, target: &str) {
+        self.inner().picked.insert(plugin.into(), target.into());
+    }
+
+    pub(crate) fn start_cast(&self, id: &str, kind: CastKind, device: String, target: Option<&str>) {
         let mut i = self.inner();
         let bursts = kind == CastKind::Sink && i.deep_of(id).is_some();
-        let look = i.targets.get(id).into_iter().flatten().find(|t| t.name == device).map(|t| t.look).unwrap_or_default();
+        let picked = i.picked.remove(id);
+        let target = target.map(String::from).or(picked).or_else(|| i.playing_target.clone());
+        let look = i.targets.get(id).into_iter().flatten().find(|t| Some(&t.id) == target.as_ref()).map(|t| t.look).unwrap_or_default();
         let cast = Cast { plugin: id.to_string(), kind, device, look, playing: false, position_ms: 0, volume: None, bursts };
         if i.cast.as_ref().is_some_and(|c| c.plugin != id) {
             nori_model::alog::info(&format!("plugin {id}: another plugin's cast runs"));
             return;
         }
+        i.playing_target = target;
         let first = i.cast.replace(cast.clone()).is_none();
         drop(i);
         nori_model::alog::info(&format!("plugin {id}: casting to {} ({kind:?})", cast.device));
@@ -630,6 +640,7 @@ impl Lan {
     pub(crate) fn end_cast(&self, id: &str) {
         let mut i = self.inner();
         if let Some(c) = i.cast.take_if(|c| c.plugin == id) {
+            i.playing_target = None;
             drop(i);
             nori_model::alog::info(&format!("plugin {id}: the cast to {} ends", c.device));
             self.gate.active(id, Active::Cast, false);
@@ -647,6 +658,7 @@ impl Lan {
     /// Lets go of all plugin `id` holds here: it stopped, was turned off or its instance failed.
     pub(crate) fn forget(&self, id: &str) {
         self.inner().targets.remove(id);
+        self.inner().picked.remove(id);
         let kinds: Vec<String> = self.inner().browsing.iter().filter(|(_, by)| by.contains(id)).map(|(k, _)| k.clone()).collect();
         for kind in kinds {
             self.stop_browsing(id, &kind);
@@ -814,6 +826,21 @@ mod tests {
         fn browse(&self, kind: &str, on: bool) {
             self.asked(if on { "browse" } else { "browse off" }, format!("browse {kind} {on}"));
         }
+    }
+
+    #[test]
+    fn only_the_picked_target_is_hidden_even_when_names_match() {
+        let lan = Lan::new(Arc::new(Throws::default()), Weak::new(), Arc::default());
+        lan.offer("a", vec![("1".into(), "TV".into()), ("2".into(), "TV".into())]);
+        lan.offer("b", vec![("2".into(), "TV".into())]);
+        lan.show_as("a", "2".into(), CastLook::Tv);
+        lan.pick_target("a", "2");
+        lan.start_cast("a", CastKind::Sink, "TV".into(), None);
+        assert_eq!(lan.cast().unwrap().look, CastLook::Tv);
+        let left = lan.targets();
+        assert_eq!(left.iter().map(|t| (t.plugin.as_str(), t.id.as_str())).collect::<Vec<_>>(), [("a", "1"), ("b", "2")]);
+        lan.end_cast("a");
+        assert_eq!(lan.targets().len(), 3);
     }
 
     #[test]
