@@ -4366,7 +4366,7 @@ component FolderTreeLine inherits Rectangle {
             border-width: root.node.selected || root.picked ? 1px : 0;
             border-color: root.picked ? Theme.accent : Theme.hairline;
             row-touch := RowPress {
-                key: root.node.id;
+                key: root.node.source + "\n" + root.node.id;
                 mouse-cursor: pointer;
                 tapped => { root.chosen(); }
                 double-tapped => { root.expanded(); }
@@ -4392,7 +4392,7 @@ component FolderTreeLine inherits Rectangle {
                             height: 13px;
                         }
                         fold-touch := RowPress {
-                            key: root.node.id;
+                            key: root.node.source + "\n" + root.node.id;
                             mouse-cursor: pointer;
                             accessible-role: button;
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
@@ -4490,7 +4490,7 @@ component FolderSubLine inherits Rectangle {
         }
     }
     touch := RowPress {
-        key: root.folder.id;
+        key: root.folder.source + "\n" + root.folder.id;
         mouse-cursor: pointer;
         tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
