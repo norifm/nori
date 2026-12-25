@@ -4,25 +4,42 @@
 //! file. A playlist with a key, of byte ranges or of other playlists is refused. Each segment's leading ID3
 //! tag (HLS's timestamp) is left out, so the stream is what a file of them would hold.
 //!
+//! Bytes are counted as segments are read, so a time far ahead has no byte yet. MP4 fragments are entered
+//! there by the playlist's times instead ([`Playlist::enter`]): the stream from a segment on has bytes of
+//! its own, from that many times [`APART`] on. Other segments say no time of their own to check the
+//! playlist's against, and are read from the start.
+//!
 //! Segments are fetched outside any cache ([`ByteSource::open_plain`]): each is a URL of its own, while a
 //! platform's cache keeps one stream per song.
 
 use std::io::{self, Read};
+use std::ops::Range;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::source::{ByteSource, Cancel};
+use crate::fragment::Entry;
+use crate::source::{ByteSource, Cancel, APART};
 
 /// How an HLS playlist starts.
 pub(crate) const MARK: &[u8] = b"#EXTM3U";
 /// The largest playlist read: a few thousand segments.
 pub(crate) const MOST: u64 = 1 << 20;
+/// The largest MP4 header kept.
+const HEAD: usize = 1 << 18;
+/// A segment is entered for a time this far into it: the decoder warms up before the time, and the
+/// playlist's times are rounded.
+const EARLY_US: i64 = 200_000;
 
 /// A media playlist's segments, and the size of each once read.
 pub(crate) struct Playlist {
     segments: Vec<String>,
     sizes: Mutex<Vec<Option<u64>>>,
+    /// When each segment after the MP4 header starts, µs; None without a header or where the times don't
+    /// say (a segment without one, a discontinuity).
+    starts: Option<Vec<i64>>,
+    /// The MP4 header (the first segment), once read.
+    head: Mutex<Option<Arc<[u8]>>>,
 }
 
 impl Playlist {
@@ -30,6 +47,8 @@ impl Playlist {
     pub(crate) fn parse(text: &str, url: &str) -> Result<Playlist, String> {
         let mut segments = Vec::new();
         let mut ends = false;
+        let (mut mapped, mut timed) = (false, true);
+        let (mut starts, mut at_s, mut lasts) = (Vec::new(), 0.0, None);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Some(tag) = line.strip_prefix('#') {
                 if tag.starts_with("EXT-X-STREAM-INF") {
@@ -38,7 +57,10 @@ impl Playlist {
                 if let Some(map) = tag.strip_prefix("EXT-X-MAP:") {
                     let uri = map.strip_prefix("URI=\"").and_then(|u| u.split_once('"')).filter(|(_, rest)| rest.is_empty());
                     match uri {
-                        Some((uri, _)) if segments.is_empty() => segments.push(address(uri, url)),
+                        Some((uri, _)) if segments.is_empty() => {
+                            segments.push(address(uri, url));
+                            mapped = true;
+                        }
                         _ => return Err("HLS requires a single complete MP4 initialization segment".into()),
                     }
                 }
@@ -48,9 +70,16 @@ impl Playlist {
                 if tag.starts_with("EXT-X-KEY") && !tag.contains("METHOD=NONE") {
                     return Err("Encrypted HLS streams are unsupported".into());
                 }
+                if let Some(s) = tag.strip_prefix("EXTINF:") {
+                    lasts = s.split(',').next().and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.0);
+                }
+                timed &= !tag.starts_with("EXT-X-DISCONTINUITY") && !tag.starts_with("EXT-X-GAP");
                 ends |= tag == "EXT-X-ENDLIST" || tag == "EXT-X-PLAYLIST-TYPE:VOD";
             } else {
                 segments.push(address(line, url));
+                starts.push((at_s * 1e6) as i64);
+                timed &= lasts.is_some();
+                at_s += lasts.take().unwrap_or(0.0);
             }
         }
         if !ends {
@@ -60,7 +89,7 @@ impl Playlist {
             return Err("The HLS playlist contains no media segments".into());
         }
         let sizes = Mutex::new(vec![None; segments.len()]);
-        Ok(Playlist { segments, sizes })
+        Ok(Playlist { segments, sizes, starts: (mapped && timed).then_some(starts), head: Mutex::default() })
     }
 
     /// The stream's length, once every segment has been read.
@@ -68,12 +97,36 @@ impl Playlist {
         self.sizes.lock().iter().copied().sum()
     }
 
+    /// Where the stream is entered to hear `ms`, bytes `held` of it at hand: at the last segment that
+    /// starts [`EARLY_US`] before, where its byte is known or else in a stream from it on. None when the
+    /// playlist doesn't tell, and for a segment that comes next anyway: read up to there, the song may
+    /// still be kept and measured whole.
+    pub(crate) fn enter(&self, ms: i64, held: Range<u64>) -> Option<Entry> {
+        let starts = self.starts.as_ref()?;
+        // The header is segment 0, so this many are up to and with it.
+        let k = starts.partition_point(|&us| us <= ms.saturating_mul(1000) - EARLY_US);
+        if k <= 1 {
+            return None;
+        }
+        let known = |from: usize| self.sizes.lock()[from..k].iter().copied().sum::<Option<u64>>().map(|n| from as u64 * APART + n);
+        // Already read, in a stream from an earlier segment on.
+        let run = (held.start / APART) as usize;
+        let here = (1..=k).contains(&run).then(|| known(run)).flatten().filter(|at| (held.start..=held.end).contains(at));
+        let at = match here.or_else(|| known(0)) {
+            Some(at) => at,
+            None if held.start == 0 && k <= self.start_for(held.end).0.max(1) + 1 => return None,
+            None => k as u64 * APART,
+        };
+        Some(Entry { head: self.head.lock().clone(), at, us: starts[k - 1] })
+    }
+
     /// The segment to start at for byte `from`, and the byte it starts at: the last one whose start is
-    /// known at or before `from`.
+    /// known at or before `from`, no earlier than the segment its stream starts with.
     fn start_for(&self, from: u64) -> (usize, u64) {
         let sizes = self.sizes.lock();
-        let mut start = 0;
-        for (k, size) in sizes.iter().enumerate() {
+        let first = ((from / APART) as usize).min(sizes.len());
+        let mut start = first as u64 * APART;
+        for (k, size) in sizes.iter().enumerate().skip(first) {
             match size {
                 Some(s) if start + s <= from => start += s,
                 _ => return (k, start),
@@ -113,12 +166,15 @@ pub(crate) struct Segments {
     read: u64,
     /// Bytes still to pass over before `from`.
     skip: u64,
+    /// The MP4 header as it is read, to keep.
+    head: Option<Vec<u8>>,
 }
 
 impl Segments {
     pub(crate) fn new(bytes: Arc<dyn ByteSource>, playlist: Arc<Playlist>, from: u64, cancel: Cancel, refused: Refused) -> Segments {
         let (segment, start) = playlist.start_for(from);
-        Segments { bytes, playlist, cancel, refused, segment, body: None, read: 0, skip: from - start }
+        let head = (segment == 0 && playlist.starts.is_some()).then(Vec::new);
+        Segments { head, bytes, playlist, cancel, refused, segment, body: None, read: 0, skip: from - start }
     }
 
     fn open(&mut self) -> io::Result<()> {
@@ -139,6 +195,9 @@ impl Segments {
         match sizes[self.segment] {
             Some(size) if size != self.read => return Err(io::Error::other(format!("segment {} changed: {} bytes, {size} before", self.segment, self.read))),
             _ => sizes[self.segment] = Some(self.read),
+        }
+        if let Some(head) = self.head.take() {
+            *self.playlist.head.lock() = Some(head.into());
         }
         self.segment += 1;
         self.body = None;
@@ -161,6 +220,10 @@ impl Read for Segments {
                 continue;
             }
             self.read += n as u64;
+            match &mut self.head {
+                Some(head) if head.len() + n <= HEAD => head.extend_from_slice(&buf[..n]),
+                _ => self.head = None,
+            }
             let passed = self.skip.min(n as u64) as usize;
             self.skip -= passed as u64;
             if passed < n {

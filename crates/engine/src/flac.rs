@@ -8,6 +8,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use symphonia::core::io::MediaSource;
 
+use crate::fragment::Landed;
+
 /// What the song's metadata says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
@@ -86,7 +88,9 @@ pub(crate) fn landed(mut source: Box<dyn MediaSource>, len: u64, from_ms: i64) -
     if let Some(head) = head(&mut *source)? {
         let ts = from_ms as u64 * head.rate as u64 / 1000;
         if let Some((at, _)) = land(&mut *source, &head, len, ts)? {
-            return Ok((Box::new(Landed::new(source, &head, at, len)), Some(ts)));
+            let mut start = b"fLaC\x80\x00\x00\x22".to_vec();
+            start.extend_from_slice(&head.info);
+            return Ok((Box::new(Landed::new(start, source, at)), Some(ts)));
         }
     }
     source.seek(SeekFrom::Start(0))?;
@@ -223,72 +227,6 @@ fn read_up_to(source: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(n)
-}
-
-/// The song from a frame on, read as its stream info and then the frames: symphonia opens it as a song
-/// that starts there.
-pub(crate) struct Landed {
-    start: Vec<u8>,
-    inner: Box<dyn MediaSource>,
-    /// Where the frame is in `inner`, and `inner`'s length.
-    frame: u64,
-    len: u64,
-    pos: u64,
-}
-
-impl Landed {
-    pub(crate) fn new(inner: Box<dyn MediaSource>, head: &Head, frame: u64, len: u64) -> Landed {
-        let mut start = b"fLaC\x80\x00\x00\x22".to_vec();
-        start.extend_from_slice(&head.info);
-        Landed { start, inner, frame, len, pos: 0 }
-    }
-}
-
-impl Read for Landed {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let head = self.start.len() as u64;
-        if self.pos < head {
-            let b = &self.start[self.pos as usize..];
-            let n = b.len().min(buf.len());
-            buf[..n].copy_from_slice(&b[..n]);
-            self.pos += n as u64;
-            if self.pos == head {
-                self.inner.seek(SeekFrom::Start(self.frame))?;
-            }
-            return Ok(n);
-        }
-        let n = self.inner.read(buf)?;
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for Landed {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let len = self.byte_len().expect("known") as i128;
-        let at = match to {
-            SeekFrom::Start(p) => p as i128,
-            SeekFrom::Current(d) => self.pos as i128 + d as i128,
-            SeekFrom::End(d) => len + d as i128,
-        };
-        let at = u64::try_from(at).map_err(|_| io::Error::other("seek before the start"))?;
-        let head = self.start.len() as u64;
-        if at >= head {
-            self.inner.seek(SeekFrom::Start(self.frame + at - head))?;
-        }
-        self.pos = at;
-        Ok(at)
-    }
-}
-
-impl MediaSource for Landed {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.start.len() as u64 + self.len - self.frame)
-    }
 }
 
 #[cfg(test)]

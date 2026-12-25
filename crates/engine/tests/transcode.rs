@@ -109,18 +109,18 @@ impl ByteSource for Media3 {
     }
 }
 
-struct Rig {
-    engine: common::Running,
-    time: Stepper<Pull>,
-    card: Card,
-    events: Arc<Mutex<Vec<Event>>>,
+pub(crate) struct Rig {
+    pub(crate) engine: common::Running,
+    pub(crate) time: Stepper<Pull>,
+    pub(crate) card: Card,
+    pub(crate) events: Arc<Mutex<Vec<Event>>>,
     store: Option<Arc<Store>>,
     _dir: nori_testdir::TempDir,
 }
 
 impl Rig {
     /// `a` then `b` streamed as 192 kbps Opus through `bytes`, kept in a stream cache with `store`.
-    fn new(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual) -> Rig {
+    pub(crate) fn new(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual) -> Rig {
         let dir = nori_testdir::TempDir::new("transcode");
         let (core, client) = common::own_core(&dir, |p| p.wifi = SavedQuality { bit_rate: 192, format: "opus".into() });
         let prefs = core.session.settings.current().unwrap();
@@ -144,7 +144,7 @@ impl Rig {
     }
 
     /// [`Rig::play_a`], doing `then` once a has started.
-    fn play_a_then(&self, from_ms: i64, then: impl FnOnce()) -> f64 {
+    pub(crate) fn play_a_then(&self, from_ms: i64, then: impl FnOnce()) -> f64 {
         let (before, seen) = (self.card.heard.lock().len(), self.events.lock().len());
         self.engine.play_at(0, from_ms);
         let a = |e: &Event| matches!(e, Event::Song { id, .. } if id.id == "a");

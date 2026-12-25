@@ -375,6 +375,10 @@ impl ByteSource for CheckedStream {
         self.bytes.open_cancellable(url, key, from, cancel)
     }
 
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.bytes.enter(url, ms, held)
+    }
+
     fn forget(&self, url: &str) -> bool {
         self.bytes.forget(url)
     }
@@ -452,6 +456,10 @@ impl ByteSource for Resolving {
         self.bytes.whole(url)
     }
 
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.playlist(url)?.enter(ms, held)
+    }
+
     fn forget(&self, url: &str) -> bool {
         self.bytes.forget(url)
     }
@@ -520,17 +528,23 @@ impl Resolving {
         Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default() }
     }
 
+    /// The playlist `address` was lately served as.
+    fn playlist(&self, address: &str) -> Option<Arc<hls::Playlist>> {
+        self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone())
+    }
+
     /// `address` (served at `served`) from byte `from` in one request, or as its segments when it is an
     /// HLS playlist: one whose path ends in `.m3u8`, read outside the cache, or a body from the start that
     /// begins as a playlist does, whose copy the client's cache then drops.
     fn open_whole(&self, address: &str, served: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        let known = self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone());
-        if let Some(playlist) = known {
+        if let Some(playlist) = self.playlist(address) {
             return Ok(self.segments(address, playlist, from, cancel));
         }
         let path = served.split(['?', '#']).next().unwrap_or_default();
         let named = path.ends_with(".m3u8");
-        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, from, cancel) };
+        // A byte of a segment's own is no byte of a file.
+        let asked = if from < crate::source::APART { from } else { 0 };
+        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, asked, cancel) };
         let body = body.inspect_err(|e| {
             if let OpenError::Status(status) = e {
                 nori_core::alog::info(&format!("a resolved stream returned HTTP {status}"));
@@ -544,6 +558,9 @@ impl Resolving {
         let mut head = Vec::with_capacity(hls::MARK.len());
         let mut reader = body.reader;
         reader.by_ref().take(hls::MARK.len() as u64).read_to_end(&mut head).map_err(|e| OpenError::Failed(e.to_string()))?;
+        if head != hls::MARK && from >= crate::source::APART {
+            return Err(OpenError::Refused("The song is no longer an HLS playlist".into()));
+        }
         if head != hls::MARK {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
@@ -573,7 +590,7 @@ impl Resolving {
             playlists.lock().retain(|(a, _)| *a != address);
             refused_reading(&*resolver, &moved, &address);
         });
-        let len = playlist.len();
+        let len = playlist.len().filter(|_| from < crate::source::APART);
         crate::source::Body { start: from, len, reader: Box::new(hls::Segments::new(self.bytes.clone(), playlist, from, cancel.clone(), refused)) }
     }
 
