@@ -381,7 +381,7 @@ void nori_ios_remote_cast_on(int32_t at);
 #define NORI_PAGE_FOLDERS 25
 #define NORI_PAGE_FOLDER 26
 #define NORI_PAGE_RADIO 27
-/// A shelf of songs on Home, whole: its arg Home's list and the shelf's first row in it ("12 40").
+/// A shelf on Home, whole, its songs first: its arg Home's list and the shelf's first row in it ("12 40").
 #define NORI_PAGE_SHELF 31
 /// The decades with songs, and one (`arg` its first year): the iPhone's.
 #define NORI_PAGE_DECADES 28

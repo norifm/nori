@@ -279,6 +279,9 @@ struct Card: View {
     let side: CGFloat
     /// Under its artist's name: only its year is said.
     var dated = false
+    /// On a shelf with prints of other kinds: an artist's name has one line as theirs do, so a shelf keeps its
+    /// height as one scrolls in.
+    var among = false
     @Environment(\.look) private var look
 
     var body: some View {
@@ -294,7 +297,7 @@ struct Card: View {
                 .padding(.bottom, round ? 7 : 8)
                 if round {
                     // Two lines, always: names that start alike are told apart by how they end.
-                    Text(item.title).type(15, most: 24).foregroundStyle(look.text).multilineTextAlignment(.center).lineLimit(2, reservesSpace: true)
+                    Text(item.title).type(15, most: 24).foregroundStyle(look.text).multilineTextAlignment(.center).lineLimit(among ? 1 : 2, reservesSpace: true)
                 } else { Text(item.title).type(14, .medium, most: 23).foregroundStyle(look.text).lineLimit(1) }
                 ItemWords(text: line.isEmpty ? " " : line, external: item.external, size: round ? 13 : 12.5).foregroundStyle(look.soft)
             }

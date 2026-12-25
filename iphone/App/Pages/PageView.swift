@@ -201,7 +201,7 @@ struct PageView<Top: View, Lead: View>: View {
 
     private func drawn(_ sections: [Section], first: Bool, width: CGFloat) -> some View {
         ForEach(Array(sections.enumerated()), id: \.element.anchor) { at, section in
-            if section.key == "artistRow" { ArtistTitle(section: section, open: opensWhole(section, ""), hold: { sheet = .collection($0) }) } else if section.key == "disc" { SectionTitle(text: disc(section), compact: true) } else if section.ofPlugin, section.title.isEmpty { Color.clear.frame(height: Space.row) } else if let words = heading(section) { SectionTitle(text: words, first: first && at == 0, more: opensWhole(section, words)) }
+            if section.key == "artistRow" { ArtistTitle(section: section, open: opensWhole(section, ""), hold: { sheet = .collection($0) }) } else if section.key == "disc" { SectionTitle(text: disc(section), compact: true) } else if section.under { Color.clear.frame(height: Space.row) } else if let words = heading(section) { SectionTitle(text: words, first: first && at == 0, more: opensWhole(section, words)) }
             switch layout(section) {
             case .shelf: shelf(section)
             case .about: about(section)
@@ -323,6 +323,7 @@ struct PageView<Top: View, Lead: View>: View {
             if s.key == "top" { return .top }
         }
         guard s.grid else { return .list }
+        if page.kind == NORI_PAGE_SHELF { return .grid }
         if page.kind == NORI_PAGE_SEARCH { return page.raw["kind"] is String ? .grid : .shelf }
         return PageView.grids.contains(page.kind) ? .grid : .shelf
     }
@@ -378,10 +379,11 @@ struct PageView<Top: View, Lead: View>: View {
     }
 
     private func shelf(_ s: Section) -> some View {
-        let rows = s.key == "artistRow", side: CGFloat = rows ? 112 : page.kind == NORI_PAGE_STARRED ? 120 : 136
+        // Artists alone are small; after albums and playlists they are as wide as those.
+        let rows = s.key == "artistRow", side: CGFloat = rows ? 112 : page.kind == NORI_PAGE_STARRED ? 120 : s.items.first?.kind == "artist" ? 96 : 136
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(Array(s.items.enumerated()), id: \.offset) { _, item in card(item, item.kind == "artist" ? 96 : item.kind == "mix" ? 142 : side, dated: rows) }
+                ForEach(Array(s.items.enumerated()), id: \.offset) { _, item in card(item, item.kind == "mix" ? 142 : side, dated: rows, among: s.items.first?.kind != "artist") }
             }
             .padding(.horizontal, Space.gutter)
             .scrollTargetLayout()
@@ -430,8 +432,8 @@ struct PageView<Top: View, Lead: View>: View {
         nori_ios_play_collection(CollectionMenu.kind(item), item.ref, 0)
     }
 
-    private func card(_ item: Item, _ side: CGFloat, dated: Bool = false) -> some View {
-        Card(item: item, side: side, dated: dated).held(tap: { tapped(item, nil) }, hold: hold(item)).disabled(item.disabled)
+    private func card(_ item: Item, _ side: CGFloat, dated: Bool = false, among: Bool = false) -> some View {
+        Card(item: item, side: side, dated: dated, among: among).held(tap: { tapped(item, nil) }, hold: hold(item)).disabled(item.disabled)
     }
 
     /// A playlist's songs are enough to turn around or look through.
@@ -540,6 +542,8 @@ extension PageView where Lead == EmptyView {
 extension Section {
     /// A part of what a plugin found for a search; only the first of them has its title.
     var ofPlugin: Bool { key == "group" }
+    /// Goes on under the title of the one before it: the rest of what a plugin found, or of a shelf.
+    var under: Bool { (ofPlugin || key == "feed") && title.isEmpty }
     /// What tells a section apart among a page's.
     var anchor: String { raw["id"] as? String ?? "\(key)/\(title)/\(raw["kind"] as? Int ?? -1)/\(raw["artistId"] as? String ?? "")" }
 }

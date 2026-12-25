@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -45,6 +46,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.app.vm.CardItem
+import dev.nori.music.app.vm.cards
 import dev.nori.music.app.vm.HomeViewModel
 import dev.nori.music.ffi.settings.HomeRow
 import dev.nori.music.ffi.library.HomeShape
@@ -165,8 +168,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                 firstSection = false
                 item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, first = first); MixTiles() } }
             }
-            // A source's own shelves (`ProfileRules.feed`) and the plugins', titled as each titles them; each kind
-            // drawn as the library's shelves of that kind are.
+            // A source's own shelves (`ProfileRules.feed`) and the plugins', titled as each titles them.
             // Kept apart by title, not place, so a newer feed moves each shelf to its own place.
             // The library's rows and the sources' own shelves in the order the core weaves them.
             val titled = mutableMapOf<String, Int>()
@@ -180,11 +182,11 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         val f = ui.feed.getOrNull(i) ?: return@forEach
                         val route = "feed-$i"
                         val key = "feed:${f.title}#${titled.merge(f.title, 1, Int::plus)}"
-                        // Its songs as rows, the rest under them as cards.
-                        if (f.songs.isNotEmpty()) songColumns(f.title, f.songs, vm, actions, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, f.title), "$route-songs", "$key-songs", claimFirst())
-                        if (f.albums.isNotEmpty()) shelf(f.title, f.albums, vm, "$route-albums", "$key-albums", claimFirst())
-                        if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", "$key-playlists", claimFirst())
-                        if (f.artists.isNotEmpty()) artistShelf(f.title, f.artists, vm, "$key-artists", claimFirst()) { nav.homeRow("$route-artists", vm.filteredShelf(route)) }
+                        // Its songs as rows, the rest under them as cards, all under one title that opens the whole shelf.
+                        val cards = f.cards()
+                        val songs = f.songs.isNotEmpty()
+                        if (songs) songColumns(f.title, f.songs, vm, actions, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, f.title), route, "$key-songs", claimFirst())
+                        if (cards.isNotEmpty()) cardShelf(f.title.takeUnless { songs }, cards, vm, route, "$key-cards", !songs && claimFirst())
                     }
                     is dev.nori.music.ffi.HomePlace.Row -> {
                         val s = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
@@ -280,6 +282,48 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.shelf(
                 items(albums, key = { it.rowKey }, contentType = { "album" }) { a -> AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, itemMotion()) }
             }
         }
+    }
+}
+
+/** A feed's shelf of [cards] side by side, whatever each is; with no [title], what goes on under the songs above it. */
+private fun androidx.compose.foundation.lazy.LazyListScope.cardShelf(title: String?, cards: List<CardItem>, vm: HomeViewModel, route: String, key: String, first: Boolean) {
+    item(key = key, contentType = "shelf") {
+        val nav = LocalNav.current
+        // Artists alone are small, as on every shelf of them; among prints they are as wide as those.
+        val size = if (cards.first() is CardItem.OfArtist) ARTIST_PRINT else PRINT
+        Column(itemMotion()) {
+            if (title != null) SectionTitle(title, onMore = { nav.homeRow(route, vm.filteredShelf(route)) }, first = first) else Spacer(Modifier.height(Space.row))
+            LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(cards.first().rowKey), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(cards, key = { it.rowKey }, contentType = { it::class }) { FeedCard(it, vm, size, itemMotion()) }
+            }
+        }
+    }
+}
+
+/** What tells a feed's card from the others of its shelf, where an album and an artist may have one id. */
+private val CardItem.rowKey: String get() = when (this) {
+    is CardItem.OfAlbum -> "album ${album.rowKey}"
+    is CardItem.OfPlaylist -> "playlist ${playlist.rowKey}"
+    is CardItem.OfArtist -> "artist ${artist.rowKey}"
+    is CardItem.OfMix, is CardItem.OfFolder -> error("a feed has none")
+}
+
+/** One card of a feed's shelf, [size] across or, with [fill], as wide as its place. */
+@Composable
+private fun FeedCard(card: CardItem, vm: dev.nori.music.app.vm.NoriViewModel, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, fill: Boolean = false) {
+    val nav = LocalNav.current
+    when (card) {
+        is CardItem.OfAlbum -> AlbumCard(card.album, vm.cover(card.album.coverArt, CoverSize.CARD), size, { nav.album(card.album.id, card.album) }, modifier, fill = fill)
+        is CardItem.OfPlaylist -> {
+            val p = card.playlist
+            val menu = LocalCardMenu.current
+            CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), size, { nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { menu(card) }, mark = p.source)
+        }
+        // Among prints its name has their one line, so a shelf keeps its height as it scrolls in.
+        is CardItem.OfArtist ->
+            if (fill) androidx.compose.foundation.layout.BoxWithConstraints(modifier) { ArtistPrint(card.artist, vm, maxWidth, nameLines = 1) }
+            else ArtistPrint(card.artist, vm, size, modifier, nameLines = if (size == ARTIST_PRINT) 2 else 1)
+        is CardItem.OfMix, is CardItem.OfFolder -> Unit
     }
 }
 
@@ -561,6 +605,9 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                         CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
                     }
                 }
+                is dev.nori.music.app.vm.RowEntries.Cards -> PrintGrid(vm::loadMore) {
+                    gridItems(e.cards, key = { it.rowKey }, contentType = { it::class }) { FeedCard(it, vm, PRINT, Modifier.fillMaxWidth(), fill = true) }
+                }
                 // Three across, as Search shows its artists whole.
                 is dev.nori.music.app.vm.RowEntries.Artists -> PrintGrid(vm::loadMore, across = 3) {
                     gridItems(e.artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
@@ -568,6 +615,8 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                     }
                 }
                 is dev.nori.music.app.vm.RowEntries.Songs -> {
+                    val across = if (LocalWide.current) 4 else 2
+                    val cardLines = remember(e.cards, across) { e.cards.chunked(across) }
                     val rows = rememberSongListState(actions)
                     val list = rememberLazyListState()
                     LaunchedEffect(list, e.songs.size) {
@@ -576,6 +625,13 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                     val sealed = rememberSealed(e.songs, actions)
                     LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                         songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = e.origin)
+                        // The rest of a feed's shelf under its songs, as its grid would lay it.
+                        items(cardLines, key = { it.first().rowKey }, contentType = { "cards" }) { line ->
+                            Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = GRID_GAP), horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
+                                line.forEach { FeedCard(it, vm, PRINT, Modifier.weight(1f), fill = true) }
+                                repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
                     }
                 }
             }

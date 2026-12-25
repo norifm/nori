@@ -630,6 +630,10 @@ export struct Shelf {
     // Read (with or without cards): until then the shelf holds its place with plates.
     loaded: bool,
     shape: ShelfShape,
+    // A source's or a plugin's: read whole, its songs take only the rows they fill.
+    fit: bool,
+    // The cards of the shelf before it, whose title they are under.
+    under: bool,
 }
 
 // What one plugin found for the search, under its own title: its songs, then its albums, artists and
@@ -4798,10 +4802,11 @@ component ShelfView inherits VerticalLayout {
     in property <length> least: 176px;
     in property <length> below: 46px;
     out property <length> gap: root.shape == ShelfShape.tiles ? 12px : 22px;
-    // The items in a column, and how far one is below the one before. Tiles keep two rows' room even with one
-    // item (Home's shelves, which fill as they load), unless `fit` (the All page's, read whole).
+    // The items in a column, and how far one is below the one before. Tiles and songs keep all their rows' room
+    // even with fewer items (Home's shelves, which fill as they load), unless `fit` (one read whole).
     in property <bool> fit;
-    out property <int> rows: root.shape == ShelfShape.tiles ? (root.fit && root.count < 2 ? 1 : 2) : root.shape == ShelfShape.songs ? 3 : 1;
+    property <int> most-rows: root.shape == ShelfShape.tiles ? 2 : root.shape == ShelfShape.songs ? 3 : 1;
+    out property <int> rows: root.fit ? clamp(root.count, 1, root.most-rows) : root.most-rows;
     out property <length> drop: root.shape == ShelfShape.tiles ? 72px : 56px;
     // The room it keeps at each side of the page.
     in property <length> pad: 32px;
@@ -4894,8 +4899,10 @@ component ShelfView inherits VerticalLayout {
         flick.content-x = max(root.end, min(0, flick.content-x - by * root.columns * root.step));
         settle.running = true;
     }
+    // The room under it.
+    in property <length> foot: 52px;
     spacing: 14px;
-    padding-bottom: 52px;
+    padding-bottom: root.foot;
     // None for a shelf that goes on under the title of the one before it.
     if root.title != "": HorizontalLayout {
         padding-left: root.pad;
@@ -14477,7 +14484,10 @@ export component AppWindow inherits Window {
                                     from-pad: root.gutter-from;
                                     least: Frame.least;
                                     shape: shelf.shape;
-                                    title: shelf.title;
+                                    fit: shelf.fit;
+                                    title: shelf.under ? "" : shelf.title;
+                                    // Its cards follow close under its songs.
+                                    foot: root.shelves[index + 1].under ? 20px : 52px;
                                     more: root.home-filter == 0 || shelf.loaded;
                                     show-all => { root.shown-shelf = index; root.go(View.shelf); }
                                     count: shelf.cards.length;

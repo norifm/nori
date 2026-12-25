@@ -554,21 +554,21 @@ private fun All(actions: ActionsViewModel, onOpen: (LibrarySection) -> Unit, vm:
 private val ALL_SONGS = dev.nori.music.ffi.model.PageOrigin(OriginKind.SHELF, "library-songs")
 
 /** An artist's portrait on a shelf of the All page: Search's size, so the names under them fit. */
-private val ARTIST_PRINT = 96.dp
+internal val ARTIST_PRINT = 96.dp
 
 /** An artist [size] across: how many albums under the name; it opens its page, a long press its menu. */
 @Composable
-internal fun ArtistPrint(a: Artist, vm: dev.nori.music.app.vm.NoriViewModel, size: Dp, modifier: Modifier = Modifier) {
+internal fun ArtistPrint(a: Artist, vm: dev.nori.music.app.vm.NoriViewModel, size: Dp, modifier: Modifier = Modifier, nameLines: Int = 2) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
     ArtistCard(
         a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
         onClick = { nav.artist(a.id, a) }, modifier = modifier, remote = a.isExternal,
-        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source,
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source, nameLines = nameLines,
     )
 }
 
-/** A shelf of artists (the All page's, a feed's), round as everywhere. */
+/** A shelf of artists (the All page's), round as everywhere. */
 internal fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
     title: String, artists: List<Artist>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
 ) {
