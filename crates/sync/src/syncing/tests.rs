@@ -1776,6 +1776,22 @@ fn remove_device_rekeys_both_running_sessions_over_the_wire() {
 }
 
 #[test]
+fn a_device_away_during_an_unpairing_hears_of_it_over_the_wire_when_it_is_back() {
+    let hub = Hub::new(NOW);
+    let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
+    let mac = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&pixel, &mac);
+    mac.set_sync(false);
+    settle(&[&pixel, &mac]);
+    pixel.syncing.reset();
+    settle(&[&pixel, &mac]);
+    mac.set_sync(true);
+    settle(&[&pixel, &mac]);
+    assert!(mac.syncing.devices().is_empty());
+    assert_eq!(mac.names(), ["Home"], "the profiles stay");
+}
+
+#[test]
 fn deleting_a_profile_while_unpaired_cannot_remove_it_from_the_group_on_rejoining() {
     let hub = Hub::new(NOW);
     let music = navidrome("a", "https://music.example");
