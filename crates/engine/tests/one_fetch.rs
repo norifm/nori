@@ -107,6 +107,11 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str, ids: &[&str]) -> Rig {
+        Rig::made(name, ids, true)
+    }
+
+    /// `measures`: songs on the device are measured and listened to, too. Not so on the web.
+    fn made(name: &str, ids: &[&str], measures: bool) -> Rig {
         let dir = nori_testdir::TempDir::new(name);
         let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
         let prefs = core.session.settings.current().unwrap();
@@ -127,7 +132,8 @@ impl Rig {
         let analyses = Analyses::of(client.clone());
         let measurer = Measurer::new(analyses.clone(), store.clone());
         let library = CoreLibrary { client: client.clone(), bytes: net.clone(), store: Some(store.clone()), analyses: analyses.clone() };
-        let app = CoreApp::new(core.session.clone(), analyses.clone()).measuring(measurer.clone());
+        let app = CoreApp::new(core.session.clone(), analyses.clone());
+        let app = if measures { app.measuring(measurer.clone()) } else { app };
         let card = Card::new();
         let clock = Virtual::default();
         let engine = common::Running(Engine::start_on(library, app, CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 256, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), |_| {}));
@@ -219,7 +225,7 @@ fn skip_resumes_fetch_ahead() {
 #[test]
 fn a_reader_elsewhere_is_handed_the_ends() {
     use nori_core::automix::beats::{needs_end, EndRead, MixEnd};
-    let rig = Rig::new("reader-elsewhere", &["r1", "r2", "r3"]);
+    let rig = Rig::made("reader-elsewhere", &["r1", "r2", "r3"], false);
     let handed = Arc::new(Mutex::new(HashMap::new()));
     let to = handed.clone();
     rig.analyses.read_ends_by(Box::new(move |id, ends| {
