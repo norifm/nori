@@ -6,6 +6,7 @@ for how the crates work together and [where to change things](../docs/developers
 | crate | Responsibility |
 |---|---|
 | player | Decoding, effects, transitions, AutoMix including the optional beat model, queue order and audio policy without I/O |
+| beat-model | The beat model's weights, apart from the player so its edits don't copy them |
 | engine | Playback thread, sources, demux, output ring, offload and stream cache |
 | core | Per-profile Core, Subsonic client and providers |
 | host | Shared sessions, queue persistence, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
