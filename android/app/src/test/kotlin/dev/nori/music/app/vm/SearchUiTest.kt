@@ -37,7 +37,7 @@ class SearchUiTest {
 
     @Test
     fun anAnswerMadeBeforeAKindWasPickedDoesNotUndoIt() {
-        val answer = SearchView("a", "a", SearchShown.Asking(null), libraryOnly = false, libraryOffered = false, listOf(SearchKind.ALBUMS), null, SearchLayout(null, emptyList()), emptyList(), null, turn = 1u)
+        val answer = SearchView("a", "a", SearchShown.Asking(null), libraryOnly = false, libraryOffered = false, listOf(SearchKind.ALBUMS), null, SearchLayout(null, emptyList()), emptyList(), null, emptyList(), turn = 1u)
         val picked = SearchUi(query = "a").with(answer.copy(kind = SearchKind.ALBUMS, turn = 2u))
         assertEquals(picked, picked.with(answer))
         assertEquals(null, picked.with(answer.copy(turn = 3u)).kind)

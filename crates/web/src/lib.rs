@@ -1932,6 +1932,28 @@ impl Nori {
         Ok(nori_plugin_index::package::checked(&pack, &listed).err().map(|r| format!("{r:?}")).unwrap_or_default())
     }
 
+    /// What the plugins fill of Home and Search now, as JSON (`companions::Slots`): said whenever that, or a row
+    /// of one that fills Home, changes. The search shown without the groups that went, as `search_typed` gives
+    /// it; null when it stays.
+    pub fn plugin_slots(&self, slots: String) -> Result<String, JsValue> {
+        self.companions.fill(serde_json::from_str(&slots).map_err(error)?);
+        let without = self.client().and_then(|client| Some(pages::search_view(&client, self.search.plugins_changed(client.clone())?)));
+        Ok(without.unwrap_or_else(|| "null".into()))
+    }
+
+    /// What a plugin found for call `id` (`pluginAsk`), `[[kind, id]]` as JSON; null when its call failed.
+    pub fn plugin_items(&self, id: u32, items: String) -> Result<(), JsValue> {
+        self.companions.found(id, companions::items(&items).map_err(error)?);
+        Ok(())
+    }
+
+    /// The plugins' shelves on Home, in their places among its rows (`pages::HomeFeed`): as kept, then again
+    /// each time a plugin brings another.
+    pub async fn home_feed_showing(&self, shown: js_sys::Function) -> Result<String, JsValue> {
+        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        pages::home_feed(&client, shown).await
+    }
+
     /// The addresses `server` among a plugin's hosts reaches: the open profile's (`settings::server_urls`).
     pub fn plugin_server_urls(&self) -> Vec<String> {
         let prefs = self.app.settings.current().unwrap_or_default();
@@ -2140,28 +2162,6 @@ impl Nori {
             }
         }
         true
-    }
-
-    /// What the plugins fill of Home and Search now, as JSON (`companions::Slots`): said whenever that, or a row
-    /// of one that fills Home, changes. The search shown without the groups that went, as `search_typed` gives
-    /// it; null when it stays.
-    pub fn plugin_slots(&self, slots: String) -> Result<String, JsValue> {
-        self.companions.fill(serde_json::from_str(&slots).map_err(error)?);
-        let without = self.client().and_then(|client| Some(pages::search_view(&client, self.search.plugins_changed(client.clone())?)));
-        Ok(without.unwrap_or_else(|| "null".into()))
-    }
-
-    /// What a plugin found for call `id` (`pluginAsk`), `[[kind, id]]` as JSON; null when its call failed.
-    pub fn plugin_items(&self, id: u32, items: String) -> Result<(), JsValue> {
-        self.companions.found(id, companions::items(&items).map_err(error)?);
-        Ok(())
-    }
-
-    /// The plugins' shelves on Home, in their places among its rows (`pages::HomeFeed`): as kept, then again
-    /// each time a plugin brings another.
-    pub async fn home_feed_showing(&self, shown: js_sys::Function) -> Result<String, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        pages::home_feed(&client, shown).await
     }
 
     /// What the plugins on override: `[[key, value]]`, as text.
