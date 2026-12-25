@@ -600,7 +600,7 @@ impl Session {
             Req::Sync => send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
-                let covers_bytes = self.covers.as_ref().and_then(|l| l.disk().map(|d| d.bytes())).unwrap_or(0);
+                let covers_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
                 nori_host::spawn("nori-read", move || {
                     // What this computer knows shows at once; the server's part once it answers.
                     let known = facts(&core, &client, store.as_deref(), &db, covers_bytes);
