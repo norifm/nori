@@ -997,10 +997,11 @@ each change to a manifest or `Cargo.lock` would otherwise leave another copy of 
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
-The `iphone` and `macos-widgets` jobs leave a record named after the contents of every file that selects them
-(`tools/ci_checks.py`). A push or pull request with the same files skips the job for a week, so a merge doesn't
-repeat what its pull request built. Master still builds the iPhone app at least daily while it changes, to keep its
-cache fresh. Start Checks by hand to run every job.
+GitHub has few Macs, so pushes and pull requests don't run the `iphone` job. The nightly and release builds
+build the iPhone app; start Checks by hand on a branch to build it there. The `macos-widgets` job leaves a record
+named after the contents of every file that selects it (`tools/ci_checks.py`). A push or pull request with the same
+files skips the job for a week, so a merge doesn't repeat what its pull request built. Checks started by hand run
+every job.
 
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
 the caches from master.
