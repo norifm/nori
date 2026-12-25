@@ -27,6 +27,7 @@
 "%1$ds" = "Lata %1$d";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@ Zajmie to %@ i zużywa dużo baterii, więc najlepiej podczas ładowania. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.";
+"%@ It takes %@. Otherwise each is analyzed when it plays." = "%@ Zajmie to %@. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.";
 "%@ Key set." = "%@ Klucz zapisany.";
 "%@ Trying again at %@." = "%@ Ponowna próba o %@.";
 "%@ ended the Jam" = "%@ kończy sesję Jam";

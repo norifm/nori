@@ -74,8 +74,9 @@ pub const REPORT_CURVE: i32 = 22;
 pub const REPORT_STARRED: i32 = 23;
 /// A song waits for the network (`flag` 1), tried again by itself, or no longer (`flag` 0).
 pub const REPORT_WAITING: i32 = 24;
-/// Downloaded songs offered an analysis: [`Report::index`] of them, about [`Report::ms`] minutes; `flag` 1
-/// when an update changed the analysis, 0 when AutoMix was turned on. `nori_ios_analyse_downloads` is the yes.
+/// Downloaded songs offered an analysis: [`Report::index`] of them, about [`Report::ms`] minutes; `flag` bit 1
+/// when an update changed the analysis (else AutoMix was turned on), bit 2 when it uses a lot of battery.
+/// `nori_ios_analyse_downloads` is the yes.
 pub const REPORT_ANALYSIS_OFFER: i32 = 26;
 /// The support service answered (`nori_ios_support_give`, `_refresh`, `_manage`): `flag` is a `SUPPORT_*`
 /// (crates/ios/src/support.rs), `text` the page to open or why not, `index` 1 when a monthly payment runs in
@@ -287,7 +288,7 @@ fn pack(said: Said) -> Packed {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;
             p.ms = o.minutes.into();
-            p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed);
+            p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed) | i32::from(o.heavy) << 1;
         }
         Said::DownloadAsk(_) | Said::DownloadMobile(_) => {
             let mobile = matches!(said, Said::DownloadMobile(_));

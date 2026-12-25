@@ -13174,6 +13174,7 @@ export component AppWindow inherits Window {
     in property <string> analysis-title;
     in property <string> analysis-why;
     in property <string> analysis-time;
+    in property <bool> analysis-heavy;
     callback analyse-downloads();
     in-out property <bool> download-location-open;
     in property <bool> download-location-moving;
@@ -19981,8 +19982,9 @@ export component AppWindow inherits Window {
                 InfoLine {
                     label: L10n.t("Time");
                     value: root.analysis-time;
+                    divider: root.analysis-heavy;
                 }
-                InfoLine {
+                if root.analysis-heavy: InfoLine {
                     label: L10n.t("Battery");
                     value: L10n.t("A lot. Best while charging");
                     divider: false;

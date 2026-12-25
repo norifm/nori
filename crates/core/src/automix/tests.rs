@@ -98,7 +98,7 @@ fn downloads_are_offered_an_analysis_when_automix_turns_on_and_once_per_version(
     core.download_settle(vec![ItemKey::own("a")], vec![true]).unwrap();
     assert_eq!(core.analysis_offer_on_switch(Smooth, Dj), None, "the styles share one analysis");
     assert_eq!(core.analysis_offer_on_switch(Dj, Off), None);
-    assert_eq!(core.analysis_offer_on_switch(Off, Smooth).map(|o| (o.songs, o.reason)), Some((1, AnalysisReason::TurnedOn)));
+    assert_eq!(core.analysis_offer_on_switch(Off, Smooth).map(|o| (o.songs, o.reason, o.heavy)), Some((1, AnalysisReason::TurnedOn, false)));
     assert_eq!(core.analysis_offer_at_start(), None, "AutoMix off: nothing to offer");
     let mut p = settings.current().unwrap();
     p.auto_mix = Smooth;
