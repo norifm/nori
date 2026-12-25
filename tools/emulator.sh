@@ -19,9 +19,11 @@ mkdir -p "$here/../build/emulators"
 # there (SIGSEGV in RenderThread), and so does its GL path when an app draws certain screens (the player
 # on its side), unless apps draw through Vulkan (set after boot below).
 if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else graphics=(-gpu swiftshader_indirect); fi
+# Both the emulator and its idle watcher append to the log.
+: > "$here/../build/emulators/$serial.log"
 nohup "$sdk/emulator/emulator" \
   -avd "$avd" -port "$port" "${graphics[@]}" -no-window -no-audio -no-boot-anim \
-  -no-snapshot-save > "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
+  -no-snapshot-save >> "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 deadline=$((SECONDS + ${NORI_EMULATOR_BOOT_TIMEOUT:-120}))
@@ -37,4 +39,10 @@ trap - EXIT
 adb -s "$serial" shell settings put global hide_error_dialogs 1
 # Read by each app process as it starts; gone after a reboot, which only this script does.
 [ "$(uname)" = Darwin ] || adb -s "$serial" shell setprop debug.hwui.renderer skiavk
+# Give the memory back once nobody uses it. A check holds the device's lease, so a long one is never cut short.
+idle="${NORI_EMULATOR_IDLE_MINUTES:-120}"
+if [ "$idle" != 0 ]; then
+  nohup python3 "$here/emulator-idle.py" "$serial" "$pid" "$idle" \
+    >> "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
+fi
 echo "$serial ready ($avd)"
