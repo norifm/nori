@@ -99,7 +99,7 @@ pub(super) fn mean_over(bars: &[BarProfile], from: f64, to: f64, f: fn(&BarProfi
         total += f(bar);
         count += 1;
     }
-    (count > 0).then(|| total / count as f32)
+    (count > 0).then_some(total / count as f32)
 }
 
 /// A bar with no beat in it, audible.
