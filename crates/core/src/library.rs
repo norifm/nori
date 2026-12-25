@@ -26,8 +26,16 @@ const PICKER_WAIT: nori_time::Duration = nori_time::Duration::from_millis(1_500)
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// A screen read: shows the cached page, then (unless fresh) the server's if it differs. Failure is an
-    /// error only when nothing was cached.
+    /// error only when nothing was cached. While a star is on its way, the kept favourites stand: a client
+    /// that reads through here reads them again once [`Client::star_in`] is done, as Android does. The
+    /// clients on [`Client::read_each`] read only as the marks move, so theirs asks the server then.
     pub async fn read_cached(&self, read: Read, shown: Arc<dyn PageShown>) -> NetResult<()> {
+        if self.star_on_its_way(&read)? {
+            if let Some(page) = self.read_kept(read.clone())? {
+                shown.show(page);
+                return Ok(());
+            }
+        }
         self.read_each(read, |p| shown.show(p)).await
     }
 
@@ -95,20 +103,11 @@ impl Client {
 impl Client {
 
     /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read. A
-    /// group's are its members', each one's kept page merged.
+    /// group's are its members', each one's kept page merged. They count as fresh while a star is on its
+    /// way, for a client that hands them again after it ([`Client::read_cached`]).
     pub fn mix_favourites_stored(&self) -> NetResult<FavouritesHanded> {
-        let stored = match self.others_for(&Read::StarredItems).is_empty() {
-            true => self.read_stored(Read::StarredItems)?,
-            false => crate::cache_policy::Stored { page: self.read_kept(Read::StarredItems)?, digest: None, fresh: false },
-        };
-        let handed = match stored.page {
-            Some(Page::StarredPage { v }) => {
-                self.core.mix_favourites(v.songs);
-                true
-            }
-            _ => false,
-        };
-        Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
+        let handed = self.mix_favourites_kept()?;
+        Ok(FavouritesHanded { fresh: handed.fresh || handed.handed && self.star_on_its_way(&Read::StarredItems)?, ..handed })
     }
 
     /// Hands the server's starred songs to the mixes if they differ from `stored_digest`; true if so. A
@@ -202,6 +201,22 @@ impl Client {
 }
 
 impl Client {
+    /// [`Client::mix_favourites_stored`], fresh by the page's age alone.
+    pub fn mix_favourites_kept(&self) -> NetResult<FavouritesHanded> {
+        let stored = match self.others_for(&Read::StarredItems).is_empty() {
+            true => self.read_stored(Read::StarredItems)?,
+            false => crate::cache_policy::Stored { page: self.read_kept(Read::StarredItems)?, digest: None, fresh: false },
+        };
+        let handed = match stored.page {
+            Some(Page::StarredPage { v }) => {
+                self.core.mix_favourites(v.songs);
+                true
+            }
+            _ => false,
+        };
+        Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
+    }
+
     /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
     pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey) {
         let remote = self.core.remote.lock().upgrade();
@@ -217,6 +232,7 @@ impl Client {
     /// restores the previous mark and returns the error.
     pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: impl Fn()) -> NetResult<()> {
         let previous = self.core.stars.lock().insert(kind, id.clone(), on);
+        let on_its_way = OnItsWay::new(&self.core.starring);
         marked();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
@@ -237,6 +253,8 @@ impl Client {
                 sent => sent,
             }
         };
+        // What `marked` is told from here on is to be read from the source.
+        drop(on_its_way);
         if sent.is_err() {
             self.core.stars.lock().restore(kind, id.clone(), on, previous);
             marked();
@@ -442,6 +460,22 @@ impl Client {
     }
 }
 
+/// Counts a star write until it ends, also one given up halfway.
+struct OnItsWay<'a>(&'a std::sync::atomic::AtomicU32);
+
+impl<'a> OnItsWay<'a> {
+    fn new(count: &'a std::sync::atomic::AtomicU32) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for OnItsWay<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Receives each page of [`Client::read_cached`].
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait PageShown: Send + Sync {
@@ -615,8 +649,8 @@ impl Client {
     /// those by year.
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
-        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear, .. }) && !self.core.index_dated();
+        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear | AlbumSort::NewReleases, genre: None, .. } = read else { return Ok(None) };
+        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear | AlbumSort::NewReleases, .. }) && !self.core.index_dated();
         if undated || !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
             return Ok(None);
         }
@@ -665,7 +699,7 @@ impl Client {
             shown();
             return Ok(());
         }
-        let stored = self.mix_favourites_stored()?;
+        let stored = self.mix_favourites_kept()?;
         let had = stored.fresh || matches!(self.core.mix_page(id), MixLookup::Ready { sheet } if stored.handed && !sheet.songs.is_empty());
         if had {
             shown();

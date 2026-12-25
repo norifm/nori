@@ -178,6 +178,9 @@ item_cols! {
 /// Where album row `i` goes in a list by year: `Album::year_day` in SQL.
 pub const ALBUM_YEAR_DAY: &str = "CASE i.year WHEN i.original_release_date/10000 THEN i.original_release_date WHEN i.release_date/10000 THEN i.release_date ELSE i.year*10000 END";
 
+/// When album row `i` first came out: `Album::released_day` in SQL.
+pub const ALBUM_RELEASED_DAY: &str = "CASE WHEN i.original_release_date > 0 THEN CASE WHEN i.release_date > 0 AND i.original_release_date/10000 = i.release_date/10000 AND i.original_release_date%10000 = 0 THEN i.release_date WHEN i.release_date > 0 AND i.original_release_date/100 = i.release_date/100 AND i.original_release_date%100 = 0 THEN i.release_date ELSE i.original_release_date END WHEN i.release_date > 0 THEN i.release_date ELSE i.year*10000 END";
+
 const UNIT: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
 

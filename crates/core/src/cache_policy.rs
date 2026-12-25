@@ -177,6 +177,13 @@ pub(crate) fn this_year() -> i32 {
     nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
+/// Today's local civil date as a [`crate::ReleaseDate::number`] (`YYYYMMDD`).
+pub(crate) fn today_number() -> i64 {
+    let now = crate::db::now_ms();
+    let (y, m, d, _) = nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000);
+    y * 10_000 + m * 100 + d
+}
+
 /// The last local midnight at `now_ms`, the local clock `offset_s` seconds ahead of UTC.
 fn local_midnight(now_ms: i64, offset_s: i64) -> i64 {
     now_ms - (now_ms + offset_s * 1000).rem_euclid(DAY)
@@ -189,6 +196,8 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
     let by_year = |from: i32, to: i32, size: i32, offset: i32| format!("page:albums/byYear/{from}/{to}/{size}/{offset}");
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => (by_year(this_year(), 0, *size, *offset), BROWSE),
+        // Without the day: yesterday's page still shows until the server answers, offline too.
+        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/{}/{size}/{offset}", AlbumSort::NewReleases.name()), BROWSE),
         Read::AlbumList { kind, size, offset, genre } => {
             let window = if *kind == AlbumSort::Random { UNTIL_REFRESH } else { BROWSE };
             (format!("page:albums/{}/{size}/{offset}{}", kind.api(), genre.as_ref().map(|g| format!("/{g}")).unwrap_or_default()), window)
@@ -323,6 +332,8 @@ impl Client {
             Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
             // A saved playlist is in the account's library list, as nothing else is.
             Starrable::Playlist => &["page:starred", "page:playlist/", "page:playlists"],
+            // Which albums are starred stays as it was.
+            Starrable::Song => &["page:starred", "page:album/", "page:artist/", "page:playlist/"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -1003,6 +1014,25 @@ impl Client {
         Ok(st.query_row([&k], |r| r.get(0)).optional()?)
     }
 
+    /// Whether `read` lists favourites that a star on its way changes, here or in a source of the group,
+    /// with a page kept of each source: with the marks over it, that shows more than the server knows yet.
+    pub(crate) fn star_on_its_way(&self, read: &Read) -> NetResult<bool> {
+        if !matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+            return Ok(false);
+        }
+        let others = self.others_for(read);
+        let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
+        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+            return Ok(false);
+        }
+        for c in sources() {
+            if c.kept_at(read)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own
     /// window).
     fn stored(&self, read: Read, within_ms: Option<i64>) -> NetResult<Stored> {
@@ -1555,6 +1585,10 @@ mod tests {
         let after = this_year();
         let asked_for = |year: i32| fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7"));
         assert!(asked_for(before) || asked_for(after), "the year as the request was made: {}", fake.asked()[1]);
+
+        // One page of new releases is kept, not one a day: the last stands past midnight, offline too.
+        let (key, _) = kept_as(&Read::AlbumList { kind: crate::browse::AlbumSort::NewReleases, size: 20, offset: 0, genre: None }).unwrap();
+        assert_eq!(key, "page:albums/newReleases/20/0");
 
         // A page of every song, as a profile without the offline index lists them.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);

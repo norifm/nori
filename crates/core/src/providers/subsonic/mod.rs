@@ -12,7 +12,7 @@ pub(crate) mod wire;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy};
-use crate::browse::{profile_rules, ProfileRules};
+use crate::browse::{profile_rules, AlbumSort, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
@@ -137,6 +137,16 @@ impl Provider for Subsonic {
     fn parse(&self, client: &Client, read: &Read, raw: &[u8]) -> NetResult<Page> {
         Ok(match reads::page(client, read, raw)? {
             Page::Stations { v } => Page::Stations { v: client.core.with_logos(v) },
+            // The server orders by the year of this release: a reissue would lead, and hold back what follows
+            // it where sources merge. What is not out yet goes last, as a page left short would end the list.
+            Page::Albums { mut v } if matches!(read, Read::AlbumList { kind: AlbumSort::NewReleases, .. }) => {
+                let today = crate::cache_policy::today_number();
+                v.sort_by_cached_key(|a| {
+                    let day = a.released_day();
+                    (day > today, std::cmp::Reverse((day, a.created.clone())))
+                });
+                Page::Albums { v }
+            }
             page => page,
         })
     }
