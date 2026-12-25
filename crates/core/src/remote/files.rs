@@ -416,6 +416,10 @@ impl Remote {
     #[cfg(not(target_arch = "wasm32"))]
     fn read_files(self: &Arc<Self>, asked: &Option<String>, request: &Request) -> Option<Vec<u8>> {
         let owner = self.owner_of(asked, &request.member)?;
+        // Not held up here: the reader asks through the group next, which waits for the songs.
+        if matches!(request.ask, Ask::Page(_)) && self.beside_waits(&owner) {
+            return None;
+        }
         match &request.ask {
             Ask::Write(write) => {
                 let taken = block_on(self.take_write(&owner, write.clone()));

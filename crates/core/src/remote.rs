@@ -1068,6 +1068,15 @@ impl Change {
     }
 }
 
+/// The queue in this device's own player while it shows another's.
+struct OwnQueue {
+    /// In list order.
+    songs: Vec<crate::ItemKey>,
+    /// The order it plays in, while shuffled.
+    order: Option<Vec<u32>>,
+    marks: nori_model::QueueMarks,
+}
+
 /// The id of the song `state` is at.
 fn song_at(state: &DeviceState) -> Option<&str> {
     state.entries.iter().find(|e| Some(e.index) == state.index).map(|e| e.id.as_str())
@@ -1103,12 +1112,34 @@ impl Mirrored {
     /// Its queue as shown at `now`, for this device's player to hold paused once it is gone: the songs in
     /// list order, or the ones known around the song playing. None while it has no song, or has not said
     /// it plays what this device handed it: that queue is still in the player here.
-    fn left(&mut self, now: i64) -> Option<Op> {
+    ///
+    /// `own` is the queue in the player here. While the device's is only known in part and what is known
+    /// is that one, as after it was handed over, that one goes on whole.
+    fn left(&mut self, now: i64, own: impl FnOnce() -> OwnQueue) -> Option<Op> {
         if matches!(self.known, Known::Handed) || self.foreseen.iter().any(|f| matches!(f.change, Change::Handed { .. })) {
             return None;
         }
         let (view, rows) = self.view(String::new(), DeviceKind::default(), None)?;
         let playing = view.at?;
+        if (rows.len() as u32) < view.len {
+            let own = own();
+            let at = rows[playing as usize].index;
+            if own.songs.len() == view.len as usize && rows.iter().all(|r| own.songs.get(r.index as usize).is_some_and(|k| k.id == r.song.id && k.source == r.song.source)) {
+                return Some(Op::Replace {
+                    songs: own.songs.into_iter().map(Song::only_key).collect(),
+                    index: at,
+                    position_ms: view.position_at(now),
+                    play: false,
+                    order: own.order.filter(|_| view.shuffle),
+                    shuffle: view.shuffle,
+                    repeat: view.repeat,
+                    transfer: None,
+                    listen: None,
+                    mix: None,
+                    marks: Some(own.marks),
+                });
+            }
+        }
         let mut listed: Vec<usize> = (0..rows.len()).collect();
         listed.sort_unstable_by_key(|&row| rows[row].index);
         let mut order = vec![0; rows.len()];
@@ -5137,7 +5168,7 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(id) = i.active.mirror().map(|m| m.id.clone()) else { return };
             if !i.listed(&id) {
-                let left = i.active.mirror_mut().and_then(|m| m.left(self.now()));
+                let left = i.active.mirror_mut().and_then(|m| m.left(self.now(), || self.own_queue()));
                 i.mirror_went();
                 drop(i);
                 self.retime();
@@ -5211,8 +5242,19 @@ impl Remote {
 
     /// The device mirrored went, and nothing else plays: the queue it showed stays in this device's player,
     /// paused, unless its songs cannot play without that device.
-    fn keep_left(&self, left: Op) {
-        let Op::Replace { songs, .. } = &left else { return };
+    fn keep_left(&self, mut left: Op) {
+        let Op::Replace { songs, .. } = &mut left else { return };
+        // The device only said what a screen shows of them: what is known of a song here says more.
+        let session = &self.client.core.session;
+        for song in songs.iter_mut() {
+            if let Some(known) = session.song(&song.key()) {
+                *song = known;
+            }
+        }
+        // A station plays by its address, which only the device that is gone had.
+        if songs.iter().any(|s| crate::is_radio(&s.id) && s.path.is_none()) {
+            return;
+        }
         {
             let mut i = self.inner.lock();
             if i.stopped || i.playing.playing || i.jams() || i.joined().is_some() || !matches!(i.active, Active::Here { .. }) || !self.plays_alone(songs) {
@@ -5222,6 +5264,12 @@ impl Remote {
             i.handed_to = None;
         }
         self.player.apply(left);
+    }
+
+    fn own_queue(&self) -> OwnQueue {
+        let session = &self.client.core.session;
+        let (songs, order) = session.playlist(|p| (p.ids().to_vec(), p.lit().then(|| p.play_order().map(|i| i as u32).collect())));
+        OwnQueue { songs, order, marks: session.marks() }
     }
 
     /// Whether every one of `songs` opens here with no other device's help: none is a paired device's file,
@@ -7516,6 +7564,33 @@ mod tests {
         m.heard(&DeviceState { seq: 6, rev: 5, len: 400, index: Some(0), entries: entries(&other, 0..41), ..edited }, 0, "me", None);
         let new = view(&mut m);
         assert_eq!((new.rows.len(), new.rev, new.rows[0].song.id.as_str()), (41, 5, "s1000"));
+    }
+
+    /// A device that goes before its queue was read whole leaves the one in the player here, where it is the
+    /// same queue: the songs known of it are only those around the one playing.
+    #[test]
+    fn a_device_gone_before_its_queue_was_read_leaves_the_same_queue_here_whole() {
+        let ids = |of: std::ops::Range<u32>| of.map(|n| crate::ItemKey::own(format!("s{n}"))).collect::<Vec<_>>();
+        let order: Vec<u32> = (0..300).rev().collect();
+        let own = |songs| OwnQueue { songs, order: Some(order.clone()), marks: nori_model::QueueMarks { queued: vec![7], ..Default::default() } };
+        for shuffle in [false, true] {
+            let entries = (100..151).map(|turn| {
+                let index = if shuffle { 299 - turn } else { turn };
+                Entry { index, turn, id: format!("s{index}"), title: "Shown".into(), ..Default::default() }
+            }).collect::<Vec<_>>();
+            let state = DeviceState { instance: Some(7), seq: 1, index: Some(entries[10].index), rev: 3, len: 300, shuffle, position_ms: 9_000, entries: entries.clone(), ..Default::default() };
+            let left = |songs| {
+                let mut m = Mirrored::new("desk".into(), 0);
+                m.heard(&state, 0, "me", None);
+                let Some(Op::Replace { songs, index, position_ms, play, order, marks, .. }) = m.left(0, || own(songs)) else { panic!("nothing left") };
+                (songs.into_iter().map(|s| s.key()).collect::<Vec<_>>(), index, position_ms, play, order, marks.unwrap_or_default().queued)
+            };
+            assert_eq!(left(ids(0..300)), (ids(0..300), entries[10].index, 9_000, false, shuffle.then(|| order.clone()), vec![7]));
+            // Another queue here: the songs known of the one shown.
+            let (songs, _, _, _, _, queued) = left(ids(1..301));
+            assert_eq!((songs.len(), queued.len()), (51, 0));
+            assert_eq!(left(ids(0..299)).0.len(), 51);
+        }
     }
 
     /// The rows from before a device went show again only once it says they are still its queue's.

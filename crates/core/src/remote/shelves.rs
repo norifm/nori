@@ -114,13 +114,24 @@ impl Remote {
         Some(client)
     }
 
-    /// Waits for the first look through a library opened for a reader that has no songs yet: answered
-    /// before, it would read as empty.
+    /// The first look through a library opened for a reader, while it runs and there are no songs yet:
+    /// answered before its end, the library would read as empty.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn first_look(&self, owner: &Arc<Client>) -> Option<(Arc<nori_tasks::Notify>, Arc<std::sync::atomic::AtomicBool>)> {
+        let (scanned, ready) = self.shelves.lock().open.values().find(|s| Arc::ptr_eq(&s.client, owner)).map(|s| (s.scanned.clone(), s.ready.clone()))?;
+        let runs = !ready.load(std::sync::atomic::Ordering::Acquire) && owner.core.index_size().is_ok_and(|held| held.songs == 0);
+        runs.then_some((scanned, ready))
+    }
+
+    /// Whether [`Remote::beside_scanned`] would wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn beside_waits(&self, owner: &Arc<Client>) -> bool {
+        self.first_look(owner).is_some()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn beside_scanned(&self, owner: &Arc<Client>) {
-        let waits = self.shelves.lock().open.values().find(|s| Arc::ptr_eq(&s.client, owner)).map(|s| (s.scanned.clone(), s.ready.clone()));
-        let Some((scanned, ready)) = waits else { return };
-        if owner.core.index_size().is_ok_and(|held| held.songs == 0) {
+        if let Some((scanned, ready)) = self.first_look(owner) {
             scanned.until(|| ready.load(std::sync::atomic::Ordering::Acquire) || self.inner.lock().stopped).await;
         }
     }
