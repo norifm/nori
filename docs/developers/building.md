@@ -418,9 +418,8 @@ which reloads the page once.
 ### Web image
 
 `.github/workflows/web.yml` publishes `ghcr.io/norifm/nori-web` for `linux/amd64` and `linux/arm64`
-with the tags `latest` and the commit SHA. Each module builds on its own runner (`web/build.sh --module`), and
-the player deploys without waiting for the image. To copy only the static files into another image, build
-`web/Dockerfile` with `--target files`.
+with the tags `latest` and the commit SHA. The player deploys without waiting for the image. To copy
+only the static files into another image, build `web/Dockerfile` with `--target files`.
 
 The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
 files and answers health checks at `/healthz`. See [Web app](https://norifm.com/docs/clients/web/)
