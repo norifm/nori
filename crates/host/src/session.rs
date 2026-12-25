@@ -878,8 +878,9 @@ impl Handle {
             if ok && !rescans {
                 if me.core.any_empty_index() {
                     me.sync();
-                } else {
-                    // The pages read by now may have left a few rows in an index never filled.
+                } else if !cfg!(target_arch = "wasm32") {
+                    // The pages read by now may have left a few rows in an index never filled. A browser's
+                    // page asks itself, as nothing here can sync for it.
                     me.sync_when_due();
                 }
             }
@@ -2075,7 +2076,11 @@ impl Handle {
             self.core.open_source(self.db.to_string_lossy().into_owned(), saved, door, r.cover_net.clone()).map(drop)
         };
         match opened {
-            Ok(()) => self.settle_rules(),
+            Ok(()) => {
+                self.settle_rules();
+                // Another address or account empties the library.
+                self.check();
+            }
             Err(e) => nori_core::alog::info(&format!("a saved profile did not open again: {e}")),
         }
         true
@@ -3171,14 +3176,19 @@ mod tests {
         }
     }
 
-    /// The pages open as a profile's address changes leave a few songs in its emptied index before the
-    /// server answers the check. The rest is still read at once, not as the app next comes into sight.
+    /// A profile saved with another address has its emptied index filled at once, not as the app next comes
+    /// into sight, though the pages open have left a few songs in it before the server answers.
     #[test]
-    fn an_index_with_a_few_songs_from_pages_is_filled_as_the_server_answers() {
-        struct Server;
+    fn a_profile_saved_with_another_address_has_its_index_filled() {
+        /// Its first answer comes after a page's song, put into the index at the path.
+        struct Server(Arc<parking_lot::Mutex<Option<String>>>);
         #[async_trait::async_trait]
         impl Transport for Server {
             async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+                if let Some(path) = self.0.lock().take() {
+                    let mut c = nori_core::db::open(&path, &nori_core::settings::server_db_id("own")).unwrap();
+                    nori_core::db::index(&mut c, &[], &[], &[Song { id: "a".into(), title: "A".into(), ..Default::default() }]).unwrap();
+                }
                 let said = if url.contains("getScanStatus") {
                     r#","scanStatus":{"scanning":false,"count":3,"lastScan":"monday"}"#
                 } else if url.contains("getAlbumList2") {
@@ -3208,8 +3218,9 @@ mod tests {
         let settings = nori_core::settings_store::Settings::new();
         let mut prefs = settings.open(&db_path(dir)).unwrap();
         prefs.remote_control = false;
-        settings.put(prefs);
         let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        (prefs.servers, prefs.active_server_id) = (vec![profile.clone()], "own".into());
+        settings.put(prefs.clone());
         let (told, syncs) = mpsc::channel();
         let told = parking_lot::Mutex::new(told);
         let out: Out = Arc::new(move |said| {
@@ -3217,18 +3228,20 @@ mod tests {
                 let _ = told.lock().send(());
             }
         });
+        let asked = Arc::new(parking_lot::Mutex::new(None));
         let s = Session::open(Open {
-            http: Arc::new(Server),
+            http: Arc::new(Server(asked.clone())),
             out,
-            ..test_open(Arc::new(nori_core::queue::Session::new(settings)), dir, profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))
+            ..test_open(Arc::new(nori_core::queue::Session::new(settings.clone())), dir, profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))
         })
         .unwrap();
-        let mut c = nori_core::db::open(&db_path(dir), &nori_core::settings::server_db_id("own")).unwrap();
-        nori_core::db::index(&mut c, &[], &[], &[Song { id: "a".into(), title: "A".into(), ..Default::default() }]).unwrap();
-        s.check();
+        prefs.servers[0].url = "http://moved.invalid".into();
+        settings.put(prefs);
+        *asked.lock() = Some(db_path(dir));
+        assert!(s.profile_saved("own"));
         // A sync says it starts and that it ended.
         for _ in 0..2 {
-            syncs.recv_timeout(nori_testdir::STUCK).expect("the check syncs");
+            syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
         }
         assert_eq!(s.core.index_size().unwrap().songs, 3);
         s.close();
