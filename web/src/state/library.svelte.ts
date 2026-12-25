@@ -9,13 +9,18 @@ import { ask, ask as call, facts, onSaid } from "../rpc";
 import { route } from "./route.svelte";
 
 class Library {
-  /** Local edits and session changes invalidate the contents of every page. */
+  /** Edits made here and session changes invalidate the contents of every page. */
   edits = $state(0);
 
-  /** Favorites changed elsewhere can also change the contents of a list. A plugin's
-   * Artists and Albums are the account's subscriptions and saved releases. */
+  /** Favorites changed, here or elsewhere. */
+  get marks() {
+    return seals.rev;
+  }
+
+  /** Favorites can also change the contents of a list. A plugin's Artists and Albums are the account's
+   * subscriptions and saved releases. */
   get rev() {
-    return this.edits + seals.rev;
+    return this.edits + this.marks;
   }
 
   /** Another profile opened: no page shows what it read before. */
@@ -24,7 +29,8 @@ class Library {
   /** Asks the server for a change (`{ kind, ... }`, crates/web pages.rs `Change`). */
   async change(c: Record<string, unknown>) {
     await ask("change", JSON.stringify(c));
-    this.edits++;
+    if (c.kind === "star") seals.rev++;
+    else this.edits++;
   }
 
   /** The profile changed under the pages (a jam joined or left, another profile opened). */
@@ -54,7 +60,7 @@ export async function syncImports() {
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
 rpc.onPlayerUp(() => !document.hidden && void syncImports());
 
-/** Marks changed on another device or when favorites were loaded again. */
+/** Marks changed here, on another device or when favorites were loaded again. */
 const seals = $state({ rev: 0 });
 onSaid((s) => {
   if (s.kind === "starred") seals.rev++;
@@ -100,9 +106,9 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
   let tries = $state(0);
   $effect(() => {
     void route.visit;
-    // An album's tracks don't change with favorites. Its own seal and the songs'
-    // seals update in place. Lists still refresh their membership.
-    void (top === "album" ? library.edits : library.rev);
+    // What an album, an artist or a playlist holds doesn't change with favorites: their own seals and their
+    // songs' update in place (`sealed`). Lists still refresh their membership.
+    void (top === "album" || top === "artist" || top === "playlist" ? library.edits : library.rev);
     void tries;
     const of = key;
     let gone = false;
@@ -170,7 +176,7 @@ export function collections<T>(top: "all" | "playlists" | "genres", kind: "libra
 type Sealable = { id: string; source: string | null | undefined; starred?: boolean; record?: boolean };
 
 /** The seal of an item of `kind` a list shows (`items`), as the core has it: its read's, until the marks move
- * elsewhere after it was first shown (`seals.rev`); then the items shown before the move are asked for once
+ * after it was first shown (`seals.rev`); then the items shown before the move are asked for once
  * (`seals`), and an answer a newer move outran is dropped. Nothing is asked while the marks stay. Called while
  * a component starts. */
 export function sealed(kind: "song" | "album" | "artist" | "playlist", items: () => readonly Sealable[]): (x: Sealable) => boolean {
