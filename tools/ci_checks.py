@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timedelta, timezone
 
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
@@ -12,6 +11,8 @@ CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "windows
 ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
 # Macs are scarce: a job whose files all passed before is not run on them again.
 MAC_JOBS = ("iphone", "macos-widgets")
+# The iPhone app is built nightly and for a release. Pushes and PRs don't wait for a Mac to build it.
+BY_HAND = {"iphone"}
 
 
 def changed_paths(base):
@@ -123,23 +124,20 @@ def has_passed(record):
     )
 
 
-def has_fresh_cache(now):
-    """Whether master saved the iPhone job's Cargo cache in the last day. Only master's runs save it for everyone."""
-    found = github("caches?per_page=100&key=cargo-iphone-sim-&ref=refs/heads/master")
-    return found is not None and any(
-        now - datetime.fromisoformat(cache["created_at"]) < timedelta(days=1) for cache in found["actions_caches"]
-    )
-
-
 def repeated(jobs, records):
     """The Mac jobs that passed before with the same files."""
-    # Started by hand, everything runs.
+    return {job for job in jobs.intersection(MAC_JOBS) if has_passed(records[job])}
+
+
+def to_run(jobs, records):
+    """The jobs worth a runner. Started by hand, everything runs."""
     if os.environ.get("GITHUB_EVENT_NAME") not in ("pull_request", "push"):
-        return set()
-    passed = {job for job in jobs.intersection(MAC_JOBS) if has_passed(records[job])}
-    if "iphone" in passed and os.environ.get("GITHUB_REF") == "refs/heads/master" and not has_fresh_cache(datetime.now(timezone.utc)):
-        passed.remove("iphone")
-    return passed
+        return jobs
+    jobs = jobs - BY_HAND
+    passed = repeated(jobs, records)
+    if passed:
+        print("Passed before with the same files:", ", ".join(sorted(passed)))
+    return jobs - passed
 
 
 def workflow(revision):
@@ -196,10 +194,7 @@ if __name__ == "__main__":
     crates = workspace()
     jobs, tests, repository = plan(os.environ.get("BASE"), *crates)
     records = fingerprints(*crates)
-    passed = repeated(jobs, records)
-    if passed:
-        print("Passed before with the same files:", ", ".join(sorted(passed)))
-        jobs = jobs - passed
+    jobs = to_run(jobs, records)
     print("Selected jobs:", ", ".join(sorted(jobs)) or "quick checks only")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print("repository=" + json.dumps(repository), file=out)

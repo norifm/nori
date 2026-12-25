@@ -1,7 +1,6 @@
 """Which checks a complete PR needs, including changes before the latest push."""
 from contextlib import chdir
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
 import os
 import re
 import subprocess
@@ -232,36 +231,29 @@ class RepeatedMacJobs(unittest.TestCase):
             after, before = records(**{".github__workflows__checks.yml": "b"}), after
             self.assertTrue(all(after[job] != before[job] for job in ci_checks.MAC_JOBS))
 
-    def repeated(self, artifact=None, cache_age=None, event="pull_request", ref="refs/pull/1/merge"):
+    def repeated(self, artifact=None):
         run = {"head_repository_id": 1, "repository_id": 1}
         artifacts = [{"name": "passed", "expired": False, "workflow_run": run} | artifact] if artifact is not None else []
-        caches = []
-        if cache_age is not None:
-            caches = [{"created_at": (datetime.now(timezone.utc) - cache_age).isoformat()}]
-        answers = lambda path: {"artifacts": artifacts} if path.startswith("artifacts") else {"actions_caches": caches}
-        with mock.patch.object(ci_checks, "github", answers), \
-                mock.patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref):
-            return ci_checks.repeated({"iphone", "rust"}, {"iphone": "passed", "macos-widgets": "other"})
+        with mock.patch.object(ci_checks, "github", lambda path: {"artifacts": artifacts}):
+            return ci_checks.repeated({"macos-widgets", "rust"}, {"macos-widgets": "passed"})
 
     def test_only_this_repositorys_live_record_counts(self):
-        self.assertEqual(self.repeated({}), {"iphone"})
+        self.assertEqual(self.repeated({}), {"macos-widgets"})
         self.assertEqual(self.repeated(), set())
         self.assertEqual(self.repeated({"expired": True}), set())
         self.assertEqual(self.repeated({"name": "passed-too"}), set())
         self.assertEqual(self.repeated({"workflow_run": {"head_repository_id": 2, "repository_id": 1}}), set())
-        self.assertEqual(self.repeated({}, event="workflow_dispatch"), set())
 
-    def test_master_still_refreshes_the_cache_daily(self):
-        master = {"event": "push", "ref": "refs/heads/master"}
-        self.assertEqual(self.repeated({}, **master), set())
-        self.assertEqual(self.repeated({}, timedelta(days=2), **master), set())
-        self.assertEqual(self.repeated({}, timedelta(hours=2), **master), {"iphone"})
+    def test_the_iphone_app_is_built_only_by_hand(self):
+        with mock.patch.object(ci_checks, "has_passed", lambda record: False):
+            for event, runs in (("pull_request", False), ("push", False), ("workflow_dispatch", True)):
+                with mock.patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+                    self.assertEqual("iphone" in ci_checks.to_run(ALL, dict.fromkeys(ci_checks.MAC_JOBS, "")), runs, event)
 
     def test_a_failed_lookup_runs_the_job(self):
         failed = subprocess.CompletedProcess([], 1, "", "HTTP 502")
         with mock.patch.object(ci_checks.subprocess, "run", return_value=failed):
             self.assertFalse(ci_checks.has_passed("passed"))
-            self.assertFalse(ci_checks.has_fresh_cache(datetime.now(timezone.utc)))
 
 
 if __name__ == "__main__":
