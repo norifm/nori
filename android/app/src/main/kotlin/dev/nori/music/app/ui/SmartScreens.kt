@@ -298,6 +298,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
                 )
             },
         ) {
+            if (!any) item(key = "none") { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
         }
     }
