@@ -18741,12 +18741,6 @@ pub(crate) mod tests {
             if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
                 keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-shelves"));
             }
-            // Drawn slowly, the sketch of its tiles stands in, as in any row still read.
-            settle_home();
-            assert_eq!(items(&ui, ShelfShape::Cards), waiting, "the sketch at {width}");
-            if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
-                keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-sketch"));
-            }
             // Fewer tiles than have room, too.
             for count in [6, 1] {
                 ui.set_picks(ModelRc::new(VecModel::from((0..count).map(|i| Pick { id: i.to_string().into(), title: "Mix".into(), seed: slint::Color::from_rgb_u8(30, 136, 229), page: slint::Color::from_rgb_u8(20, 70, 120), ink: slint::Color::from_rgb_u8(255, 255, 255), ..Default::default() }).collect::<Vec<_>>())));
@@ -18758,6 +18752,13 @@ pub(crate) mod tests {
                     keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-whole"));
                 }
             }
+            // Read again for long, the sketch of its tiles stands in.
+            ui.set_picks_loaded(false);
+            for _ in 0..3 {
+                settle_home();
+            }
+            assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SketchPlate").count() > 0);
+            assert_eq!(items(&ui, ShelfShape::Cards), waiting, "the sketch at {width}");
         }
     }
 
