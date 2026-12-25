@@ -1434,14 +1434,16 @@ impl Client {
     }
 
     async fn sync_sources(&self, scan: Scan) -> NetResult<crate::IngestStats> {
-        struct Syncing<'a>(&'a std::sync::atomic::AtomicBool);
+        struct Syncing<'a>(&'a Client);
         impl Drop for Syncing<'_> {
             fn drop(&mut self) {
-                self.0.store(false, std::sync::atomic::Ordering::Release);
+                self.0.syncing.store(false, std::sync::atomic::Ordering::Release);
+                // What a plugin's shelf names that was not here may be now.
+                self.0.core.shelves_answered.lock().clear();
             }
         }
         self.syncing.store(true, std::sync::atomic::Ordering::Release);
-        let _syncing = Syncing(&self.syncing);
+        let _syncing = Syncing(self);
         let others = self.core.others();
         if others.is_empty() {
             return self.sync_source(scan == Scan::All).await;

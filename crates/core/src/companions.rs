@@ -545,6 +545,22 @@ mod tests {
         assert_eq!(titles(&c.plugin_shelves_kept()), ["Fresh picks"]);
     }
 
+    /// A shelf asked for while the first sync runs has only what is indexed by then, and the rest once it is over.
+    #[test]
+    fn a_shelf_asked_during_a_sync_is_whole_after_it() {
+        let dir = nori_testdir::TempDir::new("companions-mid-sync");
+        let plugins = companion(dir.path());
+        let (c, wire) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        open(&c, &plugins);
+        index(&c, &[song("test-one", "One")]);
+        assert_eq!(ask(&c), (3, true));
+        assert_eq!(ids(&c.plugin_shelves_kept()[0].songs), ["test-one"]);
+        wire.route("search3", r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"test-one","title":"One"},{"id":"test-two","title":"Two"}]}}}"#);
+        block_on(c.sync_library()).unwrap();
+        ask(&c);
+        assert_eq!(ids(&c.plugin_shelves_kept()[0].songs), ["test-one", "test-two"]);
+    }
+
     #[test]
     fn a_plugin_turned_off_leaves_home_at_once() {
         let (_dir, c, _, plugins) = library("companions-off");
