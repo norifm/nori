@@ -104,6 +104,10 @@ class Server:
         except OSError:
             return False
 
+    def keeps_a_copy(self):
+        """Whether a room's file holds a group's copy: one only opened is some 40 bytes."""
+        return any(room.stat().st_size > 128 for room in Path(self.data).glob("*.room"))
+
     def stop(self):
         if self.proc:
             self.proc.terminate()
@@ -437,6 +441,7 @@ def check_auth_key(cli, server_binary, work, devices):
         check("a mistyped key is told apart", first.ask(f"auth-key {key[:-1]}") == "auth-key false")
         check("the first device takes the key", first.ask(f"auth-key {key}") == "auth-key true")
         check("and is on the server", first.until("connected", 20, "state", "Connected"))
+        check("which keeps its copy", wait_until("the copy", 20, server.keeps_a_copy))
         first.quit()
         second = start("Second")
         check("a second one, typing it its own way", second.ask(f"auth-key {typed(key)}") == "auth-key true")
