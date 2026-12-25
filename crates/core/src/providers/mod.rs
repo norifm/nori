@@ -167,10 +167,9 @@ pub trait Provider: Send + Sync {
         Err(nowhere("library to sync"))
     }
 
-    /// Adds to an index that held the library `had` only what is new, where its source can tell that nothing
-    /// else changed by the time it `holds` that ([`LibraryState::At`]). False on any doubt:
-    /// [`Provider::sync`] reads it all then.
-    async fn sync_added(&self, _client: &Client, _had: &str, _holds: &str) -> NetResult<bool> {
+    /// Brings the index up to a library that now `holds` this ([`LibraryState::At`]) by what changed alone,
+    /// where its source can tell. False on any doubt: [`Provider::sync`] reads it all then.
+    async fn sync_changed(&self, _client: &Client, _holds: &str) -> NetResult<bool> {
         Ok(false)
     }
 
@@ -289,9 +288,9 @@ const RESCANNED_KEPT_MS: i64 = 24 * 3_600_000;
 /// When the index was last filled whole, in Unix ms.
 const SYNCED_AT: &str = "index.synced_at";
 
-/// The [`LibraryState`] read before the index's last sync. One that read only the added albums
-/// ([`Provider::sync_added`]) leaves the scan as the last full sync found it: what that scan may have found
-/// beside them (retags, stars) is still to be read.
+/// The [`LibraryState`] read before the index's last sync. One that read only what changed
+/// ([`Provider::sync_changed`]) leaves the scan as the last full sync found it: what that scan may have found
+/// in single songs (a new title, a rating) is still to be read.
 const SYNCED_STATE: &str = "index.synced_state";
 /// The music folders the index's last full sync read, as the profile names them; none for all of them.
 const SYNCED_FOLDERS: &str = "index.synced_folders";
@@ -1478,8 +1477,8 @@ impl Client {
     }
 
     /// [`Provider::sync`] of this client's own source; the library's state read before it is kept once it
-    /// succeeds, for [`Client::sync_due`] to compare with. Reads only the albums added where that is all that
-    /// changed, unless `whole`.
+    /// succeeds, for [`Client::sync_due`] to compare with. Reads only what changed where the source can
+    /// tell, unless `whole`.
     async fn sync_source(&self, whole: bool) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
@@ -1492,7 +1491,7 @@ impl Client {
         if let Err(e) = self.index_playlists().await {
             crate::alog::info(&format!("offline index: a playlist could not be kept: {e}"));
         }
-        if !whole && self.sync_added(before.as_ref()).await {
+        if !whole && self.sync_changed(before.as_ref()).await {
             self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
             return Ok(self.core.index_size()?);
         }
@@ -1520,34 +1519,26 @@ impl Client {
         Ok(synced)
     }
 
-    /// Whether the index now holds the library as it is `now` by reading only the albums added since its last
-    /// sync ([`Provider::sync_added`]). Not once a full sync is due ([`RESCANNED_KEPT_MS`]), nor where the
+    /// Whether the index now holds the library as it is `now` by reading what changed since its last sync alone
+    /// ([`Provider::sync_changed`]). Not once a full sync is due ([`RESCANNED_KEPT_MS`]), nor where the
     /// source's scan did not move, as nothing would tell later that one is.
-    async fn sync_added(&self, now: Option<&LibraryState>) -> bool {
+    async fn sync_changed(&self, now: Option<&LibraryState>) -> bool {
         let Some(LibraryState::At { holds, scanned }) = now else { return false };
         let Some(synced) = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current()) else { return false };
-        let Some((had, read)) = synced.split_once('\n') else { return false };
+        let Some((_, read)) = synced.split_once('\n') else { return false };
         let kept = self.core.kv_get(SYNCED_AT).and_then(|t| t.parse::<i64>().ok()).map(|t| crate::db::now_ms() - t);
-        if read == scanned
-            || !kept.is_some_and(|ms| (0..RESCANNED_KEPT_MS).contains(&ms))
-            || self.core.kv_get(SYNCED_ALBUMS).as_deref() != Some("1")
-            || self.sync_whole.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if read == scanned || !kept.is_some_and(|ms| (0..RESCANNED_KEPT_MS).contains(&ms)) || self.sync_whole.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        let added = match self.core.provider().sync_added(self, had, holds).await {
-            // As many albums as the source lists: none came or went unseen.
-            Ok(true) => self.lists_as_indexed().await,
-            other => other,
-        };
-        match added {
-            Ok(true) => {
-                self.core.kv_put(SYNCED_STATE, &format!("{holds}\n{read}"));
-                true
+        match self.core.provider().sync_changed(self, holds).await {
+            Ok(changed) => {
+                if changed {
+                    self.core.kv_put(SYNCED_STATE, &format!("{holds}\n{read}"));
+                }
+                changed
             }
-            Ok(false) => false,
             Err(e) => {
-                crate::alog::info(&format!("offline index: the added albums could not be read alone: {e}"));
+                crate::alog::info(&format!("offline index: what changed could not be read alone: {e}"));
                 false
             }
         }

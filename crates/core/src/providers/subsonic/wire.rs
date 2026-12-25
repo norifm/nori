@@ -436,66 +436,23 @@ pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     Ok((!s.scanning).then(|| (s.last_scan.to_string(), s.count)))
 }
 
-/// The albums of a `getAlbumList2` answer from Navidrome; none from another server.
-pub(super) fn navidrome_albums(body: &[u8]) -> Result<Vec<Album>> {
+/// [`found`] in an answer of Navidrome's; None from another server.
+pub(super) fn navidrome_found(body: &[u8]) -> Result<Option<SearchResult>> {
     let r = parse(body)?;
-    let navidrome = r.kind.eq_ignore_ascii_case("navidrome");
-    Ok(r.album_list2.filter(|_| navidrome).unwrap_or_default().album)
-}
-
-/// Everyone a `getAlbum` answer credits: the ids of the artists of the album and its songs, composers and
-/// the like too. None where a song names no artists, as from servers before OpenSubsonic.
-fn credited(body: &[u8]) -> Result<Option<std::collections::BTreeSet<String>>> {
-    #[derive(Deserialize, Default)]
-    #[serde(default, rename_all = "camelCase")]
-    struct Credits {
-        artist_id: String,
-        artists: Vec<Credited>,
-        album_artists: Vec<Credited>,
-        contributors: Vec<Contributor>,
-        song: Vec<Credits>,
-    }
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Credited {
-        id: String,
-    }
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Contributor {
-        artist: Credited,
-    }
-    #[derive(Deserialize)]
-    struct Answer {
-        #[serde(rename = "subsonic-response")]
-        response: Holder,
-    }
-    #[derive(Deserialize)]
-    struct Holder {
-        album: Credits,
-    }
-    let album = serde_json::from_slice::<Answer>(body).map_err(|e| CoreError::Parse { reason: e.to_string() })?.response.album;
-    if album.song.iter().any(|s| s.artists.is_empty()) {
+    if !r.kind.eq_ignore_ascii_case("navidrome") {
         return Ok(None);
     }
-    let ids = album.song.iter().chain([&album]).flat_map(|c| {
-        let named = c.artists.iter().chain(&c.album_artists).chain(c.contributors.iter().map(|c| &c.artist)).map(|a| &a.id);
-        named.chain([&c.artist_id])
-    });
-    Ok(Some(ids.filter(|id| !id.is_empty()).cloned().collect()))
+    Ok(Some(listed(r.search_result3, "searchResult3")?.into()))
 }
 
-/// The album of a `getAlbum` answer, its library songs, and everyone it [`credited`].
-#[allow(clippy::type_complexity, reason = "read in one place")]
-pub(super) fn album_credited(body: &[u8]) -> Result<Option<(Album, Vec<Song>, std::collections::BTreeSet<String>)>> {
-    let Some(credited) = credited(body)? else { return Ok(None) };
-    let Some(a) = parse(body)?.album else { return Ok(None) };
-    Ok(Some((a.album, a.song.into_iter().filter(|s| !s.is_provider()).collect(), credited)))
+/// The album of a `getAlbum` answer and its library songs.
+pub(super) fn album_songs(body: &[u8]) -> Result<Option<(Album, Vec<Song>)>> {
+    Ok(parse(body)?.album.map(|a| (a.album, a.song.into_iter().filter(|s| !s.is_provider()).collect())))
 }
 
-/// The artist of a `getArtist` answer.
-pub(super) fn artist(body: &[u8]) -> Result<Option<Artist>> {
-    Ok(parse(body)?.artist.map(|a| a.artist).filter(|a| !a.id.is_empty()))
+/// The songs a `getStarred2` answer lists.
+pub(super) fn starred_songs(body: &[u8]) -> Result<Vec<Song>> {
+    Ok(Starred::from(listed(parse(body)?.starred2, "starred2")?).songs)
 }
 
 /// The first album of a `getAlbumList2` answer, its id and when it was added; empty when there is none.

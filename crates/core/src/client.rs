@@ -63,7 +63,7 @@ pub struct Client {
     /// found changed on any network.
     pub(crate) sync_asked: AtomicBool,
     /// The user asked for what is new, or a song would not play: the next sync reads the whole library, not
-    /// only the albums added to it.
+    /// only what changed.
     pub(crate) sync_whole: AtomicBool,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
