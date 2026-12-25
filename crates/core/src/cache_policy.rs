@@ -1416,6 +1416,27 @@ mod tests {
         assert!(over.page.is_some() && !over.fresh);
     }
 
+    /// A heart marks every page it may show on, most of them stale since an earlier one: those rows are not updated again.
+    #[test]
+    fn pages_already_stale_are_not_written_again() {
+        let (c, _) = setup();
+        for key in ["page:album/a", "page:album/b", "page:album/over"] {
+            c.core.cache_put(key.into(), b"{}".to_vec()).unwrap();
+        }
+        c.core.cache_over("page:album/over").unwrap();
+        let writes = || c.core.db.lock().total_changes();
+        let ts = |key: &str| c.core.db.lock().query_row("SELECT ts FROM cache WHERE key = ?1", [key], |r| r.get::<_, i64>(0)).unwrap();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
+        let before = writes();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(writes() - before, 0, "nothing written again");
+        c.core.cache_put("page:album/b".into(), b"{}".to_vec()).unwrap();
+        assert!(ts("page:album/b") > 0);
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
+    }
+
     #[test]
     fn freshness() {
         let (c, fake) = setup();
