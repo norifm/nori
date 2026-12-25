@@ -592,6 +592,7 @@ The worktrees share these caches:
 
 `tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
 programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
+When every result is already there, it returns without joining the queue.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
