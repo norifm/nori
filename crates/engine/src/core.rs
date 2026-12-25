@@ -822,20 +822,34 @@ impl Downloader {
 
     /// The network changed: the songs waiting for it go on, each from the byte it broke at; those that failed
     /// stay failed. Downloads begun on an unmetered network wait for one: nobody agreed to mobile data.
+    /// Those being fetched as the device moved from one straight to mobile data are called off and wait too.
     /// Returns whether any go on.
     pub fn network_back(self: &Arc<Self>) -> bool {
         let mut w = self.work.lock();
-        if w.away.is_empty() && w.returning.is_empty() {
+        if w.away.is_empty() && w.returning.is_empty() && w.running == 0 {
             return false;
         }
-        let goes = !self.client.metered() || w.metered;
-        let sources: Vec<_> = std::mem::take(&mut w.away).into_iter().chain(std::mem::take(&mut w.returning).into_keys()).collect();
+        let holds = self.client.metered() && !w.metered;
+        if !holds && w.away.is_empty() && w.returning.is_empty() {
+            return false;
+        }
+        // Not those stopped meanwhile: a source with none left waits for nothing.
+        let pending = self.pending();
+        let left: HashSet<_> = pending.iter().filter(|id| !w.failed.contains(*id)).map(|id| id.source.clone()).collect();
+        if holds {
+            w.returning.clear();
+            w.away = left;
+            let requests: Vec<Cancel> = w.asking.values().cloned().collect();
+            drop(w);
+            self.woken.notify_all();
+            requests.iter().for_each(Cancel::close);
+            return false;
+        }
+        let waited = std::mem::take(&mut w.away).into_iter().chain(std::mem::take(&mut w.returning).into_keys());
+        w.returning = waited.filter(|source| left.contains(source)).map(|source| (source, 0)).collect();
+        let goes = !w.returning.is_empty();
         if goes {
-            w.returning = sources.into_iter().map(|source| (source, 0)).collect();
-            let pending = self.pending();
             self.go(&mut w, pending);
-        } else {
-            w.away = sources.into_iter().collect();
         }
         self.woken.notify_all();
         goes
@@ -1012,6 +1026,9 @@ impl Downloader {
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
         let parts = {
             let mut w = self.work.lock();
+            if w.away.contains(&id.source) {
+                return Err((Failure::Network, "Waiting for a network".into()));
+            }
             w.asking.insert(id.clone(), request.clone());
             w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone()
         };

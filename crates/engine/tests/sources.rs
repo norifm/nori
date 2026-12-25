@@ -415,6 +415,8 @@ struct Roaming {
     /// The next body breaks after this many bytes and its host is out of reach with the network from then on.
     breaks: Mutex<Option<(usize, &'static str)>>,
     lost: Mutex<Vec<String>>,
+    /// Run as the next song is asked for.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Requests a server got: song and first byte.
     served: Mutex<Vec<(String, u64)>>,
 }
@@ -452,6 +454,9 @@ impl ByteSource for Roaming {
             return Err("no route to host".into());
         }
         self.served.lock().push((id.clone(), from));
+        if let Some(meanwhile) = self.meanwhile.lock().take() {
+            meanwhile();
+        }
         if id.starts_with("missing") {
             return Err(nori_engine::OpenError::Status(404));
         }
@@ -643,7 +648,37 @@ fn waiting_downloads_bear_with_the_meantime() {
     r.d.stop(&all);
     assert!(!r.held(), "nothing waits");
     r.net.regain();
-    r.d.network_back();
+    assert!(!r.d.network_back(), "none left to go on");
     r.d.wait();
     assert!(r.net.served.lock().is_empty(), "nor is asked for");
+}
+
+/// From Wi-Fi straight to mobile data, with no moment without a network between: what was begun on Wi-Fi waits
+/// for the next one, and started by hand it goes on.
+#[test]
+fn downloads_begun_on_wifi_stop_at_mobile_data() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let ids: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    for by_hand in [false, true] {
+        let r = Roamer::new("sources-handoff", &[], &ids);
+        let (api, d) = (r.api.clone(), r.d.clone());
+        *r.net.meanwhile.lock() = Some(Box::new(move || {
+            api.metered.store(true, SeqCst);
+            assert!(!d.network_back(), "none go on");
+        }));
+        r.d.start(2);
+        r.d.wait();
+        assert!(r.net.served.lock().len() <= 2, "no more than were being fetched: {:?}", r.net.served.lock());
+        assert!(r.held() && r.counts().0 >= 10 && r.counts().1 == 0, "they wait, none failed: {:?}", r.counts());
+        if by_hand {
+            r.d.start(2);
+        } else {
+            r.api.metered.store(false, SeqCst);
+            assert!(r.d.network_back());
+        }
+        r.d.wait();
+        assert_eq!(r.counts(), (0, 0));
+        assert!(ids.iter().all(|id| r.whole("away", id)));
+    }
 }
