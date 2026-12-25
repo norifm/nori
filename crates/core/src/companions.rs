@@ -633,15 +633,24 @@ mod tests {
             let g = g.clone();
             (std::thread::spawn(move || block_on(g.home_feed_showing(Arc::new(Shown(parking_lot::Mutex::new(tx)))))), shown)
         });
+        let next = |shown: &Receiver<Vec<FeedShelf>>| shown.recv_timeout(nori_testdir::STUCK).unwrap().into_iter().map(|s| s.title).collect::<Vec<_>>();
         for (_, shown) in &homes {
-            assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2"], "before the plugin");
+            // The one opened after the other's answer was kept starts with it.
+            let mut news = next(shown);
+            if news == ["feed 1"] {
+                news = next(shown);
+            }
+            assert_eq!(news, ["feed 1", "feed 2"], "before the plugin");
         }
         wire.release();
         for (asked, shown) in homes {
-            assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2", "Fresh picks"]);
+            assert_eq!(next(&shown), ["feed 1", "feed 2", "Fresh picks"]);
             asked.join().unwrap().unwrap();
         }
         search.join().unwrap();
+        let (tx, shown) = channel();
+        block_on(g.clone().home_feed_showing(Arc::new(Shown(parking_lot::Mutex::new(tx))))).unwrap();
+        assert_eq!(next(&shown), ["feed 1", "feed 2", "Fresh picks"], "what was kept meanwhile comes first");
         assert_eq!(g.home_feed_kept().unwrap().unwrap()[2].songs[0].source.as_deref(), Some("nd"));
     }
 

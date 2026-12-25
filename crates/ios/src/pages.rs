@@ -4034,7 +4034,7 @@ mod tests {
             lock(&GOT).push((token, serde_json::from_str(&c_text(text)).unwrap()));
         }
         let _turn = lock(&ABI_IN_USE);
-        let hook = std::mem::replace(&mut *lock(&PAGE_HOOK), Some(page));
+        let hook = lock(&PAGE_HOOK).replace(page);
         let core = || nori_core::Core::new(String::new(), "s".into(), Default::default()).unwrap();
         let (open, closed) = (core(), core());
         let mut session = Session { text: "rain ".into(), answer: Answer::Server(Default::default()), ..Default::default() };

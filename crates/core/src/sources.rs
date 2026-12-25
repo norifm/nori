@@ -1029,13 +1029,14 @@ impl Client {
         Ok(feed)
     }
 
-    /// The sources' own Homes and the plugins' shelves, each asked anew: `shown` gets all of the feed again each
-    /// time it is another than what was kept, as soon as it is. Over once every one of them answered; an
-    /// error only when no source could be reached and none of theirs is kept.
+    /// The sources' own Homes and the plugins' shelves, each asked anew: `shown` gets all of the feed as kept,
+    /// where anything is, so nothing kept since the client read it is missed, then again as soon as it is another.
+    /// Over once every one of them answered; an error only when no source could be reached and none of theirs is
+    /// kept.
     pub async fn home_feed_showing(self: Arc<Self>, shown: Arc<dyn FeedShown>) -> NetResult<()> {
         use futures_util::stream::{FuturesUnordered, StreamExt};
         let mut asks: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
-        let last = parking_lot::Mutex::new(self.home_feed_kept()?.unwrap_or_default());
+        let last = parking_lot::Mutex::new(Vec::new());
         // A source's answer and a plugin's are kept before they are given here.
         let show = || -> NetResult<()> {
             let feed = self.home_feed_kept()?.unwrap_or_default();
@@ -1046,6 +1047,7 @@ impl Client {
             }
             Ok(())
         };
+        show()?;
         let feeds = async {
             self.clone().home_feed_refreshed().await?;
             show()

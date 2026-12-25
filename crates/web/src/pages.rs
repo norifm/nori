@@ -338,7 +338,10 @@ pub async fn home_feed(client: &std::sync::Arc<Client>, shown: js_sys::Function)
     use nori_core::sources::FeedShown;
     let kept = || Ok::<_, JsValue>(client.home_feed_kept().map_err(net_error)?.unwrap_or_default());
     let page = std::sync::Arc::new(HomeFeed { client: client.clone(), rows: client.home_rows().len(), shown: nori_tasks::OneThread(shown) });
-    page.show(kept()?);
+    // With something kept, the core gives it first.
+    if kept()?.is_empty() {
+        page.show(Vec::new());
+    }
     client.clone().home_feed_showing(page.clone()).await.map_err(net_error)?;
     Ok(page.json(kept()?))
 }
