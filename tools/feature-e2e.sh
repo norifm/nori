@@ -7,6 +7,8 @@
 # docs/developers/testing.md lists what moved where. Checks that the server has to agree with ask the server's API.
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
+# Its many looks at the screen share one connection to the device (ui-dump.sh --session); 0 opens one for each.
+export NORI_UI_SESSION=${NORI_UI_SESSION:-start}
 source "$(dirname "$0")/e2e-lib.sh"
 SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification background-download downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
