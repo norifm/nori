@@ -21695,8 +21695,16 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
             slint::platform::update_timers_and_animations();
         }
-        let popups = i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
-        assert_eq!(popups, 1, "the hint opens over the button");
+        {
+            let popups = i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups();
+            assert_eq!(popups.len(), 1, "the hint opens over the button");
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(hint) = popups[0].location else { panic!("drawn in the window") };
+            let size = i_slint_core::item_tree::ItemRc::new_root(popups[0].component.clone()).geometry().size;
+            assert!(size.width > 40.0 && size.height >= 26.0, "about as large as the hint, which it centers: {size:?}");
+            assert!(hint.y >= at.y + 24.0, "clear of the cursor: {hint:?}");
+            assert!(hint.y >= b.absolute_position().y + b.size().height, "under the button: {hint:?}");
+            assert!((hint.x + size.width / 2.0 - at.x).abs() < 1.0 || hint.x + size.width >= 1279.0, "centered on it, or at the window's side: {hint:?}");
+        }
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
         slint::platform::update_timers_and_animations();
         assert_eq!(i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len(), 0, "and closes as the pointer leaves");
