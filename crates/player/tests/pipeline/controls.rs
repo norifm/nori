@@ -371,6 +371,9 @@ fn new_queue_prefetches_after_its_start() {
     p.queue.live.set((0..4).map(|k| ItemKey::own(format!("n{k}"))).collect(), Some(0), false, 0);
     p.queue_changed();
     p.run_for(10);
+    assert!(p.tracks.ahead.is_empty(), "the old reader cannot start the new queue's prefetch");
+    p.play_from(0);
+    p.run_for(10);
     assert_eq!(p.tracks.ahead, ["n1"], "the song after the new queue's start, not after the old place clamped");
 }
 
@@ -378,10 +381,13 @@ fn new_queue_prefetches_after_its_start() {
 /// is asked for once the one started has come, whatever was open here before.
 #[test]
 fn a_new_queue_fetches_its_next_song_after_the_one_it_starts_at() {
-    for before in ["nothing", "paused", "playing"] {
+    for before in ["nothing", "paused", "playing", "opening"] {
         let s = songs(3, 12.0);
         let mut p = Player::new(queue(&s));
-        if before != "nothing" {
+        if before == "opening" {
+            p.tracks.slow.push("s1".into());
+            p.play_from(1);
+        } else if before != "nothing" {
             p.play_from(0);
             p.run_for(1_500);
         }
@@ -397,6 +403,8 @@ fn a_new_queue_fetches_its_next_song_after_the_one_it_starts_at() {
         p.tracks.ahead.clear();
         p.queue.live.set((0..3).map(|k| ItemKey::own(format!("n{k}"))).collect(), Some(1), false, 0);
         p.queue_changed();
+        p.run_for(10);
+        assert!(p.tracks.ahead.is_empty(), "{before} before: fetched ahead before n1 opened");
         p.play_from(1);
         p.run_for(2_000);
         assert!(p.tracks.ahead.is_empty(), "{before} before: fetched ahead while n1 comes in: {:?}", p.tracks.ahead);

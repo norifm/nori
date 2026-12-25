@@ -2034,15 +2034,18 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             Command::Replan => self.replan(),
             Command::QueueChanged => {
-                let heard = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let heard = self.current().and_then(|i| self.seqs.get(i)).copied();
                 self.p.queue_changed();
                 self.follow_parked();
                 self.follow_queue();
                 // Only remake the ending if the audible entry survived. Its old index
                 // can now name an unrelated song while we wait for the client's jump.
-                let current = self.p.current().and_then(|i| self.seqs.get(i)).copied();
+                let current = self.current().and_then(|i| self.seqs.get(i)).copied();
                 if heard == current {
                     self.replan();
+                } else {
+                    // A replacement may stay paused indefinitely before it submits another disk plan.
+                    self.p.tracks.library.cancel_ahead();
                 }
             }
             Command::Refilled(entry) => {

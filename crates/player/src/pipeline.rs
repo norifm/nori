@@ -444,10 +444,10 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     /// Maximum gain: 1 unless float output with the limiter allows boosting (`nori_player::gain`).
     pub gain_max: f32,
     head: Head<S::Reading>,
-    /// The next song last prefetched ([`Songs::upcoming`]), and whether it waits for the song read to
+    /// The next song to prefetch ([`Songs::upcoming`]) and the queue entry whose reader must
     /// have its bytes first ([`Player::fetch_when_free`]).
     upcoming: Option<ItemKey>,
-    fetch_after: bool,
+    fetch_after: Option<u64>,
     /// Where the song being read started; cleared once the clock passes it (audio is audible).
     heard_from: Option<Mark>,
     /// Where playing went on from a pause; cleared once the clock passes it, behind the output's latency.
@@ -504,7 +504,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             gain_max: 1.0,
             head: Head::Idle,
             upcoming: None,
-            fetch_after: false,
+            fetch_after: None,
             heard_from: None,
             resumed_at: None,
             periods: Vec::new(),
@@ -1166,6 +1166,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.periods.clear();
             self.stop_after = None;
             self.upcoming = None;
+            self.fetch_after = None;
             self.sync_queue();
             self.replan();
             return;
@@ -1173,23 +1174,29 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // The song whose next is fetched ahead: once the current one has left the queue (a new queue, or
         // deleted), the queue's own current, where playback goes on.
         let mut ahead_of = self.current;
-        let mut goes_on = matches!(self.head, Head::Reading(_));
         if !old.is_empty() && edited {
             let queue_current = self.queue.read(|q| q.current());
             let new = &self.seqs;
             let moved = |i: usize| old.get(i).and_then(|s| new.iter().position(|n| n == s));
             let at = |i: usize| moved(i).unwrap_or_else(|| i.min(new.len().saturating_sub(1)));
             ahead_of = self.current.map(|c| moved(c).or(queue_current).unwrap_or_else(|| at(c)));
-            goes_on &= self.current.is_some_and(|c| moved(c).is_some());
             self.current = self.current.map(at);
             match &mut self.head {
                 Head::Reading(read) => {
                     read.reader.index = at(read.reader.index);
                     if let Some(o) = read.remaking.as_mut() {
-                        o.index = at(o.index);
+                        match moved(o.index) {
+                            Some(i) => o.index = i,
+                            None => read.remaking = None,
+                        }
                     }
                 }
-                Head::Opening(o) => o.index = at(o.index),
+                // An opening takes its sequence when it becomes a reader. Never give it the
+                // sequence of a replacement at the same index.
+                Head::Opening(o) => match moved(o.index) {
+                    Some(i) => o.index = i,
+                    None => self.head = Head::Idle,
+                },
                 Head::Stopped { index, .. } => *index = at(*index),
                 Head::Idle => {}
             }
@@ -1222,10 +1229,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let other_next = next != self.upcoming;
         if other_next || edited {
             self.upcoming = next;
-            self.fetch_after = true;
-            if goes_on {
-                self.fetch_when_free();
-            }
+            self.fetch_after = Some(self.seq_at(cur));
+            self.fetch_when_free();
         }
         if (edited || other_next) && self.app.auto_mix() && self.measure_on_move {
             self.measure_ahead();
@@ -1283,17 +1288,20 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.changes.push((self.now_ms, i));
         self.sync_queue();
         self.upcoming = self.next_of(i).map(|n| self.id_at(n));
-        self.fetch_after = true;
+        self.fetch_after = Some(self.seq_at(i));
         self.fetch_when_free();
     }
 
     /// Prefetches the song after the current one once the song read has its bytes ([`Reading::fetched`]):
     /// on a slow link they would share it.
     fn fetch_when_free(&mut self) {
-        if !self.fetch_after || matches!(self.head, Head::Opening(_)) || self.head.reader_mut().is_some_and(|r| !r.r.fetched()) {
+        let Some(seq) = self.fetch_after else { return };
+        // Through a switch fade the old reader can still be running at the new song's index.
+        let Some(r) = self.head.reader_mut() else { return };
+        if r.seq != seq || !r.r.fetched() {
             return;
         }
-        self.fetch_after = false;
+        self.fetch_after = None;
         self.fetch_ahead();
     }
 
@@ -1669,6 +1677,10 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             }
             let (i, end) = (read.reader.index, read.reader.offset_us + read.reader.r.duration_us());
             if matches!(read.after, After::Failed(_)) {
+                return false;
+            }
+            // The outgoing reader cannot open a successor from the replacement queue.
+            if read.reader.seq != self.seqs[i] {
                 return false;
             }
             let Some(n) = self.next_of(i) else { return false };

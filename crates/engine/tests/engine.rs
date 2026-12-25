@@ -84,6 +84,8 @@ impl AsRef<[u8]> for Bytes {
 struct Server {
     files: Mutex<Vec<(String, Arc<Vec<u8>>)>>,
     requests: Mutex<Vec<(String, u64)>>,
+    /// The next song for which a disk prefetch plan is active.
+    ahead: Mutex<Option<ItemKey>>,
     /// Songs whose answer is delayed this long on the rig's clock.
     slow: Mutex<Vec<(String, Duration)>>,
     clock: Mutex<Option<Virtual>>,
@@ -373,6 +375,14 @@ impl Library for Songs {
         };
         let from_second = self.server.transcodes.lock().iter().any(|t| t == id).then(|| nori_engine::FromSecond { url: id.to_string(), bytes: self.server.clone() });
         Ok(Located { source, hint: Some(self.hint.into()), duration_ms, estimated: false, from_second })
+    }
+
+    fn ahead(&mut self, next: &ItemKey) {
+        *self.server.ahead.lock() = Some(next.clone());
+    }
+
+    fn cancel_ahead(&mut self) {
+        *self.server.ahead.lock() = None;
     }
 
     fn about(&self, id_key: &ItemKey) -> WindowSong {
@@ -1654,6 +1664,43 @@ fn a_pause_says_the_place_heard() {
     assert!((stopped - heard).abs() < 300, "stopped at {stopped} ms, heard {heard} ms");
     let said = rig.states.lock().iter().rev().find(|(s, _)| *s == State::Paused).map(|p| p.1);
     assert!(said.is_some_and(|ms| (ms - stopped).abs() < 300), "said paused at {said:?} ms, stopped at {stopped} ms");
+}
+
+#[test]
+fn replacement_queue_waits_while_paused_and_cancels_the_old_disk_plan() {
+    let a = music(12.0, 61);
+    let rig = Rig::new(&[("a", &a), ("b", &a), ("c", &a)], prefs_off(), Settings::default());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.engine.pause();
+    assert!(rig.wait_for(5, |r| r.engine.status().state == State::Paused));
+    assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("b")));
+    rig.queue.lock().set(vec![ItemKey::own("c")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    assert_eq!(*rig.server.ahead.lock(), None);
+}
+
+#[test]
+fn replacement_queue_waits_for_its_reader_through_the_switch_fade() {
+    let (a, b) = (music(12.0, 61), music(12.0, 62));
+    let rig = Rig::new(&[("a", &a), ("b", &b), ("c", &a), ("d", &a)], prefs_off(), Settings { fade_ms: 150, ..Settings::default() });
+    rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() > RATE as usize * 2));
+    rig.queue.lock().set(["b", "c", "d"].map(ItemKey::own).to_vec(), Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    rig.run(50);
+    assert!(rig.engine.status().switching);
+    assert_eq!(*rig.server.ahead.lock(), None);
+    assert_eq!(&*rig.server.requests.lock(), &[("a".into(), 0)], "only the outgoing song during the fade");
+    assert!(rig.wait_for(5, |r| r.server.requests.lock().len() >= 3));
+    assert_eq!(&*rig.server.requests.lock(), &[("a".into(), 0), ("b".into(), 0), ("c".into(), 0)]);
+    assert_eq!(*rig.server.ahead.lock(), Some(ItemKey::own("c")));
+    rig.run(1_000);
+    assert!(heard_in(&rig, &Placed::new(&b)).is_some(), "b plays after the fade");
 }
 
 /// A new queue started at the same index says its song with the jump to it, playing and paused, the
