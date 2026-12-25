@@ -123,6 +123,29 @@ enum Engine {
     #[cfg(feature = "rust-codecs")]
     Opus { dec: Box<opus_rs::OpusDecoder>, channels: usize, pre_skip: usize, pre_roll: usize, gain: f32 },
     Platform(Box<dyn PlatformDecoder>),
+    #[cfg(not(feature = "rust-codecs"))]
+    Beside(Box<dyn BesideDecoder>),
+}
+
+/// A decoder of Vorbis, ALAC or Opus kept outside this build (the web's codecs.wasm): it answers as [`Decoder`]
+/// with `rust-codecs` does, the codec's priming dropped.
+pub trait BesideDecoder: Send {
+    /// Decodes one packet, appending interleaved float to `out`; returns (channels, rate).
+    fn decode(&mut self, unit: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), Fault>;
+    /// As [`Decoder::reset`].
+    fn reset(&mut self, at_start: bool);
+}
+
+/// Makes a [`BesideDecoder`], `None` if it cannot (now).
+pub type Beside = fn(&Setup) -> Option<Box<dyn BesideDecoder>>;
+
+#[cfg(not(feature = "rust-codecs"))]
+static BESIDE: std::sync::OnceLock<Beside> = std::sync::OnceLock::new();
+
+/// Lends every [`Decoder`] of a build without `rust-codecs` the decoders it lacks. Once, before the first song.
+#[cfg(not(feature = "rust-codecs"))]
+pub fn lend(beside: Beside) {
+    let _ = BESIDE.set(beside);
 }
 
 /// A platform decoder for HE-AAC, driven packet by packet on the caller's thread.
@@ -310,8 +333,21 @@ impl Decoder {
     /// cookie, OpusHead). `delay_known`: an MP3 LAME header lets the platform trim the decoder delay.
     pub fn new(codec: Codec, rate: u32, channels: usize, extra: Option<&[u8]>, delay_known: bool) -> Result<Decoder, String> {
         #[cfg(not(feature = "rust-codecs"))]
-        if codec == Codec::Opus {
-            return Err("Opus is decoded by the platform here".into());
+        if matches!(codec, Codec::Vorbis | Codec::Alac | Codec::Opus) {
+            let setup = Setup { codec, rate, channels, config: extra };
+            let dec = BESIDE.get().and_then(|make| make(&setup)).ok_or("this build does not decode the song itself")?;
+            return Ok(Decoder {
+                inner: Engine::Beside(dec),
+                codec,
+                channels: channels.max(1),
+                rate,
+                scratch: Vec::with_capacity(codec.frames_in(extra) * channels.max(1)),
+                held: 0,
+                from: 0,
+                skip: 0,
+                fresh: false,
+                decoded: false,
+            });
         }
         #[cfg(feature = "rust-codecs")]
         if codec == Codec::Opus {
@@ -441,6 +477,14 @@ impl Decoder {
                 self.decoded = true;
                 self.scratch.len() / self.channels
             }
+            #[cfg(not(feature = "rust-codecs"))]
+            Engine::Beside(dec) => {
+                self.scratch.clear();
+                let (channels, rate) = dec.decode(packet, &mut self.scratch)?;
+                (self.channels, self.rate) = (channels.max(1), rate);
+                self.decoded = true;
+                self.scratch.len() / self.channels
+            }
             Engine::Symphonia(inner) => {
                 // symphonia rejects MP3 frames of another shape (a radio's next song): switch to a new
                 // decoder, treating its first frame as after a seek.
@@ -488,7 +532,6 @@ impl Decoder {
 
     /// Discontinuity (a seek; `at_start` at the very beginning). MP3 drops its decoder delay again;
     /// Opus skips its pre-skip at the start, its pre-roll elsewhere.
-    #[cfg_attr(not(feature = "rust-codecs"), allow(unused_variables, reason = "only Opus tells the start apart"))]
     pub fn reset(&mut self, at_start: bool) {
         self.held = 0;
         self.fresh = true;
@@ -500,6 +543,8 @@ impl Decoder {
                 }
             }
             Engine::Platform(dec) => dec.reset(),
+            #[cfg(not(feature = "rust-codecs"))]
+            Engine::Beside(dec) => dec.reset(at_start),
             #[cfg(feature = "rust-codecs")]
             Engine::Opus { dec, channels, pre_skip, pre_roll, .. } => {
                 // opus-rs has no reset: replace it.

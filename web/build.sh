@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The web client into web/dist: core.wasm (nori-web without the engine: sign-in and the library),
 # player.wasm (with it: the shared session and the engine, loaded on the first Play, decoding with the
-# browser's WebCodecs) and player-codecs.wasm (the same with Vorbis, ALAC and Opus decoded in Rust, for a
-# browser without them), each with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell
+# browser's WebCodecs) and codecs.wasm (crates/web-codecs: Vorbis, ALAC and Opus decoded in Rust, loaded with
+# the player), each with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell
 # (Svelte 5, type-checked with svelte-check and built with Vite; web/package.json pins them). Prints
 # each piece's raw and brotli size, the first paint's and the full load's. Every file gets .br and .gz
 # twins for the server to send.
@@ -54,12 +54,12 @@ else
 fi
 mkdir -p "$dist/pkg" "$here/src/pkg"
 
-# One module: `name` built with cargo's `flags`.
+# One module: `name` built from `package` with cargo's `flags`.
 module() {
-  local name="$1"; shift
-  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
-  local wasm="$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
-  # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
+  local name="$1" package="$2"; shift 2
+  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p "$package" "$@"
+  local wasm="$root/target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
+  # Cargo overwrites the player with the core. Bind a copy while it compiles.
   cp "$wasm" "$dist/pkg/$name.wasm"
   bind_module "$name" "$dist/pkg/$name.wasm" &
   jobs+=("$!")
@@ -120,20 +120,19 @@ else
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player-codecs --features rust-codecs
-  module player
-  module core --no-default-features
+  module player nori-web
+  module core nori-web --no-default-features
+  module codecs nori-web-codecs
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!
 fi
 
-# The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under
-# the hash of them all.
+# The service worker keeps this build's shell and modules, under the hash of them all.
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
-kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/player-codecs.js)
-build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
+kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/codecs.js pkg/codecs.wasm)
+build=$(cd "$dist" && cat $kept | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi

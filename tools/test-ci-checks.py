@@ -161,7 +161,7 @@ class Checks(unittest.TestCase):
         workflow = Path(__file__).parents[1].joinpath(".github/workflows/web.yml").read_text()
         left_out = re.findall(r"- '!(crates/[^/]+/)\*\*'", workflow)
         self.assertCountEqual(left_out, [path for path in dirs
-                                         if "nori-web" not in affected([path + "src/lib.rs"], dirs, users)])
+                                         if not {"nori-web", "nori-web-codecs"} & affected([path + "src/lib.rs"], dirs, users)])
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:

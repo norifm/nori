@@ -2,7 +2,7 @@
 # Stage only the static browser build. Cloudflare negotiates compression.
 set -eu
 cd "$(dirname "$0")"
-if ! test -s ../dist/pkg/player.wasm || ! test -s ../dist/pkg/core.wasm || ! test -s ../dist/pkg/player-codecs.wasm \
+if ! test -s ../dist/pkg/player.wasm || ! test -s ../dist/pkg/core.wasm || ! test -s ../dist/pkg/codecs.wasm \
   || ! test -s ../dist/sw.js || grep -q __BUILD__ ../dist/sw.js; then
   echo "Run web/build.sh first" >&2
   exit 1

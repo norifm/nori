@@ -15,11 +15,6 @@ function codecString(codec: string, config?: Uint8Array): string {
   return codec;
 }
 
-/** The player build for a browser that decodes `codecs`: the one decoding in Rust what it lacks. */
-export function playerFile(codecs: string[]): string {
-  return ["mp3", "aac", "flac", "vorbis", "opus"].every((c) => codecs.includes(c)) ? "player" : "player-codecs";
-}
-
 /** Which of the module's codecs decode here; `wake` is called whenever a packet has decoded. */
 export async function probe(wake: () => void): Promise<string[]> {
   woken = wake;
@@ -91,7 +86,17 @@ export class Decoding {
     }
   }
 
-  /** A decoder over `player-codecs.wasm`'s Rust decoders, for a codec only that module has. */
+  /** Whether `codecs.wasm` is loaded. */
+  static loaded(): boolean {
+    return loaded !== undefined;
+  }
+
+  /** `codecs.wasm`'s decoder, once that is loaded: it answers at once. */
+  static beside(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined {
+    return loaded?.Codecs.make(codec, rate, channels, config);
+  }
+
+  /** The same as a decoder that answers later, loading it first. */
   static rust(codec: string, rate: number, channels: number, config?: Uint8Array): RustDecoding {
     return new RustDecoding(codec, rate, channels, config);
   }
@@ -200,28 +205,30 @@ export class Decoding {
   }
 }
 
-/** `player-codecs.wasm`'s decoders, as the module exports them. */
+/** `codecs.wasm`'s decoders, as the module exports them. */
 type Codecs = {
   decode(unit: Uint8Array): Float32Array | undefined;
+  bad(): boolean;
   channels(): number;
   rate(): number;
-  reset(): void;
+  reset(atStart: boolean): void;
   free(): void;
 };
-type CodecsModule = { default: () => Promise<unknown>; Codecs: { make(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined } };
+type CodecsModule = { default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>; Codecs: { make(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined } };
 
-/** `player-codecs.wasm`, loaded beside the player module the first time a song needs it, then kept. */
+/** `codecs.wasm`, loaded beside the player module, then kept. */
 let codecs: Promise<CodecsModule> | undefined;
 /** Set once loaded, so packets decode as they are fed. */
 let loaded: CodecsModule | undefined;
 
-function codecsModule(): Promise<CodecsModule> {
+/** `codecs.wasm` as `module`, or downloaded here. */
+export function codecsModule(module?: WebAssembly.Module): Promise<CodecsModule> {
   codecs ??= (async () => {
     const t0 = performance.now();
     // dist/pkg beside this file (dist/decoder.js).
     const here = import.meta.url;
-    const m = (await import(/* @vite-ignore */ new URL("pkg/player-codecs.js", here).href)) as unknown as CodecsModule;
-    await m.default();
+    const m = (await import(/* @vite-ignore */ new URL("pkg/codecs.js", here).href)) as unknown as CodecsModule;
+    await m.default(module && { module_or_path: module });
     loaded = m;
     console.info(`the Rust decoders loaded in ${Math.round(performance.now() - t0)} ms`);
     return m;
@@ -311,7 +318,8 @@ export class RustDecoding {
   reset() {
     this.waiting = [];
     this.answered = [];
-    this.decoder?.reset();
+    // The codec's own priming is dropped again, as a browser's decoder does; the reader drops the rest.
+    this.decoder?.reset(true);
   }
 
   free() {
