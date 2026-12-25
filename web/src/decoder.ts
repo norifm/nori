@@ -121,7 +121,8 @@ export class Decoding {
     const channels = a.numberOfChannels, frames = a.numberOfFrames, rate = a.sampleRate;
     const samples = new Float32Array(frames * channels);
     const plane = new Float32Array(frames);
-    for (let c = 0; c < channels; c++) {
+    // Firefox answers Vorbis's first packet, which only primes the decoder, with no frames, and copying none throws.
+    for (let c = 0; c < channels && frames > 0; c++) {
       a.copyTo(plane, { planeIndex: c, format: "f32-planar" });
       for (let f = 0; f < frames; f++) samples[f * channels + c] = plane[f];
     }
