@@ -427,14 +427,23 @@ pub fn has_genre_of(row: &str, param: &str) -> String {
 pub const EACH_GENRE: &str = "json_each(coalesce(i.genres, json_array(i.genre))) genre_each";
 
 /// The table `items i` for a query that reads every item `rows` selects. An index hands them over in the order
-/// of their ids, which is random, so past what the page cache holds (16 MB: some 25,000 songs) nearly each one
-/// is another read of a page: 71,000 pages for 100,000 songs. Going through the table in its own order reads
-/// each page once (6,000), but the rows of other profiles too: worth it where `rows` are a third of all or more.
+/// of their ids, which is random, so past what the page cache holds nearly each one is another read of a page:
+/// 71,000 pages for 100,000 songs. Going through the table in its own order reads each page once (6,000), but
+/// those of other profiles too ([`by_table`]).
 pub fn read_through(c: &Connection, rows: &str) -> rusqlite::Result<&'static str> {
-    // Both counts are of the narrow index alone: 2 ms for 100,000 songs.
-    let sql = format!("SELECT count(*) * 3 >= (SELECT count(*) FROM items) FROM items i WHERE {rows}");
-    let most = c.prepare_cached(&sql)?.query_row([], |r| r.get::<_, bool>(0))?;
-    Ok(if most { "items i NOT INDEXED" } else { "items i" })
+    // The rows between the first and the last are at least as many as there are, and found without counting other
+    // profiles' (a disk read each 200 rows). Those counted are the ones the index would find.
+    let sql = format!("SELECT count(*), coalesce((SELECT max(rowid) FROM items) - (SELECT min(rowid) FROM items) + 1, 0) FROM items i WHERE {rows}");
+    let (own, all) = c.prepare_cached(&sql)?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(if by_table(own, all) { "items i NOT INDEXED" } else { "items i" })
+}
+
+/// Whether reading `all` rows of the table in its order costs less than finding `own` of them by an index, with
+/// nothing read from the disk yet. The page cache (16 MB) holds some 30,000 songs: up to that, the index reads
+/// no page twice and the table must be nearly all theirs; a larger library makes up for twice as many others.
+fn by_table(own: i64, all: i64) -> bool {
+    let most = if own < 40_000 { own + own / 2 } else { own.saturating_mul(3) };
+    own > 0 && all <= most
 }
 
 fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
@@ -915,4 +924,17 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
         rows.push(rowid);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::by_table;
+
+    #[test]
+    fn a_table_is_read_through_only_where_that_reads_less() {
+        assert!(by_table(10_000, 11_400), "alone, with its albums and artists");
+        assert!(!by_table(10_000, 34_000), "its pages fit the cache, twice as many others would not");
+        assert!(by_table(100_000, 114_000) && by_table(40_000, 120_000), "too large for the cache");
+        assert!(!by_table(40_000, 160_000) && !by_table(0, 0));
+    }
 }

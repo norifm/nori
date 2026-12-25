@@ -108,7 +108,8 @@ impl Core {
     }
 
     /// Every genre of the indexed songs, tag case aside, with its songs counted and its cover ([`GENRE_COVER`]),
-    /// from one pass over them. It is spelled as on the song whose cover it is.
+    /// from one pass over them. It is spelled as on the song whose cover it is, the first of several, or on the last
+    /// song where none has a cover (as SQLite's `max` picks the row it takes other columns from).
     fn genres_indexed(&self) -> Result<Vec<GenreTile>> {
         /// The songs with the same genres.
         struct Alike {
@@ -118,20 +119,26 @@ impl Core {
             /// The song with that cover.
             place: Place,
         }
+        fn shown_first<C: Ord, P: Ord>(a: (&Option<C>, &P), b: (&Option<C>, &P)) -> std::cmp::Ordering {
+            let places = a.1.cmp(b.1);
+            b.0.cmp(a.0).then(if a.0.is_some() { places } else { places.reverse() })
+        }
         let rows = format!("{} AND kind={}", self.indexed_song_rows(), db::ItemKind::Song as i64);
         let mut alike = Tally::<Alike>::default();
         {
             let c = self.db.lock();
-            let from = db::items::read_through(&c, &rows)?;
+            let (as_read, mut seen) = (without_copies(&rows), 0);
+            let from = if as_read { "items i" } else { db::items::read_through(&c, &rows)? };
             let mut st = c.prepare_cached(&format!("SELECT server, kind, id, cover_art, genre, genres FROM {from} WHERE {rows}"))?;
             let read = st.query_map([], |r| {
                 let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
-                let (at, cover, genre, genres) = (Place::read(r)?, text(3)?, text(4)?, text(5)?);
+                let (cover, genre, genres) = (text(3)?, text(4)?, text(5)?);
+                seen += 1;
+                let at = if as_read { ("", seen, "") } else { Place::read(r)? };
                 let new = || Alike { genres: each_genre(genre, genres), songs: 0, cover: cover.map(String::from), place: at.into() };
                 let a = alike.of(&[genre, genres], new);
                 a.songs += 1;
-                let before = cover.cmp(&a.cover.as_deref()).then_with(|| a.place.get().cmp(&at));
-                if before.is_gt() {
+                if shown_first((&cover, &at), (&a.cover.as_deref(), &a.place.get())).is_lt() {
                     (a.cover, a.place) = (cover.map(String::from), at.into());
                 }
                 Ok(())
@@ -139,7 +146,8 @@ impl Core {
             db::decoded(read, "genres")?;
         }
         let mut alike = alike.into_values();
-        alike.sort_by(|a, b| b.cover.cmp(&a.cover).then_with(|| a.place.cmp(&b.place)));
+        alike.sort_by(|a, b| shown_first((&a.cover, &a.place), (&b.cover, &b.place)));
+        alike.iter_mut().filter(|a| a.cover.is_none()).for_each(|a| a.genres.reverse());
         let mut found = Tally::<GenreTile>::default();
         for a in &alike {
             for name in &a.genres {
@@ -293,34 +301,35 @@ impl Core {
         let (kind, kinds) = if albums { (album, format!("{album}, {song}")) } else { (song, song.to_string()) };
         let rows = format!("{rows} AND kind IN ({kinds})");
         // A page's items are few, and found by their rowids.
-        let from = if scoped.is_some() { "items i" } else { db::items::read_through(&c, &rows)? };
+        let as_read = scoped.is_some() || without_copies(&rows);
+        let from = if as_read { "items i" } else { db::items::read_through(&c, &rows)? };
         let (mut genres, mut groupings, mut moods, mut release_types) = (Values::default(), Values::default(), Values::default(), Values::default());
         let (mut years, mut has_compilations) = (std::collections::BTreeSet::new(), false);
         let mut st = c.prepare(&format!("SELECT server, kind, id, year, genre, genres, grouping, moods, release_types, is_compilation FROM {from} WHERE {rows}"))?;
         let read = st.query_map([], |r| {
-            let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?.filter(|t| !t.is_empty()));
+            // A value that doesn't read is left out alone.
+            let text = |at: usize| r.get_ref(at).ok()?.as_str().ok().filter(|t| !t.is_empty());
             let place = Place::read(r)?;
-            // A page's are taken as they come: by rowid.
-            let at = if scoped.is_some() { ("", 0, "") } else { place };
+            let at = if as_read { ("", 0, "") } else { place };
             for (values, column) in [(&mut groupings, 6), (&mut moods, 7)] {
-                if let Some(t) = text(column)? {
+                if let Some(t) = text(column) {
                     values.add(at, [Some(t), None]);
                 }
             }
             if place.1 != kind {
                 return Ok(());
             }
-            if let Some(year) = r.get::<_, Option<u32>>(3)?.filter(|y| *y > 0) {
+            if let Some(year) = r.get::<_, u32>(3).ok().filter(|y| *y > 0) {
                 years.insert(year);
             }
             if scope.genre.is_none() {
-                genres.add(at, [text(4)?, text(5)?]);
+                genres.add(at, [text(4), text(5)]);
             }
             if albums {
-                if let Some(t) = text(8)? {
+                if let Some(t) = text(8) {
                     release_types.add(at, [Some(t), None]);
                 }
-                has_compilations |= r.get::<_, Option<i64>>(9)? == Some(1);
+                has_compilations |= r.get::<_, i64>(9) == Ok(1);
             }
             Ok(())
         })?;
@@ -988,6 +997,12 @@ fn each_genre(genre: Option<&str>, genres: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Whether `rows` ([`Core::indexed_song_rows`]) leave out some of a folder's files, those a server has too. Such
+/// rows come source by source, by id or by rowid, and of a tag's spellings the first that comes is shown.
+fn without_copies(rows: &str) -> bool {
+    rows.contains("copy_rows")
+}
+
 /// Where an item is in the index of ids. Of a tag's spellings the first there is shown, in whatever order the
 /// rows were read ([`db::items::read_through`]).
 #[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -1638,7 +1653,7 @@ pub(crate) mod tests {
             ..song(id, "T", "A", "B", genre, 1990)
         };
         // The later an id, the earlier it is indexed.
-        let songs = [tagged("z", "ROCK", None), tagged("y", "jazz", Some("c1")), tagged("c", "Rock", Some("c2")), tagged("b", "Jazz", Some("c1")), tagged("a", "rock", Some("c1"))];
+        let songs = [tagged("w", "SOUL", None), tagged("e", "Soul", None), tagged("z", "ROCK", None), tagged("y", "jazz", Some("c1")), tagged("c", "Rock", Some("c2")), tagged("b", "Jazz", Some("c1")), tagged("a", "rock", Some("c1"))];
         db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
         let read = || {
             let from = db::items::read_through(&core.db.lock(), "i.server=sid() AND kind=2").unwrap();
@@ -1654,8 +1669,8 @@ pub(crate) mod tests {
         assert_ne!(alone, beside);
         assert_eq!(before, after);
         let tiles: Vec<(&str, u32)> = after.0.iter().map(|t| (t.name.as_str(), t.song_count)).collect();
-        assert_eq!(tiles, [("Rock", 3), ("Jazz", 2)]);
-        let names = ["Jazz".to_string(), "rock".into()];
+        assert_eq!(tiles, [("Rock", 3), ("Jazz", 2), ("SOUL", 2)], "as on the last song where none has a cover");
+        let names = ["Jazz".to_string(), "rock".into(), "Soul".into()];
         assert_eq!((&after.1.genres[..], &after.1.groupings[..], &after.1.moods[..]), (&names[..], &names[..], &names[..]));
         assert!(after.2.len() > 1);
     }
