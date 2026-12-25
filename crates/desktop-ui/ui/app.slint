@@ -3948,6 +3948,23 @@ component SlimScrollBar inherits Rectangle {
     }
 }
 
+// The light behind a held note of the line being sung, drawn at `size`: gone at its own edge on every side. (A
+// circle without a radius reaches the corners, so its box shows.)
+component HeldGlow inherits Rectangle {
+    in property <LyricPiece> piece;
+    in property <length> size;
+    property <length> around: self.size * 0.7;
+    property <length> reach-x: self.width / 2;
+    property <length> reach-y: self.height / 2;
+    visible: !Motion.reduced && self.piece.swell > 0;
+    x: self.piece.x * 1px - self.around;
+    // Around the middle of the row, which is 1.21 of the size high.
+    y: self.piece.y * 1px + self.size * 0.605 - self.height / 2;
+    width: self.piece.w * 1px + 2 * self.around;
+    height: self.size * 2.4;
+    background: @radial-gradient(ellipse reach-x reach-y, Theme.text.with-alpha(self.piece.swell * 0.22) 0%, Theme.text.with-alpha(self.piece.swell * 0.13) 35%, Theme.text.with-alpha(self.piece.swell * 0.035) 70%, Theme.text.with-alpha(0) 100%);
+}
+
 component LyricScroll inherits Flickable {
     in property <bool> waiting;
     in property <int> active;
@@ -18280,13 +18297,9 @@ export component AppWindow inherits Window {
                                 if side-line.lit && root.lyric-sweeping && root.lyric-pieces-side.length > 0: Rectangle {
                                     width: 100%;
                                     height: 100%;
-                                    for p in root.lyric-pieces-side: Rectangle {
-                                        visible: !Motion.reduced && p.swell > 0;
-                                        x: p.x * 1px - 8px;
-                                        y: p.y * 1px - 6px;
-                                        width: p.w * 1px + 16px;
-                                        height: 42px;
-                                        background: @radial-gradient(circle, Theme.text.with-alpha(p.swell * 0.22), Theme.text.with-alpha(0));
+                                    for p in root.lyric-pieces-side: HeldGlow {
+                                        piece: p;
+                                        size: 22px;
                                     }
                                     for p in root.lyric-pieces-side: Text {
                                         x: p.x * 1px;
@@ -19114,13 +19127,9 @@ export component AppWindow inherits Window {
                             if full-line.lit && root.lyric-sweeping && root.lyric-pieces-full.length > 0: Rectangle {
                                 width: 100%;
                                 height: 100%;
-                                for p in root.lyric-pieces-full: Rectangle {
-                                    visible: !Motion.reduced && p.swell > 0;
-                                    x: p.x * 1px - 8px;
-                                    y: p.y * 1px - 6px;
-                                    width: p.w * 1px + 16px;
-                                    height: 72px;
-                                    background: @radial-gradient(circle, Theme.text.with-alpha(p.swell * 0.22), Theme.text.with-alpha(0));
+                                for p in root.lyric-pieces-full: HeldGlow {
+                                    piece: p;
+                                    size: 44px;
                                 }
                                 for p in root.lyric-pieces-full: Text {
                                     x: p.x * 1px;
