@@ -5247,7 +5247,7 @@ impl Remote {
         // The device only said what a screen shows of them: what is known of a song here says more.
         let session = &self.client.core.session;
         for song in songs.iter_mut() {
-            if let Some(known) = session.song(&song.key()) {
+            if let Some(known) = session.song(&crate::Keyed::key(song)) {
                 *song = known;
             }
         }
@@ -7583,7 +7583,7 @@ mod tests {
                 let mut m = Mirrored::new("desk".into(), 0);
                 m.heard(&state, 0, "me", None);
                 let Some(Op::Replace { songs, index, position_ms, play, order, marks, .. }) = m.left(0, || own(songs)) else { panic!("nothing left") };
-                (songs.into_iter().map(|s| s.key()).collect::<Vec<_>>(), index, position_ms, play, order, marks.unwrap_or_default().queued)
+                (songs.iter().map(crate::Keyed::key).collect::<Vec<_>>(), index, position_ms, play, order, marks.unwrap_or_default().queued)
             };
             assert_eq!(left(ids(0..300)), (ids(0..300), entries[10].index, 9_000, false, shuffle.then(|| order.clone()), vec![7]));
             // Another queue here: the songs known of the one shown.
