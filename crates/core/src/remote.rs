@@ -1189,6 +1189,12 @@ impl Mirrored {
         self.offset = offset;
         self.known = Known::Heard { state: state.clone(), arrived: at };
         self.show();
+        // The songs around the one playing may be the last rows missing, with no page left to come.
+        if self.digest.is_some() {
+            self.check_digest();
+            self.pages_rev += 1;
+            self.settle_pages(&[]);
+        }
         true
     }
 
@@ -1425,18 +1431,23 @@ impl Mirrored {
                 *slot = Some(e);
             }
         }
-        if let Some(digest) = self.digest.filter(|_| self.pages.iter().all(Option::is_some)) {
-            self.digest = None;
-            if nori_remote::digest::digest(self.rows()) != digest {
-                self.read_anew();
-            }
-        }
+        self.check_digest();
         // What shows until they are whole, the queue from before or the songs around the one playing, is
         // not of these: a long queue would be built anew with each.
         if self.before.is_none() && self.whole() {
             self.pages_rev += 1;
         }
         self.settle_pages(&[]);
+    }
+
+    /// Once every row is in, tells by the queue's digest whether those from before the device went still hold.
+    fn check_digest(&mut self) {
+        if let Some(digest) = self.digest.filter(|_| self.pages.iter().all(Option::is_some)) {
+            self.digest = None;
+            if nori_remote::digest::digest(self.rows()) != digest {
+                self.read_anew();
+            }
+        }
     }
 
     /// Lets go of the rows from before the device went: its queue is read as if never known.
@@ -7401,6 +7412,16 @@ mod tests {
         assert!(!m.whole() && m.wanted() == Some((250, PAGE)) && m.since.is_none());
         m.page(3, 250, queue[250..].to_vec(), None, None, 0);
         assert!(m.wanted().is_none() && shows(&m, &queue));
+
+        // The last rows come with the songs around the one playing, not on a page: checked then too.
+        for (there, holds) in [(queue.clone(), true), (queue.iter().map(|e| Entry { starred: e.turn == 45, ..e.clone() }).collect(), false)] {
+            let mut m = back(gone(50), &later);
+            m.page(3, 50, there[50..250].to_vec(), digest(&there), None, 0);
+            assert!(!m.whole() && m.wanted() == Some((250, PAGE)));
+            m.heard(&DeviceState { seq: 10, index: Some(280), entries: there[250..].to_vec(), ..later.clone() }, 0, "me", None);
+            assert_eq!((m.whole(), m.wanted()), (holds, (!holds).then_some((0, PAGE))));
+            assert!(shows(&m, if holds { &there } else { &there[250..] }));
+        }
 
         // The same device, revision, length and songs around the one playing, and yet another row far off: a
         // heart, tags, or another device by the same name. Or a device that cannot say. All is read, once.
