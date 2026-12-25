@@ -66,6 +66,14 @@ public final class UiDump {
             // Read the active window after Android finishes its window transitions.
             UiAutomation.class.getMethod("syncInputTransactions").invoke(automation);
         }
+        if (args.length > 0 && args[0].endsWith("click")) {
+            // A press while a sheet or a page still moves can be lost. A playing player never rests: a second at most.
+            try {
+                automation.waitForIdle(100, 1000);
+            } catch (java.util.concurrent.TimeoutException moving) {
+                // Pressed as it is.
+            }
+        }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         AccessibilityNodeInfo root;
         while ((root = automation.getRootInActiveWindow()) == null) {
