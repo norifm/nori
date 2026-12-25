@@ -252,6 +252,11 @@ impl ByteSource for Audio {
         self.http.open_live(url, cancel)
     }
 
+    /// Never while the profile is opened offline: no network ends that.
+    fn network_gone(&self, url: &str) -> bool {
+        !self.offline && self.http.network_gone(url)
+    }
+
     /// The platform's HTTP fetches on its own events where nothing may block (the web).
     fn push(&self, fill: Filling) -> Option<Filling> {
         if self.offline {
@@ -1284,10 +1289,13 @@ impl Handle {
         }));
     }
 
-    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, and
-    /// the remote's connections are tried.
+    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, the
+    /// downloads waiting for it go on, and the remote's connections are tried.
     pub fn network_back(&self) {
         self.engine.network_back();
+        if self.downloader.as_ref().is_some_and(|d| d.network_back()) {
+            (self.out)(Said::Working);
+        }
         if !self.guest && self.elsewhere().is_none() && self.core.session.network_back() {
             self.refill();
         }
@@ -1453,9 +1461,11 @@ impl Handle {
     }
 
     /// What the downloads are doing now, for the client's progress: a batch's bytes, then the work on the
-    /// saved songs; None once all is done.
+    /// saved songs; None once all is done. One [`held`](nori_core::transfers::Progress::held) stands still until
+    /// [`Said::Working`].
     pub fn progress(&self) -> Option<nori_core::transfers::Progress> {
-        self.core.download_progress(self.offline, nori_core::db::now_ms())
+        let waiting = self.offline || self.downloader.as_ref().is_some_and(|d| d.waiting());
+        self.core.download_progress(waiting, nori_core::db::now_ms())
     }
 
     /// Queues `songs` for download (their covers kept too) and starts the downloader; one big enough asks
@@ -1503,7 +1513,7 @@ impl Handle {
         for id in ids {
             let _ = self.core.download_remove(id.clone());
         }
-        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.forget(id)));
+        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
         if let Some(d) = &self.downloader {
             d.stop(ids);
         }
@@ -1513,6 +1523,8 @@ impl Handle {
     /// Stops every download not finished yet.
     pub fn downloads_stop_all(&self) {
         let ids = self.core.download_cancel_all().unwrap_or_default();
+        // Out of the batch too, or the progress would go on for songs nobody waits for.
+        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
         if let Some(d) = &self.downloader {
             d.stop(&ids);
         }

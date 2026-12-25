@@ -594,6 +594,7 @@ The worktrees share these caches:
 
 `tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
 programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
+When every result is already there, it returns without joining the queue.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
@@ -961,9 +962,11 @@ so it stays first.
 
 ### Mac builds
 
-Release builds use Apple Silicon on `macos-26` and test the Intel package under Rosetta.
-The macOS 26 SDK enables Liquid Glass window controls. The `macos_on_linux` option uses
-an older SDK, so those builds retain the older window controls.
+Linux runners compile the Mac clients against the macOS 26 SDK (`tools/host-release/macos-cross.sh`), which
+enables Liquid Glass window controls. One `macos-26` runner then builds the widgets, packages both apps,
+checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
+compile them. The `macos_on_linux` option also packages on Linux and uses an older SDK, so those builds
+retain the older window controls.
 
 ### Caches
 
