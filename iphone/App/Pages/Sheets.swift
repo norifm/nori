@@ -79,6 +79,7 @@ struct SongMenu: View {
     @State private var next: PageSheet?
 
     private var song: Item { pick.song }
+    private var quality: String { details["quality"] as? String ?? "" }
     private func at(_ place: Int) -> [[String: Any]] { items.filter { $0["place"] as? Int == place } }
 
     var body: some View {
@@ -100,15 +101,18 @@ struct SongMenu: View {
             .padding(.trailing, Space.gutter - 10)
             .padding(.bottom, 8)
             Hairline().padding(.horizontal, 6)
-            HStack(spacing: 0) {
-                Text(details["quality"] as? String ?? "")
-                    .type(13).foregroundStyle(look.soft)
-                Spacer(minLength: 8)
-                ForEach(indexed(at(2)), id: \.0) { _, item in bare(item, quiet: true) }
+            // A station not playing has neither.
+            if !song.station || !quality.isEmpty || !at(2).isEmpty {
+                HStack(spacing: 0) {
+                    Text(quality)
+                        .type(13).foregroundStyle(look.soft)
+                    Spacer(minLength: 8)
+                    ForEach(indexed(at(2)), id: \.0) { _, item in bare(item, quiet: true) }
+                }
+                .padding(.leading, Space.gutter)
+                .padding(.trailing, Space.gutter - 10)
+                .frame(minHeight: 40)
             }
-            .padding(.leading, Space.gutter)
-            .padding(.trailing, Space.gutter - 10)
-            .frame(minHeight: 40)
             // What is done with the song, then what opens more or switches a state.
             ForEach([false, true], id: \.self) { more in
                 let lines = indexed(at(3)).filter { ($0.1["more"] as? Bool ?? false) == more }
