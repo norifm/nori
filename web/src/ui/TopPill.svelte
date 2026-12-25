@@ -157,9 +157,6 @@
     color: var(--accent);
     font-weight: 700;
   }
-  .tab.fav.on :global(.icon) {
-    transform: rotate(-4deg);
-  }
   /* The bold name's room, held by an unseen copy, so nothing moves as a tab lights. */
   .name {
     display: inline-grid;
