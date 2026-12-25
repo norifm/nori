@@ -78,7 +78,9 @@ def main():
     base = subprocess.check_output(["git", "merge-base", "origin/master", "HEAD"], text=True).strip()
     changes = git_paths("diff", "--name-only", "--no-renames", base)
     changes += git_paths("ls-files", "--others", "--exclude-standard")
-    if {"CHANGELOG.md", "Cargo.lock"} & set(changes):
+    queued = "build" in os.environ.get("NORI_HELD_RESOURCES", "").split(",")
+    # In its turn only, so two checks of a worktree don't write at once. A tree that passed has them already.
+    if queued and {"CHANGELOG.md", "Cargo.lock"} & set(changes):
         # The Flatpak's release list and offline sources, and F-Droid's notes, are made from these; a release
         # checks they match.
         subprocess.check_call([sys.executable, "tools/flatpak.py", "--sync-metainfo", "--generate-sources"],
@@ -108,7 +110,7 @@ def main():
     if not pending:
         # A key is only kept once Clippy passed too, and nori-testdir's covers every file here.
         return 0
-    if "build" not in os.environ.get("NORI_HELD_RESOURCES", "").split(","):
+    if not queued:
         # Only a run with something to build waits for its turn. It looks again then, as files may have changed.
         os.execv(sys.executable, [sys.executable, "tools/with-resource.py", "build", sys.executable, __file__])
 
