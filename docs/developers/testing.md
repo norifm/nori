@@ -805,6 +805,7 @@ interruptions, AirPods/CarPlay controls, screen-off downloads and battery use).
 | `python3 tools/test-altstore.py` | The AltStore source names what the iPhone app asks for, and nothing a free Apple ID can't sign |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
+| `python3 tools/test-warm-target.py` | A new worktree reuses another's build for the same sources, and only for those |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |
 | `actionlint .github/workflows/*.yml` | The workflow files |
 | `python3 tools/host-release/check.py <output>` | On macOS, the signatures of Mac packages built on Linux, and that they run |

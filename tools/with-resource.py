@@ -169,6 +169,14 @@ def main():
             sccache_roots.share(root)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"sccache roots: {error}", file=sys.stderr)
+    if outer_build and os.environ.get("NORI_COLD_BUILD") != "1":
+        import warm_target
+        try:
+            source = warm_target.warm(root)
+            if source:
+                print(f"started from the build in {source}", file=sys.stderr, flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"cold build: {error}", file=sys.stderr)
     env = dict(os.environ, NORI_HELD_RESOURCES=",".join(sorted(inherited | set(resources))))
     pipe = directory / ("build-jobs-second" if second else "build-jobs")
     with job_budget(pipe, env, second) if outer_build else nullcontext(env) as env:

@@ -578,6 +578,11 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
 
+The first queued build in a worktree without build output starts from the fullest build of another worktree
+(`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
+Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+Set `NORI_COLD_BUILD=1` to build from nothing.
+
 The worktrees share these caches:
 
 - sccache keeps compiled libraries, including incremental builds of workspace crates, up to 30 GB
