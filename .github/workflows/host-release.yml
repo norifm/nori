@@ -100,7 +100,8 @@ jobs:
           overwrite: true
           path: build/compiled/
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to run the Mac job again after a weekend without a free runner.
+          retention-days: 4
   # One Mac for both: they are scarce, and a second one can take ten minutes to start.
   macos:
     needs: macos-compile
@@ -297,6 +298,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: packages
+          # Not the Mac binaries before packaging, nor debug symbols.
+          pattern: host-*
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
