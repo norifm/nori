@@ -1594,7 +1594,6 @@ component TabButton inherits Rectangle {
         Icon {
             y: (parent.height - self.height) / 2;
             glyph: root.current && root.icon == Icons.seal-outline ? Icons.seal : root.icon;
-            transform-rotation: root.current && root.icon == Icons.seal-outline ? -4deg : 0deg;
             colour: root.current ? Theme.accent : (root.naming > 0 ? Theme.dim : Theme.idle-icon);
             width: 20px;
             height: 20px;
@@ -1763,7 +1762,6 @@ component Seal inherits Rectangle {
         colour: root.liked ? Theme.accent : root.muted;
         width: root.size;
         height: root.size;
-        transform-rotation: root.liked ? -4deg : 0deg;
         transform-scale: root.scale;
         animate transform-scale { duration: root.landing; enabled: root.landing > 0ms; easing: cubic-bezier(0.3, 1.9, 0.5, 1); }
     }
