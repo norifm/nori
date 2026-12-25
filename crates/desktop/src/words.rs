@@ -895,6 +895,7 @@ pub fn home_row(row: nori_core::settings::HomeRow) -> &'static str {
     match row {
         HomeRow::Recent => tr("Recently played"),
         HomeRow::Newest => tr("Recently added"),
+        HomeRow::NewReleases => tr("New releases"),
         HomeRow::Frequent => tr("Most played"),
         HomeRow::Starred => tr("Favorites"),
         HomeRow::Random => tr("Random"),
@@ -1071,6 +1072,7 @@ pub fn album_sort(sort: nori_core::browse::AlbumSort) -> &'static str {
         AlbumSort::Frequent => tr("Most played"),
         AlbumSort::Starred => tr("Favorites"),
         AlbumSort::ByYear => tr("Year"),
+        AlbumSort::NewReleases => tr("New releases"),
         AlbumSort::Random => tr("Random"),
         AlbumSort::ByGenre => tr("Genres"),
     }

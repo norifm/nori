@@ -214,6 +214,7 @@ enum Say {
         case "mixes": return L("For you")
         case "top": return L("Top result")
         case "newest": return L("Recently added")
+        case "newReleases": return L("New releases")
         case "recent": return L("Recently played")
         case "frequent": return L("Most played albums")
         case "topSongs": return L("Most played songs")
@@ -264,6 +265,7 @@ enum Say {
         case "recent", "RECENT": return L("Played")
         case "frequent", "PLAYS": return L("Most played")
         case "byYear", "YEAR": return L("Year")
+        case "newReleases": return L("New releases")
         case "random": return L("Random")
         case "TITLE", "title": return L("Title")
         case "ALBUM", "album": return L("Album")
@@ -818,9 +820,11 @@ enum Say {
         case "Playlists": return L("Playlists")
         case "Recent": return L("Recently played")
         case "Newest": return L("Recently added")
+        case "NewReleases": return L("New releases")
         case "Frequent": return L("Most played albums")
         case "TopSongs": return L("Most played songs")
         case "Random": return L("Random")
+        case "Starred": return L("Favorite albums")
         default: return L("Favorite albums")
         }
     }
