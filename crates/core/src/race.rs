@@ -924,7 +924,7 @@ pub(crate) mod tests {
         let screen = Arc::new(Screen::default());
         let asked = lrclib();
         let mut cx = Context::from_waker(Waker::noop());
-        let mut lookup = Box::pin(c.lyrics_found(id.clone(), &asked, screen.clone()));
+        let mut lookup = std::pin::pin!(c.lyrics_found(id.clone(), &asked, screen.clone()));
         assert!(lookup.as_mut().poll(&mut cx).is_pending());
         let pick = screen.0.lock()[0].clone();
         assert_eq!(pick.origin, LyricsOrigin::Server);
