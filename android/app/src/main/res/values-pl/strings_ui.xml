@@ -923,6 +923,7 @@
     <string name="top_kind_playlist">Playlista</string>
     <string name="home_row_recent">Ostatnio grane</string>
     <string name="home_row_newest">Ostatnio dodane</string>
+    <string name="home_row_new_releases">Nowe wydania</string>
     <string name="home_row_frequent">Najczęściej grane albumy</string>
     <string name="home_row_top_songs">Najczęściej grane utwory</string>
     <string name="home_row_random">Losowo</string>

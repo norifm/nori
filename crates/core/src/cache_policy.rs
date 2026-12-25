@@ -177,6 +177,13 @@ pub(crate) fn this_year() -> i32 {
     nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
+/// Today's local civil date as a [`crate::ReleaseDate::number`] (`YYYYMMDD`).
+pub(crate) fn today_number() -> i64 {
+    let now = crate::db::now_ms();
+    let (y, m, d, _) = nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000);
+    y * 10_000 + m * 100 + d
+}
+
 /// The last local midnight at `now_ms`, the local clock `offset_s` seconds ahead of UTC.
 fn local_midnight(now_ms: i64, offset_s: i64) -> i64 {
     now_ms - (now_ms + offset_s * 1000).rem_euclid(DAY)
@@ -189,6 +196,7 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
     let by_year = |from: i32, to: i32, size: i32, offset: i32| format!("page:albums/byYear/{from}/{to}/{size}/{offset}");
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => (by_year(this_year(), 0, *size, *offset), BROWSE),
+        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/newReleases/{}/{size}/{offset}", today_number()), BROWSE),
         Read::AlbumList { kind, size, offset, genre } => {
             let window = if *kind == AlbumSort::Random { UNTIL_REFRESH } else { BROWSE };
             (format!("page:albums/{}/{size}/{offset}{}", kind.api(), genre.as_ref().map(|g| format!("/{g}")).unwrap_or_default()), window)

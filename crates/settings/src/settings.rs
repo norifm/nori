@@ -505,6 +505,7 @@ pub enum HomeRow {
     TopSongs,
     Random,
     Starred,
+    NewReleases,
 }
 
 impl HomeRow {
@@ -513,6 +514,7 @@ impl HomeRow {
         HomeRow::Recent,
         HomeRow::Newest,
         HomeRow::TopSongs,
+        HomeRow::NewReleases,
         HomeRow::Playlists,
         HomeRow::Random,
         HomeRow::Starred,
@@ -3356,7 +3358,7 @@ mod tests {
         assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
         assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
         let shown = [HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
-        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
+        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::NewReleases, HomeRow::Starred]);
         assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
         assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
         assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");

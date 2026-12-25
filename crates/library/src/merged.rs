@@ -410,12 +410,16 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
     fn by_year(a: &Album, b: &Album) -> Ordering {
         b.year_day().cmp(&a.year_day()).then_with(|| by_name(a, b))
     }
+    fn new_releases(a: &Album, b: &Album) -> Ordering {
+        b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| by_name(a, b))
+    }
     match sort {
         AlbumSort::ByName | AlbumSort::ByGenre => Some(by_name),
         AlbumSort::ByArtist | AlbumSort::ArtistRows => Some(by_artist),
         AlbumSort::Newest => Some(newest),
         AlbumSort::Frequent => Some(most_played),
         AlbumSort::ByYear => Some(by_year),
+        AlbumSort::NewReleases => Some(new_releases),
         AlbumSort::Recent | AlbumSort::Random | AlbumSort::Starred => None,
     }
 }
@@ -712,6 +716,27 @@ mod tests {
         m.got(1, vec![album("december", Some(12)), album("june", Some(6)), album("a year", None)], 4);
         assert!(m.wants(5).is_none());
         assert_eq!(m.page(0, 5).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["december", "november", "june", "march", "a year"]);
+
+        let released = |id: &str, year: u32, rel: Option<(u32, Option<u8>, Option<u8>)>, orig: Option<(u32, Option<u8>, Option<u8>)>, created: &str| Album {
+            id: id.into(),
+            name: id.into(),
+            year,
+            release_date: rel.map(|(y, m, d)| ReleaseDate { year: y, month: m, day: d }),
+            original_release_date: orig.map(|(y, m, d)| ReleaseDate { year: y, month: m, day: d }),
+            created: Some(created.into()),
+            ..Default::default()
+        };
+        let mut nr = ListMerge::new(vec![Library, Service], album_order(AlbumSort::NewReleases));
+        nr.got(0, vec![
+            released("new-lib", 2026, Some((2026, Some(3), Some(10))), None, "2026-03-10T00:00:00Z"),
+            released("reissue", 2026, Some((2026, Some(5), Some(1))), Some((1973, Some(3), Some(1))), "2026-05-01T00:00:00Z"),
+        ], 3);
+        nr.got(1, vec![
+            released("new-svc", 2026, Some((2026, Some(4), Some(1))), Some((2026, None, None)), "2026-04-01T00:00:00Z"),
+            released("year-only", 2026, None, None, "2026-02-01T00:00:00Z"),
+        ], 3);
+        assert!(nr.wants(4).is_none());
+        assert_eq!(nr.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["new-svc", "new-lib", "year-only", "reissue"]);
     }
 
     /// A source that answers every offset with the same page ends there: the list still ends.

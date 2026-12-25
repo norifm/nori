@@ -580,7 +580,7 @@ pub(crate) fn has_provider_songs(page: &HostPage) -> bool {
 
 // Only orders independent of the host's listening history and favorites.
 fn public_order(kind: AlbumSort) -> bool {
-    matches!(kind, AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::Newest | AlbumSort::Random | AlbumSort::ByGenre | AlbumSort::ByYear)
+    matches!(kind, AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::Newest | AlbumSort::Random | AlbumSort::ByGenre | AlbumSort::ByYear | AlbumSort::NewReleases)
 }
 
 pub(super) fn picture_id(kind: crate::db::ItemKind, id: &str) -> String {

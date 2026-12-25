@@ -656,6 +656,7 @@ fn in_order(mut albums: Vec<crate::Album>, sort: AlbumSort) -> Vec<crate::Album>
             albums.sort_by(|a, b| db::natural_cmp(&a.artist, &b.artist).then_with(|| a.artist_id.cmp(&b.artist_id)).then(a.year.cmp(&b.year)).then_with(|| name(a, b)))
         }
         AlbumSort::ByYear => albums.sort_by(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| name(a, b))),
+        AlbumSort::NewReleases => albums.sort_by(|a, b| b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| name(a, b))),
         AlbumSort::Newest => albums.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| name(a, b))),
         AlbumSort::Frequent => albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| name(a, b))),
         AlbumSort::Random => return crate::autofill::shuffled(albums),
@@ -745,6 +746,7 @@ fn albums_order_sql(sort: AlbumSort, reversed: bool) -> String {
         AlbumSort::ByName => format!("{name} {up}, {artist} {up}"),
         AlbumSort::ByArtist | AlbumSort::ArtistRows => format!("{artist} {up}, artist_id {up}, year, {name}"),
         AlbumSort::ByYear => format!("{} {down}, {name}", db::items::ALBUM_YEAR_DAY),
+        AlbumSort::NewReleases => format!("{} {down}, coalesce(created, '') {down}, {name}", db::items::ALBUM_RELEASED_DAY),
         AlbumSort::Newest => format!("created {down}, {name}"),
         AlbumSort::Recent => {
             if reversed {
@@ -1827,6 +1829,62 @@ pub(crate) mod tests {
             assert_eq!(ids(favorites_in_order(albums.clone(), AlbumSort::ByYear, reversed)), want, "favorites, reversed: {reversed}");
             want.reverse();
         }
+    }
+
+    /// Home's "New releases" orders by original release date (excluding reissues, future tags and undated
+    /// albums), breaks ties by `created` DESC then name, and matches `Album::released_day` in SQL.
+    #[test]
+    fn new_releases_orders_by_original_release_date_and_excludes_reissues_and_future() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let today = crate::cache_policy::today_number();
+        let year = (today / 10_000) as u32;
+        let date = |y, m, d| Some(crate::ReleaseDate { year: y, month: m, day: d });
+        let album = |id: &str, y, release_date, original_release_date, created: &str| crate::Album {
+            id: id.into(),
+            name: id.into(),
+            artist: "A".into(),
+            year: y,
+            release_date,
+            original_release_date,
+            created: (!created.is_empty()).then(|| created.into()),
+            ..Default::default()
+        };
+        let albums = vec![
+            album("FutureYear", year + 1, date(year + 1, Some(1), Some(1)), None, "2026-12-01T00:00:00Z"),
+            album("Undated", 0, None, None, "2026-12-01T00:00:00Z"),
+            album("Reissue", year, date(year, Some(1), Some(1)), date(1973, Some(3), Some(1)), "2026-12-20T00:00:00Z"),
+            album("SameYearOrig", year - 1, date(year - 1, Some(11), Some(15)), date(year - 1, None, None), "2025-11-15T00:00:00Z"),
+            album("SameMonthOrig", year - 1, date(year - 1, Some(11), Some(10)), date(year - 1, Some(11), None), "2025-11-10T00:00:00Z"),
+            album("DeluxeLater", year - 1, date(year - 1, Some(12), Some(1)), date(year - 1, Some(2), None), "2025-12-01T00:00:00Z"),
+            album("YearOnlyNew", year - 1, None, None, "2025-09-01T00:00:00Z"),
+            album("YearOnlyOld", year - 1, None, None, "2025-01-01T00:00:00Z"),
+            album("Older", year - 2, date(year - 2, Some(12), Some(31)), None, "2026-12-24T00:00:00Z"),
+        ];
+        db::index(&mut core.db.lock(), &[], &albums, &[]).unwrap();
+        // Verify SQL ALBUM_RELEASED_DAY matches Rust Album::released_day for every test album.
+        {
+            let c = core.db.lock();
+            let mut st = c.prepare(&format!("SELECT id, {} FROM items i WHERE server=sid() AND kind=1", db::items::ALBUM_RELEASED_DAY)).unwrap();
+            let got: std::collections::HashMap<String, i64> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(std::result::Result::unwrap).collect();
+            for a in &albums {
+                assert_eq!(got.get(&a.id).copied(), Some(a.released_day()), "SQL vs Rust for {}", a.id);
+            }
+        }
+        let read = |offset, size| {
+            let page = crate::providers::local::reads::page(
+                &core,
+                Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, genre: None },
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+            page.albums().into_iter().map(|a| a.id).collect::<Vec<_>>()
+        };
+        let want = ["SameYearOrig", "SameMonthOrig", "DeluxeLater", "YearOnlyNew", "YearOnlyOld", "Older", "Reissue"];
+        assert_eq!(read(0, 20), want);
+        assert_eq!(read(0, 3), &want[..3], "first page");
+        assert_eq!(read(3, 3), &want[3..6], "second page");
+        assert_eq!(read(6, 3), &want[6..], "last page");
     }
 
     #[test]

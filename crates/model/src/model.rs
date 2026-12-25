@@ -523,6 +523,20 @@ impl Album {
         self.original_release_date.or(self.release_date)
     }
 
+    /// When its music first came out, as a [`ReleaseDate::number`]: the original release (taking a more
+    /// specific month or day from `release_date` when both are in the same year), else `release_date`,
+    /// else `year` alone (0 when undated). `nori_db::items::ALBUM_RELEASED_DAY` is the same in SQL.
+    pub fn released_day(&self) -> i64 {
+        let date = match (self.original_release_date, self.release_date) {
+            (Some(orig), Some(rel)) if orig.year == rel.year && orig.month.is_none() && orig.day.is_none() => rel,
+            (Some(orig), Some(rel)) if orig.year == rel.year && orig.month == rel.month && orig.day.is_none() => rel,
+            (Some(orig), _) => orig,
+            (None, Some(rel)) => rel,
+            (None, None) => ReleaseDate { year: self.year, month: None, day: None },
+        };
+        date.number()
+    }
+
     /// Where it goes in a list by year, as a [`ReleaseDate::number`]: the day it came out, by the first of
     /// its dates in the year it shows, else that year alone. `nori_db::items::ALBUM_YEAR_DAY` is the same in SQL.
     pub fn year_day(&self) -> i64 {
@@ -1577,6 +1591,13 @@ mod tests {
             let kept: Album = serde_json::from_str(&serde_json::to_string(&album).unwrap()).unwrap();
             assert_eq!(kept, album, "{wire} stored and read back");
         }
+        let album = |year, release_date, original_release_date| Album { year, release_date, original_release_date, ..Default::default() };
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(1973, Some(3), Some(1))).released_day(), 19730301, "reissue keeps original date");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, None, None)).released_day(), 20260502, "same-year original inherits month and day");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, Some(5), None)).released_day(), 20260502, "same-month original inherits day");
+        assert_eq!(album(2026, date(2026, Some(11), Some(20)), date(2026, Some(2), None)).released_day(), 20260200, "same-year reissue keeps original month");
+        assert_eq!(album(2026, None, None).released_day(), 20260000, "falls back to year");
+        assert_eq!(album(0, None, None).released_day(), 0, "undated is zero");
     }
 
     /// gonic sends `"releaseTypes":[""]` for an album without the tag.
