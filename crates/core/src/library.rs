@@ -1226,25 +1226,23 @@ pub(crate) mod tests {
         wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#);
         assert!(block(c.kept_playlist_written(written.clone())).is_err());
         assert_eq!(shown(), ["one"], "the empty answer is not kept");
-        // A change still waiting to be sent: the answer does not have it, and is not the page's for long.
+        // A change still waiting to be sent: the answer does not have it, and is not the page's.
         holds(&["one", "two", "three"]);
         c.core.pending_add("updatePlaylist", &[("playlistId".into(), "p1".into()), ("songIdToAdd".into(), "four".into())]).unwrap();
         block(c.kept_playlist_written(written.clone())).unwrap();
-        assert!(!c.read_stored(page.clone()).unwrap().fresh);
-        c.core.db.lock().execute("DELETE FROM pending", []).unwrap();
-        holds(&["one"]);
         assert_eq!(shown(), ["one"]);
+        c.core.db.lock().execute("DELETE FROM pending", []).unwrap();
         wire.unroute("id=p1");
         wire.fail(FailureKind::Connect);
         assert!(block(c.kept_playlist_written(written)).is_err(), "never from the copy");
         let held: i64 = c.core.db.lock().query_row("SELECT count(*) FROM kept_songs WHERE playlist='p1'", [], |r| r.get(0)).unwrap();
         assert_eq!(held, 3);
 
-        // An account elsewhere may not list the change yet: its page is asked for again.
+        // A plugin's account may not list the change yet: its answer is not the page's either.
         let c = crate::providers::fake::source(String::new(), "fake");
         c.core.download_playlist("f-own".into(), songs.to_vec()).unwrap();
         block(c.kept_playlist_written(Write::RemoveFromPlaylist { id: "f-own".into(), index: 0 })).unwrap();
-        assert!(!c.read_stored(Read::PlaylistById { id: "f-own".into() }).unwrap().fresh);
+        assert!(c.read_stored(Read::PlaylistById { id: "f-own".into() }).unwrap().page.is_none());
 
         // A source that has nothing for the playlist says nothing of its songs.
         let c = crate::providers::fake::source(String::new(), "fake");
