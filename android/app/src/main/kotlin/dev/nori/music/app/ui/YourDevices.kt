@@ -16,6 +16,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -118,18 +120,24 @@ fun YourDevices(settings: SettingsViewModel) {
 
 /**
  * Once after the update that made devices pair, over the app as it opens: why, which sync server, and Pair a
- * device, or Later. Swiped away counts as Later. Never over the first run or the welcome.
+ * device, or Later. Swiped away counts as Later. Never over the first run or the welcome. [open] says while it
+ * is up; with another question up ([waits]) it comes once that is answered.
  */
 @Composable
-internal fun SyncUpgradeHost(settings: SettingsViewModel, pair: () -> Unit) {
+internal fun SyncUpgradeHost(settings: SettingsViewModel, open: MutableState<Boolean>, waits: Boolean, pair: () -> Unit) {
     val welcome by settings.welcome.collectAsStateWithLifecycle()
     val setup by settings.setup.collectAsStateWithLifecycle()
-    if (welcome.page != dev.nori.music.ffi.WelcomePage.Picking || setup != null) return
+    if (welcome.page != dev.nori.music.ffi.WelcomePage.Picking || setup != null) {
+        SideEffect { open.value = false }
+        return
+    }
     val vm: SyncViewModel = viewModel()
     LaunchedEffect(vm) { vm.askMoved() }
     val moved by vm.moved.collectAsStateWithLifecycle()
     val v by vm.view.collectAsStateWithLifecycle()
-    NoriSheet(moved && v.read, vm::movedSeen) {
+    val shown = moved && v.read && (open.value || !waits)
+    SideEffect { open.value = shown }
+    NoriSheet(shown, vm::movedSeen) {
         val draft = rememberServerDraft(vm, v)
         val scope = rememberCoroutineScope()
         Column(Modifier.imePadding().verticalScroll(rememberScrollState()).windowInsetsPadding(gestureBarRoom).testTag("moved-notice")) {

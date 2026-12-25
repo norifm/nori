@@ -19701,6 +19701,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// An update can ask to pair and offer an analysis: one is asked at a time.
+    #[test]
+    fn the_analysis_offer_waits_until_pairing_is_answered() {
+        testing_platform();
+        let ui = sync_window(nori_core::settings::ThemeMode::Light);
+        ui.set_view(View::Home);
+        let page = ui.global::<crate::YourDevices>();
+        page.set_upgrade_title(words::moved_notice().0.into());
+        ui.set_analysis_title("Analyze 2 downloaded songs?".into());
+        page.set_upgrade_open(true);
+        ui.set_analysis_open(true);
+        ui.show().unwrap();
+        assert!(shown(&ui, words::moved_notice().0) && !shown(&ui, "Analyze 2 downloaded songs?"));
+        page.set_upgrade_open(false);
+        assert!(shown(&ui, "Analyze 2 downloaded songs?") && !shown(&ui, words::moved_notice().0));
+    }
+
     /// Your devices in each of its states: alone, on the user's own server, and in a group.
     #[test]
     fn your_devices_shows_the_server_in_use() {
