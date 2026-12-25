@@ -86,6 +86,27 @@ fn a_plugin_installs_runs_and_goes() {
     ask(dir.path(), json!({ "ask": "pluginUninstall", "id": id }));
     assert_eq!(cards(), json!([]));
     home_hears_of_its_plugins();
+    sources_are_heard_of();
+}
+
+/// A plugin that offers its music is told of as it comes and goes, once: the first run picks it once installed.
+fn sources_are_heard_of() {
+    let dir = nori_testdir::TempDir::new("ios-phone-sources");
+    let package = nori_plugins::testing::fixture("");
+    let shown = ask(dir.path(), json!({ "ask": "pluginPreviewFile", "path": package, "lang": "en" }));
+    let id = shown["value"]["card"]["id"].as_str().unwrap_or_else(|| panic!("{shown}")).to_string();
+    plugins::sources_moved();
+    for (change, offered) in [
+        (json!({ "ask": "pluginInstall" }), true),
+        (json!({ "ask": "pluginTurn", "id": id, "on": false }), false),
+        (json!({ "ask": "pluginTurn", "id": id, "on": true }), true),
+        (json!({ "ask": "pluginUninstall", "id": id }), false),
+    ] {
+        ask(dir.path(), change.clone());
+        assert!(plugins::sources_moved(), "{change}");
+        assert!(!plugins::sources_moved(), "told once: {change}");
+        assert_eq!(crate::kinds().providers().iter().any(|p| p.kind.id() == id), offered, "{change}");
+    }
 }
 
 /// The app hears that Home changed with every change to a plugin that has shelves on it, and only then. In the

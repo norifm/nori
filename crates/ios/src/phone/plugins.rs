@@ -172,10 +172,24 @@ fn home_moved() -> bool {
     })
 }
 
-/// An ask is over: the app hears of it where it changed what plugins put on Home or in Search.
+/// Whether other plugins offer their music than when this was last asked: one was installed, turned or removed.
+pub(super) fn sources_moved() -> bool {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    plugged().is_some_and(|p| {
+        let now: Vec<String> = p.host.running().iter().filter(|i| i.manifest.extends("provider")).map(|i| i.manifest.id.clone()).collect();
+        let mut told = lock(&TOLD);
+        let moved = *told != now;
+        *told = now;
+        moved
+    })
+}
+
+/// An ask is over: the app hears of it where it changed what plugins put on Home or in Search, or where music
+/// can come from.
 pub(super) fn tell_screens() {
-    if home_moved() {
-        report(REPORT_PLUGINS, 1, 0, "");
+    let (home, sources) = (home_moved(), sources_moved());
+    if home || sources {
+        report(REPORT_PLUGINS, home.into(), 0, "");
     }
     if let Some(v) = crate::session::with_session(|s| s.search_plugins_changed()).flatten() {
         crate::pages::search_came(None, &v);
