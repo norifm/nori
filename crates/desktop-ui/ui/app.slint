@@ -19967,7 +19967,8 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.analysis-open: Dialog {
+        // After an update pairing may be asked too: this waits until that is answered.
+        if root.analysis-open && !YourDevices.upgrade-open && !PairSheet.open: Dialog {
             title: root.analysis-title;
             sheet-width: 400px;
             dismissed => { root.analysis-open = false; }

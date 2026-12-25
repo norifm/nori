@@ -612,7 +612,9 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             DownloadQuestion(actions)
             ShareSheet(actions)
             RemoveDownloadsQuestion(actions)
-            AnalysisOfferQuestion(actions)
+            // After an update both may be due: the second waits until the first is answered.
+            val pairNotice = remember { mutableStateOf(false) }
+            AnalysisOfferQuestion(actions, waits = pairNotice.value)
             val route = controller.currentBackStackEntryAsState().value?.destination?.route
             // The tab the page on screen belongs to, which is the one that stays lit, as Apple's does: a
             // settings group, or an album opened from Home, is still inside that tab. Lit only on the tab
@@ -899,7 +901,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             SongMenu(menuSong, actions, onDismiss = { menuSong = null }, player = player.takeIf { menuFromPlayer }, page = menuPage.takeUnless { menuFromPlayer }, edits = menuEdits.takeUnless { menuFromPlayer })
             CardMenu(menuCard, actions, onDismiss = { menuCard = null })
             DevicesHost(devicesOpen) { devicesOpen = false }
-            SyncUpgradeHost(settings) { nav.go("pair-device") }
+            SyncUpgradeHost(settings, pairNotice, waits = actions.analysisOffer.collectAsStateWithLifecycle().value != null) { nav.go("pair-device") }
             // A jam that would not start says so, whichever menu started it.
             if (prefs.remoteControl && rules.remote) JamFailures(actions)
             LaunchedEffect(settings) { settings.profilesUnsaved.collect { actions.tell(it) } }
@@ -1155,9 +1157,9 @@ private fun RemoveDownloadsQuestion(actions: ActionsViewModel) {
  * plate a step up from the card, its corners concentric with the card's.
  */
 @Composable
-private fun AnalysisOfferQuestion(actions: ActionsViewModel) {
+private fun AnalysisOfferQuestion(actions: ActionsViewModel, waits: Boolean) {
     val offer by actions.analysisOffer.collectAsStateWithLifecycle()
-    NoriDialog(offer, { actions.answerAnalysis(false) }) { o ->
+    NoriDialog(offer.takeUnless { waits }, { actions.answerAnalysis(false) }) { o ->
         val scheme = androidx.compose.material3.MaterialTheme.colorScheme
         AlertCard(
             title = { androidx.compose.material3.Text(say.analysisOfferTitle(o.songs.toInt())) },
