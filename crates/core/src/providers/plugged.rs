@@ -159,9 +159,17 @@ impl Library for Opened {
 
     fn subsonic(&self, method: &str, params: &[(String, String)], source: Option<&str>) -> Result<Vec<u8>, t::Error> {
         let own = self.client()?;
-        // A group's own core has no server: a call about a member's item goes to that member.
+        // A group's own core has no server: a call about a member's item goes to that member, any other to
+        // its one member with a Subsonic server. Of several none is guessed: the call may write.
         let c = match source {
             Some(id) => own.core.source(id).ok_or_else(|| t::Error { kind: t::ErrorKind::NotFound, detail: "the item's source is no longer the profile's".into() })?,
+            None if own.core.is_group() => {
+                let mut servers = own.core.others().into_iter().map(|(_, c)| c).filter(|c| c.core.provider().subsonic_api());
+                match (servers.next(), servers.next()) {
+                    (Some(only), None) => only,
+                    _ => own.clone(),
+                }
+            }
             None => own.clone(),
         };
         if !c.core.provider().subsonic_api() {
@@ -292,5 +300,27 @@ mod tests {
         let gone = opened.subsonic("setRating", &[("id".into(), "s1".into()), ("rating".into(), "2".into())], Some("old"));
         assert_eq!(gone.unwrap_err().kind, t::ErrorKind::NotFound);
         assert_eq!(g.core.rating("s1", 0), 4);
+    }
+
+    /// A call that names no member's item goes to a group's one Subsonic member; with two, to neither.
+    #[test]
+    fn a_groups_call_goes_to_its_one_subsonic_member() {
+        let (g, group_wire) = client(NetProfile::default());
+        g.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        let opened = Opened(Arc::downgrade(&g));
+        let call = || opened.subsonic("getSimilarSongs2", &[("id".into(), "s1".into())], None);
+        g.core.source_added("yt".into(), crate::providers::fake::source(String::new(), "yt")).unwrap();
+        assert_eq!(call().unwrap_err().kind, t::ErrorKind::Unsupported, "no Subsonic member");
+
+        let (nd, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        g.core.source_added("nd".into(), nd).unwrap();
+        wire.answer("{}");
+        assert_eq!(call().unwrap(), b"{}");
+        assert!(wire.asked()[0].starts_with("http://nd/rest/getSimilarSongs2"), "{:?}", wire.asked());
+
+        let (other, other_wire) = client(NetProfile { url: "http://other".into(), ..Default::default() });
+        g.core.source_added("other".into(), other).unwrap();
+        assert_eq!(call().unwrap_err().kind, t::ErrorKind::Unsupported, "either could be meant");
+        assert!(wire.asked().len() == 1 && other_wire.asked().is_empty() && group_wire.asked().is_empty());
     }
 }

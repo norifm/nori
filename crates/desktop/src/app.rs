@@ -41,8 +41,11 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, FoundGroup, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
+/// The first of the song lists that are what the plugins found, one for each group in turn (`App::song`'s
+/// lists).
+pub(crate) const GROUP_LISTS: i32 = 7;
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
 const LARGE_PX: u32 = 800;
@@ -172,9 +175,10 @@ impl Where {
         }
     }
 
-    /// Whether Back and Forward return to it: the sign-in's and an import's forms are left for good.
+    /// Whether Back and Forward return to it: the sign-in's and an import's forms are left for good, and so is
+    /// a shelf no longer on Home (-1).
     fn kept(&self) -> bool {
-        !matches!(self.view(), View::Login | View::Import)
+        !matches!(self.view(), View::Login | View::Import) && *self != Where::Shelf(-1)
     }
 
     /// Whether going to `to` from here stays where it is: the same place, or the view shown again.
@@ -1203,7 +1207,9 @@ pub struct App {
     search_turn: u64,
     search_kinds: Vec<nori_core::search::SearchKind>,
     /// The search field's preview of the answer shown, line by line as the main window lists it.
-    search_preview: Vec<nori_core::search::PreviewLine>,
+    search_preview: Vec<Hit>,
+    /// What each plugin found.
+    search_groups: Vec<GroupFound>,
     /// The equalizer page's AutoEQ search and what it found, and the saved sound profiles shown.
     autoeq_query: String,
     autoeq_hits: Vec<nori_core::AutoEqEntry>,
@@ -1235,6 +1241,8 @@ pub struct App {
     row_view: Option<RowView>,
     /// Home's parts as they came.
     home_parts: HomeParts,
+    /// The [`nori_plugins::Plugins::home_rev`] Home was built with.
+    home_rev: u64,
     home_filters: Vec<nori_core::home::HomeFilter>,
     selected_home: Option<nori_core::home::HomeFilter>,
     filtered_home: Option<HomeParts>,
@@ -1757,11 +1765,12 @@ fn top(ui: &AppWindow) -> Option<TopBar> {
 
 /// The album list once its page from `offset` came (`page`), and the page to ask for next: while pages
 /// come full and new, each once (`pages`).
-/// A Home row shown whole: its section on Home, what has come of it (as cards, and its songs where it holds
-/// songs) and its pages (`browse::home_row_page`), the first the shelf's own.
+/// One of Home's sections shown whole: its place on Home, what has come of it (as cards, and its songs where
+/// it holds songs), its row (None for a source's own shelf or a plugin's, which is all there) and that row's
+/// pages (`browse::home_row_page`), the first the shelf's own.
 struct RowView {
     at: usize,
-    row: nori_core::settings::HomeRow,
+    row: Option<nori_core::settings::HomeRow>,
     cards: Vec<Card>,
     songs: Vec<Song>,
     pages: Paged<u32>,
@@ -1820,7 +1829,7 @@ fn filter_chips(f: &LibraryFilter, favorites: bool) -> ModelRc<FilterChip> {
 /// The library's Home shelves of `rows`, empty until read.
 fn home_shelves(rows: &[nori_core::settings::HomeRow]) -> Vec<Shelf> {
     let shapes = nori_core::browse::home_shapes(rows.to_vec());
-    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(shape) }).collect()
+    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(shape), ..Default::default() }).collect()
 }
 
 /// Home's sections as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
@@ -1832,9 +1841,8 @@ struct HomeShown {
 }
 
 /// Home's sections in the order woven (`HomeShelves::places`) from `parts`, whose rows are `rows`: a
-/// row's shelf, or a source's own Home shelf as it lists it, its songs first, then its albums, playlists
-/// and artists. An empty shelf of a source's own is left out. `shown(at)` is the section shown at `at`
-/// now, whose cards stay in place.
+/// row's shelf, or a source's own Home shelf as it lists it ([`feed_sections`]). An empty shelf of a
+/// source's own is left out. `shown(at)` is the section shown at `at` now, whose cards stay in place.
 fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
     let (row_shelves, feed, places) = parts;
     let mut out = HomeShown { shelves: Vec::new(), songs: Vec::new(), rows: Vec::new() };
@@ -1848,11 +1856,9 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
             }
             HomePlace::Feed { at } => {
                 let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
-                // Its songs as rows, the rest under them as cards.
-                for (title, songs, fresh) in feed_sections(vec![f.clone()]) {
-                    let shape = if songs.is_empty() { ShelfShape::Cards } else { ShelfShape::Songs };
-                    let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
-                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
+                for (section, songs, fresh) in feed_sections(f.clone()) {
+                    let old = shown(out.shelves.len()).filter(|o| same_shelf(o, &section));
+                    out.shelves.push(Shelf { cards: cards(moved(old.as_ref(), fresh).into_iter()), ..section });
                     out.songs.push(songs);
                     out.rows.push(None);
                 }
@@ -1903,19 +1909,15 @@ fn shelf_shape(shape: nori_core::browse::HomeShape) -> ShelfShape {
     }
 }
 
-/// A source's feed as Home's sections, as Android splits it: each shelf's songs, then the rest of it
-/// (albums, playlists, artists) under the same title; a part with nothing in it is none. Each section's
-/// title, songs and cards (a section of songs, the songs').
-fn feed_sections(feed: Vec<nori_core::FeedShelf>) -> Vec<(String, Vec<Song>, Vec<Card>)> {
-    feed.into_iter()
-        .flat_map(|f| {
-            let song_cards = f.songs.iter().map(song_card).collect();
-            let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(playlist_card)).chain(f.artists.iter().map(artist_card)).collect();
-            let songs = (!f.songs.is_empty()).then(|| (f.title.clone(), f.songs, song_cards));
-            let rest = (!rest.is_empty()).then(|| (f.title, Vec::new(), rest));
-            songs.into_iter().chain(rest)
-        })
-        .collect()
+/// A source's or a plugin's shelf as Home's sections: its songs, then the rest of it (albums, playlists, artists)
+/// under them; a part with nothing in it is none. Each section without its cards, its songs, and its cards (a
+/// section of songs, the songs').
+fn feed_sections(f: nori_core::FeedShelf) -> Vec<(Shelf, Vec<Song>, Vec<Card>)> {
+    let section = |shape, under| Shelf { title: f.title.as_str().into(), loaded: true, shape, fit: true, under, ..Default::default() };
+    let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(playlist_card)).chain(f.artists.iter().map(artist_card)).collect();
+    let under = !f.songs.is_empty();
+    let songs = under.then(|| (section(ShelfShape::Songs, false), f.songs.clone(), f.songs.iter().map(song_card).collect()));
+    songs.into_iter().chain((!rest.is_empty()).then(|| (section(ShelfShape::Cards, under), Vec::new(), rest))).collect()
 }
 
 /// The core's times and curves (`stage`) for the window's placeholders and its motion.
@@ -2063,6 +2065,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             search_turn: 0,
             search_kinds: Vec::new(),
             search_preview: Vec::new(),
+            search_groups: Vec::new(),
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
             output: String::new(),
@@ -2080,6 +2083,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             shelf_rows: Vec::new(),
             row_view: None,
             home_parts: Default::default(),
+            home_rev: 0,
             home_filters: Vec::new(),
             selected_home: None,
             filtered_home: None,
@@ -2617,8 +2621,8 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_go, h, |a, v| a.go(v));
     on!(ui.on_shelf_song, h, |a, shelf, id| {
         let shelf = shelf.max(0) as usize;
-        // Shown whole, the row's songs as they have come.
-        if let Some(v) = a.row_view.as_ref().filter(|v| v.at == shelf) {
+        // Shown whole, its songs as they have come.
+        if let Some(v) = a.row_view.as_ref().filter(|_| a.ui().get_view() == View::Shelf) {
             if let Some(at) = v.songs.iter().position(|s| s.id == id.as_str()) {
                 let songs = v.songs.clone();
                 a.on_session(|s| s.play(songs, at, false, None));
@@ -4253,20 +4257,81 @@ impl App {
             },
             (_, parts) => home_shown(parts.as_ref().unwrap_or(&self.home_parts), &self.home_rows, |at| self.shelves.row_data(at)),
         };
+        let places = self.shelves.iter().zip(&self.shelf_rows).map(|(s, row)| shown.shelves.iter().zip(&shown.rows).position(|(n, r)| r == row && same_shelf(n, &s))).collect();
         put_shelves(&self.shelves, shown.shelves);
         self.shelf_songs = shown.songs;
         self.shelf_rows = shown.rows;
+        self.sections_moved(places);
+    }
+
+    /// Home's sections stand elsewhere (`places`: each old one's place now, None for one gone), as when a
+    /// plugin's shelf comes late: what names one by its place follows it.
+    fn sections_moved(&mut self, places: Vec<Option<usize>>) {
+        if places.iter().enumerate().all(|(was, now)| *now == Some(was)) {
+            return;
+        }
+        let ui = self.ui();
+        let now = |was: i32| usize::try_from(was).ok().and_then(|was| places.get(was).copied().flatten());
+        // The keys' sections: For you is the first.
+        let section = |s: usize| if s == 0 { Some(0) } else { now(s as i32 - 1).map(|at| at + 1) };
+        let pick = ui.global::<crate::KeyPick>();
+        if ui.get_view() == View::Home && pick.get_at() >= 0 {
+            match section(pick.get_section().max(0) as usize) {
+                Some(s) => pick.set_section(s as i32),
+                None => unchoose(&ui),
+            }
+        }
+        if ui.get_view() == View::Shelf {
+            // One gone stays shown as it was; leaving it, Back has nothing to return to.
+            let at = now(ui.get_shown_shelf());
+            ui.set_shown_shelf(at.map_or(-1, |at| at as i32));
+            if let (Some(v), Some(at)) = (&mut self.row_view, at) {
+                v.at = at;
+            }
+        }
+        for places in [&mut self.history.back, &mut self.history.ahead] {
+            places.retain_mut(|(place, spot)| match place {
+                Where::Shelf(at) => now(*at).map(|to| *at = to as i32).is_some(),
+                Where::View(View::Home) => {
+                    match section(spot.section) {
+                        Some(s) => spot.section = s,
+                        None => spot.chosen = None,
+                    }
+                    true
+                }
+                _ => true,
+            });
+        }
     }
 
     /// Home's read: the shelves of the rows the profile shows, drawn anew when those changed.
     fn home_req(&mut self) -> Option<Req> {
         let rows = self.session.as_ref()?.home_rows();
+        let rev = self.plugin_host().home_rev();
         if rows != self.home_rows {
             self.home_parts = (home_shelves(&rows).into_iter().map(|s| (s, Vec::new())).collect(), Vec::new(), (0..rows.len() as u32).map(|at| HomePlace::Row { at }).collect());
             self.home_rows = rows.clone();
             self.show_home();
+        } else if rev != self.home_rev {
+            // What was a plugin's may be gone or another; what is kept of it now comes at once.
+            self.set_home_filters(Vec::new());
+            self.home_parts.1.clear();
+            self.home_parts.2.retain(|p| matches!(p, HomePlace::Row { .. }));
+            self.show_home();
         }
+        self.home_rev = rev;
         Some(Req::Home(rows))
+    }
+
+    /// The plugins changed: Home in view is read again behind what it shows when that changed what they put on
+    /// it. Elsewhere it is once it opens ([`App::home_req`]).
+    fn home_follows_plugins(&mut self) {
+        let (ui, rev) = (self.ui(), self.plugin_host().home_rev());
+        if rev == self.home_rev || ui.get_view() != View::Home || ui.get_library_waits() {
+            return;
+        }
+        self.home_rev = rev;
+        self.request(Req::Home(self.home_rows.clone()));
     }
 
     /// Opens the page of `card` (an album's, artist's or playlist's), which shows what the card knew until
@@ -5400,14 +5465,19 @@ impl App {
         ui.set_page_filter_offered(ui.get_page_kind() == PageLayout::List && nori_core::pages::filter_offered(self.page_songs.len() as u32, !self.find.is_empty()));
     }
 
-    /// Search's songs as listed: a next page is added below the rows shown, which keep their covers and
-    /// the list its scroll (a new list would draw every row anew from the top).
+    /// Search's songs as listed, and those plugins found: a next page is added below the rows shown, which keep
+    /// their covers and the list its scroll (a new list would draw every row anew from the top).
     fn show_search_songs(&self) {
         let ui = self.ui();
         let rows = self.rows(&self.search_songs);
         match ui.get_search_songs().as_any().downcast_ref::<SongRows>() {
             Some(m) => m.put(rows),
             None => ui.set_search_songs(SongRows::new(rows).into()),
+        }
+        for (g, shown) in self.search_groups.iter().zip(ui.get_search_groups().iter()) {
+            if let Some(m) = shown.songs.as_any().downcast_ref::<SongRows>() {
+                m.put(self.rows(&g.songs));
+            }
         }
     }
 
@@ -6370,6 +6440,8 @@ impl App {
         if ui.get_view() != View::Search {
             ui.set_search_preview_open(!text.trim().is_empty());
         }
+        // Typed on, Enter sends the search again rather than opening the line chosen for the words before.
+        ui.set_search_preview_at(-1);
         let query = text.trim().to_string();
         match s.search_typed_soon(text) {
             Some(view) => self.show_search(view),
@@ -6431,6 +6503,7 @@ impl App {
         self.search_layout = page.layout;
         self.search_kinds = page.kinds;
         self.search_preview = page.preview;
+        self.search_groups = page.groups;
         self.show_search_songs();
     }
 
@@ -6593,7 +6666,6 @@ impl App {
 
     /// Line `i` of the search field's preview picked: its page, its song played, or every result.
     fn search_pick(&mut self, i: usize) {
-        use nori_core::search::PreviewLine;
         let ui = self.ui();
         ui.set_search_preview_open(false);
         if let Some(top) = &self.top {
@@ -6602,11 +6674,11 @@ impl App {
         let card = ui.get_search_preview().row_data(i).unwrap_or_default();
         let line = self.search_preview.get(i).copied();
         // Opening a collection records its query in open_page. A song keeps the query itself.
-        if matches!(line, Some(PreviewLine::All)) {
+        if matches!(line, Some(Hit::All)) {
             self.search_used();
         }
         match line {
-            Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => {
+            Some(Hit::Page) => {
                 // Record the results without briefly opening Search and requesting its browse page.
                 let Some(ask) = card_page(&card) else { return };
                 self.remember_card(card);
@@ -6616,9 +6688,9 @@ impl App {
                 self.history.moved(results, Spot::default(), &Where::Page(ask.clone()));
                 self.show_page(ask, Spot::default());
             }
-            Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
-            Some(PreviewLine::All) => self.go(View::Search),
-            Some(PreviewLine::Top | PreviewLine::Head { .. }) | None => {}
+            Some(Hit::Song { .. }) => self.song(4, i, "", -1),
+            Some(Hit::All) => self.go(View::Search),
+            Some(Hit::Head) | None => {}
         }
     }
 
@@ -6652,9 +6724,10 @@ impl App {
             0 => self.page_songs.get(i),
             1 => self.songs.get(i),
             3 => self.queue.as_ref().and_then(|q| q.songs.get(i)).map(|s| &**s),
-            4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)),
+            4 => self.preview_song(i),
             5 => self.card_song.as_ref().and_then(|(id, source)| self.shelf_song_at(id, source)).and_then(|(shelf, at)| self.shelf_songs_of(shelf).get(at)),
             6 => self.folders.songs.get(i),
+            GROUP_LISTS.. => self.group_songs(list).get(i),
             _ => self.search_songs.get(i),
         }
         .cloned()
@@ -6673,18 +6746,25 @@ impl App {
             }
             4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
             6 => &self.folders.songs,
+            GROUP_LISTS.. => self.group_songs(list),
             _ => &self.search_songs,
         };
         let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
         Some((at, songs[at].clone()))
     }
 
-    /// The search song at line `i` of the preview, by its place in the search's songs.
-    fn preview_song(&self, i: usize) -> Option<usize> {
-        match self.search_preview.get(i) {
-            Some(nori_core::search::PreviewLine::Song { at }) => Some(*at as usize),
+    /// The song at line `i` of the search field's preview.
+    fn preview_song(&self, i: usize) -> Option<&Song> {
+        match *self.search_preview.get(i)? {
+            Hit::Song { group: None, at } => self.search_found.songs.get(at),
+            Hit::Song { group: Some(g), at } => self.search_groups.get(g)?.songs.get(at),
             _ => None,
         }
+    }
+
+    /// The songs of the plugin's group that is `list` ([`GROUP_LISTS`]).
+    fn group_songs(&self, list: i32) -> &[Song] {
+        self.search_groups.get((list - GROUP_LISTS) as usize).map_or(&[], |g| g.songs.as_slice())
     }
 
     /// The menu of song `id` at row `i` of `list`, made as it opens. A song of a playlist the profile may
@@ -6784,7 +6864,7 @@ impl App {
             return;
         }
         let Some((i, one)) = self.list_song_of(list, i, id) else { return };
-        if (list == 2 || list == 4) && how == -1 {
+        if (list == 2 || list == 4 || list >= GROUP_LISTS) && how == -1 {
             self.search_used();
             return self.play_found(one);
         }
@@ -6815,24 +6895,27 @@ impl App {
     /// its first page (the shelf's own, shown meanwhile), then a page after another as the grid nears its end.
     fn row_open(&mut self) -> Option<Req> {
         let ui = self.ui();
-        let at = ui.get_shown_shelf().max(0) as usize;
-        let shelf = self.shelves.row_data(at).map(|s| s.cards).unwrap_or_default();
-        ui.set_shelf_cards(shelf.clone());
+        // One gone from Home since stays as it was shown.
+        let at = usize::try_from(ui.get_shown_shelf()).ok()?;
+        let shelf = self.shelves.row_data(at).unwrap_or_default();
+        // With what goes on under it.
+        let rest = self.shelves.row_data(at + 1).filter(|s| s.under);
+        let whole: Vec<Card> = shelf.cards.iter().chain(rest.iter().flat_map(|s| s.cards.iter())).collect();
+        ui.set_shelf_title(shelf.title);
+        ui.set_shelf_cards(if rest.is_some() { cards(whole.iter().cloned()) } else { shelf.cards });
         ui.set_shelf_more(false);
-        self.row_view = None;
-        let row = (*self.shelf_rows.get(at)?)?;
+        let row = self.shelf_rows.get(at).copied().flatten();
         let mut pages = Paged::new(0);
-        let offset = pages.ask()?;
+        let offset = row.and_then(|_| pages.ask());
         let songs = self.shelf_songs.get(at).cloned().unwrap_or_default();
-        self.row_view = Some(RowView { at, row, cards: shelf.iter().collect(), songs, pages });
-        Some(Req::Page(PageAsk::HomeRow { row, offset }))
+        self.row_view = Some(RowView { at, row, cards: whole, songs, pages });
+        Some(Req::Page(PageAsk::HomeRow { row: row?, offset: offset? }))
     }
 
     /// The next page of the row shown whole, when more may follow and none is on its way.
     fn row_more(&mut self) {
-        let Some(v) = &mut self.row_view else { return };
+        let Some((v, row)) = self.row_view.as_mut().and_then(|v| v.row.map(|row| (v, row))) else { return };
         if let Some(offset) = v.pages.ask() {
-            let row = v.row;
             self.load(Req::Page(PageAsk::HomeRow { row, offset }));
         }
     }
@@ -6841,7 +6924,7 @@ impl App {
     /// whether more follow (`browse::home_row_more`).
     fn row_page(&mut self, req: &Req, got: PageGot) {
         let &Req::Page(PageAsk::HomeRow { row, offset }) = req else { return };
-        let Some(v) = self.row_view.as_mut().filter(|v| v.row == row) else { return };
+        let Some(v) = self.row_view.as_mut().filter(|v| v.row == Some(row)) else { return };
         let (fresh, songs, count): (Vec<Card>, Vec<Song>, usize) = match got {
             PageGot::Albums(a) => (a.iter().map(album_card).collect(), Vec::new(), a.len()),
             PageGot::Playlists(p) => (p.iter().map(playlist_card).collect(), Vec::new(), p.len()),
@@ -6882,8 +6965,12 @@ impl App {
         }
     }
 
-    /// Song card `id` of `source`'s shelf and place there.
+    /// Song card `id` of `source`'s shelf and place there. Several shelves may hold the song: the one shown
+    /// whole is meant while it is.
     fn shelf_song_at(&self, id: &str, source: &str) -> Option<(usize, usize)> {
+        if let Some(v) = self.row_view.as_ref().filter(|_| self.ui().get_view() == View::Shelf) {
+            return Some((v.at, v.songs.iter().position(|s| s.id == id && card_source(&s.source) == source)?));
+        }
         (0..self.shelf_songs.len()).find_map(|shelf| Some((shelf, self.shelf_songs_of(shelf).iter().position(|s| s.id == id && card_source(&s.source) == source)?)))
     }
 
@@ -7553,13 +7640,13 @@ impl App {
                 View::All => s.load(self.library_req()),
                 View::Home => s.load(Req::Home(self.home_rows.clone())),
                 View::Shelf => {
-                    if let Some(row @ HomeRow::Playlists) = self.row_view.as_ref().map(|v| v.row) {
+                    if let Some(row @ HomeRow::Playlists) = self.row_view.as_ref().and_then(|v| v.row) {
                         s.load(Req::Page(PageAsk::HomeRow { row, offset: 0 }));
                     }
                 }
                 _ => s.load(Req::Page(PageAsk::Playlists)),
             }
-            if !self.search_found.playlists.is_empty() {
+            if !self.search_found.playlists.is_empty() || self.search_groups.iter().any(|g| g.playlists) {
                 s.search_server(ui.get_search_query().to_string());
             }
         });
@@ -8051,6 +8138,10 @@ impl App {
         menus.set_rev(menus.get_rev().wrapping_add(1));
         self.devices_shown();
         self.plugins_shown();
+        self.home_follows_plugins();
+        if let Some(v) = self.session.as_ref().and_then(|s| s.search_plugins_changed()) {
+            self.show_search(v);
+        }
         self.open_waiting();
     }
 
@@ -8414,12 +8505,7 @@ impl App {
             (PluginAct::Turn(id), nori_plugins::Value::Switch(on)) => host.turn(id, on),
             (PluginAct::Hold(id), nori_plugins::Value::Switch(on)) => host.hold(id, on),
             (PluginAct::Row(id, row), v) => {
-                if host.set(id, row, v) {
-                    self.set_home_filters(Vec::new());
-                    self.home_parts.1.clear();
-                    self.home_parts.2.retain(|p| matches!(p, HomePlace::Row { .. }));
-                    self.show_home();
-                }
+                host.set(id, row, v);
             }
             (PluginAct::Flags(id, row, bits), _) => {
                 host.set(id, row, nori_plugins::Value::Flags(bits));
@@ -11771,11 +11857,31 @@ fn slid(rows: &mut [Mark], places: &[Option<u32>]) {
     }
 }
 
-/// Puts `fresh` in `model` row by row, so the shelves already drawn stay and their cards can move.
+/// Whether `a` and `b` are one shelf, as it was and as it is.
+fn same_shelf(a: &Shelf, b: &Shelf) -> bool {
+    a.title == b.title && a.shape == b.shape
+}
+
+/// Puts `fresh` in `model` row by row, so the shelves already drawn stay and their cards can move; one that
+/// comes or goes between them leaves the others as they are drawn.
 fn put_shelves(model: &VecModel<Shelf>, fresh: Vec<Shelf>) {
     let n = fresh.len();
-    for (i, shelf) in fresh.into_iter().enumerate() {
-        if i < model.row_count() { model.set_row_data(i, shelf) } else { model.push(shelf) }
+    for (i, shelf) in fresh.iter().enumerate() {
+        let Some(old) = model.row_data(i) else {
+            model.push(shelf.clone());
+            continue;
+        };
+        if !same_shelf(&old, shelf) {
+            if let Some(gone) = model.iter().skip(i).position(|s| same_shelf(&s, shelf)) {
+                for _ in 0..gone {
+                    model.remove(i);
+                }
+            } else if fresh[i + 1..].iter().any(|s| same_shelf(s, &old)) {
+                model.insert(i, shelf.clone());
+                continue;
+            }
+        }
+        model.set_row_data(i, shelf.clone());
     }
     while model.row_count() > n {
         model.remove(model.row_count() - 1);
@@ -11909,6 +12015,25 @@ fn card_fetch(kind: i32, id: String, source: &SharedString, mixed: bool) -> Opti
     }
 }
 
+/// What a plugin found: its songs, and whether there are playlists among the rest.
+struct GroupFound {
+    songs: Rc<Vec<Song>>,
+    playlists: bool,
+}
+
+/// A line of the search field's preview, as a click on it takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    /// What the lines under it are.
+    Head,
+    /// An album, an artist or a playlist, whose page it opens.
+    Page,
+    /// Song `at` of the answer's, or of what plugin `group` in turn found.
+    Song { group: Option<usize>, at: usize },
+    /// The way to the search page.
+    All,
+}
+
 /// The search's answer as the page and the field's preview hold it.
 struct SearchPage {
     found: nori_core::SearchResult,
@@ -11916,7 +12041,8 @@ struct SearchPage {
     kinds: Vec<nori_core::search::SearchKind>,
     /// The songs listed (rows the caller draws, with their marks).
     songs: Vec<Song>,
-    preview: Vec<nori_core::search::PreviewLine>,
+    preview: Vec<Hit>,
+    groups: Vec<GroupFound>,
 }
 
 /// Shows the search's view `v` on the page and in the field's preview, but for the songs' rows and the
@@ -11927,7 +12053,8 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_nothing(matches!(v.answer, SearchShown::NothingFound));
     ui.set_search_query(v.query.trim().into());
     ui.set_search_busy(matches!(v.answer, SearchShown::Asking { .. }));
-    ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }));
+    // What a plugin found shows while the server is still asked, too.
+    ui.set_search_pending(matches!(v.answer, SearchShown::Asking { index: None }) && v.groups.is_empty());
     ui.set_search_more(v.kind.is_some_and(|k| v.more_to_load.contains(&k)));
     ui.set_search_loading_more(v.kind.is_some() && v.loading_more == v.kind);
     let note = match &v.answer {
@@ -11937,9 +12064,20 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     ui.set_search_note(note.into());
     let more: Vec<SearchKind> = nori_core::search::SEARCH_KINDS.into_iter().filter(|&k| v.has_more(k)).collect();
     let found = v.answer.into_result().unwrap_or_default();
-    let preview = nori_core::search::search_preview(&v.layout);
-    ui.set_search_preview(ModelRc::new(VecModel::from(preview_cards(&preview, &found))));
-    ui.set_search_preview_at(-1);
+    let own = nori_core::search::search_preview(&v.layout);
+    ui.set_search_preview_plugins(own.is_empty() && !v.groups.is_empty());
+    let (preview, lines): (Vec<Hit>, Vec<Card>) = preview_lines(&own, &found, &v.groups).into_iter().unzip();
+    // The line the keys or the pointer chose stays so while it stands there: plugins answer long after the
+    // server, below it.
+    let at = ui.get_search_preview_at();
+    let kept = usize::try_from(at).ok().is_some_and(|i| {
+        let was = ui.get_search_preview().row_data(i);
+        was.zip(lines.get(i)).is_some_and(|(a, b)| (a.kind, &a.id, &a.source, &a.title) == (b.kind, &b.id, &b.source, &b.title))
+    });
+    put_cards(ui.get_search_preview(), lines, |m| ui.set_search_preview(m));
+    if !kept {
+        ui.set_search_preview_at(-1);
+    }
     let mut chips = Vec::new();
     if !v.kinds.is_empty() {
         chips.push(CountedTab { label: words::all().into(), ..Default::default() });
@@ -11971,10 +12109,68 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     let items = |kind| v.layout.sections.iter().find(|s| s.kind == kind).map(|s| s.items.clone()).unwrap_or_default();
     // In place, as the songs: a next page of albums adds cards under those shown.
     put_cards(ui.get_search_albums(), items(SearchKind::Albums).iter().map(|&i| album_card(&found.albums[i as usize])).collect(), |m| ui.set_search_albums(m));
-    ui.set_search_artists(cards(items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize]))));
-    ui.set_search_playlists(cards(items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize]))));
+    put_cards(ui.get_search_artists(), items(SearchKind::Artists).iter().map(|&i| artist_card(&found.artists[i as usize])).collect(), |m| ui.set_search_artists(m));
+    put_cards(ui.get_search_playlists(), items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize])).collect(), |m| ui.set_search_playlists(m));
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();
-    SearchPage { found, layout: v.layout, kinds: v.kinds, songs, preview }
+    put_groups(ui, &v.groups);
+    let groups = v.groups.into_iter().map(|g| GroupFound { songs: Rc::new(g.result.songs), playlists: !g.result.playlists.is_empty() }).collect();
+    SearchPage { found, layout: v.layout, kinds: v.kinds, songs, preview, groups }
+}
+
+/// What a plugin found but its songs, as cards in the order the page has the kinds.
+fn group_cards(r: &nori_core::SearchResult) -> Vec<Card> {
+    r.albums.iter().map(album_card).chain(r.artists.iter().map(artist_card)).chain(r.playlists.iter().map(playlist_card)).collect()
+}
+
+/// Shows `groups` on the search page, but for their songs' rows, which [`App::show_search_songs`] fills: in
+/// place, so what is shown stays as another comes below it.
+fn put_groups(ui: &AppWindow, groups: &[nori_core::search::SearchGroup]) {
+    let shown = ui.get_search_groups();
+    if groups.is_empty() && shown.row_count() == 0 {
+        return;
+    }
+    let made = |g: &nori_core::search::SearchGroup| FoundGroup { title: g.title.as_str().into(), songs: SongRows::new(Rows::default()).into(), cards: cards(group_cards(&g.result).into_iter()) };
+    let Some(m) = shown.as_any().downcast_ref::<VecModel<FoundGroup>>() else {
+        return ui.set_search_groups(ModelRc::new(VecModel::from(groups.iter().map(made).collect::<Vec<_>>())));
+    };
+    for (i, g) in groups.iter().enumerate() {
+        match m.row_data(i) {
+            Some(old) if old.title == g.title.as_str() => put_cards(old.cards, group_cards(&g.result), |_| {}),
+            Some(_) => m.set_row_data(i, made(g)),
+            None => m.push(made(g)),
+        }
+    }
+    while m.row_count() > groups.len() {
+        m.remove(m.row_count() - 1);
+    }
+}
+
+/// The search field's preview: the answer's own `lines` of `found`, the first of what each plugin found under
+/// its title, and the way to every result; each line as a click takes it and as it is drawn.
+fn preview_lines(lines: &[nori_core::search::PreviewLine], found: &nori_core::SearchResult, groups: &[nori_core::search::SearchGroup]) -> Vec<(Hit, Card)> {
+    use nori_core::search::PreviewLine;
+    let hit = |l: &PreviewLine| match *l {
+        PreviewLine::Top | PreviewLine::Head { .. } => Hit::Head,
+        PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. } => Hit::Page,
+        PreviewLine::Song { at } => Hit::Song { group: None, at: at as usize },
+        PreviewLine::All => Hit::All,
+    };
+    let mut out: Vec<(Hit, Card)> = lines.iter().map(hit).zip(preview_cards(lines, found)).collect();
+    if groups.is_empty() {
+        return out;
+    }
+    let all = out.pop().unwrap_or_else(|| (Hit::All, preview_cards(&[PreviewLine::All], found).remove(0)));
+    for (i, g) in groups.iter().enumerate() {
+        out.push((Hit::Head, Card { kind: -1, title: g.title.to_uppercase().into(), ..Default::default() }));
+        let lines = nori_core::search::group_preview(&g.result);
+        let hit = |l: &PreviewLine| match *l {
+            PreviewLine::Song { at } => Hit::Song { group: Some(i), at: at as usize },
+            _ => Hit::Page,
+        };
+        out.extend(lines.iter().map(hit).zip(preview_cards(&lines, &g.result)));
+    }
+    out.push(all);
+    out
 }
 
 /// The search field's preview `lines` of `found` as the main window draws them: a group's head as kind -1,
@@ -12149,7 +12345,7 @@ fn library_shelf(s: &nori_core::overview::LibraryShelf, find: &nori_core::pages:
         _ => card,
     });
     let found = covered.filter(|c| find.keeps(&[c.title.as_str()]));
-    Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape }
+    Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape, ..Default::default() }
 }
 
 fn artist_card(a: &nori_core::Artist) -> Card {
@@ -12991,6 +13187,16 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "keys-search-chosen");
         chord(&ui, &[], Key::Return);
         assert_eq!(*heard.borrow(), ["top", "song 2 1  -1", "song 2 1  6", "open Album 10"], "the second song (the helper gives no ids)");
+
+        // The same songs again, as two plugins found them: each row is its own group's.
+        heard.borrow_mut().clear();
+        let group = |title: &str| FoundGroup { title: title.into(), songs: song_rows(&["One", "Two", "Three", "Four"]), cards: Default::default() };
+        ui.set_search_groups(ModelRc::new(VecModel::from(vec![group("Mood"), group("Radio")])));
+        settled(&ui);
+        for key in [Key::End, Key::Return, Key::UpArrow, Key::Return] {
+            chord(&ui, &[], key);
+        }
+        assert_eq!(*heard.borrow(), [format!("song {} 3  -1", GROUP_LISTS + 1), format!("song {} 3  -1", GROUP_LISTS)]);
     }
 
     #[test]
@@ -13215,7 +13421,7 @@ pub(crate) mod tests {
         ui.set_greeting("Listen now".into());
         ui.set_picks_loaded(true);
         let shelf = Shelf { title: "Quick picks".into(), loaded: true, shape: ShelfShape::Cards,
-            cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)) };
+            cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf])));
         let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab));
         rig.shot("home-no-filters");
@@ -13254,7 +13460,7 @@ pub(crate) mod tests {
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=8).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
-        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Recent", ShelfShape::Cards, 10), shelf("Tracks", ShelfShape::Songs, 9)])));
         ui.show().unwrap();
         settled(&ui);
@@ -13303,7 +13509,11 @@ pub(crate) mod tests {
         ui.set_search_albums(many("Found", 0));
         ui.set_search_artists(many("Singer", 1));
         ui.set_search_playlists(many("List", 2));
-        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), loaded: true, shape: ShelfShape::Cards, cards: many("Kept", 0) }])));
+        ui.set_search_groups(ModelRc::new(VecModel::from(vec![
+            FoundGroup { title: "Mood".into(), songs: songs(20), cards: many("Moody", 0) },
+            FoundGroup { title: "Radio".into(), songs: songs(7), cards: Default::default() },
+        ])));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), loaded: true, shape: ShelfShape::Cards, cards: many("Kept", 0), ..Default::default() }])));
         ui.set_shelf_cards(many("Fed", 0));
         ui.set_albums(many("Album", 0));
         ui.set_artists(many("Artist", 1));
@@ -13312,7 +13522,7 @@ pub(crate) mod tests {
         ui.set_decade_list(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
-        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from((0..6).map(|i| shelf(&format!("Shelf{i}"), if i % 2 == 0 { ShelfShape::Cards } else { ShelfShape::Songs }, 9)).collect::<Vec<_>>())));
         let node = |i: usize| crate::FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
         ui.set_folder_tree(ModelRc::new(VecModel::from((0..40).map(node).collect::<Vec<_>>())));
@@ -13530,7 +13740,7 @@ pub(crate) mod tests {
         chord(&ui, &[], Key::Return);
         // The app shows the artist's releases beside.
         ui.set_artist_chosen("ar2".into());
-        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })) };
+        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })), ..Default::default() };
         ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![shelf("Album", 5), shelf("Single", 2)])));
         settled(&ui);
         chord(&ui, &[], Key::DownArrow);
@@ -18230,6 +18440,17 @@ pub(crate) mod tests {
         assert_eq!(shown.shelves.len(), shown.songs.len());
     }
 
+    /// A shelf that comes or goes between the others leaves those as they are drawn.
+    #[test]
+    fn a_shelf_between_others_moves_none_of_their_cards() {
+        let shelf = |title: &str| Shelf { title: title.into(), cards: cards(std::iter::once(Card { id: title.into(), ..Default::default() })), ..Default::default() };
+        let shown = VecModel::from(vec![shelf("Newest"), shelf("Recent")]);
+        for want in [&["Newest", "Picks", "Recent"][..], &["Newest", "Recent"], &["Recent", "Newest", "Picks"], &["Picks"], &[]] {
+            put_shelves(&shown, want.iter().map(|t| shelf(t)).collect());
+            assert_eq!(shown.iter().map(|s| (s.title.to_string(), s.cards.row_data(0).unwrap().id.to_string())).collect::<Vec<_>>(), want.iter().map(|t| (t.to_string(), t.to_string())).collect::<Vec<_>>());
+        }
+    }
+
     /// A row shown whole asks for its next page once its end comes within a screen, and only while more
     /// may follow.
     #[test]
@@ -18382,7 +18603,7 @@ pub(crate) mod tests {
         let ui = window();
         ui.set_page_kind(PageLayout::Album);
         ui.set_page_title("Glass Harbour".into());
-        ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, ..Default::default() }])));
+        ui.set_shelf_title("Recently played".into());
         ui.show().unwrap();
         let settle = |view: View, width: u32| {
             ui.set_view(view);
@@ -18672,27 +18893,24 @@ pub(crate) mod tests {
         assert_eq!(*opened.borrow(), ["a", "x"]);
     }
 
-    /// A feed's shelf is its songs, then the rest under the same title; an empty part is no section.
+    /// A feed's shelf is its songs, then the rest of it under their one title; an empty part is no section.
     #[test]
-    fn a_feeds_shelves_part_into_songs_and_the_rest() {
+    fn a_feeds_shelf_parts_into_songs_and_the_rest_under_them() {
         let song = |id: &str| Song { id: id.into(), ..Default::default() };
         let album = |id: &str| nori_core::Album { id: id.into(), ..Default::default() };
         let artist = nori_core::Artist { id: "ar".into(), ..Default::default() };
-        let feed = vec![
-            nori_core::FeedShelf { title: "Quick picks".into(), songs: vec![song("s1"), song("s2")], albums: vec![album("al")], artists: vec![artist], ..Default::default() },
-            nori_core::FeedShelf { title: "Empty".into(), ..Default::default() },
-            nori_core::FeedShelf { title: "Albums".into(), albums: vec![album("a2")], ..Default::default() },
-        ];
-        let got: Vec<_> = feed_sections(feed)
-            .into_iter()
-            .map(|(title, songs, cards)| (title, songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), cards.iter().map(|c| (c.kind, c.id.to_string())).collect::<Vec<_>>()))
-            .collect();
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(got, [
-            ("Quick picks".to_string(), ids(&["s1", "s2"]), vec![(3, "s1".to_string()), (3, "s2".into())]),
-            ("Quick picks".into(), vec![], vec![(0, "al".into()), (1, "ar".into())]),
-            ("Albums".into(), vec![], vec![(0, "a2".into())]),
+        type Section = (bool, Vec<String>, Vec<(i32, String)>);
+        let got = |f: nori_core::FeedShelf| -> Vec<Section> {
+            let read = |(s, songs, cards): (Shelf, Vec<Song>, Vec<Card>)| (s.under, songs.into_iter().map(|s| s.id).collect(), cards.iter().map(|c| (c.kind, c.id.to_string())).collect());
+            feed_sections(f).into_iter().map(read).collect()
+        };
+        let picks = nori_core::FeedShelf { title: "Quick picks".into(), songs: vec![song("s1"), song("s2")], albums: vec![album("al")], artists: vec![artist], ..Default::default() };
+        assert_eq!(got(picks), [
+            (false, vec!["s1".to_string(), "s2".into()], vec![(3, "s1".to_string()), (3, "s2".into())]),
+            (true, vec![], vec![(0, "al".into()), (1, "ar".into())]),
         ]);
+        assert_eq!(got(nori_core::FeedShelf { title: "Albums".into(), albums: vec![album("a2")], ..Default::default() }), [(false, vec![], vec![(0, "a2".into())])]);
+        assert_eq!(got(nori_core::FeedShelf { title: "Empty".into(), ..Default::default() }), []);
     }
 
     /// Home with one section of `shape`, read (`count` items, ids "0" up) or still being read.
@@ -18707,6 +18925,7 @@ pub(crate) mod tests {
             loaded: count.is_some(),
             cards: cards((0..count.unwrap_or(0)).map(|i| Card { id: i.to_string().into(), title: format!("Item {i}").into(), sub: "Artist".into(), kind, ..Default::default() })),
             shape,
+            ..Default::default()
         };
         let shelves = Rc::new(VecModel::from(vec![shelf]));
         ui.set_shelves(ModelRc::from(shelves.clone()));
@@ -18850,6 +19069,7 @@ pub(crate) mod tests {
         let row = |names: &[&str]| Shelf {
             title: "Recently added".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(names.iter().map(|name| Card { title: (*name).into(), ..Default::default() })),
+            ..Default::default()
         };
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
         drawn("desktop-online");
@@ -21218,7 +21438,7 @@ pub(crate) mod tests {
         use i_slint_backend_testing::ElementHandle;
         use nori_core::browse::{library_sort_direction, library_sorts};
         let card = |id: &str, title: &str, sub: &str, kind: i32| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, ..Default::default() };
-        let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards };
+        let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
@@ -21308,7 +21528,7 @@ pub(crate) mod tests {
         for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways, AppWindow::set_genre_sort_ways] {
             set(&ui, ModelRc::new(VecModel::from(vec![1])));
         }
-        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: cards(0), loaded: true, shape: ShelfShape::Cards }])));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: cards(0), loaded: true, shape: ShelfShape::Cards, ..Default::default() }])));
         ui.set_albums(cards(0));
         ui.set_artists(cards(1));
         ui.set_playlists(cards(2));

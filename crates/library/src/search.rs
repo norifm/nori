@@ -28,6 +28,12 @@ pub fn distinct<T, K: Hash + Eq>(list: impl IntoIterator<Item = T>, key: impl Fn
 /// The server's answer to `query` ranked, the first of each repeated id kept (merged provider results
 /// repeat ids).
 pub fn search_ranked(mut result: SearchResult, query: &str) -> SearchResult {
+    keep_first_of_each(&mut result);
+    ranked(result, query)
+}
+
+/// Drops the repeats of an item, in place: the clients key their rows by source and id.
+fn keep_first_of_each(result: &mut SearchResult) {
     // Borrow source and id until we know what to retain. No key strings to clone per row.
     fn keep_first<T: crate::merged::OneItem>(items: &mut Vec<T>) {
         let mut seen = HashSet::with_capacity(items.len());
@@ -42,7 +48,6 @@ pub fn search_ranked(mut result: SearchResult, query: &str) -> SearchResult {
     keep_first(&mut result.albums);
     keep_first(&mut result.songs);
     keep_first(&mut result.playlists);
-    ranked(result, query)
 }
 
 /// The answer ordered around its top song, as a music app's search reads: songs whose title and artist
@@ -230,6 +235,18 @@ pub struct SearchFallback {
     pub reason: Option<String>,
 }
 
+/// What one plugin found for the query, under its own heading below nori's results.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SearchGroup {
+    /// The plugin's id: a search has one group of each plugin.
+    pub plugin: String,
+    /// The heading, as the plugin words it.
+    pub title: String,
+    /// Each kind in the plugin's own order, which is its relevance: never ranked by nori.
+    pub result: SearchResult,
+}
+
 /// What the search screen shows now.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -255,6 +272,9 @@ pub struct SearchView {
     pub more_to_load: Vec<SearchKind>,
     /// The kind whose next page is being asked: its list ends in a loading row.
     pub loading_more: Option<SearchKind>,
+    /// The plugins' results, below the answer whatever its state; none of them empty. With a kind picked,
+    /// what they have of it. `kinds`, `layout` and the paging are the answer's alone.
+    pub groups: Vec<SearchGroup>,
     /// Higher in each view made. Views reach the screen from several threads: one made before the
     /// view shown is dropped, as it would undo what came since, such as a kind just picked.
     pub turn: u64,
@@ -271,9 +291,9 @@ pub enum SearchShown {
     Asking { index: Option<SearchResult> },
     /// The server could not be asked; the index's answer stays.
     Failed { index: Option<SearchResult>, fallback: SearchFallback },
-    /// The server's answer.
+    /// The server's answer. Empty when only the plugins found something ([`SearchView::groups`]).
     Found { result: SearchResult },
-    /// The server answered with nothing.
+    /// The server answered with nothing, and no plugin has found anything.
     NothingFound,
 }
 
@@ -342,6 +362,8 @@ pub struct Session {
     pub paged: [Option<Paged<i32>>; 2],
     /// Further pages in a row that could not be read.
     pub failures: u32,
+    /// What the plugins found for the query, in the order they first answered ([`Session::add_group`]).
+    pub groups: Vec<SearchGroup>,
 }
 
 /// The page size of `kind` (of [`PAGED_KINDS`]): what the first search asks for.
@@ -365,6 +387,28 @@ fn append_new<T: crate::merged::OneItem>(list: &mut Vec<T>, page: Vec<T>) -> usi
 }
 
 impl Session {
+    /// The field holds another query: what was picked, read and found for the last one goes.
+    pub fn query_changed(&mut self) {
+        self.kind = None;
+        self.groups.clear();
+        self.unpaged();
+    }
+
+    /// A plugin answered the query the field holds. Its group goes below those already shown, so a late one
+    /// moves nothing on screen; a plugin that answers again keeps its place, or loses it with an empty answer.
+    pub fn add_group(&mut self, mut group: SearchGroup) {
+        keep_first_of_each(&mut group.result);
+        let at = self.groups.iter().position(|g| g.plugin == group.plugin);
+        match (at, found_nothing(&group.result)) {
+            (Some(at), false) => self.groups[at] = group,
+            (Some(at), true) => {
+                self.groups.remove(at);
+            }
+            (None, false) => self.groups.push(group),
+            (None, true) => {}
+        }
+    }
+
     fn paged_mut(&mut self, kind: SearchKind) -> Option<&mut Paged<i32>> {
         PAGED_KINDS.iter().position(|&k| k == kind).and_then(|i| self.paged[i].as_mut())
     }
@@ -382,7 +426,8 @@ impl Session {
         });
     }
 
-    /// Forgets the pages read, as the answer they extend is gone.
+    /// Forgets the pages read, as the answer they extend is gone. The groups stay: the query may be the same
+    /// one asked again ([`Session::query_changed`] drops them).
     pub fn unpaged(&mut self) {
         self.paged = Default::default();
         self.failures = 0;
@@ -446,18 +491,27 @@ impl Session {
 
     /// What the screen shows now. Called with the session held, so the turns follow its changes.
     pub fn view(&self) -> SearchView {
+        let groups = if matches!(self.answer, Answer::Blank) { &[][..] } else { &self.groups[..] };
         let answer = match &self.answer {
             Answer::Blank => SearchShown::Blank,
             Answer::Asking(index) => SearchShown::Asking { index: index.clone() },
             Answer::Preview(r) => SearchShown::Asking { index: Some(r.clone()) },
             Answer::Failed { index, fallback } => SearchShown::Failed { index: index.clone(), fallback: fallback.clone() },
-            Answer::Server(r) if found_nothing(r) => SearchShown::NothingFound,
+            Answer::Server(r) if found_nothing(r) && groups.is_empty() => SearchShown::NothingFound,
             Answer::Server(r) => SearchShown::Found { result: r.clone() },
         };
         let outside = answer.result().is_some_and(has_outside_library);
         let kinds = answer.result().map(kinds_found).unwrap_or_default();
-        // A kind picked that the answer lacks shows all.
+        // A kind picked that the answer lacks shows all, in the groups too: it has no chip to unpick it by.
         let kind = self.kind.filter(|k| kinds.contains(k));
+        let groups = match kind {
+            None => groups.to_vec(),
+            Some(k) => groups
+                .iter()
+                .filter(|g| count_of(&g.result, k) > 0)
+                .map(|g| SearchGroup { plugin: g.plugin.clone(), title: g.title.clone(), result: only_kind(&g.result, k) })
+                .collect(),
+        };
         let layout = answer.result().map(|r| kind.map_or_else(|| search_layout(r, self.query()), |k| whole_kind(r, k))).unwrap_or_default();
         SearchView {
             text: self.text.clone(),
@@ -470,6 +524,7 @@ impl Session {
             layout,
             more_to_load: PAGED_KINDS.into_iter().zip(&self.paged).filter(|(_, p)| p.as_ref().is_some_and(|p| matches!(p.state(), PageState::More | PageState::Failed))).map(|(k, _)| k).collect(),
             loading_more: PAGED_KINDS.into_iter().zip(&self.paged).find(|(_, p)| p.as_ref().is_some_and(|p| p.state() == PageState::Reading)).map(|(k, _)| k),
+            groups,
             turn: TURN.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
@@ -519,6 +574,16 @@ impl SearchView {
 /// The kinds `r` has, in their chips' order.
 pub fn kinds_found(r: &SearchResult) -> Vec<SearchKind> {
     SEARCH_KINDS.into_iter().filter(|&k| count_of(r, k) > 0).collect()
+}
+
+/// `r` with nothing but its `kind`, in the same order.
+fn only_kind(r: &SearchResult, kind: SearchKind) -> SearchResult {
+    match kind {
+        SearchKind::Songs => SearchResult { songs: r.songs.clone(), ..Default::default() },
+        SearchKind::Albums => SearchResult { albums: r.albums.clone(), ..Default::default() },
+        SearchKind::Artists => SearchResult { artists: r.artists.clone(), ..Default::default() },
+        SearchKind::Playlists => SearchResult { playlists: r.playlists.clone(), ..Default::default() },
+    }
 }
 
 /// `kind`'s results in `r` whole: the page with that chip picked.
@@ -634,6 +699,19 @@ pub fn search_preview(layout: &SearchLayout) -> Vec<PreviewLine> {
         lines.push(PreviewLine::All);
     }
     lines
+}
+
+/// The most of a plugin's group the preview lists.
+const GROUP_PREVIEW: usize = 3;
+
+/// What the preview lists of a plugin's group, under its title: the first of what it found, songs first, then
+/// the kinds in the page's order.
+pub fn group_preview(found: &SearchResult) -> Vec<PreviewLine> {
+    let songs = (0..found.songs.len() as u32).map(|at| PreviewLine::Song { at });
+    let albums = (0..found.albums.len() as u32).map(|at| PreviewLine::Album { at });
+    let artists = (0..found.artists.len() as u32).map(|at| PreviewLine::Artist { at });
+    let playlists = (0..found.playlists.len() as u32).map(|at| PreviewLine::Playlist { at });
+    songs.chain(albums).chain(artists).chain(playlists).take(GROUP_PREVIEW).collect()
 }
 
 /// Shorter than this, a query is a keystroke on the way to one, not one worth remembering.
@@ -803,6 +881,76 @@ mod tests {
         assert_eq!((s.view().kind, s.view().layout.top.is_some()), (None, true), "a kind the answer lacks shows all");
     }
 
+    fn group(plugin: &str, result: SearchResult) -> SearchGroup {
+        SearchGroup { plugin: plugin.into(), title: format!("From {plugin}"), result }
+    }
+
+    fn plugins(v: &SearchView) -> Vec<&str> {
+        v.groups.iter().map(|g| g.plugin.as_str()).collect()
+    }
+
+    #[test]
+    fn plugin_groups_keep_their_place_and_their_own_order() {
+        let mut s = Session { text: "rain".into(), answer: Answer::Asking(None), ..Default::default() };
+        // Nori's ranking would put the title that answers first, and the repeat would be two rows of one key.
+        let mut mood = answer(&[("Umbrella", "A"), ("Rain", "B")], &[], &["Storms", "Rain"], &[]);
+        mood.songs.push(mood.songs[0].clone());
+        s.add_group(group("mood", mood));
+        s.add_group(group("empty", SearchResult::default()));
+        s.add_group(group("late", songs(0, 1)));
+        let v = s.view();
+        assert_eq!(plugins(&v), ["mood", "late"], "a late one goes below, an empty one nowhere");
+        assert_eq!(ids(&v.groups[0].result.songs, |s| &s.title), ["Umbrella", "Rain"]);
+        assert_eq!(ids(&v.groups[0].result.albums, |a| &a.name), ["Storms", "Rain"]);
+
+        s.add_group(group("mood", songs(0, 3)));
+        let v = s.view();
+        assert_eq!((plugins(&v), v.groups[0].result.songs.len()), (vec!["mood", "late"], 3), "answering again, it keeps its place");
+        s.add_group(group("mood", SearchResult::default()));
+        assert_eq!(plugins(&s.view()), ["late"]);
+    }
+
+    #[test]
+    fn plugin_groups_show_whatever_the_answer_but_only_for_their_query() {
+        let mut s = Session { text: "rain".into(), answer: Answer::Server(SearchResult::default()), ..Default::default() };
+        assert!(matches!(s.view().answer, SearchShown::NothingFound));
+        s.add_group(group("mood", result()));
+        let v = s.view();
+        assert!(matches!(&v.answer, SearchShown::Found { result } if found_nothing(result)), "{:?}", v.answer);
+        assert!(v.kinds.is_empty() && v.layout == SearchLayout::default(), "the chips and the layout are the answer's");
+        s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: None } };
+        assert_eq!(plugins(&s.view()), ["mood"]);
+        // A playlist changed: the same query is asked again.
+        s.answer = Answer::Asking(None);
+        s.unpaged();
+        assert_eq!(plugins(&s.view()), ["mood"]);
+
+        s.answer = Answer::Blank;
+        assert!(s.view().groups.is_empty(), "a blank field shows none");
+        s.answer = Answer::Asking(None);
+        s.pick(Some(SearchKind::Albums));
+        s.query_changed();
+        assert!(s.view().groups.is_empty() && s.kind.is_none(), "another query starts afresh");
+    }
+
+    #[test]
+    fn a_kind_picked_narrows_the_plugin_groups_while_it_has_a_chip() {
+        use SearchKind::*;
+        let mut s = Session { text: "a".into(), answer: Answer::Server(answer(&[("One", "A")], &[], &["Album"], &[])), ..Default::default() };
+        s.add_group(group("both", answer(&[("Two", "A")], &["Artist"], &["Other"], &[])));
+        s.add_group(group("songs", songs(0, 2)));
+        assert_eq!(s.view().kinds, [Songs, Albums], "a kind only a group has gets no chip");
+        s.pick(Some(Albums));
+        let v = s.view();
+        assert_eq!(plugins(&v), ["both"]);
+        assert_eq!(kinds_found(&v.groups[0].result), [Albums]);
+        // The answer comes back without the kind, so without its chip: everything shows.
+        s.answer = Answer::Server(SearchResult::default());
+        let v = s.view();
+        assert_eq!((v.kind, plugins(&v)), (None, vec!["both", "songs"]));
+        assert_eq!(kinds_found(&v.groups[0].result), [Songs, Albums, Artists]);
+    }
+
     #[test]
     fn the_preview_is_the_page_in_small() {
         let r = answer(&[("Alpha", "A"), ("Alpha 2", "A"), ("Beta", "A"), ("Gamma", "A"), ("Delta", "A")], &["Alphaville", "Alphas", "Alpha Band"], &["Alpha"], &[]);
@@ -818,6 +966,16 @@ mod tests {
             ]
         );
         assert!(search_preview(&search_layout(&SearchResult::default(), "x")).is_empty());
+    }
+
+    #[test]
+    fn a_plugins_group_previews_its_first_three_songs_first() {
+        use PreviewLine as L;
+        let of = |songs: usize, artists: &[&str], albums: &[&str], playlists: &[&str]| group_preview(&answer(&vec![("t", "a"); songs], artists, albums, playlists));
+        assert_eq!(of(4, &["a"], &["b"], &[]), [L::Song { at: 0 }, L::Song { at: 1 }, L::Song { at: 2 }]);
+        assert_eq!(of(1, &["a"], &["b"], &["c"]), [L::Song { at: 0 }, L::Album { at: 0 }, L::Artist { at: 0 }]);
+        assert_eq!(of(0, &[], &[], &["c"]), [L::Playlist { at: 0 }]);
+        assert!(of(0, &[], &[], &[]).is_empty());
     }
 
     fn result() -> SearchResult {

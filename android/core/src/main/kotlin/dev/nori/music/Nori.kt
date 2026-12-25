@@ -380,6 +380,11 @@ class Nori private constructor(private val context: Context) {
 
     private fun SavedServer.net() = NetProfile(url, altUrl, musicFolderIds, altMaxBitRate.coerceAtLeast(0).toUInt())
 
+    /** The phone's settings changed: plugins' titles on Home and in Search follow its language. */
+    fun configurationChanged(config: android.content.res.Configuration) {
+        if (AppLanguage.systemTag(config) != plugins.systemLocale.value) pluginScope.launch { logged("plugins: language") { plugins.systemLocaleChanged() } }
+    }
+
     /** Called off the main thread at process start. */
     fun warmUp() {
         val t = android.os.SystemClock.elapsedRealtime()

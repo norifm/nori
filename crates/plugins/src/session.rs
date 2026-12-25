@@ -198,6 +198,25 @@ impl Host {
         self.plugins().and_then(|p| p.library()).ok_or_else(|| error(t::ErrorKind::Network, "no profile open"))
     }
 
+    /// `read` of the library. In a call that only reads, it runs beside the plugin's thread, which goes on
+    /// as soon as the caller does (a search typed over): the read then ends by itself, answering no one.
+    fn reading<R: Send + 'static>(&self, read: impl FnOnce(&dyn Library) -> Result<R, t::Error> + Send + 'static) -> Result<R, t::Error> {
+        let library = self.library()?;
+        if !self.only_reads {
+            return read(&*library);
+        }
+        let ended = self.started.ending()?;
+        let (tx, rx) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name(format!("plugin {} library", self.id))
+            .spawn(move || {
+                let _ = tx.send(read(&*library));
+            })
+            .map_err(|e| error(t::ErrorKind::Other, e.to_string()))?;
+        let answer = async { rx.await.unwrap_or_else(|_| Err(error(t::ErrorKind::Other, "the library's read failed"))) };
+        self.mark.waiting(|| crate::host::unless_ended(answer, ended))
+    }
+
     /// Hands `c` to the client's player, when the plugin may control it.
     fn control(&self, c: Control) {
         if self.may(Permission::PlaybackControl) {
@@ -313,21 +332,21 @@ impl s::Host for Host {
         if !self.may(Permission::LibraryRead) {
             return Err(error(t::ErrorKind::Refused, "library.read"));
         }
-        Ok(self.library()?.search(&query, count.min(200))?.iter().map(found_out).collect())
+        Ok(self.reading(move |l| l.search(&query, count.min(200)))?.iter().map(found_out).collect())
     }
 
     fn lookup(&mut self, kind: t::ItemKind, id: String) -> Result<t::Item, t::Error> {
         if !self.may(Permission::LibraryRead) {
             return Err(error(t::ErrorKind::Refused, "library.read"));
         }
-        Ok(found_out(&self.library()?.lookup(kind_in(kind), &id)?))
+        Ok(found_out(&self.reading(move |l| l.lookup(kind_in(kind), &id))?))
     }
 
     fn songs_of(&mut self, kind: t::ItemKind, id: String) -> Result<Vec<t::Song>, t::Error> {
         if !self.may(Permission::LibraryRead) {
             return Err(error(t::ErrorKind::Refused, "library.read"));
         }
-        Ok(self.library()?.songs_of(kind_in(kind), &id)?.iter().map(song_out).collect())
+        Ok(self.reading(move |l| l.songs_of(kind_in(kind), &id))?.iter().map(song_out).collect())
     }
 
     fn star(&mut self, kind: t::ItemKind, id: String, on: bool) -> Result<(), t::Error> {
@@ -355,8 +374,8 @@ impl subsonic::Host for Host {
         }
         // A menu action's call about one of its items goes to the source that item came from.
         let id = params.iter().find(|(k, _)| k == "id").map(|(_, v)| v);
-        let source = id.and_then(|id| self.subjects.iter().find(|(s, _)| s == id)).and_then(|(_, source)| source.as_deref());
-        self.library()?.subsonic(&method, &params, source)
+        let source = id.and_then(|id| self.subjects.iter().find(|(s, _)| s == id)).and_then(|(_, source)| source.clone());
+        self.reading(move |l| l.subsonic(&method, &params, source.as_deref()))
     }
 }
 

@@ -213,11 +213,20 @@ class Library(
     fun playlists(): Flow<List<Playlist>> = cached(Read.PlaylistList) { (it as Page.Playlists).v }
     /** Home's playlists shelf of [playlists]: the first [take] in the core's order for it, the sealed first (`Core::home_playlists`). */
     suspend fun homePlaylists(playlists: List<Playlist>, take: UInt): List<Playlist> = withContext(Dispatchers.IO) { core.homePlaylists(playlists, take) }
-    /** The sources' own Homes (`ProfileRules.feed`) as kept, one after another; null when none is. */
+    /** The sources' own Homes (`ProfileRules.feed`) as kept, one after another, then the plugins' shelves; null when none is. */
     suspend fun homeFeedKept(): List<dev.nori.music.ffi.model.FeedShelf>? = withContext(Dispatchers.IO) { lifted { client.homeFeedKept() } }
 
-    /** The sources' own Homes, each asked anew: all of them once one changed; null when none did. */
-    suspend fun homeFeedRefreshed(): List<dev.nori.music.ffi.model.FeedShelf>? = withContext(Dispatchers.IO) { lifted { client.homeFeedRefreshed() } }
+    /**
+     * The sources' own Homes and the plugins' shelves, each asked anew: all of them again each time one brings
+     * something else, over once every one answered.
+     */
+    fun homeFeedShowing(): Flow<List<dev.nori.music.ffi.model.FeedShelf>> = channelFlow {
+        val shown = object : dev.nori.music.ffi.FeedShown {
+            override fun show(feed: List<dev.nori.music.ffi.model.FeedShelf>) { trySend(feed) }
+        }
+        lifted { client.homeFeedShowing(shown) }
+    }.buffer(Channel.CONFLATED).flowOn(Dispatchers.IO)
+
     suspend fun homeFilters(): List<dev.nori.music.ffi.HomeFilter> = withContext(Dispatchers.IO) { lifted { client.homeFilters() } }
     suspend fun filteredHome(filter: dev.nori.music.ffi.HomeFilter): List<dev.nori.music.ffi.model.FeedShelf> =
         withContext(Dispatchers.IO) { lifted { client.filteredHome(filter) } }

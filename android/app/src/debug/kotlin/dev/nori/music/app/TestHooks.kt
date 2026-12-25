@@ -10,8 +10,8 @@ package dev.nori.music.app
  * moved every row below it. These go straight at the app instead.
  */
 object TestHooks {
-    /** Navigate to a route, e.g. "library", "settings/audio", "album/<id>". */
-    @Volatile var open: ((String) -> Unit)? = null
+    /** Navigate to a route, e.g. "library", "settings/audio", "album/<id>"; the second is called once it is in place. */
+    @Volatile var open: ((String, () -> Unit) -> Unit)? = null
 
     /** A one-line JSON snapshot: route, what is playing, and the settings a test cares about. */
     @Volatile var state: (() -> String)? = null
@@ -39,7 +39,7 @@ object TestHooks {
     @Volatile @JvmField var traceLyrics = false
 
     /** One app content's handles ([open], [state], [set], [play], [act]). */
-    class Handles(val open: (String) -> Unit, val state: () -> String, val set: (String, String) -> Boolean, val play: (String) -> Unit, val act: (String) -> Unit)
+    class Handles(val open: (String, () -> Unit) -> Unit, val state: () -> String, val set: (String, String) -> Boolean, val play: (String) -> Unit, val act: (String) -> Unit)
 
     /**
      * The handles of each app content alive, the newest last. Two are alive while one crossfades into the

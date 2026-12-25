@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use nori_net::transport::{Exchange, FailureKind, HttpMethod, Transport, TransportError};
@@ -228,12 +229,14 @@ pub(crate) struct Started {
     came: std::sync::mpsc::Receiver<Came>,
     /// Who waits for the call running now, when it can go before the answer ([`crate::Worker::call`]).
     caller: Option<Arc<Caller>>,
+    /// The read running now, when a song may take its turn ([`crate::Worker::read`]).
+    pub(crate) reading: Option<Reading>,
 }
 
 impl Default for Started {
     fn default() -> Self {
         let (sent, came) = std::sync::mpsc::channel();
-        Started { next: 0, answers: HashMap::new(), sent, came, caller: None }
+        Started { next: 0, answers: HashMap::new(), sent, came, caller: None, reading: None }
     }
 }
 
@@ -255,14 +258,113 @@ impl Started {
         self.answers.clear();
     }
 
+    /// Request `id` of the call running was answered.
+    fn answered(&mut self, id: u64, answer: Answered) {
+        let Some(slot) = self.answers.get_mut(&id) else { return };
+        if let Some((r, asked)) = self.reading.as_mut().and_then(|r| r.asked.remove(&id).map(|a| (r, a))) {
+            r.hears(asked, &answer);
+        }
+        *slot = Some(answer);
+    }
+
     fn gone(&self) -> bool {
         self.caller.as_ref().is_some_and(|c| c.gone.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// What drops a request of the call running when its caller goes: None for a call no one leaves;
     /// an error once it has gone.
-    fn ending(&self) -> Result<Option<futures_channel::oneshot::Receiver<()>>, types::Error> {
+    pub(crate) fn ending(&self) -> Result<Option<futures_channel::oneshot::Receiver<()>>, types::Error> {
         self.caller.as_ref().map(|c| c.on_its_way().ok_or_else(caller_gone)).transpose()
+    }
+}
+
+/// The most bytes of answers a read keeps for its next turn; what comes after them is asked again.
+const HEARD_MAX: usize = 16 << 20;
+
+/// A request as a read asks it again: its method, address and body. Its headers may differ each time (a
+/// signature of the time).
+type Asked = (http::Method, String, Option<Vec<u8>>);
+
+/// A read that stops at its next request once a song's address waits for the plugin, and is made again
+/// after it: what its requests answered is kept, so it goes on from there.
+pub(crate) struct Reading {
+    /// The calls waiting that go before it.
+    first: Arc<AtomicUsize>,
+    /// The answers its earlier turns heard, in the order asked, and those of this one.
+    earlier: Vec<(Asked, http::Response)>,
+    heard: Vec<(Asked, http::Response)>,
+    bytes: usize,
+    /// Its requests on their way, by id.
+    asked: HashMap<u64, Asked>,
+    /// This turn ended early: what it says is no answer.
+    stopped: bool,
+    /// This turn asked something already.
+    begun: bool,
+    /// How many parts of its answer were shown in all, and how many came in this turn.
+    shown: usize,
+    came: usize,
+}
+
+impl Reading {
+    pub(crate) fn new(first: Arc<AtomicUsize>) -> Reading {
+        Reading { first, earlier: Vec::new(), heard: Vec::new(), bytes: 0, asked: HashMap::new(), stopped: false, begun: false, shown: 0, came: 0 }
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Ready for its next turn.
+    pub(crate) fn again(&mut self) {
+        let mut heard = std::mem::take(&mut self.heard);
+        // Those it did not come to ask again in this turn.
+        heard.append(&mut self.earlier);
+        self.earlier = heard;
+        self.asked.clear();
+        self.stopped = false;
+        self.begun = false;
+        self.came = 0;
+    }
+
+    /// What answers `asked` without sending it: an earlier turn's answer, or a refusal once a song waits. A
+    /// turn's first request always goes: it may be the account's (cookies renewed), whose failure a plugin
+    /// remembers, and each turn gets on.
+    fn answers(&mut self, asked: &Asked) -> Option<Answered> {
+        let first = !std::mem::replace(&mut self.begun, true);
+        if let Some(i) = self.earlier.iter().position(|(a, _)| a == asked) {
+            let (asked, answer) = self.earlier.remove(i);
+            self.heard.push((asked, answer.clone()));
+            return Some(Ok(answer));
+        }
+        if self.stopped || (!first && self.first.load(Ordering::Acquire) > 0) {
+            self.stopped = true;
+            return Some(Err(error(types::ErrorKind::Refused, "a song goes first")));
+        }
+        None
+    }
+
+    /// `asked` was answered with `answer`, kept for the next turn when it is a good one.
+    fn hears(&mut self, asked: Asked, answer: &Answered) {
+        let Ok(r) = answer else { return };
+        let bytes = r.body.len() + asked.2.as_ref().map_or(0, Vec::len);
+        if !(200..300).contains(&r.status) || self.bytes + bytes > HEARD_MAX {
+            return;
+        }
+        self.bytes += bytes;
+        // The cookies it set were taken as it came: later ones may have replaced them since.
+        let headers = r.headers.iter().filter(|h| !h.name.eq_ignore_ascii_case("set-cookie")).cloned().collect();
+        self.heard.push((asked, http::Response { status: r.status, headers, body: r.body.clone() }));
+    }
+
+    /// Whether the part it shows now is new: a turn made again shows only what earlier ones did not.
+    fn shows(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        self.came += 1;
+        let new = self.came > self.shown;
+        self.shown = self.shown.max(self.came);
+        new
     }
 }
 
@@ -345,15 +447,19 @@ impl Host {
 /// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone),
 /// and never sent once it has.
 fn sent(transport: &dyn Transport, exchange: Exchange, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Answered {
-    let mut send = std::pin::pin!(transport.send(exchange));
-    let mut ended = ended;
+    unless_ended(async { answered(transport.send(exchange).await) }, ended)
+}
+
+/// `asked`'s answer, waited for on this thread; dropped as soon as `ended` is, and never begun once it has.
+pub(crate) fn unless_ended<T>(asked: impl Future<Output = Result<T, types::Error>>, mut ended: Option<futures_channel::oneshot::Receiver<()>>) -> Result<T, types::Error> {
+    let mut asked = std::pin::pin!(asked);
     nori_tasks::block_on(std::future::poll_fn(|cx| {
         if let Some(ended) = ended.as_mut() {
             if std::pin::Pin::new(ended).poll(cx).is_ready() {
                 return std::task::Poll::Ready(Err(caller_gone()));
             }
         }
-        send.as_mut().poll(cx).map(answered)
+        asked.as_mut().poll(cx)
     }))
 }
 
@@ -371,21 +477,37 @@ fn answered(r: Result<nori_net::transport::TransportResponse, TransportError>) -
 
 impl http::Host for Host {
     fn fetch(&mut self, request: http::Request) -> Answered {
+        let asked = self.started.reading.is_some().then(|| (request.method, request.url.clone(), request.body.clone()));
         // Its host looked up first: a caller that goes meanwhile is seen before anything is sent.
         let (transport, exchange) = self.exchange(request)?;
         let ended = self.started.ending()?;
-        self.mark.waiting(|| sent(&*transport, exchange, ended))
+        if let Some(answer) = self.started.reading.as_mut().zip(asked.as_ref()).and_then(|(r, asked)| r.answers(asked)) {
+            return answer;
+        }
+        let answer = self.mark.waiting(|| sent(&*transport, exchange, ended));
+        if let Some((r, asked)) = self.started.reading.as_mut().zip(asked) {
+            r.hears(asked, &answer);
+        }
+        answer
     }
 
     fn start(&mut self, request: http::Request) -> Result<u64, types::Error> {
         if self.started.answers.len() >= STARTED_MAX {
             return Err(error(types::ErrorKind::Refused, format!("more than {STARTED_MAX} requests on their way")));
         }
+        let asked = self.started.reading.is_some().then(|| (request.method, request.url.clone(), request.body.clone()));
         let (transport, exchange) = self.exchange(request)?;
         let ended = self.started.ending()?;
         let s = &mut self.started;
         let id = s.next;
         s.next += 1;
+        if let Some((r, asked)) = s.reading.as_mut().zip(asked) {
+            if let Some(answer) = r.answers(&asked) {
+                s.answers.insert(id, Some(answer));
+                return Ok(id);
+            }
+            r.asked.insert(id, asked);
+        }
         s.answers.insert(id, None);
         let to = s.sent.clone();
         std::thread::Builder::new()
@@ -416,11 +538,7 @@ impl http::Host for Host {
                 return id;
             }
             match self.mark.waiting(|| s.came.recv()) {
-                Ok(Some((id, answer))) => {
-                    if let Some(slot) = s.answers.get_mut(&id) {
-                        *slot = Some(answer);
-                    }
-                }
+                Ok(Some((id, answer))) => s.answered(id, answer),
                 Ok(None) => {}
                 Err(_) => return ids.first().copied().unwrap_or_default(),
             }
@@ -431,9 +549,7 @@ impl http::Host for Host {
         let s = &mut self.started;
         while let Ok(came) = s.came.try_recv() {
             if let Some((done, answer)) = came {
-                if let Some(slot) = s.answers.get_mut(&done) {
-                    *slot = Some(answer);
-                }
+                s.answered(done, answer);
             }
         }
         match s.answers.get(&id) {
@@ -541,15 +657,23 @@ impl crate::runtime::nori::plugin::home_filters::Host for Host {
     }
 }
 
+impl Host {
+    /// Where the part shown now goes; None where no one looks, or an earlier turn of the read showed it.
+    fn shown(&mut self) -> Option<&crate::worker::Parts> {
+        let new = self.started.reading.as_mut().is_none_or(Reading::shows);
+        self.parts.as_ref().filter(|_| new)
+    }
+}
+
 impl parts::Host for Host {
     fn show_search(&mut self, matches: types::Found) {
-        if let Some(shown) = &self.parts {
+        if let Some(shown) = self.shown() {
             shown(Page::Found(matches));
         }
     }
 
     fn show_playlist(&mut self, page: types::PlaylistPage) {
-        if let Some(shown) = &self.parts {
+        if let Some(shown) = self.shown() {
             shown(Page::Playlist(page));
         }
     }
@@ -558,6 +682,35 @@ impl parts::Host for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song waiting stops a read only at its second request: the first may renew the account's cookies, and
+    /// each turn gets on. What was answered is not asked again.
+    #[test]
+    fn a_read_stops_for_a_song_after_its_first_request() {
+        let first = Arc::new(AtomicUsize::new(1));
+        let mut reading = Reading::new(first.clone());
+        let asked = |n: u32| -> Asked { (http::Method::Get, format!("https://a.example/{n}"), None) };
+        let ok = || -> Answered { Ok(http::Response { status: 200, headers: Vec::new(), body: b"page".to_vec() }) };
+        for page in 0..3 {
+            for earlier in 0..page {
+                assert!(matches!(reading.answers(&asked(earlier)), Some(Ok(_))));
+            }
+            if page > 0 {
+                assert!(matches!(reading.answers(&asked(page)), Some(Err(_))));
+                assert!(reading.stopped());
+                reading.again();
+                first.store(0, Ordering::Release);
+                for earlier in 0..page {
+                    assert!(matches!(reading.answers(&asked(earlier)), Some(Ok(_))));
+                }
+            }
+            assert!(reading.answers(&asked(page)).is_none());
+            assert!(!reading.stopped());
+            reading.hears(asked(page), &ok());
+            reading.again();
+            first.store(1, Ordering::Release);
+        }
+    }
 
     /// A call with a caller who may leave, and one with none (a post, a hook) that left a request on its way.
     #[test]

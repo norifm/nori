@@ -851,14 +851,15 @@ fun RemoteLine(
 
 /** A round artist portrait. The cloud leads the subtitle, or the name if there is no subtitle. */
 @Composable
-fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true) {
+fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true, nameLines: Int = 2) {
     Column(modifier.width(size).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(coverUrl, size, radius = size / 2, mark = mark)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
-        // Always two, so a shelf keeps its height while longer names scroll in.
+        // Always two, so a shelf keeps its height while longer names scroll in; one ([nameLines]) beside prints,
+        // to be as tall as they are.
         RemoteLine(
-            name, remote && subtitle.isBlank(), minLines = 2, maxLines = 2, color = Color.Unspecified,
-            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), modifier = Modifier.padding(top = 7.dp),
+            name, remote && subtitle.isBlank(), minLines = nameLines, maxLines = nameLines, color = Color.Unspecified,
+            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), modifier = Modifier.padding(top = if (nameLines == 1) 8.dp else 7.dp),
         )
         RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
     }

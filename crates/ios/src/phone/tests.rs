@@ -85,6 +85,42 @@ fn a_plugin_installs_runs_and_goes() {
     assert_eq!(cards()[0]["enabled"], false);
     ask(dir.path(), json!({ "ask": "pluginUninstall", "id": id }));
     assert_eq!(cards(), json!([]));
+    home_hears_of_its_plugins();
+}
+
+/// The app hears that Home changed with every change to a plugin that has shelves on it, and only then. In the
+/// test above, as the process holds one plugin host.
+fn home_hears_of_its_plugins() {
+    static HOME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn heard(r: *const crate::session::Report) {
+        let r = unsafe { &*r };
+        if r.kind == REPORT_PLUGINS && r.flag == 1 {
+            HOME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    unsafe { crate::session::nori_ios_on_report(Some(heard)) };
+    let door = |ask: Value| {
+        let ask = std::ffi::CString::new(ask.to_string()).unwrap();
+        let answer = unsafe { nori_ios_phone(std::ptr::null(), ask.as_ptr()) };
+        let said: Value = serde_json::from_str(&c_text(answer)).unwrap();
+        unsafe { crate::nori_ios_free(answer) };
+        (said, HOME.swap(0, std::sync::atomic::Ordering::Relaxed))
+    };
+    let package = nori_plugins::testing::fixture("companion");
+    let (shown, moved) = door(json!({ "ask": "pluginPreviewFile", "path": package, "lang": "en" }));
+    let id = shown["value"]["card"]["id"].as_str().unwrap_or_else(|| panic!("{shown}")).to_string();
+    assert_eq!(moved, 0, "only shown");
+    for change in [
+        json!({ "ask": "pluginInstall" }),
+        json!({ "ask": "pluginSet", "id": id, "row": "gain", "value": { "level": 1.0 } }),
+        json!({ "ask": "pluginTurn", "id": id, "on": false }),
+        json!({ "ask": "pluginTurn", "id": id, "on": true }),
+        json!({ "ask": "pluginUninstall", "id": id }),
+    ] {
+        assert_eq!(door(change.clone()).1, 1, "{change}");
+        assert_eq!(door(json!({ "ask": "plugins", "lang": "en" })).1, 0, "said once");
+    }
+    unsafe { crate::session::nori_ios_on_report(None) };
 }
 
 #[test]

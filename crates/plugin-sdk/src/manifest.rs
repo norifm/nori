@@ -188,6 +188,8 @@ pub enum Place {
     PlayerStatus,
     /// Its rows, on the devices sheet ("Playing on") too.
     Devices,
+    /// A group of results in Search (`slots.search`), under the plugin's name.
+    Search,
 }
 
 /// Bluetooth devices it reaches and may control: one matches when all that is given matches.
@@ -316,6 +318,9 @@ pub struct Manifest {
     pub rows: &'static [Row],
     pub menu: &'static [MenuAction],
     pub places: &'static [Place],
+    /// Its shelves on Home, in order: each an id `slots.shelf` answers for, and its title's key in the
+    /// plugin's strings.
+    pub shelves: &'static [&'static str],
     /// The Bluetooth devices it reaches (`bluetooth`) and is offered to control (`device-control`).
     pub devices: &'static [DeviceFilter],
     pub permissions: &'static [Permission],
@@ -348,7 +353,7 @@ pub struct Manifest {
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], equalizers: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], shelves: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[], song_link: None, usb: &[], equalizers: &[], sign_in_copy: SignInCopy::EachDevice, guest_streams: GuestStreams::SameNetwork }
     }
 }
 
@@ -509,10 +514,19 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         }
         k += 1;
     }
-    o = o.u16(m.places.len());
+    // Search is said at the end instead: a host from before it refuses a place it doesn't know.
+    let mut searches = 0;
     k = 0;
     while k < m.places.len() {
-        o = o.byte(m.places[k] as u8);
+        searches += matches!(m.places[k], Place::Search) as usize;
+        k += 1;
+    }
+    o = o.u16(m.places.len() - searches);
+    k = 0;
+    while k < m.places.len() {
+        if !matches!(m.places[k], Place::Search) {
+            o = o.byte(m.places[k] as u8);
+        }
         k += 1;
     }
     // After the places, each group after the last: a host reads what it knows and stops, and finds none
@@ -605,7 +619,8 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         o = o.str(e.id).str(e.name).byte(e.port as u8).strs(e.outputs);
         k += 1;
     }
-    o
+    // Its shelves on Home, and whether it fills Search.
+    o.strs(m.shelves).byte((searches > 0) as u8)
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

@@ -3,13 +3,15 @@
 
 import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
-import { ask, onPlayerUp, onRestart, unlessElsewhere } from "../rpc";
+import { ask, onPlayerUp, onRestart, onSaid, unlessElsewhere, workers } from "../rpc";
 import { player } from "../state/player.svelte";
-import { refreshTheme } from "../state/theme.svelte";
+import { pluginsChanged } from "../state/search.svelte";
 import { sleeves } from "../state/sleeve.svelte";
+import { slots } from "../state/slots.svelte";
+import { refreshTheme } from "../state/theme.svelte";
 import { ui } from "../state/ui.svelte";
 import * as db from "./db";
-import { overridesIn, type Call, type Start } from "./runner";
+import { overridesIn, type Call, type RowSet, type Start } from "./runner";
 import { stageModule } from "./stage";
 import type { Code, Installed, Read, Row, Value, Version, WebPlugin } from "./types";
 import { numbers, Refused, witValue } from "./types";
@@ -96,6 +98,11 @@ class Running {
     });
   }
 
+  /** Row `row` holds `value` now, for the calls after. */
+  set(row: string, value: Value) {
+    this.worker.postMessage({ row, value } satisfies RowSet);
+  }
+
   /** Ends the worker when `waits` still holds after the longest a call takes. */
   private within(waits: () => boolean) {
     setTimeout(() => {
@@ -141,6 +148,9 @@ function song(s: NonNullable<typeof player.song>) {
   };
 }
 
+/** A call of the core's on a plugin that fills Home or Search (crates/web companions.rs). */
+type PluginAsk = { id: number; plugin: string; call: "shelf" | "search"; arg: string };
+
 type Sleeve = { tag: "still"; val: string } | { tag: "loop"; val: { video: string; poster?: string } };
 
 class Plugins {
@@ -154,6 +164,14 @@ class Plugins {
   /** Stages added to the worklet, as `id` at `version`: a worklet can't take a module away. */
   private added = new Set<string>();
   private loaded?: Promise<void>;
+  /** The core's calls it still waits for, and by plugin the last of its queue: one at a time, as one given up
+   * can only be left out before its plugin has it. */
+  private wanted = new Set<number>();
+  private queues = new Map<string, Promise<void>>();
+  /** Settles once the plugins on at the page's start had theirs. */
+  private begun: Promise<unknown> = Promise.resolve();
+  /** What the core was last told they fill, and which worker's core. */
+  private filled = "";
 
   /** The list as kept, and everything that's on started. */
   load(): Promise<void> {
@@ -164,8 +182,12 @@ class Plugins {
       sleeves.failed = (id, status) => this.sleeveFailed(id, status);
       player.onCard = () => void this.stages();
       // The core keeps them in memory, and each worker has its own.
-      onPlayerUp(() => this.lay());
-      onRestart(() => this.lay());
+      onPlayerUp(() => this.told());
+      onRestart(() => this.told());
+      onSaid((s) => {
+        if (s.kind === "pluginAsk") this.answer(s as unknown as PluginAsk);
+        else if (s.kind === "pluginAskOver") this.wanted.delete(s.id as number);
+      });
       $effect.root(() => {
         // Once a song: `player.song` is new on every refresh, and a new sleeve starts its loop again.
         const id = $derived(player.song?.key);
@@ -179,10 +201,12 @@ class Plugins {
         });
       });
       // Each on its own: one that hangs holds up no other, nor the page that turns it off.
-      void Promise.all(this.installed.filter((i) => this.runs(i)).map((i) => this.begin(i))).then(() => {
+      this.begun = Promise.all(this.installed.filter((i) => this.runs(i)).map((i) => this.begin(i)));
+      void this.begun.then(() => {
         this.lay();
         void this.asked(player.song);
       });
+      this.fill();
       await this.stages();
     })());
   }
@@ -230,6 +254,46 @@ class Plugins {
   private lay() {
     const overrides = this.installed.flatMap((i) => this.runningOf(i.plugin.id)?.overrides ?? []);
     void ask("plugin_overrides", JSON.stringify(overrides)).then(refreshTheme).catch(unlessElsewhere);
+  }
+
+  /** Tells the core what the plugins on fill of Home and Search, where that is not what it holds or a row of one
+   * was set (`moved`): Home is read again then, and Search loses the groups of those that went. */
+  private fill(moved = false) {
+    const on = this.installed.filter((i) => this.runs(i) && i.plugin.points.includes("slots")).map(({ plugin: p }) => ({
+      plugin: p.id,
+      name: p.name,
+      shelves: $state.snapshot(p.shelves) ?? [],
+      search: !!p.search,
+      subsonic: !!p.permissions?.includes("Subsonic"),
+    }));
+    const running = on.filter((f) => f.shelves.length || f.search);
+    if (!running.length && !this.filled) return;
+    const slotsNow = JSON.stringify({ installed: this.installed.map((i) => i.plugin.id), running });
+    const filled = `${workers} ${slotsNow}`;
+    if (filled === this.filled && !moved) return;
+    this.filled = filled;
+    ask<string>("plugin_slots", slotsNow).then((search) => {
+      slots.rev++;
+      return pluginsChanged(search);
+    }).catch(unlessElsewhere);
+  }
+
+  /** A worker's core that knows nothing of the plugins hears what they override and fill. */
+  private told() {
+    this.lay();
+    this.fill();
+  }
+
+  /** Has the plugin named answer the core's call, after those before it. */
+  private answer({ id, plugin, call, arg }: PluginAsk) {
+    this.wanted.add(id);
+    const turn = (this.queues.get(plugin) ?? Promise.resolve()).then(async () => {
+      await this.begun;
+      if (!this.wanted.has(id)) return;
+      const items = await this.runningOf(plugin)?.call<{ tag: string; val: { id: string } }[]>("slots", call, arg).catch((e) => console.warn(`plugin ${call}: ${e}`));
+      if (this.wanted.delete(id)) await ask("plugin_items", id, JSON.stringify(items ? items.map((i) => [i.tag, i.val.id]) : null));
+    });
+    this.queues.set(plugin, turn.catch(unlessElsewhere));
   }
 
   /** What's on, in the sound card, once there is one. */
@@ -331,6 +395,7 @@ class Plugins {
   }
 
   private async settled() {
+    this.fill();
     await this.stages();
     await this.asked(player.song);
   }
@@ -365,7 +430,7 @@ class Plugins {
       i.at = at;
       await db.save($state.snapshot(i));
     }
-    this.lay();
+    this.told();
     await this.stages();
   }
 
@@ -375,7 +440,9 @@ class Plugins {
     await db.save($state.snapshot(i));
     if (!i.on) return;
     if (i.plugin.stage) player.card()?.node.port.postMessage({ numbers: { id: `${id}@${i.plugin.version}`, numbers: numbers(i) } });
+    this.runningOf(id)?.set(row.id, value);
     if (i.plugin.points.includes("lifecycle")) await this.runningOf(id)?.call("lifecycle", "changed", row.id, witValue(row, value));
+    if (i.plugin.shelves?.length) this.fill(true);
   }
 
   async act(id: string, row: string) {

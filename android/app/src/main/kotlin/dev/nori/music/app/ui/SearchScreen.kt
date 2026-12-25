@@ -29,22 +29,26 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.app.vm.NO_RESULTS
 import dev.nori.music.app.vm.SearchUi
 import dev.nori.music.app.vm.SearchViewModel
 import dev.nori.music.app.vm.results
 import dev.nori.music.data.key
 import dev.nori.music.ffi.library.Reading
+import dev.nori.music.ffi.library.SearchGroup
 import dev.nori.music.ffi.library.SearchShown
 import dev.nori.music.ffi.library.SearchKind
 import dev.nori.music.ffi.model.SearchResult
@@ -93,9 +97,9 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         androidx.activity.compose.BackHandler(ui.kind != null) { vm.pick(null) }
         androidx.activity.compose.BackHandler(ui.query.isNotEmpty() && ui.kind == null) { vm.setQuery(""); focus.clearFocus() }
         // A first answer on its way: its results' places, the answer fading in over them.
-        val reading = ui.answer is SearchShown.Asking && ui.answer.results == null
+        val reading = ui.answer is SearchShown.Asking && ui.answer.results == null && ui.groups.isEmpty()
         LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(ui), sketch = { PageSketch(Reading.SEARCH) }) { shown ->
-        if (shown.answer.results == null) {
+        if (shown.answer.results == null && shown.groups.isEmpty()) {
             // Before a search: the recent searches, then ways in that need no words, the library's biggest
             // genres and its decades.
             val browse by vm.browse.collectAsStateWithLifecycle()
@@ -144,12 +148,13 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
 
 @Composable
 private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsViewModel) {
-    val r = page.answer.results ?: return
+    // A plugin may answer before the server does, or though it can't.
+    val r = page.answer.results ?: NO_RESULTS
     val layout = page.layout
     val picked = page.kind
     val opacity = animateFloatAsState(if (page.libraryOnly) 0.38f else 1f, AppMotion.fadeIn(), label = "cloud results")
     val cloud = remember(page.libraryOnly, opacity) { CloudResults(page.libraryOnly, opacity) }
-    if (picked != null && picked != SearchKind.SONGS) return WholeKind(picked, r, vm, cloud, loadingMore = page.loadingMore == picked)
+    if (picked != null && picked != SearchKind.SONGS) return WholeKind(picked, r, page.groups, vm, cloud, loadingMore = page.loadingMore == picked)
     val downloads by actions.downloads.collectAsState()
     val menu = LocalSongMenu.current
     val play = { song: Song ->
@@ -157,8 +162,8 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
         vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, page.query))
     }
     val (onRight, onLeft) = actions.swipes
-    fun LazyListScope.searchSongs(songs: List<Song>) {
-        items(songs, key = { "s-" + it.rowKey }, contentType = { "song" }) { s ->
+    fun LazyListScope.searchSongs(songs: List<Song>, key: String = "s-") {
+        items(songs, key = { key + it.rowKey }, contentType = { "song" }) { s ->
             SongRow(
                 s, vm.cover(s.coverArt, CoverSize.ROW), onClick = { play(s) }, onMenu = { menu(s) },
                 modifier = itemMotion().then(cloud.style(s.isExternal)), enabled = cloud.enabled(s.isExternal),
@@ -169,15 +174,37 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     }
     val list = rememberLazyListState()
     val found = rememberSealed(r.songs, actions)
+    val foundByGroup = page.groups.map { g -> androidx.compose.runtime.key(g.plugin) { rememberSealed(g.result.songs, actions) } }
+    // What each plugin found, below everything of the answer's. A song may be in the answer and in several
+    // groups, so a group's keys start with its plugin.
+    fun LazyListScope.groups(first: Boolean) = page.groups.forEachIndexed { index, group ->
+        val key = groupKey(group)
+        val found = group.result
+        item(key = key) { SectionTitle(group.title, itemMotion(), first = first && index == 0) }
+        searchSongs(foundByGroup[index], "$key-s-")
+        // One heading for all its kinds: the shelves under it stand a row's gap apart.
+        fun shelf(kind: SearchKind, below: Boolean, cards: @Composable () -> Unit) =
+            item(key = "$key-${kind.name}") { Column(itemMotion().padding(top = if (below) Space.row else 0.dp)) { cards() } }
+        if (found.albums.isNotEmpty()) shelf(SearchKind.ALBUMS, found.songs.isNotEmpty()) {
+            SearchShelf(found.albums, { it.rowKey }) { a -> FoundAlbum(a, vm, cloud, itemMotion()) }
+        }
+        if (found.artists.isNotEmpty()) shelf(SearchKind.ARTISTS, found.songs.isNotEmpty() || found.albums.isNotEmpty()) {
+            SearchShelf(found.artists, { it.rowKey }) { a -> FoundArtist(a, vm, cloud, 96.dp, itemMotion()) }
+        }
+        if (found.playlists.isNotEmpty()) shelf(SearchKind.PLAYLISTS, found.songs.isNotEmpty() || found.albums.isNotEmpty() || found.artists.isNotEmpty()) {
+            SearchShelf(found.playlists, { it.rowKey }) { p -> FoundPlaylist(p, vm, cloud, itemMotion()) }
+        }
+    }
     // Only for a new search: a page come back to keeps its place.
     var shownFor by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(page.query) }
     LaunchedEffect(page.query) { if (page.query != shownFor) { shownFor = page.query; list.requestScrollToItem(0) } }
-    if (picked == SearchKind.SONGS) NearEnd(list, vm::more)
+    if (picked == SearchKind.SONGS) NearEnd(list, page.groups.sumOf { 1 + it.result.songs.size }, vm::more)
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {
             searchSongs(found)
             if (page.answer is SearchShown.Asking) sketchItem(Reading.SEARCH)
             if (page.loadingMore == SearchKind.SONGS) sketchMoreRows(dev.nori.music.ffi.library.Art.SQUARE)
+            groups(first = false)
             return@LazyColumn
         }
         layout.top?.let { t ->
@@ -207,8 +234,11 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
             }
         }
         if (page.answer is SearchShown.Asking) sketchItem(Reading.SEARCH)
+        groups(first = layout.top == null && layout.sections.isEmpty() && page.answer !is SearchShown.Asking)
     }
 }
+
+private fun groupKey(group: SearchGroup) = "group-${group.plugin}"
 
 @Composable
 private fun <T> SearchShelf(cards: List<T>, key: (T) -> String, card: @Composable androidx.compose.foundation.lazy.LazyItemScope.(T) -> Unit) {
@@ -222,41 +252,58 @@ private fun <T> SearchShelf(cards: List<T>, key: (T) -> String, card: @Composabl
 private const val NEAR_END = 12
 
 /**
- * The last item shown while it is within [NEAR_END] items of the end, else null. Each item scrolled to near the
- * end calls again, so a page that added only a few rows, or failed, is asked for again as the list moves.
+ * The last item shown while it is within [NEAR_END] items of the end of the answer's [total], else null. Each item
+ * scrolled to near the end calls again, so a page that added only a few rows, or failed, is asked for again as the
+ * list moves. Among the plugins' items under them ([first] is one) nothing is: a page would come in above.
  */
-private fun nearEnd(total: Int, last: Int?): Int? = (last ?: 0).takeIf { total - it <= NEAR_END }
+private fun nearEnd(total: Int, first: Int?, last: Int?): Int? = (last ?: 0).takeIf { total - it <= NEAR_END && (first ?: 0) < total }
 
-/** [onEnd] as [list] scrolls within [NEAR_END] items of its end; the core asks only when there is more. */
+/** [onEnd] as [list] scrolls within [NEAR_END] items of its end, [below] items of the plugins' not counted; the core asks only when there is more. */
 @Composable
-private fun NearEnd(list: androidx.compose.foundation.lazy.LazyListState, onEnd: () -> Unit) = LaunchedEffect(list) {
-    snapshotFlow { list.layoutInfo.let { nearEnd(it.totalItemsCount, it.visibleItemsInfo.lastOrNull()?.index) } }.collect { if (it != null) onEnd() }
+private fun NearEnd(list: androidx.compose.foundation.lazy.LazyListState, below: Int, onEnd: () -> Unit) {
+    val under by rememberUpdatedState(below)
+    LaunchedEffect(list) {
+        snapshotFlow { list.layoutInfo.let { nearEnd(it.totalItemsCount - under, it.visibleItemsInfo.firstOrNull()?.index, it.visibleItemsInfo.lastOrNull()?.index) } }
+            .collect { if (it != null) onEnd() }
+    }
 }
 
-/** A kind picked whole, as a grid under the chips: artists three across, the rest two. */
+/** A kind picked whole, as a grid under the chips: artists three across, the rest two; what the plugins have of it under theirs. */
 @Composable
-private fun WholeKind(kind: SearchKind, r: SearchResult, vm: SearchViewModel, cloud: CloudResults, loadingMore: Boolean) {
+private fun WholeKind(kind: SearchKind, r: SearchResult, groups: List<SearchGroup>, vm: SearchViewModel, cloud: CloudResults, loadingMore: Boolean) {
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    LaunchedEffect(grid) { snapshotFlow { grid.layoutInfo.let { nearEnd(it.totalItemsCount, it.visibleItemsInfo.lastOrNull()?.index) } }.collect { if (it != null) vm.more() } }
+    val under by rememberUpdatedState(groups.sumOf { 1 + it.result.run { artists.size + albums.size + playlists.size } })
+    LaunchedEffect(grid) {
+        snapshotFlow { grid.layoutInfo.let { nearEnd(it.totalItemsCount - under, it.visibleItemsInfo.firstOrNull()?.index, it.visibleItemsInfo.lastOrNull()?.index) } }
+            .collect { if (it != null) vm.more() }
+    }
     val artists = kind == SearchKind.ARTISTS
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (artists) 3 else 2), Modifier.remoteRestores().fadesUnderTitle(grid), grid,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Space.gutter, end = Space.gutter, top = 12.dp, bottom = Space.gutter + LocalChromeInset.current),
         horizontalArrangement = Arrangement.spacedBy(GRID_GAP), verticalArrangement = Arrangement.spacedBy(GRID_GAP),
     ) {
-        when (kind) {
-            SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { r.artists[it].rowKey }) { i ->
+        fun cards(r: SearchResult, key: String = "") = when (kind) {
+            SearchKind.ARTISTS -> keyedItems(r.artists.size, key = { key + r.artists[it].rowKey }) { i ->
                 androidx.compose.foundation.layout.BoxWithConstraints { FoundArtist(r.artists[i], vm, cloud, maxWidth) }
             }
-            SearchKind.ALBUMS -> {
-                keyedItems(r.albums.size, key = { r.albums[it].rowKey }) { i ->
-                    FoundAlbum(r.albums[i], vm, cloud, Modifier.fillMaxWidth(), fill = true)
-                }
-                if (loadingMore) sketchMoreCards(dev.nori.music.ffi.library.Art.SQUARE, 4)
-            }
-            else -> keyedItems(r.playlists.size, key = { r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, cloud, Modifier.fillMaxWidth(), fill = true) }
+            SearchKind.ALBUMS -> keyedItems(r.albums.size, key = { key + r.albums[it].rowKey }) { i -> FoundAlbum(r.albums[i], vm, cloud, Modifier.fillMaxWidth(), fill = true) }
+            else -> keyedItems(r.playlists.size, key = { key + r.playlists[it].rowKey }) { i -> FoundPlaylist(r.playlists[i], vm, cloud, Modifier.fillMaxWidth(), fill = true) }
+        }
+        cards(r)
+        if (loadingMore && kind == SearchKind.ALBUMS) sketchMoreCards(dev.nori.music.ffi.library.Art.SQUARE, 4)
+        groups.forEach { g ->
+            item(key = groupKey(g), span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { SectionTitle(g.title, Modifier.pastGutters()) }
+            cards(g.result, "${groupKey(g)}-")
         }
     }
+}
+
+/** A heading's own gutters laid over those of the grid it is in. */
+private fun Modifier.pastGutters(): Modifier = layout { measurable, constraints ->
+    val gutter = Space.gutter.roundToPx()
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + gutter * 2, maxWidth = constraints.maxWidth + gutter * 2))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-gutter, 0) }
 }
 
 /**

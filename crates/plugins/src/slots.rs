@@ -1,17 +1,19 @@
 //! The places in nori's screens plugins fill, as a client asks for them: the actions a plugin adds to
 //! its menus, lines in a song's info, the player's sleeve, a line under the player's output, and the
-//! rows it shows on the devices sheet ("Playing on"). nori draws them all; a plugin only answers. Each asks only the
-//! enabled plugins whose manifest names that place, in their order, and never makes one's instance
-//! before a screen asks.
+//! rows it shows on the devices sheet ("Playing on"), shelves on Home and groups in Search. nori draws
+//! them all; a plugin only answers. Each asks only the enabled plugins whose manifest names that place, in
+//! their order, and never makes one's instance before a screen asks.
 
+use nori_model::companions::{Companions, Kind, Named, SearchEntry, ShelfEntry};
+use nori_model::deciders::Later;
 use nori_model::{is_provider_id, Album, Artist, Playlist, Song};
 
 use crate::convert::{album_out, artist_out, playlist_out, song_out};
-use crate::manifest::{Glyph, ItemKind, Permission, Place};
+use crate::manifest::{Glyph, ItemKind, Manifest, Permission, Place};
 use crate::runtime::points::slots as w;
-use crate::runtime::types as t;
+use crate::runtime::{types as t, Exports};
 use crate::view::PluginCard;
-use crate::Plugins;
+use crate::{CallResult, Plugins, Store};
 
 /// An action a plugin adds to the menus of an item kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +117,81 @@ pub struct Artwork {
     pub poster: Option<String>,
 }
 
+/// An item a plugin gave, by all nori takes of it.
+fn named(i: t::Item) -> (Kind, String) {
+    match i {
+        t::Item::Song(s) => (Kind::Song, s.id),
+        t::Item::Album(a) => (Kind::Album, a.id),
+        t::Item::Artist(a) => (Kind::Artist, a.id),
+        t::Item::Playlist(p) => (Kind::Playlist, p.id),
+    }
+}
+
+/// The shelves and the groups in Search, of the plugins whose manifests declare them.
+///
+/// Drop a call's future to give it up, as the next keystroke does: one still waiting its turn never runs,
+/// and one begun has its requests dropped and starts no more, so the plugin answers the next.
+impl Companions for Plugins {
+    fn shelf_entries(&self, lang: &str) -> Vec<ShelfEntry> {
+        self.running()
+            .into_iter()
+            .filter(|i| i.manifest.puts_shelves())
+            .flat_map(|i| {
+                let words = crate::view::words(&self.folder(&i.manifest.id), lang);
+                let subsonic = i.manifest.may(Permission::Subsonic);
+                i.manifest.shelves.iter().map(|id| ShelfEntry { plugin: i.manifest.id.clone(), id: id.clone(), title: words.get(id).unwrap_or(id).clone(), subsonic }).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn search_entries(&self, lang: &str) -> Vec<SearchEntry> {
+        self.running()
+            .into_iter()
+            .filter(|i| i.manifest.extends("slots") && i.manifest.places.contains(&Place::Search))
+            .map(|i| {
+                let plugin = i.manifest.id.clone();
+                let name = crate::view::words(&self.folder(&plugin), lang).remove("name").unwrap_or_else(|| plugin.clone());
+                SearchEntry { plugin, name, subsonic: i.manifest.may(Permission::Subsonic) }
+            })
+            .collect()
+    }
+
+    fn installed(&self) -> Vec<String> {
+        Plugins::installed(self).into_iter().map(|i| i.manifest.id.clone()).collect()
+    }
+
+    fn home_rev(&self) -> u64 {
+        Plugins::home_rev(self)
+    }
+
+    fn shelf(&self, plugin: &str, id: &str) -> Later<Named> {
+        let asked = id.to_string();
+        self.items(plugin, |m| m.shelves.iter().any(|s| s == id), move |s, p| p.nori_plugin_slots().call_shelf(s, &asked))
+    }
+
+    fn search(&self, plugin: &str, query: &str) -> Later<Named> {
+        let query = query.to_string();
+        self.items(plugin, |m| m.places.contains(&Place::Search), move |s, p| p.nori_plugin_slots().call_search(s, &query))
+    }
+}
+
 impl Plugins {
+    /// The items `f` asks plugin `plugin` for, if its manifest `declares` them: else it isn't started.
+    fn items(&self, plugin: &str, declares: impl Fn(&Manifest) -> bool, f: impl FnOnce(&mut Store, &Exports) -> CallResult<Vec<t::Item>> + Send + 'static) -> Later<Named> {
+        let fills = self.running().iter().any(|i| i.manifest.id == plugin && i.manifest.extends("slots") && declares(&i.manifest));
+        let worker = fills.then(|| self.worker(plugin)).flatten();
+        Box::pin(async move {
+            let worker = worker?;
+            let items = worker.call(move |s, p| {
+                s.data_mut().only_reads = true;
+                let items = f(&mut *s, p);
+                s.data_mut().only_reads = false;
+                items
+            });
+            Some(items.await?.into_iter().map(named).collect())
+        })
+    }
+
     /// The running plugins that fill `place`, in their order.
     fn filling(&self, place: Place) -> Vec<String> {
         self.running().into_iter().filter(|i| i.manifest.extends("slots") && i.manifest.places.contains(&place)).map(|i| i.manifest.id.clone()).collect()
@@ -221,6 +297,26 @@ impl Plugins {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{fixture, FIXTURE};
+
+    /// What a plugin puts on Home and in Search is read from its manifest, and one asked for what it
+    /// doesn't declare isn't started.
+    #[test]
+    fn only_a_declared_shelf_or_search_starts_a_plugin() {
+        for (features, declares) in [("", false), ("companion", true)] {
+            let root = nori_testdir::TempDir::new("plugins-slots-idle");
+            let plugins = crate::open(root.path().to_path_buf(), nori_settings::settings_store::Settings::new(), std::sync::Arc::new(crate::testing::Quiet));
+            plugins.install(&fixture(features)).unwrap();
+            // Its lifecycle started it.
+            plugins.stop(FIXTURE);
+            let idle = || crate::held(&plugins.workers).is_empty();
+            assert_eq!((plugins.shelf_entries("en").is_empty(), plugins.search_entries("en").is_empty()), (!declares, !declares));
+            assert_eq!(nori_tasks::block_on(plugins.shelf(FIXTURE, "undeclared")), None);
+            assert!(idle(), "{features}: no worker for its entries, or a shelf it hasn't");
+            assert_eq!(nori_tasks::block_on(plugins.search(FIXTURE, "none")).is_some(), declares);
+            assert_eq!(idle(), !declares, "{features}");
+        }
+    }
 
     #[test]
     fn a_subsonic_action_shows_only_on_the_accounts_own_items() {

@@ -51,6 +51,8 @@ struct Changes: Equatable {
     var devices = 0
     var sync = 0
     var plugins = 0
+    /// What plugins put on Home.
+    var shelves = 0
     var settings = 0
     var casts = 0
     var jam = 0
@@ -154,6 +156,9 @@ final class Nori {
         Bonjour.start()
         Services.start()
         Network.start()
+        NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Nori.shared.settingsChanged() }
+        }
         let killed = UserDefaults.standard.bool(forKey: Nori.leftOutOfSight)
         UserDefaults.standard.set(false, forKey: Nori.leftOutOfSight)
         let unseen = UIApplication.shared.applicationState == .background
@@ -605,6 +610,7 @@ final class Nori {
             }
         case NORI_REPORT_PLUGINS:
             changes.plugins += 1
+            if flag != 0 { changes.shelves += 1 }
             Task { await Casts.shared.read() }
             // The plugin the profile in use waited for runs now.
             if case .unopened = stage, Profile.all().first(where: \.active)?.waits == false { retryOpen() }

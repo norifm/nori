@@ -949,6 +949,32 @@ fn a_playlist_write_refreshes_the_shelf_and_search_left_open() {
     assert!(a.cmds.contains(&Cmd::SearchServer("orchard".into())), "{:?}", a.cmds);
 }
 
+/// A plugin's shelf comes seconds after Home opened, between shelves that show: what is selected stays
+/// selected, or Enter would open something else.
+#[test]
+fn a_late_shelf_leaves_homes_selection_on_its_entry() {
+    use nori_core::settings::HomeRow;
+    let mut a = app();
+    a.go(View::Home);
+    let shelf = |row, title: &str| Some(Shelf { row, title: title.into(), items: (0..3).map(|i| Item::Album(album(&format!("{title}-{i}"), &format!("{title} {i}")))).collect() });
+    let (newest, frequent) = (shelf(Some(HomeRow::Newest), "New"), shelf(Some(HomeRow::Frequent), "Top"));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest.clone(), frequent.clone()]))));
+    let on = |a: &App| match a.home.item() { Some(Item::Album(al)) => al.id, _ => String::new() };
+    for _ in 0..6 {
+        key(&mut a, KeyCode::Down);
+    }
+    assert_eq!(on(&a), "Top-1");
+    let mut artists = shelf(None, "Mood");
+    artists.as_mut().unwrap().items.push(Item::Artist(nori_core::Artist { id: "ar".into(), name: "Moody".into(), ..Default::default() }));
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest.clone(), artists, frequent.clone()]))));
+    let s = draw(&mut a, 100, 40);
+    assert!(s.find("New 2") < s.find("Mood 0") && s.find("Moody") < s.find("Top 0"), "{s}");
+    assert_eq!(on(&a), "Top-1");
+    // And as the plugin is turned off.
+    a.handle(Msg::Data(Req::Home, Ok(Data::HomeShelves(vec![newest, frequent]))));
+    assert_eq!(on(&a), "Top-1");
+}
+
 #[test]
 fn offline_mode_from_devices_and_back_from_home() {
     let mut a = app();
@@ -2416,6 +2442,53 @@ fn search_results_list() {
     key(&mut a, KeyCode::Enter);
     assert!(a.cmds.contains(&Cmd::Load(Req::Album("al-1".into(), None))), "{:?}", a.cmds);
     assert!(a.cmds.contains(&Cmd::SearchUsed), "and one whose result is opened");
+}
+
+/// The plugins' groups stand below the server's answer whatever became of it, and a selection moved into one
+/// stays on its item as results come in above.
+#[test]
+fn plugin_groups_show_below_the_answer_and_keep_the_selection() {
+    use nori_core::search::{Answer, SearchFallback, SearchGroup, SearchKind, Session};
+    use nori_core::SearchResult;
+    let mut a = app();
+    a.go(View::Search);
+    (a.search.text, a.search.editing) = ("one".into(), false);
+    let mut s = Session { text: "one".into(), answer: Answer::Asking(None), ..Default::default() };
+    let rain = nori_core::Playlist { id: "pl".into(), name: "Rainy".into(), ..Default::default() };
+    s.add_group(SearchGroup { plugin: "mood".into(), title: "Moods".into(), result: SearchResult { songs: vec![song("a", "Umbrella", 60), song("b", "Drizzle", 60)], playlists: vec![rain], ..Default::default() } });
+    let show = |a: &mut App, s: &Session| {
+        a.handle(Msg::Search(s.view()));
+        draw(a, 100, 30)
+    };
+    let on = |a: &App| match a.selected() { Some(Item::Song(s, i)) => s[i].id.clone(), other => panic!("{other:?}") };
+    let shown = show(&mut a, &s);
+    assert!(shown.contains("Moods") && shown.contains("Umbrella") && shown.contains("Rainy") && shown.contains("Asking the server"), "before the server answers:\n{shown}");
+    assert_eq!(on(&a), "a", "the first item, not the heading");
+    s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: None } };
+    let shown = show(&mut a, &s);
+    assert!(shown.contains("Server search failed") && shown.contains("Drizzle"), "{shown}");
+    s.answer = Answer::Server(SearchResult::default());
+    let shown = show(&mut a, &s);
+    assert!(!shown.contains("Nothing found") && shown.contains("Drizzle"), "{shown}");
+
+    // Its playlists are asked again too as one changes.
+    a.cmds.clear();
+    a.handle(Msg::Reload(Req::Playlists));
+    assert!(a.cmds.contains(&Cmd::SearchServer("one".into())), "{:?}", a.cmds);
+    a.cmds.clear();
+    key(&mut a, KeyCode::Down);
+    assert_eq!(on(&a), "b");
+    // The same song among nori's own results is another row.
+    s.answer = Answer::Server(SearchResult { songs: vec![song("b", "Drizzle", 60), song("c", "One", 60)], ..Default::default() });
+    let shown = show(&mut a, &s);
+    assert!(shown.find("Top result") < shown.find("Moods"), "{shown}");
+    let own = a.search.rows().iter().position(|r| matches!(r, crate::app::SearchRow::Group(..))).unwrap();
+    assert_eq!((on(&a), a.search.sel.at), ("b".into(), own + 2), "still the group's");
+    key(&mut a, KeyCode::Enter);
+    assert!(matches!(a.cmds.iter().find(|c| matches!(c, Cmd::Play { .. })), Some(Cmd::Play { songs, start: 0, .. }) if songs.len() == 1 && songs[0].id == "b"), "{:?}", a.cmds);
+    s.pick(Some(SearchKind::Songs));
+    let shown = show(&mut a, &s);
+    assert!(shown.contains("Umbrella") && !shown.contains("Rainy"), "{shown}");
 }
 
 #[test]

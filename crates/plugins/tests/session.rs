@@ -1,10 +1,10 @@
 //! The session a plugin reaches, its hooks, timers, cache, assets, wakes and commands, over the test
 //! plugin (fixture/src/hooked.rs) on a simulated clock.
 
-use nori_model::ItemKey;
 use std::sync::{Arc, Condvar, Mutex};
 
-use nori_model::Song;
+use nori_model::companions::Companions;
+use nori_model::{ItemKey, Song};
 use nori_net::transport::{Exchange, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::testing::{fixture, FIXTURE as ID};
 use nori_plugins::wit::types as t;
@@ -88,6 +88,9 @@ struct Shelf {
     /// Lyrics are held back while this is set, until [`Shelf::give_lyrics`].
     lyrics_held: Mutex<bool>,
     lyrics_given: Condvar,
+    /// How many `search3` calls came, each held back while this is set; None answers at once.
+    searches: Mutex<Option<u32>>,
+    searched: Condvar,
 }
 
 impl Shelf {
@@ -141,6 +144,12 @@ impl Library for Shelf {
         Ok(())
     }
     fn subsonic(&self, method: &str, params: &[(String, String)], source: Option<&str>) -> Result<Vec<u8>, t::Error> {
+        if method == "search3" {
+            let mut came = self.searches.lock().unwrap();
+            *came = came.map(|n| n + 1);
+            self.searched.notify_all();
+            drop(self.searched.wait_while(came, |came| came.is_some()).unwrap());
+        }
         let at = source.map(|s| format!("@{s}")).unwrap_or_default();
         Ok(format!("{method}?{}{at}", params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")).into_bytes())
     }
@@ -183,6 +192,10 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str, client: Client, web: Web) -> Rig {
+        Rig::with(name, "", client, web)
+    }
+
+    fn with(name: &str, features: &str, client: Client, web: Web) -> Rig {
         let dir = nori_testdir::TempDir::new(name);
         let client = Arc::new(client);
         let plugins = Plugins::open(dir.path().to_path_buf(), client.clone());
@@ -191,7 +204,7 @@ impl Rig {
         let shelf = Arc::new(Shelf::default());
         plugins.set_library(Some(shelf.clone()));
         plugins.set_transport(Some(Arc::new(web)));
-        plugins.install(&fixture("")).unwrap();
+        plugins.install(&fixture(features)).unwrap();
         Rig { _dir: dir, client, plugins, clock, shelf }
     }
 
@@ -254,6 +267,29 @@ fn the_session_reads_the_player_and_library_and_controls_through_the_client() {
     allowed.plugins.turn(ID.into(), true);
     allowed.act("add-provider");
     assert_eq!(allowed.client.said("add-provider"), ["Ok(())"], "the user's switch lets autofill add them");
+}
+
+/// A search typed over while the account's server answers one of its calls: the plugin asks no more of it, and
+/// answers the next search without waiting for the server.
+#[test]
+fn a_search_typed_over_waits_for_no_server() {
+    let r = Rig::with("plugins-search-server", "companion", Client::default(), Web::default());
+    r.settle();
+    *r.shelf.searches.lock().unwrap() = Some(0);
+    let mut typed_over = Box::pin(r.plugins.search(ID, "server"));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(typed_over.as_mut(), &mut cx).is_pending());
+    let came = |r: &Rig| *r.shelf.searched.wait_timeout_while(r.shelf.searches.lock().unwrap(), nori_testdir::STUCK, |n| *n == Some(0)).unwrap().0;
+    assert_eq!(came(&r), Some(1), "the server was asked");
+    drop(typed_over);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let next = r.plugins.clone();
+    std::thread::spawn(move || tx.send(nori_tasks::block_on(next.search(ID, "blue")).map(|v| v.len())));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next is answered");
+    assert_eq!(came(&r), Some(1), "its second call never went");
+    *r.shelf.searches.lock().unwrap() = None;
+    r.shelf.searched.notify_all();
+    assert_eq!(nori_tasks::block_on(r.plugins.search(ID, "server")).map(|v| v.len()), Some(2), "one waited for is answered");
 }
 
 /// `server` reaches the open profile's server; `*` a public host, once the user allows it. An install

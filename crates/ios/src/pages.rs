@@ -90,7 +90,7 @@ pub const PAGE_FOLDERS: i32 = 25;
 pub const PAGE_FOLDER: i32 = 26;
 /// The radio stations, each a song row that plays it alone.
 pub const PAGE_RADIO: i32 = 27;
-/// A source's own shelf of songs on Home, whole: `arg` Home's list and the shelf's first row in it.
+/// A source's own shelf on Home, whole, its songs first: `arg` Home's list and the shelf's first row in it.
 pub const PAGE_SHELF: i32 = 31;
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
@@ -152,9 +152,17 @@ struct List {
     kept: Option<String>,
     /// A playlist's page: the order `songs` are kept in, as shown.
     order: Option<ListOrder>,
-    /// Lists of their own among `songs`, one after another (Home's shelves of songs): where each ends and the
-    /// page it is.
-    parts: Vec<(usize, PageOrigin)>,
+    /// Lists of their own among `songs`, one after another (Home's shelves of songs).
+    parts: Vec<Part>,
+}
+
+/// One of Home's shelves of songs among a list's.
+struct Part {
+    /// Where it ends in the list.
+    to: usize,
+    origin: PageOrigin,
+    /// What goes on under its songs, as a section ([`feed_shelf`]).
+    cards: Option<Value>,
 }
 
 /// The order a playlist's page shows its songs in (`browse::playlist_songs_in_order`). The list keeps
@@ -180,11 +188,11 @@ impl List {
     /// The list row `index` belongs to: all of it, or the part it is in; with the row's place there.
     fn part(&self, index: usize) -> (Vec<Song>, usize, Option<PageOrigin>) {
         let mut from = 0;
-        for (to, origin) in &self.parts {
-            if (from..*to).contains(&index) {
-                return (self.songs[from..(*to).min(self.songs.len())].to_vec(), index - from, Some(origin.clone()));
+        for p in &self.parts {
+            if (from..p.to).contains(&index) {
+                return (self.songs[from..p.to.min(self.songs.len())].to_vec(), index - from, Some(p.origin.clone()));
             }
-            from = *to;
+            from = p.to;
         }
         (self.songs.clone(), index, self.origin.clone())
     }
@@ -299,6 +307,7 @@ pub(crate) fn trim_lists() {
 pub(crate) fn forget_lists() {
     lock(&LISTS).clear();
     lock(&SHELF).take();
+    lock(&SEARCHING).take();
 }
 
 pub(crate) fn list_songs(list: u64) -> Option<(Vec<Song>, Option<PageOrigin>)> {
@@ -313,8 +322,13 @@ fn list_part(list: u64, index: usize) -> Option<(Vec<Song>, usize, Option<PageOr
     lock(&LISTS).iter().find(|l| l.id == list).map(|l| l.part(index))
 }
 
-/// A shelf's page by its `arg`, its songs and where they play from.
-type OpenShelf = (String, Vec<Song>, Option<PageOrigin>);
+/// What goes on under the songs of Home's shelf that row `index` of list `list` is in.
+fn list_part_cards(list: u64, index: usize) -> Option<Value> {
+    lock(&LISTS).iter().find(|l| l.id == list)?.parts.iter().find(|p| index < p.to)?.cards.clone()
+}
+
+/// A shelf's page by its `arg`, its songs, where they play from and what goes on under them.
+type OpenShelf = (String, Vec<Song>, Option<PageOrigin>, Option<Value>);
 
 /// The shelf of songs opened whole last ([`PAGE_SHELF`]): its page reads it again after Home let go of it.
 static SHELF: Mutex<Option<OpenShelf>> = Mutex::new(None);
@@ -342,10 +356,22 @@ pub(crate) fn extend_list(token: u64, more: &[Song]) -> Option<usize> {
 }
 
 pub(crate) fn send(token: u64, v: &Value) {
-    let Some(cb) = *lock(&PAGE_HOOK) else { return };
+    if lock(&PAGE_HOOK).is_some() {
+        hand_page(token, &written(v));
+    }
+}
+
+/// The answer `v` as it is sent, its rows marked.
+fn written(v: &Value) -> CString {
     let marked = v.get("sections").and_then(|_| marked(v));
-    let text = CString::new(marked.as_ref().unwrap_or(v).to_string().replace('\0', " ")).unwrap_or_default();
-    unsafe { cb(token, text.as_ptr()) };
+    CString::new(marked.as_ref().unwrap_or(v).to_string().replace('\0', " ")).unwrap_or_default()
+}
+
+fn hand_page(token: u64, text: &CString) {
+    let hook = *lock(&PAGE_HOOK);
+    if let Some(cb) = hook {
+        unsafe { cb(token, text.as_ptr()) };
+    }
 }
 
 /// The page `v` with its rows' download and source marks, while a session is open.
@@ -888,24 +914,25 @@ fn section(key: &str, grid: bool, items: Vec<Value>) -> Value {
     json!({ "key": key, "grid": grid, "items": items })
 }
 
-/// A feed's shelves as titled sections (key `feed`); their songs are kept as one list for `token`.
-/// A source's own Home shelf as sections, titled as it titles it: its songs (after `songs`, the list taps
-/// play from), its albums and its playlists.
-fn feed_shelf(f: &nori_core::FeedShelf, songs: &mut Vec<Song>) -> Vec<Value> {
-    let titled = |mut v: Value| {
-        v["title"] = json!(f.title);
+/// A shelf of the sources' own Homes or of a plugin as sections (key `feed`): its songs (after `songs`, the
+/// list taps play from), then its albums, playlists and artists side by side. The first of the two is titled as
+/// the shelf is, and opens all of it. `nth` tells it from the others of its title.
+fn feed_shelf(f: &nori_core::FeedShelf, nth: usize, songs: &mut Vec<Song>) -> Vec<Value> {
+    let part = |kind: &str, mut v: Value| {
+        v["id"] = json!(format!("feed {} {kind} {nth} {}", f.plugin.as_deref().unwrap_or_default(), f.title));
         v
     };
     let mut out = Vec::new();
     if !f.songs.is_empty() {
-        out.push(titled(songs_section("feed", &f.songs, songs.len())));
+        out.push(part("songs", songs_section("feed", &f.songs, songs.len())));
         songs.extend(f.songs.iter().cloned());
     }
-    if !f.albums.is_empty() {
-        out.push(titled(section("feed", true, f.albums.iter().map(album_json).collect())));
+    let cards: Vec<Value> = f.albums.iter().map(album_json).chain(f.playlists.iter().map(playlist_json)).chain(f.artists.iter().map(artist_json)).collect();
+    if !cards.is_empty() {
+        out.push(part("cards", section("feed", true, cards)));
     }
-    if !f.playlists.is_empty() {
-        out.push(titled(section("feed", true, f.playlists.iter().map(playlist_json).collect())));
+    if let Some(first) = out.first_mut() {
+        first["title"] = json!(f.title);
     }
     out
 }
@@ -934,38 +961,24 @@ fn kind_key(kind: nori_core::search::SearchKind) -> &'static str {
 }
 
 /// A search's view as the page draws it: the core's layout as sections (the top result's keyed `top`,
-/// then a kind's each), the kind chips after All (`kinds`) and the one lit (`kind`, null for All). Its
-/// songs are kept for `token` as the search's, so a tap plays the one tapped alone.
-fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
+/// then a kind's each), what each plugin found under them ([`group_sections`]), the kind chips after All
+/// (`kinds`) and the one lit (`kind`, null for All). Its songs are kept for `token` as the search's, so a tap
+/// plays the one tapped alone.
+fn found(token: u64, v: &nori_core::search::SearchView) -> Value {
     use nori_core::search::SearchKind;
     let r = v.answer.result().cloned().unwrap_or_default();
-    let list = keep_list(token, r.songs.clone(), Some(PageOrigin::new(OriginKind::Search, v.query.as_str())));
-    let item = |kind: SearchKind, at: u32| {
-        let at = at as usize;
-        let mut row = match kind {
-            SearchKind::Songs => song_json(&r.songs[at], at),
-            SearchKind::Albums => album_json(&r.albums[at]),
-            SearchKind::Artists => artist_json(&r.artists[at]),
-            SearchKind::Playlists => {
-                let p = &r.playlists[at];
-                let mut value = playlist_json(p);
-                value["x"] = json!(nori_core::is_provider_id(&p.id));
-                value
-            }
-        };
-        if v.library_only && row["x"] == true {
-            row["disabled"] = json!(true);
-        }
-        row
-    };
+    let item = |kind: SearchKind, at: u32| found_row(&r, kind, at as usize, 0, v.library_only);
     let top = v.layout.top.map(|t| section("top", false, vec![item(t.kind, t.at)]));
-    let sections: Vec<Value> = top.into_iter().chain(v.layout.sections.iter().map(|s| {
+    let mut sections: Vec<Value> = top.into_iter().chain(v.layout.sections.iter().map(|s| {
         let mut row = section(kind_key(s.kind), s.kind != SearchKind::Songs, s.items.iter().map(|&at| item(s.kind, at)).collect());
         row["more"] = json!(s.more);
         row
     })).collect();
+    let mut songs = r.songs.clone();
+    sections.extend(v.groups.iter().flat_map(|g| group_sections(g, v.library_only, &mut songs)));
+    let list = keep_list(token, songs, Some(PageOrigin::new(OriginKind::Search, v.query.as_str())));
     json!({
-        "server": server,
+        "server": matches!(v.answer, SearchShown::Found { .. } | SearchShown::NothingFound),
         "asking": matches!(v.answer, SearchShown::Asking { .. }),
         // Why the server's answer is missing, as [`failure`] says it, over what the index has.
         "fallback": match &v.answer {
@@ -988,13 +1001,99 @@ fn found(token: u64, v: &nori_core::search::SearchView, server: bool) -> Value {
     })
 }
 
+/// Result `at` of `kind` in `r` as a row, whose songs are kept from place `from` of the page's list. With the
+/// Library switch on, a provider's stands dimmed.
+fn found_row(r: &nori_core::SearchResult, kind: nori_core::search::SearchKind, at: usize, from: usize, library_only: bool) -> Value {
+    use nori_core::search::SearchKind;
+    let mut row = match kind {
+        SearchKind::Songs => song_json(&r.songs[at], from + at),
+        SearchKind::Albums => album_json(&r.albums[at]),
+        SearchKind::Artists => artist_json(&r.artists[at]),
+        SearchKind::Playlists => {
+            let p = &r.playlists[at];
+            let mut value = playlist_json(p);
+            value["x"] = json!(nori_core::is_provider_id(&p.id));
+            value
+        }
+    };
+    if library_only && row["x"] == true {
+        row["disabled"] = json!(true);
+    }
+    row
+}
+
+/// What a plugin found as sections keyed `group`, one per kind and the first titled as the plugin words it. Its
+/// songs go after `songs`, the page's list. `id` tells a section from one of nori's or another plugin's with
+/// the same items.
+fn group_sections(g: &nori_core::search::SearchGroup, library_only: bool, songs: &mut Vec<Song>) -> Vec<Value> {
+    use nori_core::search::{count_of, kinds_found, SearchKind};
+    let from = songs.len();
+    songs.extend(g.result.songs.iter().cloned());
+    kinds_found(&g.result).into_iter().enumerate().map(|(n, kind)| {
+        let rows = (0..count_of(&g.result, kind)).map(|at| found_row(&g.result, kind, at, from, library_only)).collect();
+        let mut v = section("group", kind != SearchKind::Songs, rows);
+        v["id"] = json!(format!("group {} {}", g.plugin, kind_key(kind)));
+        if n == 0 {
+            v["title"] = json!(g.title);
+        }
+        v
+    }).collect()
+}
+
+/// The search page's newest read, and the search it is of. A plugin may still be at work for a search when the
+/// page is read again (a kind picked): what comes then is that read's.
+struct Searching {
+    token: u64,
+    query: String,
+    core: std::sync::Weak<nori_core::Core>,
+    /// Something came for it since it began.
+    came: bool,
+}
+
+static SEARCHING: Mutex<Option<Searching>> = Mutex::new(None);
+
+fn searches(token: u64, query: &str, core: &Arc<nori_core::Core>) {
+    *lock(&SEARCHING) = Some(Searching { token, query: query.trim().to_string(), core: Arc::downgrade(core), came: false });
+}
+
+/// What a read of the search page starts with, unless something newer came for it already.
+fn search_opens(token: u64, v: &nori_core::search::SearchView) {
+    let text = written(&found(token, v));
+    let now = lock(&SEARCHING);
+    if now.as_ref().is_some_and(|s| s.token == token && !s.came) {
+        hand_page(token, &text);
+    }
+}
+
+/// Something came for the search `v` is of, on `core` (None: the one open): the newest read of it shows it.
+pub(crate) fn search_came(core: Option<&Arc<nori_core::Core>>, v: &nori_core::search::SearchView) {
+    let reading = |s: &&mut Searching| s.query == v.query && core.is_none_or(|c| std::ptr::eq(s.core.as_ptr(), Arc::as_ptr(c)));
+    loop {
+        let Some(token) = lock(&SEARCHING).as_mut().filter(reading).map(|s| s.token) else { return };
+        let answer = match &v.answer {
+            // Nothing to show at all: the page says why, as `send_error` would.
+            SearchShown::Failed { index: None, fallback } if v.groups.is_empty() => {
+                serde_json::from_str(fallback.reason.as_deref().unwrap_or_default()).unwrap_or(Value::Null)
+            }
+            _ => found(token, v),
+        };
+        let text = written(&answer);
+        let mut now = lock(&SEARCHING);
+        // Read again meanwhile: it is that read's.
+        if let Some(s) = now.as_mut().filter(|s| s.token == token) {
+            s.came = true;
+            return hand_page(token, &text);
+        }
+    }
+}
+
 /// The search page `token` shows for `query` nears the end of its kind picked: the server's next page of
 /// it, sent as the search's view again ([`found`]); nothing while there is no more to read.
 pub(crate) fn search_more(token: u64, query: &str) {
     let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
     let Some(kind) = h.search_typed(query).kind else { return };
     if let Some(v) = h.search_more_now(kind) {
-        send(token, &found(token, &v, true));
+        send(token, &found(token, &v));
     }
 }
 
@@ -1163,6 +1262,7 @@ fn home_page(token: u64, rows: &[HomeRow], mixes: &[Value], shelves: &nori_host:
     let mut songs = Vec::new();
     let mut parts = Vec::new();
     let mut sections = vec![section("mixes", true, mixes.to_vec())];
+    let mut titled: HashMap<(Option<&str>, &str), usize> = HashMap::new();
     // How each row is drawn where shelves scroll sideways (`browse::home_shapes`).
     let shapes = nori_core::browse::home_shapes(rows.to_vec());
     for place in &shelves.places {
@@ -1177,7 +1277,7 @@ fn home_page(token: u64, rows: &[HomeRow], mixes: &[Value], shelves: &nori_host:
                     Some(ShelfItems::Songs { v }) => {
                         let shelf = songs_section(key, v, songs.len());
                         songs.extend(v.iter().cloned());
-                        parts.push((songs.len(), PageOrigin::new(OriginKind::Shelf, key)));
+                        parts.push(Part { to: songs.len(), origin: PageOrigin::new(OriginKind::Shelf, key), cards: None });
                         shelf
                     }
                 };
@@ -1186,10 +1286,13 @@ fn home_page(token: u64, rows: &[HomeRow], mixes: &[Value], shelves: &nori_host:
             }
             HomePlace::Feed { at } => {
                 let Some(f) = shelves.feed.get(at as usize) else { continue };
-                sections.extend(feed_shelf(f, &mut songs));
+                let nth = titled.entry((f.plugin.as_deref(), &f.title)).or_default();
+                let shelf = feed_shelf(f, *nth, &mut songs);
+                *nth += 1;
                 if !f.songs.is_empty() {
-                    parts.push((songs.len(), PageOrigin::new(OriginKind::Shelf, f.title.as_str())));
+                    parts.push(Part { to: songs.len(), origin: PageOrigin::new(OriginKind::Shelf, f.title.as_str()), cards: shelf.get(1).cloned() });
                 }
+                sections.extend(shelf);
             }
         }
     }
@@ -1358,12 +1461,15 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_SHELF => {
             let mut held = lock(&SHELF);
             if held.as_ref().is_none_or(|h| h.0 != arg) {
-                let part = arg.split_once(' ').and_then(|(list, at)| list_part(list.parse().ok()?, at.parse().ok()?));
-                *held = part.map(|(songs, _, origin)| (arg, songs, origin));
+                let part = arg.split_once(' ').and_then(|(list, at)| {
+                    let (list, at) = (list.parse().ok()?, at.parse().ok()?);
+                    Some((list_part(list, at)?, list_part_cards(list, at)))
+                });
+                *held = part.map(|((songs, _, origin), cards)| (arg, songs, origin, cards));
             }
-            let Some((_, songs, origin)) = held.clone() else { return send(token, &json!({ "sections": [] })) };
+            let Some((_, songs, origin, cards)) = held.clone() else { return send(token, &json!({ "sections": [] })) };
             drop(held);
-            let v = json!({ "sections": [songs_section("songs", &songs, 0)] });
+            let v = json!({ "sections": std::iter::once(songs_section("songs", &songs, 0)).chain(cards).collect::<Vec<_>>() });
             send(token, &with_list(v, keep_list(token, songs, origin)));
         }
         PAGE_HOME_ROW => {
@@ -1920,6 +2026,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         }
         PAGE_SEARCH => {
             let Some(h) = with_session(|s| nori_host::session::Handle::clone(s)) else { return };
+            searches(token, &arg, &h.core);
             let view = h.search_typed(&arg);
             if view.query.is_empty() {
                 let recent = core.search_history().unwrap_or_default();
@@ -1929,21 +2036,19 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let sections = vec![section("genres", false, genres.iter().map(genre_json).collect()), section("decades", false, decades.iter().map(decade_json).collect())];
                 return send(token, &json!({ "recent": recent, "sections": sections }));
             }
-            if matches!(view.answer, SearchShown::Found { .. } | SearchShown::NothingFound) {
-                return send(token, &found(token, &view, true));
-            }
             if h.offline && matches!(view.answer, SearchShown::Failed { index: None, .. }) {
                 return send(token, &json!({ "error": crate::account::LOGIN_DATABASE }));
             }
-            send(token, &found(token, &view, false));
-            let show = |v| send(token, &found(token, &v, false));
-            let Some(answered) = h.search_server_showing_now(view.query, search_failure, show) else { return };
-            match answered.answer {
-                SearchShown::Found { .. } | SearchShown::NothingFound => send(token, &found(token, &answered, true)),
-                // The index found nothing either: the page says why, as `send_error` would.
-                SearchShown::Failed { index: None, fallback } => send(token, &serde_json::from_str(&fallback.reason.unwrap_or_default()).unwrap_or(Value::Null)),
-                SearchShown::Failed { .. } => send(token, &found(token, &answered, false)),
-                SearchShown::Asking { .. } | SearchShown::Blank => {}
+            search_opens(token, &view);
+            if matches!(view.answer, SearchShown::Found { .. } | SearchShown::NothingFound) {
+                return;
+            }
+            // The server's answer comes through `show` where a plugin is still at work; the one returned has all of them.
+            let show = |v| search_came(Some(&h.core), &v);
+            if let Some(v) = h.search_server_showing_now(view.query, search_failure, show) {
+                if !matches!(v.answer, SearchShown::Asking { .. } | SearchShown::Blank) {
+                    search_came(Some(&h.core), &v);
+                }
             }
         }
         _ => send(token, &json!({ "sections": [] })),
@@ -2106,22 +2211,20 @@ pub unsafe extern "C" fn nori_ios_read(token: u64, kind: i32, arg: *const c_char
 pub unsafe extern "C" fn nori_ios_search_typed(token: u64, query: *const c_char) {
     nori_core::door::door(|| {
         let query = c_text(query);
-        SEARCH_TOKEN.store(token, std::sync::atomic::Ordering::Relaxed);
+        if let Some((_, core)) = server() {
+            searches(token, &query, &core);
+        }
         if let Some(v) = with_session(|s| s.search_typed_soon(&query)).flatten() {
             search_indexed(&v);
         }
     })
 }
 
-/// The read the index's answers go to ([`nori_ios_search_typed`]).
-static SEARCH_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Sends what the index has for the words typed last.
 pub(crate) fn search_indexed(v: &nori_core::search::SearchView) {
-    let whole = matches!(v.answer, SearchShown::Found { .. });
-    if !v.query.is_empty() && (whole || v.answer.result().is_some()) {
-        let token = SEARCH_TOKEN.load(std::sync::atomic::Ordering::Relaxed);
-        send(token, &found(token, v, whole));
+    let shows = matches!(v.answer, SearchShown::Found { .. }) || v.answer.result().is_some() || !v.groups.is_empty();
+    if !v.query.is_empty() && shows {
+        search_came(None, v);
     }
 }
 
@@ -3269,7 +3372,8 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
     })
 }
 
-/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"pl"`, `"zh-Hans"`, …). Free with `nori_ios_free`.
+/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"pl"`, `"zh-Hans"`, …), which plugins'
+/// words on Home and in Search follow from here on too. Free with `nori_ios_free`.
 ///
 /// # Safety
 /// `system_locale` is NULL or NUL-terminated UTF-8.
@@ -3277,6 +3381,9 @@ pub unsafe extern "C" fn nori_ios_set(name: *const c_char, value: *const c_char)
 pub unsafe extern "C" fn nori_ios_language(system_locale: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let sys = c_text(system_locale);
+        if let Some(p) = crate::phone::plugged() {
+            p.kinds.set_system_locale(sys.clone());
+        }
         let lang = with_session(|s| s.core.session.settings.current().unwrap_or_default().language).unwrap_or_default();
         CString::new(lang.resolve(&sys)).map_or(std::ptr::null_mut(), CString::into_raw)
     })
@@ -3570,11 +3677,13 @@ mod tests {
         let _abi = lock(&ABI_IN_USE);
         let shelf = |id: &str| PageOrigin::new(OriginKind::Shelf, id);
         let songs = ["a", "b", "c", "d"].map(song).to_vec();
-        let list = keep(List { id: 0, token: 74, songs, origin: None, editable: None, kept: None, order: None, parts: vec![(1, shelf("one")), (3, shelf("two"))] });
+        let part = |to, id, cards| Part { to, origin: shelf(id), cards };
+        let list = keep(List { id: 0, token: 74, songs, origin: None, editable: None, kept: None, order: None, parts: vec![part(1, "one", None), part(3, "two", Some(json!("under")))] });
         let part = |at: usize| list_part(list, at).map(|(songs, at, origin)| (songs.into_iter().map(|s| s.id).collect::<String>(), at, origin));
         assert_eq!(part(2), Some(("bc".into(), 1, Some(shelf("two")))));
         assert_eq!(part(0), Some(("a".into(), 0, Some(shelf("one")))));
         assert_eq!(part(3), Some(("abcd".into(), 3, None)), "a row in no shelf");
+        assert_eq!([0, 1, 2, 3].map(|at| list_part_cards(list, at)), [None, Some(json!("under")), Some(json!("under")), None]);
     }
 
     #[test]
@@ -3865,7 +3974,7 @@ mod tests {
         let playlists = (0..15).map(|i| Playlist { id: format!("pl-music-{i}"), ..Default::default() }).collect();
         let r = nori_core::SearchResult { playlists, ..Default::default() };
         let session = nori_core::search::Session { text: "mix".into(), answer: nori_core::search::Answer::Server(r), library_only: true, ..Default::default() };
-        let v = found(77, &session.view(), true);
+        let v = found(77, &session.view());
         assert_eq!(v["kinds"], json!(["playlists"]));
         assert_eq!(v["counts"]["playlists"], 15, "includes the top result and rows past the preview");
         assert_eq!(v["libraryOffered"], true);
@@ -3885,16 +3994,104 @@ mod tests {
             ..nori_core::SearchResult::default()
         };
         let mut session = nori_core::search::Session { text: "x".into(), answer: nori_core::search::Answer::Preview(r), ..Default::default() };
-        let v = found(77, &session.view(), false);
+        let v = found(77, &session.view());
         let list = v["list"].as_u64().expect("the answer names its list");
         session.answer = nori_core::search::Answer::Server(nori_core::SearchResult { songs: vec![song("d")], ..Default::default() });
-        let whole = found(77, &session.view(), true);
+        let whole = found(77, &session.view());
         assert_ne!(whole["list"], v["list"], "a tap on an early match keeps the list it was drawn from");
         assert_eq!((v["sections"][0]["key"].as_str(), v["sections"][1]["key"].as_str()), (Some("top"), Some("songs")));
         assert_eq!(v["sections"][1]["items"][1]["i"], 2, "a song's place in the kept list");
         let (kept, origin) = list_songs(list).unwrap();
         assert_eq!(kept.into_iter().map(|s| s.id).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(origin.map(|o| o.kind), Some(OriginKind::Search), "a tap plays the song alone");
+    }
+
+    fn group(plugin: &str, songs: &[&str]) -> nori_core::search::SearchGroup {
+        let albums = vec![Album { id: format!("{plugin}-album"), ..Default::default() }];
+        nori_core::search::SearchGroup { plugin: plugin.into(), title: format!("From {plugin}"), result: nori_core::SearchResult { songs: songs.iter().map(|id| song(id)).collect(), albums, ..Default::default() } }
+    }
+
+    /// Each plugin's group is under nori's own results, in its own order; the same song in several has a row in
+    /// each, which plays that song.
+    #[test]
+    fn a_plugins_results_follow_the_searchs_own() {
+        use nori_core::search::{Answer, SearchFallback, Session};
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
+        let r = nori_core::SearchResult { songs: vec![song("a"), song("b")], ..Default::default() };
+        let mut session = Session { text: "x".into(), answer: Answer::Server(r), ..Default::default() };
+        session.add_group(group("one", &["b", "a"]));
+        session.add_group(group("two", &["a"]));
+        let v = found(77, &session.view());
+        let groups: Vec<&Value> = v["sections"].as_array().unwrap().iter().filter(|s| s["key"] == "group").collect();
+        assert_eq!(v["sections"][0]["key"], "top");
+        assert_eq!(groups.iter().map(|s| s["title"].as_str()).collect::<Vec<_>>(), [Some("From one"), None, Some("From two"), None], "one heading each");
+        assert_eq!(groups.iter().map(|s| s["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 4);
+        let list = v["list"].as_u64().unwrap();
+        let played = |s: &Value| s["items"].as_array().unwrap().iter().map(|i| list_song(list, i["i"].as_u64().unwrap() as usize).unwrap().id).collect::<Vec<_>>();
+        assert_eq!((played(groups[0]), played(groups[2])), (vec!["b".to_string(), "a".into()], vec!["a".to_string()]));
+        assert_eq!(list_origin(list).map(|o| o.kind), Some(OriginKind::Search), "a tap plays the song alone");
+
+        session.answer = Answer::Server(Default::default());
+        let alone = found(77, &session.view());
+        assert_eq!((alone["sections"][0]["title"].as_str(), alone["asking"].as_bool()), (Some("From one"), Some(false)), "only the plugins found something");
+        session.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: Some(json!({ "error": 3 }).to_string()) } };
+        let failed = found(77, &session.view());
+        assert_eq!((failed["fallback"]["error"].as_i64(), failed["sections"].as_array().map(Vec::len)), (Some(3), Some(4)), "what failed, over what they found");
+    }
+
+    /// A search a plugin is still at work for goes on showing on the page read since (a kind picked), and never
+    /// under other words or in another profile.
+    #[test]
+    fn a_late_group_comes_to_the_searchs_newest_read() {
+        use nori_core::search::{Answer, Session};
+        static GOT: Mutex<Vec<(u64, Value)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn page(token: u64, text: *const c_char) {
+            lock(&GOT).push((token, serde_json::from_str(&c_text(text)).unwrap()));
+        }
+        let _turn = lock(&ABI_IN_USE);
+        let hook = lock(&PAGE_HOOK).replace(page);
+        let core = || nori_core::Core::new(String::new(), "s".into(), Default::default()).unwrap();
+        let (open, closed) = (core(), core());
+        let mut session = Session { text: "rain ".into(), answer: Answer::Server(Default::default()), ..Default::default() };
+        let nothing = session.view();
+        session.add_group(group("late", &["a"]));
+        let late = session.view();
+        let took = || std::mem::take(&mut *lock(&GOT)).into_iter().map(|(token, v)| (token, v["sections"].as_array().map_or(0, Vec::len))).collect::<Vec<_>>();
+
+        searches(901, "rain", &open);
+        search_opens(901, &nothing);
+        searches(902, "rain", &open);
+        search_came(Some(&open), &late);
+        assert_eq!(took(), [(901, 0), (902, 2)]);
+        search_opens(902, &nothing);
+        assert_eq!(took(), [], "older than what came");
+        search_came(Some(&closed), &late);
+        searches(903, "snow", &open);
+        search_came(Some(&open), &late);
+        search_came(None, &late);
+        assert_eq!(took(), []);
+        *lock(&SEARCHING) = None;
+        *lock(&PAGE_HOOK) = hook;
+    }
+
+    /// A plugin's shelf is titled once, its songs and then the rest under them, and shelves of one title stay apart.
+    #[test]
+    fn homes_feed_shelves_show_every_kind_and_stay_apart() {
+        let _turn = lock(&ABI_IN_USE);
+        let shelf = |plugin: Option<&str>| nori_core::FeedShelf {
+            title: "For you".into(), plugin: plugin.map(String::from), songs: vec![song("a")],
+            albums: vec![Album { id: "al".into(), ..Default::default() }],
+            artists: vec![Artist { id: "ar".into(), name: "Fay".into(), ..Default::default() }], ..Default::default()
+        };
+        let feed = vec![shelf(None), shelf(Some("p")), shelf(Some("p"))];
+        let places = (0..3).map(|at| HomePlace::Feed { at }).collect();
+        let v = home_page(78, &[], &[], &nori_host::pages::HomeShelves { feed, places, ..Default::default() });
+        let sections = &v["sections"].as_array().unwrap()[1..];
+        let kinds = |s: &Value| s["items"].as_array().unwrap().iter().map(|i| i["k"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(sections.iter().map(kinds).collect::<Vec<_>>(), ["song", "album artist"].repeat(3));
+        assert_eq!(sections.iter().map(|s| s["title"].as_str()).collect::<Vec<_>>(), [Some("For you"), None].repeat(3));
+        assert_eq!(sections.iter().map(|s| s["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 6);
     }
 
     #[test]

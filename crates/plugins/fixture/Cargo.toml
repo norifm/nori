@@ -21,6 +21,8 @@ usb = []
 equalizer = []
 # A Home feed selected by a choice on the plugin page.
 home = []
+# Shelves on Home and a group in Search.
+companion = []
 # Its stage in the song slot.
 song = []
 # Another id (`testing::SECOND`): a second plugin beside the first.
