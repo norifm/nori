@@ -105,7 +105,9 @@ def move_paths(profile, other, root):
         compiled_in = [line for line in listing.read_bytes().splitlines() if line.startswith(b"# env-dep:")]
         if any(line.startswith(b"# env-dep:CARGO_BIN_EXE_") or source in line.replace(build, b"") + b"/"
                for line in compiled_in):
-            for record in profile.glob(f".fingerprint/*-{listing.stem.rpartition('-')[2]}/dep-*"):
+            # A library for C (nori-android's, the web's) has no hash in its name.
+            name, _, unit = listing.stem.rpartition("-")
+            for record in profile.glob(f".fingerprint/*-{unit}/dep-*" if name else f".fingerprint/*/dep-*-{unit}"):
                 record.unlink()
 
 

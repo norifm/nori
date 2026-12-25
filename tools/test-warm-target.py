@@ -160,6 +160,18 @@ class WarmTarget(unittest.TestCase):
         self.assertEqual(self.build(), {"app"})
         self.assertEqual(self.app(), f"{self.second}/app")
 
+    def test_a_library_for_c_names_its_own_worktree(self):
+        self.write(self.first, "app/Cargo.toml", '[package]\nname = "app"\nedition = "2021"\n'
+                   '[lib]\nname = "for_c"\ncrate-type = ["cdylib"]\n')
+        self.write(self.first, "app/src/lib.rs",
+                   '#[no_mangle] pub static FOLDER: &str = env!("CARGO_MANIFEST_DIR");')
+        self.write(self.first, "app/src/main.rs", "fn main() {}")
+        self.commit_and_build()
+        warm_target.warm(self.second)
+        self.assertEqual(self.build(), {"app"})
+        library, = (self.second / "target/debug").glob("*for_c.*[!d]")
+        self.assertIn(os.fsencode(f"{self.second}/app"), library.read_bytes())
+
     def test_a_warm_up_that_was_killed_is_cleared(self):
         left = self.second / "target/.warming-1"
         warm_target.clone(self.first / "target", self.first.parent / "partial")
