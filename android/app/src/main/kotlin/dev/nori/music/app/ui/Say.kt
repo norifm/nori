@@ -1277,6 +1277,7 @@ class Say(private val r: Resources) {
         AlbumSort.FREQUENT -> r.getString(R.string.sort_most_played)
         AlbumSort.STARRED -> starredFavourites
         AlbumSort.BY_YEAR -> r.getString(R.string.sort_year)
+        AlbumSort.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         AlbumSort.RANDOM -> r.getString(R.string.sort_random)
         AlbumSort.BY_GENRE -> genres
     }
@@ -1400,6 +1401,7 @@ class Say(private val r: Resources) {
             HomeRow.TOP_SONGS -> r.getString(R.string.home_row_top_songs)
             HomeRow.RANDOM -> r.getString(R.string.home_row_random)
             HomeRow.STARRED -> r.getString(R.string.home_row_starred)
+            HomeRow.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         }
     }.toTypedArray()
 

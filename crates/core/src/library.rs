@@ -649,8 +649,8 @@ impl Client {
     /// those by year.
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
-        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear, .. }) && !self.core.index_dated();
+        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear | AlbumSort::NewReleases, genre: None, .. } = read else { return Ok(None) };
+        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear | AlbumSort::NewReleases, .. }) && !self.core.index_dated();
         if undated || !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
             return Ok(None);
         }
