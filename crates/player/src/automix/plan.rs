@@ -1495,7 +1495,7 @@ pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_
 }
 
 /// What listeners are expected to say of a DJ's mix `p`: 0 for bad, 1 for all right, 2 for good, 3 for one of the best.
-/// Fitted to 148 rated mixes. A window's own score does not say this: it chooses where two songs meet best, and how well
+/// Fitted to rated mixes. A window's own score does not say this: it chooses where two songs meet best, and how well
 /// they can meet at all is another question.
 fn liking(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, lands: bool) -> f64 {
     let mut b = b.clone();
@@ -1505,16 +1505,18 @@ fn liking(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, lands: bool)
         (heard.moment, heard.voices_s)
     });
     let (from, to) = (p.in_heard_ms() as f64, p.out_heard_until_ms());
-    let slows = p.out_ratio_at((from + to) / 2.0) < 1.0 - LIKED_SLOWER;
     let both_s = ((to - from) / 1000.0).clamp(0.0, 30.0);
-    0.27 * moment - 0.15 * voices_s.min(4.0) + if lands { 0.2 } else { 0.0 } + if slows { 0.35 } else { 0.0 } + 0.019 * both_s - 0.05
+    // The old song at another speed than its own: the two are too far apart for the next one to come to it alone.
+    let bent = (p.out_ratio_at((from + to) / 2.0) - 1.0).abs() > BENT;
+    0.25 * moment - 0.15 * voices_s.min(4.0) + if lands { 0.25 } else { 0.0 } + 0.018 * both_s - if bent { BENT_COST } else { 0.0 }
 }
 
 /// The moment of a mix whose parts are not known, the middle of those rated.
 const LIKED_MOMENT: f64 = 3.0;
-/// An old song brought down this much (a share) to a slower one: 15 of 19 such mixes were rated good, of the others 4 in
-/// 10. It counts for three quarters of what that comes to, in case some of it was luck.
-const LIKED_SLOWER: f64 = 0.05;
+/// An old song further off its own tempo than this (a share) is heard to change it.
+const BENT: f64 = 0.05;
+/// Of two clean mixes the steady one is better. Slowing down was rated higher only beside steady mixes that were not clean.
+const BENT_COST: f64 = 0.3;
 
 /// What [`made`] found of two songs matched on the beat besides their plan.
 #[derive(Clone, Copy)]
@@ -4049,12 +4051,12 @@ mod tests {
         p.out_start_ms as f64 + p.out_song_ms(if p.out_tail.is_some() { p.out_fade_end_ms } else { p.duration_ms } as f64)
     }
 
-    /// A shuffled queue chooses among a DJ's mixes by what listeners said of such mixes, and among smooth ones by score.
+    /// A shuffled queue chooses among a DJ's mixes by what listeners say of such mixes, and among smooth ones by score.
     #[test]
-    fn a_dj_likes_best_to_bring_a_song_down_to_a_slower_one() {
+    fn a_dj_likes_a_mix_at_one_tempo_better_than_a_bent_one() {
         let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s);
-        let (down, even, up) = (of(124.0, 102.0, &dj()).unwrap(), of(124.0, 124.0, &dj()).unwrap(), of(102.0, 124.0, &dj()).unwrap());
-        assert!(down > even + 0.2 && down > up + 0.2, "{down} {even} {up}");
+        let (even, down, up) = (of(124.0, 124.0, &dj()).unwrap(), of(124.0, 102.0, &dj()).unwrap(), of(102.0, 124.0, &dj()).unwrap());
+        assert!(even > down + 0.2 && even > up + 0.2, "{even} {down} {up}");
         assert!((0.0..=3.0).contains(&even), "about a rating: {even}");
         assert!(of(124.0, 124.0, &AutoMixSettings::default()) > Some(3.0) && of(124.0, 102.0, &AutoMixSettings::default()).is_none());
     }
