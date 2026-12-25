@@ -1485,16 +1485,46 @@ fn in_tune(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, duratio
 /// Two songs nearer than this in tuning are left as they are, semitones.
 const OUT_OF_TUNE: f64 = 0.08;
 
-/// How good a mix on the beat `out` and `inc` make, in the score of its window: about 6 for sixteen bars into a drop
-/// with one voice at a time, under 0 for a quick one over singing. None where they do not mix on the beat.
+/// How good a mix on the beat `out` and `inc` make, to compare with others of the same style: a smooth one by the score
+/// of its window, a DJ's by [`liking`]. None where they do not mix on the beat.
 pub fn worth(out: &TrackAnalysis, inc: &TrackAnalysis, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings) -> Option<f64> {
-    let mut worth = None;
-    let p = made(Some(out), Some(inc), out_duration_ms, in_duration_ms, s, &mut worth);
-    worth.filter(|_| p.kind.beat_matched())
+    let mut found = None;
+    let p = made(Some(out), Some(inc), out_duration_ms, in_duration_ms, s, &mut found);
+    let found = found.filter(|_| p.kind.beat_matched())?;
+    Some(if s.style == MixStyle::Dj { liking(&p, out, inc, found.lands) } else { found.worth })
 }
 
-/// [`plan`]; `worth` is set where the songs were matched on the beat.
-fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, worth: &mut Option<f64>) -> TransitionPlan {
+/// What listeners are expected to say of a DJ's mix `p`: 0 for bad, 1 for all right, 2 for good, 3 for one of the best.
+/// Fitted to 148 rated mixes. A window's own score does not say this: it chooses where two songs meet best, and how well
+/// they can meet at all is another question.
+fn liking(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, lands: bool) -> f64 {
+    let mut b = b.clone();
+    level_to(&mut b, a.lufs);
+    let (moment, voices_s) = ear::Ear::of(a, &b).map_or((LIKED_MOMENT, 0.0), |ear| {
+        let heard = ear.hear(p);
+        (heard.moment, heard.voices_s)
+    });
+    let (from, to) = (p.in_heard_ms() as f64, p.out_heard_until_ms());
+    let slows = p.out_ratio_at((from + to) / 2.0) < 1.0 - LIKED_SLOWER;
+    let both_s = ((to - from) / 1000.0).clamp(0.0, 30.0);
+    0.27 * moment - 0.15 * voices_s.min(4.0) + if lands { 0.2 } else { 0.0 } + if slows { 0.35 } else { 0.0 } + 0.019 * both_s - 0.05
+}
+
+/// The moment of a mix whose parts are not known, the middle of those rated.
+const LIKED_MOMENT: f64 = 3.0;
+/// An old song brought down this much (a share) to a slower one: 15 of 19 such mixes were rated good, of the others 4 in
+/// 10. It counts for three quarters of what that comes to, in case some of it was luck.
+const LIKED_SLOWER: f64 = 0.05;
+
+/// What [`made`] found of two songs matched on the beat besides their plan.
+#[derive(Clone, Copy)]
+struct Found {
+    worth: f64,
+    lands: bool,
+}
+
+/// [`plan`]; `matched` is set where the songs were matched on the beat.
+fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64, s: &AutoMixSettings, matched: &mut Option<Found>) -> TransitionPlan {
     let out_dur = if out_duration_ms > 0 { out_duration_ms } else { out.map_or(0, |a| a.duration_ms) };
     let in_dur = if in_duration_ms > 0 { in_duration_ms } else { inc.map_or(0, |a| a.duration_ms) };
     if s.gapless {
@@ -1562,7 +1592,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         if !s.beat_match {
             why_not = "beat matching off".into();
         } else if let Some(m) = (s.style == MixStyle::Smooth).then(|| other_stretches(a, b, room, s, short_cause, by_beats)).flatten() {
-            *worth = Some(m.worth);
+            *matched = Some(Found { worth: m.worth, lands: m.lands });
             return m.plan;
         } else if !grid_ok(a) || !grid_ok(b) {
             why_not = format!(
@@ -1573,7 +1603,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         } else {
             match matched_pair(a, b, room, s, short_cause, by_beats) {
                 Ok(m) => {
-                    *worth = Some(m.worth);
+                    *matched = Some(Found { worth: m.worth, lands: m.lands });
                     match m.fault(a, b, s) {
                         None if s.style == MixStyle::Dj && m.short() => {
                             why_not = format!("only {:.1} bars on one beat", m.bars);
@@ -1628,7 +1658,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             (Some(m), Some(own)) if own.worth >= m.worth => Some(own.finished(a, b, room, s)),
             (None, Some(own)) => Some(own.finished(a, b, room, s)),
             (Some(mut m), _) => {
-                *worth = Some(m.worth);
+                *matched = Some(Found { worth: m.worth, lands: m.lands });
                 m.plan.reason += ", mixed all the same";
                 if !why_not.is_empty() {
                     m.plan.reason += &format!(" ({why_not})");
@@ -2983,7 +3013,7 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
     windows
 }
 
-fn tempo_limit(s: &AutoMixSettings) -> f64 {
+pub(super) fn tempo_limit(s: &AutoMixSettings) -> f64 {
     let pct = f64::from(s.max_tempo_change_pct);
     if !pct.is_finite() {
         return 0.0;
@@ -4017,6 +4047,16 @@ mod tests {
     /// How far the outgoing song plays at its own level or fading, before an ending played out under the next one.
     fn locked_to(p: &TransitionPlan) -> f64 {
         p.out_start_ms as f64 + p.out_song_ms(if p.out_tail.is_some() { p.out_fade_end_ms } else { p.duration_ms } as f64)
+    }
+
+    /// A shuffled queue chooses among a DJ's mixes by what listeners said of such mixes, and among smooth ones by score.
+    #[test]
+    fn a_dj_likes_best_to_bring_a_song_down_to_a_slower_one() {
+        let of = |out: f64, inc: f64, s: &AutoMixSettings| worth(&track(out), &track(inc), 240_000, 240_000, s);
+        let (down, even, up) = (of(124.0, 102.0, &dj()).unwrap(), of(124.0, 124.0, &dj()).unwrap(), of(102.0, 124.0, &dj()).unwrap());
+        assert!(down > even + 0.2 && down > up + 0.2, "{down} {even} {up}");
+        assert!((0.0..=3.0).contains(&even), "about a rating: {even}");
+        assert!(of(124.0, 124.0, &AutoMixSettings::default()) > Some(3.0) && of(124.0, 102.0, &AutoMixSettings::default()).is_none());
     }
 
     /// How many times a plan's outgoing loop slice is heard up to its bass swap (a beat-matched mix's swap without
