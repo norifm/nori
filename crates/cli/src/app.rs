@@ -4358,22 +4358,25 @@ impl App {
             (Req::DownloadsSize, Ok(Data::DownloadsSize(bytes))) => self.library.downloads_bytes = Some(bytes),
             (Req::DownloadsSize, Err(_)) => self.dirty = false,
             (Req::Downloads | Req::DownloadProgress { .. }, Ok(Data::Downloads(mut d))) => {
+                let held = self.work.as_ref().is_some_and(|w| w.held());
                 let prev = self.downloads.ready().and_then(|old| old.kind);
                 let kinds = nori_core::library::download_kinds(&d.stored);
                 d.kind = prev.filter(|k| kinds.contains(k));
-                self.downloads_at = d.refresh_at();
+                self.downloads_at = d.refresh_at().filter(|_| !held);
                 self.downloads = Load::Ready(d);
             }
             (Req::DownloadProgress { .. }, Ok(Data::DownloadProgress(s, failures))) => {
+                let held = self.work.as_ref().is_some_and(|w| w.held());
                 if let Load::Ready(d) = &mut self.downloads {
                     let s = *s;
                     (d.active, d.saved, d.queued, d.queued_more, d.failed, d.failed_more, d.failures) = (s.active, s.saved, s.queued, s.queued_more, s.failed, s.failed_more, failures);
-                    self.downloads_at = d.refresh_at();
+                    self.downloads_at = d.refresh_at().filter(|_| !held);
                 }
             }
             (Req::Downloads | Req::DownloadProgress { .. }, Err(e)) => self.downloads = Load::Failed(e),
             (Req::Work, Ok(Data::Work(w))) => {
-                self.work_at = w.is_some().then(|| Instant::now() + WORK_EVERY);
+                // One held stands still until the session says so ([`Req::Work`] read again).
+                self.work_at = w.as_ref().is_some_and(|w| !w.held()).then(|| Instant::now() + WORK_EVERY);
                 self.work = w;
             }
             // Followed while it runs on Settings; once it ends, the index's counts read again.
