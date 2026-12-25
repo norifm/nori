@@ -101,7 +101,7 @@ struct Fetch {
 
 impl Fetch {
     fn call_off(&self) {
-        self.request.call_off(false);
+        self.request.close();
         if let Some(m) = &self.measuring {
             m.now();
         }
@@ -256,6 +256,12 @@ impl Ahead {
         let mut taker = if start == 0 { takers.and_then(|t| t(song)) } else { None };
         if let Some(t) = &taker {
             let mut plan = self.plan.lock();
+            // The player may have taken the song while the measurement was starting.
+            if request.closed() {
+                drop(plan);
+                entry.leave();
+                return;
+            }
             if let Some(f) = plan.run.as_mut().and_then(|r| r.fetching.as_mut()) {
                 f.measuring = Some(t.abandon());
             }
@@ -627,6 +633,34 @@ mod tests {
         assert_eq!(taken.recv_timeout(STUCK), Ok(true), "handed over while the measuring stands still");
         drop(go);
         s.wait_ahead();
+    }
+
+    #[test]
+    fn takeover_while_measurement_starts_never_opens_the_request() {
+        struct Measure;
+        impl crate::arriving::Heard for Measure {
+            fn samples(&mut self, _: u32, _: usize, _: &[f32]) {}
+            fn done(self: Box<Self>, _: bool) {}
+        }
+
+        let (_dir, store) = store("starting-measurement");
+        let net = Arc::new(Net::default());
+        let (starting, started) = channel();
+        let (cancel, cancelled) = channel();
+        let gate = Mutex::new(cancelled);
+        let takers: Takers = Arc::new(move |_| {
+            starting.send(()).unwrap();
+            gate.lock().recv_timeout(STUCK).unwrap();
+            Listening::start(None, true, Box::new(Measure))
+        });
+        store.fetch_ahead(net.clone(), songs(&["a"]), Some(takers));
+        started.recv_timeout(STUCK).unwrap();
+        // Let the factory return only once the player has called off this job.
+        store.ahead.plan.lock().fetching().unwrap().request.on_cancel(move || cancel.send(()).unwrap());
+        let writer = store.writer_for_player("a:0").unwrap();
+        assert!(net.asked.lock().is_empty(), "the player already owns the song");
+        assert_eq!(writer.written(), 0);
+        store.wait_ahead();
     }
 
     #[test]
