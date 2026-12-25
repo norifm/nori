@@ -75,7 +75,8 @@ fn library(n: usize) -> (Vec<Artist>, Vec<Album>, Vec<Song>) {
             .collect(),
         (0..n)
             .map(|s| Song {
-                id: format!("so{s:06}aBcDeFgHiJkLmN"),
+                // In no relation to the order the songs came in, as Navidrome's are.
+                id: format!("{:016x}aBcDeF", (s as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)),
                 title: format!("{} {} {} {s}", word(s), word(s / 5), word(s / 11)),
                 album: album_name(s % albums),
                 artist: artist_name(s % albums % artists),

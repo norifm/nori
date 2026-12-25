@@ -426,6 +426,17 @@ pub fn has_genre_of(row: &str, param: &str) -> String {
 /// Row `i`'s genres, one row each as `genre_each.value`, to join: every one of `genres`, else `genre`.
 pub const EACH_GENRE: &str = "json_each(coalesce(i.genres, json_array(i.genre))) genre_each";
 
+/// The table `items i` for a query that reads every item `rows` selects. An index hands them over in the order
+/// of their ids, which is random, so past what the page cache holds (16 MB: some 25,000 songs) nearly each one
+/// is another read of a page: 71,000 pages for 100,000 songs. Going through the table in its own order reads
+/// each page once (6,000), but the rows of other profiles too: worth it where `rows` are a third of all or more.
+pub fn read_through(c: &Connection, rows: &str) -> rusqlite::Result<&'static str> {
+    // Both counts are of the narrow index alone: 2 ms for 100,000 songs.
+    let sql = format!("SELECT count(*) * 3 >= (SELECT count(*) FROM items) FROM items i WHERE {rows}");
+    let most = c.prepare_cached(&sql)?.query_row([], |r| r.get::<_, bool>(0))?;
+    Ok(if most { "items i NOT INDEXED" } else { "items i" })
+}
+
 fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
     if items.is_empty() {
         return RefVal::Null;
