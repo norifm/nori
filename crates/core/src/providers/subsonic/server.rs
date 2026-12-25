@@ -41,6 +41,9 @@ const WALK_PAGE: usize = if cfg!(test) { 1 } else { 500 };
 /// The queued write sent without an answer, by its row: the server may have it.
 const UNSURE: &str = "pending.unsure";
 
+/// Replaces the play queue the server keeps for the account.
+const SAVE_QUEUE: &str = "savePlayQueue";
+
 /// Longer requests are POSTed as a form (OpenSubsonic's `formPost`, which Navidrome takes): proxies
 /// refuse long URLs with 414, some from 4 KB.
 const LONGEST_URL: usize = 2_000;
@@ -109,7 +112,7 @@ pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)>
                 p.push(("current".into(), c));
             }
             p.push(("position".into(), position_ms.to_string()));
-            ("savePlayQueue", p)
+            (SAVE_QUEUE, p)
         }
     })
 }
@@ -271,12 +274,21 @@ impl Core {
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
-    /// Queues a write; its row.
+    /// Queues a write; its row. Each saved play queue is the whole of it, so one takes the place of those
+    /// still waiting.
     pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
         let json = serde_json::to_string(params).unwrap_or_default();
-        let c = self.db.lock();
-        c.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
-        Ok(c.last_insert_rowid())
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
+        let row = tx.last_insert_rowid();
+        if endpoint == SAVE_QUEUE {
+            // Only once the new row has its number: a replay may be sending the old one, and takes out the row
+            // of that number when it is done.
+            tx.execute("DELETE FROM pending WHERE server=sid() AND endpoint=?1 AND rowid<?2", params![endpoint, row])?;
+        }
+        tx.commit()?;
+        Ok(row)
     }
 
     /// The server put off a queued write at `now`: counts a try (one an hour at most, so an outage behind
@@ -1000,6 +1012,67 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(head(), None, "two weeks old");
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 });
+    }
+
+    /// Offline, one saved play queue waits, the newest, behind the other changes; other profiles' stay. One
+    /// that can't be written leaves what waited.
+    #[test]
+    fn a_saved_queue_replaces_the_one_waiting() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("id", "a".into()), ("position", at.into())]));
+        let waiting = || c.core.pending_list().unwrap().into_iter().map(|p| (p.endpoint, p.params.last().map(|(_, v)| v.clone()).unwrap_or_default())).collect::<Vec<_>>();
+        let row = |endpoint: &str, last: &str| (endpoint.to_string(), last.to_string());
+        let sql = |sql: &str| c.core.db.lock().execute_batch(sql).unwrap();
+        // Two left by an older version, and another profile's.
+        sql(r#"INSERT INTO pending(server, endpoint, params) VALUES(sid(), 'savePlayQueue', '[["position","1"]]'), (sid(), 'savePlayQueue', '[["position","2"]]'), ('other', 'savePlayQueue', '[]')"#);
+        c.core.pending_add("scrobble", &pairs(&[("id", "s".into())])).unwrap();
+        save("3").unwrap();
+        c.core.pending_add("star", &pairs(&[("id", "s".into())])).unwrap();
+        save("4").unwrap();
+        let kept = [row("scrobble", "s"), row("star", "s"), row(SAVE_QUEUE, "4")];
+        assert_eq!(waiting(), kept);
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 3, dropped: 0 });
+        assert_eq!(c.core.db.lock().query_row("SELECT count(*) FROM pending WHERE server='other'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        sql("CREATE TEMP TRIGGER broken BEFORE DELETE ON pending BEGIN SELECT RAISE(ABORT, 'broken'); END");
+        assert!(save("5").is_err());
+        assert_eq!(waiting(), kept, "the older one can't go");
+        sql("DROP TRIGGER broken");
+        let pages: i64 = c.core.db.lock().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        c.core.db.lock().query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(save(&"6".repeat(1 << 20)).is_err());
+        assert_eq!(waiting(), kept, "a full disk");
+
+        (0..3).for_each(|_| fake.answer(OK));
+        block(c.flush_pending()).unwrap();
+        let asked = fake.asked();
+        assert!(asked.len() == 3 && asked[2].contains("/rest/savePlayQueue?") && asked[2].ends_with("&position=4"), "{asked:?}");
+        assert_eq!(waiting(), []);
+    }
+
+    /// Queues saved while an older one is on its way: the newest is sent next, whatever became of that one.
+    #[test]
+    fn a_queue_saved_while_an_older_one_is_sent_is_sent_too() {
+        for status in [200, 414, 502] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("position", at.into())])).unwrap();
+            save("1");
+            *fake.pends.lock() = true;
+            fake.answers.lock().push_back(Ok((status, if status == 200 { OK.into() } else { vec![] })));
+            fake.answer(OK);
+            let saved_meanwhile = async {
+                save("2");
+                save("3");
+            };
+            block(futures_util::future::join(c.flush_pending(), saved_meanwhile)).0.unwrap();
+            if status == 502 {
+                assert_eq!(c.unsent().unwrap(), Unsent { waiting: 1, dropped: 0 });
+                block(c.flush_pending()).unwrap();
+            }
+            let asked = fake.asked();
+            assert!(asked.len() == 2 && asked[0].ends_with("&position=1") && asked[1].ends_with("&position=3"), "HTTP {status}: {asked:?}");
+            assert_eq!(c.unsent().unwrap().waiting, 0, "HTTP {status}");
+        }
     }
 
     #[test]
