@@ -577,10 +577,6 @@ pub struct DeviceState {
     /// Native local library readers, reachable directly by paired devices on this network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library: Vec<String>,
-    /// Maximum POST body at a door accepting packed requests, checking row edits and
-    /// recognizing repeated writes. Earlier doors accept 16 KiB in the original format.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub packed_library_max: Option<u32>,
     /// Group sources served at this LAN door. The group room carries these separately in Here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub library_sources: Vec<String>,
@@ -827,14 +823,8 @@ pub enum Unreachable {
 pub enum JamSaid {
     /// A guest is here, as `member`, whose id is the key it signs its words with; it says so each time
     /// the host says it is here. What the host tells it alone is sealed to `lock` (nori-sync's
-    /// `GuestLock`). `packed`: it reads a packed state ([`JamSaid::Members`]); an older guest says
-    /// nothing, and while one is in the room the state goes as JSON.
-    Hello {
-        member: Box<Member>,
-        lock: String,
-        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
-        packed: bool,
-    },
+    /// `GuestLock`).
+    Hello { member: Box<Member>, lock: String },
     /// A guest's command, said at `at` (Unix ms by its clock), or a guest's request of the host's
     /// provider; `id` is the guest's own sequence.
     Command {
@@ -856,12 +846,8 @@ pub enum JamSaid {
     /// each one that enters after it.
     Here,
     /// The host's playback and the jam, to everyone: the state follows this word as bytes, sealed with
-    /// the key of `epoch` (nori-sync's `JamEpoch`): JSON, or `packed` (nori-sync's `pack_state`).
-    Members {
-        epoch: u64,
-        #[serde(default, skip_serializing_if = "core::ops::Not::not")]
-        packed: bool,
-    },
+    /// the key of `epoch` (nori-sync's `JamEpoch`) and packed (its `pack_state`).
+    Members { epoch: u64 },
     /// What a guest waiting to be let in sees of the jam, to it alone.
     State { state: Box<DeviceState> },
     /// The key the jam's state is sealed with from `epoch` on, to guest `to` alone, once let in.

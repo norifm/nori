@@ -1160,25 +1160,13 @@ impl PlaylistChange {
 }
 
 impl Client {
-    /// Apply a local order check to both ends of a paired library. An older owner accepts
-    /// the original remove and replace requests only.
+    /// Apply a local order check to both ends of a paired library.
     async fn edit_row(&self, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<bool> {
         if self.core.owns_local_files() {
             self.edit_local_row(id, row)?;
         } else if self.core.paired_files() {
             let remote = self.core.remote.lock().upgrade().ok_or_else(|| crate::providers::nowhere("paired library"))?;
-            let result = if remote.checks_rows(self) {
-                let write = nori_remote::wire::HostWrite::Row { id: id.into(), row };
-                remote.paired_write(self, write).await
-            } else {
-                // Older owners cannot check and edit in one transaction. At least refuse
-                // a change to an already outdated list before sending the legacy write.
-                let songs = self.playlist_songs_answered(id.into()).await?;
-                if nori_remote::wire::PlaylistRow::order(songs.iter().map(|s| s.id.as_str())) == row.order {
-                    return Ok(false);
-                }
-                Err(crate::transport::NetError::PlaylistChanged)
-            };
+            let result = remote.paired_write(self, nori_remote::wire::HostWrite::Row { id: id.into(), row }).await;
             self.row_result(id, row, result)?;
         } else {
             return Ok(false);

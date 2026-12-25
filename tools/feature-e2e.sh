@@ -7,6 +7,8 @@
 # docs/developers/testing.md lists what moved where. Checks that the server has to agree with ask the server's API.
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
+# Its many looks at the screen share one connection to the device (ui-dump.sh --session); 0 opens one for each.
+export NORI_UI_SESSION=${NORI_UI_SESSION:-start}
 source "$(dirname "$0")/e2e-lib.sh"
 SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification background-download downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
@@ -303,6 +305,8 @@ if want plugins && [ -n "${plugins_port:-}" ]; then
   check "the name's field takes the focus" wait_until 10 field_focused
   fill_field Local
   tapnode text Save
+  # The dialog's field reads the same until it closes.
+  wait_until 10 off_screen 'text="Save"'
   check "the repo has its new name" wait_until 10 on_screen 'text="Local"'
   adb exec-out screencap -p > "$shots/repos.png"
   adb shell input keyevent 4
@@ -1578,6 +1582,8 @@ if want sheets; then section "a sheet over the sideways player, the shade pulled
   status_bar_away() { adb shell dumpsys window | grep -m1 'InsetsSource.*type=statusBars' | grep -q 'visible=false'; }
   sheets_up() { [ "$(ui | grep -o 'text="Playing on"' | wc -l | tr -d ' ')" = "$1" ]; }
   sheet_at() { ui | grep -o 'text="Playing on"[^>]*bounds="[^"]*"' | grep -o 'bounds="[^"]*"'; }
+  # Read a moment apart, as it slides in.
+  sheet_still() { local at; at=$(sheet_at); sleep 0.3; [ -n "$at" ] && [ "$(sheet_at)" = "$at" ]; }
   "$app" set hideStatusBar SIDEWAYS >/dev/null; "$app" set remoteControl true >/dev/null
   "$app" play "$PLAIN" >/dev/null; sounds 20
   "$app" open player >/dev/null
@@ -1585,12 +1591,13 @@ if want sheets; then section "a sheet over the sideways player, the shade pulled
   check "the sideways player puts the status bar away" wait_until 10 status_bar_away
   "$app" open devices >/dev/null
   check "Playing on comes up" wait_until 10 on_screen 'text="Playing on"'
-  before=$(sheet_at)
+  wait_until 10 sheet_still; before=$(sheet_at)
   check "and leaves the status bar away" status_bar_away
   adb shell cmd statusbar expand-settings; wait_until 5 sheets_up 0
   adb shell cmd statusbar collapse
   check "Playing on is there once after the shade" wait_until 10 sheets_up 1
-  check "the status bar stays away after the shade" status_bar_away
+  check "the status bar is away again after the shade" wait_until 10 status_bar_away
+  wait_until 10 sheet_still
   check "the sheet has not moved" test "$(sheet_at)" = "$before"
   adb shell input keyevent KEYCODE_BACK
   check "back closes the sheet" wait_until 10 off_screen 'text="Playing on"'
@@ -2276,6 +2283,9 @@ sync_checks() {
   check "the sync server starts again" sync_server_start
   check "and connected again" wait_until 60 on_screen 'text="Connected'
 
+  # Only a device that is connected hears another leave, and the Mac tries the server again at its own pace.
+  check "the Mac is connected again too" wait_until 60 peer_says devices ':online'
+
   # Reset pairing.
   tapnode text "Unpair this device"
   check "Unpair this device says the others keep their data" wait_until 10 on_screen 'Nothing is deleted'
@@ -2587,7 +2597,7 @@ jam_checks() {
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
   check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
-  check "the invite content is replaced" off_screen 'text="Copy link"'
+  check "the invite content is replaced" wait_until 10 off_screen 'text="Copy link"'
   adb shell input keyevent KEYCODE_BACK
   if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
   # Its own invite opened here is refused: this phone stays the host, on its own profile.
