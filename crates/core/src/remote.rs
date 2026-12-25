@@ -1090,6 +1090,32 @@ impl Mirrored {
         Some(kept)
     }
 
+    /// Its queue as shown at `now`, for this device's player to hold paused once it is gone: the songs in
+    /// list order, or the ones known around the song playing. None while it has no song.
+    fn left(&mut self, now: i64) -> Option<Op> {
+        let (view, rows) = self.view(String::new(), DeviceKind::default(), None)?;
+        let playing = view.at?;
+        let mut listed: Vec<usize> = (0..rows.len()).collect();
+        listed.sort_unstable_by_key(|&row| rows[row].index);
+        let mut order = vec![0; rows.len()];
+        for (index, &row) in listed.iter().enumerate() {
+            order[row] = index as u32;
+        }
+        Some(Op::Replace {
+            songs: listed.iter().map(|&row| rows[row].song.clone()).collect(),
+            index: order[playing as usize],
+            position_ms: view.position_at(now),
+            play: false,
+            order: view.shuffle.then_some(order),
+            shuffle: view.shuffle,
+            repeat: view.repeat,
+            transfer: None,
+            listen: None,
+            mix: None,
+            marks: view.page.map(|page| nori_model::QueueMarks { origin: Some(page), ..Default::default() }),
+        })
+    }
+
     /// A state arrived from the device at `at` on this device's clock. `offset` is the difference
     /// between the devices' clocks. Keep showing local commands until the player confirms them.
     /// Returns whether the state is new.
@@ -5065,11 +5091,15 @@ impl Remote {
             let mut i = self.inner.lock();
             let Some(id) = i.active.mirror().map(|m| m.id.clone()) else { return };
             if !i.listed(&id) {
+                let left = i.active.mirror_mut().and_then(|m| m.left(self.now()));
                 i.mirror_went();
                 drop(i);
                 self.retime();
                 self.keep_polling();
                 self.discover_again();
+                if let Some(left) = left {
+                    self.keep_left(left);
+                }
                 return;
             }
             let heard = i.state_of(&id).map(|(s, at)| (s.clone(), at.unwrap_or_else(|| self.now())));
@@ -5130,6 +5160,36 @@ impl Remote {
         if let Some(id) = gone {
             self.inner.lock().refused.insert(id, Refusal::Stale);
             self.shown.changed();
+        }
+    }
+
+    /// The device mirrored went, and nothing else plays: the queue it showed stays in this device's player,
+    /// paused, unless its songs cannot play without that device.
+    fn keep_left(&self, left: Op) {
+        let Op::Replace { songs, .. } = &left else { return };
+        {
+            let mut i = self.inner.lock();
+            if i.stopped || i.playing.playing || i.jams() || i.joined().is_some() || !matches!(i.active, Active::Here { .. }) || !self.plays_alone(songs) {
+                return;
+            }
+            // Its own from here on: whoever this one handed its playback to before is not followed to.
+            i.handed_to = None;
+        }
+        self.player.apply(left);
+    }
+
+    /// Whether every one of `songs` opens here with no other device's help: none is a paired device's file,
+    /// or of a source this profile does not have.
+    fn plays_alone(&self, songs: &[Song]) -> bool {
+        use crate::settings::ServerKind;
+        let core = &self.client.core;
+        let elsewhere = |id: &str| nori_sync::imported_files(&core.session.settings, id);
+        match core.kind() {
+            ServerKind::Local => !elsewhere(&self.profile),
+            _ => {
+                let sources: HashSet<&str> = songs.iter().filter_map(|s| s.source.as_deref()).collect();
+                sources.into_iter().all(|id| core.source(id).is_some_and(|c| c.core.kind() != ServerKind::Local || !elsewhere(id)))
+            }
         }
     }
 

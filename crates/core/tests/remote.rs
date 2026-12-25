@@ -3674,6 +3674,63 @@ fn a_mirrored_device_that_leaves_the_lists_is_no_longer_mirrored() {
     }
 }
 
+/// A device whose app is closed takes its player away from the one showing it: what was shown stays, paused
+/// here where it was, in place of the older queue of this device's own.
+#[test]
+fn a_mirrored_device_that_goes_leaves_its_queue_here_paused() {
+    for shuffled in [false, true] {
+        let relay = Relay::new();
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        phone.queued(&["old"]);
+        phone.remote.clone().serve(true);
+        phone.remote.clone().discover_active(true);
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        let ids: Vec<String> = (0..80).map(|n| format!("s{n}")).collect();
+        desk.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        desk.core.session.shuffle(shuffled);
+        desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        desk.remote.clone().serve(true);
+        let shown = phone.until("the whole queue", |r| r.active().filter(|m| m.rows.len() == 80));
+        relay.sim.pass(Duration::from_secs(3));
+
+        desk.remote.clone().stop();
+        phone.until("the desk gone", |r| r.active().is_none().then_some(()));
+        let Op::Replace { songs, index, position_ms, play, order, shuffle, .. } = phone.told() else { panic!("not a queue") };
+        assert!(!play, "nothing starts by itself");
+        assert_eq!(songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ids, "in list order");
+        assert_eq!(index, 60, "at its song");
+        assert!((8_000..9_000).contains(&position_ms), "where it was: {position_ms}");
+        assert_eq!(shuffle, shuffled);
+        assert_eq!(order, shuffled.then(|| shown.rows.iter().map(|r| r.index).collect()), "in the order it played");
+        relay.sim.pass(Duration::from_secs(1));
+        assert!(phone.ops.try_recv().is_err(), "once");
+        relay.close();
+    }
+}
+
+/// This device plays by itself, or another one plays on: the queue of the one that went is left alone.
+#[test]
+fn a_mirrored_device_that_goes_leaves_nothing_where_another_plays() {
+    let relay = Relay::new();
+    let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+    phone.remote.clone().serve(true);
+    phone.remote.clone().discover_active(true);
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["s1"], 0);
+    desk.remote.clone().serve(true);
+    phone.until("the desk followed", |r| r.active().filter(|m| m.name == "Desk"));
+    let term = Device::account(&relay, DeviceKind::Terminal, "Term");
+    term.playing(&["s2"], 0);
+    term.remote.clone().serve(true);
+    phone.remote.clone().watch(true);
+    phone.until("the terminal heard", |r| r.devices().into_iter().find(|d| d.name == "Term").and_then(|d| d.state));
+    desk.remote.clone().stop();
+    phone.until("the terminal followed", |r| r.active().filter(|m| m.name == "Term"));
+    relay.sim.pass(Duration::from_secs(1));
+    assert!(phone.ops.try_recv().is_err());
+    relay.close();
+}
+
 /// A reconnect takes a second or two. The device this one controls stays picked through it, paused or
 /// playing, and a press made meanwhile arrives once the room is back.
 #[test]
