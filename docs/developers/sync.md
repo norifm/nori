@@ -385,6 +385,9 @@ The notice names the device that removed it (`SyncEvent::Unpaired`), even after 
 It survives restart until the user closes it or pairs again (`Syncing::unpaired_by`). Closing the
 notice leaves the device unpaired.
 
+**Unpair this device** tells the connected devices, and marks this one as gone in the encrypted copy
+for those that are away. With the copy off, a device that was away keeps listing it: unpair it there.
+
 A paired device is trusted to add or remove other devices. This cannot undo earlier access,
 erase downloads, or invalidate sign-ins already copied to the lost device. Revoke exposed sign-ins
 at their providers. If an unknown device joined, start a new group on a trusted device. The relay can observe traffic timing, sizes and room membership.
