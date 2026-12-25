@@ -1154,10 +1154,11 @@ enum Say {
     static var curveUndo: String { L("Undo") }
     static var curveKeep: String { L("Keep") }
     static func analysisOfferTitle(_ n: Int) -> String { LP("analysis_offer_title", n, "Analyze %d downloaded song?", "Analyze %d downloaded songs?") }
-    /// Why, then the time (the core rounds it) and the battery it takes.
-    static func analysisOfferText(minutes: Int, changed: Bool) -> String {
+    /// Why, then the time (the core rounds it) and, for long work, the battery it takes.
+    static func analysisOfferText(minutes: Int, changed: Bool, heavy: Bool) -> String {
         let why = changed ? L("AutoMix's analysis changed in this update.") : L("AutoMix mixes songs best once they're analyzed.")
         let time = minutes == 0 ? L("under a minute") : minutes < 60 ? LF("about %lld min", minutes) : minutes % 60 == 0 ? LF("about %lld h", minutes / 60) : LF("about %lld h %lld min", minutes / 60, minutes % 60)
+        guard heavy else { return LF("%@ It takes %@. Otherwise each is analyzed when it plays.", why, time) }
         return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }
     static func downloadAskTitle(_ n: Int) -> String { LP("download_ask_title", n, "Download %d song?", "Download %d songs?") }

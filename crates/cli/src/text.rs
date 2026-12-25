@@ -1447,7 +1447,7 @@ pub fn analysis_offer(o: &nori_core::automix::AnalysisOffer) -> (String, Vec<Str
         AnalysisReason::TurnedOn => tr("AutoMix mixes songs best once they are analyzed."),
         AnalysisReason::Changed => tr("AutoMix's analysis changed in this update."),
     };
-    let cost = tr("It takes {value} and uses a lot of battery, so it is best while charging.").replace("{value}", &about(o.minutes));
+    let cost = if o.heavy { tr("It takes {value} and uses a lot of battery, so it is best while charging.") } else { tr("It takes {value}.") }.replace("{value}", &about(o.minutes));
     (title, vec![why.into(), cost, tr("Otherwise each is analyzed when it plays.").into()])
 }
 
@@ -3281,9 +3281,11 @@ mod tests {
     #[test]
     fn an_analysis_offer_says_how_long_it_takes() {
         use nori_core::automix::{AnalysisOffer, AnalysisReason};
-        let (title, lines) = analysis_offer(&AnalysisOffer { songs: 240, reason: AnalysisReason::Changed, minutes: 80 });
+        let (title, lines) = analysis_offer(&AnalysisOffer { songs: 240, reason: AnalysisReason::Changed, minutes: 80, heavy: true });
         assert_eq!(title, "Analyze 240 downloaded songs?");
         assert_eq!(lines[..2], ["AutoMix's analysis changed in this update.", "It takes about 1 h 20 min and uses a lot of battery, so it is best while charging."]);
+        let few = AnalysisOffer { songs: 2, reason: AnalysisReason::Changed, minutes: 0, heavy: false };
+        assert_eq!(analysis_offer(&few).1[1], "It takes under a minute.");
         assert_eq!([about(0), about(5), about(60)], ["under a minute", "about 5 min", "about 1 h"]);
     }
 

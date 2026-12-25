@@ -600,7 +600,7 @@ final class Nori {
             let offered = flag != 0
             say(offered ? LF("%1$@ connected. Use its AutoEQ curve?", text) : LF("Using AutoEQ for %1$@", text), action: offered ? Say.curveApply : Say.curveUndo, long: offered) { nori_ios_curve_answer() }
         case NORI_REPORT_ANALYSIS_OFFER:
-            question = Question(title: Say.analysisOfferTitle(Int(count)), text: Say.analysisOfferText(minutes: Int(ms), changed: flag != 0),
+            question = Question(title: Say.analysisOfferTitle(Int(count)), text: Say.analysisOfferText(minutes: Int(ms), changed: flag & 1 != 0, heavy: flag & 2 != 0),
                                 yes: Say.analysisOfferYes, no: Say.analysisOfferNo) { nori_ios_analyse_downloads() }
         case NORI_REPORT_DOWNLOAD_ASK:
             question = Question(title: count > 0 ? Say.downloadAskTitle(Int(count)) : L("Download on mobile data?"), text: Say.downloadQuestion(big: count > 0, bytes: Int(ms), free: Int(text), fits: flag & 1 != 0, mobile: flag & 2 != 0),

@@ -61,8 +61,9 @@ typedef struct NoriReport {
 #define NORI_REPORT_CURVE 22
 #define NORI_REPORT_STARRED 23
 #define NORI_REPORT_WAITING 24
-/// Downloaded songs offered an analysis: count of them, about ms minutes; flag 1 when an update changed the
-/// analysis, 0 when AutoMix was turned on. nori_ios_analyse_downloads is the yes.
+/// Downloaded songs offered an analysis: count of them, about ms minutes; flag bit 1 when an update changed
+/// the analysis (else AutoMix was turned on), bit 2 when it uses a lot of battery. nori_ios_analyse_downloads
+/// is the yes.
 #define NORI_REPORT_ANALYSIS_OFFER 26
 /// The support service answered: flag NORI_SUPPORT_*, text the page to open or why not, index 1 when a
 /// monthly payment runs in another currency.

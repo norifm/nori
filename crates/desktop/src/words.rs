@@ -2777,7 +2777,7 @@ mod tests {
     #[test]
     fn an_analysis_offer_says_how_long_it_takes() {
         use nori_core::automix::{AnalysisOffer, AnalysisReason};
-        let (title, why, time) = analysis_offer(&AnalysisOffer { songs: 1, reason: AnalysisReason::TurnedOn, minutes: 80 });
+        let (title, why, time) = analysis_offer(&AnalysisOffer { songs: 1, reason: AnalysisReason::TurnedOn, minutes: 80, heavy: true });
         assert_eq!((title.as_str(), time.as_str()), ("Analyze 1 downloaded song?", "About 1 h 20 min"));
         assert!(why.starts_with("AutoMix mixes"));
         assert_eq!([about(0), about(5), about(60)], ["Under a minute", "About 5 min", "About 1 h"]);
