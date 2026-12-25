@@ -56,7 +56,7 @@ struct State {
     ended: Option<bool>,
     /// The decoder stopped reading: incoming bytes are dropped.
     quit: bool,
-    /// A non-waiting fetch found no room: decoding abandoned.
+    /// A non-waiting fetch found no room, or one that waited is wanted elsewhere: decoding abandoned.
     overflowed: bool,
     reader_waits: bool,
     writer_waits: bool,
@@ -67,6 +67,11 @@ struct State {
 impl State {
     fn room(&self) -> usize {
         (if self.on_turns { TURNS_PIPE } else { PIPE }).saturating_sub(self.bytes.len())
+    }
+
+    fn overflow(&mut self) {
+        self.overflowed = true;
+        self.bytes.clear();
     }
 }
 
@@ -102,6 +107,11 @@ impl Listening {
         Listening { pipe, wait: false, ended: false }
     }
 
+    /// Lets the fetch go without the decoder, from another thread.
+    pub(crate) fn abandon(&self) -> Abandon {
+        Abandon(self.pipe.clone())
+    }
+
     fn finish(&mut self, whole: bool) {
         if std::mem::replace(&mut self.ended, true) {
             return;
@@ -109,6 +119,19 @@ impl Listening {
         let mut s = self.pipe.s.lock();
         s.ended = Some(whole && !s.overflowed);
         self.pipe.cv.notify_all();
+    }
+}
+
+/// Ends a song's decoding while its fetch may be waiting for it ([`Listening::abandon`]).
+pub(crate) struct Abandon(Arc<Pipe>);
+
+impl Abandon {
+    pub(crate) fn now(&self) {
+        let mut s = self.0.s.lock();
+        if s.ended.is_none() {
+            s.overflow();
+            self.0.cv.notify_all();
+        }
     }
 }
 
@@ -123,8 +146,7 @@ impl Listening {
             let room = s.room();
             if room == 0 {
                 if !self.wait {
-                    s.overflowed = true;
-                    s.bytes.clear();
+                    s.overflow();
                     self.pipe.cv.notify_all();
                     return;
                 }
@@ -507,7 +529,7 @@ pub(crate) fn thread_cpu_ms() -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::mpsc::{channel, Sender};
 
@@ -523,7 +545,7 @@ mod tests {
         }
     }
 
-    fn wav(frames: usize) -> Vec<u8> {
+    pub(crate) fn wav(frames: usize) -> Vec<u8> {
         let data = (frames * 4) as u32;
         let mut w = Vec::new();
         w.extend_from_slice(b"RIFF");

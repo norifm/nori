@@ -370,7 +370,40 @@ fn new_queue_prefetches_after_its_start() {
     p.tracks.ahead.clear();
     p.queue.live.set((0..4).map(|k| ItemKey::own(format!("n{k}"))).collect(), Some(0), false, 0);
     p.queue_changed();
+    p.run_for(10);
     assert_eq!(p.tracks.ahead, ["n1"], "the song after the new queue's start, not after the old place clamped");
+}
+
+/// A queue handed over from another device replaces the one here and starts part way in: its next song
+/// is asked for once the one started has come, whatever was open here before.
+#[test]
+fn a_new_queue_fetches_its_next_song_after_the_one_it_starts_at() {
+    for before in ["nothing", "paused", "playing"] {
+        let s = songs(3, 12.0);
+        let mut p = Player::new(queue(&s));
+        if before != "nothing" {
+            p.play_from(0);
+            p.run_for(1_500);
+        }
+        if before == "paused" {
+            p.pause();
+        }
+        let new: Vec<Vec<i16>> = (0..3).map(|k| music(12.0, 300 + k)).collect();
+        for (k, n) in new.iter().enumerate() {
+            p.tracks.push(track(&format!("n{k}"), n));
+        }
+        let arrived = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        p.tracks.arriving.push(("n1".into(), arrived.clone()));
+        p.tracks.ahead.clear();
+        p.queue.live.set((0..3).map(|k| ItemKey::own(format!("n{k}"))).collect(), Some(1), false, 0);
+        p.queue_changed();
+        p.play_from(1);
+        p.run_for(2_000);
+        assert!(p.tracks.ahead.is_empty(), "{before} before: fetched ahead while n1 comes in: {:?}", p.tracks.ahead);
+        arrived.store(true, std::sync::atomic::Ordering::Release);
+        p.run_for(500);
+        assert_eq!(p.tracks.ahead, ["n2"], "{before} before");
+    }
 }
 
 #[test]

@@ -5445,6 +5445,7 @@ impl Remote {
                 // A queue sent here plays here: this is the active device.
                 let replaced = matches!(op, Op::Replace { .. });
                 if let Op::Replace { listen, songs, mix, .. } = &op {
+                    crate::alog::info(&format!("remote: {} songs to play here from {from}", songs.len()));
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
                         if let (Some(from), Ok(plan)) = (songs.get(m.from as usize), serde_json::from_str::<TransitionPlan>(&m.plan)) {
@@ -5749,6 +5750,7 @@ impl Remote {
         } else if let Some(link) = link {
             self.out(Out::send(link, Outgoing { to: Some(to.clone()), body: Some(command), ..Default::default() }));
         }
+        crate::alog::info(&format!("remote: playback handed to {to}"));
         self.player.apply(Op::Pause);
         self.set_active(Some(to), Becomes::HandedAs { id, state: Box::new(handed), at: self.now() });
         self.end_foresight();

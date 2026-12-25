@@ -1173,12 +1173,14 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // The song whose next is fetched ahead: once the current one has left the queue (a new queue, or
         // deleted), the queue's own current, where playback goes on.
         let mut ahead_of = self.current;
+        let mut goes_on = matches!(self.head, Head::Reading(_));
         if !old.is_empty() && edited {
             let queue_current = self.queue.read(|q| q.current());
             let new = &self.seqs;
             let moved = |i: usize| old.get(i).and_then(|s| new.iter().position(|n| n == s));
             let at = |i: usize| moved(i).unwrap_or_else(|| i.min(new.len().saturating_sub(1)));
             ahead_of = self.current.map(|c| moved(c).or(queue_current).unwrap_or_else(|| at(c)));
+            goes_on &= self.current.is_some_and(|c| moved(c).is_some());
             self.current = self.current.map(at);
             match &mut self.head {
                 Head::Reading(read) => {
@@ -1214,13 +1216,15 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         // The next song may have changed.
         self.replan();
         let Some(cur) = ahead_of else { return };
-        // Prefetch and measure the new next song now, so its mix can be planned in time.
+        // Prefetch and measure the new next song now, so its mix can be planned in time. Of a new queue
+        // the song to start is asked for first: a jump there follows, and the two would share the network.
         let next = self.next_of(cur).map(|n| self.id_at(n));
         let other_next = next != self.upcoming;
         if other_next || edited {
             self.upcoming = next;
-            if let Some(id) = &self.upcoming {
-                self.tracks.upcoming(id);
+            self.fetch_after = true;
+            if goes_on {
+                self.fetch_when_free();
             }
         }
         if (edited || other_next) && self.app.auto_mix() && self.measure_on_move {
