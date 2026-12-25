@@ -1,10 +1,10 @@
 name: Caches
 on:
-  pull_request_target:
-    types: [closed]
+  # Only builds that write the large caches. A pull request's own go with the next of these, or on schedule.
   workflow_run:
     workflows: [Checks, Nightly, Full release, Web image]
     types: [completed]
+    branches: [master, 'candidate/**']
   schedule:
     # Often enough that a new runner image goes a few hours at most without its packages (below).
     - cron: '0 */6 * * *'
