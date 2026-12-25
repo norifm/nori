@@ -710,13 +710,29 @@ def nonzero(d):
 
 
 def drawable_parts(xml: Path):
-    """A hand-drawn vector drawable's paths (the seal) as [parts] reads a glyph's, its group's tilt left out."""
+    """A hand-drawn vector drawable's paths (the seal) as [parts] reads a glyph's, with any group rotation baked in."""
     A = "{http://schemas.android.com/apk/res/android}"
-    return [dict(d=el.get(A + "pathData"), fill=el.get(A + "fillColor") is not None, stroke=el.get(A + "strokeColor") is not None,
-                 width=float(el.get(A + "strokeWidth", 0)), cap=el.get(A + "strokeLineCap") == "round",
-                 join=el.get(A + "strokeLineJoin") == "round", even=el.get(A + "fillType") == "evenOdd",
-                 alpha=float(el.get(A + "fillAlpha", 1)))
-            for el in ET.parse(xml).getroot().iter("path")]
+    out = []
+
+    def walk(el, turn):
+        for child in el:
+            if child.tag == "group":
+                walk(child, float(child.get(A + "rotation", 0)) + turn)
+            elif child.tag == "path":
+                d = child.get(A + "pathData")
+                out.append(dict(
+                    d=plain_path(d, turn) if turn else d,
+                    fill=child.get(A + "fillColor") is not None,
+                    stroke=child.get(A + "strokeColor") is not None,
+                    width=float(child.get(A + "strokeWidth", 0)),
+                    cap=child.get(A + "strokeLineCap") == "round",
+                    join=child.get(A + "strokeLineJoin") == "round",
+                    even=child.get(A + "fillType") == "evenOdd",
+                    alpha=float(child.get(A + "fillAlpha", 1)),
+                ))
+
+    walk(ET.parse(xml).getroot(), 0.0)
+    return out
 
 
 def slint_glyph(ps):
@@ -744,7 +760,7 @@ def write_slint(shapes):
              for name, (icon, style, _) in GLYPHS.items()]
     lines.extend(noise_glyphs())
     for name, file, what in (("seal", "seal", "a favorite"), ("seal-outline", "seal_outline", "not a favorite")):
-        lines.append(f"    // nori's seal, {what} (android/core/src/main/res/drawable/{file}.xml, upright)\n"
+        lines.append(f"    // nori's seal, {what} (android/core/src/main/res/drawable/{file}.xml)\n"
                      f"    out property <Glyph> {name}: {slint_glyph(drawable_parts(CORE / f'{file}.xml'))};")
     lines.append(slint_seasons())
     SLINT.write_text(SLINT_HEAD + "\n".join(lines) + "\n}\n")

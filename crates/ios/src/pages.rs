@@ -1064,7 +1064,7 @@ fn artist_shelves(albums: &[Album]) -> Vec<Value> {
 }
 
 /// Each Home row with its shelf's key, which the app words and opens the row's full view by.
-const SHELVES: [(HomeRow, &str); 7] = [
+const SHELVES: [(HomeRow, &str); 8] = [
     (HomeRow::Playlists, "playlists"),
     (HomeRow::Recent, "recent"),
     (HomeRow::Newest, "newest"),
@@ -1072,6 +1072,7 @@ const SHELVES: [(HomeRow, &str); 7] = [
     (HomeRow::TopSongs, "topSongs"),
     (HomeRow::Random, "random"),
     (HomeRow::Starred, "starred"),
+    (HomeRow::NewReleases, "newReleases"),
 ];
 
 fn shelf_key(row: HomeRow) -> &'static str {
