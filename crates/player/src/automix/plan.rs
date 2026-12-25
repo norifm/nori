@@ -3029,24 +3029,38 @@ fn stretched_next(p: &TransitionPlan, b: &TrackAnalysis, room: Room) -> Option<f
 /// The two songs on one beat. A tempo gap too wide for one of them is met halfway, or, where the outgoing song sings
 /// to its end, mostly by the other: the better of the two.
 fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool) -> Result<Matched, String> {
-    let halfway = beat_matched_at(a, b, room, s, short_cause, must_lock, false);
-    let sings_out = a.vocal_end_ms > 0 && Ending::of(a, room.out_dur).leave(0.0) - (a.vocal_end_ms as f64) < SUNG_OUT_MS;
-    let wide = (match_ratio(bpm_with_tag(a.bpm, s.out_tag_bpm), bpm_with_tag(b.bpm, s.in_tag_bpm)) - 1.0).abs() > tempo_limit(s) + 1e-9;
-    if !(crosses_tempos(s) && wide && sings_out) {
+    let (bpm_a, bpm_b) = (bpm_with_tag(a.bpm, s.out_tag_bpm), bpm_with_tag(b.bpm, s.in_tag_bpm));
+    let folded = fold(bpm_a, bpm_b);
+    let at = |b_bpm: f64, carried: bool| beat_matched_at(a, b, room, s, short_cause, must_lock, b_bpm, carried);
+    if !(crosses_tempos(s) && (match_ratio(bpm_a, bpm_b) - 1.0).abs() > tempo_limit(s) + 1e-9) {
+        return at(folded, false);
+    }
+    // Counted in double or half time the outgoing song moves away from where the tempo is going: 125 BPM up to 146 for a song
+    // of 85. Listeners ask why it speeds up when the next one is slower. So between their own two tempos first.
+    if folded != bpm_b && shared_tempo(bpm_a / bpm_b, FAR_TEMPO_LIMIT).is_some() {
+        match at(bpm_b, false) {
+            Err(why) if why != BEHIND => {}
+            found => return found,
+        }
+    }
+    let halfway = at(folded, false);
+    if a.vocal_end_ms <= 0 || Ending::of(a, room.out_dur).leave(0.0) - (a.vocal_end_ms as f64) >= SUNG_OUT_MS {
         return halfway;
     }
-    match (halfway, beat_matched_at(a, b, room, s, short_cause, must_lock, true)) {
+    match (halfway, at(folded, true)) {
         (Ok(x), Ok(y)) => Ok(if y.worth > x.worth { y } else { x }),
         (Err(x), Err(_)) if x == BEHIND => Err(x),
         (x, y) => x.or(y),
     }
 }
 
-/// `carried`: the incoming song goes most of the way ([`carried_tempo`]).
-fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool, carried: bool) -> Result<Matched, String> {
+/// `b_bpm`: the incoming song's tempo as it is counted here, its own, half or double. `carried`: it goes most of the way
+/// ([`carried_tempo`]).
+#[allow(clippy::too_many_arguments)]
+fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool, b_bpm: f64, carried: bool) -> Result<Matched, String> {
     let bpm_a = bpm_with_tag(a.bpm, s.out_tag_bpm);
     let bpm_b = bpm_with_tag(b.bpm, s.in_tag_bpm);
-    let mut ratio = match_ratio(bpm_a, bpm_b);
+    let mut ratio = if bpm_a > 0.0 && b_bpm > 0.0 && bpm_a.is_finite() && b_bpm.is_finite() { bpm_a / b_bpm } else { 1.0 };
     let pct = (ratio - 1.0).abs() * 100.0;
     let limit = tempo_limit(s);
     let max_pct = limit * 100.0;
@@ -3072,7 +3086,6 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
     }
     let beat_a = 60_000.0 / bpm_a;
     let bar = bpb as f64 * beat_a;
-    let b_bpm = fold(bpm_a, bpm_b);
     // By Camelot distance: the profile's longest for 0-1, shorter for 2 or a pair gate (two sung ends among them:
     // the windows' score keeps the voices apart), shorter again for 3, a quick swap for keys far apart.
     let dist = camelot_dist(a, b);
@@ -3346,8 +3359,8 @@ fn before_beats(k: &Lock, w: &Window) -> bool {
 /// about 10 % a song (Ishizaki et al. 2009).
 const SPLIT_MAX_PCT: f64 = 22.0;
 /// How far a DJ moves each of two songs that no gentler change brings together: enough for any two, for a tempo is never
-/// further from another than half an octave.
-const FAR_TEMPO_LIMIT: f64 = 0.19;
+/// further from another than half an octave, and for two in 3:2 between their own tempos.
+const FAR_TEMPO_LIMIT: f64 = 0.2;
 const FAR_TEMPO_BARS: f64 = 4.0;
 /// Per percent of a tempo gap past the most either song is moved alone.
 const FAR_TEMPO_COST: f64 = 0.06;
@@ -8231,6 +8244,18 @@ mod tests {
         let p = plan(Some(&sung), Some(&b), 240_000, 240_000, &dj());
         if let Some(glide) = p.out_glide {
             assert!((glide.to - 1.0).abs() * 100.0 <= LOOSE_STRETCH_PCT, "{}", p.reason);
+        }
+    }
+
+    #[test]
+    fn a_far_tempo_is_met_on_the_way_to_the_next_song() {
+        // Doubled or halved, the next song would have the first one move away from it.
+        for (from, to) in [(174.0, 122.0), (125.0, 85.0), (85.0, 125.0), (122.0, 174.0)] {
+            let (a, b) = (track(from), track(to));
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched(), "{from} to {to}: {}", p.reason);
+            let met = p.out_glide.map_or(1.0, |g| g.to) * from;
+            assert!(met > from.min(to) - 0.5 && met < from.max(to) + 0.5, "{from} to {to} at {met:.1}: {}", p.reason);
         }
     }
 
