@@ -1472,12 +1472,12 @@ impl Mirrored {
 
     /// The page to ask for next, from which turn and how long: where the first song not known yet is, unless
     /// one is being asked for, or [`PAGES_LOST`] in a row did not come. One row will do where only the
-    /// queue's digest is missing.
+    /// queue's digest is missing; an empty queue has none to ask for.
     fn wanted(&self) -> Option<(u32, u32)> {
         if self.asking.is_some() || self.resting.is_some() || self.lost >= PAGES_LOST {
             return None;
         }
-        self.pages.iter().position(Option::is_none).map(|p| (p as u32, PAGE)).or(self.since.map(|_| (0, 1)))
+        self.pages.iter().position(Option::is_none).map(|p| (p as u32, PAGE)).or(self.since.filter(|_| !self.pages.is_empty()).map(|_| (0, 1)))
     }
 
     /// The queue in play order: every page once all are in, the published window (newer) over them.
@@ -7564,6 +7564,15 @@ mod tests {
         m.heard(&state(1, &one[..41]), 0, "me", None);
         m.heard(&state(2, &two[..41]), 0, "me", None);
         assert!(m.whole() && m.wanted().is_none());
+        // Nor has one emptied there: asked for a row, it would only be told to wait, again and again.
+        let mut m = whole();
+        m.heard(&DeviceState { index: None, len: 0, entries: vec![], ..state(2, &one) }, 0, "me", None);
+        assert_eq!(m.wanted(), None);
+        m.heard(&state(3, &two), 0, "me", None);
+        while let Some((from, count)) = m.wanted() {
+            m.page(3, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
+        }
+        assert!(shows(&mut m, &two));
     }
 
     /// Each device names the sources of a profile of several its own way: a queue with one id from two of them,
