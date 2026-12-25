@@ -21518,6 +21518,127 @@ pub(crate) mod tests {
         assert_eq!(middle(&ui, &name), before, "{name} stays where it was once closed");
     }
 
+    /// Folders, a folder's folders and genres make the rows in sight alone, however long they are. The keys still
+    /// reach a row far out of sight and open its menu there, and a row drawn where another was is not lit by the
+    /// pointer resting where that one stood.
+    #[test]
+    fn long_folder_and_genre_lists_draw_only_the_rows_in_sight() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::Key;
+        const ROWS: usize = 500;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let named = |what: &'static str| cards((0..ROWS).map(move |i| Card { id: format!("{what}{i}").into(), title: format!("{what} {i}").into(), ..Default::default() }));
+        let node = |i: usize| FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), has_children: true, ..Default::default() };
+        ui.set_folder_tree(ModelRc::new(VecModel::from((0..ROWS).map(node).collect::<Vec<_>>())));
+        ui.set_folder_chosen("f0".into());
+        ui.set_folder_children(named("Sub"));
+        ui.set_genres(named("Genre"));
+        let menus: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = menus.clone();
+        ui.global::<crate::Go>().on_card_menu(move |card, _, _, _| heard.borrow_mut().push(card.title.into()));
+        ui.show().unwrap();
+        let pick = ui.global::<crate::KeyPick>();
+        let point = |x, y| ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        for (view, section, line, x, last) in [
+            (View::Folders, 0, "FolderTreeLine", 200.0, "Folder 499"),
+            (View::Folders, 1, "FolderSubLine", 800.0, "Sub 499"),
+            (View::Genres, 0, "PlainLine", 800.0, "Genre 499"),
+        ] {
+            ui.set_view(view);
+            pick.set_section(section);
+            pick.set_at(0);
+            settled(&ui);
+            for y in [400.0, 430.0, 460.0] {
+                pick.set_at(0);
+                settled(&ui);
+                point(x, y);
+                settled(&ui);
+                chord(&ui, &[], Key::End);
+                let resting = settled(&ui);
+                let picked: Vec<_> = ElementHandle::find_by_element_type_name(&ui, line).filter(|e| e.accessible_item_selected() == Some(true)).collect();
+                assert_eq!(picked.len(), 1, "{line}: End draws the last row");
+                let (top, foot) = (picked[0].absolute_position().y, picked[0].absolute_position().y + picked[0].size().height);
+                assert!(top >= 0.0 && foot <= 820.0, "{last} in the window: {top}..{foot}");
+                // Down the rows' ends, clear of their words and the scroll bar.
+                let end = (picked[0].absolute_position().x + picked[0].size().width) as u32 - if line == "FolderTreeLine" { 16 } else { 4 };
+                let washes = |shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| (0..shot.height()).map(|y| shot.as_slice()[(y * shot.width() + end) as usize]).collect::<Vec<_>>();
+                point(1.0, 1.0);
+                assert!(washes(&resting) == washes(&settled(&ui)), "{line}: no row lit by a pointer resting at {y}");
+            }
+            let made = ElementHandle::find_by_element_type_name(&ui, line).count();
+            assert!(made < 60, "{made} of {ROWS} {line} made");
+            // Scrolled away from, the row chosen has no element.
+            point(x, 400.0);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(x, 400.0), delta_x: 0.0, delta_y: 9000.0 });
+            settled(&ui);
+            chord(&ui, &[], "m");
+            settled(&ui);
+            assert_eq!(menus.borrow_mut().drain(..).collect::<Vec<_>>(), [last], "{line}: the menu of the row chosen");
+        }
+    }
+
+    /// A press belongs to the folder it began on: once the list changed or the keys scrolled it, letting go opens no
+    /// other folder that now stands there.
+    #[test]
+    fn letting_go_on_another_folder_than_the_one_pressed_opens_nothing() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let ui = shown_window(1280.0, 820.0);
+        let node = |i: usize| FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
+        let tree = Rc::new(VecModel::from((0..200).map(node).collect::<Vec<_>>()));
+        ui.set_folder_tree(ModelRc::from(tree.clone()));
+        let chosen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = chosen.clone();
+        ui.on_choose_folder(move |id, _| heard.borrow_mut().push(id.into()));
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        let (x, y) = middle(&ui, "Folder 5").unwrap();
+        let position = slint::LogicalPosition::new(x, y);
+        let press_through = |between: &dyn Fn()| {
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+            settled(&ui);
+            between();
+            settled(&ui);
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+            settled(&ui);
+            chosen.borrow_mut().drain(..).collect::<Vec<_>>()
+        };
+        assert_eq!(press_through(&|| {}), ["f5"]);
+        assert!(press_through(&|| drop(tree.remove(0))).is_empty(), "a folder above was removed");
+        assert!(press_through(&|| tree.insert(0, node(900))).is_empty(), "a folder above came");
+        // The keys scroll while the button is held: every distance, as some bring the element pressed back under the
+        // pointer with another folder.
+        let pick = ui.global::<crate::KeyPick>();
+        for row in 60..100 {
+            pick.set_at(0);
+            settled(&ui);
+            assert!(press_through(&|| pick.set_at(row)).is_empty(), "scrolled to row {row}");
+        }
+    }
+
+    /// The row a long turn of the wheel brings under the resting pointer is lit, from the list's end too.
+    #[test]
+    fn the_wheel_lights_the_row_it_brings_under_the_pointer() {
+        use slint::platform::WindowEvent;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_genres(cards((0..300).map(|i| Card { id: format!("g{i}").into(), title: format!("Genre {i}").into(), ..Default::default() })));
+        ui.set_view(View::Genres);
+        ui.show().unwrap();
+        settled(&ui);
+        for y in [260.0, 300.0, 340.0, 380.0, 420.0, 460.0, 500.0] {
+            let position = slint::LogicalPosition::new(640.0, y);
+            let wheel = |d: f32| ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: d });
+            wheel(-1e6);
+            settled(&ui);
+            wheel(1500.0);
+            let turned = settled(&ui);
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            assert!(turned.as_bytes() == settled(&ui).as_bytes(), "moving at {y} lights nothing more");
+        }
+    }
+
     /// The tree's rows change between the ends they share: rows come and go in the middle, at either end,
     /// or all at once, and what is left is the new list.
     #[test]
