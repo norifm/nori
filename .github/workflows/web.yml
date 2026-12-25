@@ -123,7 +123,8 @@ jobs:
   image:
     if: ${{ !inputs.player_only }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # Includes the wait for the module and build jobs, up to 45 minutes.
+    timeout-minutes: 75
     permissions:
       contents: read
       packages: write
@@ -150,7 +151,22 @@ jobs:
       - name: Wait for the player
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/actions/wait-artifacts.sh web/dist '^(module|build)' web-files
+          ATTEMPT: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        # Waits for this attempt's build job: a run started again still holds the last attempt's files.
+        run: |
+          while true; do
+            jobs=$(gh api --paginate "$ATTEMPT/jobs?per_page=100" --jq '.jobs[] | "\(.name) \(.conclusion)"')
+            if grep -qE '^(module|build)\b.* (failure|cancelled|timed_out)$' <<< "$jobs"; then
+              echo "::error::The player did not build, so there is no image"
+              exit 1
+            fi
+            if grep -qx 'build success' <<< "$jobs"; then break; fi
+            sleep 5
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-files
+          path: web/dist
       - uses: docker/build-push-action@v7
         with:
           context: web
