@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn packed_scores_match_the_exporter_across_chunk_boundaries() {
         assert_eq!(
-            Sha256::digest(nori_beat_model::FIRST_PASS).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            Sha256::digest(&nori_beat_model::FIRST_PASS[..]).iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d"
         );
         // The independent Python reader evaluates all frames in one pass.

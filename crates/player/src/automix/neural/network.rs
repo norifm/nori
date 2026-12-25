@@ -663,7 +663,7 @@ mod tests {
 
     #[test]
     fn packed_model_matches_the_exporter() {
-        assert_eq!(Sha256::digest(nori_beat_model::ENDS).iter().map(|b| format!("{b:02x}")).collect::<String>(), "505fea698691c54674066c71c4d4c81febc920a5bc78ccdb092fcf1bcc4889aa");
+        assert_eq!(Sha256::digest(&nori_beat_model::ENDS[..]).iter().map(|b| format!("{b:02x}")).collect::<String>(), "505fea698691c54674066c71c4d4c81febc920a5bc78ccdb092fcf1bcc4889aa");
         let network = Network::load();
         // A full window, and a short song with an odd number of frames.
         let full = [(0, [0.57001, -0.52037, -2.56287, -1.96603]), (1, [-1.38738, -1.15614, -2.56287, -1.96603]), (100, [2.86294, 1.96879, -4.09587, -2.84721]), (250, [3.23007, 0.27699, -3.64952, -2.73192]), (1499, [-0.22457, -0.94832, -3.70407, -2.53948])];
