@@ -527,14 +527,15 @@ impl Album {
     /// specific month or day from `release_date` when both are in the same year), else `release_date`,
     /// else `year` alone (0 when undated). `nori_db::items::ALBUM_RELEASED_DAY` is the same in SQL.
     pub fn released_day(&self) -> i64 {
-        let date = match (self.original_release_date, self.release_date) {
-            (Some(orig), Some(rel)) if orig.year == rel.year && orig.month.is_none() && orig.day.is_none() => rel,
-            (Some(orig), Some(rel)) if orig.year == rel.year && orig.month == rel.month && orig.day.is_none() => rel,
-            (Some(orig), _) => orig,
-            (None, Some(rel)) => rel,
-            (None, None) => ReleaseDate { year: self.year, month: None, day: None },
-        };
-        date.number()
+        let number = |d: Option<ReleaseDate>| d.map_or(0, ReleaseDate::number);
+        // Compared as numbers: a server may send a missing month or day as 0.
+        match (number(self.original_release_date), number(self.release_date)) {
+            (0, 0) => i64::from(self.year) * 10_000,
+            (0, this) => this,
+            (first, this) if first % 10_000 == 0 && first / 10_000 == this / 10_000 => this,
+            (first, this) if first % 100 == 0 && first / 100 == this / 100 => this,
+            (first, _) => first,
+        }
     }
 
     /// Where it goes in a list by year, as a [`ReleaseDate::number`]: the day it came out, by the first of
@@ -1596,6 +1597,7 @@ mod tests {
         assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, None, None)).released_day(), 20260502, "same-year original inherits month and day");
         assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, Some(5), None)).released_day(), 20260502, "same-month original inherits day");
         assert_eq!(album(2026, date(2026, Some(11), Some(20)), date(2026, Some(2), None)).released_day(), 20260200, "same-year reissue keeps original month");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, Some(0), Some(0))).released_day(), 20260502, "a month and day of 0 are missing");
         assert_eq!(album(2026, None, None).released_day(), 20260000, "falls back to year");
         assert_eq!(album(0, None, None).released_day(), 0, "undated is zero");
     }

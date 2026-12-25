@@ -686,9 +686,11 @@ mod tests {
         // Undated index falls back to Subsonic getAlbumList2(type=byYear).
         let read = shelf_read(&home_shelves(vec![HomeRow::NewReleases])[0]).unwrap();
         assert_eq!(c.home_kept(vec![HomeRow::NewReleases], false).unwrap().shelves[0], None, "undated: waits for server");
-        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"srv","name":"Srv","year":{}}}]}}}}}}"#, year - 1));
+        let old = format!(r#"{{"id":"old","name":"Old","year":{0},"releaseDate":{{"year":{0},"month":1,"day":1}},"originalReleaseDate":{{"year":1980}}}}"#, year - 1);
+        let soon = format!(r#"{{"id":"soon","name":"Soon","year":{0},"releaseDate":{{"year":{0},"month":1,"day":1}}}}"#, year + 1);
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{soon},{old},{{"id":"srv","name":"Srv","year":{}}}]}}}}}}"#, year - 1));
         let refreshed = block(c.read_refreshed(read.clone())).unwrap().unwrap();
-        assert_eq!(refreshed.albums().into_iter().map(|a| a.id).collect::<Vec<_>>(), ["srv"]);
+        assert_eq!(refreshed.albums().into_iter().map(|a| a.id).collect::<Vec<_>>(), ["srv", "old", "soon"], "the reissue behind, one not out yet last");
         assert!(fake.asked().last().unwrap().contains("type=byYear"));
 
         // Once release dates are indexed, home_kept and read_refreshed answer locally with zero requests.
@@ -696,7 +698,7 @@ mod tests {
         c.core.kv_put("index.synced_dates", "1");
         let asked = fake.asked().len();
         let kept = c.home_kept(vec![HomeRow::NewReleases], false).unwrap();
-        assert_eq!(albums(&kept.shelves[0]), ["fresh", "earlier", "srv", "reissue"], "reissue sinks to 1975, future excluded");
+        assert_eq!(albums(&kept.shelves[0]), ["fresh", "earlier", "srv", "old", "reissue"], "reissue sinks to 1975, future excluded");
         assert!(block(c.read_refreshed(read)).unwrap().is_none(), "fresh from index");
         assert_eq!(fake.asked().len(), asked, "no server request");
 

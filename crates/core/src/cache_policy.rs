@@ -196,7 +196,8 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
     let by_year = |from: i32, to: i32, size: i32, offset: i32| format!("page:albums/byYear/{from}/{to}/{size}/{offset}");
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => (by_year(this_year(), 0, *size, *offset), BROWSE),
-        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/newReleases/{}/{size}/{offset}", today_number()), BROWSE),
+        // Without the day: yesterday's page still shows until the server answers, offline too.
+        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/{}/{size}/{offset}", AlbumSort::NewReleases.name()), BROWSE),
         Read::AlbumList { kind, size, offset, genre } => {
             let window = if *kind == AlbumSort::Random { UNTIL_REFRESH } else { BROWSE };
             (format!("page:albums/{}/{size}/{offset}{}", kind.api(), genre.as_ref().map(|g| format!("/{g}")).unwrap_or_default()), window)
@@ -1584,6 +1585,10 @@ mod tests {
         let after = this_year();
         let asked_for = |year: i32| fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7"));
         assert!(asked_for(before) || asked_for(after), "the year as the request was made: {}", fake.asked()[1]);
+
+        // One page of new releases is kept, not one a day: the last stands past midnight, offline too.
+        let (key, _) = kept_as(&Read::AlbumList { kind: crate::browse::AlbumSort::NewReleases, size: 20, offset: 0, genre: None }).unwrap();
+        assert_eq!(key, "page:albums/newReleases/20/0");
 
         // A page of every song, as a profile without the offline index lists them.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);

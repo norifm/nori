@@ -1855,6 +1855,7 @@ pub(crate) mod tests {
             album("Reissue", year, date(year, Some(1), Some(1)), date(1973, Some(3), Some(1)), "2026-12-20T00:00:00Z"),
             album("SameYearOrig", year - 1, date(year - 1, Some(11), Some(15)), date(year - 1, None, None), "2025-11-15T00:00:00Z"),
             album("SameMonthOrig", year - 1, date(year - 1, Some(11), Some(10)), date(year - 1, Some(11), None), "2025-11-10T00:00:00Z"),
+            album("ZeroOrig", year - 1, date(year - 1, Some(11), Some(5)), date(year - 1, Some(0), Some(0)), "2025-11-05T00:00:00Z"),
             album("DeluxeLater", year - 1, date(year - 1, Some(12), Some(1)), date(year - 1, Some(2), None), "2025-12-01T00:00:00Z"),
             album("YearOnlyNew", year - 1, None, None, "2025-09-01T00:00:00Z"),
             album("YearOnlyOld", year - 1, None, None, "2025-01-01T00:00:00Z"),
@@ -1880,7 +1881,7 @@ pub(crate) mod tests {
             .unwrap();
             page.albums().into_iter().map(|a| a.id).collect::<Vec<_>>()
         };
-        let want = ["SameYearOrig", "SameMonthOrig", "DeluxeLater", "YearOnlyNew", "YearOnlyOld", "Older", "Reissue"];
+        let want = ["SameYearOrig", "SameMonthOrig", "ZeroOrig", "DeluxeLater", "YearOnlyNew", "YearOnlyOld", "Older", "Reissue"];
         assert_eq!(read(0, 20), want);
         assert_eq!(read(0, 3), &want[..3], "first page");
         assert_eq!(read(3, 3), &want[3..6], "second page");
