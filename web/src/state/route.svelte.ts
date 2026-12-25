@@ -114,10 +114,12 @@ function itemsOf(main: HTMLElement, pane?: string): HTMLElement[] {
   return within ? [...within.querySelectorAll<HTMLElement>(ITEM)] : [];
 }
 /** The place in its list of the row `el` is in, where that list draws only its rows near sight (near.svelte.ts):
- * such a row is not told by its place among what is drawn. */
+ * such a row is not told by its place among what is drawn. With the list's own class: a pane may show two
+ * (a folder's subfolders over its songs), each numbering its rows. */
 function placeInLong(el: Element): string | undefined {
   const row = el.closest<HTMLElement>("[data-piece]");
-  return row?.parentElement?.querySelector(":scope > .gap") ? row.dataset.piece : undefined;
+  const list = row?.parentElement;
+  return list?.querySelector(":scope > .gap") ? `${list.classList[0] ?? ""}:${row!.dataset.piece}` : undefined;
 }
 const keepSoon = () => (keeping ??= setTimeout(keepNow, 300));
 const keepPressed = () => keeping !== undefined && keepNow();
