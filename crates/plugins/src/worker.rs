@@ -2,8 +2,9 @@
 //! core's transport and blocks there), so no executor of the core's ever waits on a plugin. The thread
 //! ends when the last handle to it goes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use wasmtime::component::{Component, Linker};
 use wasmtime::Store;
 
-use crate::host::Caller;
+use crate::host::{Caller, Reading};
 use crate::manifest::{Manifest, Refusal};
 use crate::runtime::points::provider::{Page, ProviderInfo};
 use crate::runtime::{self, Exports, Host};
@@ -23,10 +24,24 @@ pub struct Running {
     pub plugin: Exports,
 }
 
-type Job = Box<dyn FnOnce(&mut Option<Running>) + Send>;
+/// A call as the plugin's thread runs it; what it hands back is its next turn, a read a song went before
+/// ([`Worker::read`]).
+struct Job(Box<Turn>);
+
+type Turn = dyn FnOnce(&mut Option<Running>) -> Option<Job> + Send;
+
+impl Job {
+    /// A call of one turn.
+    fn once(f: impl FnOnce(&mut Option<Running>) + Send + 'static) -> Job {
+        Job(Box::new(move |running| {
+            f(running);
+            None
+        }))
+    }
+}
 
 /// Where a call shows the parts of its answer that come before the whole.
-pub(crate) type Parts = Box<dyn Fn(Page) + Send>;
+pub type Parts = Box<dyn Fn(Page) + Send>;
 
 /// What tells an instance a profile is the one open.
 type Opens = Box<dyn Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync>;
@@ -120,8 +135,10 @@ impl HomeChoices {
     }
 }
 
-/// A plugin's calls, in turn: first those something waits for, then those made in the background.
+/// A plugin's calls, in turn: first those a song waits for ([`Worker::ahead`]), then those something else
+/// waits for, then those made in the background.
 enum Queued {
+    Ahead(Job),
     Now(Job),
     Later(Job),
 }
@@ -129,34 +146,123 @@ enum Queued {
 /// The calls that came, for the plugin's thread.
 struct Turns {
     came: mpsc::Receiver<Queued>,
-    now: std::collections::VecDeque<Job>,
-    later: std::collections::VecDeque<Job>,
+    /// How many [`Queued::Ahead`] wait, counted as they are sent: a read under way stops for them.
+    waiting: Arc<AtomicUsize>,
+    ahead: VecDeque<Job>,
+    now: VecDeque<Job>,
+    later: VecDeque<Job>,
 }
 
-impl Iterator for Turns {
-    type Item = Job;
+impl Turns {
+    fn new(came: mpsc::Receiver<Queued>, waiting: Arc<AtomicUsize>) -> Turns {
+        Turns { came, waiting, ahead: VecDeque::new(), now: VecDeque::new(), later: VecDeque::new() }
+    }
 
-    /// The next call, waited for; None once no handle is left.
-    fn next(&mut self) -> Option<Job> {
+    /// Runs the next call with `run`, waited for; false once no handle is left. A read that stopped for a
+    /// song is made again before the others of its kind.
+    fn next(&mut self, run: impl FnOnce(Job) -> Option<Job>) -> bool {
         loop {
             while let Ok(q) = self.came.try_recv() {
                 self.take(q);
             }
-            if let Some(job) = self.now.pop_front().or_else(|| self.later.pop_front()) {
-                return Some(job);
+            if let Some(job) = self.ahead.pop_front() {
+                self.waiting.fetch_sub(1, Ordering::AcqRel);
+                run(job);
+                return true;
             }
-            let q = self.came.recv().ok()?;
+            for calls in [&mut self.now, &mut self.later] {
+                if let Some(job) = calls.pop_front() {
+                    if let Some(again) = run(job) {
+                        calls.push_front(again);
+                    }
+                    return true;
+                }
+            }
+            let Ok(q) = self.came.recv() else { return false };
             self.take(q);
+        }
+    }
+
+    fn take(&mut self, q: Queued) {
+        match q {
+            Queued::Ahead(job) => self.ahead.push_back(job),
+            Queued::Now(job) => self.now.push_back(job),
+            Queued::Later(job) => self.later.push_back(job),
         }
     }
 }
 
-impl Turns {
-    fn take(&mut self, q: Queued) {
-        match q {
-            Queued::Now(job) => self.now.push_back(job),
-            Queued::Later(job) => self.later.push_back(job),
+/// How a handle's calls run: as the profile it serves, their requests through its connections.
+#[derive(Clone)]
+struct Served {
+    serves: Option<Arc<Opening>>,
+    through: Option<Arc<dyn nori_net::transport::Transport>>,
+    opening: Arc<Mutex<Option<Arc<Opening>>>>,
+}
+
+impl Served {
+    fn run<R>(&self, running: &mut Option<Running>, job: impl FnOnce(&mut Option<Running>) -> R) -> R {
+        if let Some(serves) = &self.serves {
+            serves.open(running);
+            *self.opening.lock().unwrap_or_else(PoisonError::into_inner) = Some(serves.clone());
         }
+        if let Some(r) = running.as_mut() {
+            r.store.data_mut().through = self.through.clone();
+        }
+        let said = job(running);
+        if let Some(r) = running.as_mut() {
+            r.store.data_mut().through = None;
+        }
+        said
+    }
+}
+
+/// A read ([`Worker::read`]) waiting for its turn, its first or one after a song went before it.
+struct ReadTurn<R, F> {
+    served: Served,
+    caller: Arc<Caller>,
+    answer: futures_channel::oneshot::Sender<R>,
+    parts: Option<Parts>,
+    reading: Option<Reading>,
+    f: F,
+}
+
+impl<R: Send + 'static, F: Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static> ReadTurn<R, F> {
+    fn job(self) -> Job {
+        Job(Box::new(move |running| self.run(running)))
+    }
+
+    fn run(self, running: &mut Option<Running>) -> Option<Job> {
+        let ReadTurn { served, caller, answer, parts, reading, f } = self;
+        // Its caller has gone (a search typed over): the thread goes on to what is still awaited.
+        if answer.is_canceled() {
+            return None;
+        }
+        let (said, turned) = served.run(running, |running| {
+            if let Some(r) = running.as_mut() {
+                let host = r.store.data_mut();
+                host.started.answering(Some(caller.clone()));
+                host.started.reading = reading;
+                host.parts = parts;
+            }
+            let said = attempt(running, &f);
+            let turned = running.as_mut().map(|r| {
+                let host = r.store.data_mut();
+                host.started.answering(None);
+                (host.started.reading.take(), host.parts.take())
+            });
+            (said, turned)
+        });
+        if let Some((Some(mut reading), parts)) = turned {
+            if reading.stopped() {
+                reading.again();
+                return Some(ReadTurn { served, caller, answer, parts, reading: Some(reading), f }.job());
+            }
+        }
+        if let Some(said) = said {
+            let _ = answer.send(said);
+        }
+        None
     }
 }
 
@@ -171,6 +277,9 @@ pub struct Worker {
     serves: Option<Arc<Opening>>,
     /// The connections this handle's calls' requests go through ([`Worker::through`]).
     through: Option<Arc<dyn nori_net::transport::Transport>>,
+    /// How many calls wait to go before the others, and whether this handle's do ([`Worker::ahead`]).
+    waiting: Arc<AtomicUsize>,
+    ahead: bool,
     /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
     /// that is no provider.
     info: Arc<Mutex<Option<Arc<InfoAsked>>>>,
@@ -199,6 +308,8 @@ impl Worker {
         let name = format!("plugin {}", manifest.id);
         let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
         let told = opening.clone();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let mut turns = Turns::new(came, waiting.clone());
         std::thread::Builder::new()
             .name(name)
             .spawn(move || {
@@ -225,7 +336,7 @@ impl Worker {
                 };
                 let mut running: Option<Running> = None;
                 let mut starts = Starts::default();
-                for job in (Turns { came, now: Default::default(), later: Default::default() }) {
+                while turns.next(|job| {
                     mark.calling(|| {
                         if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
@@ -238,12 +349,12 @@ impl Worker {
                         if let Some(r) = running.as_mut() {
                             let _ = r.store.set_fuel(runtime::CALL_FUEL);
                         }
-                        job(&mut running);
-                    });
-                }
+                        (job.0)(&mut running)
+                    })
+                }) {}
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let worker = Worker { jobs, home, opening, serves: None, through: None, info: Arc::default() };
+        let worker = Worker { jobs, home, opening, serves: None, through: None, waiting, ahead: false, info: Arc::default() };
         if provider {
             *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
         }
@@ -253,7 +364,7 @@ impl Worker {
     fn ask_info(&self) -> Arc<InfoAsked> {
         let asked = Arc::new(InfoAsked::new());
         let reply = InfoReply(asked.clone());
-        let _ = self.jobs.send(Queued::Now(Box::new(move |running| {
+        let _ = self.jobs.send(Queued::Now(Job::once(move |running| {
             reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
         })));
         asked
@@ -296,69 +407,90 @@ impl Worker {
         Worker { through: Some(transport), ..self.clone() }
     }
 
+    /// This handle with its calls made before all others, a read under way stopped for them: what a song
+    /// about to play waits for.
+    pub fn ahead(&self) -> Worker {
+        Worker { ahead: true, ..self.clone() }
+    }
+
+    /// Whether a song's call waits for its turn ([`Worker::ahead`]).
+    #[doc(hidden)]
+    pub fn song_waits(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) > 0
+    }
+
+    fn served(&self) -> Served {
+        Served { serves: self.serves.clone(), through: self.through.clone(), opening: self.opening.clone() }
+    }
+
     /// `job` as this handle runs it: as the profile it serves, its requests through its connections.
     fn job(&self, job: impl FnOnce(&mut Option<Running>) + Send + 'static) -> Job {
-        let (serves, through, opening) = (self.serves.clone(), self.through.clone(), self.opening.clone());
-        Box::new(move |running| {
-            if let Some(serves) = serves {
-                serves.open(running);
-                *opening.lock().unwrap_or_else(PoisonError::into_inner) = Some(serves);
+        let served = self.served();
+        Job::once(move |running| served.run(running, job))
+    }
+
+    /// Queues `job` with the calls of its kind.
+    fn queue(&self, job: Job) -> Option<()> {
+        let queued = match (self.ahead, nori_tasks::in_background()) {
+            (true, _) => {
+                self.waiting.fetch_add(1, Ordering::AcqRel);
+                Queued::Ahead(job)
             }
-            if let Some(r) = running.as_mut() {
-                r.store.data_mut().through = through;
-            }
-            job(running);
-            if let Some(r) = running.as_mut() {
-                r.store.data_mut().through = None;
-            }
-        })
+            (false, true) => Queued::Later(job),
+            (false, false) => Queued::Now(job),
+        };
+        self.jobs.send(queued).ok()
     }
 
     /// Runs `f` on the plugin's thread without waiting for it.
     pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + 'static) {
-        let _ = self.jobs.send(Queued::Now(self.job(move |running| {
+        let job = self.job(move |running| {
             attempt(running, f);
-        })));
+        });
+        let _ = if self.ahead { self.queue(job) } else { self.jobs.send(Queued::Now(job)).ok() };
     }
 
     /// Runs `f` on the plugin's thread; None when it isn't running or its call failed (a trap, its
     /// budget spent). Dropped before its answer, the call is skipped, or, begun, its requests are dropped
     /// ([`crate::host::Caller`]).
     pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
-        self.answer(None, f).await
-    }
-
-    /// [`Worker::call`], each part of its answer the plugin shows before the whole (`parts`) handed to
-    /// `parts` as it comes, on the plugin's thread.
-    pub async fn call_in_parts<R: Send + 'static>(&self, parts: impl Fn(Page) + Send + 'static, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
-        self.answer(Some(Box::new(parts)), f).await
-    }
-
-    async fn answer<R: Send + 'static>(&self, parts: Option<Parts>, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
-        let job = self.job(move |running| {
-            // Its caller has gone (a search typed over): the thread goes on to what is still awaited.
+        self.queue(self.job(move |running| {
+            // Its caller has gone: the thread goes on to what is still awaited.
             if tx.is_canceled() {
                 return;
             }
-            let attach = |running: &mut Option<Running>, c: Option<Arc<Caller>>, parts: Option<Parts>| {
+            let attach = |running: &mut Option<Running>, c: Option<Arc<Caller>>| {
                 if let Some(r) = running.as_mut() {
                     r.store.data_mut().started.answering(c);
-                    r.store.data_mut().parts = parts;
                 }
             };
-            attach(running, Some(answering), parts);
+            attach(running, Some(answering));
             let v = attempt(running, f);
-            attach(running, None, None);
+            attach(running, None);
             if let Some(v) = v {
                 let _ = tx.send(v);
             }
-        });
-        self.jobs.send(if nori_tasks::in_background() { Queued::Later(job) } else { Queued::Now(job) }).ok()?;
+        }))?;
         let _leaves = Leaves(caller);
         rx.await.ok()
+    }
+
+    /// [`Worker::call`] for a read. Each part of its answer the plugin shows before the whole is handed to
+    /// `parts` once, as it comes, on the plugin's thread. A `long` one (a playlist, a request per page of it)
+    /// stops at its next request once a call made [`Worker::ahead`] waits, and `f` is run again after that
+    /// one, the requests answered before answered as they were. Only for a read whose every request matters
+    /// to its answer: one a plugin does without (a search's extras) would leave a poorer answer in the
+    /// plugin's memory.
+    pub async fn read<R: Send + 'static>(&self, long: bool, parts: Option<Parts>, f: impl Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+        let (answer, answered) = futures_channel::oneshot::channel();
+        let caller = Arc::new(Caller::default());
+        let reading = long.then(|| Reading::new(self.waiting.clone()));
+        self.queue(ReadTurn { served: self.served(), caller: caller.clone(), answer, parts, reading, f }.job())?;
+        let _leaves = Leaves(caller);
+        answered.await.ok()
     }
 }
 
@@ -417,7 +549,7 @@ impl Worker {
     /// its turn (its caller's budget spent, [`crate::Plugins::within`]), the call is skipped.
     pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
-        let job: Job = Box::new(move |running| {
+        let job = Job::once(move |running| {
             // Its caller has gone: the thread goes on to what is still awaited.
             if answer.is_canceled() {
                 return;
@@ -456,26 +588,31 @@ fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &E
 mod tests {
     use super::*;
 
-    /// A page's call goes before those an update by itself still has waiting, each kind in its own order.
+    /// A song's call goes before a page's, and a page's before those an update by itself still has waiting,
+    /// each kind in its own order.
     #[test]
-    fn a_pages_call_goes_before_the_background_ones() {
+    fn a_songs_call_goes_before_a_pages_and_a_pages_before_the_background_ones() {
         let (jobs, came) = mpsc::channel();
         let ran = Arc::new(Mutex::new(Vec::new()));
         let call = |n: u32| -> Job {
             let ran = ran.clone();
-            Box::new(move |_| ran.lock().unwrap().push(n))
+            Job::once(move |_| ran.lock().unwrap().push(n))
         };
         for n in 0..3 {
             jobs.send(Queued::Later(call(n))).unwrap();
         }
-        let mut turns = Turns { came, now: Default::default(), later: Default::default() };
-        turns.next().unwrap()(&mut None);
+        let waiting = Arc::new(AtomicUsize::new(1));
+        let mut turns = Turns::new(came, waiting.clone());
+        let run = |job: Job| (job.0)(&mut None);
+        turns.next(run);
         for n in 10..12 {
             jobs.send(Queued::Now(call(n))).unwrap();
         }
+        jobs.send(Queued::Ahead(call(20))).unwrap();
         drop(jobs);
-        turns.for_each(|job| job(&mut None));
-        assert_eq!(*ran.lock().unwrap(), [0, 10, 11, 1, 2]);
+        while turns.next(run) {}
+        assert_eq!(*ran.lock().unwrap(), [0, 20, 10, 11, 1, 2]);
+        assert_eq!(waiting.load(Ordering::Acquire), 0, "none waits any more");
         assert!(!nori_tasks::in_background());
         let mut work = std::pin::pin!(nori_tasks::background(async { nori_tasks::in_background() }));
         assert_eq!(std::future::Future::poll(work.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(true));

@@ -76,7 +76,7 @@ pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook,
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
-pub use worker::Worker;
+pub use worker::{Parts, Worker};
 pub use prepare::Songs;
 
 /// What a call through a [`Worker`] runs on.

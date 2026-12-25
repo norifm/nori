@@ -561,21 +561,19 @@ impl PluginProvider {
         }
         let Some(asked) = request(&read) else { return Ok(None) };
         let call = move |s: &mut Store, x: &nori_plugins::wit::Exports| x.nori_plugin_provider().call_read(s, &asked);
-        let said = match parts {
-            Some(parts) => {
-                let (shown, sizes) = (read.clone(), self.cover_sizes.clone());
-                let show = move |p: w::Page| {
-                    if !matches!((&shown, &p), (Read::Search { .. }, w::Page::Found(_)) | (Read::PlaylistById { .. } | Read::PlaylistSongs { .. }, w::Page::Playlist(_))) {
-                        return;
-                    }
-                    if let Some(page) = page(&shown, p, &sizes) {
-                        let _ = parts.unbounded_send(page);
-                    }
-                };
-                self.calls(client).call_in_parts(show, call).await
-            }
-            None => self.calls(client).call(call).await,
-        };
+        let parts = parts.map(|parts| -> nori_plugins::Parts {
+            let (shown, sizes) = (read.clone(), self.cover_sizes.clone());
+            Box::new(move |p: w::Page| {
+                if !matches!((&shown, &p), (Read::Search { .. }, w::Page::Found(_)) | (Read::PlaylistById { .. } | Read::PlaylistSongs { .. }, w::Page::Playlist(_))) {
+                    return;
+                }
+                if let Some(page) = page(&shown, p, &sizes) {
+                    let _ = parts.unbounded_send(page);
+                }
+            })
+        });
+        let long = matches!(read, Read::PlaylistById { .. } | Read::PlaylistSongs { .. } | Read::StarredItems);
+        let said = self.calls(client).read(long, parts, call).await;
         let said = self.heard(client, said.ok_or_else(stopped)?).await?;
         Ok(page(&read, said, &self.cover_sizes).map(|p| Answer::Page(Box::new(p))))
     }
@@ -628,6 +626,8 @@ impl Resolver {
         let (kbps, id) = self.song(address)?;
         let kbps = (kbps > 0).then_some(kbps);
         let calls = self.serves.read().through(self.transport.clone());
+        // A song about to play waits for it: a long read (all the songs liked) stops meanwhile. A download can wait.
+        let calls = if matches!(used, w::StreamUse::Playback) { calls.ahead() } else { calls };
         let said = block_on(calls.call(move |s, x| x.nori_plugin_provider().call_source(s, &id, kbps, used)));
         let src = match said.ok_or_else(stopped).and_then(|r| r.map_err(net_error)) {
             Ok(src) => src,
@@ -657,7 +657,8 @@ impl ResolveStream for Resolver {
 
     fn refused(&self, address: &str) -> bool {
         if let Some((_, id)) = self.song(address) {
-            self.serves.read().post(move |s, x| x.nori_plugin_provider().call_refused(s, &id));
+            // Before the address is asked again.
+            self.serves.read().ahead().post(move |s, x| x.nori_plugin_provider().call_refused(s, &id));
         }
         false
     }
