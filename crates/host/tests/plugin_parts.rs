@@ -202,10 +202,13 @@ fn a_song_goes_before_the_rest_of_a_long_playlist() {
     go.send(()).unwrap();
     // The third page is let go only after it: a song that waited for the whole playlist would never come.
     let source = address.recv_timeout(WAIT);
+    // Each part is seen before the next comes, or the whole page would take the last one's place.
+    for part in [&["first"][..], &["first", "second"]] {
+        assert_eq!(pages.recv_timeout(WAIT).unwrap(), (titles(part), true));
+    }
     go.send(()).unwrap();
     assert_eq!(source.expect("while the third page is not here yet").unwrap().unwrap(), "https://allowed.example/song/one");
     reading.join().unwrap().unwrap();
     assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["https://allowed.example/third"], "the second page is not asked again");
-    let shown: Vec<_> = pages.try_iter().collect();
-    assert_eq!(shown, [(titles(&["first"]), true), (titles(&["first", "second"]), true), (titles(&["first", "second", "third"]), false)]);
+    assert_eq!(pages.try_iter().collect::<Vec<_>>(), [(titles(&["first", "second", "third"]), false)]);
 }
