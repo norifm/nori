@@ -163,6 +163,8 @@ def main():
             print(f"waiting for nori resource: {resource}", file=sys.stderr, flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
         locks.append(lock)
+    for lock in locks:
+        os.utime(lock.name)  # When a device was last used, for tools/emulator-idle.py.
     if outer_build and os.environ.get("RUSTC_WRAPPER") != "":
         import sccache_roots
         try:
