@@ -1135,13 +1135,18 @@ impl Nori {
     }
 
     /// Fills the offline index when the profile (or a merged source) keeps one and it is empty or behind the
-    /// server's library (`Client::sync_due`), and reads a library of files again, as the session does.
-    pub async fn sync_index(&self) -> Result<(), JsValue> {
-        let Some(client) = self.client() else { return Ok(()) };
-        if client.core().any_empty_index() || client.sync_due().await {
+    /// server's library (`Client::sync_due`), and reads a library of files again, as the session does. Whether
+    /// it did; not while a server's is being filled already. Files handed meanwhile are still read.
+    pub async fn sync_index(&self) -> Result<bool, JsValue> {
+        let Some(client) = self.client() else { return Ok(false) };
+        if client.syncing() && !client.core().any_rescans() {
+            return Ok(false);
+        }
+        let due = client.core().any_empty_index() || client.sync_due().await;
+        if due {
             client.sync_automatic(false).await.map_err(net_error)?;
         }
-        Ok(())
+        Ok(due)
     }
 
     /// The search box now holds `text`: what it shows, the offline index's answer at once

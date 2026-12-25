@@ -7,7 +7,7 @@ import { W } from "../words";
 import { publicApp } from "./hostConfig.svelte";
 import { folder } from "./folder.svelte";
 import { forgetKnown } from "./known";
-import { library } from "./library.svelte";
+import { library, syncIndex } from "./library.svelte";
 import { forgetSearch } from "./search.svelte";
 import { player } from "./player.svelte";
 import { sources } from "./sources.svelte";
@@ -124,6 +124,7 @@ class Remote {
     folder.forget();
     void player.refresh().catch(rpc.unlessElsewhere);
     void this.read().catch(rpc.unlessElsewhere);
+    void syncIndex();
   }
 
   /** The call the toast asks about, and whether the jam read here had it waiting. */
