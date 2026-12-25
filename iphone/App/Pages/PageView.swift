@@ -176,6 +176,8 @@ struct PageView<Top: View, Lead: View>: View {
             if page.head["n"] as? Int == 0 { Empty(title: L("No favorite songs yet. Tap the seal on a song and it will be here."), mark: Iconoir.sealOutline) } else {
                 Empty(title: L("Nothing to mix yet. Play some music, or sync the library in Settings."), mark: Iconoir.sparks)
             }
+        } else if page.sections.isEmpty, page.kind == NORI_PAGE_SMART {
+            Empty(title: Say.nothingMatches, mark: Iconoir.search)
         } else if page.sections.isEmpty, page.kind == NORI_PAGE_FOLDER {
             Empty(title: L("No folders"), mark: Iconoir.folder)
         } else if page.sections.isEmpty, page.head.isEmpty {
