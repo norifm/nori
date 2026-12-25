@@ -437,6 +437,8 @@ mod tests {
             travel: None,
             usb: vec![],
             equalizers: vec![],
+            shelves: vec![],
+            search: false,
         };
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);

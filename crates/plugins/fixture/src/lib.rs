@@ -30,7 +30,7 @@ use nori_plugin_sdk::sound_stage::{Format, Inputs};
 use nori_plugin_sdk::types::Value;
 use nori_plugin_sdk::slots::{InfoLine, Motion, Sleeve};
 use nori_plugin_sdk::provider;
-use nori_plugin_sdk::types::{Artist, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
+use nori_plugin_sdk::types::{Album, Artist, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
 use nori_plugin_sdk::{settings, state, store, Account, Glyph, GuestStreams, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, SignInCopy, Slot, Slots, SongLink, SoundStage};
 
 #[derive(Default)]
@@ -354,6 +354,34 @@ impl Slots for Test {
         vec![InfoLine { words: format!("{} letters", song.title.len()), link: None }]
     }
 
+    /// "fresh" holds an item of each kind and "empty" none; "broken" fails.
+    fn shelf(&mut self, id: String) -> Vec<Item> {
+        match id.as_str() {
+            "fresh" => vec![
+                Item::Album(Album { id: "al".into(), name: "Album".into(), artist: String::new(), artist_id: None, cover: None, song_count: 0, duration: 0, year: 0, released: None, kind: None, genre: None, starred: false, external: false }),
+                Item::Song(song("one".into())),
+                Item::Playlist(Playlist { id: "pl".into(), name: "Playlist".into(), comment: None, owner: None, song_count: None, duration: 0, cover: None, starred: None }),
+                Item::Artist(Artist { id: "ar".into(), name: "Artist".into(), cover: None, image_url: None, album_count: None, starred: false, external: false }),
+                Item::Song(song("two".into())),
+            ],
+            "broken" => panic!("told to"),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Two songs named after `query`, once the web or the account's server answers where it names one.
+    fn search(&mut self, query: String) -> Vec<Item> {
+        match query.as_str() {
+            "none" => return Vec::new(),
+            "trap" => panic!("told to"),
+            "web" => drop(fetch("https://allowed.example/search")),
+            // Two in turn, as a plugin that looks up what it found.
+            "server" => (0..2).for_each(|_| drop(nori_plugin_sdk::subsonic::call("search3", &[]))),
+            _ => {}
+        }
+        ["b", "a"].map(|n| Item::Song(song(format!("{query} {n}")))).into()
+    }
+
     fn player_status(&mut self) -> Option<String> {
         Some("Testing".into())
     }
@@ -383,7 +411,8 @@ const MANIFEST: Manifest = Manifest {
         Row::choice("home_region", &["here", "away"], 0),
     ],
     menu: &[MenuAction::new("count", Glyph::Info, &[ItemKind::Song])],
-    places: &[Place::Artwork, Place::SongInfo, Place::PlayerStatus, Place::Devices],
+    places: if cfg!(feature = "companion") { &[Place::Search] } else { &[Place::Artwork, Place::SongInfo, Place::PlayerStatus, Place::Devices] },
+    shelves: if cfg!(feature = "companion") { &["fresh", "empty", "broken"] } else { &[] },
     signin: hooked::SIGNIN,
     permissions: hooked::PERMISSIONS,
     hooks: hooked::HOOKS,

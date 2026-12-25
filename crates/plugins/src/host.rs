@@ -261,7 +261,7 @@ impl Started {
 
     /// What drops a request of the call running when its caller goes: None for a call no one leaves;
     /// an error once it has gone.
-    fn ending(&self) -> Result<Option<futures_channel::oneshot::Receiver<()>>, types::Error> {
+    pub(crate) fn ending(&self) -> Result<Option<futures_channel::oneshot::Receiver<()>>, types::Error> {
         self.caller.as_ref().map(|c| c.on_its_way().ok_or_else(caller_gone)).transpose()
     }
 }
@@ -345,15 +345,19 @@ impl Host {
 /// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone),
 /// and never sent once it has.
 fn sent(transport: &dyn Transport, exchange: Exchange, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Answered {
-    let mut send = std::pin::pin!(transport.send(exchange));
-    let mut ended = ended;
+    unless_ended(async { answered(transport.send(exchange).await) }, ended)
+}
+
+/// `asked`'s answer, waited for on this thread; dropped as soon as `ended` is, and never begun once it has.
+pub(crate) fn unless_ended<T>(asked: impl Future<Output = Result<T, types::Error>>, mut ended: Option<futures_channel::oneshot::Receiver<()>>) -> Result<T, types::Error> {
+    let mut asked = std::pin::pin!(asked);
     nori_tasks::block_on(std::future::poll_fn(|cx| {
         if let Some(ended) = ended.as_mut() {
             if std::pin::Pin::new(ended).poll(cx).is_ready() {
                 return std::task::Poll::Ready(Err(caller_gone()));
             }
         }
-        send.as_mut().poll(cx).map(answered)
+        asked.as_mut().poll(cx)
     }))
 }
 
