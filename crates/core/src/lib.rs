@@ -757,7 +757,7 @@ impl Core {
     }
 
     /// Kept answers whose key starts with `prefix` are stale: still shown (offline too) until the
-    /// source answers anew. A random draw goes by its own rule: one still shown stays so, and one that is
+    /// source answers anew. A random draw goes by its own rule: one still shown stays so. A page that is
     /// over ([`cache_policy::DRAW_OVER`]) stays over.
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
@@ -782,7 +782,8 @@ impl Core {
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Invalidate just this playlist. Keep the edit time for sources without their own.
+    /// Invalidate just this playlist, for the "Add to playlist" picker too ([`client::Client::picker_page`]), which a
+    /// heart does not. Keep the edit time for sources without their own.
     pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
         self.playlist_updated(key, deleted, None)
     }
@@ -795,7 +796,7 @@ impl Core {
         } else {
             db::kv_put(&c, &edit, &db::now_ms().to_string())?;
         }
-        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key=?1", params![key, cache_policy::DRAW_OVER])?;
         let mut pages = self.kept.lock();
         let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if let Some(row) = row {
@@ -804,7 +805,7 @@ impl Core {
             drop(c);
             self.edit_kept_playlist(key, kept, row, revision)?;
         } else if let Some(kept) = pages.get_mut(key) {
-            kept.at = 0;
+            kept.at = cache_policy::DRAW_OVER;
         }
         Ok(())
     }

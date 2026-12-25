@@ -1293,8 +1293,34 @@ pub(crate) mod tests {
         let newer = rain.replace("10:00", "12:00");
         fake.answer(&list(&format!("{road},{newer}")));
         fake.answer(&songs("3", &["s2"]).replace("10:00", "12:00"));
-        assert_eq!(seen(&c), [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)]);
+        let choices = [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)];
+        assert_eq!(seen(&c), choices);
         assert_eq!(fake.asked().len(), asked + 4);
+
+        // A heart changes no playlist's songs. Rain is said to be the account's own to edit, so its `changed`
+        // tells whether they are the same; Road's server doesn't say, and may fill it by rules.
+        fake.route("getPlaylists", &list(&format!("{road},{newer}")));
+        fake.route("id=1", &songs("1", &["s1", "s2"]));
+        fake.route("id=3", &songs("3", &["s2"]).replace("10:00", "12:00"));
+        fake.route("star", crate::client::tests::OK);
+        fake.route("updatePlaylist", crate::client::tests::OK);
+        let read = |id: &str| fake.asked().iter().filter(|u| u.contains("getPlaylist") && u.contains(&format!("id={id}"))).count();
+        let heart = || block(c.write(Write::Star { kind: Starrable::Song, id: "s1".into(), on: true })).unwrap();
+        let (road_read, rain_read) = (read("1"), read("3"));
+        heart();
+        assert!(!c.read_stored(Read::PlaylistById { id: "3".into() }).unwrap().fresh, "opened, it is asked for its hearts");
+        assert_eq!(seen(&c), choices);
+        assert_eq!((read("1") - road_read, read("3") - rain_read), (1, 0), "after a heart");
+        c.core.db.lock().execute("UPDATE cache SET ts=ts-?1 WHERE ts > 0", [25 * 3_600_000]).unwrap();
+        assert_eq!(seen(&c), choices);
+        assert_eq!((read("1") - road_read, read("3") - rain_read), (2, 0), "a day later");
+        // An edit made here is read again even where `changed` stayed, whatever is hearted before that.
+        block(c.write(Write::AddToPlaylist { id: "3".into(), song_ids: vec!["s1".into()] })).unwrap();
+        heart();
+        fake.unroute("id=3");
+        fake.route("id=3", &songs("3", &["s1", "s2"]).replace("10:00", "12:00"));
+        assert_eq!(seen(&c).into_iter().find(|p| p.0 == "Rain").unwrap().2, 2);
+        assert_eq!(read("3") - rain_read, 1, "after an edit and a heart");
     }
 
     #[test]
