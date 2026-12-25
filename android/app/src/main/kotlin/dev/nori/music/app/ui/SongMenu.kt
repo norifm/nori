@@ -164,12 +164,15 @@ fun SongMenu(
             HeadLine()
             // The album page's way of saying it, in its own case: "FLAC 16/44.1", "MP3 320 kbps".
             val qualitySong = shown?.takeIf { it.key == song.key } ?: song
-            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = SHEET_INSET, end = SHEET_GLYPH_END), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            val quality = remember(qualitySong, say) { say.quality(qualitySong) }.orEmpty()
+            val glyphs = at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS)
+            // A station not playing has neither.
+            if (quality.isNotEmpty() || glyphs.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = SHEET_INSET, end = SHEET_GLYPH_END), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
-                    remember(qualitySong, say) { say.quality(qualitySong) }.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    quality, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS).forEach { glyph(it) }
+                glyphs.forEach { glyph(it) }
             }
             // What is done with the song, then what opens more or switches a state (a jam guest's menu has
             // neither): a menu shows everything.
