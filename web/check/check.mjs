@@ -1216,7 +1216,9 @@ if (!only || only.includes("about")) {
   await page.keyboard.press("Escape");
   report.about = { ...about, credits, text: text.slice(0, 40) };
   expect(/^nori \d+\.\d+\.\d+/.test(about.version) && about.groups === 3, "About has the version, what it runs on and its license");
-  expect(about.tabs.at(-1) === "About" && about.tabs.at(-2) === "Plugins", "About is the last tab, after Plugins");
+  // A build with the Support page's service (NORI_SUPPORT_URL) ends with Support.
+  const last = about.tabs.filter((t) => t !== "Support").slice(-2).join();
+  expect(last === "Plugins,About", "About is the last tab but Support, after Plugins");
   expect(credits.map(([g]) => g).join() === "core,web,data" && credits.every(([, n]) => n > 0), "the licenses list the core's, the web's and the data's credits");
   expect(text.includes("Permission is hereby granted"), "a credit shows its license's text");
 }
