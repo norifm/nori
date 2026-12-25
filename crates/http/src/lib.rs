@@ -8,7 +8,7 @@
 mod socks;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
@@ -574,13 +574,40 @@ fn leads_to(to: IpAddr) -> bool {
     }
 }
 
+/// The home addresses servers' names led to as they were last connected to, by the name in lower case. Only
+/// those, so it holds the user's own few servers and none of the many a provider streams from.
+static AT_HOME: Mutex<BTreeMap<String, Vec<IpAddr>>> = Mutex::new(BTreeMap::new());
+
+/// Keeps for [`near`] where `host` was just found, whether or not it takes the connection.
+fn found_at(host: &str, addrs: &[SocketAddr]) {
+    let home = |ip: &IpAddr| match ip {
+        IpAddr::V4(a) => a.is_loopback() || a.is_private(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local(),
+    };
+    let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).filter(home).collect();
+    let mut known = lock(&AT_HOME);
+    if !ips.is_empty() {
+        known.insert(host.to_ascii_lowercase(), ips);
+    } else if !known.is_empty() {
+        known.remove(&host.to_ascii_lowercase());
+    }
+}
+
 /// Whether `url`'s server is this computer, or an address there is a way to now: one on a home network without
-/// internet needs no other network, so none coming back would bring it. Names are not looked up, which could
-/// take long with no network.
+/// internet needs no other network, so none coming back would bring it. A name is not looked up, which could
+/// take long with no network: it is where it was last found ([`found_at`]).
 fn near(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
     let host = uri.host().unwrap_or_default().trim_matches(['[', ']']);
-    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|to| to.is_loopback() || leads_to(to))
+    let reached = |to: IpAddr| to.is_loopback() || leads_to(to);
+    match host.parse::<IpAddr>() {
+        Ok(to) => reached(to),
+        Err(_) if host.eq_ignore_ascii_case("localhost") => true,
+        Err(_) => {
+            let known = lock(&AT_HOME).get(&host.to_ascii_lowercase()).cloned();
+            known.is_some_and(|ips| ips.into_iter().any(reached))
+        }
+    }
 }
 
 /// Refuses a hop to a Wi-Fi only profile's server on a metered network, as Android's interceptor does.
@@ -746,8 +773,15 @@ impl<In: ureq::unversioned::transport::Transport> Connector<In> for Sockets {
                 (stream, timeout)
             }
             // A local destination, whose lookup ureq left to the proxy.
-            Some(_) => (tcp(&details.resolver.resolve(details.uri, details.config, details.timeout)?, timeout)?, None),
-            None => (tcp(&details.addrs, timeout)?, None),
+            Some(_) => {
+                let addrs = details.resolver.resolve(details.uri, details.config, details.timeout)?;
+                found_at(host, &addrs);
+                (tcp(&addrs, timeout)?, None)
+            }
+            None => {
+                found_at(host, &details.addrs);
+                (tcp(&details.addrs, timeout)?, None)
+            }
         };
         stream.set_nodelay(details.config.no_delay())?;
         let buffers = LazyBuffers::new(details.config.input_buffer_size(), details.config.output_buffer_size());
@@ -983,6 +1017,23 @@ mod tests {
         for url in ["http://music.example/", "", "nori:song"] {
             assert!(!near(url), "{url}: not told without looking its name up");
         }
+    }
+
+    /// A home server known by its name: where the name led is kept from the connection it refused, and only
+    /// while there is a way there.
+    #[test]
+    fn a_home_server_by_name_never_waits_for_another_network() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(Http::new().open(&format!("http://localhost:{port}/rest/stream"), 0).is_err(), "nothing listens");
+        assert!(lock(&AT_HOME).contains_key("localhost"), "kept though the connection failed");
+
+        let at = |ip: &str| [SocketAddr::new(ip.parse().unwrap(), 4533)];
+        found_at("Music.home.example", &at("127.0.0.1"));
+        assert!(near("http://music.HOME.example:4533/rest/stream?id=1") && !Http::new().network_gone("http://music.home.example/"));
+        found_at("music.home.example", &at("192.0.2.7"));
+        assert!(!near("http://music.home.example/"), "it moved out to the internet");
+        found_at("cdn.example", &at("192.0.2.8"));
+        assert!(!lock(&AT_HOME).contains_key("cdn.example"), "no other server is kept");
     }
 
     /// A server that answers a page's head and then stalls: the request fails on its stall wait, as
