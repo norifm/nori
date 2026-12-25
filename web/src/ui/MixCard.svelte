@@ -23,7 +23,7 @@
   style:--card-accent={mix.accent}
   {...itemMark("mix", mix.id, { title, cover: mix.covers[0] }, { source: null })}
 >
-  <span class="art">{#if mix.favourites}<Icon name="seal" />{:else}<Mosaic covers={mix.covers} />{/if}</span>
+  <span class="art">{#if mix.favourites}<Icon name="sealed" />{:else}<Mosaic covers={mix.covers} />{/if}</span>
   <span class="words">
     <span class="title">{title}</span>
   </span>
