@@ -653,13 +653,15 @@ fn wind_downs(p: &Pair, b: &TrackAnalysis, x: &Cut, land: f64, beat: f64, on_gri
     }).count() as i32;
     // Alone, it has to carry on from what was there.
     let carries = |bars: i32| mean_over(&b.intro_bars, land - (f64::from(bars) + 0.5) * bar_in, land - 0.5 * bar_in, |y| y.level_db).is_some_and(|db| db >= ALONE_DB);
+    // A long opening without drums may be sung: a DJ drops such a song in where its beat starts.
+    let opening = if drums_in(b).is_some_and(|t| (t - land).abs() < 0.5 * bar_in) { DRUMLESS_MS } else { BLENDED_MS };
     let made = |(alone, under): (i32, i32)| {
         let pickup = f64::from(under) * bar_in;
         let from = land - f64::from(alone + under) * bar_in;
         let lead = wind.max(pickup);
         let dur = lead + ECHO_TAIL_BARS * bar;
         let fits = x.at - lead >= a.silence_start_ms as f64 && dur <= p.room.max_len as f64 && p.room.in_dur as f64 - from >= 2.0 * dur;
-        if !fits || alone + under > build_up || pickup > UNDER_MAX_MS || !cued(b, from, BLENDED_MS) || alone > 0 && !carries(alone) {
+        if !fits || alone + under > build_up || pickup > UNDER_MAX_MS || !cued(b, from, opening) || alone > 0 && !carries(alone) {
             return None;
         }
         let ms = |t: f64| t.round() as i64;
@@ -705,6 +707,8 @@ const WIND_DECAY_S: f32 = 6.0;
 /// The most of a build-up played before its hit, and under the outgoing song, ms.
 const BUILD_UP_MS: f64 = 16_000.0;
 const UNDER_MAX_MS: f64 = 9_500.0;
+/// The most left out of an opening without drums, whatever is in it, ms: sixteen slow bars.
+const DRUMLESS_MS: f64 = 40_000.0;
 /// How far under its song a build-up can still be to be heard alone.
 const ALONE_DB: f32 = -9.0;
 

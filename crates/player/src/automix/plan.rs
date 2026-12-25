@@ -1201,7 +1201,7 @@ impl Matched {
         } else if sunk > SAG_MOST {
             Some(format!("beat match sinks {sunk:.0} dB s under the songs"))
         } else {
-            (!b.vocals.is_empty() && p.in_start_ms > b.vocal_start_ms).then(|| "beat match skips the first word".into())
+            (s.style != MixStyle::Dj && !b.vocals.is_empty() && p.in_start_ms > b.vocal_start_ms).then(|| "beat match skips the first word".into())
         }
     }
 
@@ -1734,7 +1734,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             let heard = m.plan.out_start_ms as f64 + m.plan.out_held_ms();
             (a.vocal_end_ms as f64 - heard - bar_ms(a)).max(0.0) / 1000.0
         });
-        let words = a.zip(b).map_or(0.0, |(a, b)| word_cost(a, b, &m.plan, cut, overlap));
+        let words = a.zip(b).map_or(0.0, |(a, b)| word_cost(a, b, &m.plan, cut, overlap, s.style));
         // Two grooves together are counted as they will be heard: an ending played out under the next song and a
         // bridge over a break both move the faders.
         let mut m = m;
@@ -1769,8 +1769,9 @@ fn clean_switch(p: &Pair) -> Option<Move> {
         let mut p = m.plan.clone();
         // Nothing eases it in: the hit is the point of it, and a breath before it part of that.
         bridge::finish_room(&mut p, a, b);
-        let heard = |ear: &ear::Ear| ear::Heard { dip_db: 0.0, ..ear.hear(&p) }.cost();
-        (m.worth - ear.as_ref().map_or(0.0, |ear| CLEAN_HEARD * heard(ear)), Move { plan: p, ..m })
+        let heard = |ear: &ear::Ear| CLEAN_HEARD * ear::Heard { dip_db: 0.0, ..ear.hear(&p) }.cost();
+        let costs = ear.as_ref().map_or_else(|| BOTH_SUNG_COST * moves::lead_overlap(&p, a, b), heard);
+        (m.worth - costs, Move { plan: p, ..m })
     });
     let mut m = made.max_by(|x, y| x.0.total_cmp(&y.0))?.1;
     soften(&mut m.plan);
@@ -2035,7 +2036,7 @@ fn sung_ending(a: &TrackAnalysis) -> bool {
 
 /// Losing a beat of confirmed words costs the advantage of matching beats over
 /// a plain fade. Use the same price when comparing two finished beat matches.
-fn word_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, cut: f64, overlap: f64) -> f64 {
+fn word_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, cut: f64, overlap: f64, style: MixStyle) -> f64 {
     // A window can avoid overlap by fading out before the last line
     // even starts. Charge for the missing line as well as a collision.
     let ending = sung_ending(a);
@@ -2050,7 +2051,8 @@ fn word_cost(a: &TrackAnalysis, b: &TrackAnalysis, p: &TransitionPlan, cut: f64,
     } else {
         0.0
     };
-    let skipped = if b.vocals.is_empty() { 0.0 } else { (p.in_start_ms - b.vocal_start_ms).max(0) as f64 / 1000.0 };
+    // A DJ cues a song at its hit, whatever is sung before that, and how much it leaves out has its price there.
+    let skipped = if b.vocals.is_empty() || style == MixStyle::Dj { 0.0 } else { (p.in_start_ms - b.vocal_start_ms).max(0) as f64 / 1000.0 };
     // Even part of a word is audible. Allow only the timing tolerance of a transient.
     let lost = if lost > 0.05 { lost.max(beat) } else { lost };
     (LOCKED_WORTH - moves::FADE_WORTH) * (lost + clash + skipped) / beat
@@ -3154,7 +3156,7 @@ fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSet
                 let (shared, cut_s) = if room.loose { (loose_both_s(a, b), LOOSE_CUT_S) } else { (shared, 0.0) };
                 let (cut, overlap) = ((sung_cut_s(&p, a, s.style) - cut_s).max(0.0), (both_sing_s(&p, a, b, s) - shared).max(0.0));
                 let heard = a.vocals.is_empty() && b.vocals.is_empty() && (room.loose || !sung_ending(a));
-                let words = if heard { 0.0 } else { word_cost(a, b, &p, cut, overlap) };
+                let words = if heard { 0.0 } else { word_cost(a, b, &p, cut, overlap, s.style) };
                 let sunk = (bridge::sag(&p, a, b).unwrap_or(0.0) - SAG_FREE).max(0.0);
                 // Heard part by part, what a lost line or two singers cost is known; else one without either comes first.
                 let clean = k.ear.is_some() || cut <= 0.0 && overlap <= 0.0;
@@ -5519,7 +5521,7 @@ mod tests {
         // Ending a second early also avoids overlap, at the price of the last word.
         p.out_fade_end_ms = 900;
         let lost = sung_cut_s(&p, &a, MixStyle::Smooth);
-        assert!(LOCKED_WORTH - word_cost(&a, &b, &p, lost, 0.0) <= moves::FADE_WORTH);
+        assert!(LOCKED_WORTH - word_cost(&a, &b, &p, lost, 0.0, MixStyle::Smooth) <= moves::FADE_WORTH);
     }
 
     #[test]
@@ -5539,7 +5541,7 @@ mod tests {
         assert_eq!(sung_cut_s(&cut, &a, MixStyle::Smooth), 0.5);
         let partial = blank(TransitionKind::BeatMatched, 230_000, 0, 2_800, String::new());
         let lost = sung_cut_s(&partial, &a, MixStyle::Smooth);
-        assert!(LOCKED_WORTH - word_cost(&a, &b, &partial, lost, 0.0) <= moves::FADE_WORTH);
+        assert!(LOCKED_WORTH - word_cost(&a, &b, &partial, lost, 0.0, MixStyle::Smooth) <= moves::FADE_WORTH);
     }
 
     #[test]
@@ -5749,6 +5751,28 @@ mod tests {
         assert!((p.in_start_ms - hit).abs() <= 60 || p.in_high_pass.is_some_and(|h| h.end_ms - h.start_ms <= 3_000), "{p:?}");
         // Smooth leaves far tempos to a fade.
         assert!(!plan(Some(&a), Some(&b(12)), 240_000, 240_000, &AutoMixSettings::default()).reason.contains("wound down"));
+    }
+
+    /// A song that sings softly for half a minute before its beat starts is dropped in at that beat, and to know when each of
+    /// those words is sung changes nothing about it.
+    #[test]
+    fn a_dj_drops_a_song_in_at_its_beat_past_a_long_sung_opening() {
+        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 236_000, ..track(128.0) });
+        let beat_at = (120.0 + 12.0 * 240_000.0 / 95.0f64).round() as i64;
+        let mut b = profiled(TrackAnalysis { drop_ms: beat_at, vocal_start_ms: 2_000, vocal_end_ms: 200_000, ..track(95.0) }, |i| {
+            if i < 12 { BarProfile { level_db: -12.0, low_db: -22.0, pulse: 0.2, voice: 1.0, ..band(i) } } else { BarProfile { voice: 1.0, ..band(i) } }
+        });
+        let level = |i: usize| if i < Edge::LEVELS && (i as i64) * Edge::LEVEL_MS < beat_at { 120 } else { 28 };
+        b.head = Some(Edge { parts: (0..4 * Edge::LEVELS).map(level).collect(), ..Edge::default() });
+        let lands = |b: &TrackAnalysis| {
+            let p = plan(Some(&a), Some(b), 240_000, 240_000, &dj());
+            assert!(p.in_start_ms > 24_000, "{}", p.reason);
+            assert!((p.out_start_ms + p.in_delay_ms + beat_at - p.in_start_ms - a.mixramp_end_ms).abs() < 8_000, "{p:?}");
+            p.in_start_ms
+        };
+        let unknown = lands(&b);
+        b.vocals = (0..40).map(|i| crate::types::VocalSpan { start_ms: 2_000 + 5_000 * i, end_ms: 5_000 + 5_000 * i }).collect();
+        assert_eq!(lands(&b), unknown);
     }
 
     /// A shorter longest mix holds for every move.
