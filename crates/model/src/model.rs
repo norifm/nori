@@ -795,7 +795,8 @@ pub struct Genre {
     pub album_count: u32,
 }
 
-/// One row of a source's own home feed (`ProfileRules::feed`), titled as the source titles it.
+/// One row of a source's own home feed (`ProfileRules::feed`), titled as the source titles it, or a shelf a
+/// plugin puts on Home beside the sources'.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default)]
@@ -805,6 +806,9 @@ pub struct FeedShelf {
     pub albums: Vec<Album>,
     pub playlists: Vec<Playlist>,
     pub artists: Vec<Artist>,
+    /// The plugin that put it on Home, by id; None for a source's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

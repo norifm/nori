@@ -33,8 +33,9 @@ pub enum ShelfItems {
 pub struct HomeKept {
     /// "For you": the favourites' tile, then the mixes; empty when the page has none.
     pub mixes: Vec<MixTile>,
-    /// The sources' own Homes (`ProfileRules::feed`) as last shown, one after another; None for a
-    /// library's Home or none kept.
+    /// The sources' own Homes (`ProfileRules::feed`) as last shown, one after another, then the shelves
+    /// plugins put on Home; None when none is kept. A library's Home may have the plugins' alone, beside all
+    /// of its rows: whether the page has rows is [`Client::library_home`]'s to say.
     pub feed: Option<Vec<FeedShelf>>,
     /// The shelves of the rows asked for, in their order: what is kept, None where nothing is yet. None
     /// when no source is a library: a service's Home is its feed alone.
@@ -75,11 +76,12 @@ enum Either<'a> {
 }
 
 /// Home's shelves in the order they show: the library's rows (`rows`, across every source), each of them,
-/// and the sources' own feed shelves (`feed`) in turns, a row first, the rest of the longer after. A feed
-/// shelf near-identical to a row or to the feed shelf kept before it (at least half of the smaller's items
-/// in the other) is left out, the next one taking its turn: a service's feed often holds the library's own
-/// shelf again. So a row keeps its place as its shelf comes and as the feed changes, while the feed has
-/// shelves enough.
+/// and the sources' own feed shelves and the plugins' (`feed`) in turns, a row first, the rest of the longer
+/// after. A feed shelf near-identical to a row or to the feed shelf kept before it (at least half of the
+/// smaller's items in the other) is left out, the next one taking its turn: a service's feed often holds the
+/// library's own shelf again. So a row keeps its place as its shelf comes and as the feed changes, while the
+/// feed has shelves enough. A plugin's shelf is never left out: the user added it, and it is made of the
+/// library's own items, so it often shares some with a row.
 pub fn home_woven(rows: &[Option<ShelfItems>], feed: &[FeedShelf]) -> Vec<HomePlace> {
     let repeats = |a: &std::collections::HashSet<_>, b: &std::collections::HashSet<_>| {
         let smaller = a.len().min(b.len());
@@ -89,6 +91,10 @@ pub fn home_woven(rows: &[Option<ShelfItems>], feed: &[FeedShelf]) -> Vec<HomePl
     let mut kept = Vec::new();
     let mut before = std::collections::HashSet::new();
     for (at, shelf) in feed.iter().enumerate() {
+        if shelf.plugin.is_some() {
+            kept.push(HomePlace::Feed { at: at as u32 });
+            continue;
+        }
         let shown = looks(Either::Feed(shelf));
         if repeats(&shown, &before) || row_looks.iter().any(|r| repeats(&shown, r)) {
             continue;
@@ -334,7 +340,8 @@ impl Client {
     /// Home's `rows` (some of [`Client::home_rows`]), with "For you" when `mixes`, from what this device
     /// keeps. Nothing is asked of the server: the stored favourites are handed to the mixes and the
     /// period's missing mixes drawn from the index, so it all comes at once. A profile of several sources
-    /// has one Home: its rows across every source, the feeds of those that have their own Home woven in.
+    /// has one Home: its rows across every source, the feeds of those that have their own Home woven in, and
+    /// the plugins' shelves.
     /// In offline mode ([`Client::offline_mode`]), the rows from the songs on this device alone.
     pub fn home_kept(&self, rows: Vec<HomeRow>, mixes: bool) -> NetResult<HomeKept> {
         if self.offline_mode() {
@@ -452,6 +459,8 @@ mod tests {
         assert_eq!(home_woven(&rows, &feed), [Row { at: 0 }, Feed { at: 1 }, Row { at: 1 }, Row { at: 2 }], "the feed's first repeats row 0, its last its second");
         assert_eq!(home_woven(&rows, &[]), [Row { at: 0 }, Row { at: 1 }, Row { at: 2 }], "a library's Home");
         assert_eq!(home_woven(&[], &feed), [Feed { at: 0 }, Feed { at: 1 }], "a service's Home, its repeated shelf once");
+        let picked = FeedShelf { plugin: Some("p".into()), ..shelf(&[], &["One", "Two"]) };
+        assert_eq!(home_woven(&rows[..1], &[picked.clone(), picked]), [Row { at: 0 }, Feed { at: 0 }, Feed { at: 1 }], "a plugin's always show");
     }
 
     /// A row keeps its place on Home as its shelf comes and repeats a feed shelf, and as the feed changes

@@ -725,6 +725,9 @@ pub enum ProfileWait {
 pub struct Kinds {
     #[cfg(feature = "plugins")]
     plugins: Option<Arc<nori_plugins::Plugins>>,
+    /// The system's language ([`Kinds::set_system_locale`]).
+    #[cfg(feature = "plugins")]
+    locale: parking_lot::RwLock<Option<String>>,
     /// The device's music files; without them no local profile is offered or opens.
     files: parking_lot::RwLock<Option<Arc<dyn local::Files>>>,
 }
@@ -735,7 +738,15 @@ impl Kinds {
     /// nori's own kinds and those of `plugins`' enabled providers.
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn with_plugins(plugins: Arc<nori_plugins::Plugins>) -> Arc<Kinds> {
-        Arc::new(Kinds { plugins: Some(plugins), files: Default::default() })
+        Arc::new(Kinds { plugins: Some(plugins), ..Default::default() })
+    }
+
+    /// The system's language is `locale` (`en-US`, `zh-Hant-TW`), for what the core shows in a plugin's words
+    /// (a shelf's title on Home, a group's in Search) where the settings follow the system. A client says so
+    /// as it starts and when the system's language changes; one whose system names it in the environment
+    /// (`LANG`: desktop and terminal) need not.
+    pub fn set_system_locale(&self, locale: String) {
+        *self.locale.write() = Some(locale);
     }
 }
 

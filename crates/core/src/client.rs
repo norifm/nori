@@ -168,6 +168,11 @@ impl Client {
                 c.core.cache_over(p)?;
             }
             self.core.cache_over(p)?;
+            // The plugins' shelves are Home's too.
+            #[cfg(feature = "plugins")]
+            if crate::cache_policy::HOME.starts_with(p.as_str()) {
+                self.core.shelves_answered.lock().clear();
+            }
         }
         Ok(())
     }

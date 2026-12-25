@@ -361,8 +361,8 @@ on the profile connection. Preserve the originating source on songs, albums and 
 ### Home
 
 A group has one Home page. `home::home_woven` alternates library rows with shelves from
-member feeds (`ProfileRules::feed`). It skips a shelf that repeats at least half the previous
-shelf. Send the shelves and their order together in `HomePart::Shelves` so a delayed update
+member feeds (`ProfileRules::feed`) and the shelves plugins add. It skips a feed shelf that repeats
+at least half the previous one or a library row, but never a plugin's. Send the shelves and their order together in `HomePart::Shelves` so a delayed update
 can't pair one response's order with another response's content.
 
 ### Playlists

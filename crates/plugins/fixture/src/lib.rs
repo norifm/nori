@@ -135,7 +135,9 @@ impl Lifecycle for Test {
         panic!("told to");
         settings::override_(&[("playback.speed".into(), Value::Level(1.25))]).unwrap();
         let _ = settings::override_(&[("playback.pitch".into(), Value::Level(2.0))]).map(|_| panic!("not its key"));
-        let heard = [fetch("https://allowed.example/a"), fetch("https://elsewhere.example/b")].join("|");
+        // The second is none of its hosts: an address, as a name would be looked up to tell whether it is on the
+        // LAN, and a test would wait for this machine's DNS.
+        let heard = [fetch("https://allowed.example/a"), fetch("https://192.0.2.1/b")].join("|");
         store::set("heard", heard.as_bytes()).unwrap();
         // Told to (its row `start-unclaimed` set), it leaves as many requests unclaimed as a call may.
         if store::get("nori/row/start-unclaimed").is_some() {

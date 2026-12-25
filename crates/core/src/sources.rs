@@ -225,7 +225,7 @@ fn lists(read: &Read) -> bool {
 }
 
 /// `page` as the profile shows it from `source`: the profile's own (None) as it is.
-fn stamped_in(page: Page, source: Option<&str>) -> Page {
+pub(crate) fn stamped_in(page: Page, source: Option<&str>) -> Page {
     match source {
         Some(id) => stamped(page, id),
         None => page,
@@ -1012,7 +1012,8 @@ impl Client {
         Ok(v)
     }
 
-    /// The sources' own Homes as kept, one after another; None when none is kept.
+    /// The sources' own Homes as kept, one after another, then the plugins' shelves; None when none is kept.
+    /// Nothing is asked, of a source or a plugin.
     pub fn home_feed_kept(&self) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let mut feed: Option<Vec<crate::FeedShelf>> = None;
         let others = self.core.others();
@@ -1021,12 +1022,73 @@ impl Client {
                 feed.get_or_insert_with(Vec::new).extend(v);
             }
         }
+        let shelves = self.plugin_shelves_kept();
+        if !shelves.is_empty() {
+            feed.get_or_insert_with(Vec::new).extend(shelves);
+        }
         Ok(feed)
     }
 
-    /// The sources' own Homes, each asked anew: all of them once one changed; None when none did. An
-    /// error only when none could be reached and none is kept.
+    /// The sources' own Homes and the plugins' shelves, each asked anew, all at once: all of them once one
+    /// changed; None when none did. An error only when no source could be reached, none of
+    /// theirs is kept and no plugin has another.
+    ///
+    /// One answer cannot come in parts: when the sources have news, a plugin still at work is given up, so it
+    /// holds nothing back, and its shelf stays as kept. [`Client::home_feed_showing`] waits for both.
     pub async fn home_feed_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
+        use futures_util::future::{select, Either};
+        let feeds = std::pin::pin!(self.clone().feeds_refreshed());
+        let shelves = futures_util::future::join_all(self.plugin_shelf_asks());
+        let (feeds, moved) = match select(feeds, shelves).await {
+            Either::Left((Ok(Some(feeds)), _)) => (Ok(Some(feeds)), Vec::new()),
+            Either::Left((feeds, shelves)) => (feeds, shelves.await),
+            Either::Right((moved, feeds)) => (feeds.await, moved),
+        };
+        match feeds {
+            Ok(Some(mut v)) => {
+                v.extend(self.plugin_shelves_kept());
+                Ok(Some(v))
+            }
+            _ if moved.contains(&true) => Ok(Some(self.home_feed_kept()?.unwrap_or_default())),
+            unchanged => unchanged,
+        }
+    }
+
+    /// [`Client::home_feed_refreshed`] in parts: `shown` gets all of the feed again each time a source or a
+    /// plugin brings something else, as soon as it does. Over once every one of them answered.
+    pub async fn home_feed_showing(self: Arc<Self>, shown: Arc<dyn FeedShown>) -> NetResult<()> {
+        use futures_util::stream::{FuturesUnordered, StreamExt};
+        // A source's answer is kept before it is given here.
+        let show = || -> NetResult<()> {
+            shown.show(self.home_feed_kept()?.unwrap_or_default());
+            Ok(())
+        };
+        let feeds = async { if self.clone().feeds_refreshed().await?.is_some() { show() } else { Ok(()) } };
+        let shelves = async {
+            let mut asks: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
+            while let Some(moved) = asks.next().await {
+                if moved {
+                    show()?;
+                }
+            }
+            Ok(())
+        };
+        let (feeds, shelves) = futures_util::future::join(feeds, shelves).await;
+        feeds.and(shelves)
+    }
+}
+
+/// Told Home's feed as its parts come ([`Client::home_feed_showing`]).
+#[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
+pub trait FeedShown: Send + Sync {
+    fn show(&self, feed: Vec<crate::FeedShelf>);
+}
+
+impl Client {
+    /// The sources' own Homes, each asked anew: all of them once one changed; None when none did. An
+    /// error only when none could be reached and none is kept. Without the plugins' shelves, which are asked
+    /// beside it ([`Client::plugin_shelf_asks`]).
+    pub async fn feeds_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut changed, mut failed, mut all) = (false, None, Vec::new());
         let asks = self.home_feeds().into_iter().map(|(id, c)| async move {
             let answer = c.read_refreshed(Read::HomeFeed).await;
@@ -1055,7 +1117,6 @@ impl Client {
             _ => Ok(None),
         }
     }
-
 }
 
 /// The source every one of `songs` comes from; None for songs of several sources, or none.
