@@ -16,6 +16,8 @@ class TurnsTest {
         if (turns.commanded) { log += "$name by controller"; messages += { log += name } }
         else { log += name; messages += { log += "$name known" }; turns.edited() }
     }
+    /** One too long for the controller. */
+    private fun long(name: String): Unit = turns.past({ log += "$name by controller"; messages += { log += name } }) { edit(name) }
     private fun run() { while (messages.isNotEmpty()) messages.removeFirst()() }
 
     @Test fun `an edit alone lands at once, and so do fast repeats`() {
@@ -39,6 +41,32 @@ class TurnsTest {
         assertEquals(listOf("add"), log)
         run()
         assertEquals(listOf("add", "add known", "skip asked", "remove by controller", "pause asked", "skip", "remove", "pause"), log)
+        assertFalse(turns.behind || turns.commanded)
+    }
+
+    @Test fun `a long list waits for the play before it, and what comes after waits for the list`() {
+        ask("play"); long("album"); ask("skip"); edit("remove")
+        assertEquals("the queue the play sets would replace it", listOf("play asked"), log)
+        run()
+        assertEquals(listOf("play asked", "play", "album", "album known", "skip asked", "remove by controller", "skip", "remove"), log)
+        assertFalse(turns.behind || turns.commanded)
+        long("next")
+        assertEquals("nothing to wait for", "next", log.last())
+    }
+
+    @Test fun `two long lists behind a play land in their order`() {
+        ask("play"); long("a"); turns.edit { long("b") }
+        run()
+        assertEquals(listOf("play asked", "play", "a", "a known", "b", "b known"), log)
+        assertFalse(turns.behind || turns.commanded)
+    }
+
+    @Test fun `a long list still waiting goes through the controller before that goes`() {
+        ask("clear"); long("album"); ask("skip")
+        turns.finish()
+        assertEquals(listOf("clear asked", "album by controller", "skip asked"), log)
+        run()
+        assertEquals(listOf("clear", "album", "skip"), log.takeLast(3))
         assertFalse(turns.behind || turns.commanded)
     }
 
