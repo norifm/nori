@@ -557,6 +557,21 @@ fn network() -> nori_core::transport::Network {
     }
 }
 
+/// Whether the system knows a way out to a public address, over IPv4 or IPv6. Connecting a UDP socket only looks
+/// the route up: nothing is sent, and these addresses are for documentation, nobody's. A link-local address leads
+/// nowhere (macOS keeps such IPv6 routes to its own tunnels with every network off).
+fn has_route() -> bool {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+    let out = |any: IpAddr, to: IpAddr| UdpSocket::bind((any, 0)).and_then(|s| s.connect((to, 9)).and_then(|()| s.local_addr())).ok().map(|from| from.ip());
+    let v4 = || out(Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(192, 0, 2, 1).into());
+    let v6 = || out(Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into());
+    let leads = |from: IpAddr| match from {
+        IpAddr::V4(a) => !a.is_link_local(),
+        IpAddr::V6(a) => !a.is_unicast_link_local(),
+    };
+    v4().is_some_and(leads) || v6().is_some_and(leads)
+}
+
 /// Refuses a hop to a Wi-Fi only profile's server on a metered network, as Android's interceptor does.
 fn allowed_on(network: nori_core::transport::Network, unmetered_only: bool) -> Result<(), TransportError> {
     match unmetered_only && network == nori_core::transport::Network::Metered {
@@ -904,6 +919,10 @@ impl ByteSource for Http {
 
     fn open_part(&self, url: &str, _key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, OpenError> {
         self.open_under(cancel, url, from, Some(end))
+    }
+
+    fn network_gone(&self) -> bool {
+        network() == nori_core::transport::Network::Offline || !has_route()
     }
 
     /// Radio stream with ICY metadata requested; also returns `icy-metaint` (audio bytes between metadata blocks).

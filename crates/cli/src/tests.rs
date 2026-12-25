@@ -6419,6 +6419,22 @@ fn downloads_show_the_reason_for_each_failed_song() {
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
 }
 
+/// Downloads waiting for a network move only once the session says so: nothing is asked every second.
+#[test]
+fn downloads_waiting_for_a_network_are_not_asked_about() {
+    use nori_core::transfers::{DownloadSections, Notice, NoticeKind, Progress};
+    let mut a = app();
+    a.view = View::Downloads;
+    a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
+    for (kind, asked) in [(NoticeKind::Many, true), (NoticeKind::Waiting, false), (NoticeKind::Many, true)] {
+        let work = Progress::Fetching(Notice { kind, position: 1, total: 4, eta_s: -1, ..Default::default() });
+        a.handle(Msg::Data(Req::Work, Ok(Data::Work(Some(Box::new(work))))));
+        let sections = Box::new(DownloadSections { queued: vec![Song { id: "1".into(), title: "Blue".into(), ..Default::default() }], ..Default::default() });
+        a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, Vec::new()))));
+        assert_eq!((a.work_at.is_some(), a.downloads_at.is_some()), (asked, asked), "{kind:?}");
+    }
+}
+
 #[test]
 fn playlists_separate_mine_and_shared_when_other_users_exist() {
     let mut a = app();

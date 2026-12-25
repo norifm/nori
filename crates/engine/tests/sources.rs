@@ -401,3 +401,249 @@ fn downloads_saved_by_1_2_1_play_after_the_update() {
         }
     }
 }
+
+/// Servers over a network that comes and goes: song `id` is its own bytes, each server is reached or not, and
+/// what is asked while one is out of reach is counted.
+#[derive(Default)]
+struct Roaming {
+    /// Hosts nothing reaches now.
+    unreached: Mutex<Vec<&'static str>>,
+    /// The device has no network.
+    gone: std::sync::atomic::AtomicBool,
+    /// Tries that fail yet, the network being back.
+    late: Mutex<usize>,
+    /// The next body breaks after this many bytes and its host is out of reach with the network from then on.
+    breaks: Mutex<Option<(usize, &'static str)>>,
+    lost: Mutex<Vec<String>>,
+    /// Requests a server got: song and first byte.
+    served: Mutex<Vec<(String, u64)>>,
+}
+
+const ROAMING_LEN: usize = 200_000;
+
+fn roaming_song(id: &str) -> Vec<u8> {
+    let seed = id.bytes().fold(7u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
+    (0..ROAMING_LEN).map(|i| (i as u8).wrapping_add(seed)).collect()
+}
+
+impl Roaming {
+    fn lose(&self, host: &'static str) {
+        self.unreached.lock().push(host);
+        self.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn regain(&self) {
+        self.unreached.lock().clear();
+        self.gone.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn lost(&self) -> usize {
+        self.lost.lock().len()
+    }
+}
+
+impl ByteSource for Roaming {
+    fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        let id = url.split(['?', '&']).find_map(|p| p.strip_prefix("id=")).unwrap().to_string();
+        let late = std::mem::replace(&mut *self.late.lock(), 0);
+        *self.late.lock() = late.saturating_sub(1);
+        if late > 0 || self.unreached.lock().iter().any(|h| url.contains(h)) {
+            self.lost.lock().push(id);
+            return Err("no route to host".into());
+        }
+        self.served.lock().push((id.clone(), from));
+        if id.starts_with("missing") {
+            return Err(nori_engine::OpenError::Status(404));
+        }
+        let mut song = roaming_song(&id);
+        if let Some((at, host)) = self.breaks.lock().take() {
+            song.truncate(at);
+            self.lose(host);
+        }
+        let mut c = Cursor::new(song);
+        c.set_position(from);
+        Ok(Body { start: from, len: Some(ROAMING_LEN as u64), reader: Box::new(c) })
+    }
+
+    fn network_gone(&self) -> bool {
+        self.gone.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A group of members `home` and `away`, each on a server of its own, with `ids` of each queued.
+struct Roamer {
+    core: Arc<Core>,
+    api: Arc<NoApi>,
+    net: Arc<Roaming>,
+    store: Arc<Store>,
+    d: Arc<Downloader>,
+    _dir: nori_testdir::TempDir,
+}
+
+impl Roamer {
+    fn new(name: &str, home: &[&str], away: &[&str]) -> Roamer {
+        let dir = nori_testdir::TempDir::new(name);
+        let db = dir.join("nori.db").to_string_lossy().into_owned();
+        let core = Core::new(db.clone(), "g".into(), Default::default()).unwrap();
+        core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["home".into(), "away".into()], ..Default::default() }).unwrap();
+        for member in ["home", "away"] {
+            core.open_source(db.clone(), SavedServer { url: format!("http://{member}.test"), ..account(member) }, Arc::new(NoApi::default()), nori_core::covers::CoverNet::new()).unwrap();
+        }
+        let api = Arc::new(NoApi::default());
+        let client = Client::new(core.clone(), api.clone(), Default::default());
+        let store = Store::open(dir.join("music"), 64 << 20).unwrap();
+        let net = Arc::new(Roaming::default());
+        let song = |source: &str, id: &str| Song { id: id.into(), title: id.into(), duration: 1, suffix: "mp3".into(), source: Some(source.into()), ..Default::default() };
+        core.download_queue(home.iter().map(|id| song("home", id)).chain(away.iter().map(|id| song("away", id))).collect()).unwrap();
+        let d = Downloader::new(client.clone(), net.clone(), store.clone(), Analyses::of(client));
+        Roamer { core, api, net, store, d, _dir: dir }
+    }
+
+    /// Still to come, and failed.
+    fn counts(&self) -> (usize, u32) {
+        let failed = self.core.download_queue_counts().unwrap().failed;
+        (self.core.download_ids(false).unwrap().len() - failed as usize, failed)
+    }
+
+    fn whole(&self, source: &str, id: &str) -> bool {
+        let key = ItemKey { source: Some(source.into()), id: id.into() };
+        self.store.downloaded(&self.core.download_name(&key)).is_some_and(|f| std::fs::read(f).unwrap() == roaming_song(id))
+    }
+
+    fn held(&self) -> bool {
+        self.core.download_progress(self.d.waiting(), nori_core::db::now_ms()).is_some_and(|p| p.held())
+    }
+}
+
+/// The network goes in the middle of a song: that song and the rest wait, none failed, after no more tries
+/// than run at once. The other member's server, on this computer, needs no network and brings all of its songs.
+/// Back, everything goes on by itself, the broken song from its byte, though the first tries come before the
+/// name servers do. A song the server does not have failed and is not asked for again.
+#[test]
+fn downloads_wait_for_the_network_and_go_on_where_they_broke() {
+    let away: Vec<String> = (0..40).map(|i| format!("a{i}")).collect();
+    let ids: Vec<&str> = std::iter::once("missing").chain(away.iter().map(String::as_str)).collect();
+    let r = Roamer::new("sources-roaming", &["h0", "h1", "h2"], &ids);
+    r.net.lose("away.test");
+    r.d.start(1);
+    r.d.wait();
+    assert_eq!(r.net.lost(), 1, "one try finds no network");
+    assert!(["h0", "h1", "h2"].iter().all(|id| r.whole("home", id)), "the other server's songs all came");
+    assert_eq!(r.counts(), (41, 0));
+    assert!(r.held(), "waiting for a network");
+
+    r.net.regain();
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 1), "all came, the missing one failed");
+    assert!(away.iter().all(|id| r.whole("away", id)));
+    assert!(!r.held());
+
+    let r = Roamer::new("sources-roaming-break", &[], &ids[1..]);
+    *r.net.breaks.lock() = Some((ROAMING_LEN / 2, "away.test"));
+    r.d.start(4);
+    r.d.wait();
+    assert!(r.counts().0 > 0 && r.counts().1 == 0, "they wait, none failed: {:?}", r.counts());
+    let tries = r.net.lost();
+    assert!((1..=8).contains(&tries), "{tries} tries with no network");
+    r.net.regain();
+    *r.net.late.lock() = 2;
+    r.net.served.lock().clear();
+    assert!(r.d.network_back());
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 0), "all came, with nobody asking");
+    assert!(away.iter().all(|id| r.whole("away", id)));
+    let served = r.net.served.lock().clone();
+    let resumed: Vec<u64> = served.iter().map(|s| s.1).filter(|from| *from > 0).collect();
+    assert_eq!(resumed, [ROAMING_LEN as u64 / 2], "the broken song alone is taken up, at its byte: {served:?}");
+    assert_eq!(served.iter().map(|s| &s.0).collect::<std::collections::HashSet<_>>().len(), served.len(), "each asked for once");
+    assert!(!r.d.network_back(), "nothing waits any more");
+}
+
+/// One server out of reach while there is a network: its songs are tried once each and fail, as ever, the other
+/// server's come, and a change of network asks for none of them again: pressing Retry does.
+#[test]
+fn a_dead_server_fails_its_own_songs_once() {
+    let r = Roamer::new("sources-dead", &["h0", "h1", "h2"], &["a0", "a1", "a2"]);
+    r.net.unreached.lock().push("away.test");
+    r.d.start(2);
+    r.d.wait();
+    assert_eq!((r.net.lost(), r.counts()), (3, (0, 3)));
+    assert!(["h0", "h1", "h2"].iter().all(|id| r.whole("home", id)));
+    assert!(!r.d.network_back() && !r.held());
+    assert_eq!(r.net.lost(), 3);
+    r.net.regain();
+    r.d.start(2);
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 0));
+}
+
+/// Waiting songs through what may happen meanwhile: started by hand with no network, the network flapping, a
+/// metered network they were not begun on, stopped one by one and all.
+#[test]
+fn waiting_downloads_bear_with_the_meantime() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let ids: Vec<String> = (0..20).map(|i| format!("ext-{i}")).collect();
+    let r = Roamer::new("sources-meantime", &[], &ids.iter().map(String::as_str).collect::<Vec<_>>());
+    r.net.lose("away.test");
+    for _ in 0..3 {
+        let before = r.net.lost();
+        r.d.start(4);
+        r.d.wait();
+        assert!(r.net.lost() - before <= 4, "started by hand: a try for each slot");
+        assert_eq!(r.counts(), (20, 0));
+    }
+
+    // Back on mobile data alone: begun on Wi-Fi, they wait on.
+    r.net.regain();
+    r.api.metered.store(true, SeqCst);
+    let before = r.net.lost();
+    assert!(!r.d.network_back());
+    r.d.wait();
+    assert!(r.held() && r.net.served.lock().is_empty() && r.net.lost() == before, "nothing asked over mobile data");
+    r.api.metered.store(false, SeqCst);
+
+    // Changes in a row, still without a way out: one song is tried, once for each change at most and at its waits.
+    r.net.lose("away.test");
+    let before = r.net.lost();
+    for _ in 0..10 {
+        assert!(r.d.network_back());
+    }
+    assert!(r.net.lost() - before <= 11, "no burst");
+    // Stopped while it is tried and while they wait: out of the queue and the progress.
+    let stop = |ids: &[ItemKey]| {
+        ids.iter().for_each(|id| r.core.download_remove(id.clone()).unwrap());
+        r.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
+        r.d.stop(ids);
+    };
+    let key = |i: usize| ItemKey { source: Some("away".into()), id: format!("ext-{i}") };
+    stop(&[key(0), key(7)]);
+
+    // And changes in a row with it there: each song is asked for once, by one writer.
+    r.net.regain();
+    for _ in 0..10 {
+        r.d.network_back();
+    }
+    r.d.wait();
+    assert_eq!(r.counts(), (0, 0));
+    let mut served: Vec<String> = r.net.served.lock().iter().map(|s| s.0.clone()).collect();
+    served.sort();
+    let mut wanted: Vec<String> = (0..20).filter(|i| ![0, 7].contains(i)).map(|i| format!("ext-{i}")).collect();
+    wanted.sort();
+    assert_eq!(served, wanted, "a provider's song is asked of its server once");
+    assert!(wanted.iter().all(|id| r.whole("away", id)));
+
+    let r = Roamer::new("sources-stopped", &[], &["a0", "a1", "a2"]);
+    r.net.lose("away.test");
+    r.d.start(2);
+    r.d.wait();
+    assert!(r.held());
+    let all = r.core.download_cancel_all().unwrap();
+    r.core.transfers().with(|t| all.iter().for_each(|id| _ = t.removed(id)));
+    r.d.stop(&all);
+    assert!(!r.held(), "nothing waits");
+    r.net.regain();
+    r.d.network_back();
+    r.d.wait();
+    assert!(r.net.served.lock().is_empty(), "nor is asked for");
+}

@@ -554,3 +554,82 @@ fn stopped_downloads_leave_the_queue() {
     s.downloads_stop_all();
     assert_eq!(unfinished(), 0);
 }
+
+/// A door to the network that is there or not.
+struct Roaming(Arc<super::patient::Patient>, std::sync::atomic::AtomicBool);
+
+impl Roaming {
+    fn gone(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Roaming {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<nori_core::transport::TransportResponse, TransportError> {
+        self.0.get(url, timeout_ms).await
+    }
+
+    async fn send(&self, e: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, TransportError> {
+        self.0.send(e).await
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        self.0.network()
+    }
+}
+
+impl ByteSource for Roaming {
+    fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
+        if self.gone() { Err("no route to host".into()) } else { self.0.open(url, from) }
+    }
+
+    fn network_gone(&self) -> bool {
+        self.gone()
+    }
+}
+
+/// With no network the queue waits for one, said so once and still from then on; the network's return brings
+/// the songs and says the work goes on. Stop all leaves nothing waiting.
+#[test]
+fn downloads_wait_for_the_network_and_say_so() {
+    let dir = nori_testdir::TempDir::new("host-roaming");
+    let prefs = nori_core::settings_store::Settings::new();
+    prefs.open(&db_path(dir.path())).unwrap();
+    let queue = Arc::new(nori_core::queue::Session::new(prefs));
+    let profile = SavedServer { id: "test".into(), url: playlist_server(&["b"]), user: "ann".into(), password: "pw".into(), ..Default::default() };
+    let net = Arc::new(Roaming(super::patient::Patient::new(), true.into()));
+    let working = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let heard = working.clone();
+    let out: Out = Arc::new(move |said| {
+        if matches!(said, Said::Working) {
+            heard.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let s = Session::open_on(Open { http: net.clone(), out, ..test_open(queue, dir.path(), profile, Box::new(Card::new())) }, Virtual::default()).unwrap();
+    let songs: Vec<Song> = (0..9).map(|i| Song { id: format!("s{i}"), duration: 1, ..Default::default() }).collect();
+    let d = s.downloader.as_ref().unwrap();
+    s.download(songs.clone());
+    d.wait();
+    assert!(s.progress().is_some_and(|p| p.held()), "{:?}", s.progress());
+    let counts = s.core.download_queue_counts().unwrap();
+    assert_eq!((counts.waiting, counts.failed), (9, 0));
+    s.downloads_stop_all();
+    assert_eq!(s.progress(), None, "nothing waits once stopped");
+
+    s.download(songs);
+    d.wait();
+    assert!(s.progress().is_some_and(|p| p.held()));
+    let said = working.load(std::sync::atomic::Ordering::SeqCst);
+    net.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    s.network_back();
+    assert_eq!(working.load(std::sync::atomic::Ordering::SeqCst), said + 1, "the clients follow them again");
+    d.wait();
+    assert!(!s.progress().is_some_and(|p| p.held()));
+    let counts = s.core.download_queue_counts().unwrap();
+    assert_eq!((counts.waiting, counts.failed), (0, 9), "each reached the server, which has none of them");
+    s.network_back();
+    assert_eq!(working.load(std::sync::atomic::Ordering::SeqCst), said + 1, "nothing waits, nothing is said");
+}

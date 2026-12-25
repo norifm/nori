@@ -8783,6 +8783,10 @@ impl App {
             Some(p) => {
                 ui.set_work(work_card(p));
                 ui.set_working(true);
+                // Nothing moves until the session says so ([`Msg::Working`]).
+                if p.held() {
+                    self.work.stop();
+                }
             }
             None => {
                 self.work.stop();

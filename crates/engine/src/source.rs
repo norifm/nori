@@ -721,6 +721,13 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
+    /// Whether the device has no network at all now, as against one server being out of reach: a download that
+    /// failed then waits for the network instead of failing. Asked of the system, nothing is sent. False where
+    /// the platform can't tell, or never says that the network came back.
+    fn network_gone(&self) -> bool {
+        false
+    }
+
     /// Drops the copy of `url` the client's own cache holds (media3's on Android); true if one went.
     fn forget(&self, _url: &str) -> bool {
         false
