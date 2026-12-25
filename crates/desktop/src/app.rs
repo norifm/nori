@@ -9332,14 +9332,17 @@ impl App {
                     self.ui().set_loading(false);
                 }
                 if let Some(s) = &self.session {
-                    let core = s.core.clone();
+                    let (core, due) = (s.core.clone(), s.client.home_mixes_due());
                     let taste = self.root.app.settings.in_effect(|p| p.taste_model);
                     let id = nori_core::mixes::board::FAVOURITES_MIX;
                     if let nori_core::mixes::board::MixLookup::Ready { sheet } = core.mix_page(id.into()) {
                         self.data(Req::Page(PageAsk::Mix(id.into())), Ok(Data::Page(PageGot::Mix(Box::new(sheet)))));
                     }
-                    let home = Req::Home(self.home_rows.clone());
-                    self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    // Until the day's mixes are drawn, a Home that waits for them would show the last day's.
+                    if self.ui().get_picks_loaded() || !due {
+                        let home = Req::Home(self.home_rows.clone());
+                        self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    }
                 }
             }
             Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
@@ -18737,6 +18740,12 @@ pub(crate) mod tests {
             let waiting = items(&ui, ShelfShape::Cards);
             if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
                 keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-shelves"));
+            }
+            // Drawn slowly, the sketch of its tiles stands in, as in any row still read.
+            settle_home();
+            assert_eq!(items(&ui, ShelfShape::Cards), waiting, "the sketch at {width}");
+            if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-sketch"));
             }
             // Fewer tiles than have room, too.
             for count in [6, 1] {

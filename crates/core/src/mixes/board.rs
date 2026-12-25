@@ -104,7 +104,13 @@ impl Core {
         let Some(spec) = spec_of(&id) else { return MixDraw::Unknown };
         // Weekly mixes keep one seed for seven days.
         let period = spec.period(today_epoch_day);
-        let generation = match self.board(|b| b.drawn.get(spec.id).map(|d| (d.period, d.generation))) {
+        let last = || self.board(|b| b.drawn.get(spec.id).map(|d| (d.period, d.generation)));
+        if !again && last().is_some_and(|(p, _)| p == period) {
+            return MixDraw::Kept;
+        }
+        // It may have been drawn by the time it is this one's turn.
+        let _turn = self.drawing.lock();
+        let generation = match last() {
             Some((p, _)) if p == period && !again => return MixDraw::Kept,
             Some((p, g)) if p == period => g + 1,
             _ => 0,
@@ -124,8 +130,6 @@ impl Core {
             Some(random) => random.into_iter().filter(offered).collect(),
             None => {
                 let known = if discover { self.discover_known(&before) } else { Default::default() };
-                // Discover's draws take turns: each keeps what it knows in the connection's one table.
-                let _turn = discover.then(|| self.discovering.lock());
                 let songs: Vec<Song> = draw(|| self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered).collect();
                 // Empty without history: fall back to random server songs.
                 if songs.is_empty() {

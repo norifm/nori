@@ -548,7 +548,20 @@ pub fn discover_in_turns<C: Deref<Target = Connection>>(db: impl Fn() -> C, limi
         }
         out.push(s.clone());
     }
+    let out = still_here(&db(), out)?;
     Ok(spread(out, &mut rng, None))
+}
+
+/// `songs` without those that left the library (a sync, another server) since they were read.
+fn still_here(c: &Connection, songs: Vec<Song>) -> rusqlite::Result<Vec<Song>> {
+    let mut here = c.prepare_cached(&format!("SELECT 1 FROM items i WHERE {} AND i.server=coalesce(?1, sid()) AND i.id=?2", self::songs(c)?))?;
+    let mut out = Vec::with_capacity(songs.len());
+    for s in songs {
+        if here.exists(db::key_params(&s.key()))? {
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 fn affinity(taste: f64, skips: u32) -> f64 {
