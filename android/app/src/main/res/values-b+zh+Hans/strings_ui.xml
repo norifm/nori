@@ -975,8 +975,7 @@
     <string name="jam_copy_link">复制链接</string>
     <string name="jam_link_copied">链接已复制</string>
     <string name="jam_share">分享</string>
-    <string name="jam_end_short">结束</string>
-    <string name="jam_people">成员</string>
+    <string name="jam_end">结束 Jam</string>
     <string name="jam_people_none">还没有人加入</string>
     <string name="jam_you_host">你 · 主持人</string>
     <string name="jam_you_role">你 · %1$s</string>
@@ -1015,6 +1014,12 @@
     <string name="home_offline_off">关闭</string>
     <string name="home_closed_to_guests">主持人的服务器尚未向访客共享音乐库。搜索仍可使用。</string>
     <string name="jam_leave">离开</string>
+    <string name="jam_in">Jam 成员</string>
+    <string name="jam_listen_here">在此收听</string>
+    <plurals name="jam_people">
+        <item quantity="other">%1$d 人</item>
+    </plurals>
+    <string name="jam_leave_long">离开 Jam</string>
     <string name="jam_ended_by">%1$s 结束了 Jam</string>
     <string name="jam_ended">Jam 已结束</string>
     <string name="jam_not_playing_here">未在此播放</string>

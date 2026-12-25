@@ -1038,8 +1038,7 @@
     <string name="jam_copy_link">Kopiuj link</string>
     <string name="jam_link_copied">Skopiowano link</string>
     <string name="jam_share">Udostępnij</string>
-    <string name="jam_end_short">Zakończ</string>
-    <string name="jam_people">Osoby</string>
+    <string name="jam_end">Zakończ sesję Jam</string>
     <string name="jam_people_none">Nikt jeszcze nie dołączył</string>
     <string name="jam_you_host">Ty · Gospodarz</string>
     <string name="jam_you_role">Ty · %1$s</string>
@@ -1078,6 +1077,15 @@
     <string name="home_offline_off">Wyłącz</string>
     <string name="home_closed_to_guests">Serwer gospodarza jeszcze nie udostępnia gościom biblioteki. Wyszukiwanie działa.</string>
     <string name="jam_leave">Opuść</string>
+    <string name="jam_in">W sesji Jam</string>
+    <string name="jam_listen_here">Słuchaj tutaj</string>
+    <plurals name="jam_people">
+        <item quantity="one">%1$d osoba</item>
+        <item quantity="few">%1$d osoby</item>
+        <item quantity="many">%1$d osób</item>
+        <item quantity="other">%1$d osoby</item>
+    </plurals>
+    <string name="jam_leave_long">Opuść sesję Jam</string>
     <string name="jam_ended_by">%1$s kończy sesję Jam</string>
     <string name="jam_ended">Sesja Jam się zakończyła</string>
     <string name="jam_not_playing_here">Bez dźwięku na tym urządzeniu</string>

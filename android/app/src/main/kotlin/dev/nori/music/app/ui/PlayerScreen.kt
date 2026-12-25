@@ -803,9 +803,11 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
                     PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
                 }
-                // Paused here while the jam plays on: play joins it again where it is.
+                // What a guest's button does, or why nothing sounds. Paused here while the jam plays on: play joins it
+                // again where it is.
                 val paused = when {
                     audio == JamAudio.HOST_PAUSED -> words(R.string.jam_host_paused)
+                    audio == JamAudio.MUTED -> words(R.string.jam_listen_here)
                     audio == JamAudio.PAUSED || (audio == null && state.jam?.pausedHere == true) -> say.jamPausedHere
                     else -> null
                 }
@@ -3359,11 +3361,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // Shuffle and repeat live here, pinned above the list - not in the transport, and never scrolled
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
-        val j = jam
-        if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
-        else if (state.jamGuest) {
-            if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        }
+        JamHeader(jam, state.jamGuest) { vm.cover(it, CoverSize.ROW) }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.

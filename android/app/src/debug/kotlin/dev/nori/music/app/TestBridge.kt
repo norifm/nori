@@ -68,7 +68,7 @@ class TestBridge : BroadcastReceiver() {
             return
         }
         // Remote control and jams, as the device checks drive them: "watch on|off", "devices", "jam" (opens
-        // one, answers its link), "view", "accept" (the first request), "join <link>". The core answers off
+        // one), "link" (either leaves the invite in the cache as nori-jam), "view", "accept" (the first request), "join <link>". The core answers off
         // the main thread, so this does too.
         if (cmd == "remote") {
             val nori = dev.nori.music.Nori.get(context)
@@ -210,6 +210,7 @@ private fun remoteCheck(nori: dev.nori.music.Nori, arg: String, value: String, c
             "${d.name}${if (d.nearby) " (nearby)" else ""}: $st${d.refused?.let { " refused $it" } ?: ""}"
         }?.ifEmpty { "none" } ?: "no remote"
         "jam" -> kotlinx.coroutines.runBlocking { nori.remotes.jamOpen() }?.let { java.io.File(context.cacheDir, "nori-jam").writeText(it); "saved" } ?: "nothing started"
+        "link" -> r()?.jamView()?.link?.let { java.io.File(context.cacheDir, "nori-jam").writeText(it); "saved" } ?: "no jam"
         "view" -> r()?.jamView()?.let { v ->
             "hosting=${v.hosting} members=${v.members.joinToString(",") { "${it.name}:${it.role}" }} pending=${v.pending.joinToString(",") { it.song.title }} next=${v.queue?.entries?.joinToString(",") { it.title }} along=${v.along} listening=${v.listening}"
         } ?: "no jam"
