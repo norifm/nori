@@ -268,7 +268,7 @@ pub struct Host {
     pub(crate) opened: Option<String>,
     /// Its requests on their way.
     pub(crate) started: crate::host::Started,
-    /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
+    /// Where the call running now shows parts of its answer ([`crate::Worker::read`]).
     pub(crate) parts: Option<crate::worker::Parts>,
     pub(crate) home_filters: Option<crate::host::HomeFilters>,
     /// The items the menu action running now acts on, by id, each with the source it came from
