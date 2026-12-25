@@ -278,8 +278,19 @@
   const chosenAt = $derived(treeNodes.findIndex((n) => n.selected));
   /** The rows drawn of a long tree: those near sight, the chosen one, where the keys return to, and the focused
    * one with the rows beside it. */
-  const near = new Near(() => treeNodes.length, "li[data-piece]", () => [chosenAt, ...(focusedAt < 0 ? [] : [focusedAt - 1, focusedAt, focusedAt + 1])]);
-  const nearSub = new Near(() => subfolders.length, "li[data-piece]");
+  const near = new Near(() => treeNodes.length, "li[data-piece]", () => [chosenAt, ...(focusedAt < 0 ? [] : [focusedAt - 1, focusedAt, focusedAt + 1])], () => treeNodes.map((n) => n.key));
+  const nearSub = new Near(() => subfolders.length, "li[data-piece]", () => [], () => subfolders.map(keyOf));
+  /** Each row's place among the folders beside it in the one that holds them, and how many those are, for a
+   * screen reader where not all of the tree is drawn. */
+  const places = $derived.by(() => {
+    /** The levels open at a row, each counting its folders. */
+    const open: { of: number }[] = [];
+    return treeNodes.map((n) => {
+      open.length = Math.min(open.length, n.depth + 1);
+      const level = (open[n.depth] ??= { of: 0 });
+      return { level, at: ++level.of };
+    });
+  });
   /** Gives the tree's row `at` the focus, drawn first where it is far from sight. */
   async function focusRow(at: number) {
     focusedKey = treeNodes[at].key;
@@ -305,7 +316,7 @@
             {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
             {@const i = p.at}
             {@const n = treeNodes[i]}
-            <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined} data-piece={i} aria-setsize={near.long ? treeNodes.length : undefined} aria-posinset={near.long ? i + 1 : undefined}>
+            <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined} data-piece={i} aria-level={near.long ? n.depth + 1 : undefined} aria-setsize={near.long ? places[i].level.of : undefined} aria-posinset={near.long ? places[i].at : undefined}>
               <div
                 class="node"
                 class:chosen={n.selected}
