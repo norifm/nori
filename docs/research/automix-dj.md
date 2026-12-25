@@ -71,7 +71,7 @@ The constant end grid stays as the summary the planner already reads, measured b
 ## 4. The mixer and engine
 
 New per transition (all allocation-free once configured, all off unless a plan asks):
-- **filters on B**: low-pass and high-pass sweeps on the incoming deck ("filter in", the filter ride);
+- **filters on B**: low-pass and high-pass sweeps on the incoming deck ("filter in", the filter melt);
 - **Drum separation** uses median filters (Fitzgerald 2010) to soften B's hits when both beats would be audible
   for at least a second. The engine buffers 4,096 incoming frames at 44.1 kHz so the filtered and original
   samples stay in phase throughout the 30 ms crossfade. The hold ends before B's first detected vocal to
@@ -85,10 +85,6 @@ New per transition (all allocation-free once configured, all off unless a plan a
 - **brake** (tape stop): A read at a speed falling to zero over 2–8 beats, pitch falling with it;
 - **tempo ramp over loops**: A's and B's loops played while one master tempo moves both, so gaps of 10–40 % can be
   crossed with both grooves locked (BitChord's loop mix; split per Ishizaki so neither song strays past half the gap).
-
-A quiet section change can precede the band's entrance. On a filter ride,
-start the pickup earlier by whole bars if that puts the rise near the bass
-exchange without losing the last word. Leave an explicit drop alone.
 
 An ending that has already faded can leave a quiet pickup exposed.
 When the singers have room, the incoming fader, filter and bass can
@@ -212,8 +208,8 @@ A pure function, as now: candidates of every technique the pair allows, each sco
 | blend | loop tempo ramp | steady grids, clean loops on both, keys not clashing | DJ |
 | blend | beatless blend (intro under outro at any tempo) | a beatless end carrying the overlap | both |
 | blend | three-band natural fade (bass handed over, mid dip, highs crossed) | nothing | Smooth's fallback |
-| handover | filter ride (B's drums held to the exit where its opening drives; tight where there is no room); bass hand-off (two kicks) | A's beat | DJ |
-| handover | echo bridge across a tempo gap | two measured attacks, an instrumental exit and a clear first bar after the landing | DJ |
+| handover | wind-down: A thins out into a long room over its last bars, B's build-up comes up under that as far as it has no drums, and B hits at its own tempo | A's beat, a place B's drums come in | DJ |
+| handover | filter melt | A's beat | Smooth |
 | handover | echo out; filter out | A's beat, an unsung last beat (echo) | DJ |
 | handover | brake; reverb wash (marked) | energy at A's exit, an energy drop | DJ, budgeted |
 | segue | loudness segue (one-sided, ≤ 6 s), end to end after a cold ending | loudness ends | both |
@@ -222,12 +218,14 @@ Score: landing and exit placement, skipped music, voices together, beats togethe
 at B's entry, dead air, key roughness over the overlap, length worth (DJ values long locked blends), and a variety
 penalty from the previous transition's technique (passed in the settings).
 
-The DJ echo bridge lines up a single pair of downbeats when the two rhythms would drift apart.
-The outgoing accent repeats in dotted eighths at the incoming tempo. If a kick appears halfway through
-a bar, the whole bar can measure as bass-heavy. The planner waits for an established kick or a section
-boundary before giving the new song the bass.
+**Tempos far apart.** Two songs are brought to one tempo only as far as nobody hears it: the next one moves by up to
+12 % of its tempo, the one playing slows down by up to 8 % or speeds up by up to 4 %, over many bars, and the next one returns to its own by
+1 % a bar. Of 1,557 DJ mixes [86 % stayed within 5 % and 94.5 % within 10 %](https://arxiv.org/abs/2008.10267), and
+in listening tests here a song pulled further was heard to hurry or drag, just as a step in tempo at the drop was.
+Past that the DJ changes song without mixing beats. An earlier version rode two unlocked songs together through filters,
+B's drums held back by a median filter. Those rides were rated among the lowest of all mixes, so they are gone.
 
-A locked build can instead repeat one instrumental hit in eighths *before* the drop. The planner reads
+A locked build can repeat one instrumental hit in eighths *before* the drop. The planner reads
 the hit through the final tempo curve and turns the repeats down by the downbeat. Neither effect
 requires another decoder or a change to the queue.
 

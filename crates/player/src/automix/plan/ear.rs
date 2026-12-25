@@ -22,7 +22,7 @@ const LINE_DB: f64 = 16.0;
 const HELD_DB: f64 = 20.0;
 
 /// Drums, bass, instruments and singers, as [`Edge::parts`].
-const DRUMS: usize = 0;
+pub(super) const DRUMS: usize = 0;
 const BASS: usize = 1;
 const BAND: usize = 2;
 pub(super) const VOICE: usize = 3;

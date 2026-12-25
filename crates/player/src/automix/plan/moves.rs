@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::automix::mixer::fader_gains;
-use crate::types::{Edge, Band, BarProfile, Brake, Roll, HeldBack, Duck, Glide, HighsIn, MidDip, NoiseSweep, OutLoop, Part, Reverb, Window};
+use crate::types::{Edge, Band, BarProfile, Brake, Roll, Duck, Glide, HighsIn, MidDip, NoiseSweep, OutLoop, Part, Reverb, Window};
 
 /// A plan and its worth; the higher wins.
 pub(super) struct Move {
@@ -27,27 +27,25 @@ pub(super) struct Pair<'a> {
 
 /// Worth of each move before what it costs, roughly how good it sounds when it fits: a loop ramp, the one long locked
 /// blend across a tempo gap (its repeat cost puts it under a stop the next time); a song that stops on a last hit
-/// ringing out a bar or more ends on its stop, the next song coming in under the ring; then the other long blends (a
-/// beatless blend, a ride, more the longer it runs); the marked effects (brake, reverb) for variety where they fit; a
-/// stop with no ring to start under where none of those does, before the quick handovers (echo, filter-out), heard as
-/// cuts.
+/// ringing out a bar or more ends on its stop, the next song coming in under the ring; then a beatless blend, more the
+/// longer it runs; the marked effects (brake, reverb) for variety where they fit; a stop with no ring to start under
+/// where none of those does, before the quick handovers (echo, filter-out), heard as cuts.
 const LOOP_RAMP_WORTH: f64 = 2.9;
-/// Two confirmed attacks beat a long, unlocked ride. A clean loop that
-/// locks both drummers still wins.
-const ECHO_BRIDGE_WORTH: f64 = 2.85;
 const STOP_GLOW_WORTH: f64 = 2.8;
 const STOP_WORTH: f64 = 2.7;
 const CUT_STOP_GLOW_WORTH: f64 = 0.87;
 const CUT_STOP_WORTH: f64 = 0.85;
 const BEATLESS_WORTH: f64 = 2.0;
-const HANDOFF_WORTH: f64 = 1.5;
-const RIDE_WORTH: f64 = 1.4;
+const LAST_LINE_WORTH: f64 = 1.5;
 const BRAKE_WORTH: f64 = 1.3;
 const REVERB_WORTH: f64 = 1.3;
 const ECHO_WORTH: f64 = 0.9;
 const FILTER_OUT_WORTH: f64 = 0.8;
-/// Onto a hit over a ride, under a loop ramp, a bridge and a stop that rings; onto any other opening about a ride's.
+/// Onto a hit under a loop ramp and a stop that rings, over any other opening.
 const SWITCH_HIT_WORTH: f64 = 2.0;
+/// The old song wound down into it is worth this much more, and more for each second the next one comes up under that.
+const WIND_WORTH: f64 = 1.0;
+const WIND_LENGTH_WORTH: f64 = 0.03;
 const SWITCH_WORTH: f64 = 1.1;
 /// The most a DJ makes of an ending left alone, ringing out or quiet.
 pub(super) const HUSHED_WORTH: f64 = 0.8;
@@ -117,11 +115,6 @@ fn alive(a: &TrackAnalysis, from: f64, to: f64) -> bool {
     mean_over(&a.outro_bars, from - bar_ms(a) + 1.0, to, |b| b.level_db).is_none_or(|l| l >= EFFECT_SOURCE_DB)
 }
 
-/// Each of the outgoing bars from `from` to `to` holds that much music.
-fn sounding(a: &TrackAnalysis, from: f64, to: f64) -> bool {
-    a.outro_bars.iter().filter(|b| (from - bar_ms(a) + 1.0..to).contains(&(b.start_ms as f64))).all(|b| b.level_db >= EFFECT_SOURCE_DB)
-}
-/// Loud enough at the exit for a brake, and a "bursting in" entry.
 const LOUD_DB: f32 = -6.0;
 /// An energy drop: the incoming opening's first four bars this much under the outgoing exit.
 const DROP_DB: f32 = 8.0;
@@ -316,67 +309,6 @@ const QUIET_HEAD_MS: i64 = 1_000;
 fn attack(beats: &[crate::types::Beat], at: f64) -> Option<f64> {
     beats.iter().filter(|x| x.sure && (x.at_ms as f64 - at).abs() <= 35.0)
         .min_by_key(|x| x.at_ms.abs_diff(at.round() as i64)).map(|x| x.at_ms as f64)
-}
-
-/// A tempo change between two driving grooves. Bring in just the top of the new
-/// rhythm, line up one pair of downbeats, and throw the old accent into the
-/// spaces between the new kicks. Neither drummer has to change speed.
-pub(super) fn echo_bridge(p: &Pair) -> Option<Move> {
-    let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects || !s.bass_swap || s.previous == Some(TransitionKind::EchoOut) || p.by_beats {
-        return None;
-    }
-    let ((beat, true), (next, true)) = (beat_of(a)?, beat_of(b)?) else { return None };
-    // Two kicks would drift by at least half a beat in two bars. Octave
-    // readings can still denote the same pulse.
-    let bar = bar_ms(b);
-    let delay = 0.75 * next;
-    if 2.0 * bar * (beat - next).abs() / next < 0.5 * beat || other_level(a.bpm, b.bpm) == Some(Level::Octave) || !(150.0..=1_000.0).contains(&delay) {
-        return None;
-    }
-    let music = music_start(Some(b), p.room.in_dur) as f64;
-    let first = Bars::entering(b, next).from(music);
-    let drives = |bars: &[BarProfile], at| bar_at(bars, at).is_some_and(|x| kick(x) && x.level_db >= EFFECT_SOURCE_DB && x.voice < 0.5);
-    // Keep the pickup. Prefer a section change, then the earliest strong
-    // downbeat after two bars. The repeats need a clear bar of their own.
-    let section = |t: f64| [b.drop_ms, b.intro_end_ms].iter().any(|&x| (x as f64 - t).abs() < 0.5 * next);
-    let land = (2..=4).filter_map(|n| attack(&b.intro_beats, first + n as f64 * bar)).filter(|&t| {
-        t - music + bar <= p.room.max_len as f64 && t + bar < p.room.in_dur as f64
-            && !sings_before(b, t + bar) && in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), t - bar, t + bar, next)
-            && drives(&b.intro_bars, t + 0.5 * next)
-            // A bar can have strong lows because the band enters halfway
-            // through it. Keep the old kick until the new groove is there.
-            && (section(t) || bar_at(&b.intro_bars, t - next).is_some_and(kick))
-            && (1..bar_beats(b)).any(|k| attack(&b.intro_beats, t + k as f64 * next).is_some())
-    }).min_by_key(|&t| !section(t))?;
-    let lead = land - music;
-    let fall = beat.min(next) * 0.5;
-    let ending = Ending::of(a, p.room.out_dur);
-    let x = exits(a, p.room.out_dur, beat, fall, beat).into_iter().filter_map(|x| attack(&a.outro_beats, x.at)).find(|&x| {
-        x - lead >= a.silence_start_ms as f64 && x + fall <= p.room.out_dur as f64
-            && ending.skipped(x + fall) <= MAX_SKIP_MS as f64 && x - beat >= vocal_release(a) as f64
-            && in_grid((a.outro_grid_from_ms, a.outro_grid_to_ms), x - beat, x, beat)
-            && drives(&a.outro_bars, x - beat) && drives(&a.outro_bars, x + 0.25 * fall)
-    })?;
-    let ms = |t: f64| t.round() as i64;
-    let mut m = blank(TransitionKind::EchoOut, ms(x - lead), ms(music), ms(lead + bar), String::new());
-    m.fade_curve = FadeCurve::SineSquared;
-    (m.in_fade_start_ms, m.in_fade_end_ms) = (0, ms(lead));
-    (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(lead), ms(lead + fall));
-    // Open the filter before the first kick so it hits at full strength.
-    m.in_high_pass = Some(Sweep { start_ms: ms(lead - next), end_ms: ms(lead - 0.25 * next), from_hz: RIDE_IN_HZ, to_hz: OPEN_HP_HZ });
-    m.bass_swap = Some(BassSwap { at_ms: ms(lead - fall), len_ms: ms(fall), cut_hz: RIDE_SWAP_HZ });
-    m.echo = Some(Echo {
-        delay_ms: ms(delay),
-        feedback: 0.52,
-        wet_db: -6.0,
-        send: Some(Window { start_ms: ms(lead) - 25, end_ms: ms(lead + fall) }),
-        band: Some(Band { low_hz: ECHO_LOW_HZ, high_hz: 5_000.0 }),
-        duck: Some(Duck { at_ms: ms(lead + 2.0 * next), len_ms: ms(next), db: ECHO_DUCK_DB }),
-    });
-    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-    m.reason = format!("echo bridge on the downbeat, dotted eighth at {:.1} BPM{}", b.bpm, tail(p.why_not));
-    Some(Move { plan: m, worth: ECHO_BRIDGE_WORTH })
 }
 
 /// The build a DJ makes of the last bars before a drop: a beat of the outgoing song goes round, half of it, a quarter, an
@@ -692,8 +624,113 @@ pub(super) fn switches(p: &Pair) -> Vec<Move> {
     // A hit that cannot be cued is the start again.
     into.dedup_by_key(|e| (e.from.round() as i64, e.pickup.round() as i64));
     let at = |x: &Cut, e: &Entrance| if x.rings_from.is_some() { e.at_its_hit() } else { *e };
-    cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, at(x, e), beat, on_grid))).collect()
+    let cuts = cuts(p.a, p.room.out_dur, beat, on_grid);
+    let mut found: Vec<Move> = cuts.iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, at(x, e), beat, on_grid))).collect();
+    if p.s.style == MixStyle::Dj {
+        let mut lands: Vec<f64> = all_hits(b).into_iter().chain(drums_in(b)).collect();
+        lands.sort_by(f64::total_cmp);
+        lands.dedup_by(|x, y| (*x - *y).abs() < 0.5 * beat);
+        found.extend(cuts.iter().flat_map(|x| lands.iter().flat_map(move |&land| wind_downs(p, b, x, land, beat, on_grid))));
+    }
+    found
 }
+
+/// Wound down, a DJ's answer to two tempos far apart: over its last bars the outgoing song thins out from below and goes off
+/// into a long room, down to nothing as its phrase ends at `x`, or plays to its end where it has one. Bars of the next song's
+/// build-up without drums come up under that, more of them may follow alone, and its drums `land` at its own tempo. Nothing
+/// is cut off, and no two beats are heard at once.
+fn wind_downs(p: &Pair, b: &TrackAnalysis, x: &Cut, land: f64, beat: f64, on_grid: bool) -> Vec<Move> {
+    let a = p.a;
+    let (bar, bar_in) = (bar_beats(a) as f64 * beat, bar_ms(b));
+    let (music, _) = entry(Some(b), p.room.in_dur);
+    let wind = (WIND_MS / bar).round().max(2.0) * bar;
+    if !alive(a, x.at - wind, x.at) {
+        return Vec::new();
+    }
+    let build_up = (1..=(BUILD_UP_MS / bar_in) as i32).take_while(|&n| {
+        let from = land - f64::from(n) * bar_in;
+        from >= music - 0.5 * bar_in && no_drums(b, from, from + bar_in)
+    }).count() as i32;
+    // Alone, it has to carry on from what was there.
+    let carries = |bars: i32| mean_over(&b.intro_bars, land - (f64::from(bars) + 0.5) * bar_in, land - 0.5 * bar_in, |y| y.level_db).is_some_and(|db| db >= ALONE_DB);
+    let made = |(alone, under): (i32, i32)| {
+        let pickup = f64::from(under) * bar_in;
+        let from = land - f64::from(alone + under) * bar_in;
+        let lead = wind.max(pickup);
+        let dur = lead + ECHO_TAIL_BARS * bar;
+        let fits = x.at - lead >= a.silence_start_ms as f64 && dur <= p.room.max_len as f64 && p.room.in_dur as f64 - from >= 2.0 * dur;
+        if !fits || alone + under > build_up || pickup > UNDER_MAX_MS || !cued(b, from, BLENDED_MS) || alone > 0 && !carries(alone) {
+            return None;
+        }
+        let ms = |t: f64| t.round() as i64;
+        let mut m = handover(TransitionKind::ReverbWash, x.at - lead, lead - pickup, from.max(0.0), dur);
+        m.fade_curve = FadeCurve::SineSquared;
+        let gone = (lead + 0.5 * beat).min(p.room.out_dur as f64 - (x.at - lead));
+        (m.in_fade_start_ms, m.in_fade_end_ms) = (ms(lead - pickup), ms(lead - 0.25 * pickup));
+        if pickup > 0.0 {
+            m.in_high_pass = Some(Sweep { start_ms: ms(lead - pickup.min(2.0 * bar)), end_ms: ms(lead), from_hz: SWITCH_HP_HZ, to_hz: OPEN_HP_HZ });
+        }
+        let (falls, sent) = if let Some(rings) = x.rings_from {
+            // It stays whole, and the room only carries its last note on.
+            (lead.min(gone - DECLICK_MS), x.at - rings + 2.0 * beat)
+        } else {
+            m.high_pass = Some(Sweep { start_ms: ms(lead - wind), end_ms: ms(lead), from_hz: OPEN_HP_HZ, to_hz: WIND_HP_HZ });
+            (lead - WIND_FALL * wind, WIND_SENT * wind)
+        };
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(falls), ms(gone));
+        let send = Window { start_ms: ms(lead - sent).max(0), end_ms: ms(lead + 0.5 * beat) };
+        m.reverb = Some(Reverb { wet_db: WIND_WET_DB, decay_s: WIND_DECAY_S, ..glow_room(send, Some(b), m.in_start_ms) });
+        ring_room(&mut m, p.room);
+        m.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
+        let how = if x.rings_from.is_some() { "played to its end, the last" } else { "wound down over" };
+        let place = if x.on_line { " to the end of a phrase" } else { "" };
+        m.reason = format!("{how} {:.0} bars{place}, {under} bars of the next song's build-up under it and {alone} alone before its hit{}", wind / bar, tail(p.why_not));
+        let skips = (from - b.silence_start_ms as f64).max(0.0) / 1000.0;
+        let worth = SWITCH_HIT_WORTH + WIND_WORTH + WIND_LENGTH_WORTH * pickup / 1000.0 - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
+        Some(Move { plan: m, worth })
+    };
+    // Straight into its hit, or by bars of its build-up: under the outgoing song first, then alone.
+    let under = |alone: i32| [1, 2, 4, 8].map(move |under| (alone, under));
+    core::iter::once((0, 0)).chain([0, 2, 4, 8].into_iter().flat_map(under)).filter_map(made).collect()
+}
+
+/// How long a song is wound down, ms, in whole bars; the last share of that it falls over and the share it is sent to the
+/// room; how thin it gets; and the room.
+const WIND_MS: f64 = 8_000.0;
+const WIND_FALL: f64 = 0.2;
+const WIND_SENT: f64 = 0.75;
+const WIND_HP_HZ: f32 = 250.0;
+const WIND_WET_DB: f32 = 4.0;
+const WIND_DECAY_S: f32 = 6.0;
+/// The most of a build-up played before its hit, and under the outgoing song, ms.
+const BUILD_UP_MS: f64 = 16_000.0;
+const UNDER_MAX_MS: f64 = 9_500.0;
+/// How far under its song a build-up can still be to be heard alone.
+const ALONE_DB: f32 = -9.0;
+
+/// Where the next song's drums come in after bars without any.
+fn drums_in(b: &TrackAnalysis) -> Option<f64> {
+    let bar = bar_ms(b);
+    b.head.as_ref().filter(|h| !h.part(super::ear::DRUMS).is_empty())?;
+    let quiet = |from: f64| no_drums(b, from, from + bar);
+    let at = b.intro_bars.iter().filter(|x| kick(x) && x.level_db >= -HIT_UNDER_DB).map(|x| x.start_ms as f64)
+        .find(|&t| t >= 2.0 * bar && quiet(t - 2.0 * bar) && quiet(t - bar) && !quiet(t) && !quiet(t + bar))?;
+    Some(if grid_ok(b) { Bars::entering(b, 60_000.0 / b.bpm).near(at) } else { at })
+}
+
+/// Whether nobody drums in the opening from `from` to `to`: by its drums where they were listened to, else by its beat. A
+/// hit or two are no beat.
+fn no_drums(b: &TrackAnalysis, from: f64, to: f64) -> bool {
+    let at = |t: f64| (t / Edge::LEVEL_MS as f64).max(0.0) as usize;
+    match b.head.as_ref().and_then(|h| h.part(super::ear::DRUMS).get(at(from)..at(to))).filter(|x| !x.is_empty()) {
+        Some(levels) => levels.iter().filter(|&&l| -0.5 * f32::from(l) > b.lufs - NO_DRUMS_DB).count() as f64 <= NO_DRUMS_SHARE * levels.len() as f64,
+        None => bar_at(&b.intro_bars, 0.5 * (from + to)).is_some_and(beatless),
+    }
+}
+
+/// How far under a song's loudness its drums are none, dB, and the share of the time they may be louder.
+const NO_DRUMS_DB: f32 = 12.0;
+const NO_DRUMS_SHARE: f64 = 0.3;
 
 /// Where a switch comes in, ms into the song: from there, so much of it heard under the outgoing song; what that is worth
 /// and what it is called.
@@ -717,15 +754,18 @@ impl Entrance {
     }
 }
 
+/// Whether the song can be cued `from` there, with `opening` ms of it left out whatever is in them.
+fn cued(b: &TrackAnalysis, from: f64, opening: f64) -> bool {
+    let skips = from - b.silence_start_ms as f64;
+    skips <= (0.5 * bar_ms(b)).max(opening) || skips <= MAX_SKIP_MS as f64 && !sings_before(b, from.round()) || cues_past(b, from)
+}
+
 /// Into its `hit` if it can be cued there, else from where it starts. `opening` is how much of the song may be left out
 /// whatever is in it, ms.
 fn entrance(b: &TrackAnalysis, room: Room, hit: Option<f64>, opening: f64) -> Entrance {
     let bar_in = bar_ms(b);
     let (music, start) = entry(Some(b), room.in_dur);
-    let cued = |from: f64| {
-        let skips = from - b.silence_start_ms as f64;
-        skips <= (0.5 * bar_in).max(opening) || skips <= MAX_SKIP_MS as f64 && !sings_before(b, from.round()) || cues_past(b, from)
-    };
+    let cued = |from: f64| cued(b, from, opening);
     let landed = hit.filter(|t| t - music >= 0.75 * bar_in).and_then(|hit| {
         // All of a short opening, else its last bar.
         let pickup = if hit - music <= SWITCH_PICKUP_MS { hit - music } else { bar_in.min(SWITCH_PICKUP_MS) };
@@ -882,318 +922,8 @@ const FILTER_OUT_BARS: f64 = 2.0;
 const FILTER_OUT_FROM_HZ: f32 = 30.0;
 const FILTER_OUT_TO_HZ: f32 = 1_200.0;
 
-/// The filter ride (B6), or the bass hand-off where both songs carry a kick at the join (B7): a DJ's blend for two
-/// songs that cannot be locked. Over the outgoing song's last music, under its last lines too, the incoming one comes
-/// up thin and low, its high-pass opening over the second half (its kick only at the end, so one kick plays at a
-/// time), done as the outgoing song leaves after its last line or off its last word, the incoming drop or end of
-/// intro landing there where its opening allows. The lows change hands over a bar there, the faders crossing from a
-/// bar before it so the two never sound louder than one, and the outgoing song plays out its outro, darkening through
-/// a low-pass. Two voices take turns at the exit.
-///
-/// Three rides, the best kept. The long one ([`Reach::Long`], up to [`RIDE_BARS`]), worth more the longer it runs, is
-/// for an opening with no beat of its own to set against the outgoing one: two grooves heard together unlocked cost
-/// ([`grooves_together`]). Where the opening drives, the same ride holds its drums back until the exit
-/// ([`Reach::Held`], [`HeldBack`]): its notes come up under the outgoing band, and its band arrives as that one
-/// leaves. The tight one ([`Reach::Tight`]) is the same hand-off over the last [`TIGHT_LEAD_MS`], where there is no
-/// room for a long one: a DJ who cannot lock two drummers swaps them at the end of a phrase.
-pub(super) fn filter_ride(p: &Pair) -> Vec<Move> {
-    [Reach::Long, Reach::Held, Reach::Tight].into_iter().filter_map(|reach| ride(p, reach)).collect()
-}
-
-/// How far a ride reaches back under the outgoing song.
-#[derive(Clone, Copy, PartialEq)]
-enum Reach {
-    Long,
-    /// As long, the incoming drums held until the exit.
-    Held,
-    Tight,
-}
-
-impl Reach {
-    /// Bars of lead at most, and the most to start on a new outgoing section, of `bar` ms each. A tight ride takes the
-    /// whole bars nearest [`TIGHT_LEAD_MS`].
-    fn bars(self, bar: f64) -> (f64, f64) {
-        match self {
-            Reach::Long | Reach::Held => (RIDE_BARS, RIDE_SECTION_BARS),
-            Reach::Tight => {
-                let bars = (TIGHT_LEAD_MS / bar).round().clamp(1.0, TIGHT_MAX_BARS);
-                (bars, bars)
-            }
-        }
-    }
-
-    /// The lead's length, ms: the least and the most.
-    fn span_ms(self) -> (f64, f64) {
-        match self {
-            Reach::Long | Reach::Held => (RIDE_MIN_MS, RIDE_MAX_MS),
-            Reach::Tight => (TIGHT_MIN_MS, TIGHT_MAX_MS),
-        }
-    }
-
-    /// Bars of outro the outgoing song plays out after it leaves, at most.
-    fn tail_bars(self) -> f64 {
-        match self {
-            Reach::Long | Reach::Held => RIDE_TAIL_BARS,
-            Reach::Tight => 1.0,
-        }
-    }
-
-    /// The most of the incoming opening left out for its arrival to land on the exit, ms: a tight ride plays an
-    /// opening whole unless it is about as long as the lead.
-    fn skip_ms(self, bar: f64) -> f64 {
-        match self {
-            Reach::Long | Reach::Held => MAX_SKIP_MS as f64,
-            Reach::Tight => bar.min(MAX_SKIP_MS as f64),
-        }
-    }
-}
-
-/// Even when no words were timed, a sustained foreground part can be
-/// a singer. One bright hit or a quiet backing part isn't enough.
-fn drum_limit(b: &TrackAnalysis) -> Option<f64> {
-    if b.vocal_end_ms > 0 {
-        return Some(b.vocal_start_ms as f64);
-    }
-    b.intro_bars.windows(2)
-        .find(|bars| bars.iter().all(|bar| bar.voice >= 0.75 && bar.level_db >= EFFECT_SOURCE_DB))
-        .map(|bars| bars[0].start_ms as f64)
-}
-
-fn ride(p: &Pair, reach: Reach) -> Option<Move> {
-    let (a, b, s) = (p.a, p.b?, p.s);
-    if !s.filter_effects {
-        return None;
-    }
-    let (beat, on_grid) = beat_of(a)?;
-    let bar = bar_beats(a) as f64 * beat;
-    let (tight, held) = (reach == Reach::Tight, reach == Reach::Held);
-    let ((bars, section_bars), (mut min_ms, max_ms)) = (reach.bars(bar), reach.span_ms());
-    let (music, _) = entry(Some(b), p.room.in_dur);
-    let arrival = [(b.drop_ms, "its drop"), (b.intro_end_ms, "the end of its intro")].into_iter().find(|&(t, _)| t as f64 > music);
-    // A quiet pickup has little beat to line up. Let it run its full
-    // length so the first strong bar lands exactly as the old one leaves.
-    let pickup = arrival.is_some_and(|(t, _)| !tight && (TIGHT_MAX_MS..=max_ms).contains(&(t as f64 - music))
-        && bridge::pickup_rise(b, music as i64, t).is_some_and(|db| db >= DROP_DB));
-    if pickup {
-        min_ms = TIGHT_MAX_MS;
-    }
-    // The separator also takes the consonants out of a voice. Let the instrumental lead
-    // finish a bar early when that gives us the first line intact.
-    let first = if held { drum_limit(b) } else { None };
-    if first.is_some_and(|t| t - music < min_ms + bar) {
-        min_ms = (min_ms - bar).max(TIGHT_MAX_MS);
-    }
-    let ending = Ending::of(a, p.room.out_dur);
-    // A quick hand-off needs the band still playing in every bar it works on, not only on the whole.
-    let playing = |x: f64| if tight { sounding(a, x - min_ms, x) } else { alive(a, x - min_ms, x) };
-    let mut x = leave(a, p.room.out_dur, beat, 0.0, 0.0, |x| x - min_ms >= a.silence_start_ms as f64 && x + beat <= p.room.out_dur as f64 && playing(x))?;
-    // A reverb crossing needs three beats of tail. A quiet pickup
-    // already plays under the last word. Leave its first hit until
-    // the word ends, even in an incomplete final bar.
-    if pickup && x.word {
-        x.at = x.at.max(a.vocal_end_ms.min(p.room.out_dur - MIN_FADE_MS) as f64);
-    }
-    // Leave one beat between the two lines to allow for pickups and the word detector's resolution.
-    let room = |bars: f64| (bars * bar).min(max_ms).min(p.room.max_len as f64 - bar).min(x.at - a.silence_start_ms as f64);
-    let voices = |from: f64| {
-        let room = match (a.vocal_end_ms > 0, b.vocal_end_ms > 0) {
-            (true, true) => b.vocal_start_ms as f64 - from - beat + (x.at - vocal_release(a) as f64),
-            _ => f64::MAX,
-        };
-        first.map_or(room, |t| room.min(t - from))
-    };
-    let whole = |ms: f64| (ms / bar).floor() * bar;
-    // The ride starts where a new section of the outgoing song does, as it moves into it, when one starts from
-    // [`RIDE_PHRASE_BARS`] short of the `most` a ride takes to `upto` before the exit and `fits`: the longest such
-    // lead; else `most` itself.
-    let phrases: Vec<f64> = phrase::sections(&a.outro_bars, false).into_iter().map(|i| x.at - a.outro_bars[i].start_ms as f64).collect();
-    let phrased = |most: f64, upto: f64, fits: &dyn Fn(f64) -> bool| {
-        let near = |l: f64| l >= min_ms.max(most - RIDE_PHRASE_BARS * bar - 0.5 * beat) && l <= upto.max(most) + 0.5 * beat;
-        phrases.iter().copied().filter(|&l| near(l) && fits(l)).fold(None, |m: Option<f64>, l| Some(m.map_or(l, |m| m.max(l)))).unwrap_or(most)
-    };
-    // Where the incoming song arrives (its drop, else the end of its intro) lands on the exit, the song started that
-    // far before it, when its opening holds the lead with no more than the skip cap of it left out.
-    let landed = arrival.and_then(|(t, what)| {
-        let t = t as f64;
-        let fits = |lead: f64| t - lead - music <= reach.skip_ms(bar) && !sings_before(b, (t - lead).round()) && voices(t - lead) >= lead;
-        if pickup && t - music <= room(section_bars) && fits(t - music) {
-            return Some((music, t - music, what));
-        }
-        let lead = phrased(whole(room(bars).min(t - music)), room(section_bars).min(t - music), &fits);
-        // A lead on a section may be up to half a beat more than the song has before it arrives: it starts at its top.
-        (lead >= min_ms && fits(lead)).then_some(((t - lead).max(0.0), lead, what))
-    });
-    let (from, lead, lands) = match landed {
-        Some((from, lead, what)) => (from, lead, Some(what)),
-        None => (music, phrased(whole(room(bars).min(voices(music))), room(section_bars).min(voices(music)), &|l| l <= voices(music)), None),
-    };
-    if lead < min_ms || (p.room.in_dur as f64) - from < 2.0 * lead {
-        return None;
-    }
-    // The outro after the exit, played out: to the end of the music, a beat to two bars.
-    let tail_bars = if pickup && landed.is_some() { 1.0 } else { reach.tail_bars() };
-    let outro = (ending.music_end - x.at).clamp(beat, tail_bars * bar).min(p.room.out_dur as f64 - x.at);
-    // A section marker may still be in the quiet pickup. Start that
-    // pickup earlier by whole outgoing bars so the band arrives near
-    // the exchange. Keep explicit drops, the cue and both lines intact.
-    let rise = if landed.is_some() && b.drop_ms as f64 <= music && !tight {
-        let limit = room(bars).min(voices(from)).min(p.room.max_len as f64 - outro);
-        let at = from + lead;
-        bar_at(&b.intro_bars, at).filter(|x| x.level_db <= EFFECT_SOURCE_DB).and_then(|pickup| {
-            let loud = b.intro_bars.iter().find(|y| y.start_ms as f64 > at && y.level_db >= EFFECT_SOURCE_DB && y.level_db - pickup.level_db >= DROP_DB)?;
-            let target = loud.start_ms as f64 - from;
-            // Allow one more bar if the outgoing band itself fades
-            // before the exit. The vocal and duration limits still apply.
-            let fading = bar_at(&a.outro_bars, x.at - beat).is_some_and(|b| b.level_db < LOUD_DB);
-            let longer = lead + whole((target + bar * if fading { 1.5 } else { 0.5 }).min(limit) - lead);
-            (longer > lead && (longer - target).abs() <= bar && (p.room.in_dur as f64) - from >= 2.0 * longer).then_some(longer)
-        })
-    } else {
-        None
-    };
-    let (lead, lands) = rise.map_or((lead, lands), |len| (len, Some("the rise out of its intro")));
-    // A long ride can put the incoming kick anywhere in the outgoing
-    // bar. Keep an existing drop/section cue. Otherwise shorten the lead
-    // to the preceding downbeat, never skipping any more of either song.
-    let landing = from + lead;
-    let outgoing_kick = bar_at(&a.outro_bars, x.at - beat).is_some_and(kick);
-    let downbeat = beat_of(b).filter(|&(_, grid)| grid && on_grid && s.bass_swap && outgoing_kick && !x.word && !p.by_beats).and_then(|(next, _)| {
-        let grid = Bars::entering(b, next).before(landing + 1.0);
-        let old = attack(&a.outro_beats, x.at)?;
-        let new = attack(&b.intro_beats, grid)?;
-        // Keep the outgoing exit fixed, adjusting the length of the lead
-        // for the two attacks' offsets from their predicted positions.
-        let at = new - (old - x.at);
-        let keeps_cue = (grid - landing).abs() <= 2.0 || lands.is_none();
-        (keeps_cue && at - from >= min_ms && at <= landing + 1.0
-            && in_grid((a.outro_grid_from_ms, a.outro_grid_to_ms), x.at - beat, x.at, beat)
-            && in_grid((b.intro_grid_from_ms, b.intro_grid_to_ms), at - next, at + next, next)
-            && bar_at(&b.intro_bars, at + 0.5 * next).is_some_and(kick)).then_some((at, next))
-    });
-    let lead = downbeat.map_or(lead, |(at, _)| (at - from).min(lead));
-    let start = x.at - lead;
-    let kicks = downbeat.is_some() || (s.bass_swap && outgoing_kick
-        && mean_over(&b.intro_bars, from + lead - bar, from + lead + bar, |x| if kick(x) { 1.0 } else { 0.0 }).is_some_and(|k| k >= 0.5));
-    // The lead reserves one bar for the exit. A long tail may use a
-    // second bar only if the chosen phrase left room for it.
-    let dur = (lead + outro).min(p.room.max_len as f64);
-    let mut m = blank(TransitionKind::FilterRide, start.round() as i64, from.round() as i64, dur.round() as i64, String::new());
-    let ms = |t: f64| t.round() as i64;
-    // Over the outgoing voice the incoming one stays thinner, longer.
-    let over_voice = sings_after(a, start);
-    let from = if kicks { HANDOFF_IN_HZ } else if over_voice { RIDE_IN_SUNG_HZ } else { RIDE_IN_HZ };
-    // Thin and low at first, so its groove is heard against the outgoing one only in the last bars: the fader on a
-    // sine-squared curve, the high-pass opening as its beat arrives (its first bar with a kick, in the lead's middle
-    // half), else over the second half.
-    let start_in = m.in_start_ms as f64;
-    let beat_in = b.intro_bars.iter().filter(|x| kick(x)).map(|x| x.start_ms as f64 - start_in).find(|&d| d >= -0.5 * bar);
-    let opens = beat_in.filter(|&d| d >= 0.25 * lead && d <= 0.75 * lead).unwrap_or((0.5 * lead / bar).floor() * bar);
-    // Across a tempo gap the two kick trains line up only once. Give the
-    // new one the whole downbeat and close the old hats over the next beat.
-    let (len, swap, open, close) = if let Some((_, next)) = downbeat {
-        let len = 0.75 * beat.min(next);
-        (len, lead - len, lead - 0.25 * next, (lead + next).min(dur))
-    } else {
-        let len = bar.min(2.0 * (dur - lead));
-        (len, (lead - 0.5 * len).max(0.0), lead, dur)
-    };
-    m.in_high_pass = Some(Sweep { start_ms: ms(opens.min(open)), end_ms: ms(open), from_hz: from, to_hz: OPEN_HP_HZ });
-    (m.in_fade_start_ms, m.in_fade_end_ms) = (0, ms(lead));
-    m.fade_curve = FadeCurve::SineSquared;
-    if s.bass_swap {
-        m.bass_swap = Some(BassSwap { at_ms: ms(swap), len_ms: ms(swap + len) - ms(swap), cut_hz: RIDE_SWAP_HZ });
-    }
-    m.low_pass = Some(Sweep { start_ms: ms(lead), end_ms: ms(close), from_hz: SWEEP_FROM_HZ, to_hz: RIDE_OUT_TO_HZ });
-    (m.out_fade_start_ms, m.out_fade_end_ms) = (ms(lead - bar), ms(dur));
-    m.in_gain_db = loudness_trim(Some(a), Some(b), s);
-    if held {
-        // The drums come in at the exit: on the incoming song's own beat nearest it where one was measured, a moment
-        // ahead so the hit is whole.
-        let exit = start_in + lead;
-        let near = beat_of(b).map_or(0.0, |(next, _)| 0.5 * next);
-        let beats = b.intro_beats.iter().filter(|x| x.sure).map(|x| x.at_ms as f64)
-            .filter(|&t| (t - exit).abs() <= near && !sings_before(b, t));
-        let on_beat = beats.min_by(|x, y| (x - exit).abs().total_cmp(&(y - exit).abs()));
-        let at = on_beat.map_or(lead, |t| t - start_in - DRUMS_AHEAD_MS);
-        let at = first.map_or(at, |t| at.min(t - start_in - DRUMS_AHEAD_MS));
-        m.held_back = Some(HeldBack { part: Part::Drums, from_ms: 0, at_ms: ms(at), db: DRUMS_HELD_DB });
-    }
-    let what = match (downbeat, kicks, tight) {
-        (Some(_), _, _) => "downbeat bass hand-off",
-        (_, true, _) => "bass hand-off",
-        (_, _, true) => "tight filter ride",
-        _ => "filter ride",
-    };
-    let place = if x.word { ", off its last word" } else if x.on_line { ", on the outro phrase" } else { "" };
-    let landing = lands.map_or(String::new(), |what| format!(", {what} on the exit"));
-    m.reason = format!("{what} over {:.0} bars{place}{landing}{}", lead / bar, tail(p.why_not));
-    // Notes in clashing keys are not blended for bars: the incoming song plays in a key that fits and glides back to
-    // its own after, where it can. Where it cannot, its drums are not held: what the hold leaves is all notes.
-    if let Some(st) = key_shift(a, b).filter(|_| !tight && s.keep_pitch) {
-        in_key(&mut m, st, b, p.room.in_dur, p.s.style);
-    }
-    if held && m.in_key.is_none() && camelot_dist(a, b).is_some_and(|d| d >= KEY_CLASH) {
-        return None;
-    }
-    let worth = if kicks { HANDOFF_WORTH } else { RIDE_WORTH } + RIDE_LENGTH_WORTH * lead / 1000.0 + if lands.is_some() { RIDE_LANDING_WORTH } else { 0.0 };
-    Some(Move { plan: m, worth: worth - if on_grid { 0.0 } else { OFF_GRID_COST } })
-}
-
-/// Decide on the final faders. Opening a quiet pickup sooner or carrying the ending on
-/// under it can change which drummer is louder and whether the hold helps at all.
-pub(super) fn score_grooves(m: &mut Move, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
-    let (held, whole) = groove_times(&m.plan, a, b);
-    if m.plan.held_back.is_none() {
-        return whole;
-    }
-    if whole - held < DRUMS_HELD_MIN_S {
-        m.plan.held_back = None;
-        return whole;
-    }
-    m.plan.reason += ", incoming drums held to the handoff";
-    m.worth += DRUMS_HELD_WORTH;
-    held
-}
-
-/// A ride's lead under the outgoing song: up to eight bars (twelve to start on a section), within 8 to 20 s.
-const RIDE_BARS: f64 = 8.0;
-const RIDE_MAX_MS: f64 = 20_000.0;
-const RIDE_MIN_MS: f64 = 8_000.0;
-/// The floor a held drum hit is taken to ([`HeldBack`]).
-const DRUMS_HELD_DB: f32 = -24.0;
-/// What the hold takes off the opening's beat as it is heard: on 36 library songs its hits fell 12 dB (the middle
-/// half 10 to 13) for 4 dB of level.
-const DRUMS_HELD_BEAT_DB: f64 = -12.0;
-/// The drums come in this long before the beat they come in on, its attack with them.
-const DRUMS_AHEAD_MS: f64 = 15.0;
-/// The hold against the same ride without it: for it where it takes this long of two grooves together away, against
-/// it where the opening has no beat in the way. A song whole is better than one held for nothing.
-const DRUMS_HELD_WORTH: f64 = 0.05;
-const DRUMS_HELD_MIN_S: f64 = 1.0;
-/// A tight ride's lead: the whole bars nearest 4 s (two at 120 BPM), four at most, within 2.5 to 6 s.
-const TIGHT_LEAD_MS: f64 = 4_000.0;
-const TIGHT_MAX_BARS: f64 = 4.0;
-const TIGHT_MAX_MS: f64 = 6_000.0;
-const TIGHT_MIN_MS: f64 = 2_500.0;
-/// Bars a ride may be shorter than its room to start on a new outgoing section, and the most it may take to.
-const RIDE_PHRASE_BARS: f64 = 2.0;
-const RIDE_SECTION_BARS: f64 = 12.0;
-/// Bars of outro the outgoing song plays out after a long ride leaves, at most.
-const RIDE_TAIL_BARS: f64 = 2.0;
-/// Per second of lead: the longer two songs ride together, the more it sounds like one set.
-const RIDE_LENGTH_WORTH: f64 = 0.05;
-/// The incoming song arriving (its drop, the end of its intro) as the outgoing one leaves.
-const RIDE_LANDING_WORTH: f64 = 0.3;
-/// Where the outgoing low-pass closes, two octaves over the swap's cut: lower, what is left between the two is a lone
-/// band, heard as a tone.
-const RIDE_OUT_TO_HZ: f32 = 800.0;
-const RIDE_IN_HZ: f32 = 1_200.0;
-/// The incoming high-pass under the outgoing voice: the incoming song kept thinner, longer.
-const RIDE_IN_SUNG_HZ: f32 = 2_400.0;
-const HANDOFF_IN_HZ: f32 = 900.0;
 /// A high-pass this low has opened.
 const OPEN_HP_HZ: f32 = 20.0;
-const RIDE_SWAP_HZ: f32 = 200.0;
 
 /// Melt, Smooth's filter ride (automix-software.md B6, softened): over the outgoing song's last bars it darkens
 /// slowly through a low-pass while the incoming song comes up thin through a high-pass that opens, the lows changing
@@ -1674,14 +1404,8 @@ pub(super) fn lead_at(song: &TrackAnalysis, bars: &[BarProfile], at: f64) -> boo
 /// are compared already, so the same pair counts the same with it on or off. While the incoming drums are held
 /// ([`HeldBack`]) its beat is [`DRUMS_HELD_BEAT_DB`] down, and counts where it is still near the outgoing one.
 pub(super) fn grooves_together(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> f64 {
-    groove_times(m, a, b).0
-}
-
-/// Seconds together as planned and with the full incoming beat. Use the same
-/// clocks and faders for both, including when a hold brings the beats closer.
-fn groove_times(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> (f64, f64) {
     if m.kind.beat_matched() || m.kind == TransitionKind::LoopRamp {
-        return (0.0, 0.0);
+        return 0.0;
     }
     let gains = fader_gains(m, 0.0, 0.0);
     let groove = |bars: &[BarProfile], at: f64, gain: f64| {
@@ -1690,26 +1414,19 @@ fn groove_times(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> (f6
     };
     let end = m.out_heard_until_ms().min(m.duration_ms as f64);
     let mut t = m.in_heard_ms() as f64;
-    let (mut planned, mut whole) = (0.0, 0.0);
+    let mut both = 0.0;
     while t < end {
         let step = (end - t).min(GROOVE_STEP_MS);
         let mid = t + 0.5 * step;
         let (out, inc) = gains(mid);
         let old = groove(&a.outro_bars, m.out_start_ms as f64 + m.out_heard_ms(mid), out);
         let new = groove(&b.intro_bars, m.in_start_ms as f64 + m.in_song_ms(mid), inc);
-        if let Some((old, new)) = old.zip(new) {
-            let near = |db: f64| db >= AUDIBLE_DB as f64 && (old - db).abs() <= GROOVE_NEAR_DB;
-            let held = m.held_back.is_some_and(|d| d.part == Part::Drums && mid < d.at_ms as f64);
-            if near(new) {
-                whole += step;
-            }
-            if near(if held { new + DRUMS_HELD_BEAT_DB } else { new }) {
-                planned += step;
-            }
+        if old.zip(new).is_some_and(|(old, new)| (old - new).abs() <= GROOVE_NEAR_DB) {
+            both += step;
         }
         t += step;
     }
-    (planned / 1000.0, whole / 1000.0)
+    both / 1000.0
 }
 
 const GROOVE_NEAR_DB: f64 = 9.0;
@@ -1811,7 +1528,7 @@ pub(super) fn last_line(p: &Pair) -> Option<Move> {
     let at = a.vocal_end_ms.min(end - dur);
     let mut plan = blank(TransitionKind::MixRampFade, at, start, dur, "one beat off the last line".into());
     plan.in_gain_db = loudness_trim(Some(a), Some(b), p.s);
-    Some(Move { plan, worth: HANDOFF_WORTH })
+    Some(Move { plan, worth: LAST_LINE_WORTH })
 }
 
 /// A song that stops cold ([`on_its_stop`]) as a move: the radio's and the rock DJ's answer, end to end. It may also
