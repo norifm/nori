@@ -11,6 +11,25 @@ function changed(held: QueueSong[], { start, end, rows, order }: Change) {
   return all.map((row, at) => (row.index === order[at] ? row : { ...row, index: order[at] }));
 }
 
+/** `read` with one call under way at a time. Those made meanwhile share the one after it, which sees all that
+ * changed before they were made: a page still reading the queue would be sent all of it again for each. */
+export function oneAtATime(read: () => Promise<void>): () => Promise<void> {
+  let under: Promise<void> | undefined;
+  let next: Promise<void> | undefined;
+  const start = () => (under = read().finally(() => (under = undefined)));
+  const again = () => {
+    next = undefined;
+    return start();
+  };
+  return () => {
+    // Between the two, the next one is still to start.
+    if (next) return next;
+    if (!under) return start();
+    // Whether the one under way failed is for those who asked for it.
+    return (next = under.then(again, again));
+  };
+}
+
 /** What the page draws from the worker's playback reports. */
 export class PlaybackReads {
   private asked = 0;

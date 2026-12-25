@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PlaybackReads } from "../src/state/playback.ts";
+import { oneAtATime, PlaybackReads } from "../src/state/playback.ts";
 
 const rows = [
   { index: 2, id: "a", source: "other", title: "Another source" },
@@ -89,4 +89,48 @@ test("a changed queue brings only its new rows, over the ones held when it was a
   assert.equal(cut.now.queue.length, 2);
   // Rows of an older library are not built on.
   assert.equal(await reads.read(1, async () => report(change)), undefined);
+});
+
+test("reads asked for during one share the next, which starts after it and sees the last change", async () => {
+  const under = [];
+  const answers = [];
+  let queue = 0;
+  let shown;
+  const refresh = oneAtATime(async () => {
+    const answer = Promise.withResolvers();
+    answers.push(answer);
+    under.push(queue);
+    const read = queue;
+    await answer.promise;
+    shown = read;
+  });
+  const first = refresh();
+  // One asked for the moment the first is in, before the next starts, is not a third.
+  const between = first.then(() => refresh());
+  const later = [];
+  for (queue = 1; queue < 8; queue++) later.push(refresh());
+  queue = 8;
+  later.push(refresh());
+  assert.deepEqual(under, [0], "one at a time");
+  answers[0].resolve();
+  await first;
+  assert.equal(shown, 0, "the first shows without waiting for the next");
+  await new Promise(setImmediate);
+  assert.deepEqual(under, [0, 8]);
+  answers[1].resolve();
+  await Promise.all([...later, between]);
+  assert.equal(shown, 8);
+
+  // One that fails fails those who asked for it, and no later one.
+  const fails = refresh();
+  const next = refresh();
+  answers[2].reject(new Error("the worker stopped"));
+  await assert.rejects(fails);
+  await new Promise(setImmediate);
+  answers[3].resolve();
+  await next;
+  const last = refresh();
+  answers[4].resolve();
+  await last;
+  assert.equal(under.length, 5);
 });
