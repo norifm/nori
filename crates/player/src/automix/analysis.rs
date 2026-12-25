@@ -11,7 +11,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::loudness::Meter;
-use super::{detection, vocal};
+use super::{lead, vocal};
 use crate::types::Edge;
 
 pub(crate) const TARGET_RATE: f64 = 22050.0;
@@ -82,7 +82,8 @@ pub struct Features {
     pub voice_loudness: Vec<f32>,
     /// The lead lacks the pitch and timbre changes expected of singing.
     pub instrumental: bool,
-    pub(super) estimates: detection::Estimates,
+    /// What the rhythm model heard at the ends ([`super::finish_read`]).
+    pub(super) lead: Option<lead::Lead>,
     /// The frame's spectrum in [`EDGE_HZ`]'s eight bands, in [`Features::band_db`] steps: its timbre.
     pub timbre: Vec<[u8; EDGE_BANDS]>,
     /// The file's first and last [`EDGE_FRAMES`] whole frames (about 200 ms); None for a shorter file.
@@ -166,15 +167,12 @@ impl Features {
 
     /// The song's vocal activity curve, as stored.
     pub fn voice_curve(&self) -> vocal::VocalCurve {
-        let mut curve = vocal::VocalCurve::from_raw(&self.voice, &self.voice_loudness, self.fps, self.t0);
-        self.estimates.color_voice(&mut curve);
-        curve
+        vocal::VocalCurve::from_raw(&self.voice, &self.voice_loudness, self.fps, self.t0)
     }
 }
 
 pub struct Analyzer {
     onsets_only: bool,
-    detector: Option<detection::Input>,
     rate: f64,
     dec: usize,
     sr: f64,
@@ -334,7 +332,6 @@ impl Analyzer {
         let blocks = (expected_ms / 100) as usize + 4;
         Analyzer {
             onsets_only,
-            detector: if onsets_only { None } else { detection::Input::new(sr, n, hop, frames) },
             rate,
             dec,
             sr,
@@ -406,7 +403,7 @@ impl Analyzer {
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
                 instrumental: false,
-                estimates: detection::Estimates::default(),
+                lead: None,
                 head: None,
                 tail: None,
             },
@@ -679,11 +676,6 @@ impl Analyzer {
         self.f.low_power.push(low * self.pow_norm);
         self.f.vocal.push(vocal / (total + 1e-12));
         self.f.centroid.push((fsum / (total as f64 + 1e-9)) as f32);
-        if self.hops % 2 == 1 {
-            if let Some(detector) = &mut self.detector {
-                detector.frame(bp);
-            }
-        }
 
         if self.hops.is_multiple_of(CHROMA_EVERY) {
             if self.hops == 0 {
@@ -770,15 +762,12 @@ impl Analyzer {
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
                 instrumental: false,
-                estimates: detection::Estimates::default(),
+                lead: None,
                 head: None,
                 tail: None,
             },
         );
         f.instrumental = self.voice.instrumental();
-        if let Some(detector) = &mut self.detector {
-            f.estimates = detector.take();
-        }
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
         f.duration_s = self.samples as f64 / self.rate;

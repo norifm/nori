@@ -516,7 +516,7 @@ fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
         voice,
         voice_loudness: Vec::new(),
         instrumental: false,
-        estimates: detection::Estimates::default(),
+        lead: None,
         head: None,
         tail: None,
     }

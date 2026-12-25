@@ -1,18 +1,18 @@
-//! Each end records which grid it holds so a later scan can keep the
-//! second pass's work with [`carry`]. Only the reader requires `neural-beats`.
+//! What the rhythm model reads at a song's ends, and how it joins what was measured there. Each end records whose grid it
+//! holds. Only the reader requires `neural-beats`.
 
-use crate::types::{BarProfile, Beat, Edge, TrackAnalysis};
+use crate::types::{Beat, Edge, TrackAnalysis};
 
 use super::plan::{MIN_BPM_CONFIDENCE, MIN_STABILITY};
 
 /// Whether this build carries the model's runtime (the `neural-beats` feature).
 pub const AVAILABLE: bool = cfg!(feature = "neural-beats");
 
-/// The first pass measured this grid. The optional reader has yet to check it.
+/// Measured from the sound: the rhythm model has yet to read this end.
 pub(crate) const GRID_CLASSICAL: i32 = 0;
-/// The reader checked this end and kept the first pass's grid.
+/// The model read this end and the measured grid was kept.
 pub const GRID_CHECKED: i32 = 1;
-/// The second pass supplied the grid.
+/// The model's grid.
 pub const GRID_NEURAL: i32 = 2;
 
 /// Covers the tempo curve and up to 16-bar phrases. Two runs of the rhythm model read 58 seconds.
@@ -297,52 +297,11 @@ fn hear_voice(row: &mut TrackAnalysis, end: MixEnd, voice: &Parts) {
     }
 }
 
-/// Bars counted in two joined into the bars of four the model hears, from its downbeats. A lone half at either side
-/// stays as it is.
-fn join_halves(bars: &mut Vec<BarProfile>, beats: &[Beat]) {
-    let downs: Vec<usize> = beats.iter().enumerate().filter(|(_, b)| b.downbeat).map(|(i, _)| i).collect();
-    let fours = downs.windows(2).filter(|w| w[1] - w[0] == 4).count();
-    if bars.len() < 4 || downs.len() < 4 || 10 * fours < 7 * (downs.len() - 1) {
-        return;
-    }
-    let half = (bars[bars.len() - 1].start_ms - bars[0].start_ms) as f64 / (bars.len() - 1) as f64;
-    let four = (beats[downs[downs.len() - 1]].at_ms - beats[downs[0]].at_ms) as f64 / (downs.len() - 1) as f64;
-    if !(1.8..=2.2).contains(&(four / half)) {
-        return;
-    }
-    let near = |bar: &BarProfile| downs.iter().any(|&i| (beats[i].at_ms - bar.start_ms).abs() as f64 <= 0.25 * half);
-    let on = |odd: usize| bars.iter().skip(odd).step_by(2).filter(|b| near(b)).count();
-    let odd = usize::from(on(1) > on(0));
-    let mean = |a: f32, b: f32| 0.5 * (a + b);
-    let level = |a: f32, b: f32| 10.0 * mean(10f32.powf(a / 10.0), 10f32.powf(b / 10.0)).log10();
-    let joined = bars[odd..].chunks(2).map(|pair| match pair {
-        [a, b] => BarProfile {
-            start_ms: a.start_ms,
-            level_db: level(a.level_db, b.level_db),
-            low_db: level(a.low_db, b.low_db),
-            pulse: mean(a.pulse, b.pulse),
-            voice: mean(a.voice, b.voice),
-            change: a.change,
-            repeat1: None,
-            repeat4: a.repeat8.zip(b.repeat8).map(|(a, b)| mean(a, b)),
-            repeat8: None,
-        },
-        half => half[0],
-    });
-    *bars = bars[..odd].iter().copied().chain(joined).collect();
-}
-
-/// Update one end after the optional read. Keep reliable attacks and bar alignment
-/// from the full scan when the cut agrees. Mark the end checked even without a
+/// Puts what the model read of one end into the row measured by it ([`super::finish_read`]). Keep reliable attacks and bar
+/// alignment from the full scan when the cut agrees. Mark the end checked even without a
 /// usable grid. Returns whether the new grid was adopted.
-pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
+pub(super) fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
     let partial = row.silence_end_ms.saturating_sub(row.silence_start_ms) > READ_MS;
-    if row.beats_per_bar == 2 {
-        join_halves(match end {
-            MixEnd::Intro => &mut row.intro_bars,
-            MixEnd::Outro => &mut row.outro_bars,
-        }, &read.beats);
-    }
     hear_voice(row, end, &read.voice);
     let duration = row.duration_ms;
     let edge = match end {
@@ -415,62 +374,6 @@ pub fn merge(row: &mut TrackAnalysis, end: MixEnd, read: &EndRead) -> bool {
         (MixEnd::Outro, None) => row.outro_grid_source = row.outro_grid_source.max(GRID_CHECKED),
     }
     adopted.is_some()
-}
-
-/// Keeps the model's grids and marks from `old` in a fresh classical measurement of the same file (lengths within
-/// a second) under the same analysis version. A newer version measures everything again, the model's ends too.
-pub fn carry(old: &TrackAnalysis, fresh: &mut TrackAnalysis) {
-    if (old.duration_ms - fresh.duration_ms).abs() > 1000 || old.analysis_version < super::ANALYSIS_VERSION {
-        return;
-    }
-    if old.intro_grid_source == GRID_NEURAL {
-        (fresh.intro_bpm, fresh.intro_bpm_confidence, fresh.intro_beat_offset_ms, fresh.intro_stability, fresh.intro_downbeat_phase) =
-            (old.intro_bpm, old.intro_bpm_confidence, old.intro_beat_offset_ms, old.intro_stability, old.intro_downbeat_phase);
-        fresh.intro_beats_per_bar = old.intro_beats_per_bar;
-        (fresh.intro_grid_from_ms, fresh.intro_grid_to_ms) = (old.intro_grid_from_ms, old.intro_grid_to_ms);
-    }
-    if old.outro_grid_source == GRID_NEURAL {
-        (fresh.outro_bpm, fresh.outro_bpm_confidence, fresh.outro_beat_offset_ms, fresh.outro_stability, fresh.outro_downbeat_phase) =
-            (old.outro_bpm, old.outro_bpm_confidence, old.outro_beat_offset_ms, old.outro_stability, old.outro_downbeat_phase);
-        fresh.outro_beats_per_bar = old.outro_beats_per_bar;
-        (fresh.outro_grid_from_ms, fresh.outro_grid_to_ms) = (old.outro_grid_from_ms, old.outro_grid_to_ms);
-    }
-    fresh.intro_grid_source = fresh.intro_grid_source.max(old.intro_grid_source);
-    fresh.outro_grid_source = fresh.outro_grid_source.max(old.outro_grid_source);
-    // The beats of an end the model has read (and will not read again) are its.
-    if fresh.intro_grid_source >= GRID_CHECKED && !old.intro_beats.is_empty() {
-        fresh.intro_beats = old.intro_beats.clone();
-    }
-    if fresh.outro_grid_source >= GRID_CHECKED && !old.outro_beats.is_empty() {
-        fresh.outro_beats = old.outro_beats.clone();
-    }
-    if old.intro_grid_source >= GRID_CHECKED {
-        (fresh.intro_end_ms, fresh.drop_ms, fresh.vocal_start_ms) = (old.intro_end_ms, old.drop_ms, old.vocal_start_ms);
-    }
-    if old.outro_grid_source >= GRID_CHECKED {
-        (fresh.outro_start_ms, fresh.last_drop_ms, fresh.vocal_end_ms) = (old.outro_start_ms, old.last_drop_ms, old.vocal_end_ms);
-    }
-    for (fresh, old, read) in [
-        (&mut fresh.head, &old.head, old.intro_grid_source >= GRID_CHECKED),
-        (&mut fresh.tail, &old.tail, old.outro_grid_source >= GRID_CHECKED),
-    ] {
-        if let (Some(fresh), Some(old), true) = (fresh, old, read) {
-            // Measured again it can be a few steps longer or shorter.
-            let n = fresh.levels.len();
-            fresh.parts = (0..4).filter(|_| !old.part(0).is_empty()).flat_map(|k| { let part = old.part(k); (0..n).map(move |i| part[i.min(part.len() - 1)]) }).collect();
-        }
-    }
-    // So are the parts it found and the singing, on the bars that are still there.
-    for (fresh, old, read) in [
-        (&mut fresh.intro_bars, &old.intro_bars, old.intro_grid_source >= GRID_CHECKED),
-        (&mut fresh.outro_bars, &old.outro_bars, old.outro_grid_source >= GRID_CHECKED),
-    ] {
-        for bar in fresh.iter_mut().filter(|_| read) {
-            if let Ok(i) = old.binary_search_by_key(&bar.start_ms, |b| b.start_ms) {
-                (bar.change, bar.voice) = (old[i].change, old[i].voice);
-            }
-        }
-    }
 }
 
 /// Whether the model has yet to look at `end` of `row`.
@@ -832,6 +735,7 @@ fn read_window(model: &super::neural::RhythmModel, x: &[f32], rate: u32, end: Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::BarProfile;
 
     /// The cuts for a reader elsewhere are the song's own samples from where they say they start.
     #[test]
@@ -858,8 +762,7 @@ mod tests {
         EndRead { grid, ..EndRead::default() }
     }
 
-    /// The model's beats replace an end's when it read enough of them, and a fresh classical measurement of the same
-    /// file keeps them.
+    /// The model's beats replace an end's when it read enough of them.
     #[test]
     fn the_models_beats_are_kept() {
         let beats: Vec<Beat> = (0..12).map(|i| Beat { at_ms: 1_000 + 500 * i, downbeat: i % 4 == 0, sure: true }).collect();
@@ -867,9 +770,6 @@ mod tests {
         merge(&mut r, MixEnd::Intro, &EndRead { beats: beats.clone(), ..EndRead::default() });
         merge(&mut r, MixEnd::Outro, &EndRead { beats: beats[..4].to_vec(), ..EndRead::default() });
         assert_eq!((&r.intro_beats, r.outro_beats.is_empty()), (&beats, true), "too few beats change nothing");
-        let mut fresh = TrackAnalysis { intro_beats: vec![Beat::default()], ..row() };
-        carry(&r, &mut fresh);
-        assert_eq!(fresh.intro_beats, beats);
     }
 
     fn row() -> TrackAnalysis {
@@ -995,24 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn bars_counted_in_two_become_the_models_fours() {
-        let bars: Vec<BarProfile> = (0..9).map(|i| BarProfile { start_ms: 1_000 + 1_000 * i, level_db: if i < 5 { -10.0 } else { 0.0 }, pulse: (i % 2) as f32, repeat8: Some(0.5), ..BarProfile::default() }).collect();
-        // Fours from the second half on.
-        let beats: Vec<Beat> = (0..18).map(|i| Beat { at_ms: 1_000 + 500 * i, downbeat: i % 4 == 2, sure: true }).collect();
-        let mut row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, beats_per_bar: 2, intro_bars: bars.clone(), ..TrackAnalysis::default() };
-        merge(&mut row, MixEnd::Intro, &EndRead { beats: beats.clone(), ..EndRead::default() });
-        assert_eq!(row.intro_bars.iter().map(|b| b.start_ms).collect::<Vec<_>>(), [1_000, 2_000, 4_000, 6_000, 8_000]);
-        assert_eq!(row.intro_bars[1..].iter().map(|b| b.level_db.round()).collect::<Vec<_>>(), [-10.0, -10.0, 0.0, 0.0]);
-        assert_eq!((row.intro_bars[1].pulse, row.intro_bars[1].repeat4), (0.5, Some(0.5)));
-        // Twos stay twos.
-        let mut row = TrackAnalysis { duration_ms: 200_000, silence_end_ms: 200_000, beats_per_bar: 2, intro_bars: bars.clone(), ..TrackAnalysis::default() };
-        merge(&mut row, MixEnd::Intro, &EndRead { beats: beats.iter().enumerate().map(|(i, b)| Beat { downbeat: i % 2 == 0, ..*b }).collect(), ..EndRead::default() });
-        assert_eq!(row.intro_bars.len(), bars.len());
-    }
-
-    /// Where the model heard a part begin is where the bars say the music changes, and only there. Beside its cut and past
-    /// it the bars keep what was measured, and a fresh measurement of the file keeps the model's.
-    #[test]
     fn the_models_parts_are_the_bars_changes() {
         let bars: Vec<_> = (0..20).map(|i| crate::types::BarProfile { start_ms: 1_000 + 2_000 * i, change: 0.5, ..Default::default() }).collect();
         let mut r = TrackAnalysis { intro_bars: bars.clone(), outro_bars: bars.clone(), intro_end_ms: 13_000, drop_ms: 29_000, ..row() };
@@ -1028,9 +910,6 @@ mod tests {
         assert_eq!((changes[7], changes[8], changes[9]), (0.02, 0.9, 0.02));
         assert_eq!(&changes[15..], &[0.5; 5], "not read");
         assert_eq!(r.outro_bars, bars);
-        let mut fresh = TrackAnalysis { intro_bars: bars, ..row() };
-        carry(&r, &mut fresh);
-        assert_eq!((fresh.intro_end_ms, &fresh.intro_bars), (17_000, &r.intro_bars));
     }
 
     #[test]
@@ -1085,9 +964,6 @@ mod tests {
         merge(&mut r, MixEnd::Outro, &read);
         assert_eq!(&r.outro_beats[..16], &read.beats);
         assert_eq!(&r.outro_beats[16..], &phrase(190_000));
-        let mut fresh = row();
-        carry(&r, &mut fresh);
-        assert_eq!(fresh.outro_beats, r.outro_beats);
     }
 
     #[test]
@@ -1122,33 +998,6 @@ mod tests {
         assert_eq!((kept.intro_bpm, kept.intro_grid_source), (120.0, GRID_CHECKED));
         // A settled bar needs nothing from the classical grid.
         assert_eq!(settle_bar(&TrackAnalysis { intro_bpm: 0.0, ..r }, MixEnd::Intro, EndGrid { other_phase: None, ..g }).map(|g| g.downbeat_phase), Some(3));
-    }
-
-    #[test]
-    fn remeasure_keeps_model_work() {
-        let mut old = row();
-        merge(&mut old, MixEnd::Intro, &grid_only(Some(EndGrid { bpm: 128.0, offset_ms: 50.0, confidence: 1.0, stability: 1.0, downbeat_phase: 1, beats_per_bar: 4, other_phase: None, anchor_ms: 0.0, span_ms: None })));
-        merge(&mut old, MixEnd::Outro, &grid_only(None));
-        old.intro_beats = vec![Beat::default(); 12];
-        let mut fresh = row();
-        carry(&old, &mut fresh);
-        assert_eq!((fresh.intro_bpm, fresh.intro_beat_offset_ms, fresh.intro_grid_source, fresh.intro_beats.len()), (128.0, 50.0, GRID_NEURAL, 12));
-        assert_eq!((fresh.outro_bpm, fresh.outro_grid_source), (101.0, GRID_CHECKED));
-        // An older analysis version is measured again whole: the model reads both ends again, beats and all.
-        let older = TrackAnalysis { analysis_version: super::super::ANALYSIS_VERSION - 1, ..old.clone() };
-        let mut fresh = row();
-        carry(&older, &mut fresh);
-        assert_eq!((fresh.intro_bpm, fresh.intro_grid_source, fresh.outro_grid_source, fresh.intro_beats.len()), (100.0, GRID_CLASSICAL, GRID_CLASSICAL, 0));
-        // Its grid's span is carried.
-        let mut spanned = row();
-        merge(&mut spanned, MixEnd::Outro, &grid_only(Some(EndGrid { bpm: 101.0, offset_ms: 0.0, confidence: 1.0, stability: 1.0, downbeat_phase: 0, beats_per_bar: 4, other_phase: None, anchor_ms: 0.0, span_ms: Some((170_000, 190_000)) })));
-        let mut fresh = row();
-        carry(&spanned, &mut fresh);
-        assert_eq!((fresh.outro_grid_from_ms, fresh.outro_grid_to_ms, fresh.outro_grid_source), (170_000, 190_000, GRID_NEURAL));
-        // Another file under the same id starts again.
-        let mut other = TrackAnalysis { duration_ms: 150_000, ..row() };
-        carry(&old, &mut other);
-        assert_eq!((other.intro_bpm, other.intro_grid_source, other.outro_grid_source), (100.0, GRID_CLASSICAL, GRID_CLASSICAL));
     }
 
     #[test]

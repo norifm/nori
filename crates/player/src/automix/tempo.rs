@@ -51,6 +51,11 @@ pub fn fold(reference: f64, bpm: f64) -> f64 {
     bpm * 2f64.powf(k)
 }
 
+/// How far `bpm` is from the tempo most songs are counted at, octaves.
+pub(super) fn unusual(bpm: f64) -> f64 {
+    (bpm / PRIOR_BPM).log2().abs()
+}
+
 /// Speed the incoming track must play at to lock to the outgoing one, after folding ×2/×½: `out / fold(out, in)`.
 /// 1.0 when either tempo is unknown.
 pub(crate) fn match_ratio(out_bpm: f64, in_bpm: f64) -> f64 {
@@ -101,7 +106,7 @@ pub fn estimate(onset: &[f32], fps: f64, t0: f64) -> Tempo {
     estimate_with(onset, fps, t0, None)
 }
 
-pub(super) fn estimate_with(onset: &[f32], fps: f64, t0: f64, guide: Option<super::detection::Pulse<'_>>) -> Tempo {
+pub(super) fn estimate_with(onset: &[f32], fps: f64, t0: f64, guide: Option<&super::lead::Lead>) -> Tempo {
     let n = onset.len();
     let tau_lo = ((fps * 60.0 / MAX_BPM).floor() as usize).max(1);
     let tau_hi = (fps * 60.0 / MIN_BPM).ceil() as usize;
@@ -188,17 +193,7 @@ pub(super) fn estimate_with(onset: &[f32], fps: f64, t0: f64, guide: Option<supe
     let std = (onset.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / n as f64).sqrt().max(1e-9);
     let norm: Vec<f32> = onset.iter().map(|v| (*v as f64 / std) as f32).collect();
     let local = gaussian_smooth(&norm, tau / 32.0);
-    // Let a reliable beat sequence distinguish a kick from an intervening
-    // hi-hat. Keep the finer measured onset positions for the grid fit.
-    let frames = if let Some(hint) = guide {
-        let guided: Vec<_> = local.iter().enumerate().map(|(i, v)| {
-            let accent = hint.accent(t0 + i as f64 / fps);
-            v * (1.0 + accent) + accent
-        }).collect();
-        track(&guided, tau)
-    } else {
-        track(&local, tau)
-    };
+    let frames = track(&local, tau);
     let beats: Vec<f64> = frames
         .iter()
         .map(|&b| {

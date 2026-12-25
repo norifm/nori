@@ -303,11 +303,10 @@ fn wheel_seeks_reach_the_phones_audio_and_keep_its_automix_on_the_desktop() {
     for (id, samples) in [("a", a), ("b", sine(44_100, 440.0, 30.0, 16_000.0))] {
         let mut analysis = nori_core::automix::analysis::Analyzer::new(44_100, 30_000);
         analysis.feed_interleaved(&samples, 2, |v| v as f32 / 32768.0);
-        phone.s.core.analysis_finish(&ItemKey::own(id), analysis).unwrap().expect("stored analysis");
+        let id = ItemKey::own(id);
+        let measured = phone.s.core.analysis_measure(&id, analysis).unwrap().expect("stored analysis");
         // A mix is shown once the rhythm model has read both ends. It has nothing to say about a sine.
-        for end in [MixEnd::Intro, MixEnd::Outro] {
-            phone.s.core.analysis_neural_store(&ItemKey::own(id), end, &EndRead::default()).unwrap();
-        }
+        phone.s.core.analysis_read(&id, measured, &Default::default(), &Default::default()).unwrap().expect("stored");
     }
     phone.s.engine.play_at(0, 0);
     phone.time.run(Duration::from_millis(1500));

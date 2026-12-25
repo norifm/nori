@@ -232,20 +232,22 @@ fn a_reader_elsewhere_is_handed_the_ends() {
     let row = rig.core.analysis_get(id.clone()).unwrap().expect("measured ahead");
     let ends = handed.lock().get(&id).cloned().expect("handed over");
     assert_eq!(ends.iter().map(|e| e.0).collect::<Vec<_>>(), [MixEnd::Intro, MixEnd::Outro]);
-    for (end, from, ms) in ends {
-        assert!(from >= 0 && ms > 5_000 && from + ms <= row.duration_ms + 100, "{end:?}: {ms} ms from {from} of {}", row.duration_ms);
-        let before = rig.analyses.news();
-        rig.analyses.end_read(&id, end, &EndRead::default());
-        assert_eq!(rig.analyses.news(), before + 1);
-        assert!(!needs_end(&rig.core.analysis_get(id.clone()).unwrap().unwrap(), end), "looked at");
+    for (end, from, ms) in &ends {
+        assert!(*from >= 0 && *ms > 5_000 && from + ms <= row.duration_ms + 100, "{end:?}: {ms} ms from {from} of {}", row.duration_ms);
     }
+    let read = |end| !needs_end(&rig.core.analysis_get(id.clone()).unwrap().unwrap(), end);
+    let before = rig.analyses.news();
+    rig.analyses.end_read(&id, MixEnd::Outro, EndRead::default());
+    assert_eq!((rig.analyses.news(), read(MixEnd::Outro)), (before, false), "one end tells nothing yet");
+    rig.analyses.end_read(&id, MixEnd::Intro, EndRead::default());
+    assert_eq!((rig.analyses.news(), read(MixEnd::Intro), read(MixEnd::Outro)), (before + 1, true, true));
 }
 
 /// A song measured while AutoMix was off, or whose reading was lost with the page, is listened to again for its ends; one
 /// that was read is not, nor any where the model cannot run.
 #[test]
 fn a_song_never_read_is_listened_to_again() {
-    use nori_core::automix::{beats::{EndRead, MixEnd}, store::AnalysisStream};
+    use nori_core::automix::{beats::EndRead, store::AnalysisStream};
     let rig = Rig::new("reader-again", &["a1"]);
     rig.analyses.read_ends_by(Box::new(|_, _| ()));
     let stored = |id: &str| {
@@ -253,17 +255,15 @@ fn a_song_never_read_is_listened_to_again() {
         let song: Vec<f32> = (0..60 * 22_050).map(|i| if i % 11_025 < 400 { 0.5 } else { 0.05 } * (i as f32 * 0.09).sin()).collect();
         stream.feed_f32(&song);
         let id = ItemKey::own(id);
-        rig.core.analysis_finish_whole(&id, stream, 60_000).unwrap().expect("measured");
-        id
+        let measured = rig.core.analysis_finish_whole(&id, stream, 60_000).unwrap().expect("measured");
+        (id, measured)
     };
     let listens = |id: &ItemKey| rig.analyses.measure_as_it_comes(id, None, false).is_some();
-    let id = stored("x1");
+    let (id, measured) = stored("x1");
     assert!(listens(&id));
-    for end in [MixEnd::Intro, MixEnd::Outro] {
-        rig.analyses.end_read(&id, end, &EndRead::default());
-    }
+    rig.core.analysis_read(&id, measured, &EndRead::default(), &EndRead::default()).unwrap().expect("stored");
     assert!(!listens(&id), "read");
-    let id = stored("x2");
+    let (id, _) = stored("x2");
     rig.analyses.reads_no_ends();
     assert!(!listens(&id), "nothing to read it");
 }

@@ -852,7 +852,7 @@ impl Nori {
         let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
-            o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, &read);
+            o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
         }
     }
 

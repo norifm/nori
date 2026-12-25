@@ -214,11 +214,12 @@ fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
     (edge(&v[..EDGE_FLOATS], head, head_bass, first, 0), edge(&v[EDGE_FLOATS..], tail, tail_bass, last, 1))
 }
 
-/// Stores a fresh classical analysis, keeping the Beat This! grids and "model has looked" marks of the stored row
-/// (`beats::carry`). Returns the row as stored.
-pub fn put_measured(c: &Connection, mut a: TrackAnalysis) -> rusqlite::Result<TrackAnalysis> {
-    if let Some(old) = get(c, &a.song_id)? {
-        super::beats::carry(&old, &mut a);
+/// Stores a fresh measurement and returns the row as stored: the one that was there, when the rhythm model has read the
+/// ends of the same file (lengths within a second) under this analysis version.
+pub fn put_measured(c: &Connection, a: TrackAnalysis) -> rusqlite::Result<TrackAnalysis> {
+    let read = |old: &TrackAnalysis| old.analysis_version >= ANALYSIS_VERSION && !super::beats::needs_model(old.intro_grid_source, old.outro_grid_source);
+    if let Some(old) = get(c, &a.song_id)?.filter(|old| read(old) && (old.duration_ms - a.duration_ms).abs() <= 1000) {
+        return Ok(old);
     }
     put(c, &a)?;
     Ok(a)
@@ -229,7 +230,7 @@ pub fn measure(song_id: &str, features: &crate::analysis::Features) -> (TrackAna
     (crate::finish(song_id, features).track, features.voice_curve())
 }
 
-/// Stores a measured song: its analysis (keeping the beat model's grids) and vocal curve.
+/// Stores a measured song: its analysis ([`put_measured`]) and vocal curve.
 pub fn put_finished(c: &Connection, track: TrackAnalysis, curve: &VocalCurve) -> rusqlite::Result<TrackAnalysis> {
     let song_id = track.song_id.clone();
     let stored = put_measured(c, track)?;

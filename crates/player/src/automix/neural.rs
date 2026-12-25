@@ -1,6 +1,7 @@
 //! The optional end reader. Nori's own rhythm model follows the beats and bars of the
 //! minute at either end of a song, where a mix may happen.
 
+mod counting;
 mod network;
 mod rhythm;
 
@@ -28,7 +29,7 @@ pub struct LogMel {
     hop: usize,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
-    filters: Bank<MELS>,
+    filters: Bank,
     norm: f32,
 }
 

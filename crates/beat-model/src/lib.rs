@@ -4,8 +4,6 @@
 //! not read is left out of the program.
 #![no_std]
 
-/// The first pass over a whole song.
-pub static FIRST_PASS: [u8; 240_856] = *include_bytes!("../nori.weights");
 /// The beats, bars, parts and singing at a song's ends.
 pub static ENDS: [u8; 9_593_264] = *include_bytes!("../tracker.weights");
 /// The singer told from the band.

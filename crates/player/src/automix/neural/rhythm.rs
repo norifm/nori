@@ -1,8 +1,8 @@
 //! Read beats and bars over up to a minute at one end of a song. Overlapping windows
 //! share the work so every frame is scored with music on both sides of it.
 
-use super::{network::SHARE_DB, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
-use crate::automix::{beats::MixEnd, detection};
+use super::{counting::beats_and_bars, network::SHARE_DB, RhythmModel, Tracked, BORDER, FPS, MELS, WINDOW};
+use crate::automix::beats::MixEnd;
 
 /// Where each window starts and which of its frames to keep. Neighbors overlap by two borders.
 fn windows(n: usize) -> Vec<(usize, std::ops::Range<usize>)> {
@@ -51,7 +51,7 @@ impl RhythmModel {
             [down(row[5]), down(row[6]), down(row[7]), down(row[4])]
         }).collect();
         let scores: Vec<[f32; 2]> = logits.iter().enumerate().map(|(i, &[beat, bar, ..])| if cut(i, EDGE) { [0.; 2] } else { [beat, bar].map(probability) }).collect();
-        if let Some((beats, downbeats)) = detection::second_pass(&scores, FPS) {
+        if let Some((beats, downbeats)) = beats_and_bars(&scores, FPS) {
             Tracked { beats, downbeats, parts, voice, shares }
         } else {
             // A short clip or a sparse passage may not establish a meter.

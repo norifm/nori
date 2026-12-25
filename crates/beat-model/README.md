@@ -1,27 +1,6 @@
 # AutoMix analysis models
 
-## Check the first pass
-
-The [first pass](../player/src/automix/detection.rs) reuses the analyzer's spectrum to
-estimate voice activity, beats, bar starts and section changes. The
-[runner](../player/src/automix/detection/network.rs) reads the 240,856-byte
-`nori.weights` directly. It needs no network access. Unsupported sample rates,
-very short clips and recordings that reach the frame limit keep the acoustic
-estimates.
-
-The model was trained on 3,968 rhythm examples, 5,956 excerpts with estimated
-vocal activity and 567 practice examples. Beat This! final0 provided additional
-rhythm targets on the vocal excerpts. The compact model can lose the bar
-position on syncopated music. The second pass below checks the ends
-of the recording.
-
-Run this check from the repository root to verify the packed baseline.
-
-```sh
-echo '69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d  crates/beat-model/nori.weights' | shasum -a 256 -c -
-```
-
-## Check the second pass
+## The beats, bars, parts and singing at a song's ends
 
 Every client reads a song's ends with it. The weights are checked in, so it works offline, including
 the first time someone turns on AutoMix. The web keeps it out of the player: [nori-web-rhythm](../web-rhythm)
@@ -35,6 +14,10 @@ grid only for the part nearest the transition. The model also says how surely a 
 of the song begins at each bar, and 25 times a second how surely someone sings. The end of
 the intro, the drop and the phrases that a mix lands on follow the first. Where the singing
 starts and ends follows the second.
+
+The song is then measured again by what the model heard. One beat grid through both ends gives the tempo and the
+bars of [all of it](../player/src/automix/lead.rs), so nothing has to listen to the middle: the sound alone can take a
+syncopated song at 3/4 of its beat, or its bars a beat late.
 
 `tracker.weights` holds 9.3 million signed bytes, with a scale for each output of a matrix.
 They stay packed in the executable. Each layer expands its own weights while it runs, so

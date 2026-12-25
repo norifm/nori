@@ -1,6 +1,6 @@
 //! Structure on top of the beat grid, and the key.
-//! Use repeating bar accents for meter, then the three- or four-beat rhythm. Count downbeat votes
-//! over the bar's phases from low-band hits (the kick) and chroma change. Sections: novelty of bar features
+//! Metre: 3/4 when the beats repeat every three clearly better than every two or four, else 4/4. Downbeats: votes
+//! over the bar's phases from low-band hits (the kick), chroma change and the bars the rhythm model hears. Sections: novelty of bar features
 //! across candidate boundaries. Key: the tuned pitch profile against key profiles.
 
 use super::analysis::Features;
@@ -11,16 +11,13 @@ use super::tempo::Tempo;
 pub struct Downbeat {
     pub phase: i32,
     pub confidence: f32,
-    /// Two, three or four beats. Zero means no measurement.
+    /// 3 or 4; 0 when nothing was measured.
     pub beats_per_bar: i64,
 }
 
 impl Downbeat {
     pub(super) fn meter(&self) -> i64 {
-        match self.beats_per_bar {
-            m @ 2..=4 => m,
-            _ => 4,
-        }
+        if self.beats_per_bar == 3 { 3 } else { 4 }
     }
 }
 
@@ -98,6 +95,11 @@ fn low_rise(f: &Features) -> Vec<f32> {
     (0..rms.len()).map(|k| if k < 2 { 0.0 } else { (rms[k] - rms[k - 2]).max(0.0) }).collect()
 }
 
+/// How surely the rhythm model hears a bar start at `t`.
+fn bar_accent(f: &Features, t: f64) -> f64 {
+    f.lead.as_ref().map_or(0.0, |l| l.bar_accent(t))
+}
+
 fn peak_near(v: &[f32], k: isize, reach: isize) -> f64 {
     let lo = (k - reach).max(0) as usize;
     let hi = ((k + reach + 1).max(0) as usize).min(v.len());
@@ -149,33 +151,9 @@ pub(crate) fn bar_phase(f: &Features, beats: &[f64], meter: usize) -> usize {
     let mut score = vec![(0.0, 0usize); meter];
     for (k, (a, b)) in kick.iter().zip(&change).enumerate() {
         let s = &mut score[(k + 1) % meter];
-        (s.0, s.1) = (s.0 + a + b + f.estimates.bar_accent(beats[k + 1]), s.1 + 1);
+        (s.0, s.1) = (s.0 + a + b + bar_accent(f, beats[k + 1]), s.1 + 1);
     }
     (0..meter).max_by(|x, y| (score[*x].0 / score[*x].1.max(1) as f64).total_cmp(&(score[*y].0 / score[*y].1.max(1) as f64))).unwrap_or(0)
-}
-
-// A backbeat can be as prominent as the downbeat. Look for chords
-// changing on alternate accents. A stronger kick at the same time
-// reinforces the change. Use raw chroma distance so a nearly unpitched
-// percussion track doesn't amplify tiny variations into bar lines.
-fn alternating_accents(change: &[f64], kick: &[f64]) -> bool {
-    const MIN_CHANGE: f64 = 0.05;
-    (0..2).any(|offset| {
-        let mut count = 0;
-        let mut contrast = 0.0;
-        let mut votes = 0i32;
-        for (c, k) in change.as_chunks::<4>().0.iter().zip(kick.as_chunks::<4>().0) {
-            // A standard deviation of kick strength alone falls short
-            // of the difference needed to change the meter.
-            let difference = c[offset] - c[offset + 2] + 0.04 * (k[offset] - k[offset + 2]);
-            count += 1;
-            contrast += difference;
-            if difference.abs() >= MIN_CHANGE {
-                votes += difference.signum() as i32;
-            }
-        }
-        votes.abs() >= 3 && contrast * f64::from(votes.signum()) > MIN_CHANGE * count as f64
-    })
 }
 
 /// Downbeat phase and metre over `music` (seconds). `meter` is the bar length when already known.
@@ -208,10 +186,6 @@ pub fn downbeat(t: &Tempo, f: &Features, music: (f64, f64), meter: Option<i64>) 
         prev = c;
     }
     z(&mut kick);
-    let measured_meter = meter.or_else(|| match f.estimates.meter(&t.beats) {
-        Some(2) if t.stability >= super::plan::MIN_STABILITY && alternating_accents(&change, &kick) => Some(4),
-        estimate => estimate,
-    });
     z(&mut change);
     for d in 0..rhythm[0].len() {
         let mut col: Vec<f64> = rhythm.iter().map(|r| r[d]).collect();
@@ -221,7 +195,7 @@ pub fn downbeat(t: &Tempo, f: &Features, music: (f64, f64), meter: Option<i64>) 
         }
     }
     let evidence: Vec<f64> = kick.iter().zip(&change).zip(first..=last).map(|((k, c), n)| {
-        k + c + f.estimates.bar_accent(t.offset_s + n as f64 * t.period_s)
+        k + c + bar_accent(f, t.offset_s + n as f64 * t.period_s)
     }).collect();
     let fold = |m: i64| -> Vec<f64> {
         let mut score = vec![0f64; m as usize];
@@ -236,8 +210,8 @@ pub fn downbeat(t: &Tempo, f: &Features, music: (f64, f64), meter: Option<i64>) 
     let change_rows: Vec<Vec<f64>> = change.iter().map(|c| vec![*c]).collect();
     let sim = |lag: usize| lag_similarity(&rhythm, lag) + 0.5 * lag_similarity(&change_rows, lag);
     let (s2, s3, s4) = (sim(2), sim(3), sim(4));
-    let beats_per_bar = match measured_meter {
-        Some(m @ 2..=4) => m,
+    let beats_per_bar = match meter {
+        Some(m @ (3 | 4)) => m,
         _ if s3 - s2.max(s4) > TRIPLE_MARGIN => 3,
         _ => 4,
     };
@@ -681,33 +655,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_strong_accents_can_outline_a_single_harmonic_bar() {
-        for offset in 0..4 {
-            let mut change = [0.01; 32];
-            for bar in change.as_chunks_mut::<4>().0 {
-                bar[offset] = 0.37;
-            }
-            assert!(alternating_accents(&change, &[0.0; 32]));
-            for bar in change.as_chunks_mut::<4>().0 {
-                bar[(offset + 2) % 4] = 0.36;
-            }
-            assert!(!alternating_accents(&change, &[0.0; 32]));
-        }
-        let mut change = [0.0; 32];
-        change[1] = 1.0;
-        assert!(!alternating_accents(&change, &[0.0; 32]));
-        let kick = [1.0, -0.5, 0.0, -0.5].repeat(8);
-        assert!(!alternating_accents(&[0.0; 32], &kick));
-        let change = [0.03, 0.01, 0.01, 0.01].repeat(8);
-        assert!(alternating_accents(&change, &kick));
-    }
-
-    #[test]
-    fn duple_measures_follow_the_first_beat_and_reject_an_invalid_phase() {
+    fn bars_of_three_follow_the_first_beat_and_reject_an_invalid_phase() {
         let t = Tempo { period_s: 0.5, offset_s: 0.125, ..Tempo::default() };
-        let mut db = Downbeat { phase: 1, beats_per_bar: 2, confidence: 1.0 };
-        assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), Some((0.625, 1.0)));
-        db.phase = 2;
+        let mut db = Downbeat { phase: 1, beats_per_bar: 3, confidence: 1.0 };
+        assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), Some((0.625, 1.5)));
+        db.phase = 3;
         assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), None);
     }
 

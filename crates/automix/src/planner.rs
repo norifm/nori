@@ -552,7 +552,7 @@ mod tests {
         profile.set(&db);
         let planner = Planner::new(profile, Box::new(|| None));
         let s = Synth::new(120.0);
-        let modelled = nori_model::TrackAnalysis { song_id: "s".into(), analysis_version: crate::ANALYSIS_VERSION, duration_ms: (s.secs * 1000.0) as i64, intro_bpm: 90.0, intro_grid_source: GRID_NEURAL, ..Default::default() };
+        let modelled = nori_model::TrackAnalysis { song_id: "s".into(), analysis_version: crate::ANALYSIS_VERSION, duration_ms: (s.secs * 1000.0) as i64, intro_bpm: 90.0, intro_grid_source: GRID_NEURAL, outro_grid_source: GRID_NEURAL, ..Default::default() };
         super::super::store::put(&db.lock(), &modelled).unwrap();
         let mut analyzer = Analyzer::new(s.rate, 60_000);
         let pcm = s.render();

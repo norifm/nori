@@ -1,7 +1,7 @@
 //! Analysis store calls on the core's database. AutoMix itself is nori-automix's.
 
-use nori_automix::beats::{EndRead, MixEnd};
-use nori_automix::analysis::Analyzer;
+use nori_automix::beats::EndRead;
+use nori_automix::analysis::{Analyzer, Features};
 use nori_automix::store::{get, get_voice, measure, missing, neural_missing, put, put_finished, AnalysisStream};
 
 use std::sync::Arc;
@@ -68,6 +68,13 @@ pub fn felt_minutes(secs: i64) -> u32 {
 
 /// The analysis version downloads were last offered for, so each version is offered once.
 const OFFERED_KEY: &str = "analysis_offered";
+
+/// A whole song as it was measured, from its first sample to its last.
+pub struct Measured {
+    /// Its analysis, as stored.
+    pub track: TrackAnalysis,
+    features: Features,
+}
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
@@ -176,26 +183,32 @@ impl Core {
 
     /// Finishes `stream` (one whole song from its start) into the store; dropped unless its length matches
     /// `expected_ms` (0: unknown).
-    pub fn analysis_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<Option<TrackAnalysis>> {
+    pub fn analysis_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<Option<Measured>> {
         let a = stream.into_analyzer();
         let heard_ms = (a.samples() as f64 * 1000.0 / a.rate()) as i64;
         if !nori_player::transitions::whole_song(heard_ms, expected_ms) {
             return Ok(None);
         }
-        self.analysis_finish(song_id, a)
+        self.analysis_measure(song_id, a)
     }
 
     /// Finishes an analyser fed one whole song and stores the result; None under 30 s.
-    pub fn analysis_finish(&self, song_id: &ItemKey, mut a: Analyzer) -> Result<Option<TrackAnalysis>> {
+    pub fn analysis_finish(&self, song_id: &ItemKey, a: Analyzer) -> Result<Option<TrackAnalysis>> {
+        Ok(self.analysis_measure(song_id, a)?.map(|m| m.track))
+    }
+
+    /// [`Core::analysis_finish`], for a song whose ends the rhythm model reads next.
+    pub fn analysis_measure(&self, song_id: &ItemKey, mut a: Analyzer) -> Result<Option<Measured>> {
         if a.samples() < (a.rate() * 30.0) as u64 {
             return Ok(None);
         }
         let Some(db) = self.rows(&song_id.source) else { return Ok(None) };
-        let (track, curve) = measure(&song_id.id, &a.take_features());
+        let features = a.take_features();
+        let (track, curve) = measure(&song_id.id, &features);
         let track = self.session.planner.refined(song_id, track);
-        let stored = put_finished(&db.lock(), track, &curve)?;
+        let track = put_finished(&db.lock(), track, &curve)?;
         self.session.planner.analyses_changed();
-        Ok(Some(stored))
+        Ok(Some(Measured { track, features }))
     }
 
     /// The song's vocal activity curve (checked against synced lyrics).
@@ -239,16 +252,14 @@ impl Core {
         Ok(picked(song_ids, missing))
     }
 
-    /// Stores the beat model's beats and grid for `end` (adopted if confident) and marks the end checked, which a
-    /// plan waits for either way. Returns whether it was adopted; false without an analysis.
-    pub fn analysis_neural_store(&self, song_id: &ItemKey, end: MixEnd, read: &EndRead) -> Result<bool> {
-        let Some(db) = self.rows(&song_id.source) else { return Ok(false) };
-        let c = db.lock();
-        let Some(mut row) = get(&c, &song_id.id)? else { return Ok(false) };
-        let adopted = nori_automix::beats::merge(&mut row, end, read);
-        put(&c, &row)?;
-        drop(c);
+    /// Stores the analysis of a song just measured by what the rhythm model read of its ends, which a plan waits for even
+    /// where the model was sure of nothing. Returns it as stored; None without the song's database.
+    pub fn analysis_read(&self, song_id: &ItemKey, measured: Measured, intro: &EndRead, outro: &EndRead) -> Result<Option<TrackAnalysis>> {
+        let Some(db) = self.rows(&song_id.source) else { return Ok(None) };
+        let track = nori_automix::finish_read(&song_id.id, measured.features, intro, outro);
+        let track = self.session.planner.refined(song_id, track);
+        put(&db.lock(), &track)?;
         self.session.planner.analyses_changed();
-        Ok(adopted)
+        Ok(Some(track))
     }
 }

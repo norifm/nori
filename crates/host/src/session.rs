@@ -174,7 +174,7 @@ impl Driven {
     }
 
     /// What the reader found ([`Analyses::end_read`]).
-    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: &EndRead) {
+    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: EndRead) {
         self.analyses.end_read(id, end, read);
     }
 
