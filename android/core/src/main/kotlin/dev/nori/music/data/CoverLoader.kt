@@ -10,9 +10,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.LruCache
+import dev.nori.music.SafeHandler
 import dev.nori.music.look.CoverLook
 import dev.nori.music.look.CoverPixels
 import java.io.File
@@ -40,7 +39,7 @@ class CoverLoader private constructor(context: Context) {
     }
 
     private val app = context.applicationContext
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
 
     /** Cheap to open: the core reads its directory on the loader's first thread, not here. */
     private val loader = CoverPixels.open(dev.nori.music.Nori.get(app).coverNet.uniffiCloneHandle(), File(app.cacheDir, DIR).path, File(app.filesDir, KEPT_DIR).path, Covers.rules.diskBytes.toLong(), CoverPixels.hardware, true)

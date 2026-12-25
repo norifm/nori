@@ -5,8 +5,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.os.Handler
-import android.os.Looper
+import dev.nori.music.SafeHandler
 import dev.nori.music.ffi.devices.outputsForget
 import dev.nori.music.ffi.devices.outputsKnown
 import dev.nori.music.ffi.devices.outputsRefresh
@@ -68,11 +67,11 @@ class Outputs(
     fun start() {
         // registerAudioDeviceCallback reports every device already attached, so this also fills the
         // initial state: a DAC plugged in before the service started would otherwise go unnoticed.
-        audio.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+        audio.registerAudioDeviceCallback(callback, SafeHandler())
         // That report arrives a moment later. Until then [current] would say "speaker" with a DAC plugged
         // in, and whatever follows the output would switch the sound away and straight back.
         refresh()
-        Handler(Looper.getMainLooper()).post { started = true }
+        SafeHandler().post { started = true }
     }
 
     /**

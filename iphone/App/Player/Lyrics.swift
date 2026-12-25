@@ -759,9 +759,10 @@ private final class LyricsController: UITableViewController {
     override func tableView(_: UITableView, heightForRowAt path: IndexPath) -> CGFloat { places[safe: path.row]?.height ?? 44 }
 
     override func tableView(_ table: UITableView, cellForRowAt path: IndexPath) -> UITableViewCell {
-        let cell = table.dequeueReusableCell(withIdentifier: "line", for: path) as! Cell, l = words.lines[path.row]
+        let cell = table.dequeueReusableCell(withIdentifier: "line", for: path) as! Cell
+        guard let l = words.lines[safe: path.row], let place = places[safe: path.row] else { return cell }
         (cell.line.flat, cell.backing.flat) = (!words.synced, !words.synced)
-        cell.place(places[path.row], Space.gutter + (duet && l.right ? Self.lane : 0), measured.width - Space.gutter * 2 - (duet ? Self.lane : 0))
+        cell.place(place, Space.gutter + (duet && l.right ? Self.lane : 0), measured.width - Space.gutter * 2 - (duet ? Self.lane : 0))
         cell.accessibilityLabel = [l.text, l.backing, translates ? l.translation : ""].filter { !$0.isEmpty }.joined(separator: ", ")
         cell.accessibilityTraits = words.synced ? .button : .staticText
         paint(cell, path.row)

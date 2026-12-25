@@ -23,6 +23,10 @@ object Report {
         // and its trace kept for the next start to offer in its report ([lastCrash]).
         val platform = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            if (goesOnWithout(e, messages = android.os.Looper.myLooper() != null)) {
+                NoriLog.w("${thread.name} ended", e)
+                return@setDefaultUncaughtExceptionHandler
+            }
             runCatching { NoriLog.w("crashed on ${thread.name}: ${e.stackTraceToString()}") }
             runCatching {
                 trace(context).writeText(buildString {
@@ -35,6 +39,14 @@ object Report {
             platform?.uncaughtException(thread, e)
         }
     }
+
+    /**
+     * Whether the app goes on without the thread [e] ended: a worker's (an executor makes itself a new one,
+     * a request of OkHttp's was told it failed). Not one that takes messages ([messages]: the main thread, a
+     * library's own such as ExoPlayer's), which leaves the app waiting on it for good, and not after an
+     * [Error] (no memory left, a broken build), which the next thread meets too.
+     */
+    internal fun goesOnWithout(e: Throwable, messages: Boolean): Boolean = e is Exception && !messages
 
     /** The page on top as the app last showed it (its route, its arguments filled in), for a crash's report. */
     @Volatile var page: String? = null

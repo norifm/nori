@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use nori_net::transport::{Exchange, FailureKind, HttpMethod, Transport, TransportError};
 
@@ -241,7 +241,7 @@ impl Started {
     /// The call running from now on is `caller`'s; None after it.
     pub(crate) fn answering(&mut self, caller: Option<Arc<Caller>>) {
         if let Some(c) = &caller {
-            *c.wake.lock().expect("not poisoned") = Some(self.sent.clone());
+            *c.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.sent.clone());
         }
         self.caller = caller;
     }
@@ -282,7 +282,7 @@ impl Caller {
     /// Ends when the caller goes; None once it has. Checked under the lock [`Caller::leave`] clears
     /// the requests under, so none starts unseen as it goes.
     fn on_its_way(&self) -> Option<futures_channel::oneshot::Receiver<()>> {
-        let mut on_their_way = self.on_their_way.lock().expect("not poisoned");
+        let mut on_their_way = self.on_their_way.lock().unwrap_or_else(PoisonError::into_inner);
         if self.gone.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
@@ -295,8 +295,8 @@ impl Caller {
 
     pub(crate) fn leave(&self) {
         self.gone.store(true, std::sync::atomic::Ordering::Release);
-        self.on_their_way.lock().expect("not poisoned").clear();
-        if let Some(wake) = self.wake.lock().expect("not poisoned").as_ref() {
+        self.on_their_way.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        if let Some(wake) = self.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             let _ = wake.send(None);
         }
     }
@@ -326,7 +326,7 @@ impl Host {
         }
         let transport = match &self.through {
             Some(t) => t.clone(),
-            None => self.transport.lock().expect("not poisoned").clone().ok_or_else(|| error(types::ErrorKind::Network, "no transport yet"))?,
+            None => self.transport.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| error(types::ErrorKind::Network, "no transport yet"))?,
         };
         let headers: HashMap<String, String> = request.headers.into_iter().map(|h| (h.name, h.value)).collect();
         let method = match request.method {

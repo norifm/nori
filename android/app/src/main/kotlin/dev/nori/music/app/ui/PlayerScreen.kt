@@ -80,13 +80,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -117,7 +115,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1782,7 +1779,7 @@ private fun SleeveCarousel(
     motion: SleeveMotion?,
     live: State<Boolean>,
 ) {
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val across = LocalWide.current
     // Where the record is, in pixels, written straight from the finger. Not an Animatable snapped to from
@@ -3340,7 +3337,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     val drag = remember { QueueDrag() }
     val undo = remember { QueueUndo<Removal>() }
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val plain = AppMotion.reduce
     val look = LocalLook.current
     val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }

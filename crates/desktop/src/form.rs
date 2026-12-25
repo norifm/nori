@@ -298,7 +298,7 @@ fn folder_place(folder: &str) -> String {
 /// Reports the chosen folder or cancellation on the picker's thread.
 pub fn pick_folder(picked: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let start = nori_core::local::music_folder();
-    std::thread::spawn(move || {
+    nori_host::spawn("nori-pick-folder", move || {
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(dir) = start {
             dialog = dialog.set_directory(dir);

@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,7 +66,6 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.composed
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -380,7 +378,7 @@ private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chr
     LaunchedEffect(route) {
         if (current == null || !holding) return@LaunchedEffect
         androidx.compose.runtime.withFrameNanos { }
-        runCatching { current.requestFocus() }
+        current.take()
     }
     Row(
         modifier.height(BAR_THICK).padding(horizontal = BAR_INSET).then(if (current != null) Modifier.onFocusChanged { holding = it.hasFocus } else Modifier),
@@ -655,11 +653,12 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
     // nothing on screen moves until the user touches it.
     var played by remember(state.index) { mutableStateOf(state.playing) }
     LaunchedEffect(state.index, state.playing) { if (state.playing) played = true }
+    val bar = say.nowPlayingBar
     // Its outline is the chrome's (BottomChrome).
     Surface(
         color = Color.Transparent, contentColor = content,
         modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = say.nowPlayingBar }
+            .semantics { contentDescription = bar }
             .onGloballyPositioned {
                 val b = it.boundsInRoot()
                 sheet.miniEdge = when (sheet.edge) { SheetEdge.BOTTOM -> b.top; SheetEdge.RIGHT -> b.left; SheetEdge.LEFT -> b.right }
@@ -848,7 +847,7 @@ internal fun <T> SwipeCarousel(
     still: State<Boolean>,
     item: @Composable (T?, Boolean) -> Unit,
 ) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Straight from the finger, not through a coroutine per pointer event: those queued up on a flick
     // and landed after the settle had started, which pulled the row back mid-change. Same story as the
@@ -863,7 +862,7 @@ internal fun <T> SwipeCarousel(
     var landed by remember { mutableStateOf<Pending<T?>?>(null) }
     val currentNow by androidx.compose.runtime.rememberUpdatedState(current)
     val answeredNow by androidx.compose.runtime.rememberUpdatedState(answered)
-    androidx.compose.runtime.LaunchedEffect(landed) {
+    LaunchedEffect(landed) {
         val l = landed ?: return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { same(currentNow, l.asked) || l.answeredBy(answeredNow) }.first { it }
         landed = null
@@ -886,7 +885,7 @@ internal fun <T> SwipeCarousel(
     androidx.compose.runtime.SideEffect {
         if (!last.set || !same(current, last.item)) { last.item = current; last.set = true }
     }
-    androidx.compose.runtime.LaunchedEffect(natural) {
+    LaunchedEffect(natural) {
         // Counted in frames, as the sleeve's is: the new song's first frames can be slow ones.
         if (natural.value != 0f) settleByFrames(natural, stage.settleStiffness)
     }
