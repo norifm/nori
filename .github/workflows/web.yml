@@ -5,6 +5,16 @@ on:
     paths:
       - web/**
       - crates/**
+      # Not in the web client: an edit of these alone builds the same image (tools/test-ci-checks.py checks the list).
+      - '!crates/android/**'
+      - '!crates/cli/**'
+      - '!crates/desktop/**'
+      - '!crates/desktop-ui/**'
+      - '!crates/ios/**'
+      - '!crates/sign-in-window/**'
+      - '!crates/uniffi-bindgen/**'
+      - '!crates/uniffi-jni-runtime/**'
+      - '!crates/windows-res/**'
       - vendor/**
       - Cargo.toml
       - Cargo.lock
