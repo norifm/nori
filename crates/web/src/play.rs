@@ -15,6 +15,7 @@ use nori_core::remote::JamError;
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::{LyricsTiming, OriginKind, PageOrigin, Song};
+use nori_engine::words_elsewhere::ForWords;
 use nori_engine::{AudioOutput, Body, ByteSource, Event, Feed, Filling, OpenError, OutputFormat, State};
 use nori_host::player::QueueShown;
 use nori_host::session::{Driven, Note, Open, Said, Session};
@@ -169,6 +170,21 @@ impl Js {
             let _ = self.0.call1(&JsValue::NULL, &end);
         }
     }
+
+    /// Hands a part of a song on to the page's worker for its words: its number as `song` with `rate` and `x`, `lyrics` or
+    /// `dropped`.
+    fn hand_song(&self, song: u32, part: ForWords) {
+        let fields: Vec<(&str, JsValue)> = match part {
+            ForWords::Samples { rate, x } => vec![("rate", rate.into()), ("x", js_sys::Float32Array::from(&x[..]).into())],
+            ForWords::Place { lyrics } => vec![("lyrics", lyrics.into())],
+            ForWords::Dropped => vec![("dropped", true.into())],
+        };
+        let given = js_sys::Object::new();
+        for (name, value) in std::iter::once(("song", song.into())).chain(fields) {
+            let _ = js_sys::Reflect::set(&given, &name.into(), &value);
+        }
+        let _ = self.0.call1(&JsValue::NULL, &given);
+    }
 }
 
 /// The player's songs are streamed into their loaders.
@@ -268,19 +284,23 @@ pub struct Live {
     wake: Js,
     /// Given each song's ends for the rhythm model ([`Js::hand_ends`]).
     hear: Js,
+    /// Given songs for the words of their lyrics ([`Js::hand_song`]).
+    spell: Js,
     card: Arc<Mutex<Card>>,
     /// What the session said since the last turn.
     said: Arc<Mutex<Vec<Said>>>,
     open: RefCell<Option<Opened>>,
     /// The page is out of sight.
     hidden: Cell<bool>,
+    /// This browser cannot place words.
+    wordless: Cell<bool>,
     /// The lyrics shown: the song, the pick and its clock.
     lyrics: RefCell<Option<(nori_core::ItemKey, LyricsPick, LyricClock)>>,
 }
 
 impl Live {
-    pub fn new(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function) -> Live {
-        Live { tell: Js(OneThread(tell)), wake: Js(OneThread(wake)), hear: Js(OneThread(hear)), card: Arc::new(Mutex::new(Card { rate: 48_000, ..Card::default() })), said: Arc::default(), open: RefCell::default(), hidden: Cell::default(), lyrics: RefCell::default() }
+    pub fn new(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function, spell: js_sys::Function) -> Live {
+        Live { tell: Js(OneThread(tell)), wake: Js(OneThread(wake)), hear: Js(OneThread(hear)), spell: Js(OneThread(spell)), card: Arc::new(Mutex::new(Card { rate: 48_000, ..Card::default() })), said: Arc::default(), open: RefCell::default(), hidden: Cell::default(), wordless: Cell::default(), lyrics: RefCell::default() }
     }
 }
 
@@ -334,9 +354,13 @@ impl Nori {
             out,
         };
         let wake = live.wake.clone();
-        let (host, driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
+        let (host, mut driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
         let hear = live.hear.clone();
         driven.read_ends_by(Box::new(move |id, ends| hear.hand_ends(id, ends)));
+        if !live.wordless.get() {
+            let (spell, wake) = (live.spell.clone(), live.wake.clone());
+            driven.place_words_by(Box::new(move |song, part| spell.hand_song(song, part)), move || wake.call());
+        }
         host.check();
         if live.hidden.get() {
             host.in_sight(false);
@@ -853,6 +877,33 @@ impl Nori {
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
             o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
+        }
+    }
+
+    /// The worker heard the samples `spell` was given last of `song`.
+    pub fn words_taken(&self, song: u32) {
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            if let Some(words) = o.driven.borrow().words() {
+                words.taken(song);
+            }
+        }
+    }
+
+    /// The lyrics handed to `spell` for `song` with their words placed, empty when they are not what is sung; undefined where
+    /// it broke.
+    pub fn words_placed(&self, song: u32, placed: Option<String>) {
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            if let Some(words) = o.driven.borrow().words() {
+                words.answered(song, placed.as_deref());
+            }
+        }
+    }
+
+    /// This browser cannot place words: songs are no longer decoded for it.
+    pub fn no_words(&self) {
+        self.live.wordless.set(true);
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            o.driven.borrow_mut().places_no_words();
         }
     }
 

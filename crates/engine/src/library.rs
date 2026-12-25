@@ -325,6 +325,11 @@ impl<L: Library> Sources<L> {
         self.loaders.iter().rev().find(|(i, _)| i.song == *id).map(|(_, l)| l)
     }
 
+    /// The bytes of `id` to read beside the player, while all of them are kept.
+    pub(crate) fn held(&self, id: &ItemKey) -> Option<Box<dyn MediaSource>> {
+        self.whole(id)?.beside()
+    }
+
     /// The loader of `id`'s bytes from its start, if kept.
     fn whole(&self, id: &ItemKey) -> Option<&Arc<Loader>> {
         self.loaders.iter().find(|(i, _)| i.is(id)).map(|(_, l)| l)

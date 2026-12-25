@@ -44,6 +44,7 @@ mod copies;
 pub mod mixed_playlists;
 pub mod imported;
 mod favorites;
+pub mod words;
 pub mod report;
 pub mod share;
 
@@ -286,6 +287,8 @@ pub struct Core {
     server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
     lyrics_here: race::ShownHere,
+    /// Lyrics that wait for the times of their words (words.rs).
+    words: words::Words,
 }
 
 impl Core {
@@ -434,6 +437,7 @@ impl Core {
             saved_queue: Mutex::new(None),
             server_said: Mutex::default(),
             lyrics_here: Default::default(),
+            words: Default::default(),
         });
         core.session.db.set(&core.db);
         Ok(core)

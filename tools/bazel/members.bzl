@@ -43,5 +43,6 @@ MEMBERS = ['crates/android',
  'crates/uniffi-bindgen',
  'crates/uniffi-jni-runtime',
  'crates/web',
+ 'crates/web-letters',
  'crates/web-rhythm',
  'crates/windows-res']

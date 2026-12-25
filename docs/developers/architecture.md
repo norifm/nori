@@ -235,6 +235,15 @@ When the recording and its lyrics are both available, `nori-lyrics` checks the
 timing against the voice. A manual adjustment takes precedence. Changing or
 resetting the adjustment updates the planner too.
 
+Lyrics whose words have no times get them from the recording. While a lyrics view is
+open, `nori-core` (`words.rs`) lists the songs it waits for. The measurer hears each one once
+all of it is on the device, on a thread of the lowest priority, and stops when the view closes.
+[A small network](../../crates/beat-model/README.md#the-words-of-a-songs-lyrics) writes down
+the letters it hears, and `nori-lyrics` (`place.rs`) looks for the lyrics in them. The result
+is kept with the lookups' answers. Lyrics that aren't what is sung stay as they were. In the
+browser, the player's worker decodes the song from memory between the audio's turns and a
+second worker does the rest.
+
 `nori-automix` keeps the lead phrases as pairs of times alongside the audio
 measurements. The planner can use the rests between words. For lyrics with
 only line starts, it estimates how long the words take to sing. The recording

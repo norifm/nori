@@ -9,8 +9,11 @@ use nori_engine::{Body, ByteSource, Library, Source, Store};
 use nori_core::client::{Client, NetProfile};
 use nori_core::{Core, ServerConfig, Song};
 use parking_lot::Mutex;
+use std::future::Future;
 use std::io::{Cursor, Read};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 
 use common::NoApi;
 
@@ -279,6 +282,212 @@ fn downloads_and_measuring_over_core() {
         assert_eq!(measurer.decoded(), 5, "a completed grid survives a repeat request");
     }
     downloads_take_up_rightly(&core, &client, &store, &analyses);
+}
+
+/// Songs' lyrics, as a server that times only their lines has them.
+struct Verses;
+
+#[async_trait::async_trait]
+impl nori_core::transport::Transport for Verses {
+    async fn get(&self, url: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        let lyrics = r#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"synced":true,"line":[
+            {"start":1000,"value":"I walked along the river bend"},{"start":3000,"value":"my shadow was my only friend"}]}]}}}"#;
+        let found = url.contains("getLyricsBySongId");
+        Ok(nori_core::transport::TransportResponse { status: if found { 200 } else { 404 }, body: if found { lyrics.into() } else { Vec::new() }, headers: Vec::new() })
+    }
+
+    async fn send(&self, request: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+        self.get(request.url, request.timeout_ms).await
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        nori_core::transport::Network::Unmetered
+    }
+}
+
+struct Seen;
+
+impl nori_core::race::LyricsShown for Seen {
+    fn show(&self, _: nori_core::race::LyricsPick) {}
+}
+
+/// A core with AutoMix off and the songs `w-1` and `w-2`, of five seconds, whose lyrics come from [`Verses`].
+fn with_verses(dir: &nori_testdir::TempDir) -> (Arc<Core>, Arc<Client>) {
+    let (core, _) = common::own_core(dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Off);
+    let client = Client::new(core.clone(), Arc::new(Verses), Default::default());
+    client.set_profile(NetProfile { url: "http://music.test".into(), ..Default::default() });
+    core.session.register(["w-1", "w-2"].map(|id| Song { id: id.into(), title: id.into(), duration: 5, suffix: "wav".into(), ..Default::default() }).into());
+    (core, client)
+}
+
+/// The lyrics view of `id`, opened, and whether it waits for anything.
+fn viewed(client: &Arc<Client>, id: &str) -> (Pin<Box<dyn Future<Output = ()>>>, bool) {
+    client.lyrics_view(true);
+    let (client, id) = (client.clone(), ItemKey::own(id));
+    let mut view: Pin<Box<dyn Future<Output = ()>>> = Box::pin(async move { client.lyrics_for(id, Arc::new(Seen)).await.unwrap() });
+    let waits = view.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending();
+    (view, waits)
+}
+
+/// Five seconds of [`common::beat`].
+fn five_seconds() -> Vec<u8> {
+    let samples = common::beat(220.0);
+    common::wav(44_100, &samples[..samples.len() / 8])
+}
+
+/// The song of an open lyrics view is heard for its words once it is on this device, with AutoMix off as well,
+/// and no longer than the view is open.
+#[cfg(feature = "neural-beats")]
+#[test]
+fn a_song_is_heard_for_its_lyrics_while_they_are_shown() {
+    use std::time::{Duration, Instant};
+
+    let dir = nori_testdir::TempDir::new("words");
+    let (core, client) = with_verses(&dir);
+    let through = client.clone();
+    let disk = Arc::new(Disk::default());
+    let measurer = Measurer::on_shelf(Analyses::new(move || Some(through.clone())), Box::new(OnDisk(disk.clone())), None);
+    let view = |id: &str| viewed(&client, id);
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !done() {
+            assert!(begun.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let (open, waits) = view("w-1");
+    assert!(waits);
+    until("looked for", &|| disk.asked.lock().contains(&"w-1".to_string()) && !measurer.hearing());
+    assert_eq!(core.words_wanted().len(), 1, "not here yet: still wanted");
+    let song = dir.join("song.wav");
+    std::fs::write(&song, five_seconds()).unwrap();
+    disk.whole.lock().insert("w-1".into(), vec![song.clone()]);
+    measurer.arrived();
+    until("heard once it is", &|| core.words_wanted().is_empty() && !measurer.hearing());
+    drop(open);
+    let looked = disk.asked.lock().len();
+    assert!(!view("w-1").1, "what came of it is kept");
+    measurer.arrived();
+    assert!(!measurer.hearing(), "nothing wanted, nothing runs");
+    assert_eq!(disk.asked.lock().len(), looked);
+
+    drop(view("w-2"));
+    disk.whole.lock().insert("w-2".into(), vec![song]);
+    measurer.arrived();
+    until("at rest", &|| !measurer.hearing());
+    let (open, _) = view("w-2");
+    assert_eq!(core.words_wanted().len(), 1, "not heard for a view that is closed");
+    until("heard for the next", &|| core.words_wanted().is_empty());
+    drop(open);
+}
+
+/// Where the network runs outside (the web's own worker), it is handed the song of an open lyrics view from the player's
+/// memory, once it is whole there, only while the view is open and no faster than it hears.
+#[test]
+fn a_worker_is_handed_the_song_for_its_words() {
+    use nori_engine::words_elsewhere::{Elsewhere, ForWords};
+
+    #[derive(Default)]
+    struct Handed {
+        song: u32,
+        parts: u32,
+        samples: usize,
+        asked: Vec<String>,
+        dropped: usize,
+    }
+    let dir = nori_testdir::TempDir::new("words-elsewhere");
+    let (core, client) = with_verses(&dir);
+    let through = client.clone();
+    let analyses = Analyses::on_turns(through);
+    let handed = Arc::new(Mutex::new(Handed::default()));
+    let worker = |to: Arc<Mutex<Handed>>| Box::new(move |song, part| {
+        let mut h = to.lock();
+        h.song = song;
+        match part {
+            ForWords::Samples { rate, x } => {
+                assert_eq!(rate, 44_100);
+                h.parts += 1;
+                h.samples += x.len();
+            }
+            ForWords::Place { lyrics } => h.asked.push(lyrics),
+            ForWords::Dropped => h.dropped += 1,
+        }
+    });
+    let words = Elsewhere::new(analyses.clone(), worker(handed.clone()), Box::new(|| {}));
+    let samples = common::beat(220.0);
+    let wav = five_seconds();
+    let source = |wav: Vec<u8>| Box::new(Cursor::new(wav)) as Box<dyn symphonia::core::io::MediaSource>;
+    let held = |id: &ItemKey| (id.id == "w-1").then(|| source(wav.clone()));
+    let on = || {
+        while let Some(ms) = analyses.turn() {
+            std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+        }
+    };
+    let decoded = || {
+        words.turn(held);
+        on();
+    };
+
+    let (elsewhere, _) = viewed(&client, "w-2");
+    decoded();
+    assert_eq!(handed.lock().samples, 0, "not in memory: nothing to decode");
+    let (open, waits) = viewed(&client, "w-1");
+    assert!(waits);
+    decoded();
+    {
+        let h = handed.lock();
+        assert_eq!((h.samples, h.dropped), (5 * 44_100, 0), "all of the one that is, of one channel");
+        assert!(h.asked.len() == 1 && h.asked[0].contains("river"), "then its lyrics: {:?}", h.asked);
+    }
+    decoded();
+    assert_eq!(handed.lock().samples, 5 * 44_100, "nothing more until it answered");
+    let song = handed.lock().song;
+    words.answered(song.wrapping_sub(1), Some(""));
+    assert_eq!(core.words_wanted().len(), 2, "an answer for the profile before is nobody's here");
+    words.answered(song, Some(""));
+    assert_eq!(core.words_wanted().len(), 1, "the other song still waits");
+    drop((open, elsewhere));
+    assert!(!viewed(&client, "w-1").1, "what came of it is kept");
+
+    // Closed with the song half decoded: the worker is told, and the next view hears it from the start.
+    core.lyrics_cache_clear();
+    let (open, _) = viewed(&client, "w-1");
+    words.turn(held);
+    drop(open);
+    decoded();
+    let h = std::mem::take(&mut *handed.lock());
+    assert_eq!((h.asked.len(), h.dropped), (1, 1));
+    let (open, _) = viewed(&client, "w-1");
+    decoded();
+    let h = std::mem::take(&mut *handed.lock());
+    assert_eq!((h.samples, h.asked.len()), (5 * 44_100, 1));
+    words.answered(h.song, None);
+    drop(open);
+
+    // A longer song than the worker is ahead of waits for it.
+    let long = common::wav(44_100, &samples);
+    let frames = samples.len() / 2;
+    assert!(frames > 35 * 44_100);
+    let (_open, _) = viewed(&client, "w-2");
+    words.turn(|id: &ItemKey| (id.id == "w-2").then(|| source(long.clone())));
+    on();
+    let so_far = || {
+        let h = handed.lock();
+        (h.song, h.parts, h.samples, h.asked.len(), h.dropped)
+    };
+    let (song, parts, ..) = so_far();
+    on();
+    assert!((25..35).contains(&parts) && so_far().1 == parts, "{parts}");
+    (0..parts).for_each(|_| words.taken(song));
+    on();
+    let (_, all, samples, asked, _) = so_far();
+    assert_eq!((samples, asked), (frames, 1));
+    // The profile is left before the answer: what the worker holds is let go.
+    drop(words);
+    assert_eq!(so_far(), (song, all, frames, 1, 1));
 }
 
 /// What a [`Flaky`] request gets: the song breaking at a byte, or a refusal.

@@ -148,7 +148,7 @@ These properties change what the Android build makes:
 | --- | --- | --- |
 | `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
-| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the analysis of the sound and omits the [rhythm model](../../crates/beat-model/README.md) and the [singer held back in a mix](../../crates/beat-model/README.md#the-singer-held-back-in-a-mix). |
+| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the analysis of the sound and omits the [rhythm model](../../crates/beat-model/README.md), the [singer held back in a mix](../../crates/beat-model/README.md#the-singer-told-from-the-band-in-a-mix) and the [words heard for lyrics](../../crates/beat-model/README.md#the-words-of-a-songs-lyrics). |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
@@ -392,7 +392,9 @@ The initial page loads `core.wasm` for sign-in and library access. On first play
 loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
 ALAC and Opus when the browser lacks support. With AutoMix on, the first song it measures
 fetches `rhythm.wasm`, Nori's rhythm model, into a worker of its own, and the first mix that
-could use it fetches `solo.weights`, the network that takes a singer out of a song.
+could use it fetches `solo.weights`, the network that takes a singer out of a song. The first
+lyrics whose words have no times fetch `letters.wasm`, which finds them in the song, into another
+worker.
 
 If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
 `python3 tools/glyphs.py <iconoir>/icons`.
@@ -400,7 +402,7 @@ If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` wit
 To check that the web crate compiles, without a full build:
 
 ```sh
-tools/check.sh web                 # CI's wasm clippy of both modules
+tools/check.sh web                 # CI's wasm clippy of every module
 cargo check --target wasm32-unknown-unknown -p nori-web                        # the player module
 cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
 ```

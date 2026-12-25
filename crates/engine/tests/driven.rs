@@ -5,6 +5,7 @@
 use nori_player::key::ItemKey;
 use crate::common;
 
+use std::io::Read;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
@@ -81,12 +82,19 @@ fn a_driven_engine_plays_songs_as_their_bytes_come() {
     engine.play_at(0, 0);
     let mut fills = Vec::new();
     let mut turns = 0;
+    let mut beside = None;
     while card.secs() < 2.0 * SECS && clock.now_ns() < 20_000_000_000 {
         fills.append(&mut bytes.0.lock());
         // A 64 kB answer each turn: a few turns per second of music.
         answer(&mut fills, &songs, 64 * 1024);
         let wake = driven.turn().expect("the engine runs");
         turns += 1;
+        // Read beside the player once all of it is here, which takes nothing from what is played.
+        beside = beside.or_else(|| {
+            let mut held = Vec::new();
+            driven.held(&ItemKey::own("a"))?.read_to_end(&mut held).unwrap();
+            Some((turns, held))
+        });
         let pull = card.pull.lock().due_ns();
         let at = wake.map_or(pull, |ms| (clock.now_ns() + ms * 1_000_000).min(pull));
         clock.move_to(at);
@@ -99,6 +107,8 @@ fn a_driven_engine_plays_songs_as_their_bytes_come() {
     assert_eq!(heard.len(), want.len(), "both songs whole, after {turns} turns");
     assert!(heard.iter().zip(&want).all(|(h, w)| (h - w).abs() < 1e-4), "the songs as they are, gaplessly");
     assert_eq!(card.pull.lock().dry, 0, "the card never ran dry");
+    let (turn, held) = beside.expect("the first song is held while it plays");
+    assert!(turn > 1 && held == wav_a, "whole, from turn {turn} on");
 }
 
 /// A press shows in the status before the engine takes it: read at once (a device answering a

@@ -30,7 +30,7 @@ account. nori is free and has no analytics.
 
 - Play an album gaplessly or let AutoMix match the beats between songs.
 - Save equalizer settings for each output, or start with an AutoEQ preset for your headphones.
-- Follow along with lyrics from your server or online sources. Some include timing for each word.
+- Follow along with lyrics from your server or online sources, word by word. Nori listens to the song for the times a source leaves out.
 - Download music for offline listening. On Android, compatible tracks can play through the phone's
   audio chip while the CPU sleeps.
 - Control playback from another device or invite friends to a jam with a link or QR code.

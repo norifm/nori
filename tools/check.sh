@@ -26,7 +26,7 @@ case "${1:-}" in
       for f in "" --no-default-features; do
         cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings || exit
       done
-      exec cargo clippy --target wasm32-unknown-unknown -p nori-web-rhythm -- -D warnings' ;;
+      exec cargo clippy --target wasm32-unknown-unknown -p nori-web-rhythm -p nori-web-letters -- -D warnings' ;;
   # The iPhone's host, without the desktop parts a workspace build turns on.
   iphone) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --all-targets -- -D warnings ;;
   android) shift; exec python3 "$here/with-resource.py" build ./gradlew :app:assembleDebug "$@" ;;

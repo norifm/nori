@@ -3,11 +3,12 @@
 // port. Which module it runs (core or player) is the page's choice, in the worker's URL.
 
 import { failure } from "./errors";
+import type { ForWords } from "./letters";
 import type { End } from "./rhythm";
 
 type Module = {
   default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>;
-  Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
+  Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void, spell: (given: ForWords) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
 };
 
 const scope = self as unknown as Worker;
@@ -102,6 +103,48 @@ function noReader() {
   queueMicrotask(() => nori!.no_reader());
 }
 
+/** The worker that places the words of lyrics nobody timed, started with the first such song and let go when it has been
+ * idle. */
+let speller: Worker | undefined;
+let spelled: number | undefined;
+/** The song it was given last. */
+let spelling = 0;
+
+function spell(given: ForWords) {
+  clearTimeout(spelled);
+  spelling = given.song;
+  if (!speller) {
+    if ("dropped" in given) return;
+    if (typeof Worker === "undefined") return unspelled("no workers in a worker", true);
+    speller = new Worker(new URL("./letters.ts", import.meta.url), { type: "module" });
+    speller.onmessage = (e: MessageEvent) => {
+      const { song, taken, placed, failed, never } = e.data;
+      if (failed) return unspelled(failed, never);
+      if (taken) return void nori!.words_taken(song);
+      if (song === spelling) spelled = setTimeout(spellerRests, REST) as unknown as number;
+      nori!.words_placed(song, placed);
+    };
+    speller.onerror = (e) => unspelled(e.message, false);
+  }
+  speller.postMessage(given, "x" in given ? [given.x.buffer] : []);
+  if ("dropped" in given) spelled = setTimeout(spellerRests, REST) as unknown as number;
+}
+
+function spellerRests() {
+  clearTimeout(spelled);
+  speller?.terminate();
+  speller = undefined;
+}
+
+/** The words of this song stay without times, those of every song where this browser can `never` place them. The player
+ * is told once it is out of the turn that asked. */
+function unspelled(why: string, never: boolean) {
+  console.warn(`the words of a song were not placed: ${why}`);
+  spellerRests();
+  const song = spelling;
+  queueMicrotask(() => (never ? nori!.no_words() : nori!.words_placed(song, undefined)));
+}
+
 function tell(said: string) {
   scope.postMessage({ said: JSON.parse(said) });
 }
@@ -131,7 +174,7 @@ const ready = (async () => {
     got();
     return new Promise<void>(() => {});
   }));
-  nori = await m.Nori.open(tell, wake, hear);
+  nori = await m.Nori.open(tell, wake, hear, spell);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
   void forgetPictures();
 })();

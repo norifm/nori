@@ -161,8 +161,9 @@ impl Nori {
     /// Opens the databases in the origin's private file system (OPFS, through SQLite's
     /// sync-access-handle pool, which needs a Dedicated Worker); in memory where it cannot. `tell` gets
     /// the session's reports as JSON; `wake` schedules the engine's next turn; `hear` is given the ends of songs for the
-    /// rhythm model, which answers with `end_read`.
-    pub async fn open(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function) -> Result<Nori, JsValue> {
+    /// rhythm model, which answers with `end_read`, and `spell` songs for the words of their lyrics, answered with
+    /// `words_placed`.
+    pub async fn open(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function, spell: js_sys::Function) -> Result<Nori, JsValue> {
         std::panic::set_hook(Box::new(said_panic));
         let kept = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&Default::default(), true).await;
         if let Ok(pool) = &kept {
@@ -185,11 +186,11 @@ impl Nori {
         let sync = sync::syncing(settings.clone(), tell.clone());
         let app = Arc::new(nori_core::queue::Session::new(settings));
         #[cfg(not(feature = "engine"))]
-        let _ = (tell, wake, hear);
+        let _ = (tell, wake, hear, spell);
         Ok(Nori {
             sync,
             #[cfg(feature = "engine")]
-            live: play::Live::new(tell, wake, hear),
+            live: play::Live::new(tell, wake, hear, spell),
             app,
             stored,
             search: nori_core::search::SearchSession::new(),

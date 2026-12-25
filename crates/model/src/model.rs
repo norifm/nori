@@ -894,7 +894,7 @@ pub struct LyricLine {
 #[serde(default)]
 pub struct Lyrics {
     pub synced: bool,
-    /// Word times come from the source; false when estimated from line times or absent.
+    /// Word times come from the source or were heard in the song; false when estimated from line times or absent.
     pub word_timed: bool,
     pub lines: Vec<LyricLine>,
     /// How they are fitted to the song: the offset the clock adds to the playhead, and whose it is.

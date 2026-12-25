@@ -2,8 +2,9 @@
 # The web client into web/dist: core.wasm (nori-web without the engine: sign-in and the library),
 # player.wasm (with it: the shared session and the engine, loaded on the first Play, decoding with the
 # browser's WebCodecs) and player-codecs.wasm (the same with Vorbis, ALAC and Opus decoded in Rust, for a
-# browser without them), and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each
-# with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with
+# browser without them), rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it) and
+# letters.wasm (the words of lyrics nobody timed, fetched with the first of them), each with its
+# wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with
 # svelte-check and built with Vite; web/package.json pins them). Prints each piece's raw and brotli
 # size, the first paint's and the full load's. Every file gets .br and .gz twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
@@ -37,7 +38,7 @@ export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -USQLIT
   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_EXPR_DEPTH=0 -Oz"
 
 previous=
-if $shell_only && { [ ! -f "$dist/pkg/player.wasm" ] || [ ! -f "$dist/pkg/rhythm.wasm" ]; }; then
+if $shell_only && { [ ! -f "$dist/pkg/player.wasm" ] || [ ! -f "$dist/pkg/rhythm.wasm" ] || [ ! -f "$dist/pkg/letters.wasm" ]; }; then
   echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2
   exit 1
 fi
@@ -65,12 +66,14 @@ module() {
 
 # Nori's rhythm model (rhythm.wasm): built for speed, with the browser's vector instructions, in a target of its own
 # as they change every crate it links.
+# So is letters.wasm, which places the words of lyrics nobody timed, fetched with the first of them.
 rhythm() {
   local fast=3
   if $check_only; then fast=0; fi
   CARGO_PROFILE_WEB_OPT_LEVEL=$fast CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
-    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm
+    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm -p nori-web-letters
   bind_copy rhythm "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_rhythm.wasm"
+  bind_copy letters "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_letters.wasm"
 }
 
 # Telling a singer from the band in a mix is nine tenths of all the engine does then: nori-player is built for speed.
@@ -163,7 +166,7 @@ fi
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
 kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/player-codecs.js)
-build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm pkg/rhythm.js pkg/rhythm.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
+build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm pkg/rhythm.js pkg/rhythm.wasm pkg/letters.js pkg/letters.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi
