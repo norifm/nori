@@ -43,12 +43,26 @@ set -- "${ARGS[@]+"${ARGS[@]}"}"
 # well within the 30 s.
 device_gone=0
 watch_device() {
+  local port
   while adb wait-for-disconnect >/dev/null 2>&1; do
-    timeout 30 adb wait-for-device >/dev/null 2>&1 && continue
+    if timeout 30 adb wait-for-device >/dev/null 2>&1; then
+      while read -r port; do adb reverse "tcp:$port" "tcp:$port" </dev/null >/dev/null 2>&1; done < "$forwarded"
+      continue
+    fi
     echo "$ANDROID_SERIAL went away: the run stops" >&3
     kill -USR1 $$; pkill -TERM -P $$
     return
   done
+}
+
+# A port of this computer that the device reaches at its own localhost. A connection to the device that
+# drops, as on a busy computer, takes these with it: the watcher makes the ones listed here again.
+forwarded=$(mktemp)
+forward_port() { echo "$1" >> "$forwarded"; adb reverse "tcp:$1" "tcp:$1" >/dev/null; }
+unforward_port() {
+  local rest; rest=$(grep -vx "$1" "$forwarded")
+  printf '%s' "${rest:+$rest$'\n'}" > "$forwarded"
+  adb reverse --remove "tcp:$1" >/dev/null 2>&1
 }
 
 # `want <section>`: is this section to run? Every section of a script is named in its SECTIONS, and
@@ -298,7 +312,7 @@ cleanup_e2e() {
   for pid in "$watcher" "$runwatcher" "${device_watcher:-}"; do
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
   done
-  rm -f "$watching" "$runlog"
+  rm -f "$watching" "$runlog" "$forwarded"
 }
 trap cleanup_e2e EXIT
 trap 'exit 130' INT
