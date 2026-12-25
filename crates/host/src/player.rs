@@ -214,6 +214,20 @@ impl QueueShown {
         (start, end)
     }
 
+    /// Where each row, in play order, stood among `before`'s: a shuffle moves every row of a list that stays.
+    /// None unless both show this device's own list, the same one, asked for by the same people. A row is known
+    /// by its place in the list, as a song can be in it twice.
+    pub fn rows_moved(&self, before: &QueueShown) -> Option<Vec<u32>> {
+        if self.mirrored || before.mirrored || !Arc::ptr_eq(&self.songs, &before.songs) || self.by != before.by {
+            return None;
+        }
+        let mut stood = vec![None; self.songs.len()];
+        for (at, &i) in (0u32..).zip(&before.rows.order) {
+            *stood.get_mut(i as usize)? = Some(at);
+        }
+        self.rows.order.iter().map(|&i| *stood.get(i as usize)?).collect()
+    }
+
     /// A mirrored queue: its rows are its play order already. Its songs are `before`'s while the rows are.
     fn mirrored(e: &Elsewhere, jam: bool, by: HashMap<String, String>, before: Option<&QueueShown>) -> QueueShown {
         let view = e.view_without_songs();
@@ -470,6 +484,31 @@ mod tests {
         assert_eq!(of(&[0, 1, 2, 3], vec![0, 1, 2, 3], &[("b", "Guest")]).rows_shared(&all), (1, 2), "asked for");
         assert_eq!(of(&[], vec![], &[]).rows_shared(&all), (0, 0), "cleared");
         assert_eq!(of(&[0, 0, 0], vec![0, 1, 2], &[]).rows_shared(&of(&[0, 0], vec![0, 1], &[])), (2, 0), "a row is shared once");
+    }
+
+    /// A new play order of the same list is told by where its rows stood, each by its place in the list: the
+    /// two copies of a song are two rows. Anything else that changed is not.
+    #[test]
+    fn a_new_play_order_is_told_by_where_its_rows_stood() {
+        let songs: Arc<[Arc<Song>]> = ["a", "b", "a", "c"].iter().map(|id| Arc::new(Song { id: id.to_string(), ..Default::default() })).collect();
+        let of = |songs: &Arc<[Arc<Song>]>, order: Vec<u32>, by: &[(&str, &str)]| {
+            let mut q = QueueShown::mirrored(&crate::remote::tests::desk(), false, by.iter().map(|(s, who)| (s.to_string(), who.to_string())).collect(), None);
+            q.songs = songs.clone();
+            q.rows.order = order;
+            q.mirrored = false;
+            q
+        };
+        let before = of(&songs, vec![2, 0, 3, 1], &[]);
+        for order in [vec![0, 1, 2, 3], vec![3, 2, 1, 0], vec![2, 0, 3, 1], vec![1, 3], vec![]] {
+            let places = of(&songs, order.clone(), &[]).rows_moved(&before).expect("the same list");
+            assert_eq!(places.iter().map(|&at| before.rows.order[at as usize]).collect::<Vec<_>>(), order);
+        }
+        assert_eq!(of(&songs, vec![0, 1, 2, 3], &[("b", "Guest")]).rows_moved(&before), None, "asked for");
+        assert_eq!(of(&songs.iter().cloned().collect(), vec![0, 1, 2, 3], &[]).rows_moved(&before), None, "another list");
+        assert_eq!(of(&songs, vec![0, 1, 2, 3], &[]).rows_moved(&of(&songs, vec![0, 1, 2], &[])), None, "a row not held");
+        assert_eq!(of(&songs, vec![0, 4], &[]).rows_moved(&before), None, "a row past the list");
+        let there = QueueShown { mirrored: true, ..before.clone() };
+        assert_eq!((there.rows_moved(&before), before.rows_moved(&there), there.rows_moved(&there)), (None, None, None), "another device's");
     }
 
     /// The device's playback as the player shows it: its song, place and volume, paused once it pauses.

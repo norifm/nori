@@ -8,10 +8,11 @@
   // Shuffle; `top` names the page for a check.
   import type { Snippet } from "svelte";
   import { ask } from "../rpc";
+  import { filterChoices } from "../state/filterChoices.svelte";
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
   import { go, keepPart, keptPart } from "../state/route.svelte";
-  import type { LibraryFacets, LibraryFilter } from "../state/types";
+  import type { LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
@@ -26,8 +27,7 @@
   let favorites = $state(left?.favorites ?? false);
   let filter = $state("");
   let metaFilter = $state<LibraryFilter>(left?.metaFilter ?? {});
-  let facets = $state<LibraryFacets | null>(null);
-  let filterOpen = $state(false);
+  const choices = filterChoices(true, () => scope);
   $effect(() => {
     void library.opened;
     let gone = false;
@@ -36,28 +36,14 @@
     });
     return () => { gone = true; };
   });
-  // The filter is the profile's: another opened, it goes and its choices are read again.
+  // The filter is the profile's: another opened, it goes.
   let of = library.opened;
   $effect.pre(() => {
     if (library.opened === of) return;
     of = library.opened;
     metaFilter = {};
-    facets = null;
   });
   $effect(() => keepPart("filter", { favorites, metaFilter: $state.snapshot(metaFilter) }));
-  /** The grid has its first albums. */
-  let listed = $state(false);
-  // What the Filter offers takes looking through the whole index: after the list, which waits for nothing else.
-  const due = $derived(listed || filterOpen);
-  $effect(() => {
-    void library.opened;
-    if (!due || facets) return;
-    let gone = false;
-    void ask<string>("library_facets", true, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
-    return () => {
-      gone = true;
-    };
-  });
   const sort = $derived(order?.name ?? "");
   const way = $derived(order?.way);
   const chips = $derived(filterChips(metaFilter));
@@ -71,11 +57,11 @@
 
 <Page bind:find={filter} findLabel={W.findIn(W.albums)} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
   {#if sort}
-    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top} onlisted={() => (listed = true)}>
+    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
       {#snippet head()}
         <div class="bar list-bar">
           <SortButton name={sort} {way} orders={order?.names ?? []} labels={W.albumSorts} {choose} />
-          <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
+          <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} aria-busy={choices.waiting} onpointerdown={choices.read} onclick={() => void choices.show()}>
             <Icon name="filter-list" />{W.filter}
           </button>
           {#if !scope}
@@ -97,7 +83,7 @@
       {/snippet}
     </AlbumGrid>
   {/if}
-  {#if filterOpen}
-    <FilterDialog albums={true} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
+  {#if choices.open}
+    <FilterDialog albums={true} facets={choices.facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={choices.close} />
   {/if}
 </Page>

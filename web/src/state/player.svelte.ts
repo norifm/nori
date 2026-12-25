@@ -8,7 +8,7 @@ import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
 import { held, heldPicture } from "./heldCover";
-import { PlaybackReads } from "./playback";
+import { oneAtATime, PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
 import type { Kept, LibraryFilter, LyricsNow, Now, Song, Whole } from "./types";
@@ -279,9 +279,11 @@ class Player {
 
   /** Reads what plays; draws it again only when more than the position moved. Read while another profile
    * opened, it is no one's, and the next read draws. */
-  async refresh() {
+  readonly refresh = oneAtATime(() => this.read());
+
+  private async read() {
     if (!rpc.player) return;
-    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held)));
+    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held, true)));
     if (!got) return;
     const { now: n, key } = got;
     const t = performance.now();

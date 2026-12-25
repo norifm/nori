@@ -209,15 +209,17 @@ impl DisplayedQueue {
         self.since.map(|at| (at, self.shown)).or(self.sent)
     }
 
-    /// The rows for a page that got its own from request `held`: all of them, or from those it holds how many
-    /// it keeps at the start and at the end, the rows between and each row's list index:
+    /// The rows for a page that got its own from request `held`: all of them; `{ places }`, where each stood
+    /// among those it holds, when only their order changed and the page reads that (`moves`); or from those it
+    /// holds how many it keeps at the start and at the end, the rows between and each row's list index:
     /// `{ start, end, rows, order }`.
-    fn rows_for(&self, core: &nori_core::Core, held: Option<u32>) -> Value {
+    fn rows_for(&self, core: &nori_core::Core, held: Option<u32>, moves: bool) -> Value {
         let all = self.shown.rows.order.len();
-        let (start, end) = match &self.sent {
-            Some((at, sent)) if held.is_some_and(|held| held >= *at) => self.shown.rows_shared(sent),
-            _ => (0, 0),
-        };
+        let sent = self.sent.as_ref().filter(|(at, _)| held.is_some_and(|held| held >= *at)).map(|(_, sent)| sent);
+        if let Some(places) = sent.filter(|_| moves).and_then(|sent| self.shown.rows_moved(sent)) {
+            return json!({ "places": places });
+        }
+        let (start, end) = sent.map_or((0, 0), |sent| self.shown.rows_shared(sent));
         let rows = self.rows(core, start..all - end);
         if start + end == 0 {
             return rows;
@@ -762,8 +764,9 @@ impl Nori {
     /// shows it (`Playback::shown_to_system`);
     /// `transition` the plan out of the song here, `{ kind, into, reason }`.
     /// The page numbers its requests in order. `queue` is null when `held` received those same rows, and
-    /// only what changed when it received the ones before (`DisplayedQueue::rows_for`).
-    pub fn now(&self, request: Option<u32>, held: Option<u32>) -> String {
+    /// only what changed when it received the ones before (`DisplayedQueue::rows_for`). `moves`: the page reads
+    /// a new order of its rows. One loaded before an update may be older than this module, and does not say so.
+    pub fn now(&self, request: Option<u32>, held: Option<u32>, moves: Option<bool>) -> String {
         self.live.open.borrow().as_ref().map(|o| {
             let h = &o.host;
             let n = h.now();
@@ -807,7 +810,7 @@ impl Nori {
                 (Some(held), Some(since)) if held >= since => Value::Null,
                 _ => {
                     queue.since = queue.since.or(request);
-                    queue.rows_for(core, held)
+                    queue.rows_for(core, held, moves == Some(true))
                 }
             };
             report.to_string()

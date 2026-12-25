@@ -84,10 +84,11 @@
     };
   });
   // When a song became a favorite comes only with the playlist, so it is read again once favorites changed while
-  // its songs are in that order, or while that order is not offered yet (no song had such a date).
+  // its songs are in that order, or while that order is not offered yet (no song had such a date). So is one
+  // not edited here: a server's smart playlist may be of favorites.
   $effect(() => {
     const order = ordered?.order;
-    if (data && order && data.marks !== library.marks && (order.name === "favorite" || (order.all.length && !order.all.includes("favorite")))) untrack(page.again);
+    if (data && order && data.marks !== library.marks && (!data.playlist.editable || order.name === "favorite" || (order.all.length && !order.all.includes("favorite")))) untrack(page.again);
   });
   /** What the order control shows and picks (CollectionOrder). */
   const sorting = {
