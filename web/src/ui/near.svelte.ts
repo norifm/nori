@@ -2,7 +2,8 @@
 // of megabytes to keep, and it stood still for half a second at every change of them. The rows away from
 // sight are gaps as tall as they would be, so the page scrolls as if they were there. A shorter list is
 // drawn whole.
-import { pieces, stretch, type Piece } from "./pieces";
+import { untrack } from "svelte";
+import { followed, pieces, stretch, type Piece } from "./pieces";
 
 /** Lists this long are still drawn whole. */
 export const LONG = 200;
@@ -28,6 +29,8 @@ export class Near {
   /** The rows that stay drawn wherever the list is: the one dragged and the one with the focus. */
   #held = $state<number | null>(null);
   #focused = $state<number | null>(null);
+  /** Where the rows in sight went as others came in above them. */
+  #moved = $state.raw<number[]>([]);
   #list?: HTMLElement;
   /** The rows' height is known for the list as it is laid out. */
   #measured = false;
@@ -40,7 +43,7 @@ export class Near {
     const n = this.#count();
     if (!this.long) return pieces(n, 0, n, []);
     const across = this.#columns;
-    const kept = [...this.#always(), this.#held].filter((i) => i !== null).map((i) => Math.floor(i / across));
+    const kept = [...this.#always(), ...this.#moved, this.#held].filter((i) => i !== null).map((i) => Math.floor(i / across));
     // With the rows beside it, for the arrow keys to go on to.
     if (this.#focused !== null) kept.push(...[-1, 0, 1].map((by) => Math.floor(this.#focused! / across) + by));
     const rows = pieces(Math.ceil(n / across), this.#from, this.#to, kept);
@@ -50,11 +53,20 @@ export class Near {
 
   /** `count` rows, each a `row` (a selector) as tall as the others and marked with its place (`data-piece`),
    * or as many of a grid's cards; those `always` gives are drawn whatever is in sight, and may differ in
-   * height. */
-  constructor(count: () => number, row: string, always: () => number[] = () => []) {
+   * height. With `keys`, the rows' own: those in sight stay drawn as rows come in above, for the browser to
+   * keep them where they are, as it does in a list drawn whole. */
+  constructor(count: () => number, row: string, always: () => number[] = () => [], keys?: () => string[]) {
     this.#count = count;
     this.#row = row;
     this.#always = always;
+    let was: string[] = [];
+    // Before the page changes: what is in sight is still the rows as they were.
+    if (keys)
+      $effect.pre(() => {
+        const now = keys();
+        untrack(() => this.#follow(was, now));
+        was = now;
+      });
     $effect(() => {
       if (this.long) this.look();
     });
@@ -70,14 +82,29 @@ export class Near {
     this.#held = at;
   }
 
+  /** The rows were `was` and are `now`: those in sight stay drawn at their new places. */
+  #follow(was: string[], now: string[]) {
+    const list = this.#list;
+    if (!list || !this.long || (was.length === now.length && was.every((k, i) => k === now[i]))) return;
+    if (!this.#measured) this.#measured = this.#measure(list);
+    const { above, seen } = this.#sight(list);
+    this.#moved = followed(was, now, Math.floor(above / this.#pitch), Math.ceil((above + seen) / this.#pitch));
+  }
+
+  /** How much of the list is over what is in sight, and how much is seen, px. */
+  #sight(list: HTMLElement) {
+    const scroller = scrollerOf(list);
+    const above = scroller === list ? list.scrollTop : scroller.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    return { above, seen: scroller.clientHeight };
+  }
+
   /** Draws what is near sight now. */
   look() {
     const list = this.#list;
     if (!list || !this.long) return;
     if (!this.#measured) this.#measured = this.#measure(list);
-    const scroller = scrollerOf(list);
-    const above = scroller === list ? list.scrollTop : scroller.getBoundingClientRect().top - list.getBoundingClientRect().top;
-    [this.#from, this.#to] = stretch(above, scroller.clientHeight, this.#pitch);
+    const { above, seen } = this.#sight(list);
+    [this.#from, this.#to] = stretch(above, seen, this.#pitch);
   }
 
   /** Reads how far apart the rows stand; false when they do not stand yet. A row read while it glides or folds
@@ -99,7 +126,11 @@ export class Near {
 
   watch = (list: HTMLElement) => {
     [this.#list, this.#measured] = [list, false];
-    const scrolled = (e: Event) => (e.target as Node).contains?.(list) && this.look();
+    const scrolled = (e: Event) => {
+      if (!(e.target as Node).contains?.(list)) return;
+      if (this.#moved.length) this.#moved = [];
+      this.look();
+    };
     // Asked a moment later: a row taken out of the page while it is drawn loses the focus there and then.
     const focus = () =>
       queueMicrotask(() => {
@@ -111,6 +142,8 @@ export class Near {
       this.look();
     });
     sized.observe(list);
+    // A window made taller shows more of it.
+    sized.observe(scrollerOf(list));
     document.addEventListener("scroll", scrolled, { capture: true, passive: true });
     list.addEventListener("focusin", focus);
     list.addEventListener("focusout", focus);

@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::{select, Either};
 use nori_remote::wire::{CatalogSelection, GroupSaid, HostPage, HostRead, HostWrite};
-use nori_sync::LibraryFormat;
+use nori_sync::{pack_message, unpack_message};
 use nori_time::Duration;
 use serde::{Deserialize, Serialize};
 
@@ -37,14 +37,6 @@ struct Request {
 struct LibraryDoor {
     device: String,
     address: std::net::SocketAddr,
-    /// Earlier owners read only uncompressed requests up to 16 KiB.
-    packed_max: Option<u32>,
-}
-
-impl LibraryDoor {
-    fn accepts(&self, len: usize) -> bool {
-        len <= lan::LIBRARY_REQUEST_MAX.min(self.packed_max.unwrap_or(16 * 1024) as usize)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,7 +52,7 @@ const MAX_CATALOG: usize = 512 << 10;
 const MAX_PENDING: usize = 16;
 
 /// Keep the normal page full. Long tags can exceed the byte limit before the row limit:
-/// retry locally with a smaller page. Never drop a song or truncate a legacy answer.
+/// retry locally with a smaller page. Never drop a song.
 #[cfg(not(target_arch = "wasm32"))]
 async fn catalog_reply<T>(owner: &Arc<Client>, read: HostRead, selection: Option<CatalogSelection>, fits: impl Fn(HostPage) -> Option<T>) -> Option<T> {
     let paged = selection.is_some();
@@ -350,16 +342,16 @@ impl Remote {
             let key = host.group.as_ref()?.library_key(&host.profile)?;
             let request = STANDARD.decode(body).ok()?;
             let reply = key.answer(&request, |id, plain| {
-                let (format, request) = LibraryFormat::read::<Request>(plain, MAX_PACKED)?;
+                let request = unpack_message::<Request>(plain, MAX_PACKED)?;
                 let response = if matches!(request.ask, Ask::Write(_)) {
                     let mut writes = writes.lock();
                     if let Some((_, answer)) = writes.iter().find(|(seen, _)| *seen == id) { return Some(answer.clone()) }
-                    let answer = host.read_files(&request, format)?;
+                    let answer = host.read_files(&request)?;
                     if writes.len() == 256 { writes.pop_front(); }
                     writes.push_back((id, answer.clone()));
                     answer
                 } else {
-                    host.read_files(&request, format)?
+                    host.read_files(&request)?
                 };
                 host.note_file_route(&request.reader, request.member);
                 Some(response)
@@ -369,17 +361,15 @@ impl Remote {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_files(&self, request: &Request, format: LibraryFormat) -> Option<Vec<u8>> {
+    fn read_files(&self, request: &Request) -> Option<Vec<u8>> {
         let owner = self.file_owner(request.member.as_deref())?;
         match &request.ask {
             Ask::Write(write) => {
                 let taken = block_on(self.take_write(&owner, write.clone()));
-                format.encode(&taken, MAX_PACKED)
+                pack_message(&taken, MAX_PACKED)
             }
             Ask::Page(read) => block_on(catalog_reply(&owner, read.clone(), request.select.clone(), |page| {
-                // Earlier readers that requested a selection already understand zlib pages.
-                if format == LibraryFormat::Original && request.select.is_some() { return nori_sync::pack_state(&page) }
-                format.encode(&page, if request.select.is_some() { MAX_PACKED } else { MAX_PAGE })
+                pack_message(&page, if request.select.is_some() { MAX_PACKED } else { MAX_PAGE })
             })),
             Ask::Audio { id, from } => {
                 // A library id is never interpreted as a path or a stream address.
@@ -438,19 +428,17 @@ impl Remote {
                     return sources.contains(member);
                 }
                 match (member, m.state.as_ref()) {
-                    (Some(id), Some(s)) if s.packed_library_max.is_some() => s.library_sources.contains(id),
+                    (Some(id), Some(s)) => s.library_sources.contains(id),
                     _ => true,
                 }
             })
             .filter_map(|m| Some((&m.id, m.state.as_ref()?)))
-            // Only a door advertising its packed limit can recognize a retried POST.
-            .filter(|(_, s)| !once || s.packed_library_max.is_some())
             .flat_map(|(id, s)| s.library.iter().take(8).filter_map(move |a| Some(LibraryDoor {
-                device: id.clone(), address: a.parse().ok()?, packed_max: s.packed_library_max,
+                device: id.clone(), address: a.parse().ok()?,
             }))).take(16).collect()
     }
 
-    /// Keep the owner and its request format with the address. A stale door
+    /// Keep the owner with the address. A stale door
     /// counts for neither availability nor delivery outside its network.
     fn library_addresses(&self, member: &Option<String>, once: bool) -> Vec<LibraryDoor> {
         let doors = self.libraries(member, once);
@@ -481,30 +469,19 @@ impl Remote {
         let Some(key) = group.library_key(&self.profile) else { return Ok(None) };
         let Some(secret) = group.lan_secret(&self.profile) else { return Ok(None) };
         let message = Request { reader: self.id.clone(), member: member.clone(), ask, select };
-        // Build each representation at most once, and only for a reachable door.
-        // A transport retry of an edit must use the same sealed request.
-        let encode = |format: LibraryFormat| {
-            let plain = format.encode(&message, MAX_PACKED)?;
-            let request = key.request(&plain);
-            let body = STANDARD.encode(&request);
-            Some((request, body))
-        };
-        let (mut current, mut legacy) = (None, None);
+        // One sealed request for every door: a retried edit is known by it.
+        let Some(plain) = pack_message(&message, MAX_PACKED) else { return Ok(None) };
+        let request = key.request(&plain);
+        let body = STANDARD.encode(&request);
+        if body.len() > lan::LIBRARY_REQUEST_MAX { return Ok(None) }
         for door in doors {
-            let (kept, format) = if door.packed_max.is_some() {
-                (&mut current, LibraryFormat::Packed)
-            } else {
-                (&mut legacy, LibraryFormat::Original)
-            };
-            let Some((request, body)) = kept.get_or_insert_with(|| encode(format)).as_ref() else { continue };
-            if !door.accepts(body.len()) { continue }
             let address = door.address;
             let target = lan::signed(&secret, "POST", "/rest/noriRemote.library?read=1", body.as_bytes(), self.tasks.unix_ms());
             let exchange = Exchange { url: format!("http://{address}{target}"), json: Some(body.clone()), timeout_ms: 5000, ..Default::default() };
             let sent = self.client.transport.send(exchange).await;
             if let Ok(r) = &sent {
                 if r.status == 200 && r.body.len() <= MAX_PAGE + 128 {
-                    if let Some(reply) = key.reply(request, &r.body) {
+                    if let Some(reply) = key.reply(&request, &r.body) {
                         self.note_file_route(&door.device, member);
                         return Ok(Some(reply));
                     }
@@ -535,19 +512,10 @@ impl Remote {
         let direct = self.ask_library(member.clone(), Ask::Page(read.clone()), selection.clone());
         let wait = if self.inner.lock().catalogs.owner(&member).is_some() { 900 } else { 5000 };
         if let Either::Left((Ok(Some(bytes)), _)) = select(Box::pin(direct), self.tasks.sleep(Duration::from_millis(wait))).await {
-            let limit = if selection.is_some() && bytes.first() != Some(&b'{') { MAX_PACKED } else { MAX_PAGE };
-            return LibraryFormat::read(&bytes, limit).map(|(_, page)| page).ok_or_else(|| nowhere("paired library page"));
+            let limit = if selection.is_some() { MAX_PACKED } else { MAX_PAGE };
+            return unpack_message(&bytes, limit).ok_or_else(|| nowhere("paired library page"));
         }
         self.relay_page(member, read, selection).await.ok_or_else(|| nowhere("connected device sharing this library"))
-    }
-
-    /// Earlier owners did not advertise their request limit. A LAN-only write already
-    /// requires this capability because an older door can apply a retried POST twice.
-    pub(crate) fn checks_rows(&self, client: &Client) -> bool {
-        let member = self.file_member(client);
-        let i = self.inner.lock();
-        let Some(owner) = i.catalogs.owner(&member) else { return true };
-        i.group.iter().any(|m| i.routes.get(&m.id) == Some(owner) && m.state.as_ref().is_some_and(|s| s.packed_library_max.is_some()))
     }
 
     /// Sends `write` to the device that holds the library `client` reads: through its door when it has
@@ -556,8 +524,7 @@ impl Remote {
         let member = self.file_member(client);
         let answer = match self.ask_library(member.clone(), Ask::Write(write.clone()), None).await? {
             Some(bytes) => {
-                let (_, acknowledgment) = LibraryFormat::read(&bytes, MAX_PACKED).ok_or(NetError::LibraryUnconfirmed)?;
-                acknowledgment
+                unpack_message(&bytes, MAX_PACKED).ok_or(NetError::LibraryUnconfirmed)?
             }
             None => {
                 let again = write.repeatable();
@@ -660,44 +627,25 @@ mod tests {
     use nori_remote::wire::{DeviceState, Member};
 
     #[test]
-    fn old_library_requests_and_replies_still_work() {
-        use super::{Ask, HostPage, LibraryFormat, Request, MAX_PAGE, MAX_PACKED};
-        let old = br#"{"reader":"desk","member":null,"ask":{"Audio":{"id":"local-1","from":0}}}"#;
-        let (format, request) = LibraryFormat::read::<Request>(old, MAX_PACKED).unwrap();
-        assert_eq!(format, LibraryFormat::Original);
-        assert!(request.member.is_none() && request.select.is_none());
-        assert!(matches!(&request.ask, Ask::Audio { id, from: 0 } if id == "local-1"));
-        let legacy = format.encode(&request, MAX_PACKED).unwrap();
-        assert_eq!(serde_json::from_slice::<Request>(&legacy).unwrap().reader, "desk");
-        let answer = format.encode(&Some(HostPage::Written), MAX_PAGE).unwrap();
-        assert_eq!(answer, br#""written""#);
-        assert_eq!(LibraryFormat::read(&answer, MAX_PAGE), Some((format, Some(HostPage::Written))));
-    }
-
-    #[test]
-    fn playlist_edits_only_use_a_door_that_can_take_them_once() {
+    fn playlist_edits_only_use_the_owners_door() {
         let remote = super::super::tests::guest();
         let source = Some("files".to_string());
-        let door = |id: &str, packed_library_max| Member {
+        let door = |id: &str| Member {
             id: id.into(),
             state: Some(DeviceState {
-                library: vec![if id == "desk" { "10.0.0.1:8080" } else { "10.0.0.2:8080" }.into()], packed_library_max, ..Default::default()
+                library: vec![if id == "desk" { "10.0.0.1:8080" } else { "10.0.0.2:8080" }.into()], ..Default::default()
             }),
             ..Default::default()
         };
         {
             let mut i = remote.inner.lock();
-            i.group.push(door("unconfirmed", Some(65536)));
-            i.group.push(door("desk", None));
+            i.group.push(door("unconfirmed"));
+            i.group.push(door("desk"));
             i.routes.insert("desk".into(), "holder".into());
             i.catalogs.announce("holder", vec![source.clone()]);
         }
-        let edit = |bytes| remote.libraries(&source, true).into_iter().filter(|d| d.accepts(bytes)).map(|d| d.device).collect::<Vec<_>>();
-        assert!(edit(20_000).is_empty(), "a different door must not intercept a large edit for the relay");
-        assert!(edit(500).is_empty(), "an old door could apply a retried POST twice");
-        assert!(remote.libraries(&source, false).iter().any(|d| d.device == "desk" && d.accepts(500) && !d.accepts(20_000)), "the old door can still serve reads");
-        remote.inner.lock().group[1] = door("desk", Some(65536));
-        assert_eq!(edit(20_000), ["desk"]);
+        let edit = || remote.libraries(&source, true).into_iter().map(|d| d.device).collect::<Vec<_>>();
+        assert_eq!(edit(), ["desk"], "a different door must not intercept the edit");
         // Only LAN discovery remains. The other library's door was discovered first.
         {
             let mut i = remote.inner.lock();
@@ -713,7 +661,7 @@ mod tests {
                 });
             }
         }
-        assert_eq!(edit(500), ["desk"], "the owner's LAN door alone can take the add");
+        assert_eq!(edit(), ["desk"], "the owner's LAN door alone can take the add");
         remote.stop();
     }
 }

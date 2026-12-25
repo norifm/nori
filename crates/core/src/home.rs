@@ -347,13 +347,7 @@ impl Client {
         if self.offline_mode() {
             return self.home_downloaded(rows);
         }
-        let mixes = if mixes && self.mixes_anywhere() {
-            self.mix_favourites_stored()?;
-            self.core.mix_warm(local_epoch_day());
-            self.core.mix_cards(self.core.session.settings.in_effect(|p| p.taste_model))
-        } else {
-            Vec::new()
-        };
+        let mixes = if mixes { self.home_mixes_kept()? } else { Vec::new() };
         let feed = self.home_feed_kept()?;
         self.random_draws_renewed();
         let rows = if self.library_home() { rows } else { Vec::new() };
@@ -397,6 +391,23 @@ impl Client {
 }
 
 impl Client {
+    /// "For you" as [`Client::home_kept`] has it: the stored favourites handed over and the period's missing
+    /// mixes drawn. Empty for a profile without mixes.
+    pub fn home_mixes_kept(&self) -> NetResult<Vec<crate::mixes::board::MixTile>> {
+        if !self.mixes_anywhere() {
+            return Ok(Vec::new());
+        }
+        self.mix_favourites_stored()?;
+        self.core.mix_warm(local_epoch_day());
+        Ok(self.core.mix_cards(self.core.session.settings.in_effect(|p| p.taste_model)))
+    }
+
+    /// Whether "For you" has mixes to draw first ([`Client::home_mixes_kept`]), which takes half a second in a
+    /// library of 100,000 songs. The row is sure to have tiles then, so a page can hold its place.
+    pub fn home_mixes_due(&self) -> bool {
+        !self.offline_mode() && self.mixes_anywhere() && self.core.session.settings.in_effect(|p| p.taste_model) && self.core.mix_due(local_epoch_day())
+    }
+
     /// Home in offline mode: `rows` from the songs on this device, whatever the profile's sources are. No
     /// mixes (an index draw would stream), no feed (a service's own), no queue offer (the server's).
     fn home_downloaded(&self, rows: Vec<HomeRow>) -> NetResult<HomeKept> {

@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nori_model::{is_provider_id, Album, Playlist, SearchResult, Song};
 
@@ -274,6 +275,9 @@ pub struct SearchView {
     /// The plugins' results, below the answer whatever its state; none of them empty. With a kind picked,
     /// what they have of it. `kinds`, `layout` and the paging are the answer's alone.
     pub groups: Vec<SearchGroup>,
+    /// Higher in each view made. Views reach the screen from several threads: one made before the
+    /// view shown is dropped, as it would undo what came since, such as a kind just picked.
+    pub turn: u64,
 }
 
 /// Where the answer on the search screen stands.
@@ -485,7 +489,7 @@ impl Session {
         self.text.trim()
     }
 
-    /// What the screen shows now.
+    /// What the screen shows now. Called with the session held, so the turns follow its changes.
     pub fn view(&self) -> SearchView {
         let groups = if matches!(self.answer, Answer::Blank) { &[][..] } else { &self.groups[..] };
         let answer = match &self.answer {
@@ -521,6 +525,7 @@ impl Session {
             more_to_load: PAGED_KINDS.into_iter().zip(&self.paged).filter(|(_, p)| p.as_ref().is_some_and(|p| matches!(p.state(), PageState::More | PageState::Failed))).map(|(k, _)| k).collect(),
             loading_more: PAGED_KINDS.into_iter().zip(&self.paged).find(|(_, p)| p.as_ref().is_some_and(|p| p.state() == PageState::Reading)).map(|(k, _)| k),
             groups,
+            turn: TURN.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
 }
@@ -554,6 +559,9 @@ pub fn count_of(r: &SearchResult, kind: SearchKind) -> usize {
 pub fn chip_count(r: &SearchResult, kind: SearchKind, more: bool) -> String {
     format!("{}{}", count_of(r, kind), if more { "+" } else { "" })
 }
+
+/// Numbers the views of every search, so one of a profile opened later is never the older.
+static TURN: AtomicU64 = AtomicU64::new(0);
 
 impl SearchView {
     /// Whether the server has more of `kind` than shown: a page of it to read, or on its way (the "+"

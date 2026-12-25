@@ -438,7 +438,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | A list read a page at a time | `paged::Paged` | The same |
 | An artist page's about part, read after the page | `Read::ArtistAbout`, then `pages::ArtistAbout::of` | `PageAsk::ArtistAbout` |
 | An artist page's top songs | `library::artist_top_songs` | Android only |
-| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown` | `search_typed` (`search_typed_soon` on the thread that draws), `search_server` |
+| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown`. Drop a view with a lower `turn` than the one shown. | `search_typed` (`search_typed_soon` on the thread that draws), `search_server` |
 | A search sent (Enter) or a result of it used | `Core::search_remember_recent` | `Handle::search_used` |
 | What an empty search offers | `Core::genre_tiles(search_genres_shown())`, `Core::browse_decades`; a decade's songs, `Core::decade_songs` | `PageAsk::Browse`, `PageAsk::Decades`, `PageAsk::Decade` |
 | Search results | `SearchView::layout`, `kinds` and `kind`. A section with `more` opens the full list for that kind. | `search_pick` |

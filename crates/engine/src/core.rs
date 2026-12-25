@@ -34,7 +34,7 @@ use crate::ahead::{AheadSong, Takers};
 use crate::arriving::{Heard, Listening, Steps};
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
-use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError};
+use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART};
 use crate::store::Store;
 
 /// A core session's queue. Edit it there, then call [`crate::Engine::queue_changed`].
@@ -375,6 +375,14 @@ impl ByteSource for CheckedStream {
         self.bytes.open_cancellable(url, key, from, cancel)
     }
 
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.bytes.enter(url, ms, held)
+    }
+
+    fn network_gone(&self, url: &str) -> bool {
+        self.bytes.network_gone(url)
+    }
+
     fn forget(&self, url: &str) -> bool {
         self.bytes.forget(url)
     }
@@ -419,8 +427,9 @@ fn refused_reading(resolver: &dyn ResolveStream, moved: &Moved, address: &str) {
 /// The addresses lately served as HLS playlists, newest last, with what was learned of them.
 type Playlists = Arc<Mutex<Vec<(String, Arc<hls::Playlist>)>>>;
 
-/// Playlists kept: the songs playing and coming up.
-const PLAYLISTS_KEPT: usize = 4;
+/// Playlists kept: the songs playing and coming up, and those looked at meanwhile. A song entered at a segment
+/// can't go on without its own.
+const PLAYLISTS_KEPT: usize = 32;
 
 /// Past this a stream's answer is logged: at a song's start it is what the listener waits for.
 const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
@@ -450,6 +459,14 @@ impl ByteSource for Resolving {
 
     fn whole(&self, url: &str) -> bool {
         self.bytes.whole(url)
+    }
+
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.playlist(url)?.enter(ms, held)
+    }
+
+    fn network_gone(&self, url: &str) -> bool {
+        self.bytes.network_gone(url)
     }
 
     fn forget(&self, url: &str) -> bool {
@@ -492,7 +509,10 @@ impl Resolving {
         if self.moved.lock().remove(url) {
             return Err(OpenError::Moved);
         }
-        let Some(served) = self.resolver.resolve(url) else { return self.bytes.open_cancellable(url, key, from, cancel) };
+        let Some(served) = self.resolver.resolve(url) else {
+            // No byte of a segment's own is asked for elsewhere.
+            return if from < APART { self.bytes.open_cancellable(url, key, from, cancel) } else { Err(OpenError::Moved) };
+        };
         let served = served.map_err(provider_error)?;
         let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
             Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
@@ -520,17 +540,23 @@ impl Resolving {
         Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default() }
     }
 
+    /// The playlist `address` was lately served as.
+    fn playlist(&self, address: &str) -> Option<Arc<hls::Playlist>> {
+        self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone()).filter(|p| !p.refused.load(Ordering::Relaxed))
+    }
+
     /// `address` (served at `served`) from byte `from` in one request, or as its segments when it is an
     /// HLS playlist: one whose path ends in `.m3u8`, read outside the cache, or a body from the start that
     /// begins as a playlist does, whose copy the client's cache then drops.
     fn open_whole(&self, address: &str, served: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        let known = self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone());
-        if let Some(playlist) = known {
+        if let Some(playlist) = self.playlist(address) {
             return Ok(self.segments(address, playlist, from, cancel));
         }
         let path = served.split(['?', '#']).next().unwrap_or_default();
         let named = path.ends_with(".m3u8");
-        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, from, cancel) };
+        // A byte of a segment's own is no byte of a file.
+        let asked = if from < APART { from } else { 0 };
+        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, asked, cancel) };
         let body = body.inspect_err(|e| {
             if let OpenError::Status(status) = e {
                 nori_core::alog::info(&format!("a resolved stream returned HTTP {status}"));
@@ -544,6 +570,9 @@ impl Resolving {
         let mut head = Vec::with_capacity(hls::MARK.len());
         let mut reader = body.reader;
         reader.by_ref().take(hls::MARK.len() as u64).read_to_end(&mut head).map_err(|e| OpenError::Failed(e.to_string()))?;
+        if head != hls::MARK && from >= APART {
+            return Err(OpenError::Moved);
+        }
         if head != hls::MARK {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
@@ -558,22 +587,27 @@ impl Resolving {
         }
         let playlist = Arc::new(playlist);
         let mut kept = self.playlists.lock();
+        let before = kept.iter().position(|(a, _)| a == address).map(|k| kept.remove(k).1);
         kept.push((address.to_string(), playlist.clone()));
         let over = kept.len().saturating_sub(PLAYLISTS_KEPT);
         kept.drain(..over);
         drop(kept);
+        // A segment's own bytes go on only among the same segments.
+        if from >= APART && !before.is_some_and(|b| playlist.cuts_as(&b)) {
+            return Err(OpenError::Moved);
+        }
         Ok(self.segments(address, playlist, from, cancel))
     }
 
     /// `playlist`'s stream from byte `from`. A segment refused on the way forgets the playlist and reports
     /// the address refused, so the loader's next open resolves a new one.
     fn segments(&self, address: &str, playlist: Arc<hls::Playlist>, from: u64, cancel: &crate::source::Cancel) -> crate::source::Body {
-        let (resolver, playlists, moved, address) = (self.resolver.clone(), self.playlists.clone(), self.moved.clone(), address.to_string());
+        let (resolver, refused_list, moved, address) = (self.resolver.clone(), playlist.clone(), self.moved.clone(), address.to_string());
         let refused = Box::new(move || {
-            playlists.lock().retain(|(a, _)| *a != address);
+            refused_list.refused.store(true, Ordering::Relaxed);
             refused_reading(&*resolver, &moved, &address);
         });
-        let len = playlist.len();
+        let len = playlist.len().filter(|_| from < APART);
         crate::source::Body { start: from, len, reader: Box::new(hls::Segments::new(self.bytes.clone(), playlist, from, cancel.clone(), refused)) }
     }
 
@@ -667,7 +701,8 @@ pub fn about(session: &Session, id: &ItemKey) -> WindowSong {
 
 /// Runs the core's download queue: fetches pending songs whole into the store, a few at a time, oldest
 /// first, each taking up what an earlier run left of it at the same quality. Progress is the core's
-/// (`transfers`). Threads live only while there is work.
+/// (`transfers`). Threads live only while there is work: with no network the songs wait, and nothing runs until
+/// [`Downloader::network_back`].
 pub struct Downloader {
     client: Arc<Client>,
     bytes: Arc<dyn ByteSource>,
@@ -679,6 +714,8 @@ pub struct Downloader {
     /// Some song being fetched was stopped ([`Work::stopped`]): read on every chunk, so the lock is taken
     /// only then.
     stopping: AtomicBool,
+    /// Ends a wait between two tries ([`Downloader::again`]).
+    woken: Condvar,
 }
 
 #[derive(Default)]
@@ -687,6 +724,17 @@ struct Work {
     /// Being fetched, and failed this run (tried again only when asked again).
     busy: HashSet<ItemKey>,
     failed: HashSet<ItemKey>,
+    /// The sources ([`ItemKey::source`]) that failed with no network there: their songs wait for it. By
+    /// source, as one may be on this computer and need none.
+    away: HashSet<Option<String>>,
+    /// Those the network came back for and that have not answered since, each with its tries. One song of
+    /// each is asked for until then.
+    returning: HashMap<Option<String>, usize>,
+    /// Where each source was last asked for a song: what tells whether a network is missing for it.
+    asked_at: HashMap<Option<String>, String>,
+    /// Songs at once, and whether the network was metered, as last started.
+    slots: usize,
+    metered: bool,
     /// Being fetched when they were stopped ([`Downloader::stop`]): they end at once.
     stopped: HashSet<ItemKey>,
     /// The requests of those being fetched.
@@ -699,6 +747,11 @@ struct Work {
 }
 
 impl Work {
+    /// Whether `id`'s source is asked for another song now.
+    fn reachable(&self, id: &ItemKey) -> bool {
+        !self.away.contains(&id.source) && !(self.returning.contains_key(&id.source) && self.busy.iter().any(|b| b.source == id.source))
+    }
+
     /// Starts workers until `want` run; one the system refuses ends the try (the next
     /// [`Downloader::start`] tries again).
     fn staff(&mut self, want: usize, mut start: impl FnMut() -> std::io::Result<JoinHandle<()>>) {
@@ -715,6 +768,9 @@ const DOWNLOAD_TRIES: u32 = 3;
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
 /// How long a download's connection may bring nothing before it is made anew, ms.
 const DOWNLOAD_STALL_MS: u64 = 30_000;
+/// The waits between tries once the network is back, ms: its address comes first, its route and name
+/// servers a moment later. After them the source is taken as it is.
+const RETURN_WAITS_MS: [u64; 4] = [500, 1_000, 2_000, 4_000];
 
 /// Settles how `core`'s downloads from before 1.3 are named (`Core::download_names_settled`), by the names
 /// `store` holds: a group saved its members' songs under other names than each member did.
@@ -735,7 +791,7 @@ impl Downloader {
     pub fn new(client: Arc<Client>, bytes: Arc<dyn ByteSource>, store: Arc<Store>, analyses: Arc<Analyses>) -> Arc<Downloader> {
         settle_names(client.core(), &store);
         analyses.install(Box::new(StoreShelf { analyses: Arc::downgrade(&analyses), store: store.clone() }));
-        Arc::new(Downloader { client, bytes, store, analyses, fetching: Arc::default(), work: Mutex::new(Work::default()), stopping: AtomicBool::new(false) })
+        Arc::new(Downloader { client, bytes, store, analyses, fetching: Arc::default(), work: Mutex::default(), stopping: AtomicBool::new(false), woken: Condvar::new() })
     }
 
     /// Stops fetching `ids`, whose rows are already gone: one arriving is called off, its part kept for a
@@ -750,6 +806,7 @@ impl Downloader {
         let requests: Vec<Cancel> = arriving.iter().filter_map(|id| w.asking.get(id).cloned()).collect();
         w.stopped.extend(arriving);
         drop(w);
+        self.woken.notify_all();
         requests.iter().for_each(Cancel::close);
     }
 
@@ -766,19 +823,68 @@ impl Downloader {
     pub fn start(self: &Arc<Self>, slots: usize) {
         let mut w = self.work.lock();
         w.failed.clear();
-        w.parts = None;
-        w.threads.retain(|t| !t.is_finished());
+        w.away.clear();
+        w.returning.clear();
+        w.slots = slots.max(1);
+        w.metered = self.client.metered();
         let pending = self.pending();
         let now = nori_core::db::now_ms();
         for id in pending.iter().filter(|id| !w.busy.contains(*id)) {
             self.core().transfers().with(|t| t.followed(id, transfers::QUEUED, now));
         }
-        let want = slots.max(1).min(pending.len());
-        w.staff(want, || {
+        self.go(&mut w, pending);
+    }
+
+    /// Puts workers on `pending`, up to the slots.
+    fn go(self: &Arc<Self>, w: &mut Work, pending: Vec<ItemKey>) {
+        w.parts = None;
+        w.threads.retain(|t| !t.is_finished());
+        w.staff(w.slots.min(pending.len()), || {
             let me = self.clone();
             std::thread::Builder::new().name("nori-download".into()).spawn(move || me.run())
         });
         w.waiting = pending.into();
+    }
+
+    /// The network changed: the songs waiting for it go on, each from the byte it broke at; those that failed
+    /// stay failed. Downloads begun on an unmetered network wait for one: nobody agreed to mobile data.
+    /// Those being fetched as the device moved from one straight to mobile data are called off and wait too.
+    /// Returns whether any go on.
+    pub fn network_back(self: &Arc<Self>) -> bool {
+        let mut w = self.work.lock();
+        if w.away.is_empty() && w.returning.is_empty() && w.running == 0 {
+            return false;
+        }
+        let holds = self.client.metered() && !w.metered;
+        if !holds && w.away.is_empty() && w.returning.is_empty() {
+            return false;
+        }
+        // Not those stopped meanwhile: a source with none left waits for nothing.
+        let pending = self.pending();
+        let left: HashSet<_> = pending.iter().filter(|id| !w.failed.contains(*id)).map(|id| id.source.clone()).collect();
+        if holds {
+            w.returning.clear();
+            w.away = left;
+            let requests: Vec<Cancel> = w.asking.values().cloned().collect();
+            drop(w);
+            self.woken.notify_all();
+            requests.iter().for_each(Cancel::close);
+            return false;
+        }
+        let waited = std::mem::take(&mut w.away).into_iter().chain(std::mem::take(&mut w.returning).into_keys());
+        w.returning = waited.filter(|source| left.contains(source)).map(|source| (source, 0)).collect();
+        let goes = !w.returning.is_empty();
+        if goes {
+            self.go(&mut w, pending);
+        }
+        self.woken.notify_all();
+        goes
+    }
+
+    /// Whether songs wait for a network and nothing is fetched meanwhile.
+    pub fn waiting(&self) -> bool {
+        let w = self.work.lock();
+        w.running == 0 && !w.away.is_empty()
     }
 
     /// Reads back from disk the downloaded songs lacking a measurement (`Core::download_unanalysed`);
@@ -809,7 +915,7 @@ impl Downloader {
         let mut w = self.work.lock();
         let left = |w: &mut Work| {
             while let Some(id) = w.waiting.pop_front() {
-                let open = !w.busy.contains(&id) && !w.failed.contains(&id);
+                let open = !w.busy.contains(&id) && !w.failed.contains(&id) && w.reachable(&id);
                 if open && self.core().transfers().held().state(&id) == transfers::HeldState::Pending {
                     return Some(id);
                 }
@@ -830,12 +936,45 @@ impl Downloader {
         id
     }
 
-    fn run(&self) {
+    /// Whether a try that ended with `failure` leaves `id`'s source waiting for the network. A source already
+    /// waiting, or just called back, is so for the songs it was fetching then too.
+    fn waits(&self, w: &Work, id: &ItemKey, failure: transfers::DownloadFailure) -> bool {
+        use transfers::DownloadFailure as Failure;
+        matches!(failure, Failure::Network | Failure::Timeout) && (w.away.contains(&id.source) || w.returning.contains_key(&id.source) || w.asked_at.get(&id.source).is_some_and(|url| self.bytes.network_gone(url)))
+    }
+
+    /// Whether to ask for `id` again after `failure` (None: it came), once a moment passed: its source's
+    /// network just came back and may not be all there yet. An answer of the source, or the last try, ends
+    /// that and puts its other songs on the free slots.
+    fn again(self: &Arc<Self>, id: &ItemKey, failure: Option<transfers::DownloadFailure>) -> bool {
+        let mut w = self.work.lock();
+        let Some(tries) = w.returning.get_mut(&id.source) else { return false };
+        if let (Some(transfers::DownloadFailure::Network), Some(wait)) = (failure, RETURN_WAITS_MS.get(*tries)) {
+            *tries += 1;
+            if !w.stopped.contains(id) {
+                self.woken.wait_for(&mut w, std::time::Duration::from_millis(*wait));
+            }
+            return !w.stopped.contains(id) && !w.away.contains(&id.source);
+        }
+        w.returning.remove(&id.source);
+        if failure.is_some_and(|f| self.waits(&w, id, f)) {
+            w.away.insert(id.source.clone());
+        }
+        let pending = self.pending();
+        self.go(&mut w, pending);
+        false
+    }
+
+    fn run(self: Arc<Self>) {
         while let Some(id) = self.take() {
             let core = self.core();
+            let mut fetched = self.fetch(&id);
+            while self.again(&id, fetched.as_ref().err().map(|(reason, _)| *reason)) {
+                fetched = self.fetch(&id);
+            }
             // The writer's lock is held until the row says the song finished: a writer waiting for it then
             // finds the row done.
-            let result = self.fetch(&id).and_then(|_writing| {
+            let result = fetched.and_then(|_writing| {
                 if self.stopped(&id) {
                     return Err((transfers::DownloadFailure::Other, "Stopped".into()));
                 }
@@ -849,11 +988,20 @@ impl Downloader {
             // Stopped: its row is gone, so there is nothing to settle, and its slot and mark go.
             if w.stopped.remove(&id) {
                 self.stopping.store(!w.stopped.is_empty(), Ordering::Relaxed);
-                core.transfers().with(|t| _ = t.forget(&id));
+                core.transfers().with(|t| _ = t.removed(&id));
                 continue;
             }
             if let Err((reason, detail)) = result {
                 nori_core::alog::info(&format!("download {id}: {detail}"));
+                // Under the lock [`Downloader::network_back`] takes: a network back before this is seen, one back
+                // after it is heard.
+                if self.waits(&w, &id, reason) {
+                    if !w.returning.contains_key(&id.source) {
+                        w.away.insert(id.source.clone());
+                    }
+                    core.transfers().with(|t| _ = t.forget(&id));
+                    continue;
+                }
                 w.failed.insert(id.clone());
                 core.transfers().with(|t| t.failed(&id, reason, now));
                 continue;
@@ -880,7 +1028,8 @@ impl Downloader {
     /// Fetches `id` whole into the store at the download quality, as its one writer: the writer's lock
     /// ([`Store::download_writing`]) is returned, for the caller to hold until the row is settled. A broken
     /// connection is taken up at once where it broke, until [`DOWNLOAD_TRIES`] in a row bring nothing; a
-    /// refused one fails the download until the next [`Downloader::start`].
+    /// refused one fails the download until the next [`Downloader::start`], or leaves it waiting where there is
+    /// no network ([`Downloader::network_back`]).
     fn fetch(&self, id: &ItemKey) -> Result<std::fs::File, (transfers::DownloadFailure, String)> {
         use transfers::DownloadFailure as Failure;
         let storage = |e: std::io::Error| (Failure::Storage, format!("Could not save the download: {e}"));
@@ -903,12 +1052,16 @@ impl Downloader {
         let request = Cancel::stalling_after(&self.fetching, DOWNLOAD_STALL_MS);
         let parts = {
             let mut w = self.work.lock();
+            if w.away.contains(&id.source) {
+                return Err((Failure::Network, "Waiting for a network".into()));
+            }
             w.asking.insert(id.clone(), request.clone());
             w.parts.get_or_insert_with(|| Arc::new(self.store.download_parts())).clone()
         };
         let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
+        self.work.lock().asked_at.insert(id.source.clone(), url.clone());
         core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = |part: &std::path::Path| match std::fs::metadata(part) {

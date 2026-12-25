@@ -7,6 +7,8 @@
 # docs/developers/testing.md lists what moved where. Checks that the server has to agree with ask the server's API.
 #   tools/feature-e2e.sh [--only <section>,...] [--list]     NORI_E2E_SERVER=local for tools/dev-server.sh
 #   (the real server's credentials come from ~/.music.pass: url, blank, user, password)
+# Its many looks at the screen share one connection to the device (ui-dump.sh --session); 0 opens one for each.
+export NORI_UI_SESSION=${NORI_UI_SESSION:-start}
 source "$(dirname "$0")/e2e-lib.sh"
 SECTIONS="plugins lyrics status-bar notification media-card long-pause paused-card album-page artist-shuffle bridge download-notification background-download downloads mobile-data no-internet car-art foryou restored-seals group-rating group-headers dac device-sound turn sheets queue-panel search switch-queue sync remote remote-closed jam unopened first-sign-in"
 OPT_IN="lyrics-services scrobble download-albums youtube-music local-files offline-launch"
@@ -176,7 +178,7 @@ cleanup_feature() {
     tmux kill-session -t "$peer" 2>/dev/null
   fi
   [ -z "${jam_peers:-}" ] || jam_peers_stop
-  [ -z "${jam_reversed:-}" ] || adb reverse --remove "tcp:$jam_reversed" >/dev/null 2>&1
+  [ -z "${jam_reversed:-}" ] || unforward_port "$jam_reversed"
   [ -z "${added_profiles:-}" ] || forget_added
   [ -z "${seals_before[*]:-}" ] || seals "${seals_before[@]}"
 }
@@ -240,11 +242,16 @@ serve_plugins() {
   local repo; repo=$(mktemp -d)
   cp "$(plugin_package orbit)" "$repo/" || return 1
   python3 - "$repo" <<'INDEX' || return 1
-import hashlib, json, pathlib, sys
+import hashlib, json, pathlib, sys, zipfile
 repo = pathlib.Path(sys.argv[1]); pkg = next(repo.glob("orbit-*.noriplugin"))
 version = pkg.stem.removeprefix("orbit-")
+# The API it was built for, as nori offers no other: in the SDK's section after a format byte and two
+# strings (its id and version), each behind its length.
+section = zipfile.ZipFile(pkg).read("plugin.wasm").split(b"\x0bnori:plugin", 1)[1][1:]
+for _ in range(2): section = section[2 + int.from_bytes(section[:2], "little"):]
+api = int.from_bytes(section[:4], "little")
 (repo / "index.json").write_text(json.dumps({"plugins": [{"id": "fm.nori.orbit", "name": "Orbit", "category": "playback", "versions": [
-    {"version": version, "api": 7, "url": pkg.name, "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest()}]}]}))
+    {"version": version, "api": api, "url": pkg.name, "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest()}]}]}))
 INDEX
   plugins_port=$(free_port)
   python3 -m http.server "$plugins_port" --bind 127.0.0.1 --directory "$repo" >/dev/null 2>&1 &
@@ -303,6 +310,8 @@ if want plugins && [ -n "${plugins_port:-}" ]; then
   check "the name's field takes the focus" wait_until 10 field_focused
   fill_field Local
   tapnode text Save
+  # The dialog's field reads the same until it closes.
+  wait_until 10 off_screen 'text="Save"'
   check "the repo has its new name" wait_until 10 on_screen 'text="Local"'
   adb exec-out screencap -p > "$shots/repos.png"
   adb shell input keyevent 4
@@ -1578,6 +1587,8 @@ if want sheets; then section "a sheet over the sideways player, the shade pulled
   status_bar_away() { adb shell dumpsys window | grep -m1 'InsetsSource.*type=statusBars' | grep -q 'visible=false'; }
   sheets_up() { [ "$(ui | grep -o 'text="Playing on"' | wc -l | tr -d ' ')" = "$1" ]; }
   sheet_at() { ui | grep -o 'text="Playing on"[^>]*bounds="[^"]*"' | grep -o 'bounds="[^"]*"'; }
+  # Read a moment apart, as it slides in.
+  sheet_still() { local at; at=$(sheet_at); sleep 0.3; [ -n "$at" ] && [ "$(sheet_at)" = "$at" ]; }
   "$app" set hideStatusBar SIDEWAYS >/dev/null; "$app" set remoteControl true >/dev/null
   "$app" play "$PLAIN" >/dev/null; sounds 20
   "$app" open player >/dev/null
@@ -1585,12 +1596,13 @@ if want sheets; then section "a sheet over the sideways player, the shade pulled
   check "the sideways player puts the status bar away" wait_until 10 status_bar_away
   "$app" open devices >/dev/null
   check "Playing on comes up" wait_until 10 on_screen 'text="Playing on"'
-  before=$(sheet_at)
+  wait_until 10 sheet_still; before=$(sheet_at)
   check "and leaves the status bar away" status_bar_away
   adb shell cmd statusbar expand-settings; wait_until 5 sheets_up 0
   adb shell cmd statusbar collapse
   check "Playing on is there once after the shade" wait_until 10 sheets_up 1
-  check "the status bar stays away after the shade" status_bar_away
+  check "the status bar is away again after the shade" wait_until 10 status_bar_away
+  wait_until 10 sheet_still
   check "the sheet has not moved" test "$(sheet_at)" = "$before"
   adb shell input keyevent KEYCODE_BACK
   check "back closes the sheet" wait_until 10 off_screen 'text="Playing on"'
@@ -2035,6 +2047,7 @@ peer_playing() {
   local cli; cli=$(sync_cli) || return 1
   paired=$(python3 "$here/pair-peer.py" "$cli" "$data" http://localhost:4533 "$USER" "$PASS") || { check "the peer pairs with this phone" false; return 1; }
   read -r sync_pid sync_port url_port <<<"$paired"
+  forward_port "$sync_port"; forward_port "$url_port"
   "$app" login "http://localhost:4533|$USER|$PASS" >/dev/null
   check "this phone opens the peer's profile" wait_for server http://localhost:4533 30 || return 1
   # Seed the peer's setting before startup; no screen navigation or stale selection.
@@ -2076,7 +2089,7 @@ PY
 peer_unpaired() {
   [ -n "${sync_pid:-}" ] || return 0
   kill "$sync_pid" 2>/dev/null
-  adb reverse --remove "tcp:$sync_port" >/dev/null 2>&1; adb reverse --remove "tcp:$url_port" >/dev/null 2>&1
+  unforward_port "$sync_port"; unforward_port "$url_port"
   sync_pid=
   "$app" login "$APP_URL|$USER|$PASS" >/dev/null
   check "this phone's own profile opens again" wait_for server "$APP_URL" 30
@@ -2084,6 +2097,16 @@ peer_unpaired() {
 # This app's media session as the system has it: its state, volume type and song.
 session_block() { adb shell dumpsys media_session | awk -v p="package=$pkg" '$1 == p { on = 1; next } on && /^ *package=/ { exit } on'; }
 remote_session() { local b; b=$(session_block); [[ "$b" == *"volumeType=REMOTE"* && "$b" == *"state=PLAYING("* && "$b" == *"description=$(field title)"* ]]; }
+# Android's output switcher off the screen, if it is there. A press while it still opens is lost.
+output_switcher() { adb shell dumpsys window windows | grep -q 'Window{.*MediaOutputDialog'; }
+no_output_switcher() { ! output_switcher; }
+close_output_switcher() {
+  for _ in 1 2 3; do
+    output_switcher || return 0
+    adb shell input keyevent KEYCODE_BACK
+    wait_until 3 no_output_switcher && return 0
+  done
+}
 # The peer's play button: ▶ while paused, ⏸ while playing.
 peer_shows() { tmux capture-pane -p -t "$peer" | grep -q "$1"; }
 
@@ -2098,7 +2121,7 @@ sync_server_open() {
   sync_data="$1"
   sync_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
   sync_address="http://127.0.0.1:$sync_port"
-  adb reverse "tcp:$sync_port" "tcp:$sync_port" >/dev/null
+  forward_port "$sync_port"
   check "the sync server starts" sync_server_start
 }
 sync_server_up() { curl -sf "$sync_address/" 2>/dev/null | grep -qx 'nori-sync v3'; }
@@ -2276,6 +2299,9 @@ sync_checks() {
   check "the sync server starts again" sync_server_start
   check "and connected again" wait_until 60 on_screen 'text="Connected'
 
+  # Only a device that is connected hears another leave, and the Mac tries the server again at its own pace.
+  check "the Mac is connected again too" wait_until 60 peer_says devices ':online'
+
   # Reset pairing.
   tapnode text "Unpair this device"
   check "Unpair this device says the others keep their data" wait_until 10 on_screen 'Nothing is deleted'
@@ -2294,7 +2320,7 @@ sync_forget() {
 sync_cleanup() {
   peer_stop 2>/dev/null
   [ -z "${sync_server:-}" ] || { kill "$sync_server" 2>/dev/null; wait "$sync_server" 2>/dev/null; }
-  [ -z "${sync_port:-}" ] || adb reverse --remove "tcp:$sync_port" >/dev/null 2>&1
+  [ -z "${sync_port:-}" ] || unforward_port "$sync_port"
   sync_forget
   local p; for p in Home Den Spare Probe; do "$app" sync drop "$p" >/dev/null; done
   sync_server=; sync_port=
@@ -2396,13 +2422,13 @@ remote_checks() {
     check "the switcher's \"This phone\" can be picked" tapnode text "This phone"
     check "it brings the music back here" wait_for playingOn "" 15
     check "with the peer's latest song" wait_for title "Long Track 04" 10
-    if on_screen 'text="Done"'; then tapnode text Done; fi
+    close_output_switcher
     check "and it sounds here" sounds 15
     check "the media session is this phone's again" wait_until 10 bash -c "adb shell dumpsys media_session | awk -v p='package=$pkg' '\$1 == p { on = 1 } on && /volumeType=/ { print; exit }' | grep -q volumeType=LOCAL"
     adb shell am broadcast -a com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG -p com.android.systemui --es package_name "$pkg" >/dev/null
     check "the output switcher opens again" wait_until 10 on_screen 'text="This phone"'
     check "without the peer" bash -c "! '$here/ui-dump.sh' | grep -Fq 'text=\"$name\"'"
-    if on_screen 'text="Done"'; then tapnode text Done; else adb shell input keyevent KEYCODE_BACK; fi
+    close_output_switcher
     # The peer's door again: the emulator hears no mDNS, and the app forgot it while away.
     "$app" remote watch on >/dev/null; "$app" remote found "$door" >/dev/null
     check "the peer is listed again" wait_until 15 bash -c "'$app' remote devices | grep -Fq '$name'"
@@ -2587,7 +2613,7 @@ jam_checks() {
   check "the invite is the sync server's" bash -c '[[ "$1" == "$2/jam#s="* ]]' _ "$link" "$sync_address"
   adb shell input keyevent KEYCODE_BACK
   check "back returns from the invite to the room drawer" wait_until 10 on_screen 'text="Your Jam"'
-  check "the invite content is replaced" off_screen 'text="Copy link"'
+  check "the invite content is replaced" wait_until 10 off_screen 'text="Copy link"'
   adb shell input keyevent KEYCODE_BACK
   if on_screen 'content-desc="Close sheet"'; then tapnode content-desc "Close sheet"; fi
   # Its own invite opened here is refused: this phone stays the host, on its own profile.
@@ -2621,7 +2647,9 @@ jam_checks() {
   "$app" open devices >/dev/null
   # Who asks comes before how many joined; the people under it are both.
   check "the devices sheet says who asks" wait_until 10 on_screen 'text="Gus asked for “Far Song Two”"'
-  check "and lists both" bash -c "tree=\$('$here/ui-dump.sh'); [[ \"\$tree\" == *'text=\"Dee\"'* && \"\$tree\" == *'text=\"Gus\"'* ]]"
+  # On a small screen the second is below the fold.
+  lists_both() { scrolled_to 'text="Gus"' && scrolled_to 'text="Dee"'; }
+  check "and lists both" lists_both
   adb shell input keyevent KEYCODE_BACK
   check "the devices sheet closes before deciding requests" wait_until 10 off_screen 'content-desc="Close sheet"'
   check "Dee's Decline button can be tapped" tapnode content-desc Decline 2 || return 1
@@ -2656,7 +2684,7 @@ jam_checks() {
   # This phone a guest of a jam hosted on this computer (nori-cli --sync) on another profile, of the
   # fixture Navidrome as this computer reaches it, while its own profile is the home server's.
   echo "  -- a guest of a jam on another server"
-  adb reverse tcp:4533 tcp:4533 >/dev/null; jam_reversed=4533
+  forward_port 4533; jam_reversed=4533
   host_jam() { # host_jam <name>: a jam hosted on this computer by peer <name>, playing two songs; its link in $link
     jam_peer_start "$1"
     jam_peer "$1" "set autoFill OFF" >/dev/null
@@ -2679,9 +2707,10 @@ jam_checks() {
   check "a guest has no shared transport" no_controls
   check "watching is clearly marked" wait_until 10 on_screen 'content-desc="Unmute Jam on this device"'
   check "the host's clock advances while watching" wait_for advancing True 10
-  "$app" open library >/dev/null
-  # A guest has no library of its own: it browses the host's, without the host account's playlists.
-  check "its Library lists the host's albums" wait_until 10 on_screen 'text="Albums"'
+  # A guest has no library of its own: it browses the host's, without the host account's playlists. Asked
+  # for while the player still opens, the page stays under it.
+  library_opens() { "$app" open library >/dev/null; wait_until 3 on_screen 'text="Albums"'; }
+  check "its Library lists the host's albums" wait_until 10 library_opens
   check "without the account's playlists" off_screen 'text="Playlists"'
   far=$(api search3 "&songCount=1&albumCount=0&artistCount=0&query=Far%20Song%20Two" | python3 -c 'import sys,json; print(json.load(sys.stdin)["subsonic-response"]["searchResult3"]["song"][0]["albumId"])')
   "$app" open "album/$far" >/dev/null
@@ -2798,7 +2827,7 @@ if want jam; then
   failures_before=$fail
   jam_checks || { [ "$fail" -gt "$failures_before" ] || check "Jam setup succeeds" false; }
   jam_peers_stop
-  [ -z "${jam_reversed:-}" ] || adb reverse --remove "tcp:$jam_reversed" >/dev/null 2>&1
+  [ -z "${jam_reversed:-}" ] || unforward_port "$jam_reversed"
   jam_reversed=
   [ -z "${sync_server:-}" ] || sync_cleanup
   "$app" set remoteControl false >/dev/null

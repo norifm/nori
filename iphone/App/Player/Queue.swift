@@ -14,6 +14,24 @@ struct QueuePanel: View {
     private enum Taken { case song(String), cleared }
     private struct Undo { let words: String; let what: Taken; let id = UUID() }
 
+    /// The rows of what has played and of what plays next, made once per answer: a long queue has too many to make
+    /// each time something else of the panel changes.
+    @MainActor private final class Lines {
+        private var edition = -1
+        private(set) var history: [RowLine] = [], next: [RowLine] = []
+
+        func of(_ page: PageModel) -> Lines {
+            let sections = page.sections
+            guard edition != page.edition else { return self }
+            edition = page.edition
+            let lines = { (key: String) in RowLine.all(sections.first { $0.key == key }?.items ?? [], own: true) }
+            (history, next) = (lines("history"), lines("next"))
+            return self
+        }
+    }
+    @State private var kept = Lines()
+    private var lines: Lines { kept.of(page) }
+
     private func part(_ key: String) -> [Item] { page.sections.first { $0.key == key }?.items ?? [] }
 
     var body: some View {
@@ -28,7 +46,7 @@ struct QueuePanel: View {
                     SwiftUI.Group {
                         if !part("history").isEmpty {
                             caption(Say.history).padding(.top, 4).padding(.bottom, 6)
-                            ForEach(RowLine.all(part("history"), own: true)) { line in
+                            ForEach(lines.history) { line in
                                 let item = line.item
                                 row(item, take: takes(item) ? { remove(item) } : nil).opacity(0.45).held(tap: { play(item) })
                                     .modifier(RowSwipes(right: nil, left: takes(item) ? RowSwipe(glyph: Iconoir.minusCircle, words: Say.remove) { remove(item) } : nil, gone: true, reveal: true, inset: 12))
@@ -58,12 +76,12 @@ struct QueuePanel: View {
                 .contentMargins(.top, 20, for: .scrollContent)
                 .environment(\.defaultMinListRowHeight, 0)
                 .scrollIndicators(.hidden)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { scrolled = $1 }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { place.scrolled = $1; findWay() }
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.containerSize.height >= $0.contentSize.height + $0.contentInsets.bottom - 2 } action: { atEnd = $1 }
                 // Where the listener left the list is decided as their scroll ends, not as the song changes.
                 .onScrollPhaseChange { was, now in
                     if now == .interacting { dragged = true }
-                    if now == .idle, dragged { (dragged, rests) = (false, abs(scrolled - home) < 28 || atEnd) }
+                    if now == .idle, dragged { (dragged, rests) = (false, abs(place.scrolled - home) < 28 || atEnd) }
                 }
                 .onChange(of: page.sections.count, initial: true) {
                     guard !opened, !part("now").isEmpty else { return }
@@ -73,10 +91,11 @@ struct QueuePanel: View {
                         for _ in 0..<30 {
                             reader.scrollTo("now", anchor: .top)
                             try? await Task.sleep(for: .milliseconds(16))
-                            if part("history").isEmpty || scrolled > 0 { break }
+                            if part("history").isEmpty || place.scrolled > 0 { break }
                         }
                     }
                 }
+                .onChange(of: home) { findWay() }
                 // The list goes with the song only while it rests on the one playing; scrolled elsewhere it stays.
                 .onChange(of: now.song?.key) { _, key in
                     let asked = tapped == key || PlayerSheet.shared.shown == false
@@ -110,7 +129,18 @@ struct QueuePanel: View {
         if !stale { page.reload() }
     }
 
-    @State private var scrolled: CGFloat = 0
+    /// How far the list is scrolled. Not a state: each step of a scroll would draw the whole panel again.
+    private final class Place { var scrolled: CGFloat = 0 }
+    @State private var place = Place()
+    /// Which way the song playing is, while it is out of sight.
+    private enum Way { case up, down }
+    @State private var way: Way?
+
+    private func findWay() {
+        let away = place.scrolled - home, to: Way? = away > 56 ? .up : away < -400 ? .down : nil
+        if way != to { way = to }
+    }
+
     @State private var atEnd = false
     /// A finger moved the list since it last rested, and whether it rests on the song playing.
     @State private var dragged = false
@@ -126,7 +156,6 @@ struct QueuePanel: View {
     private var header: some View {
         let offers = page.head["offers"] as? [String] ?? []
         let about = (page.head["from"] as? String).map(Say.queueFrom) ?? remaining ?? ""
-        let away = scrolled - home
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Say.queue).type(16, .semibold, most: 24).tracking(-0.2).accessibilityAddTraits(.isHeader)
@@ -135,8 +164,8 @@ struct QueuePanel: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !part("now").isEmpty, away > 56 || away < -400 {
-                GlyphButton(glyph: away > 0 ? Iconoir.arrowUp : Iconoir.arrowDown, label: L("Show current song"), size: 18, lit: true) { returns += 1 }.transition(.opacity)
+            if !part("now").isEmpty, let way {
+                GlyphButton(glyph: way == .up ? Iconoir.arrowUp : Iconoir.arrowDown, label: L("Show current song"), size: 18, lit: true) { returns += 1 }.transition(.opacity)
             }
             if offers.contains("Clear") { Button(Say.clear, action: clear).type(14, .semibold, most: 20).foregroundStyle(look.soft).buttonStyle(Pressed()).padding(.horizontal, 12).frame(minHeight: 44) }
             if offers.contains("AddToPlaylist") {
@@ -146,7 +175,7 @@ struct QueuePanel: View {
                 .padding(.trailing, -12)
             }
         }
-        .animation(Theme.shared.fade, value: away > 56 || away < -400)
+        .animation(Theme.shared.fade, value: way != nil)
     }
 
     /// How the queue plays on: autoplay and AutoMix, each a tap from its choices, lit while on; then Shuffle and Repeat.
@@ -213,7 +242,7 @@ struct QueuePanel: View {
 
     @ViewBuilder private var next: some View {
         let upcoming = part("next"), moves = page.head["reorderable"] as? Bool ?? false
-        ForEach(RowLine.all(upcoming, own: true)) { line in
+        ForEach(lines.next) { line in
             let item = line.item
             row(item, take: takes(item) ? { remove(item) } : nil).held(tap: { play(item) }, hold: nil)
                 .deleteDisabled(true)

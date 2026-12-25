@@ -714,9 +714,10 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         val list = rememberLazyGridState()
         val context = androidx.compose.ui.platform.LocalContext.current
         LaunchedEffect(list, albums) {
-            androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex }.collect { first ->
+            // With the cards' width, which their covers fill.
+            androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to (list.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.width ?: 0) }.collect { (first, side) ->
                 val from = minOf(first + 6, albums.size)
-                prefetchCovers(context, albums.subList(from, minOf(from + 12, albums.size)).map { vm.cover(it.coverArt, CoverSize.CARD) })
+                prefetchCovers(context, albums.subList(from, minOf(from + 12, albums.size)).map { vm.cover(it.coverArt, CoverSize.CARD) }, side)
             }
         }
         // The next page a screenful before the end, from a snapshot observer rather than from item composition.

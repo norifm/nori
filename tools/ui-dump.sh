@@ -27,28 +27,92 @@ push_dex() {
   adb push "$out/classes.dex" "$dex.$$.part" >/dev/null 2>&1
   adb shell -n "mv $dex.$$.part $dex" >/dev/null 2>&1
 }
-# On the API 36 test emulator, keep one accessibility connection for the search checks.
-# Send requests through the FIFO and read replies from the pipe until the test exits.
+# `--session <command>`: run the command with one accessibility connection kept open for the ui-dump.sh calls it
+# makes, which then take some 20 ms and not a second to connect. They send requests through one FIFO and read
+# replies from another; by name, as feature-e2e.sh has its own use for file descriptors. `adb root` ends the
+# connection, so it is made again.
+keep_session() { # keep_session <pid of the command>
+  local server='' job began=0 lost=$SECONDS short=0
+  exec </dev/null >/dev/null 2>&1
+  # A connection that ends is no error here.
+  set +e
+  trap 'end_session; exit 0' TERM HUP
+  end_session() {
+    for job in $(jobs -pr); do kill "$job"; done
+    rm -rf "$session"
+  }
+  # Has a call that still waits for its reply look again, and ends a reply that was cut off.
+  look_again() {
+    echo >>"$session/ended"
+    # By itself, as a reply nobody read can have filled the FIFO.
+    printf '\0' >&6 &
+  }
+  while kill -0 "$1"; do
+    if [ -n "$server" ] && ! kill -0 "$server"; then
+      server='' lost=$SECONDS
+      if [ $((lost - began)) -lt 3 ]; then short=$((short + 1)); else short=0; fi
+      # Three that end at once: it doesn't work here, and each call connects by itself.
+      [ "$short" -lt 3 ] || rm -f "$session/in"
+      look_again
+    fi
+    if [ -z "$server" ] && [ -p "$session/in" ]; then
+      if [ "$(adb get-state)" = device ]; then
+        began=$SECONDS
+        adb shell -T "exec env $dump session" <&5 >&6 5>&- 6>&- &
+        server=$!
+      elif [ $((SECONDS - lost)) -ge 30 ]; then
+        rm -f "$session/in"
+        look_again
+      fi
+    fi
+    sleep 0.2
+  done
+  end_session
+}
 if [ "${1:-}" = --session ]; then
   shift
-  adb shell -n "[ -f $dex ]" || push_dex
-  session=$(mktemp -d)
-  trap 'rm -f "$session/in"; rmdir "$session"' EXIT
-  mkfifo "$session/in"
-  # shellcheck disable=SC2094 # The two ends of the FIFO belong to separate processes.
-  adb shell -T "exec env $dump session" <"$session/in" |
-    (
-      # The local music proxy can keep the pipe open after the test exits.
-      trap 'printf "quit\n" >&8' EXIT
-      NORI_UI_SESSION=1 "$@"
-    ) 9<&0 8>"$session/in" </dev/null
-  exit 0
+  # Reading the screen afresh over an open connection (UiAutomation.clearCache) came with Android 14.
+  if [ "$(adb shell -n getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ]; then
+    adb shell -n "[ -f $dex ]" || push_dex
+    session=$(mktemp -d "${TMPDIR:-/tmp}/nori-ui.XXXXXX")
+    mkfifo "$session/in" "$session/out"
+    : >"$session/ended"
+    # Open both ways, so that neither end sees the other close between two calls, and before the first call: what
+    # it writes is lost if nothing else has the FIFO open.
+    exec 5<>"$session/in" 6<>"$session/out"
+    keep_session $$ &
+    exec 5>&- 6>&-
+    export NORI_UI_SESSION="$session"
+  else
+    export NORI_UI_SESSION=0
+  fi
+  exec "$@"
 fi
+# Prints the session's reply, empty when the action failed or none came. Fails itself without a session.
+ask_session() {
+  local reply ended='' asked=no now left end=$((SECONDS + 10))
+  while [ -p "${NORI_UI_SESSION:-}/in" ]; do
+    left=$((end - SECONDS))
+    # Another connection could not open beside the session's.
+    [ "$left" -gt 0 ] || return 0
+    now=$(wc -c <"$NORI_UI_SESSION/ended")
+    # Again after a new connection: UiDump acts once on a request it gets twice.
+    if [ "$asked" = no ] || [ "$now" != "$ended" ]; then
+      printf '%s %s\n' "$$" "$*" 1<>"$NORI_UI_SESSION/in"
+      asked=yes ended=$now
+    fi
+    IFS= read -r -d '' -t "$left" reply 0<>"$NORI_UI_SESSION/out" || continue
+    # Whole, and not one that an earlier call gave up on.
+    [[ $reply == "$$"$'\n'*$'\n'"$$" ]] || continue
+    reply=${reply#*$'\n'}
+    printf '%s' "${reply%$'\n'*}"
+    return 0
+  done
+  return 1
+}
 run_action() {
   local rc=0 command reply
-  if [ "${NORI_UI_SESSION:-}" = 1 ]; then
-    printf '%s\n' "$*" >&8
-    IFS= read -r -d '' reply <&9
+  if reply=$(ask_session "$@"); then
     [ -n "$reply" ] || exit 1
     [[ $1 != dump || $reply == '<?xml'* ]] || exit 1
     printf '%s\n' "$reply"
@@ -77,7 +141,7 @@ if [ "${1:-}" = --set-text ]; then
   encoded=$(printf '%s' "${2:-}" | base64 | tr -d '\n')
   run_action set-text "$encoded"
 fi
-if [ "${NORI_UI_SESSION:-}" = 1 ]; then run_action dump; fi
+if [ -p "${NORI_UI_SESSION:-}/in" ]; then run_action dump; fi
 tree=$(adb exec-out "[ -f $dex ] && $dump || true")
 if [[ "$tree" != '<?xml'* ]]; then
   push_dex

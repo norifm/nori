@@ -59,7 +59,8 @@ workers everywhere.
 
 ## Build and test the Rust workspace
 
-To test a change in one crate, run `cargo test -p nori-player` with that crate's name.
+To test a change in one crate, run `tools/check.sh rust -p nori-player` with that crate's name. Plain `cargo test -p`
+[compiles the dependencies a second time](#share-the-machine-with-other-worktrees).
 For the full suite, install the WebAssembly target first. The plugin host tests compile a
 test plugin and fail at “the fixture builds” if the target is missing.
 
@@ -132,6 +133,10 @@ tools/test-avd.sh nori-test-2
 tools/emulator.sh nori-test 5554
 tools/emulator.sh nori-test-2 5556
 ```
+
+An emulator that gets no input, opens no screen and runs no device check for two hours is stopped, since each one
+holds several gigabytes of memory. Set `NORI_EMULATOR_IDLE_MINUTES` to change that, or to `0` to keep it running,
+for example while music plays untouched.
 
 [Testing](testing.md) shows how the device checks share these emulators.
 
@@ -384,8 +389,9 @@ The development server accepts `--port`, `--server URL` and `--log`. Use `--kbps
 to throttle API traffic or `--files-kbps N` to simulate slow app downloads.
 
 The initial page loads `core.wasm` for sign-in and library access. On first playback it
-loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
-ALAC and Opus when the browser lacks support.
+loads `player.wasm`, which decodes with the browser's WebCodecs. Beside it
+comes `codecs.wasm` (`crates/web-codecs`): Vorbis, ALAC and Opus decoded in Rust, to play what the browser
+can't and to measure those songs for volume leveling and AutoMix.
 
 If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
 `python3 tools/glyphs.py <iconoir>/icons`.
@@ -393,7 +399,7 @@ If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` wit
 To check that the web crate compiles, without a full build:
 
 ```sh
-tools/check.sh web                 # CI's wasm clippy of both modules
+tools/check.sh web                 # CI's wasm clippy of the three modules
 cargo check --target wasm32-unknown-unknown -p nori-web                        # the player module
 cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
 ```
@@ -413,8 +419,8 @@ which reloads the page once.
 ### Web image
 
 `.github/workflows/web.yml` publishes `ghcr.io/norifm/nori-web` for `linux/amd64` and `linux/arm64`
-with the tags `latest` and the commit SHA. To copy only the static files into another image, build
-`web/Dockerfile` with `--target files`.
+with the tags `latest` and the commit SHA. The player deploys without waiting for the image. To copy
+only the static files into another image, build `web/Dockerfile` with `--target files`.
 
 The default image runs Caddy as a non-root user on port `8080` (`PORT`). It serves the compressed
 files and answers health checks at `/healthz`. See [Web app](https://norifm.com/docs/clients/web/)
@@ -467,9 +473,9 @@ For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 
 ### Publish the public web player
 
-Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
-that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
-run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+Merge a web change into `master`. Once the **Web image** workflow has built the player, it checks
+that the public relay supports it and deploys it to `app.norifm.com`, whether or not the image was
+published. To retry, run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
 `web-production` GitHub environment and restrict deployments to the `master` branch.
 To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
 Download the `web-player` artifact within a day. That run skips both publication steps.
@@ -557,7 +563,7 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
-| `tools/check.sh web` | CI's wasm clippy of both web modules |
+| `tools/check.sh web` | CI's wasm clippy of the web modules |
 | `tools/check.sh iphone` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
@@ -568,7 +574,10 @@ worktree can run beside it on those four, at a low priority, on a machine with a
 free memory. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
-alone, so switching between the two compiles the dependencies twice.
+alone, so switching between the two compiles the dependencies twice: 172 of them for nori-core, 206 for nori-cli.
+
+The queue protects memory as much as cores. Send anything that starts several processes or needs more than
+2 GB through `python3 tools/with-resource.py build <command>` too, such as an analysis over many songs.
 
 `tools/check.sh web` and `tools/check.sh iphone` catch what a workspace build misses. Natively, nori-web is
 empty, and a workspace build turns on the desktop parts of nori-host that the iPhone app leaves out.
@@ -577,6 +586,11 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
+
+The first queued build in a worktree without build output starts from the fullest build of another worktree
+(`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
+Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+Set `NORI_COLD_BUILD=1` to build from nothing.
 
 The worktrees share these caches:
 
@@ -591,6 +605,7 @@ The worktrees share these caches:
 
 `tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
 programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
+When every result is already there, it returns without joining the queue.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
@@ -944,8 +959,9 @@ The workflows are in `.github/workflows/`:
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
-| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
+| Retry (`retry.yml`) | After Checks and Nightly | Runs the jobs again that GitHub had no runner for, up to twice |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 Full release can build any `source` revision for testing. With `publish` on, the source must
@@ -958,9 +974,11 @@ so it stays first.
 
 ### Mac builds
 
-Release builds use Apple Silicon on `macos-26` and test the Intel package under Rosetta.
-The macOS 26 SDK enables Liquid Glass window controls. The `macos_on_linux` option uses
-an older SDK, so those builds retain the older window controls.
+Linux runners compile the Mac clients against the macOS 26 SDK (`tools/host-release/macos-cross.sh`), which
+enables Liquid Glass window controls. One `macos-26` runner then builds the widgets, packages both apps,
+checks them, and runs the Apple Silicon ones. A Mac runner has 7 GB of memory and took twice as long to
+compile them. The `macos_on_linux` option also packages on Linux and uses an older SDK, so those builds
+retain the older window controls.
 
 ### Caches
 
@@ -970,6 +988,8 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
+each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 

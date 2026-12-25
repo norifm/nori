@@ -3,12 +3,14 @@ from contextlib import chdir
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 import ci_checks
+from affected import affected, workspace
 from ci_checks import ALL, CLIENT_JOBS, changed_paths, plan, runner_jobs, select
 
 
@@ -51,7 +53,7 @@ class Checks(unittest.TestCase):
 
     def test_full_build_for_shared_inputs_or_missing_comparison(self):
         for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
-                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh"]:
+                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
@@ -92,6 +94,8 @@ class Checks(unittest.TestCase):
   clippy:
     steps:
       - run: lint
+  nix:
+    uses: ./.github/workflows/nix.yml
   ci:
     needs: [changes, web, rust, clippy]
 """
@@ -107,16 +111,25 @@ class Checks(unittest.TestCase):
                 (quick, (set(), {"nori-testdir"}, True)),
                 (quick.replace("run: build", "run: bundle"), ({"web"}, {"nori-testdir"}, True)),
                 (quick.replace("run: lint", "run: lint-all"), ({"clippy"}, {"nori-testdir"}, True)),
-                (quick.replace("needs: [changes,", "needs: ["), (ALL, None, False)),
+                (quick.replace("needs: [changes,", "needs: ["), (ALL - {"nix"}, None, False)),
                 (quick.replace("cargo test", "cargo nextest run"), ({"rust"}, None, True)),
-                (quick.replace("run: select", "run: select-all"), (ALL, None, False)),
-                ("env: {SHARED: 1}\n" + quick, (ALL, None, False)),
+                (quick.replace("run: select", "run: select-all"), (ALL - {"nix"}, None, False)),
+                ("env: {SHARED: 1}\n" + quick, (ALL - {"nix"}, None, False)),
+                (quick.replace("  clippy:\n    steps:\n      - run: lint\n", ""), (ALL - {"nix"}, None, False)),
+                ("permissions: {contents: read}\n" + quick, (ALL, None, False)),
+                (quick.replace("nix.yml", "nix-all.yml"), ({"nix"}, {"nori-testdir"}, True)),
+                (quick.replace("nix.yml", "nix-all.yml").replace("run: select", "run: select-all"), (ALL, None, False)),
             ]:
                 with self.subTest(expected=expected):
                     workflow.write_text(contents)
                     git("add", ".")
                     git("commit", "-qm", "change")
                     self.assertEqual(plan("base", {}, {}), expected)
+            Path("flake.lock").write_text("{}")
+            workflow.write_text("env: {SHARED: 1}\n" + quick)
+            git("add", ".")
+            git("commit", "-qm", "both")
+            self.assertEqual(plan("base", {}, {}), (ALL, None, False))
 
     def test_integration_test_edits_stop_at_the_owning_crate(self):
         self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
@@ -142,6 +155,13 @@ class Checks(unittest.TestCase):
         for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
+
+    def test_the_web_image_leaves_out_only_crates_it_does_not_build(self):
+        dirs, users = workspace()
+        workflow = Path(__file__).parents[1].joinpath(".github/workflows/web.yml").read_text()
+        left_out = re.findall(r"- '!(crates/[^/]+/)\*\*'", workflow)
+        self.assertCountEqual(left_out, [path for path in dirs
+                                         if not {"nori-web", "nori-web-codecs"} & affected([path + "src/lib.rs"], dirs, users)])
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:

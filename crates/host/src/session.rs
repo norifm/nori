@@ -231,6 +231,11 @@ impl ByteSource for Audio {
         self.http.open_live(url, cancel)
     }
 
+    /// Never while the profile is opened offline: no network ends that.
+    fn network_gone(&self, url: &str) -> bool {
+        !self.offline && self.http.network_gone(url)
+    }
+
     /// The platform's HTTP fetches on its own events where nothing may block (the web).
     fn push(&self, fill: Filling) -> Option<Filling> {
         if self.offline {
@@ -1263,10 +1268,13 @@ impl Handle {
         }));
     }
 
-    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, and
-    /// the remote's connections are tried.
+    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, the
+    /// downloads waiting for it go on, and the remote's connections are tried.
     pub fn network_back(&self) {
         self.engine.network_back();
+        if self.downloader.as_ref().is_some_and(|d| d.network_back()) {
+            (self.out)(Said::Working);
+        }
         if !self.guest && self.elsewhere().is_none() && self.core.session.network_back() {
             self.refill();
         }
@@ -1432,9 +1440,11 @@ impl Handle {
     }
 
     /// What the downloads are doing now, for the client's progress: a batch's bytes, then the work on the
-    /// saved songs; None once all is done.
+    /// saved songs; None once all is done. One [`held`](nori_core::transfers::Progress::held) stands still until
+    /// [`Said::Working`].
     pub fn progress(&self) -> Option<nori_core::transfers::Progress> {
-        self.core.download_progress(self.offline, nori_core::db::now_ms())
+        let waiting = self.offline || self.downloader.as_ref().is_some_and(|d| d.waiting());
+        self.core.download_progress(waiting, nori_core::db::now_ms())
     }
 
     /// Queues `songs` for download (their covers kept too) and starts the downloader; one big enough asks
@@ -1482,7 +1492,7 @@ impl Handle {
         for id in ids {
             let _ = self.core.download_remove(id.clone());
         }
-        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.forget(id)));
+        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
         if let Some(d) = &self.downloader {
             d.stop(ids);
         }
@@ -1492,6 +1502,8 @@ impl Handle {
     /// Stops every download not finished yet.
     pub fn downloads_stop_all(&self) {
         let ids = self.core.download_cancel_all().unwrap_or_default();
+        // Out of the batch too, or the progress would go on for songs nobody waits for.
+        self.core.transfers().with(|t| ids.iter().for_each(|id| _ = t.removed(id)));
         if let Some(d) = &self.downloader {
             d.stop(&ids);
         }
@@ -3139,7 +3151,7 @@ mod tests {
         let s = Session::open(Open { http: Arc::new(Refused), ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let (part, parts) = std::sync::mpsc::channel();
         let part = parking_lot::Mutex::new(part);
-        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, move |p| {
+        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, false, move |p| {
             let _ = part.lock().send(p);
         });
         let mut shelves = None;
@@ -3151,6 +3163,81 @@ mod tests {
         }
         assert!(matches!(shelves.as_deref(), Some([Some(nori_core::home::ShelfItems::Albums { v })]) if v.is_empty()), "{shelves:?}");
         s.close();
+    }
+
+    /// A page that holds "For you"'s place gets the stored shelves before the day's mixes are drawn, and the
+    /// same Home in the end as one that takes both at once: for a profile, a group of them, with nothing
+    /// indexed and where the draws fail. "For you" comes with tiles, and changes only as it did then.
+    #[test]
+    fn stored_shelves_come_before_the_days_draws() {
+        use crate::pages::HomePart;
+        use nori_core::mixes::board::MixLookup;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Case {
+            Profile,
+            Group,
+            Empty,
+            Failing,
+            GoesOffline,
+        }
+        let songs: Vec<nori_core::Song> = (0..60).map(|i| nori_core::Song { id: format!("s{i}"), title: format!("Song {i}"), artist: format!("Artist {}", i % 12), cover_art: Some(format!("c{i}")), ..Default::default() }).collect();
+        // Home's parts in the order they came: whether the mixes (their tiles) or the shelves, and whether
+        // Discover was drawn by then.
+        let read = |case: Case, shelves_first: bool| {
+            let dir = nori_testdir::TempDir::new(&format!("host-home-{case:?}-{shelves_first}"));
+            let dir = dir.path();
+            let (queue, profile, source) = if case == Case::Group {
+                let (queue, home) = saved_group(dir);
+                (queue, home, "nd1")
+            } else {
+                let settings = nori_core::settings_store::Settings::new();
+                let mut prefs = settings.open(&db_path(dir)).unwrap();
+                prefs.remote_control = false;
+                settings.put(prefs);
+                let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+                (Arc::new(nori_core::queue::Session::new(settings)), profile, "own")
+            };
+            let s = Session::open(Open { http: Arc::new(Asked::default()), ..test_open(queue.clone(), dir, profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+            {
+                let mut c = nori_core::db::open(&db_path(dir), &nori_core::settings::server_db_id(source)).unwrap();
+                if case != Case::Empty {
+                    nori_core::db::index(&mut c, &[], &[], &songs).unwrap();
+                }
+                if case == Case::Failing {
+                    c.execute_batch("DROP TABLE mix_excluded").unwrap();
+                }
+            }
+            let (part, parts) = std::sync::mpsc::channel();
+            let (part, core) = (parking_lot::Mutex::new(part), s.core.clone());
+            s.read_home(vec![nori_core::settings::HomeRow::TopSongs], true, shelves_first, move |p| {
+                let drawn = !matches!(core.mix_page("discover".into()), MixLookup::NotDrawn);
+                if case == Case::GoesOffline {
+                    queue.settings.edit_by_name("offlineMode", "true").unwrap();
+                }
+                let _ = part.lock().send((p.unwrap(), drawn));
+            });
+            let (mut order, mut mixes, mut shelves) = (Vec::new(), Vec::new(), None);
+            while let Ok((p, drawn)) = parts.recv_timeout(nori_testdir::STUCK) {
+                order.push((matches!(p, HomePart::Mixes(_)), drawn));
+                match p {
+                    HomePart::Mixes(m) => mixes.push(m),
+                    HomePart::Shelves(h) => shelves = Some((h.rows, h.places)),
+                }
+            }
+            s.close();
+            (order, mixes, shelves)
+        };
+        for case in [Case::Profile, Case::Group, Case::Empty, Case::Failing] {
+            let (together, first) = (read(case, false), read(case, true));
+            let drawn = matches!(case, Case::Profile | Case::Group);
+            assert_eq!(together.0[..2], [(true, drawn), (false, drawn)], "{case:?}");
+            assert_eq!(first.0[..2], [(false, false), (true, drawn)], "{case:?}");
+            let covered = first.1[0].iter().any(|t| t.id == "discover" && !t.covers.is_empty());
+            assert_eq!(covered, drawn, "{case:?}: {:?}", first.1);
+            assert_eq!(first.1[0].len(), 6, "{case:?}: a tile not drawn stays, loading");
+            assert_eq!((together.1, together.2), (first.1, first.2), "{case:?}: the same tiles after one another, and the same shelves");
+        }
+        assert_eq!(read(Case::GoesOffline, true).0, [(false, false)], "offline mode's Home has no mixes to follow");
     }
 
     /// A group's member reads through its own door where the platform keeps one, and through the group's

@@ -460,9 +460,11 @@ impl Handle {
     /// else the shelves of `rows` (some of [`Handle::home_rows`]). Everything stored comes at once, then the
     /// server's answers where they differ; a shelf with nothing stored comes once the server answers, empty
     /// if it has nothing or cannot be read. `each` gets every part as it comes; an error only while nothing has come.
-    pub fn read_home(&self, rows: Vec<HomeRow>, mixes: bool, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
+    /// A page that keeps the place of "For you" until it comes takes `shelves_first`: where the day's mixes are
+    /// still to be drawn, the stored shelves do not wait for them.
+    pub fn read_home(&self, rows: Vec<HomeRow>, mixes: bool, shelves_first: bool, each: impl Fn(Result<HomePart, NetError>) + Send + 'static) {
         let client = self.client.clone();
-        crate::spawn("nori-home", move || home(&client, rows, mixes, &each));
+        crate::spawn("nori-home", move || home(&client, rows, mixes, shelves_first, &each));
     }
 }
 
@@ -479,7 +481,7 @@ enum HomeCame {
 const NOT_ALLOWED: i32 = 50;
 
 /// [`Handle::read_home`] on the calling thread.
-fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
+fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, shelves_first: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
     let core = client.core();
     // A server refresh started before the switch must not replace the downloaded shelves.
     let offline = client.offline_mode();
@@ -489,7 +491,8 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
     };
     let each = &deliver;
-    let kept = match client.home_kept(rows.clone(), mixes) {
+    let due = mixes && shelves_first && client.home_mixes_due();
+    let mut kept = match client.home_kept(rows.clone(), mixes && !due) {
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
@@ -504,13 +507,27 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
     let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
+    let first = due && !waits;
+    if first {
+        each(Ok(HomePart::Shelves(home.clone())));
+    }
+    if due {
+        kept.mixes = match client.home_mixes_kept() {
+            Ok(tiles) => tiles,
+            // The shelves are shown: the favorites stay as they were.
+            Err(_) if first => core.mix_cards(core.session.settings.in_effect(|p| p.taste_model)),
+            Err(e) => return each(Err(e)),
+        };
+    }
     let opened = |home: &HomeShelves| {
         if mixes {
             each(Ok(HomePart::Mixes(kept.mixes.clone())));
         }
         each(Ok(HomePart::Shelves(home.clone())));
     };
-    if !waits {
+    if first {
+        each(Ok(HomePart::Mixes(kept.mixes.clone())));
+    } else if !waits {
         opened(&home);
     }
     let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
@@ -774,7 +791,7 @@ mod tests {
         assert_eq!(client.home_feeds().len(), 1, "the plugin's member has a Home of its own");
         assert!(client.home_filters().unwrap().is_empty());
         let parts = std::sync::Mutex::new(Vec::new());
-        home(&client, vec![HomeRow::Playlists], false, &|p| parts.lock().unwrap().push(p));
+        home(&client, vec![HomeRow::Playlists], false, false, &|p| parts.lock().unwrap().push(p));
         let parts = parts.into_inner().unwrap();
         let mut shown = parts.iter().filter_map(|p| match p {
             Ok(HomePart::Shelves(h)) => Some(h.rows.clone()),
@@ -803,7 +820,7 @@ mod tests {
         block_on(client.read_refreshed(Read::PlaylistList)).unwrap();
         let read = || {
             let parts = std::sync::Mutex::new(Vec::new());
-            home(&client, vec![HomeRow::Playlists], false, &|p| match p {
+            home(&client, vec![HomeRow::Playlists], false, false, &|p| match p {
                 Ok(HomePart::Shelves(h)) => parts.lock().unwrap().push(h),
                 Ok(HomePart::Mixes(_)) => {}
                 Err(e) => panic!("{e:?}"),
@@ -876,7 +893,7 @@ mod tests {
             until("allowed.example/search");
             let (tx, parts) = mpsc::channel();
             let client = &client;
-            scope.spawn(move || home(client, vec![HomeRow::Newest], true, &|p| _ = tx.send(p)));
+            scope.spawn(move || home(client, vec![HomeRow::Newest], true, false, &|p| _ = tx.send(p)));
             let next = || parts.recv_timeout(nori_testdir::STUCK).expect("the next part");
             until("getStarred");
             go.send(()).unwrap();

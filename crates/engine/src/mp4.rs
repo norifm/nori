@@ -14,13 +14,13 @@ pub struct Gapless {
 }
 
 /// A box: its type and body range.
-struct Atom {
-    kind: [u8; 4],
-    body: u64,
-    end: u64,
+pub(crate) struct Atom {
+    pub(crate) kind: [u8; 4],
+    pub(crate) body: u64,
+    pub(crate) end: u64,
 }
 
-fn atom(r: &mut (impl Read + Seek), at: u64, limit: u64) -> io::Result<Option<Atom>> {
+pub(crate) fn atom(r: &mut (impl Read + Seek), at: u64, limit: u64) -> io::Result<Option<Atom>> {
     if at + 8 > limit {
         return Ok(None);
     }
@@ -34,7 +34,7 @@ fn atom(r: &mut (impl Read + Seek), at: u64, limit: u64) -> io::Result<Option<At
         1 => {
             let mut l = [0u8; 8];
             r.read_exact(&mut l)?;
-            (at + 16, at + u64::from_be_bytes(l))
+            (at + 16, at.saturating_add(u64::from_be_bytes(l)))
         }
         n => (at + 8, at + n),
     };
@@ -45,7 +45,7 @@ fn atom(r: &mut (impl Read + Seek), at: u64, limit: u64) -> io::Result<Option<At
 }
 
 /// The boxes directly inside `from..to`.
-fn children(r: &mut (impl Read + Seek), from: u64, to: u64) -> io::Result<Vec<Atom>> {
+pub(crate) fn children(r: &mut (impl Read + Seek), from: u64, to: u64) -> io::Result<Vec<Atom>> {
     let mut out = Vec::new();
     let mut at = from;
     while let Some(a) = atom(r, at, to)? {
@@ -67,11 +67,11 @@ fn top_level(r: &mut (impl Read + Seek), kind: &[u8; 4], len: u64) -> io::Result
     Ok(None)
 }
 
-fn find<'a>(atoms: &'a [Atom], kind: &[u8; 4]) -> Option<&'a Atom> {
+pub(crate) fn find<'a>(atoms: &'a [Atom], kind: &[u8; 4]) -> Option<&'a Atom> {
     atoms.iter().find(|a| &a.kind == kind)
 }
 
-fn read_at(r: &mut (impl Read + Seek), at: u64, n: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_at(r: &mut (impl Read + Seek), at: u64, n: usize) -> io::Result<Vec<u8>> {
     r.seek(SeekFrom::Start(at))?;
     let mut b = vec![0u8; n];
     r.read_exact(&mut b)?;

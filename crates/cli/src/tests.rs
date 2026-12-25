@@ -2349,11 +2349,28 @@ fn search_sketch_waits_for_the_first_usable_answer() {
     assert!(frame(&mut a, end).contains("Nothing found"));
 
     a.prefs.motion = nori_core::settings::Motion::Reduced;
+    // Asked anew: a view made before the one shown is dropped.
+    pending.turn = u64::MAX;
     a.handle(Msg::Search(pending));
     frame(&mut a, end);
     let slow = end + crate::app::QUICK_LOAD;
     assert!(frame(&mut a, slow).contains('░'));
     assert_eq!(a.next_wake(slow), None, "reduced motion stays still");
+}
+
+#[test]
+fn an_answer_made_before_a_kind_was_picked_does_not_undo_it() {
+    use nori_core::search::{Answer, SearchKind, Session};
+    let mut a = app();
+    a.go(View::Search);
+    a.search.text = "one".into();
+    let found = nori_core::SearchResult { albums: vec![Default::default()], ..Default::default() };
+    let mut s = Session { text: "one".into(), answer: Answer::Server(found), ..Default::default() };
+    let late = s.view();
+    s.pick(Some(SearchKind::Albums));
+    a.search.view = Some(s.view());
+    a.handle(Msg::Search(late));
+    assert_eq!(a.search.view.as_ref().unwrap().kind, Some(SearchKind::Albums));
 }
 
 #[test]
@@ -6490,6 +6507,22 @@ fn downloads_show_the_reason_for_each_failed_song() {
     a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
     let drawn = draw(&mut a, 120, 30);
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
+}
+
+/// Downloads waiting for a network move only once the session says so: nothing is asked every second.
+#[test]
+fn downloads_waiting_for_a_network_are_not_asked_about() {
+    use nori_core::transfers::{DownloadSections, Notice, NoticeKind, Progress};
+    let mut a = app();
+    a.view = View::Downloads;
+    a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
+    for (kind, asked) in [(NoticeKind::Many, true), (NoticeKind::Waiting, false), (NoticeKind::Many, true)] {
+        let work = Progress::Fetching(Notice { kind, position: 1, total: 4, eta_s: -1, ..Default::default() });
+        a.handle(Msg::Data(Req::Work, Ok(Data::Work(Some(Box::new(work))))));
+        let sections = Box::new(DownloadSections { queued: vec![Song { id: "1".into(), title: "Blue".into(), ..Default::default() }], ..Default::default() });
+        a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, Vec::new()))));
+        assert_eq!((a.work_at.is_some(), a.downloads_at.is_some()), (asked, asked), "{kind:?}");
+    }
 }
 
 #[test]

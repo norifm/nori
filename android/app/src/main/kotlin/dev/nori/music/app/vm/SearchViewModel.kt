@@ -38,11 +38,14 @@ data class SearchUi(
     val loadingMore: SearchKind? = null,
     /** What each plugin found, below the answer whatever its state; none of them empty. */
     val groups: List<SearchGroup> = emptyList(),
+    /** The view shown: the core numbers them in the order it made them. */
+    val turn: ULong = 0u,
     val history: List<String> = emptyList(),
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
-    // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout, moreToLoad = v.moreToLoad, loadingMore = v.loadingMore, groups = v.groups)
+    // an earlier keystroke would put that keystroke's text back over newer typing. Nor a view made before the
+    // one shown: an answer that crossed a tap on its way here would put the kind picked back to All.
+    internal fun with(v: SearchView) = if (query.trim() != v.query || v.turn < turn) this else copy(turn = v.turn, answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout, moreToLoad = v.moreToLoad, loadingMore = v.loadingMore, groups = v.groups)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */

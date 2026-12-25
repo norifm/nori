@@ -56,6 +56,8 @@ jobs:
       - run: python3 tools/test-altstore.py
       - run: python3 tools/test-ci-checks.py
       - run: python3 tools/test-ci-caches.py
+      - run: python3 tools/test-ci-retry.py
+      - run: python3 tools/test-ci-sweep.py
       - run: python3 tools/test-check-changed.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
@@ -191,6 +193,9 @@ jobs:
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
       - if: strategy.job-total == 1 || matrix.shard == 2
         uses: ./.github/actions/cargo-cache-save
+        with:
+          # A focused run builds a part of the workspace.
+          complete: ${{ strategy.job-total == 3 }}
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -258,6 +263,8 @@ jobs:
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
       - if: steps.plugin-fixture.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v6
         with:
@@ -290,6 +297,8 @@ jobs:
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them, and a plugin's
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
   windows:
@@ -323,6 +332,8 @@ jobs:
             "${flags[@]}" -p nori-mpris -p nori-host -p nori-plugins -p nori-output-cpal --lib \
             -E 'package(nori-output-cpal) | package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   web:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'web')
@@ -372,6 +383,8 @@ jobs:
         if: ${{ !cancelled() && steps.web-clippy.outcome == 'success' }}
         run: .github/actions/background.sh wait web-clippy
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
@@ -407,6 +420,8 @@ jobs:
           test -f "$app/nori"
           test -f "$app/PlugIns/noriWidgets.appex/noriWidgets"
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
       # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
       - uses: actions/upload-artifact@v7
         continue-on-error: true

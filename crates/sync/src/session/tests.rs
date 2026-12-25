@@ -311,6 +311,156 @@ fn reset_pairing_starts_a_group_of_one_and_says_what_the_others_keep() {
 }
 
 #[test]
+fn a_device_away_while_another_leaves_the_group_learns_it_when_it_is_back() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    mac.link.drop_connection();
+    ipad.link.drop_connection();
+    settle(&mut [&mut pixel], NOW + 1);
+    pixel.act(|s, l| s.reset(l));
+    settle(&mut [&mut pixel], NOW + 2);
+    for d in [&mut mac, &mut ipad] {
+        d.take_events();
+        d.act(|s, l| s.connect(l));
+    }
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW + 3);
+    for (d, other) in [(&mut mac, "iPad"), (&mut ipad, "MacBook")] {
+        assert_eq!(d.session().devices().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), [other], "the group goes on without the Pixel");
+        assert_eq!(d.take_events().iter().filter(|e| **e == SyncEvent::DeviceLeft { name: "Pixel".into() }).count(), 1, "told once");
+        assert_eq!(d.names(), ["Home"], "and keeps its data");
+    }
+}
+
+/// The app closes before it reached the server, and the other device stays connected all along: it hears
+/// no goodbye and comes back to no copy.
+#[test]
+fn a_device_that_left_while_it_was_offline_tells_the_group_after_a_restart() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let dir = nori_testdir::TempDir::new("left-offline");
+    pixel.store.open(dir.path().join("pixel").to_str().unwrap()).unwrap();
+    let old = pixel.session().room();
+    pixel.link.drop_connection();
+    settle(&mut [&mut mac], NOW + 1);
+    pixel.act(|s, l| s.reset(l));
+    pixel.link.drop_connection();
+    pixel.link.heard();
+    settle(&mut [&mut mac], NOW + 1);
+    assert_eq!(mac.session().devices().len(), 1, "nothing said so yet");
+    pixel.store.writer.flush();
+    pixel.session = Session::open(pixel.store.clone());
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 2);
+    assert!(mac.session().devices().is_empty());
+    assert_eq!(mac.take_events().iter().filter(|e| **e == SyncEvent::DeviceLeft { name: "Pixel".into() }).count(), 1);
+    assert!(pixel.session().kept.partings.is_empty(), "done, and not said again at the next start");
+    assert_ne!(pixel.session().room(), old);
+    mac.edit(NOW + 3, |s| s[0].name = "Changed".into());
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert_eq!(pixel.names(), ["Home"]);
+}
+
+/// The copy a leaving device read is saved over before its own save arrives, or refused for a while.
+#[test]
+fn a_leaving_device_writes_again_over_a_newer_copy_and_waits_out_a_refusal() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let (old, key) = (pixel.session().room(), pixel.session().key().clone());
+    let secret = key.copy_secret();
+    mac.link.drop_connection();
+    settle(&mut [&mut pixel], NOW + 1);
+    pixel.act(|s, l| s.reset(l));
+    let refused = |asked, reason| Heard::Refused { room: old.clone(), asked, reason };
+    for heard in [refused(Asked::Send, Refusal::Limit), refused(Asked::Join, Refusal::Unavailable), refused(Asked::GetCopy, Refusal::Unavailable)] {
+        pixel.act(|s, l| s.heard(l, heard, &[], &phone(), NOW));
+        assert!(pixel.session().kept.partings.len() == 1);
+    }
+    // Another save of the same state comes between the read and the write.
+    pixel.act(|s, l| s.connect_partings(l));
+    let read = hub.copy(&old).unwrap();
+    let plain = key.open(Sealed::Copy, &read).unwrap();
+    let other = hub.link();
+    other.join(&old, RoomKind::Group);
+    other.swap_copy(&old, secret, Replaces::Copy(sha256(&read)), key.seal(Sealed::Copy, &plain));
+    pixel.act(|s, l| s.heard(l, Heard::Copy { room: old.clone(), blob: Some(read) }, &[], &phone(), NOW));
+    settle(&mut [&mut pixel], NOW + 2);
+    assert!(pixel.session().kept.partings.is_empty());
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert!(mac.session().devices().is_empty());
+    assert_eq!(mac.names(), ["Home"]);
+}
+
+/// The server still counts a lost connection in the room when the device it was comes back to say it left.
+#[test]
+fn a_departure_in_the_copy_ends_a_connection_not_yet_noticed_as_lost() {
+    let hub = Hub::new(NOW);
+    let (pixel, mut mac) = two(&hub);
+    let gone = pixel.session().group().device.clone();
+    let mut copy: Value = serde_json::from_slice(&mac.session().key().open(Sealed::Copy, &hub.copy(&mac.session().room()).unwrap()).unwrap()).unwrap();
+    copy["contacts"][&gone] = Value::Null;
+    let blob = mac.session().key().seal(Sealed::Copy, &serde_json::to_vec(&copy).unwrap());
+    let room = mac.session().room();
+    assert!(mac.session().devices()[0].online);
+    let out = mac.act(|s, l| s.heard(l, Heard::Copy { room, blob: Some(blob) }, &[], &phone(), NOW));
+    assert_eq!(out.remote, [RemoteHeard::Left { device: gone.clone(), for_good: true }]);
+    assert!(mac.session().devices().is_empty() && mac.session().members.is_empty());
+    pixel.link.drop_connection();
+    settle(&mut [&mut mac], NOW + 1);
+    assert!(mac.session().contacts()[&gone].is_none(), "its next save keeps it gone");
+}
+
+#[test]
+fn a_device_that_leaves_and_pairs_back_at_once_is_in_the_group_under_its_new_id_only() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let old = pixel.session().group().device.clone();
+    pixel.link.drop_connection();
+    settle(&mut [&mut mac], NOW + 1);
+    pixel.act(|s, l| s.reset(l));
+    // The server is not reached before the new pairing.
+    pixel.link.heard();
+    assert_eq!(pixel.session().kept.partings.len(), 1);
+    pair(&mut mac, &mut pixel, NOW + 2);
+    settle(&mut [&mut pixel, &mut mac], NOW + 3);
+    assert_eq!(pixel.session().key(), mac.session().key());
+    assert!(pixel.session().kept.partings.is_empty());
+    for d in [&pixel, &mac] {
+        assert_eq!(d.session().devices().len(), 1);
+        assert!(d.session().devices()[0].online && d.session().devices()[0].device != old);
+    }
+    mac.edit(NOW + 4, |s| s[0].name = "Changed".into());
+    settle(&mut [&mut pixel, &mut mac], NOW + 4);
+    assert!(pixel.names().contains(&"Changed"));
+}
+
+#[test]
+fn a_device_that_left_follows_the_group_to_the_key_it_missed() {
+    let hub = Hub::new(NOW);
+    let (mut pixel, mut mac) = two(&hub);
+    let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
+    pair(&mut mac, &mut ipad, NOW);
+    settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    pixel.link.drop_connection();
+    ipad.link.drop_connection();
+    settle(&mut [&mut mac], NOW + 1);
+    let lost = ipad.session().group().device.clone();
+    assert!(mac.act(|s, l| s.remove_device(l, &lost)));
+    settle(&mut [&mut mac], NOW + 2);
+    mac.link.drop_connection();
+    pixel.act(|s, l| s.reset(l));
+    pixel.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel], NOW + 3);
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut pixel, &mut mac], NOW + 4);
+    assert!(mac.session().devices().is_empty());
+    assert!(pixel.session().kept.partings.is_empty());
+}
+
+#[test]
 fn sync_off_asks_and_its_answer_reaches_the_others() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
@@ -332,7 +482,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { compact: false, deflate: false, plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
+    let older = Card { plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -826,7 +976,7 @@ fn removal_honors_an_opt_out_that_reached_the_relay_first() {
 }
 
 #[test]
-fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
+fn live_messages_are_binary_and_preserve_future_profile_fields() {
     let (mut phone, mut desk) = two(&Hub::new(NOW));
     let s = phone.session();
     let mut changes = s.kept.book.state();
@@ -838,7 +988,7 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
     for (name, said) in [("profile", profile), ("pause", command)] {
         let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
         let plain = s.plain(&said, Some(live()));
-        let packed = s.compact(To::Everyone, &said, &live()).unwrap();
+        let packed = compact::encode(&said, &live()).unwrap();
         let size = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
         println!("{name} sealed bytes, JSON {} binary {}", size(&plain), size(&packed));
         assert!(size(&packed) < size(&plain));
@@ -847,20 +997,18 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
         let bytes = s.key().open(Sealed::Message, &payload).unwrap();
         assert_eq!(desk.session().unpack(from, &bytes).unwrap().1, said);
     }
-    phone.act(|s, _| {
-        let (&member, card) = s.members.first_key_value().unwrap();
-        let mut legacy = serde_json::to_value(card).unwrap();
-        legacy.as_object_mut().unwrap().remove("compact");
-        s.members.insert(member, serde_json::from_value(legacy).unwrap());
-    });
-    phone.edit(NOW + 1, |list| list[0].name = "Legacy".into());
-    let messages = desk.link.heard();
-    let [Heard::Message { payload, .. }] = &messages[..] else { panic!("one edit") };
-    assert_eq!(desk.session().key().open(Sealed::Message, payload).unwrap()[0], b'{');
-    for message in messages {
-        let out = desk.session.as_mut().unwrap().heard(&desk.link, message, &desk.servers, &desk.here, NOW + 1);
-        assert_eq!(out.servers.unwrap()[0].name, "Legacy");
-    }
+    // The same edit as JSON, authentic in every other way, is not read.
+    phone.edit(NOW + 1, |list| list[0].name = "Edited".into());
+    let [Heard::Message { from, payload, .. }]: [Heard; 1] = desk.link.heard().try_into().expect("one edit") else { panic!("no edit") };
+    let key = phone.session().key().clone();
+    let (live, said) = desk.session().unpack(from, &key.open(Sealed::Message, &payload).unwrap()).unwrap();
+    let json = key.seal(Sealed::Message, &phone.session().plain(&said, Some(live)));
+    let names = |desk: &mut Device, payload| {
+        let out = desk.session.as_mut().unwrap().heard(&desk.link, Heard::Message { room: phone.session().room(), from, alone: true, payload }, &desk.servers, &desk.here, NOW + 1);
+        out.servers.map(|s| s[0].name.clone())
+    };
+    assert_eq!(names(&mut desk, json), None);
+    assert_eq!(names(&mut desk, payload), Some("Edited".into()));
 }
 
 /// What two devices that already agree say when one of them comes back to the server (a network change, a

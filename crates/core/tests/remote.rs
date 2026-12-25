@@ -3014,7 +3014,7 @@ fn a_page_past_the_end_of_a_queue_that_shrank_is_empty() {
     let desk = Puppet::new(&relay, "desk");
     phone.playing(&["s1", "s2", "s3"], 0);
     phone.remote.clone().serve(true);
-    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50, waits: true }) };
+    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50, waits: true, since: None }) };
     desk.say(Some(&phone), GroupSaid::Event { from: "desk".into(), to: phone.remote.id(), body: asked, at: None });
     eventually(&relay, "an empty page", || desk.heard.lock().iter().any(|s| matches!(s, GroupSaid::Event { body: Body::Page { from: 10, entries, .. }, .. } if entries.is_empty())));
     relay.close();
@@ -3794,6 +3794,148 @@ fn a_drop_that_lasts_ends_the_mirror() {
     phone.until("the desk gone", |r| r.active().is_none().then_some(()));
     assert!(phone.remote.devices().is_empty(), "a device out of reach is not listed");
     relay.close();
+}
+
+/// A long queue is asked for once: a device back with it unchanged after a drop that hid it says so in one
+/// answer. One whose queue is another in any way is asked for all of it, also where its revision says
+/// nothing of that.
+#[test]
+fn a_mirrored_queue_is_read_again_after_a_drop_only_if_it_changed() {
+    for (how, again) in [("nothing", false), ("a song out", false), ("shuffle", true), ("a far heart", true), ("a far heart liked by the mirror", true), ("far tags", true)] {
+        let relay = Relay::new();
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+        let ids: Vec<String> = (0..1_000).map(|n| format!("s{n}")).collect();
+        desk.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        desk.remote.clone().serve(true);
+        let desk_id = desk.remote.id();
+        phone.remote.clone().watch(true);
+        phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        phone.until("the whole queue", |r| r.active().filter(|m| m.rows.len() == 1_000));
+
+        let net = &phone.group.as_ref().unwrap().1;
+        net.blackhole(true);
+        net.drop_all();
+        phone.until("the desk gone", |r| r.active().is_none().then_some(()));
+        let far = || ItemKey::own("s900");
+        let rev = desk.core.session.playlist(|p| p.rev());
+        match how {
+            "a song out" => { desk.core.session.remove(900, 901); }
+            "shuffle" => { desk.core.session.shuffle(true); }
+            "a far heart" => relay.sim.run("a like", desk.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks))).unwrap(),
+            "a far heart liked by the mirror" => relay.sim.run("a like", async {
+                desk.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks)).await?;
+                phone.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks)).await
+            }).unwrap(),
+            "far tags" => desk.core.session.register(vec![Song { id: "s900".into(), title: "Corrected".into(), duration: 200, ..Default::default() }]),
+            _ => {}
+        }
+        assert_eq!(desk.core.session.playlist(|p| p.rev()) != rev, matches!(how, "a song out" | "shuffle"), "{how}: the revision");
+        desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        let said = desk.billed();
+        net.blackhole(false);
+        phone.until("the desk again", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        let there: Vec<(String, String, bool)> = desk.core.session.playlist(|p| p.play_order().map(|i| p.ids()[i].clone()).collect::<Vec<_>>()).into_iter().map(|k| {
+            let title = desk.core.session.songs(vec![k.clone()]).remove(0).title;
+            (k.id.clone(), title, how.contains("heart") && k == far())
+        }).collect();
+        phone.until(how, |r| r.active().filter(|m| m.rows.len() >= 999).inspect(|m| {
+            let shown: Vec<_> = m.rows.iter().map(|r| (r.song.id.clone(), r.song.title.clone(), r.song.starred)).collect();
+            assert!(shown == there, "{how}: rows that are not the desk's");
+        }));
+        relay.sim.settle();
+        let said = desk.billed() - said;
+        assert!(if again { said >= 6 } else { said < 6 }, "{how}: the desk said {said} messages");
+        relay.close();
+    }
+}
+
+/// An edit of a mirrored queue is asked for once and told in one answer, over the relay and at the door, in
+/// list order or shuffled, with songs in it twice and one id from two sources; a large one is read anew.
+#[test]
+fn an_edit_of_a_mirrored_queue_is_told_alone() {
+    for (at_door, shuffled) in [(false, false), (false, true), (true, false), (true, true)] {
+        let relay = Relay::new();
+        let announced = Arc::new(Announced::default());
+        let desk = Device::found(&relay, ann(), DeviceKind::Desktop, "Desk", Some(announced.clone()));
+        let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
+        let ids: Vec<String> = (0..700).map(|n| format!("s{}", n % 500)).collect();
+        desk.playing(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 60);
+        let other: Vec<Song> = (300..350).map(|n| Song { id: format!("s{n}"), title: "Another".into(), source: Some("other".into()), ..Default::default() }).collect();
+        desk.core.session.register(other.clone());
+        desk.core.session.edit_splice(|p| { p.add(other.iter().map(nori_core::Keyed::key).collect(), Hand::Last); None }, other.clone());
+        desk.core.session.shuffle(shuffled);
+        let say = || desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        say();
+        desk.remote.clone().serve(true);
+        if at_door {
+            let door = announced.0.lock().clone().expect("the door announced");
+            relay.offline(&[&desk, &phone]);
+            phone.remote.clone().lan_found(door.name, vec!["127.0.0.1".into()], door.port, door.txt);
+        }
+        phone.remote.clone().watch(true);
+        let desk_id = desk.remote.id();
+        phone.until("the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.nearby == at_door).and_then(|d| d.state));
+        phone.remote.clone().pick(Some(desk_id.clone()));
+        let there = || desk.core.session.playlist(|p| (p.rev(), p.play_order().map(|i| (i as u32, p.ids()[i].id.clone(), p.ids()[i].source.clone())).collect::<Vec<_>>()));
+        let same = |what: &str| {
+            let (rev, rows) = there();
+            phone.until(what, |r| r.active().filter(|m| m.rev == rev && m.rows.iter().map(|r| (r.index, r.song.id.clone(), r.song.source.clone())).eq(rows.iter().cloned())));
+            relay.sim.settle();
+        };
+        same("the whole queue");
+        // Past the first poll, held at the door from now on.
+        say();
+        relay.sim.settle();
+        let asked = || phone.billed() + relay.asked().iter().filter(|a| a.contains("noriRemote.send")).count();
+        let add = |n: usize, hand: Hand| {
+            let songs: Vec<Song> = (0..n).map(|k| Song { id: format!("new{n}-{k}"), title: "New".into(), ..Default::default() }).collect();
+            desk.core.session.register(songs.clone());
+            desk.core.session.edit_splice(|p| { p.add(songs.iter().map(|s| ItemKey::own(s.id.clone())).collect(), hand); None }, songs.clone());
+        };
+        let edits: [(&str, bool, &dyn Fn()); 11] = [
+            ("ninety added next", false, &|| add(90, Hand::Next)),
+            ("a hundred by autofill", false, &|| add(100, Hand::Auto)),
+            ("a song removed", false, &|| { desk.core.session.remove(400, 401); }),
+            ("a song added next", false, &|| add(1, Hand::Next)),
+            ("ten added at the end", false, &|| add(10, Hand::Auto)),
+            ("a song moved", false, &|| { desk.core.session.move_range(500, 501, 80); }),
+            ("three at once", false, &|| { desk.core.session.remove(10, 14); add(2, Hand::Last); desk.core.session.move_range(80, 81, 600); }),
+            ("a range moved", false, &|| { desk.core.session.move_range(100, 120, 300); }),
+            ("shuffle the other way", true, &|| { desk.core.session.shuffle(!shuffled); }),
+            ("and one removed after", false, &|| { desk.core.session.remove(300, 301); }),
+            ("many added", true, &|| add(150, Hand::Next)),
+        ];
+        for (what, pages, edit) in edits {
+            let before = asked();
+            edit();
+            say();
+            same(what);
+            let asked = asked() - before;
+            assert!(if pages { asked > 3 } else { asked == 1 }, "{what}, at the door: {at_door}, shuffled: {shuffled}: asked {asked} times");
+        }
+
+        // The answer on its way lost: it is asked again.
+        if !at_door {
+            let mut heard = 0;
+            relay.sync.lose(move |_| { heard += 1; heard == 3 });
+            desk.core.session.remove(200, 201);
+            say();
+            same("an edit whose answer was lost");
+        }
+
+        // A heart given there far from the song playing is no edit; the next one brings it all the same.
+        let (_, rows) = there();
+        let far = rows.iter().rev().find(|r| r.2.is_none()).unwrap().1.clone();
+        relay.sim.run("a like", desk.client.star(Starrable::Song, far.clone(), true, Arc::new(NoMarks))).unwrap();
+        desk.core.session.remove(20, 21);
+        say();
+        same("the edit after a like");
+        phone.until("the heart", |r| r.active().filter(|m| m.rows.iter().filter(|r| r.song.starred).all(|r| r.song.id == far) && m.rows.iter().any(|r| r.song.starred)));
+        relay.close();
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5849,7 +5991,7 @@ impl Intruder {
     fn read(&self) -> String {
         let words: Vec<(serde_json::Value, Vec<u8>)> = self.heard().iter().filter_map(|(_, p)| said_and_tail(&self.seal.open(p)?.0)).collect();
         let keys: Vec<nori_sync::JamEpoch> = words.iter().filter_map(|(v, _)| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
-        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).filter_map(|b| nori_sync::unpack_state::<serde_json::Value>(&b)).map(|v| v.to_string());
         words.iter().map(|(v, _)| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
     }
 

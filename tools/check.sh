@@ -13,16 +13,19 @@ workspace_features() {
 }
 case "${1:-}" in
   rust) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo nextest run "$@" ;;
-  changed) workspace_features; exec python3 "$here/with-resource.py" build python3 "$here/check-changed.py" ;;
+  # Joins the queue itself, when something is left to check.
+  changed) workspace_features; exec python3 "$here/check-changed.py" ;;
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
-    # CI's wasm clippy, both modules, with web/build.sh's clang for the wasm C parts.
+    # CI's wasm clippy, the three modules, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"
     wasm_clang || exit 1
-    for f in "" --no-default-features; do
-      python3 "$here/with-resource.py" build cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings
-    done ;;
+    # All in one turn: between two, other worktrees' builds would go first.
+    exec python3 "$here/with-resource.py" build bash -c '
+      for f in "nori-web" "nori-web --no-default-features" nori-web-codecs; do
+        cargo clippy --target wasm32-unknown-unknown --all-targets -p $f -- -D warnings || exit
+      done' ;;
   # The iPhone's host, without the desktop parts a workspace build turns on.
   iphone) exec python3 "$here/with-resource.py" build cargo clippy -p nori-ios --all-targets -- -D warnings ;;
   android) shift; exec python3 "$here/with-resource.py" build ./gradlew :app:assembleDebug "$@" ;;

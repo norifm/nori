@@ -72,6 +72,42 @@ class Checks(unittest.TestCase):
         self.assertEqual([run(0, 0), run(100, 0), run(0, 101), run(100, 101)], [0, 100, 101, 100])
 
 
+class Queue(unittest.TestCase):
+    """Only a run with something left to check waits for the machine."""
+
+    def run_main(self, saved, **env):
+        main = changed["main"]
+        inputs = MagicMock(sources={})
+        inputs.key.side_effect = lambda name, *_: f"{name} now"
+        checks, queue = MagicMock(return_value=0), MagicMock(side_effect=SystemExit)
+        with patch.dict(main.__globals__, run_checks=checks, git_paths=lambda *_: [], affected=lambda *_: {"nori-cli", ALWAYS}), \
+             patch("subprocess.check_output", return_value="base\n"), patch("tested.store"), \
+             patch.dict(main.__globals__, workspace=lambda: ({}, {"nori-cli": set(), ALWAYS: set()})), \
+             patch("tested.Inputs.with_tools", return_value=inputs), patch("tested.load", return_value=saved), \
+             patch("os.execv", queue), patch.dict(os.environ, {"NORI_HELD_RESOURCES": "", "NORI_RETEST": "", **env}):
+            try:
+                code = main()
+            except SystemExit:
+                code = None
+        return code, checks.called, queue.called
+
+    def test_a_verified_tree_returns_without_the_queue(self):
+        passed = {"nori-cli": "nori-cli now", ALWAYS: f"{ALWAYS} now"}
+        self.assertEqual(self.run_main(passed), (0, False, False))
+        # One key that differs queues, and so does asking for the tests again.
+        self.assertEqual(self.run_main({**passed, ALWAYS: "before"}), (None, False, True))
+        self.assertEqual(self.run_main(passed, NORI_RETEST="1"), (None, False, True))
+
+    def test_its_turn_runs_the_checks(self):
+        self.assertEqual(self.run_main({}, NORI_HELD_RESOURCES="build"), (0, True, False))
+
+    def test_the_key_is_the_same_in_and_out_of_the_queue(self):
+        def keys(held):
+            with patch.dict(os.environ, NORI_HELD_RESOURCES=held):
+                return changed["environment"](), changed["environment"](changed["READ_BY_TESTS"])
+        self.assertEqual(keys(""), keys("build"))
+
+
 class TestKeys(unittest.TestCase):
     PACKAGES = {"crates/cli/": "nori-cli", "crates/core/": "nori-core", "crates/plugin-sdk/": "nori-plugin-sdk",
                 "crates/testdir/": "nori-testdir"}

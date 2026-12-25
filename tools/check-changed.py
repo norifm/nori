@@ -13,8 +13,8 @@ from tested import git_paths
 
 # These name the terminal, agent session or call, or the place in the build queue. With them in the key, no
 # result outlived its session.
-SESSION = ("AI_AGENT", "CARGO_MAKEFLAGS", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "NEXTEST_TEST_THREADS", "OLDPWD",
-           "PWD", "SHLVL", "SSH_", "T3CODE_", "TERM_", "TMUX", "XDG_ACTIVATION_TOKEN", "XPC_", "__CF")
+SESSION = ("AI_AGENT", "CARGO_MAKEFLAGS", "CLAUDE", "CODEX_", "GIT_EDITOR", "ITERM_", "NEXTEST_TEST_THREADS",
+           "NORI_HELD_RESOURCES", "OLDPWD", "PWD", "SHLVL", "SSH_", "T3CODE_", "TERM_", "TMUX", "XDG_ACTIVATION_TOKEN", "XPC_", "__CF")
 # What a running test, a library in it or a tool it starts can read. Agents and terminals each set dozens of other
 # variables and their own PATH, which only matters for the tools in tested.Inputs.with_tools. What a build reads
 # shows in the program it makes.
@@ -78,7 +78,9 @@ def main():
     base = subprocess.check_output(["git", "merge-base", "origin/master", "HEAD"], text=True).strip()
     changes = git_paths("diff", "--name-only", "--no-renames", base)
     changes += git_paths("ls-files", "--others", "--exclude-standard")
-    if {"CHANGELOG.md", "Cargo.lock"} & set(changes):
+    queued = "build" in os.environ.get("NORI_HELD_RESOURCES", "").split(",")
+    # In its turn only, so two checks of a worktree don't write at once. A tree that passed has them already.
+    if queued and {"CHANGELOG.md", "Cargo.lock"} & set(changes):
         # The Flatpak's release list and offline sources, and F-Droid's notes, are made from these; a release
         # checks they match.
         subprocess.check_call([sys.executable, "tools/flatpak.py", "--sync-metainfo", "--generate-sources"],
@@ -105,6 +107,12 @@ def main():
     pending = {name for name in selected if saved.get(name) != stamps[name]}
     if pending != selected:
         print(f"Reused passing tests for {len(selected - pending)} crates", flush=True)
+    if not pending:
+        # A key is only kept once Clippy passed too, and nori-testdir's covers every file here.
+        return 0
+    if not queued:
+        # Only a run with something to build waits for its turn. It looks again then, as files may have changed.
+        os.execv(sys.executable, [sys.executable, "tools/with-resource.py", "build", sys.executable, __file__])
 
     def keys(listing):
         return tested.program_keys(listing, inputs, dependencies, pending)

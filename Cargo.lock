@@ -5683,6 +5683,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nori-web-codecs"
+version = "1.3.7"
+dependencies = [
+ "js-sys",
+ "nori-player",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "nori-windows-res"
 version = "1.3.7"
 

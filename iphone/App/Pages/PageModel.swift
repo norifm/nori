@@ -40,7 +40,9 @@ final class PageModel {
     var arg: String
     /// What follows `arg` in the asking: a folder's order.
     var order = ""
-    private(set) var sections: [Section] = []
+    private(set) var sections: [Section] = [] { didSet { edition += 1 } }
+    /// Counts the changes of `sections`, for what is made of them once.
+    @ObservationIgnored private(set) var edition = 0
     private(set) var head: [String: Any] = [:]
     private(set) var raw: [String: Any] = [:]
     /// The list the rows were kept as: taps and menus name their songs by it.

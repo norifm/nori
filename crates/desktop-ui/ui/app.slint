@@ -1087,6 +1087,39 @@ component RightPress inherits TouchArea {
     }
 }
 
+// The press of a row drawn in a slot (`RowSlots`), and a right press's place, as [RightPress]. The slot can be handed
+// another row, `key` its name, while the pointer rests or is held, and Slint keeps `has-hover` and the press on the
+// slot. Only the row the pointer was last on is `hovered` or `held`, and only the one pressed is `tapped`.
+// `hinted` is that row's `hint`, for a tooltip still open.
+component RowPress inherits TouchArea {
+    in property <string> key;
+    in property <string> hint;
+    property <string> last-hint;
+    out property <string> hinted: root.hovered ? root.hint : root.last-hint;
+    callback tapped();
+    callback double-tapped();
+    callback menu(length, length);
+    property <string> on;
+    property <string> down;
+    out property <bool> hovered: self.has-hover && root.on == root.key;
+    out property <bool> held: self.pressed && root.on == root.key;
+    clicked => { if root.down == root.key { root.tapped(); } }
+    double-clicked => { if root.down == root.key { root.double-tapped(); } }
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            root.down = root.key;
+        }
+        // Held, the slot hears the pointer wherever it goes.
+        if !self.pressed || root.down == root.key {
+            root.on = root.key;
+            root.last-hint = root.hint;
+        }
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+            root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+}
+
 component Link inherits Text {
     in property <string> artist;
     in property <string> album;
@@ -3110,7 +3143,9 @@ component RowSlots inherits Rectangle {
     // The most `to` is past `from`. Not worked out from them: they move with every scroll, and a repeater makes
     // its elements anew whenever its count is worked out again.
     in property <length> span;
-    out property <int> first: clamp(floor(root.from / root.step), 0, root.length);
+    // At the list's end it is a few rows early, so that every slot has a row: one left empty has no element there for
+    // the pointer when the list scrolls back under it.
+    out property <int> first: clamp(floor(root.from / root.step), 0, max(0, root.length - root.slots));
     out property <int> end: clamp(ceil(root.to / root.step), root.first, root.length);
     property <int> need: ceil(root.span / root.step) + 2;
     out property <int> slots;
@@ -3119,6 +3154,25 @@ component RowSlots inherits Rectangle {
     // The row in `slot`.
     public pure function at(slot: int) -> int {
         root.first + mod(slot - mod(root.first, root.slots) + root.slots, root.slots)
+    }
+    visible: false;
+    width: 0;
+    height: 0;
+}
+
+// The row of a long list the keys chose (`at`, -1 for none). The list shows it and opens its menu, not the row:
+// scrolled out of sight, the row has no element.
+component PickedRow inherits Rectangle {
+    in property <int> at: -1;
+    in property <int> length;
+    callback reveal(int);
+    callback menu(int);
+    property <int> menu-asked: KeyPick.menu-asked;
+    changed at => {
+        if root.at >= 0 && root.at < root.length { root.reveal(root.at); }
+    }
+    changed menu-asked => {
+        if root.at >= 0 && root.at < root.length { root.menu(root.at); }
     }
     visible: false;
     width: 0;
@@ -4169,23 +4223,18 @@ component Grid inherits Remembered {
 component PlainLine inherits Rectangle {
     in property <string> text;
     in property <int> count;
-    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent; it opens its menu
-    // when the keys ask.
+    // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent.
     in property <bool> picked;
+    // Names it among its list's rows.
+    in property <string> key;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
     callback clicked();
     callback menu(length, length);
-    property <int> menu-asked: KeyPick.menu-asked;
-    changed menu-asked => {
-        if root.picked {
-            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
-        }
-    }
     height: 48px;
     border-radius: 10px;
-    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    background: Theme.wash(touch.hovered || root.picked, touch.held, transparent);
     border-width: root.picked ? 1px : 0;
     border-color: Theme.accent;
     HorizontalLayout {
@@ -4214,9 +4263,10 @@ component PlainLine inherits Rectangle {
             height: 18px;
         }
     }
-    touch := RightPress {
+    touch := RowPress {
+        key: root.key;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
     }
 }
@@ -4305,7 +4355,7 @@ component StationLine inherits Rectangle {
 // A row in the Folders explorer's left tree: indented by depth, with a disclosure chevron when it can expand.
 component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
-    // Chosen with the keys: outlined in the accent, and it opens its menu when the keys ask.
+    // Chosen with the keys: outlined in the accent.
     in property <bool> picked;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
@@ -4314,25 +4364,20 @@ component FolderTreeLine inherits Rectangle {
     callback toggled();
     callback expanded();
     callback menu(length, length);
-    property <int> menu-asked: KeyPick.menu-asked;
-    changed menu-asked => {
-        if root.picked {
-            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
-        }
-    }
     height: 36px;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         Rectangle {
             border-radius: 8px;
-            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.has-hover || root.picked, row-touch.pressed, transparent);
+            background: root.node.selected ? Theme.panel : Theme.wash(row-touch.hovered || root.picked, row-touch.held, transparent);
             border-width: root.node.selected || root.picked ? 1px : 0;
             border-color: root.picked ? Theme.accent : Theme.hairline;
-            row-touch := RightPress {
+            row-touch := RowPress {
+                key: root.node.source + "\n" + root.node.id;
                 mouse-cursor: pointer;
-                clicked => { root.chosen(); }
-                double-clicked => { root.expanded(); }
+                tapped => { root.chosen(); }
+                double-tapped => { root.expanded(); }
                 menu(x, y) => { root.menu(x, y); }
             }
             HorizontalLayout {
@@ -4347,19 +4392,21 @@ component FolderTreeLine inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         border-radius: 6px;
-                        background: Theme.wash(fold-touch.has-hover, fold-touch.pressed, transparent);
+                        background: Theme.wash(fold-touch.hovered, fold-touch.held, transparent);
                         Icon {
                             glyph: root.node.expanded ? Icons.nav-arrow-down : Icons.nav-arrow-right;
                             colour: Theme.dim;
                             width: 13px;
                             height: 13px;
                         }
-                        fold-touch := TouchArea {
+                        fold-touch := RowPress {
+                            key: root.node.source + "\n" + root.node.id;
                             mouse-cursor: pointer;
                             accessible-role: button;
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
-                            clicked => { root.toggled(); }
-                            Tooltip { Hint { label: fold-touch.accessible-label; } }
+                            tapped => { root.toggled(); }
+                            hint: self.accessible-label;
+                            Tooltip { Hint { label: fold-touch.hinted; } }
                         }
                     }
                 }
@@ -4386,26 +4433,34 @@ component FolderTreeLine inherits Rectangle {
 
 // A compact subfolder row inside the Folders explorer's right pane.
 component FolderSubLine inherits Rectangle {
-    in property <string> text;
+    in property <Card> folder;
     // Chosen with the keys, as a song's line is.
     in property <bool> picked;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
     // How many items the folder holds, its folders and songs, as [PlainLine]'s count; 0 while unknown,
-    // when it shows nothing, and fades in once read.
-    in property <int> count;
+    // when it shows nothing, and fades in once read. A line handed another folder shows that one's at once.
+    property <int> count: root.folder.count;
+    property <string> seen-id;
+    property <string> seen-source;
+    property <bool> jump;
+    property <float> counted;
+    animate counted { duration: root.jump || Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+    function show-count() {
+        root.jump = root.folder.id != root.seen-id || root.folder.source != root.seen-source;
+        root.counted = root.count > 0 ? 1 : 0;
+        root.jump = false;
+        root.seen-id = root.folder.id;
+        root.seen-source = root.folder.source;
+    }
+    changed folder => { root.show-count(); }
+    init => { root.show-count(); }
     callback clicked();
     callback menu(length, length);
-    property <int> menu-asked: KeyPick.menu-asked;
-    changed menu-asked => {
-        if root.picked {
-            root.menu(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
-        }
-    }
     height: 40px;
     border-radius: 8px;
-    background: Theme.wash(touch.has-hover || root.picked, touch.pressed, transparent);
+    background: Theme.wash(touch.hovered || root.picked, touch.held, transparent);
     border-width: root.picked ? 1px : 0;
     border-color: Theme.accent;
     HorizontalLayout {
@@ -4421,7 +4476,7 @@ component FolderSubLine inherits Rectangle {
         }
         Text {
             horizontal-stretch: 1;
-            text: root.text;
+            text: root.folder.title;
             color: Theme.text;
             font-size: 14px;
             vertical-alignment: center;
@@ -4432,8 +4487,7 @@ component FolderSubLine inherits Rectangle {
             color: Theme.dim;
             font-size: 13px;
             vertical-alignment: center;
-            opacity: root.count > 0 ? 1 : 0;
-            animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
+            opacity: root.counted;
         }
         Icon {
             y: (parent.height - self.height) / 2;
@@ -4443,9 +4497,10 @@ component FolderSubLine inherits Rectangle {
             height: 15px;
         }
     }
-    touch := RightPress {
+    touch := RowPress {
+        key: root.folder.source + "\n" + root.folder.id;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
     }
 }
@@ -12580,6 +12635,9 @@ export component AppWindow inherits Window {
     // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
     // subfolders and songs on the right. Folder actions live in the right-click context menu.
     in property <[FolderNode]> folder-tree;
+    function folder-menu(f: FolderNode, x: length, y: length) {
+        Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.name }, @image-url(""), x, y);
+    }
     in property <string> folder-chosen;
     in property <[FolderCrumb]> folder-crumbs;
     in property <string> folder-caption;
@@ -15918,27 +15976,57 @@ export component AppWindow inherits Window {
                                 ordered(i) => { if self.years { root.reverse-decades(); } else { root.genre-sort-chosen(i); } }
                             }
                         }
-                        for g[i] in root.view == View.genres ? root.genres : []: PlainLine {
-                            opacity: waiting.answer;
-                            picked: KeyPick.at == i;
-                            // The line the keys chose comes into view, clear of the Library's head.
-                            changed picked => {
-                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                        // Only the lines in sight are made: each line scrolled past has every slot worked out again.
+                        lines-rows := Rectangle {
+                            property <bool> years: root.view == View.decades;
+                            property <int> count: self.years ? root.decade-list.length : root.genres.length;
+                            property <length> seen-from: -lines-list.content-y - self.y;
+                            height: self.count * 48px;
+                            PickedRow {
+                                at: KeyPick.at;
+                                length: lines-rows.count;
+                                // Clear of the Library's head.
+                                reveal(i) => { lines-list.reveal(lines-rows.y + i * 48px, 48px, Frame.library-head-end); }
+                                menu(i) => {
+                                    if !lines-rows.years {
+                                        Go.card-menu(root.genres[i], @image-url(""), lines-rows.absolute-position.x + lines-rows.width / 2, lines-rows.absolute-position.y + i * 48px + 24px);
+                                    }
+                                }
                             }
-                            text: g.title;
-                            count: g.count;
-                            clicked => { root.open-genre(g.id); }
-                            menu(x, y) => { Go.card-menu(g, @image-url(""), x, y); }
-                        }
-                        for d[i] in root.view == View.decades ? root.decade-list : []: PlainLine {
-                            opacity: waiting.answer;
-                            picked: KeyPick.at == i;
-                            changed picked => {
-                                if self.picked { lines-list.reveal(self.y, self.height, Frame.library-head-end); }
+                            lines-seen := RowSlots {
+                                length: lines-rows.count;
+                                step: 48px;
+                                from: lines-rows.seen-from;
+                                to: lines-rows.seen-from + lines-list.height;
+                                span: lines-list.height;
                             }
-                            text: d.name;
-                            count: d.count;
-                            clicked => { root.open-decade(d.start); }
+                            for slot in lines-seen.slots: Rectangle {
+                                property <int> i: lines-seen.at(slot);
+                                y: self.i * 48px;
+                                height: 48px;
+                                visible: self.i < lines-seen.end;
+                                if !lines-rows.years && self.i < root.genres.length: PlainLine {
+                                    property <Card> g: root.genres[i];
+                                    width: parent.width;
+                                    opacity: waiting.answer;
+                                    picked: KeyPick.at == i;
+                                    key: self.g.id;
+                                    text: self.g.title;
+                                    count: self.g.count;
+                                    clicked => { root.open-genre(self.g.id); }
+                                    menu(x, y) => { Go.card-menu(self.g, @image-url(""), x, y); }
+                                }
+                                if lines-rows.years && self.i < root.decade-list.length: PlainLine {
+                                    property <DecadeLine> d: root.decade-list[i];
+                                    width: parent.width;
+                                    opacity: waiting.answer;
+                                    picked: KeyPick.at == i;
+                                    key: self.d.name;
+                                    text: self.d.name;
+                                    count: self.d.count;
+                                    clicked => { root.open-decade(self.d.start); }
+                                }
+                            }
                         }
                     }
                     Veil {
@@ -16026,29 +16114,46 @@ export component AppWindow inherits Window {
                         height: parent.height - self.y;
                         folders-list := Flickable {
                             content-width: self.width;
-                            content-height: tree-rows.preferred-height;
+                            content-height: root.folder-tree.length * 36px + 100px;
                             opacity: waiting.answer;
-                            tree-rows := VerticalLayout {
-                                width: parent.width;
-                                padding-bottom: 100px;
-                                for node[i] in root.folder-tree: FolderTreeLine {
-                                    node: node;
-                                    // The keys' section 0 is the tree; the line they chose comes into view.
+                            // The keys' section 0 is the tree; the line they chose comes into view.
+                            PickedRow {
+                                at: KeyPick.section == 0 ? KeyPick.at : -1;
+                                length: root.folder-tree.length;
+                                reveal(i) => {
+                                    folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, i * 36px, 36px, 0, Chrome.bottom-room);
+                                }
+                                menu(i) => {
+                                    root.folder-menu(root.folder-tree[i], folders-list.absolute-position.x + folders-list.width / 2, folders-list.absolute-position.y + folders-list.content-y + i * 36px + 18px);
+                                }
+                            }
+                            // Only the lines in sight are made: each line scrolled past has every slot worked out again.
+                            tree-seen := RowSlots {
+                                length: root.folder-tree.length;
+                                step: 36px;
+                                from: -folders-list.content-y;
+                                to: -folders-list.content-y + folders-list.height;
+                                span: folders-list.height;
+                            }
+                            for slot in tree-seen.slots: Rectangle {
+                                property <int> i: tree-seen.at(slot);
+                                width: folders-list.width;
+                                y: self.i * 36px;
+                                height: 36px;
+                                visible: self.i < tree-seen.end;
+                                if self.i < root.folder-tree.length: FolderTreeLine {
+                                    width: parent.width;
+                                    node: root.folder-tree[i];
                                     picked: KeyPick.section == 0 && KeyPick.at == i;
-                                    changed picked => {
-                                        if self.picked {
-                                            folders-list.content-y = KeyPick.shown-at(folders-list.content-y, folders-list.height, folders-list.content-height, self.y, self.height, 0, Chrome.bottom-room);
-                                        }
-                                    }
-                                    chosen => { root.choose-folder(node.id, node.source); }
-                                    toggled => { root.toggle-folder(node.id, node.source); }
+                                    chosen => { root.choose-folder(self.node.id, self.node.source); }
+                                    toggled => { root.toggle-folder(self.node.id, self.node.source); }
                                     expanded => {
-                                        root.choose-folder(node.id, node.source);
-                                        if node.has-children && !node.expanded {
-                                            root.toggle-folder(node.id, node.source);
+                                        root.choose-folder(self.node.id, self.node.source);
+                                        if self.node.has-children && !self.node.expanded {
+                                            root.toggle-folder(self.node.id, self.node.source);
                                         }
                                     }
-                                    menu(x, y) => { Go.card-menu({ kind: 7, id: node.id, source: node.source, title: node.name }, @image-url(""), x, y); }
+                                    menu(x, y) => { root.folder-menu(self.node, x, y); }
                                 }
                             }
                         }
@@ -16158,24 +16263,42 @@ export component AppWindow inherits Window {
                                     opacity: folder-wait.sketch;
                                 }
                             }
-                            if root.folder-chosen != "" && root.folder-children.length > 0: Rectangle {
+                            if root.folder-chosen != "" && root.folder-children.length > 0: folder-sub-rows := Rectangle {
                                 opacity: folder-wait.answer;
-                                height: folder-sub-rows.preferred-height;
-                                folder-sub-rows := VerticalLayout {
+                                height: root.folder-children.length * 40px;
+                                property <length> seen-from: -folder-flick.content-y - self.y;
+                                // The keys' section 1 is the folder shown: its subfolders, then its songs.
+                                PickedRow {
+                                    at: KeyPick.section == 1 ? KeyPick.at : -1;
+                                    length: root.folder-children.length;
+                                    reveal(i) => {
+                                        folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, folder-sub-rows.y + i * 40px, 40px, 0, Chrome.bottom-room);
+                                    }
+                                    menu(i) => {
+                                        let f = root.folder-children[i];
+                                        Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), folder-sub-rows.absolute-position.x + folder-sub-rows.width / 2, folder-sub-rows.absolute-position.y + i * 40px + 20px);
+                                    }
+                                }
+                                folder-subs-seen := RowSlots {
+                                    length: root.folder-children.length;
+                                    step: 40px;
+                                    from: folder-sub-rows.seen-from;
+                                    to: folder-sub-rows.seen-from + folder-flick.height;
+                                    span: folder-flick.height;
+                                }
+                                for slot in folder-subs-seen.slots: Rectangle {
+                                    property <int> i: folder-subs-seen.at(slot);
                                     x: -8px;
                                     width: parent.width + 16px;
-                                    for f[i] in root.folder-children: FolderSubLine {
-                                        text: f.title;
-                                        // The keys' section 1 is the folder shown: its subfolders, then its songs.
+                                    y: self.i * 40px;
+                                    height: 40px;
+                                    visible: self.i < folder-subs-seen.end;
+                                    if self.i < root.folder-children.length: FolderSubLine {
+                                        width: parent.width;
+                                        folder: root.folder-children[i];
                                         picked: KeyPick.section == 1 && KeyPick.at == i;
-                                        changed picked => {
-                                            if self.picked {
-                                                folder-flick.content-y = KeyPick.shown-at(folder-flick.content-y, folder-flick.height, folder-flick.content-height, self.absolute-position.y - folder-flick.absolute-position.y - folder-flick.content-y, self.height, 0, Chrome.bottom-room);
-                                            }
-                                        }
-                                        count: f.count;
-                                        clicked => { root.open-subfolder(f.id, f.source); }
-                                        menu(x, y) => { Go.card-menu({ kind: 7, id: f.id, source: f.source, title: f.title }, @image-url(""), x, y); }
+                                        clicked => { root.open-subfolder(self.folder.id, self.folder.source); }
+                                        menu(x, y) => { Go.card-menu({ kind: 7, id: self.folder.id, source: self.folder.source, title: self.folder.title }, @image-url(""), x, y); }
                                     }
                                 }
                             }

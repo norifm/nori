@@ -19,7 +19,7 @@ paths it covered. Run missing checks locally or report the gap. A skipped job or
 cannot confirm the behavior of a running app.
 
 For documentation alone, check the instructions and links you changed. If you edit `AGENTS.md`
-or the [crate map](../../crates/README.md), run `cargo test -p nori-testdir --test checkout agents_map`.
+or the [crate map](../../crates/README.md), run `tools/check.sh rust -p nori-testdir --test checkout agents_map`.
 
 Use the [shared build queue](building.md#share-the-machine-with-other-worktrees) for heavy commands.
 Choose the checks that exercise the change.
@@ -151,10 +151,10 @@ These checks run after Android loads the APK, where Rust tests cannot reach.
 ## Run the Rust tests
 
 ```sh
-cargo test -p nori-engine                    # one crate
-cargo test -p nori-player --test pipeline    # the player end to end on a virtual clock
-tools/check.sh rust --workspace              # nextest, through the shared queue
-tools/check.sh rust-doc --workspace          # the doctests, which nextest skips
+tools/check.sh rust -p nori-engine                   # one crate
+tools/check.sh rust -p nori-player --test pipeline   # the player end to end on a virtual clock
+tools/check.sh rust --workspace                      # everything but the doctests
+tools/check.sh rust-doc --workspace                  # the doctests, which nextest skips
 ```
 
 The tests need two things that are easy to miss:
@@ -363,6 +363,9 @@ for behavior that specifically depends on elapsed time, such as a 20-second paus
 | Inspect a list | Call `scrolled_to` before `tools/ui-dump.sh`. Rows behind the player are absent from the accessibility tree. |
 
 For a time-limited action like Undo, act before dumping the tree. A dump can take a second.
+`feature-e2e.sh` keeps one accessibility connection open on Android 14 and later, where a dump of a screen
+at rest takes 0.1 to 0.3 seconds. One that moves is read after a second at most. No other accessibility client, such as `uiautomator`, can connect while it runs.
+`NORI_UI_SESSION=0` goes back to a connection for each dump.
 A device disconnect lasting over 30 seconds stops the run. A normal adbd restart should
 finish within that limit.
 
@@ -627,7 +630,7 @@ group by its pasted link. The browser's Sync this profile and Reset pairing go t
 The desktop UI tests run on Slint's testing backend, with virtual time:
 
 ```sh
-cargo test -p nori-desktop
+tools/check.sh rust -p nori-desktop
 ```
 
 The compositor tests cover clicks on nested shelves, mouse wheels and touchpad
@@ -804,7 +807,10 @@ interruptions, AirPods/CarPlay controls, screen-off downloads and battery use).
 | `python3 tools/test-release.py` | The bot sends only release files. Publishing pins Flatpak to that commit without pushing a branch. Corrupt artifacts stop publication |
 | `python3 tools/test-altstore.py` | The AltStore source names what the iPhone app asks for, and nothing a free Apple ID can't sign |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
+| `python3 tools/test-ui-dump.py` | The feature checks' shared connection: slow replies, `adb root` and what is left behind |
+| `python3 tools/test-emulator-idle.py` | An unused emulator is stopped, one in use or leased by a check is not |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
+| `python3 tools/test-warm-target.py` | A new worktree reuses another's build for the same sources, and only for those |
 | `python3 -m unittest discover -s tools/bazel -p 'test_*.py'` | The Bazel BUILD generator |
 | `actionlint .github/workflows/*.yml` | The workflow files |
 | `python3 tools/host-release/check.py <output>` | On macOS, the signatures of Mac packages built on Linux, and that they run |

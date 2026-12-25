@@ -103,7 +103,7 @@ class Resources(unittest.TestCase):
         text = text.replace("SECOND_BUILD_MEMORY = 8 * 1024**3\n", f"SECOND_BUILD_MEMORY = {memory}\n")
         env = {k: v for k, v in os.environ.items()
                if k not in ("CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "NEXTEST_TEST_THREADS", "NORI_HELD_RESOURCES")}
-        env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0")
+        env.update(TMPDIR=tmp.name, RUSTC_WRAPPER="", CARGO_INCREMENTAL="0", NORI_COLD_BUILD="1")
         show = "import os,sys; print(os.nice(0), os.environ['NEXTEST_TEST_THREADS'], flush=True); sys.stdin.readline()"
 
         def start(worktree):

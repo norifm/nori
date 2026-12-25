@@ -201,6 +201,37 @@ pub(crate) mod tests {
         assert!(mix.iter().map(|s| s.genre.clone()).collect::<HashSet<_>>().len() > 1);
     }
 
+    /// Discover reads the library in turns with its writers: whatever one does between two of its reads, a
+    /// draw holds no song that is gone by its end, and nothing of a library cleared meanwhile.
+    #[test]
+    fn a_discover_draw_outlives_no_song() {
+        let draw = |at: usize, write: &str| {
+            let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+            let songs: Vec<Song> = library(&core).into_iter().enumerate().map(|(i, s)| Song { play_count: (i % 4) as u32, starred: i % 9 == 0, ..s }).collect();
+            db::index(&mut core.db.lock(), &[], &[], &songs).unwrap();
+            let turns = std::cell::Cell::new(0);
+            let drawn = discover_in_turns(|| {
+                let c = core.db.lock();
+                turns.set(turns.get() + 1);
+                if turns.get() == at {
+                    c.execute_batch(write).unwrap();
+                }
+                c
+            }, 50, 1, NOW, &Known::default()).unwrap();
+            let gone = drawn.iter().filter(|s| !core.db.lock().prepare("SELECT 1 FROM items WHERE kind=2 AND id=?1").unwrap().exists([&s.id]).unwrap()).count();
+            (drawn, gone, turns.get())
+        };
+        let (whole, _, turns) = draw(0, "");
+        assert_eq!(whole.len(), 50);
+        for at in 1..=turns {
+            let (halved, gone, _) = draw(at, "DELETE FROM items WHERE rowid % 2");
+            assert!(gone == 0 && !halved.is_empty(), "{gone} gone of {}, turn {at}", halved.len());
+            assert!(draw(at, "DELETE FROM items").0.is_empty(), "cleared at turn {at}");
+            let (played, gone, _) = draw(at, "UPDATE items SET play_count=9, starred=1 WHERE rowid % 2; INSERT OR REPLACE INTO song_stats(server, song_id, plays, skips, last_played_ms, heard_ms_total, taste) SELECT server, id, 3, 0, 1, 1, 1 FROM items WHERE kind=2");
+            assert!(gone == 0 && !played.is_empty(), "turn {at}");
+        }
+    }
+
     /// Discover offers what the user hasn't found: no favorite, nothing in a playlist or heard on another
     /// device, and not the last draw again. A library too small for that gives what it has.
     #[test]

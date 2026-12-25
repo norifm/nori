@@ -75,6 +75,9 @@ runs:
           bash "$TOOLS/ci-target.sh" restore
         fi
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
+        # Windows does not record reads by default, and the sweep needs them.
+        if [[ $RUNNER_OS == Windows ]]; then fsutil behavior set disablelastaccess 0 || true; fi
+        "$python" "$TOOLS/ci-sweep.py" mark
         # A fingerprint newer than this was written by this job's build.
         touch "$RUNNER_TEMP/nori-cargo-restored"
         # Checks the generated desktop interface on every core. Cargo does not rebuild for another wrapper.

@@ -69,7 +69,14 @@ impl Core {
 
     /// `songs` added at the end of nori's own playlist `id`.
     pub fn mixed_playlist_add(&self, id: String, songs: Vec<Song>) -> Result<()> {
-        self.mixed_playlist_change(&id, |held| held.extend(songs))
+        self.mixed_playlist_change(&id, |c| {
+            let end: i64 = c.query_row("SELECT coalesce(max(at) + 1, 0) FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1", [&id], |r| r.get(0))?;
+            let mut add = c.prepare_cached("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)")?;
+            for (at, song) in (end..).zip(&songs) {
+                add.execute(params![id, at, serde_json::to_string(song).unwrap_or_default()])?;
+            }
+            Ok(())
+        })
     }
 
     /// Row `index` of nori's own playlist `id` moved or removed ([`PlaylistEdit`]); nothing for a row the
@@ -77,10 +84,11 @@ impl Core {
     pub fn mixed_playlist_edit(&self, id: String, index: u32, edit: PlaylistEdit) -> Result<()> {
         let to = match edit {
             PlaylistEdit::Remove => {
-                return self.mixed_playlist_change(&id, |held| {
-                    if (index as usize) < held.len() {
-                        held.remove(index as usize);
+                return self.mixed_playlist_change(&id, |c| {
+                    for (at, _) in rows_of(c, &id, index, index)? {
+                        c.execute("DELETE FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND at=?2", params![id, at])?;
                     }
+                    Ok(())
                 })
             }
             PlaylistEdit::MoveUp => match index.checked_sub(1) {
@@ -94,8 +102,17 @@ impl Core {
 
     /// Row `from` of nori's own playlist `id` moved to `to`; nothing for a row past the end.
     pub fn mixed_playlist_move(&self, id: String, from: u32, to: u32) -> Result<()> {
-        self.mixed_playlist_change(&id, |held| {
-            crate::menus::move_row(held, from as usize, to as usize);
+        self.mixed_playlist_change(&id, |c| {
+            let (first, last) = (from.min(to), from.max(to));
+            let (ats, mut songs): (Vec<i64>, Vec<String>) = rows_of(c, &id, first, last)?.into_iter().unzip();
+            if !crate::menus::move_row(&mut songs, (from - first) as usize, (to - first) as usize) {
+                return Ok(());
+            }
+            let mut put = c.prepare_cached("UPDATE mixed_playlist_songs SET song=?3 WHERE server=sid() AND playlist=?1 AND at=?2")?;
+            for (at, song) in ats.iter().zip(&songs) {
+                put.execute(params![id, at, song])?;
+            }
+            Ok(())
         })
     }
 
@@ -122,25 +139,34 @@ impl Core {
         songs_of(&self.db.lock(), id).unwrap_or_default().iter().map(crate::Keyed::key).collect()
     }
 
-    /// nori's own playlist `id`'s songs changed by `change`, kept in their new order.
-    fn mixed_playlist_change(&self, id: &str, change: impl FnOnce(&mut Vec<Song>)) -> Result<()> {
+    /// The rows of nori's own playlist `id` changed by `change`, all of it or nothing.
+    fn mixed_playlist_change(&self, id: &str, change: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()>) -> Result<()> {
         let mut c = self.db.lock();
         // Two changes within one millisecond are told apart too.
         self.mixed.lock().remove(id);
         let tx = c.transaction()?;
-        let mut held = songs_of(&tx, id)?;
-        change(&mut held);
-        tx.execute("DELETE FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1", [id])?;
-        {
-            let mut add = tx.prepare_cached("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)")?;
-            for (at, song) in held.iter().enumerate() {
-                add.execute(params![id, at as i64, serde_json::to_string(song).unwrap_or_default()])?;
-            }
-        }
+        change(&tx)?;
         tx.execute("UPDATE mixed_playlists SET changed_ms=?2 WHERE server=sid() AND id=?1", params![id, db::now_ms()])?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Songs `first` to `last` of nori's own playlist `id` as kept, each with its `at`; fewer past the end. `at`
+/// only orders the rows: taking one out leaves a hole, and a row [`songs_of`] can't read is not counted.
+fn rows_of(c: &rusqlite::Connection, id: &str, first: u32, last: u32) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut st = c.prepare_cached("SELECT at, song FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 ORDER BY at")?;
+    let mut rows = st.query([id])?;
+    let (mut found, mut n) = (Vec::new(), 0);
+    while n <= last {
+        let Some(r) = rows.next()? else { break };
+        let Some(song) = r.get_ref(1)?.as_str().ok().filter(|j| serde_json::from_str::<Song>(j).is_ok()) else { continue };
+        if n >= first {
+            found.push((r.get(0)?, song.to_string()));
+        }
+        n += 1;
+    }
+    Ok(found)
 }
 
 /// nori's own playlist `id`'s songs, in order.
@@ -184,5 +210,86 @@ mod tests {
         core.mixed_playlist_delete(made.id.clone()).unwrap();
         assert!(core.mixed_playlist(made.id).unwrap().is_none());
         assert_eq!(core.mixed_playlists().unwrap().len(), 1);
+    }
+
+    /// Every edit leaves the songs a plain list would hold, however many holes earlier ones left between the
+    /// rows, and past rows this version can't read, which stay where they are. Another playlist stays as it was.
+    #[test]
+    fn edits_leave_what_a_plain_list_would_hold() {
+        for seed in 1..=8u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut under = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let core = Core::new(String::new(), "home".into(), Default::default()).unwrap();
+            let other = core.mixed_playlist_create("Other".into(), (0..5).map(|i| song(&format!("o{i}"), None)).collect()).unwrap().id;
+            let mut list: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
+            let id = core.mixed_playlist_create("Both".into(), list.iter().map(|s| song(s, Some("yt"))).collect()).unwrap().id;
+            let unreadable = ["", "{", r#"{"duration":"long"}"#];
+            for (at, json) in [0, 5, 11].into_iter().zip(unreadable) {
+                core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at+100 WHERE playlist=?1 AND at>=?2", params![id, at]).unwrap();
+                core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at-99 WHERE playlist=?1 AND at>=100", [&id]).unwrap();
+                core.db.lock().execute("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)", params![id, at, json]).unwrap();
+            }
+            for step in 0..200 {
+                // Up to two places past the end.
+                let (a, b) = (under(list.len() + 2), under(list.len() + 2));
+                match under(5) {
+                    0 => {
+                        let new: Vec<String> = (0..under(4)).map(|i| format!("{step}-{i}")).collect();
+                        core.mixed_playlist_add(id.clone(), new.iter().map(|s| song(s, Some("yt"))).collect()).unwrap();
+                        list.extend(new);
+                    }
+                    1 => {
+                        core.mixed_playlist_edit(id.clone(), a as u32, PlaylistEdit::Remove).unwrap();
+                        if a < list.len() {
+                            list.remove(a);
+                        }
+                    }
+                    2 => {
+                        core.mixed_playlist_edit(id.clone(), a as u32, PlaylistEdit::MoveUp).unwrap();
+                        a.checked_sub(1).map(|to| crate::menus::move_row(&mut list, a, to));
+                    }
+                    3 => {
+                        core.mixed_playlist_edit(id.clone(), a as u32, PlaylistEdit::MoveDown).unwrap();
+                        crate::menus::move_row(&mut list, a, a + 1);
+                    }
+                    _ => {
+                        core.mixed_playlist_move(id.clone(), a as u32, b as u32).unwrap();
+                        crate::menus::move_row(&mut list, a, b);
+                    }
+                }
+                assert_eq!(held(&core, &id).into_iter().map(|(s, _)| s).collect::<Vec<_>>(), list, "seed {seed}, step {step}");
+            }
+            assert_eq!(held(&core, &other).len(), 5);
+            let kept: i64 = core.db.lock().query_row("SELECT count(*) FROM mixed_playlist_songs WHERE playlist=?1", [&id], |r| r.get(0)).unwrap();
+            assert_eq!(kept as usize, list.len() + unreadable.len());
+        }
+    }
+
+    /// An edit that fails halfway, or finds the disk full, changes nothing.
+    #[test]
+    fn a_failed_edit_changes_nothing() {
+        let core = Core::new(String::new(), "home".into(), Default::default()).unwrap();
+        let id = core.mixed_playlist_create("Both".into(), ["a", "b", "c", "d"].map(|s| song(s, None)).into()).unwrap().id;
+        let before = held(&core, &id);
+        let sql = |sql: &str| core.db.lock().execute_batch(sql).unwrap();
+        for (what, when) in [("INSERT", "new.at=5"), ("UPDATE", "new.at=2"), ("DELETE", "1")] {
+            sql(&format!("CREATE TEMP TRIGGER broken_{what} AFTER {what} ON mixed_playlist_songs WHEN {when} BEGIN SELECT RAISE(ABORT, 'broken'); END"));
+        }
+        assert!(core.mixed_playlist_add(id.clone(), vec![song("e", None), song("f", None)]).is_err());
+        assert!(core.mixed_playlist_move(id.clone(), 0, 3).is_err());
+        assert!(core.mixed_playlist_edit(id.clone(), 1, PlaylistEdit::Remove).is_err());
+        assert_eq!(held(&core, &id), before);
+        sql("DROP TRIGGER broken_INSERT; DROP TRIGGER broken_UPDATE; DROP TRIGGER broken_DELETE");
+        let pages: i64 = core.db.lock().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        core.db.lock().query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(core.mixed_playlist_add(id.clone(), (0..5000).map(|i| song(&format!("n{i}"), None)).collect()).is_err());
+        assert_eq!(held(&core, &id), before, "a full disk");
+        core.mixed_playlist_edit(id.clone(), 0, PlaylistEdit::MoveDown).unwrap();
+        assert_eq!(held(&core, &id)[0].0, "b", "and the next edit goes through");
     }
 }

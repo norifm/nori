@@ -278,7 +278,6 @@ pub fn for_guest(state: &mut DeviceState) {
     state.outputs.clear();
     state.sources.clear();
     state.library.clear();
-    state.packed_library_max = None;
     state.library_sources.clear();
     state.handed_to = None;
     state.page = None;

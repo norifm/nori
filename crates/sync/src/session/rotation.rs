@@ -81,6 +81,18 @@ impl Session {
         true
     }
 
+    /// The key the group `parting` left went on under, when the device that made it had not heard and
+    /// still counted this one in.
+    pub(super) fn rotated_past(&self, parting: &parting::Parting, blob: &[u8]) -> Option<GroupKey> {
+        let group = self.group();
+        // The seed that opens it is this device's only while it keeps its id.
+        if parting.device != group.device {
+            return None;
+        }
+        let rotation: Rotation = serde_json::from_slice(&parting.key.open(Sealed::Rotation, blob)?).ok()?;
+        rotation.open(&Group { key: parting.key.clone(), pins: BTreeMap::new(), ..group.clone() })
+    }
+
     pub(super) fn retired(&mut self, relay: &dyn Relay, blob: &[u8], now_ms: i64) -> Outcome {
         let mut out = Outcome::default();
         let Some(mut rotation) = self.key().open(Sealed::Rotation, blob).and_then(|plain| serde_json::from_slice::<Rotation>(&plain).ok()) else {
@@ -120,6 +132,10 @@ impl Session {
             let name = rotation.names.remove(&rotation.sender).unwrap_or_default();
             self.kept.unpaired = true;
             self.kept.home = None;
+            // No session follows that could still say it.
+            for p in std::mem::take(&mut self.kept.partings) {
+                relay.leave(&p.key.room());
+            }
             self.left_out = rotation.removed != me;
             group.alone();
             group.unpaired_by = Some(name.clone());

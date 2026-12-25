@@ -16,7 +16,7 @@ class SearchUiTest {
         val typed = SearchUi(query = " aph ")
         val layout = SearchLayout(SearchItem(SearchKind.ARTISTS, 0u), listOf(SearchSection(SearchKind.SONGS, listOf(0u, 1u), more = true)))
         val groups = listOf(SearchGroup("mood", "Mood", NO_RESULTS))
-        val answer = SearchView("aph", "aph", SearchShown.Asking(null), libraryOnly = false, libraryOffered = true, listOf(SearchKind.SONGS, SearchKind.ARTISTS), SearchKind.SONGS, layout, moreToLoad = listOf(SearchKind.SONGS), loadingMore = null, groups = groups)
+        val answer = SearchView("aph", "aph", SearchShown.Asking(null), libraryOnly = false, libraryOffered = true, listOf(SearchKind.SONGS, SearchKind.ARTISTS), SearchKind.SONGS, layout, moreToLoad = listOf(SearchKind.SONGS), loadingMore = null, groups = groups, turn = 1u)
         val late = answer.copy(text = "ap", query = "ap", answer = SearchShown.NothingFound)
         assertEquals(typed, typed.with(late))
         val ui = typed.with(answer)
@@ -33,5 +33,13 @@ class SearchUiTest {
         val on = ui.with(answer.copy(libraryOnly = true))
         assertEquals(true, on.libraryOnly)
         assertEquals(layout, on.layout)
+    }
+
+    @Test
+    fun anAnswerMadeBeforeAKindWasPickedDoesNotUndoIt() {
+        val answer = SearchView("a", "a", SearchShown.Asking(null), libraryOnly = false, libraryOffered = false, listOf(SearchKind.ALBUMS), null, SearchLayout(null, emptyList()), emptyList(), null, turn = 1u)
+        val picked = SearchUi(query = "a").with(answer.copy(kind = SearchKind.ALBUMS, turn = 2u))
+        assertEquals(picked, picked.with(answer))
+        assertEquals(null, picked.with(answer.copy(turn = 3u)).kind)
     }
 }

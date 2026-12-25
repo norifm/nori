@@ -179,21 +179,17 @@ pub(super) struct RoomJam {
 struct InRoom {
     member: Member,
     lock: GuestLock,
-    /// It reads a packed state.
-    packed: bool,
 }
 
 /// The host's newest state, sealed with the key of `epoch`, as a guest heard it.
 struct Unopened {
     epoch: u64,
     sealed: Vec<u8>,
-    packed: bool,
 }
 
 impl Unopened {
     fn open(&self, key: &JamEpoch) -> Option<DeviceState> {
-        let plain = key.open(&self.sealed)?;
-        if self.packed { nori_sync::unpack_state(&plain) } else { serde_json::from_slice(&plain).ok() }
+        nori_sync::unpack_state(&key.open(&self.sealed)?)
     }
 }
 
@@ -661,13 +657,11 @@ impl Remote {
         let mut waiting = Vec::new();
         let changed = r.waiting != h.jam.knocking();
         let mut listeners = Vec::new();
-        let mut packs = true;
-        for (n, InRoom { member: m, packed, .. }) in &r.guests {
+        for (n, InRoom { member: m, .. }) in &r.guests {
             if changed && h.jam.knocking().iter().any(|k| k.id == m.id) {
                 waiting.push(*n);
             } else if h.jam.role(nori_remote::jam::By::Member(&m.id)).is_some() {
                 listeners.push(*n);
-                packs &= *packed;
                 if r.keyed.insert((*n, m.id.clone())) {
                     keys.push((*n, JamSaid::Key { to: m.id.clone(), epoch: *epoch, key: key.text() }));
                 }
@@ -692,11 +686,16 @@ impl Remote {
         let Some((&first, rest)) = listeners.split_first() else { return };
         nori_remote::jam::for_guest(&mut state);
         loop {
-            let packed = packs.then(|| nori_sync::pack_state(&state)).flatten();
-            let said = JamSaid::Members { epoch: *epoch, packed: packed.is_some() };
-            let sealed = key.seal(&packed.unwrap_or_else(|| serde_json::to_vec(&state).expect("a state serializes")));
-            let Some(payload) = r.sealed(None, &said, &sealed, None) else { return };
-            if payload.len() <= nori_sync::JAM_MOST {
+            // None: more songs than a guest unpacks.
+            let payload = match nori_sync::pack_state(&state) {
+                Some(packed) => {
+                    let Some(payload) = r.sealed(None, &JamSaid::Members { epoch: *epoch }, &key.seal(&packed), None) else { return };
+                    Some(payload)
+                }
+                None => None,
+            };
+            let size = payload.as_ref().map(Vec::len);
+            if let Some(payload) = payload.filter(|p| p.len() <= nori_sync::JAM_MOST) {
                 // Broadcast once when everyone can listen. An encrypted update sent outside
                 // would make waiting guests keep asking the host for a key they cannot have.
                 let to = (rest.is_empty() || listeners.len() != r.present).then_some(first);
@@ -708,7 +707,7 @@ impl Remote {
                 return self.out(super::Out::Jam { to, payload });
             }
             if state.entries.len() <= 1 {
-                return crate::alog::info(&format!("remote: the jam's state is {} bytes even with one song: not said", payload.len()));
+                return crate::alog::info(&format!("remote: the jam's state is too large even with one song ({size:?} bytes): not said"));
             }
             fewer_entries(&mut state);
         }
@@ -977,7 +976,7 @@ impl Remote {
         let Some(r) = i.room_jam.as_mut() else { return };
         // Let in now, it may ask for the key at once.
         r.key_asked = None;
-        let hello = JamSaid::Hello { member, lock: r.seal.lock_text(), packed: true };
+        let hello = JamSaid::Hello { member, lock: r.seal.lock_text() };
         self.say_in(r, Some(to), &hello, &[]);
     }
 
@@ -1158,7 +1157,7 @@ impl Remote {
 
     /// Guest `id`'s word, to this host, from number `from`.
     fn guest_said(self: Arc<Self>, from: u32, id: &str, said: JamSaid) {
-        if let JamSaid::Hello { member, lock, packed } = said {
+        if let JamSaid::Hello { member, lock } = said {
             let (Some(lock), true) = (GuestLock::from_text(&lock), member.id == id) else { return };
             let member = Member { kind: crate::remote::DeviceKind::Guest, state: None, ..*member };
             let id = member.id.clone();
@@ -1168,7 +1167,7 @@ impl Remote {
                 if r.waiting.iter().any(|m| m.id == id) {
                     r.waiting.clear();
                 }
-                r.guests.insert(from, InRoom { member, lock, packed });
+                r.guests.insert(from, InRoom { member, lock });
             });
             if here.is_some() {
                 self.tell_door_key(from, id);
@@ -1293,8 +1292,8 @@ impl Remote {
         let me = self.id.clone();
         match said {
             JamSaid::State { mut state } => self.took_state(&mut state),
-            JamSaid::Members { epoch, packed } => {
-                let state = Unopened { epoch, sealed: tail.to_vec(), packed };
+            JamSaid::Members { epoch } => {
+                let state = Unopened { epoch, sealed: tail.to_vec() };
                 let now = self.now();
                 let (opened, ask) = {
                     let mut i = self.inner.lock();
@@ -1752,7 +1751,7 @@ mod tests {
         let dee = JamSeal::joining(&seal.key_text(), &seal.host_text()).unwrap();
         let mut r = RoomJam::new(seal, Arc::new(Deaf));
         (r.inside, r.me) = (true, Some(0));
-        r.guests.insert(1, InRoom { member: Member { id: "dee".into(), ..Default::default() }, lock: GuestLock::from_text(&dee.lock_text()).unwrap(), packed: true });
+        r.guests.insert(1, InRoom { member: Member { id: "dee".into(), ..Default::default() }, lock: GuestLock::from_text(&dee.lock_text()).unwrap() });
         let page = |to: &str| JamSaid::Page { to: to.into(), id: 3, page: None };
         assert!(r.sealed(Some(1), &page("gus"), &[], None).is_none(), "Gus's page, on the number Dee has now");
         let sealed = r.sealed(Some(1), &page("dee"), &[], None).expect("Dee's page");
@@ -1765,19 +1764,16 @@ mod tests {
         assert!(dee.open(&sealed).unwrap().0.ends_with(b"private"));
     }
 
-    /// A guest opens the host's state packed or as JSON, as the host's word says it is: an older guest
-    /// in the room is sent JSON.
     #[test]
-    fn a_guest_opens_a_state_packed_or_as_json() {
+    fn a_guest_opens_only_a_packed_state_sealed_with_its_key() {
         let key = JamEpoch::default();
         let state = DeviceState { seq: 4, playing: true, index: Some(1), len: 2, entries: vec![wire::Entry { index: 1, turn: 1, id: "s2".into(), title: "Two".into(), ..Default::default() }], ..Default::default() };
         let packed = nori_sync::pack_state(&state).unwrap();
         let json = serde_json::to_vec(&state).unwrap();
-        let unopened = |plain: &[u8], packed: bool| Unopened { epoch: 1, sealed: key.seal(plain), packed };
-        assert_eq!(unopened(&packed, true).open(&key), Some(state.clone()));
-        assert_eq!(unopened(&json, false).open(&key), Some(state));
-        assert_eq!(unopened(&json, true).open(&key), None, "JSON said to be packed");
-        assert_eq!(unopened(&packed, true).open(&JamEpoch::default()), None, "another epoch's key");
+        let unopened = |plain: &[u8]| Unopened { epoch: 1, sealed: key.seal(plain) };
+        assert_eq!(unopened(&packed).open(&key), Some(state));
+        assert_eq!(unopened(&json).open(&key), None, "JSON");
+        assert_eq!(unopened(&packed).open(&JamEpoch::default()), None, "another epoch's key");
     }
 
     #[test]

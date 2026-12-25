@@ -712,7 +712,10 @@ impl Syncing {
         if !resting {
             match start {
                 GroupStart::JustPaired => session.connect(&link),
-                _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
+                _ => {
+                    link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer));
+                    session.connect_partings(&link);
+                }
             }
         }
         Paired { session, link, resting }

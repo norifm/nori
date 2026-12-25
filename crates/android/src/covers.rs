@@ -6,7 +6,8 @@
 //!
 //! Bitmaps are software ARGB_8888, or RGB_565 for opaque pictures when allowed. With `hardware`, the
 //! picture is drawn into a reused software Bitmap and copied to the GPU here, off the UI thread. Reused
-//! Bitmaps and buffers are released when the loader rests.
+//! Bitmaps and buffers are released when the loader rests. A tile's pixels are taken for its copy
+//! ([`Tile`]) before that, from the software Bitmap: a GPU one can't be read.
 // Bitmaps exist only on Android; elsewhere the natives build and refuse every Bitmap.
 #![cfg_attr(not(target_os = "android"), allow(dead_code, unused_variables))]
 
@@ -14,14 +15,14 @@ use std::cell::RefCell;
 use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use jni::objects::{GlobalRef, JClass, JIntArray, JLongArray, JMethodID, JObject, JObjectArray, JStaticMethodID, JString, JValue};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 use nori_core::covers::CoverNet;
-use nori_covers::{Alpha, Config, DecodeError, Decoder, Loader, Paint, Shown, Target, Ticket};
+use nori_covers::{Alpha, Config, DecodeError, Decoder, Image, Loader, Paint, Shown, Target, Ticket, Tile};
 use parking_lot::Mutex;
 
 use crate::{cleared, native, with_str, Class};
@@ -159,11 +160,77 @@ impl Paint for Bitmaps {
     type Picture = Drawn;
 
     fn paint(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<Drawn, DecodeError> {
+        self.drawn(decoder, &Source::cover(bytes, width, height)?, None)
+    }
+
+    const COPIES: bool = true;
+
+    fn paint_tile(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<(Drawn, Option<Tile>), DecodeError> {
+        let source = Source::cover(bytes, width, height)?;
+        let mut pixels = Vec::new();
+        let drawn = self.drawn(decoder, &source, Some(&mut pixels))?;
+        Ok((drawn, Some(source.tile(pixels))))
+    }
+
+    fn paint_copy(&self, decoder: &mut Decoder, copy: &[u8], width: u32, height: u32) -> Result<Drawn, DecodeError> {
+        self.drawn(decoder, &Source::copy(copy, width, height)?, None)
+    }
+
+    fn bytes(picture: &Drawn) -> usize {
+        picture.bytes
+    }
+
+    fn rest(&self) {
+        let kept = std::mem::take(&mut *self.idle.lock());
+        self.colours.lock().clear();
+        let (Some(java), false) = (JAVA.get(), kept.is_empty()) else { return };
+        let Some(mut env) = crate::attached(&java.vm) else { return };
+        for mut scratch in kept {
+            scratch.recycle(&mut env, java);
+        }
+        cleared(&mut env);
+    }
+}
+
+/// A picture to draw into a Bitmap of `width` x `height`.
+struct Source<'a> {
+    bytes: &'a [u8],
+    width: usize,
+    height: usize,
+    /// Drawn without blending, and in RGB_565 when allowed.
+    opaque: bool,
+    /// What makes the file's pixels a Bitmap's, which are premultiplied.
+    alpha: Alpha,
+}
+
+impl<'a> Source<'a> {
+    /// The cover `bytes` for a `width` x `height` view.
+    fn cover(bytes: &'a [u8], width: u32, height: u32) -> Result<Source<'a>, DecodeError> {
         let head = nori_covers::header(bytes)?;
-        let (w, h) = head.fill(width as usize, height as usize);
+        let (width, height) = head.fill(width as usize, height as usize);
+        Ok(Source { bytes, width, height, opaque: head.opaque(), alpha: Alpha::Premultiplied })
+    }
+
+    /// The file of a [`Source::tile`] drawn for a `width` x `height` view: a Bitmap's pixels already, at its size.
+    fn copy(bytes: &'a [u8], width: u32, height: u32) -> Result<Source<'a>, DecodeError> {
+        let head = nori_covers::header(bytes)?;
+        if head.width > width as usize || head.height > height as usize {
+            return Err(DecodeError::Corrupt("larger than its view".into()));
+        }
+        Ok(Source { bytes, width: head.width, height: head.height, opaque: Tile::opaque_in(bytes), alpha: Alpha::Straight })
+    }
+
+    fn tile(&self, pixels: Vec<u8>) -> Tile {
+        Tile { image: Arc::new(Image { width: self.width as u32, height: self.height as u32, pixels: pixels.into() }), opaque: self.opaque }
+    }
+}
+
+impl Bitmaps {
+    /// `source` in a new Bitmap, its pixels as they are before RGB_565 also in `tile`.
+    fn drawn(&self, decoder: &mut Decoder, source: &Source, mut tile: Option<&mut Vec<u8>>) -> Result<Drawn, DecodeError> {
+        let Source { width: w, height: h, opaque, .. } = *source;
         let java = JAVA.get().ok_or(DecodeError::Target)?;
         let mut env = crate::attached(&java.vm).ok_or(DecodeError::Target)?;
-        let opaque = head.opaque();
         let small = opaque && self.rgb565;
         let (config, pixel) = if small { (&java.rgb565, 2) } else { (&java.argb, 4) };
         let mut scratch = self.idle.lock().pop().unwrap_or_default();
@@ -171,12 +238,12 @@ impl Paint for Bitmaps {
             let (w, h) = (w as jint, h as jint);
             if !self.hardware {
                 let b = create(env, java, w, h, config)?;
-                draw(env, decoder, &mut scratch.rgba, bytes, &b, false)?;
+                draw(env, decoder, &mut scratch.rgba, source, &b, false, tile.take())?;
                 has_alpha(env, java, &b, !opaque)?;
                 return Ok(env.new_global_ref(b)?);
             }
             let b = scratch.bitmap(env, java, w, h, config, pixel)?;
-            draw(env, decoder, &mut scratch.rgba, bytes, b.as_obj(), false)?;
+            draw(env, decoder, &mut scratch.rgba, source, b.as_obj(), false, tile.take())?;
             has_alpha(env, java, b.as_obj(), !opaque)?;
             let args = [JValue::Object(java.hardware.as_obj()).as_jni(), JValue::Bool(0).as_jni()];
             // SAFETY: `copy` is Bitmap's `(Bitmap.Config, boolean) -> Bitmap`, called on a Bitmap with those arguments.
@@ -200,21 +267,6 @@ impl Paint for Bitmaps {
             Err(Fail::Decode(e)) => Err(e),
             Err(Fail::Java) => Err(DecodeError::Target),
         }
-    }
-
-    fn bytes(picture: &Drawn) -> usize {
-        picture.bytes
-    }
-
-    fn rest(&self) {
-        let kept = std::mem::take(&mut *self.idle.lock());
-        self.colours.lock().clear();
-        let (Some(java), false) = (JAVA.get(), kept.is_empty()) else { return };
-        let Some(mut env) = crate::attached(&java.vm) else { return };
-        for mut scratch in kept {
-            scratch.recycle(&mut env, java);
-        }
-        cleared(&mut env);
     }
 }
 
@@ -292,26 +344,41 @@ fn pack_565(rgba: &[u8], width: usize, height: usize, out: &mut [u8], stride: us
     }
 }
 
-/// Decodes `bytes` to fill `bitmap` (`idct`: `Decoder::set_idct_scaling`). RGB_565 goes through `rgba`.
+/// Draws `source` into `bitmap`, whose size it has (`idct`: `Decoder::set_idct_scaling`).
 #[allow(clippy::ptr_arg, reason = "the Android build resizes `rgba`")]
-fn draw(env: &JNIEnv, decoder: &mut Decoder, rgba: &mut Vec<u8>, bytes: &[u8], bitmap: &JObject, idct: bool) -> Result<(), Fail> {
+fn draw(env: &JNIEnv, decoder: &mut Decoder, rgba: &mut Vec<u8>, source: &Source, bitmap: &JObject, idct: bool, tile: Option<&mut Vec<u8>>) -> Result<(), Fail> {
     #[cfg(target_os = "android")]
     {
         let Some(mut b) = crate::look::bitmap::Locked::new_or_565(env, bitmap) else { return Err(Fail::Decode(DecodeError::Target)) };
-        let (width, height, stride) = (b.width, b.height, b.stride);
+        let (width, height, stride, rgb565) = (b.width, b.height, b.stride, b.rgb565);
         decoder.set_idct_scaling(idct);
-        if b.rgb565 {
-            rgba.reserve_exact((width * height * 4).saturating_sub(rgba.len()));
-            rgba.resize(width * height * 4, 0);
-            decoder.decode_into(bytes, Target { px: rgba, width, height, stride: width * 4 }, Alpha::Premultiplied).map_err(Fail::Decode)?;
-            pack_565(rgba, width, height, b.pixels_mut(), stride);
-            Ok(())
-        } else {
-            decoder.decode_into(bytes, Target { px: b.pixels_mut(), width, height, stride }, Alpha::Premultiplied).map_err(Fail::Decode)
-        }
+        draw_rows(decoder, rgba, source, Target { px: b.pixels_mut(), width, height, stride }, rgb565, tile).map_err(Fail::Decode)
     }
     #[cfg(not(target_os = "android"))]
     Err(Fail::Decode(DecodeError::Target))
+}
+
+/// Draws `source` into a Bitmap's rows, those of an RGB_565 one packed through `rgba`; its RGBA pixels, in
+/// tight rows, also into `tile`.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn draw_rows(decoder: &mut Decoder, rgba: &mut Vec<u8>, source: &Source, t: Target, rgb565: bool, tile: Option<&mut Vec<u8>>) -> Result<(), DecodeError> {
+    let Target { px, width, height, stride } = t;
+    if rgb565 {
+        rgba.reserve_exact((width * height * 4).saturating_sub(rgba.len()));
+        rgba.resize(width * height * 4, 0);
+        decoder.decode_into(source.bytes, Target { px: rgba, width, height, stride: width * 4 }, source.alpha)?;
+        pack_565(rgba, width, height, px, stride);
+        if let Some(tile) = tile {
+            tile.extend_from_slice(rgba);
+        }
+        return Ok(());
+    }
+    decoder.decode_into(source.bytes, Target { px: &mut *px, width, height, stride }, source.alpha)?;
+    if let Some(tile) = tile {
+        tile.reserve_exact(width * height * 4);
+        (0..height).for_each(|y| tile.extend_from_slice(&px[y * stride..][..width * 4]));
+    }
+    Ok(())
 }
 
 fn code(e: &nori_covers::Error) -> jint {
@@ -517,8 +584,8 @@ extern "system" fn show(_: JNIEnv, _: JClass, h: jlong, shown: jboolean) {
 /// Deletes the disk cache. Off the main thread.
 extern "system" fn clear(_: JNIEnv, _: JClass, h: jlong) {
     nori_core::door::door(|| {
-        if let Some(d) = loader(h).and_then(Loader::disk) {
-            d.clear();
+        if let Some(loader) = loader(h) {
+            loader.clear_disk();
         }
     })
 }
@@ -620,7 +687,9 @@ fn decode_kept(env: &mut JNIEnv, path: &JString, bitmap: &JObject, idct: jboolea
         if read != Some(true) {
             return UNREADABLE;
         }
-        match draw(env, &mut kept.decoder, &mut kept.rgba, &kept.bytes, bitmap, idct != 0) {
+        // The Bitmap's own size counts, whatever the file's.
+        let source = Source { bytes: &kept.bytes, width: 0, height: 0, opaque: false, alpha: Alpha::Premultiplied };
+        match draw(env, &mut kept.decoder, &mut kept.rgba, &source, bitmap, idct != 0, None) {
             Ok(()) => OK,
             Err(Fail::Decode(DecodeError::Unknown)) => UNKNOWN,
             Err(Fail::Decode(DecodeError::Target)) | Err(Fail::Java) => BAD_BITMAP,
@@ -655,4 +724,80 @@ mod tests {
         assert_eq!(code(&timeout), NETWORK + 4, "FailureKind's own order, which Kotlin reads its name from");
     }
 
+    /// [`Bitmaps`] with rows in memory for Bitmaps, padded as a Bitmap's may be.
+    struct Rows {
+        rgb565: bool,
+    }
+
+    /// Width, height, whether opaque, whether RGB_565, and the rows.
+    type Bitmap = Arc<(usize, usize, bool, bool, Vec<u8>)>;
+
+    impl Rows {
+        fn drawn(&self, decoder: &mut Decoder, source: &Source, tile: Option<&mut Vec<u8>>) -> Result<Bitmap, DecodeError> {
+            let Source { width, height, opaque, .. } = *source;
+            let rgb565 = opaque && self.rgb565;
+            let stride = width * if rgb565 { 2 } else { 4 } + 12;
+            let mut px = vec![0; stride * height];
+            decoder.set_idct_scaling(false);
+            draw_rows(decoder, &mut Vec::new(), source, Target { px: &mut px, width, height, stride }, rgb565, tile)?;
+            Ok(Arc::new((width, height, opaque, rgb565, px)))
+        }
+    }
+
+    impl Paint for Rows {
+        type Picture = Bitmap;
+        const COPIES: bool = true;
+
+        fn paint(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<Bitmap, DecodeError> {
+            self.drawn(decoder, &Source::cover(bytes, width, height)?, None)
+        }
+
+        fn paint_tile(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<(Bitmap, Option<Tile>), DecodeError> {
+            let source = Source::cover(bytes, width, height)?;
+            let mut pixels = Vec::new();
+            let drawn = self.drawn(decoder, &source, Some(&mut pixels))?;
+            Ok((drawn, Some(source.tile(pixels))))
+        }
+
+        fn paint_copy(&self, decoder: &mut Decoder, copy: &[u8], width: u32, height: u32) -> Result<Bitmap, DecodeError> {
+            self.drawn(decoder, &Source::copy(copy, width, height)?, None)
+        }
+
+        fn bytes(picture: &Bitmap) -> usize {
+            picture.4.len()
+        }
+    }
+
+    /// Smooth color with an alpha that runs from clear to solid, or solid throughout.
+    fn png(width: u32, height: u32, solid: bool) -> Vec<u8> {
+        let at = |x: u32, y: u32| [x * 255 / width, y * 255 / height, (x * 7 + y * 3) % 256, if solid { 255 } else { (x + y) * 255 / (width + height) }].map(|c| c as u8);
+        let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| at(x, y))).collect();
+        Tile { image: Arc::new(Image { width, height, pixels: pixels.into() }), opaque: false }.file().unwrap()
+    }
+
+    /// A tile's copy draws the Bitmap its cover did, to the byte and in the same form, whatever the
+    /// cover's alpha and shape and in either pixel form; one cut short or too large draws nothing.
+    #[test]
+    fn a_copy_draws_the_same_bitmap() {
+        let jpeg = include_bytes!("../../covers/testdata/photo.jpg").to_vec();
+        let covers = [("jpeg", jpeg), ("alpha", png(700, 700, false)), ("solid png", png(700, 700, true)), ("wide", png(900, 100, false)), ("tall", png(90, 1300, true))];
+        for (name, cover) in &covers {
+            for rgb565 in [false, true] {
+                for side in [1, 24, 132, 480] {
+                    let (paint, mut d) = (Rows { rgb565 }, Decoder::new());
+                    let today = paint.paint(&mut d, cover, side, side).unwrap();
+                    let (drawn, tile) = paint.paint_tile(&mut d, cover, side, side).unwrap();
+                    assert_eq!(today, drawn, "{name} {side}");
+                    let copy = tile.unwrap().file().unwrap();
+                    assert_eq!(today, paint.paint_copy(&mut d, &copy, side, side).unwrap(), "{name} {side} from its copy");
+                    assert!(paint.paint_copy(&mut d, &copy[..copy.len() / 2], side, side).is_err());
+                    // The other pixel form, a setting of the loader's, draws from the same copy.
+                    let other = Rows { rgb565: !rgb565 };
+                    assert_eq!(other.paint(&mut d, cover, side, side).unwrap(), other.paint_copy(&mut d, &copy, side, side).unwrap());
+                }
+            }
+        }
+        let copy = png(64, 64, true);
+        assert!(Rows { rgb565: false }.paint_copy(&mut Decoder::new(), &copy, 63, 64).is_err());
+    }
 }

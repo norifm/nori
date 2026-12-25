@@ -549,7 +549,8 @@ button.group-row:active:enabled {
   background: var(--hover);
 }
 
-.list-action:active {
+.list-action:active,
+.list-action[aria-busy="true"] {
   background: var(--press);
 }
 
