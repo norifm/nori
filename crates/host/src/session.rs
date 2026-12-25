@@ -858,9 +858,9 @@ impl Handle {
         }
     }
 
-    /// Pings the server in the background, fills an empty offline index, flushes pending writes and asks
-    /// again for the favourites the restored queue's seals still wait for; a library read from files is
-    /// read again, offline too.
+    /// Pings the server in the background, fills an offline index that is empty or behind the server,
+    /// flushes pending writes and asks again for the favourites the restored queue's seals still wait for;
+    /// a library read from files is read again, offline too.
     pub fn check(&self) {
         let rescans = self.core.any_rescans();
         if rescans {
@@ -875,8 +875,13 @@ impl Handle {
             let ok = r.is_ok();
             (me.out)(Said::Reachable(r));
             // Search and the songs list read the offline index, where the profile keeps one.
-            if ok && !rescans && me.core.any_empty_index() {
-                me.sync();
+            if ok && !rescans {
+                if me.core.any_empty_index() {
+                    me.sync();
+                } else {
+                    // The pages read by now may have left a few rows in an index never filled.
+                    me.sync_when_due();
+                }
             }
             let _ = me.client.flush_pending().await;
             if ok {
@@ -947,14 +952,15 @@ impl Handle {
     }
 
     /// Syncs the offline index without a word when the server's library changed since its last sync
-    /// (`Client::sync_due`): as the app comes into sight, and after a song would not play.
+    /// (`Client::sync_due`): as the server answers, as the app comes into sight, and after a song would not play.
     fn sync_when_due(&self) {
         if self.offline {
             return;
         }
         let me = self.clone();
         self.run(async move {
-            if me.client.sync_due().await {
+            // Another check may have started one while this one waited for the server.
+            if me.client.sync_due().await && !me.syncing() {
                 me.sync_saying(false, true);
             }
         });
@@ -3163,6 +3169,69 @@ mod tests {
             self.0.lock().push(url.into());
             Err("refused".into())
         }
+    }
+
+    /// The pages open as a profile's address changes leave a few songs in its emptied index before the
+    /// server answers the check. The rest is still read at once, not as the app next comes into sight.
+    #[test]
+    fn an_index_with_a_few_songs_from_pages_is_filled_as_the_server_answers() {
+        struct Server;
+        #[async_trait::async_trait]
+        impl Transport for Server {
+            async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+                let said = if url.contains("getScanStatus") {
+                    r#","scanStatus":{"scanning":false,"count":3,"lastScan":"monday"}"#
+                } else if url.contains("getAlbumList2") {
+                    r#","albumList2":{"album":[{"id":"al","name":"N"}]}"#
+                } else if url.contains("search3") && url.contains("songOffset=0") {
+                    r#","searchResult3":{"song":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}]}"#
+                } else {
+                    ""
+                };
+                Ok(TransportResponse { status: 200, body: format!(r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1"{said}}}}}"#).into_bytes(), headers: Vec::new() })
+            }
+            async fn send(&self, e: Exchange) -> Result<TransportResponse, TransportError> {
+                self.get(e.url, e.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> nori_core::transport::Network {
+                nori_core::transport::Network::Unmetered
+            }
+        }
+        impl ByteSource for Server {
+            fn open(&self, _: &str, _: u64) -> Result<Body, nori_engine::OpenError> {
+                Err("not asked".into())
+            }
+        }
+        let dir = nori_testdir::TempDir::new("host-part-index");
+        let dir = dir.path();
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&db_path(dir)).unwrap();
+        prefs.remote_control = false;
+        settings.put(prefs);
+        let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+        let (told, syncs) = mpsc::channel();
+        let told = parking_lot::Mutex::new(told);
+        let out: Out = Arc::new(move |said| {
+            if matches!(said, Said::Syncing) {
+                let _ = told.lock().send(());
+            }
+        });
+        let s = Session::open(Open {
+            http: Arc::new(Server),
+            out,
+            ..test_open(Arc::new(nori_core::queue::Session::new(settings)), dir, profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)))
+        })
+        .unwrap();
+        let mut c = nori_core::db::open(&db_path(dir), &nori_core::settings::server_db_id("own")).unwrap();
+        nori_core::db::index(&mut c, &[], &[], &[Song { id: "a".into(), title: "A".into(), ..Default::default() }]).unwrap();
+        s.check();
+        // A sync says it starts and that it ended.
+        for _ in 0..2 {
+            syncs.recv_timeout(nori_testdir::STUCK).expect("the check syncs");
+        }
+        assert_eq!(s.core.index_size().unwrap().songs, 3);
+        s.close();
     }
 
     /// A Home shelf with nothing stored whose read fails comes empty, so the page stops waiting for it.
