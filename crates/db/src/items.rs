@@ -717,6 +717,30 @@ fn holds(r: &Row, cols: &[RefVal<'_>], first: usize) -> bool {
     cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| val.matches(v)))
 }
 
+/// How the index's row of an item compares with a record of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Missing,
+    Other,
+    Same,
+}
+
+/// How this server's rows compare with `items`, as indexing them would find them.
+pub fn compared<T: Item>(c: &Connection, items: &[T]) -> rusqlite::Result<Vec<Kept>> {
+    let mut find = c.prepare_cached(&format!("SELECT {} FROM items WHERE server=sid() AND kind=?1 AND id=?2", T::COLUMNS.join(", ")))?;
+    let mut scratch = ColScratch::default();
+    items.iter().map(|item| {
+        let mut cols = [RefVal::Null; MAX_COLS];
+        let n = item.columns(&mut scratch, &mut cols);
+        let same = find.query_row(rusqlite::params![T::KIND, item.id()], |r| Ok(holds(r, &cols[..n], 0))).optional()?;
+        Ok(match same {
+            None => Kept::Missing,
+            Some(false) => Kept::Other,
+            Some(true) => Kept::Same,
+        })
+    }).collect()
+}
+
 /// After clearing the statement bindings, bind `cols` from parameter `first` on, then the natural keys of the sorted ones.
 fn bind_row<T: Item>(stmt: &mut Statement<'_>, first: usize, cols: &[RefVal<'_>], keys: &mut [Vec<u8>; 3]) -> rusqlite::Result<()> {
     for (k, &val) in cols.iter().enumerate() {
