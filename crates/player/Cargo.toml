@@ -20,7 +20,7 @@ rust-codecs = ["std", "dep:opus-rs", "symphonia/vorbis", "symphonia/alac"]
 # Synthetic tracks with a known tempo and structure, and the simulated player in `sim`, for tests.
 synth = ["std"]
 # The Beat This! runner and its bundled weights. Off unless the client requests it.
-neural-beats = ["std", "dep:half", "dep:matrixmultiply"]
+neural-beats = ["std", "dep:nori-beat-model", "dep:half", "dep:matrixmultiply"]
 
 [dependencies]
 # Time, read the same way natively and in a browser.
@@ -30,6 +30,7 @@ rustfft = { version = "6", optional = true }
 nori-stretch = { path = "../stretch", optional = true }
 # Four-tap vectors for the rate converter and Beat This! inference.
 wide = { version = "1.7.1", optional = true }
+nori-beat-model = { path = "../beat-model", optional = true }
 # Beat This! uses half precision for storage and single precision for inference.
 half = { version = "2", optional = true }
 matrixmultiply = { version = "0.3.11", optional = true }
@@ -44,6 +45,7 @@ libm = "0.2"
 
 [dev-dependencies]
 # Exercise the runner in the ordinary library tests without enabling it in every client.
+nori-beat-model = { path = "../beat-model" }
 half = "2"
 matrixmultiply = "0.3.11"
 # BS.1770 / EBU R128 loudness, the reference automix/loudness.rs is checked against.

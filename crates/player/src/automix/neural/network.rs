@@ -1,12 +1,12 @@
 //! Beat This! small0 with fixed shapes. The model stays on the analysis thread. One pass
 //! covers 30 seconds, with a six-frame border on each side.
 
+use nori_beat_model::SMALL0;
+
 use super::{CHUNK, MELS};
 
 mod attention;
 use attention::{Attention, HEAD};
-
-const WEIGHTS: &[u8; 4_229_216] = include_bytes!("../../../models/beat-this-small0.weights");
 
 // The exporter writes the layers in inference order. Only the larger matrices use f16.
 struct Weights(&'static [u8]);
@@ -252,7 +252,7 @@ pub(super) struct Network {
 
 impl Network {
     pub(super) fn load() -> Self {
-        let mut w = Weights(WEIGHTS);
+        let mut w = Weights(&SMALL0);
         let frequencies = w.floats(HEAD / 2);
         let rotation = (0..CHUNK).flat_map(|i| frequencies.iter().map(move |x| (*x * i as f32).sin_cos())).collect();
         let network = Self {
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn embedded_model_matches_export() {
-        assert_eq!(Sha256::digest(WEIGHTS).iter().map(|b| format!("{b:02x}")).collect::<String>(), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
+        assert_eq!(Sha256::digest(SMALL0).iter().map(|b| format!("{b:02x}")).collect::<String>(), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
     }
 
     #[test]
