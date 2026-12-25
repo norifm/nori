@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The player as a sheet over the app: one number, `progress`, from 0 (only the mini player showing) to 1 (the
 /// player filling the screen), and every part of the way is drawn from it. The sheet's edge travels between the
-/// mini player's top and the screen's, and the cover grows out of the mini player's into the sleeve, or out of the
-/// page's own where the page under the player shows the same one. A drag sets the number, so it all follows the finger and holds where it is held; let go, it carries on at the finger's
+/// mini player's top and the screen's, and the cover grows out of the mini player's into the sleeve. A drag sets
+/// the number, so it all follows the finger and holds where it is held; let go, it carries on at the finger's
 /// speed. Closing is the same way back.
 @MainActor @Observable
 final class PlayerSheet {
@@ -28,15 +28,8 @@ final class PlayerSheet {
     /// The panel on screen has a cover for the mini player's to fly to.
     var fliesCover = true
 
-    /// The covers of the headed pages on screen, the one in front last.
-    @ObservationIgnored private var pages: [PageCover] = []
-    /// The player shows its sleeve upright, so a page's cover can grow into it.
-    @ObservationIgnored var meetsPage = false
-    /// The page's cover this move goes out of or back into; nil: the mini player's.
-    private(set) var page: PageCover?
-
     /// The flying cover is the only one drawn.
-    var coverInFlight: Bool { fliesCover && (miniCover != .zero || page != nil) && progress.value > 0 && progress.value < 1 }
+    var coverInFlight: Bool { fliesCover && miniCover != .zero && progress.value > 0 && progress.value < 1 }
     /// How far the sheet's edge goes.
     var travel: CGFloat { max(1, miniTop > 0 ? miniTop : screen.height) }
 
@@ -49,12 +42,6 @@ final class PlayerSheet {
 
     func open() { go(1) }
     func close() { go(0) }
-
-    /// A headed page came on screen, or left it.
-    func stands(_ cover: PageCover, on: Bool) {
-        pages.removeAll { $0 === cover }
-        if on { pages.append(cover) }
-    }
 
     // MARK: under a finger
 
@@ -83,11 +70,6 @@ final class PlayerSheet {
     }
 
     private func show() {
-        // Chosen where the move sets out, and kept if a finger catches it on the way.
-        if progress.value == 0 || progress.value == 1 {
-            let front = meetsPage ? pages.last { $0.shows } : nil, same = front?.holds(SleeveDeck.shared.here.song) == true ? front : nil
-            if page !== same { page = same }
-        }
         if stands { stands = false }
         if !shown { shown = true }
     }
@@ -141,11 +123,7 @@ struct PlayerLayer: View {
     }
 
     private struct Dimmed: View {
-        var body: some View {
-            let sheet = PlayerSheet.shared
-            // Under a cover both share, the page only fades: darkened, it would flash as it comes back.
-            Color.black.opacity(sheet.page == nil ? 0.45 * sheet.progress.value : 0).ignoresSafeArea().allowsHitTesting(false)
-        }
+        var body: some View { Color.black.opacity(0.45 * PlayerSheet.shared.progress.value).ignoresSafeArea().allowsHitTesting(false) }
     }
 
     /// Put away, nothing of it is drawn.
@@ -159,7 +137,6 @@ struct PlayerLayer: View {
 struct Shelf: ViewModifier {
     /// The cover's own way: it never fades.
     var solid = false
-    var on = true
 
     /// Open, the page reaches past the glass: burn-in protection moves it.
     private struct Top: Shape {
@@ -172,31 +149,11 @@ struct Shelf: ViewModifier {
     static func corner(_ t: CGFloat) -> CGFloat { min(14, 14 * (1 - t) * 4) }
 
     func body(content: Content) -> some View {
-        let sheet = PlayerSheet.shared, t = on ? sheet.progress.value : 1, r = Self.corner(t)
+        let sheet = PlayerSheet.shared, t = sheet.progress.value, r = Self.corner(t)
         content
             .clipShape(Top(radius: r, reach: t < 1 ? 0 : Awake.reach))
             .opacity(solid ? 1 : min(1, t / 0.1))
             .offset(y: sheet.travel * (1 - t))
-    }
-}
-
-/// The same out of a page's own cover. The two pages are one color, so nothing slides over the other: the player's
-/// comes up where it lies, its wash kept under the cover's foot, and the controls rise in front of it.
-struct PageShelf: ViewModifier {
-    let on: Bool
-    /// The cover's foot at `t`, and at rest; nil: these are the controls.
-    var foot: ((CGFloat) -> CGFloat)?
-    var rest: CGFloat = 0
-
-    /// How much of the player's page hides the page under it: that one comes in while the controls still leave.
-    static func covers(_ t: CGFloat) -> CGFloat { smooth(t, 0, 0.85) }
-
-    func body(content: Content) -> some View {
-        let sheet = PlayerSheet.shared, t = on ? sheet.progress.value : 1, h = max(sheet.screen.height, rest + 1)
-        content
-            .scaleEffect(x: 1, y: t < 1 ? foot.map { (h - $0(t)) / (h - rest) } ?? 1 : 1, anchor: .bottom)
-            .offset(y: foot == nil ? sheet.travel * (1 - t) : 0)
-            .opacity(foot == nil ? smooth(t, 0.35, 0.75) : Self.covers(t))
     }
 }
 
