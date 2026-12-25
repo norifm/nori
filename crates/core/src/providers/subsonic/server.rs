@@ -3,6 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
+use nori_time::{Duration, Instant};
 use rusqlite::params;
 
 use super::{rows, wire};
@@ -22,6 +23,14 @@ const MOST_TRIES: i64 = 10;
 const TRY_SPACING_MS: i64 = 3_600_000;
 /// Age at which a queued write the server puts off is dropped: Last.fm refuses scrobbles older than this.
 const OLDEST_MS: i64 = 14 * 86_400_000;
+
+/// The waits before a page of the library walk that was lost on its way is asked for again. A walk begins
+/// at the first page, so on a poor network a large library would otherwise never be read whole. Android's
+/// OkHttp sends an answer dropped on a used connection once more by itself, at once and with no wait.
+const PAGE_WAITS: [Duration; 3] = if cfg!(test) { [Duration::ZERO; 3] } else { [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(5)] };
+/// How long after it was first asked for a page is still asked for again: one more try after a read
+/// timeout, so a server gone silent does not keep a phone awake.
+const PAGE_PATIENCE: Duration = Duration::from_secs(40);
 
 /// The queued write sent without an answer, by its row: the server may have it.
 const UNSURE: &str = "pending.unsure";
@@ -158,6 +167,12 @@ async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url
         },
         result => result,
     }
+}
+
+/// Whether the network failed a request, which may pass: not a rule or a login that refuses it again.
+fn lost_on_its_way(e: &NetError) -> bool {
+    use FailureKind::*;
+    matches!(e, NetError::Transport { kind: UnknownHost | Connect | NoRoute | Timeout | Interrupted | ProxyUnreachable | ProxyNoRoute | Io, .. })
 }
 
 fn stream_params(id: String, max_bit_rate: u32, format: String) -> Vec<(String, String)> {
@@ -310,7 +325,7 @@ impl Client {
                 ("artistCount", n.clone()),
                 ("artistOffset", o),
             ]);
-            let (seen, rows) = self.core.ingest_search(self.fetch("search3", p).await?)?;
+            let (seen, rows) = self.core.ingest_search(self.fetch_page("search3", p, offset > 0).await?)?;
             if seen.songs == 0 && seen.albums == 0 && seen.artists == 0 {
                 self.core.prune_index(&kept)?;
                 return Ok(total);
@@ -323,6 +338,23 @@ impl Client {
             progress(read(total.songs));
             kept.extend(rows);
             offset += page;
+        }
+    }
+
+    /// [`Client::fetch`] for a page of the library walk, asked for again when it was lost on its way
+    /// ([`PAGE_WAITS`]). A server out of reach is waited for only once it `answered` this walk. Any answer,
+    /// a refusal too, is final.
+    async fn fetch_page(&self, endpoint: &str, params: Vec<(String, String)>, answered: bool) -> NetResult<Vec<u8>> {
+        let asked = Instant::now();
+        let mut waits = PAGE_WAITS.into_iter();
+        loop {
+            let lost = match self.fetch(endpoint, params.clone()).await {
+                Err(e) if lost_on_its_way(&e) && (answered || !e.nothing_sent()) => e,
+                answer => return answer,
+            };
+            let wait = waits.next().filter(|_| asked.elapsed() < PAGE_PATIENCE && self.transport.network() != transport::Network::Offline);
+            let Some(wait) = wait else { return Err(lost) };
+            crate::sources::after(wait).await;
         }
     }
 
@@ -1218,7 +1250,9 @@ mod tests {
         // A walk cut short drops nothing.
         library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"c","title":"Blue three"}]}}}"#);
-        fake.fail(FailureKind::Connect);
+        for _ in 0..=PAGE_WAITS.len() {
+            fake.fail(FailureKind::Connect);
+        }
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
         // So does an answer without its list (a proxy's status-only answer).
@@ -1226,6 +1260,42 @@ mod tests {
         fake.answer(r#"{"subsonic-response":{"status":"ok"}}"#);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
+    }
+
+    /// A page lost on its way is asked for again, a few times; what another try would not change is not.
+    #[test]
+    fn a_lost_page_does_not_end_the_walk() {
+        let walk = |before: u32, lost: &[FailureKind]| {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let page = |id: u32| fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"x"}}]}}}}}}"#));
+            (0..before).for_each(page);
+            lost.iter().for_each(|&kind| fake.fail(kind));
+            page(before);
+            fake.answer(EMPTY_PAGE);
+            let songs = block(c.subsonic_sync(None, &|_| ())).ok().map(|total| total.songs);
+            (songs, fake.asked().len() - before as usize)
+        };
+        use FailureKind::*;
+        assert_eq!(walk(1, &[Interrupted, Connect, Timeout]), (Some(2), 5), "a burst, then the page and the empty one");
+        assert_eq!(walk(1, &[Io; 4]), (None, 4));
+        assert_eq!(walk(0, &[Interrupted]), (Some(1), 3));
+        assert_eq!(walk(0, &[Connect]), (None, 1), "a server that is not there is said at once");
+        for kind in [Metered, Other, Tls, ProxyLogin, Cleartext] {
+            assert_eq!(walk(1, &[kind]), (None, 1), "{kind:?}");
+        }
+
+        for answer in [(503, ""), (401, ""), (200, r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#)] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            fake.answers.lock().push_back(Ok((answer.0, answer.1.into())));
+            assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
+            assert_eq!(fake.asked().len(), 1, "{answer:?}");
+        }
+
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        *fake.offline.lock() = true;
+        fake.fail(Interrupted);
+        assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
+        assert_eq!(fake.asked().len(), 1, "no network to wait for");
     }
 
     #[test]
