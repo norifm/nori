@@ -21,9 +21,9 @@ use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKi
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 /// The oldest version that reads what this one says.
-const READ_BY: u32 = 2;
+const READ_BY: u32 = 3;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
 /// The wait before a kept copy the server refused is tried again, which doubles up to the longest: the
@@ -40,12 +40,6 @@ const PARTS_MOST: usize = 4 << 20;
 /// Who a device is, as it tells the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Card {
-    #[serde(default)]
-    compact: bool,
-    /// It inflates a compact playback state or queue page too, not only catalog data; an older device
-    /// says nothing and is sent them whole.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    deflate: bool,
     /// It reads a change of playback on a broadcast to the group, even on a different profile.
     #[serde(default, rename = "p", skip_serializing_if = "std::ops::Not::not")]
     plays_on_broadcast: bool,
@@ -120,6 +114,13 @@ enum Said {
     Opened { open: Option<Open> },
     /// Open synced profile `profile` here: a device of the group picked this one for it.
     Switch { profile: String },
+}
+
+impl Said {
+    /// It introduces a device: said in the JSON envelope, whose versions any nori can compare.
+    fn introduces(&self) -> bool {
+        matches!(self, Said::Challenge { .. } | Said::Proof { .. } | Said::Hello { .. })
+    }
 }
 
 /// What a device says, with the versions that can read it.
@@ -675,8 +676,6 @@ impl Session {
 
     fn card(&self, here: &Here) -> Card {
         Card {
-            compact: true,
-            deflate: true,
             plays_on_broadcast: true,
             contacts: self.contacts(),
             public: Some(self.group().seed.device_lock().key().text()),
@@ -791,7 +790,10 @@ impl Session {
             self.sequence.set(sequence);
             Some(Live { sender: self.connection, target, sequence })
         };
-        Some(live.as_ref().and_then(|l| self.compact(to, said, l)).unwrap_or_else(|| self.plain(said, live)))
+        match live {
+            Some(live) if !said.introduces() => compact::encode(said, &live),
+            live => Some(self.plain(said, live)),
+        }
     }
 
     fn send_encoded(&self, relay: &dyn Relay, to: To, plain: &[u8]) {
@@ -1130,6 +1132,9 @@ impl Session {
                 return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
             }
             let Ok(said) = serde_json::from_value::<Said>(envelope.said) else { return Outcome::default() };
+            if from != DIRECT && !said.introduces() {
+                return Outcome::default();
+            }
             (envelope.live, said)
         };
         let mut out = Outcome::default();

@@ -343,21 +343,22 @@ current sender ID. Only then does the receiver accept that peer's profile change
 commands. Directed messages name their recipient and every message carries an increasing sequence
 number. A duplicate, an older sequence or a message from a previous connection is ignored.
 
-A proof advertises whether the device reads the compact encoding in
+After that exchange, devices speak only the binary encoding in
 [`compact.rs`](../../crates/sync/src/session/compact.rs). The encrypted payload starts with
 `0xd2`, flags, a big-endian sequence number, the sender token and, for a directed message,
-the target token. The body uses MessagePack with named fields so an older reader can retain
+the target token. The body uses MessagePack with named fields so a reader can retain
 unknown profile fields. Catalog replies omit fields that the reader restores by default.
 An explicit zero album count survives because the default is unknown. Catalog replies and
 edits can use zlib, one independent stream per message. Playback states outside jams and
-queue pages can also use it if the peer advertises `deflate`. The receiver checks the connection
+queue pages also use it. The receiver checks the connection
 and sequence before inflating and caps decoded bytes. Profile credentials, keys and a jam's
 share addresses never enter the compressor.
 
-The initial exchange, messages to older clients, mixed-version broadcasts and the encrypted
-copy retain the JSON format. A transport only handles opaque frames and connection events.
+The initial exchange, the direct profile exchange on a local network and the encrypted copy are JSON.
+The envelope names the versions that can read it, so a device too old or too new for the binary
+messages is told which one needs an update. A transport only handles opaque frames and connection events.
 
-Both devices need version 2 of the encrypted group messages for live sync. The relay protocol
+Both devices need version 3 of the encrypted group messages for live sync. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.
 Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
 merge rules to handle duplicates.
@@ -694,11 +695,10 @@ to avoid hiding or repeating a song. Closing the profile drops the in-memory ver
 
 A like or playlist edit goes to the owner in one request. On confirmation, a known song enters
 or leaves the displayed favorites without another read of the list. A playlist's own favorite
-mark stays on the device that set it. An owner that recognizes repeated writes advertises
-the largest packed request its LAN door accepts. These devices exchange named MessagePack
-directly. They compress messages of at least 512 bytes only when it saves space. The reader
-checks the size of the sealed POST body before falling back to the group for a large batch.
-Earlier doors still receive the original JSON requests. In a group, each door names only the
+mark stays on the device that set it. Requests to the owner's LAN door and their answers are named
+MessagePack, compressed from 512 bytes when that saves space. The owner recognizes a repeated write.
+The reader checks the size of the sealed POST body before falling back to the group for a large batch.
+In a group, each door names only the
 local sources it serves, so the reader can choose the right computer even without the relay.
 
 Moving or removing a song sends its position and a short version of the displayed order.
@@ -706,10 +706,7 @@ In the same transaction the owner checks the order and edits the matching entry,
 repeated tracks and files temporarily missing from the index. If the order has changed, reopen
 the playlist before trying again. A confirmed edit also updates a matching open page.
 
-With an older owner, the reader can still use the LAN for reads and likes up to 16 KiB.
-Creating a playlist, adding songs and removing by index require the group connection until
-that owner upgrades. A current reader checks the order again before a legacy move or removal.
-Upgrade both devices to cover concurrent edits between that read and the write. Once the
+Once the
 owner could have received a nonrepeatable write, the reader waits for confirmation and
 never sends it down a second route.
 A jam guest sees neither the private lists nor the owner's favorites.
@@ -879,9 +876,8 @@ The core joins the room when that profile's remote starts.
 
 The host keeps the jam's state (members, requests, the queue) and says it whenever it changes, once
 to the whole room (`JamSaid::Members`, the state following the word as bytes), sealed again with the
-jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed, while every
-guest in the room said in its `Hello` that it reads it so (`packed`); with an older guest there it is
-JSON. Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
+jam's epoch key (`JamEpoch`). The state is MessagePack with named fields, compressed
+(`pack_state`). Every guest let in reads the whole state, so compressing it tells none of them more. A jam's
 hour of 20 songs weighs about 62 KB sealed, where JSON weighed 291 KB (`a_jams_hour_stays_small`). A
 state larger than the server's message (`JAM_MOST`) leaves out the songs farthest from the one playing
 until it fits; guests page the rest. Each guest
