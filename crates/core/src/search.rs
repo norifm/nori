@@ -39,8 +39,7 @@ impl SearchSession {
         s.text = text;
         if !same {
             self.asking.lock().clear();
-            s.kind = None;
-            s.unpaged();
+            s.query_changed();
         }
         if s.query().is_empty() {
             s.answer = Answer::Blank;
@@ -89,7 +88,8 @@ impl SearchSession {
         self.ask_each(client, query, |_| {}).await
     }
 
-    /// Like [`Self::ask`], also showing the first matches if the rest are still on their way.
+    /// Like [`Self::ask`], also showing what there is while the rest is still on its way: the first matches,
+    /// the server's answer or its failure, and each plugin's group.
     pub async fn ask_showing(&self, client: Arc<Client>, query: String, observer: Arc<dyn SearchObserver>) -> NetResult<Option<SearchView>> {
         self.ask_each(client, query, |v| observer.show(v)).await
     }
@@ -120,6 +120,19 @@ impl SearchSession {
         let index = s.answer.take_result();
         s.answer = Answer::Failed { index, fallback: SearchFallback { reason } };
         Some(s.view())
+    }
+
+    /// What plugins add to Search may have changed: the groups of those with no part in it now go (turned off
+    /// since they answered). The view without them, None when none went.
+    pub fn plugins_changed(&self, client: Arc<Client>) -> Option<SearchView> {
+        let mut s = self.session.lock();
+        if s.groups.is_empty() {
+            return None;
+        }
+        let had = s.groups.len();
+        let filling = client.search_plugins();
+        s.groups.retain(|g| filling.contains(&g.plugin));
+        (s.groups.len() != had).then(|| s.view())
     }
 
     /// Sets the Library switch without changing the order or the selected kind.
@@ -199,8 +212,20 @@ impl SearchSession {
         Some(s.view())
     }
 
+    /// Asks the sources, and beside them the plugins with a group in Search. The view returned has all of
+    /// it, so it may come seconds after the server's answer, which `show` has had by then; with no plugin to
+    /// wait for, the server's answer is the view returned.
     pub async fn ask_each(&self, client: Arc<Client>, query: String, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
+        self.ask_worded(client, query, |_| None, show).await
+    }
+
+    /// [`SearchSession::ask_each`], `reason` wording a failure of the server's that shows while plugins are
+    /// still at work.
+    async fn ask_worded(&self, client: Arc<Client>, query: String, reason: impl Fn(&crate::transport::NetError) -> Option<String>, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
         use futures_util::{future::{select, Either}, FutureExt};
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let groups = client.plugin_groups(&query);
+        self.plugins_changed(client.clone());
         let sizes = crate::browse::library_sizes();
         let read = Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
         let show = parking_lot::Mutex::new(show);
@@ -242,12 +267,47 @@ impl SearchSession {
             v.playlists.extend(more);
             Ok(Some(v))
         };
-        let found = match select(self.typed_over(&query), std::pin::pin!(fetch)).await {
-            Either::Left(_) => return Ok(None),
-            Either::Right((found, _)) => found?,
+        // The answers still on their way. What the last one makes is the view returned, not shown before it.
+        let left = AtomicUsize::new(groups.len() + 1);
+        let last = || left.fetch_sub(1, Relaxed) == 1;
+        let answer = async {
+            let answer = fetch.await.map(|found| found.and_then(|v| self.server(query.clone(), v)));
+            if !last() {
+                let view = match &answer {
+                    Ok(view) => view.clone(),
+                    Err(e) => self.failed(query.clone(), reason(e)),
+                };
+                view.into_iter().for_each(|v| (show.lock())(v));
+            }
+            answer
         };
-        let Some(v) = found else { return Ok(None) };
-        Ok(self.server(query, v))
+        let plugins = async {
+            use futures_util::StreamExt;
+            let mut groups: futures_util::stream::FuturesUnordered<_> = groups.into_iter().collect();
+            while let Some(group) = groups.next().await {
+                let view = group.and_then(|g| self.group(&query, g));
+                if !last() {
+                    view.into_iter().for_each(|v| (show.lock())(v));
+                }
+            }
+        };
+        let answer = match select(self.typed_over(&query), std::pin::pin!(futures_util::future::join(answer, plugins))).await {
+            Either::Left(_) => return Ok(None),
+            Either::Right(((answer, ()), _)) => answer?,
+        };
+        // With what the plugins found since.
+        let s = self.session.lock();
+        Ok(answer.filter(|_| s.query() == query).map(|_| s.view()))
+    }
+
+    /// Applies a plugin's answer to `query`; None if stale.
+    fn group(&self, query: &str, group: SearchGroup) -> Option<SearchView> {
+        let mut s = self.session.lock();
+        if s.query() != query {
+            return None;
+        }
+        s.add_group(group);
+        Some(s.view())
     }
 
     /// Reads the server's next page of `kind` for the answer shown ([`Session::more_to_ask`]), showing the
@@ -333,6 +393,8 @@ impl SearchSession {
             return None;
         }
         s.answer = Answer::Server(found);
+        // No plugin is asked either.
+        s.groups.clear();
         Some(s.view())
     }
 
@@ -349,7 +411,7 @@ impl SearchSession {
     /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when
     /// it is stale.
     pub async fn answer(&self, client: std::sync::Arc<crate::client::Client>, query: String, reason: fn(&crate::transport::NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {
-        match self.ask_each(client, query.clone(), show).await {
+        match self.ask_worded(client, query.clone(), |e| Some(reason(e)), show).await {
             Ok(v) => v,
             Err(e) => self.failed(query, Some(reason(&e))),
         }

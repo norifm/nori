@@ -295,6 +295,7 @@ fn page(read: &Read, p: w::Page, cover_sizes: &[u32]) -> Option<Page> {
                     albums: s.albums.into_iter().map(album).collect(),
                     artists: s.artists.into_iter().map(artist).collect(),
                     playlists: s.playlists.into_iter().map(playlist).collect(),
+                    plugin: None,
                 })
                 .collect(),
         },

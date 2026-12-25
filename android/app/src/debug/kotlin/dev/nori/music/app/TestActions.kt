@@ -16,6 +16,7 @@ import dev.nori.music.ffi.queue.testRef
 import dev.nori.music.playback.DeviceSound
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -91,7 +92,7 @@ object TestActions {
     fun playByRef(context: Context, actions: ActionsViewModel, ref: String) = actions.attempt(null) {
         val nori = Nori.get(context)
         if (ref == "home") {
-            val shelf = (nori.library.homeFeedRefreshed() ?: nori.library.homeFeedKept()).orEmpty().firstOrNull { it.songs.isNotEmpty() } ?: return@attempt
+            val shelf = (nori.library.homeFeedShowing().lastOrNull() ?: nori.library.homeFeedKept()).orEmpty().firstOrNull { it.songs.isNotEmpty() } ?: return@attempt
             dev.nori.music.NoriLog.i("test home: ${shelf.title}, ${shelf.songs.size} songs")
             nori.player.play(shelf.songs, 0)
             return@attempt

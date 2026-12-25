@@ -90,6 +90,8 @@ nori-local = { path = "../local", features = ["testing"] }
 nori-player = { path = "../player", features = ["synth"] }
 # My devices meet in a sync server kept in memory.
 nori-sync = { path = "../sync", features = ["testing"] }
+# The test plugin: its shelves on Home and its group in Search (companions.rs).
+nori-plugins = { path = "../plugins", features = ["testing"] }
 # A test's own directory, for a settings database.
 nori-testdir = { path = "../testdir" }
 # Counting a query's SQLite steps (a progress handler).

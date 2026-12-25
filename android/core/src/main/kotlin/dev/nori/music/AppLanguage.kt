@@ -32,13 +32,15 @@ class AppLanguage(private val app: Context, private val language: () -> Language
     companion object {
         private fun phoneTag(config: Configuration): String? = config.locales.takeIf { !it.isEmpty }?.get(0)?.toLanguageTag()
 
+        /** The phone's first language in [config], or the JVM's default when the phone lists none. */
+        fun systemTag(config: Configuration): String = phoneTag(config) ?: java.util.Locale.getDefault().toLanguageTag()
+
         /**
          * Context wrapping [base] with resources for [config] in the app's language, so Activity lookups stay
          * intact. A copy of [config]: as current as that one is.
          */
         fun localized(base: Context, config: Configuration, language: Language): Context {
-            // The phone's first language, or the JVM's default when the phone lists none.
-            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, phoneTag(config) ?: java.util.Locale.getDefault().toLanguageTag())
+            val tag = dev.nori.music.ffi.settings.resolveLanguage(language, systemTag(config))
             val cfg = Configuration(config)
             cfg.setLocale(java.util.Locale.forLanguageTag(tag))
             val localized = base.createConfigurationContext(cfg)

@@ -27,7 +27,7 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 /// Freshness window of most reads.
-const BROWSE: i64 = 2 * MINUTE;
+pub(crate) const BROWSE: i64 = 2 * MINUTE;
 /// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it
 /// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
@@ -44,7 +44,7 @@ const INDEXED_CHANGED: &str = "indexed_playlists";
 /// When they were last gone through, in Unix ms, and how often they are.
 const PLAYLISTS_AT: &str = "indexed_playlists_at";
 const PLAYLISTS_EVERY_MS: i64 = 24 * 3_600_000;
-const HOME: &str = "page:home";
+pub(crate) const HOME: &str = "page:home";
 
 /// A read of the profile's source. Variants up to `FolderById`, and `HomeFeed`, are kept; the rest
 /// always ask.

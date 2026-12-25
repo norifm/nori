@@ -253,6 +253,8 @@ pub struct Plugins {
     onboard: std::sync::OnceLock<Arc<nori_devices::onboard_eq::controller::OnboardEq>>,
     /// A cast has the music, not the output.
     casting: std::sync::atomic::AtomicBool,
+    /// Moves as what plugins put on Home does ([`Plugins::home_rev`]).
+    home_rev: std::sync::atomic::AtomicU64,
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
@@ -356,6 +358,7 @@ impl Plugins {
             casters: Default::default(),
             onboard: Default::default(),
             casting: Default::default(),
+            home_rev: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
         if crashed || replaced || found {
@@ -583,6 +586,7 @@ impl Plugins {
             Ok(())
         })?;
         let manifest = Arc::new(swapped.manifest.clone());
+        let mut shelved = self.shelving().contains(&manifest.id);
         let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
@@ -610,6 +614,11 @@ impl Plugins {
         }
         self.refresh();
         self.reoffer(&manifest.id);
+        // Its new version may fill the same shelves otherwise.
+        shelved |= self.shelving().contains(&manifest.id);
+        if shelved {
+            self.home_moved();
+        }
         if at.is_none() && standing.on {
             self.turn(manifest.id.clone(), true);
         }
@@ -687,6 +696,24 @@ impl Plugins {
     fn home_changed(&self, id: &str, row: &str, value: &Value) -> bool {
         let Value::Choice(i) = value else { return false };
         held(&self.workers).get(id).is_some_and(|w| w.change_home(row, *i))
+    }
+
+    /// The running plugins that put shelves on Home, in their order.
+    fn shelving(&self) -> Vec<String> {
+        self.running().into_iter().filter(|i| i.manifest.puts_shelves()).map(|i| i.manifest.id.clone()).collect()
+    }
+
+    /// Whether setting plugin `id`'s row `row` to `value`, not stored yet, may change its shelves: any row of a
+    /// running plugin that has some.
+    fn shelves_changed(&self, id: &str, row: &str, value: &Value) -> bool {
+        let Some(i) = self.running().into_iter().find(|i| i.manifest.id == id && i.manifest.puts_shelves()) else { return false };
+        let stored = store::Store::new(&self.folder(id)).get(&format!("{ROWS}{row}")).and_then(|b| Value::decode(&b));
+        stored.or_else(|| i.manifest.rows.iter().find(|r| r.id == row)?.initial()).as_ref() != Some(value)
+    }
+
+    /// What plugins put on Home changed, all of the change already in place.
+    fn home_moved(&self) {
+        self.home_rev.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Plugin `id`'s stored row values.
@@ -812,10 +839,18 @@ impl Plugins {
         self.keep(&list);
     }
 
+    /// Moves each time what plugins put on Home does: a provider's Home choice, or one with shelves turned on
+    /// or off, installed, updated, removed, moved among the others or its rows set. A client that finds
+    /// another than it built Home with builds it again; [`Plugins::set`] says so at once.
+    pub fn home_rev(&self) -> u64 {
+        self.home_rev.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Turns plugin `id` on or off. On, one with a lifecycle starts at once (what it sets, it sets
     /// now); off, its instance goes.
     pub fn turn(&self, id: String, on: bool) {
         let id = id.as_str();
+        let shelving = self.shelving();
         let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(i) = list.iter_mut().find(|i| i.manifest.id == id) else { return };
         i.enabled = on;
@@ -836,11 +871,15 @@ impl Plugins {
         if starts {
             self.worker(id);
         }
+        if self.shelving() != shelving {
+            self.home_moved();
+        }
     }
 
     /// Moves plugin `id` to `index` in the order they apply in.
     pub fn place(&self, id: String, index: u32) {
         let id = id.as_str();
+        let shelving = self.shelving();
         let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = list.iter().position(|i| i.manifest.id == id) else { return };
         let p = list.remove(at);
@@ -850,16 +889,20 @@ impl Plugins {
         drop(list);
         self.forget_made();
         self.side.laid(id);
+        if self.shelving() != shelving {
+            self.home_moved();
+        }
     }
 
     /// Sets one of plugin `id`'s rows: a sound stage takes it as an input, a lifecycle hears of it.
-    /// Returns whether a running provider's Home changed.
+    /// Returns whether Home changed: a running provider's by its choice, or the shelves of a plugin that has some.
     pub fn set(&self, id: String, row: String, value: Value) -> bool {
         let id = id.as_str();
+        let shelves_changed = self.shelves_changed(id, &row, &value);
         if !store::Store::new(&self.folder(id)).set(&format!("{ROWS}{row}"), &value.encode()) {
             return false;
         }
-        let home_changed = self.home_changed(id, &row, &value);
+        let home_changed = self.home_changed(id, &row, &value) || shelves_changed;
         // A controlled device's page draws its rows: it has to hear what the row is now.
         let devices = self.controls.of_plugin(id);
         if !devices.is_empty() {
@@ -880,6 +923,10 @@ impl Plugins {
                 });
             }
         }
+        // After its lifecycle is told: a shelf asked for from here on is made with the value.
+        if home_changed {
+            self.home_moved();
+        }
         home_changed
     }
 
@@ -897,6 +944,7 @@ impl Plugins {
         let id = id.as_str();
         // As an install holds it: one under way is in place first, and an update after finds it gone.
         let _installing = package::installing(&self.dir).inspect_err(|e| nori_model::alog::info(&format!("plugin {id}: removed without the plugins folder held: {e}")));
+        let shelving = self.shelving();
         // Its instances stopped before it is gone from the index and its folder: no worker of it outlives it.
         let list = self.stop_with(id, || {
             let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -914,6 +962,9 @@ impl Plugins {
         }
         self.side.laid(id);
         self.refresh();
+        if self.shelving() != shelving {
+            self.home_moved();
+        }
     }
 
     /// Why plugins are off at this start, once: the client says so when it shows.
@@ -941,6 +992,10 @@ impl Plugins {
             self.installed().iter().for_each(|i| self.stop(&i.manifest.id));
         }
         self.refresh();
+        // Their shelves came or went with the switch.
+        if self.laying().iter().any(|i| i.manifest.puts_shelves()) {
+            self.home_moved();
+        }
     }
 
     /// The plugins as a report of a problem lists them (English): whether every plugin is off, and

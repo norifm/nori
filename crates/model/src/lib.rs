@@ -1,6 +1,6 @@
 //! Shared types: library records (model.rs), derived display lines (lines.rs), numbers as every client
-//! writes them (numbers.rs), what plugins decide in nori's place (deciders.rs), `CoreError`, the log
-//! (alog.rs), the steps a crash makes the next run skip (recovery.rs), the heap counter (heap.rs), the
+//! writes them (numbers.rs), what plugins decide in nori's place (deciders.rs) and add to its screens
+//! (companions.rs), `CoreError`, the log (alog.rs), the steps a crash makes the next run skip (recovery.rs), the heap counter (heap.rs), the
 //! doors other languages call (door.rs) and a locked file (locked.rs). Without `std`, the records and
 //! their JSON only.
 
@@ -10,6 +10,8 @@ extern crate alloc;
 
 #[cfg(feature = "std")]
 pub mod alog;
+#[cfg(feature = "std")]
+pub mod companions;
 #[cfg(feature = "std")]
 pub mod deciders;
 #[cfg(feature = "std")]

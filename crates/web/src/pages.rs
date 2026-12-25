@@ -293,6 +293,59 @@ pub async fn change(client: &std::sync::Arc<Client>, change: Change) -> Result<(
     }
 }
 
+/// Items of each kind as the page lists them.
+fn found(client: &Client, v: nori_core::SearchResult) -> Value {
+    let playlists: Value = v.playlists.iter().map(|p| playlist(client, p)).collect();
+    let mut found = page(client, Page::Found { v });
+    found["playlists"] = playlists;
+    found
+}
+
+/// Home's feed for the page: `{ shelves, places }`, `shelves` each its `title` and items (`found`) and
+/// `places` the order they show in among the library's rows, `["row" | "feed", at]`.
+struct HomeFeed {
+    client: std::sync::Arc<Client>,
+    rows: usize,
+    shown: nori_tasks::OneThread<js_sys::Function>,
+}
+
+impl HomeFeed {
+    fn json(&self, feed: Vec<nori_core::FeedShelf>) -> String {
+        use nori_core::home::HomePlace;
+        let places = nori_core::home::home_places(vec![None; self.rows], feed.clone());
+        let places: Vec<Value> = places.into_iter().map(|p| match p {
+            HomePlace::Row { at } => json!(["row", at]),
+            HomePlace::Feed { at } => json!(["feed", at]),
+        }).collect();
+        let shelf = |f: nori_core::FeedShelf| {
+            let mut v = found(&self.client, nori_core::SearchResult { artists: f.artists, albums: f.albums, songs: f.songs, playlists: f.playlists });
+            v["title"] = json!(f.title);
+            v
+        };
+        json!({ "shelves": feed.into_iter().map(shelf).collect::<Vec<_>>(), "places": places }).to_string()
+    }
+}
+
+impl nori_core::sources::FeedShown for HomeFeed {
+    fn show(&self, feed: Vec<nori_core::FeedShelf>) {
+        let _ = self.shown.call1(&JsValue::NULL, &JsValue::from_str(&self.json(feed)));
+    }
+}
+
+/// Home's feed among the profile's rows ([`HomeFeed`]): as kept on `shown`, then as it changes, then
+/// the last of it.
+pub async fn home_feed(client: &std::sync::Arc<Client>, shown: js_sys::Function) -> Result<String, JsValue> {
+    use nori_core::sources::FeedShown;
+    let kept = || Ok::<_, JsValue>(client.home_feed_kept().map_err(net_error)?.unwrap_or_default());
+    let page = std::sync::Arc::new(HomeFeed { client: client.clone(), rows: client.home_rows().len(), shown: nori_tasks::OneThread(shown) });
+    // With something kept, the core gives it first.
+    if kept()?.is_empty() {
+        page.show(Vec::new());
+    }
+    client.clone().home_feed_showing(page.clone()).await.map_err(net_error)?;
+    Ok(page.json(kept()?))
+}
+
 /// The box and results page share one answer, layout, preview and set of controls.
 pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> String {
     use nori_core::search::SearchShown;
@@ -307,10 +360,18 @@ pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> Stri
         SearchShown::Failed { fallback, .. } => Some(fallback.reason.clone().unwrap_or_default()),
         _ => None,
     };
-    let found = view.answer.into_result().unwrap_or_default();
-    let mut v = page(client, Page::Found { v: found.clone() });
+    let group = |g: nori_core::search::SearchGroup| {
+        let preview = nori_core::search::group_preview(&g.result);
+        let mut v = found(client, g.result);
+        v["preview"] = json!(preview);
+        v["plugin"] = json!(g.plugin);
+        v["title"] = json!(g.title);
+        v
+    };
+    let groups: Vec<Value> = view.groups.into_iter().map(group).collect();
+    let mut v = found(client, view.answer.into_result().unwrap_or_default());
     if let Value::Object(m) = &mut v {
-        m.insert("playlists".into(), found.playlists.iter().map(|p| playlist(client, p)).collect());
+        m.insert("groups".into(), json!(groups));
         m.insert("preview".into(), json!(nori_core::search::search_preview(&view.layout)));
         m.insert("state".into(), json!(state));
         m.insert("query".into(), json!(view.query));

@@ -171,7 +171,12 @@ fn answered(query: &str, kind: Option<nori_core::search::SearchKind>) -> SearchV
 fn show(r: &Rig, v: SearchView) -> SearchPage {
     r.top.set_search_text(v.text.as_str().into());
     let page = search_shown(&r.ui, v);
-    r.ui.set_search_songs(ModelRc::new(VecModel::from(page.songs.iter().enumerate().map(|(i, s)| row(s, i, false)).collect::<Vec<_>>())));
+    let rows = |songs: &[Song]| ModelRc::new(VecModel::from(songs.iter().enumerate().map(|(i, s)| row(s, i, false)).collect::<Vec<_>>()));
+    r.ui.set_search_songs(rows(&page.songs));
+    let groups = r.ui.get_search_groups();
+    for (i, (g, shown)) in page.groups.iter().zip(groups.iter()).enumerate() {
+        groups.set_row_data(i, FoundGroup { songs: rows(&g.songs), ..shown });
+    }
     page
 }
 
@@ -369,4 +374,49 @@ fn a_chip_count_rolls_to_its_next_page() {
     assert_eq!(r.ui.get_search_chips().row_data(1).unwrap().count, format!("{}+", 2 * size));
     assert!(before != after);
     assert!(frames[5] != before && frames[5] != after, "a moment in, the count is rolling");
+}
+
+/// What plugins found shows below the server's answer whatever became of that, on the page and in the field's
+/// preview, whose lines lead to the group's own songs; one that comes late moves nothing chosen.
+#[test]
+fn plugins_results_stand_below_the_answer() {
+    use nori_core::search::{search_ranked, Answer, SearchFallback, SearchGroup, SearchKind, Session};
+    let r = rig(1280.0, 800.0, false);
+    let ui = &r.ui;
+    let group = |plugin: &str, query: &str| SearchGroup { plugin: plugin.into(), title: format!("From {plugin}"), result: fixture(query) };
+    let mut s = Session { text: "alpha".into(), answer: Answer::Asking(None), ..Default::default() };
+    s.add_group(group("mood", "first"));
+    show(&r, s.view());
+    assert!(!ui.get_search_pending() && ui.get_search_busy() && ui.get_search_groups_shown(), "shown while the server is asked");
+
+    s.answer = Answer::Server(Default::default());
+    show(&r, s.view());
+    r.shot("desktop-group-only");
+    assert!(!ui.get_search_nothing() && !ui.get_search_busy() && ui.get_search_preview_plugins());
+    s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: Some("No route".into()) } };
+    show(&r, s.view());
+    r.shot("desktop-group-failed");
+    assert!(!ui.get_search_note().is_empty() && ui.get_search_groups_shown());
+
+    s.answer = Answer::Server(search_ranked(fixture("alpha"), "alpha"));
+    let page = show(&r, s.view());
+    r.shot("desktop-group");
+    let lines = titles(ui.get_search_preview());
+    assert_eq!(lines[lines.len() - 5..], ["FROM MOOD", "Track 1 of First Light", "Track 1 of First Light", "Track 2 of First Light", "All results"]);
+    assert_eq!(page.preview[lines.len() - 3..], [Hit::Song { group: Some(0), at: 1 }, Hit::Song { group: Some(0), at: 2 }, Hit::All]);
+    ui.set_search_preview_at(1);
+    s.add_group(group("late", "alpha"));
+    show(&r, s.view());
+    assert_eq!((ui.get_search_preview_at(), ui.get_search_groups().row_count()), (1, 2));
+
+    // With a kind picked, further pages of it come in above the groups: they wait for the last.
+    s.pick(Some(SearchKind::Albums));
+    show(&r, s.view());
+    r.shot("desktop-group-albums");
+    assert!(ui.get_search_groups_shown() && ui.get_search_groups().iter().all(|g| g.songs.row_count() == 0 && g.cards.row_count() > 0));
+    ui.set_search_more(true);
+    assert!(!ui.get_search_groups_shown());
+    s.query_changed();
+    show(&r, s.view());
+    assert_eq!(ui.get_search_groups().row_count(), 0);
 }

@@ -1216,9 +1216,11 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     put(f, Paragraph::new(prompt), field);
     app.hits.push((field, Hit::SearchField));
     let view = s.view.as_ref();
+    // A plugin's group shows while the server is still asked.
+    let nothing_yet = view.is_some_and(|v| matches!(v.answer, SearchShown::Asking { index: None }) && v.groups.is_empty());
     let (words, style) = match view.map(|v| &v.answer) {
         Some(SearchShown::Failed { fallback, .. }) => (crate::text::search_fallback(fallback.reason.as_deref()), Style::default().fg(Color::LightRed)),
-        Some(SearchShown::Asking { index: None }) if !app.shown.sketch_due => (String::new(), t.dim()),
+        Some(SearchShown::Asking { index: None }) if nothing_yet && !app.shown.sketch_due => (String::new(), t.dim()),
         Some(SearchShown::Asking { .. }) => (tr("Asking the server…").to_string(), t.dim()),
         Some(SearchShown::NothingFound) => (tr("Nothing found").to_string(), t.dim()),
         Some(SearchShown::Found { .. }) => (String::new(), t.dim()),
@@ -1255,7 +1257,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     }
     put(f, Paragraph::new(Line::from(line)), row_of(area, 1));
     let body = below(area, 3);
-    if (s.text.trim().is_empty() && s.browse.is_none()) || matches!(view.map(|v| &v.answer), Some(SearchShown::Asking { index: None })) {
+    if (s.text.trim().is_empty() && s.browse.is_none()) || nothing_yet {
         return sketch(f, body, t, &mut app.shown, Reading::Search, false);
     }
     let playing = app.song.as_ref().map(nori_core::Keyed::key);
@@ -1282,6 +1284,7 @@ fn search(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 let count = if more { format!("{n}+ ") } else { format!("{n} ") };
                 spread(vec![Span::styled(crate::text::search_title(*title).to_string(), bold().fg(t.ink))], Span::styled(count, t.dim()), w)
             }
+            SearchRow::Group(g, n) => spread(vec![Span::styled(g.title.as_str(), bold().fg(t.ink))], Span::styled(format!("{n} "), t.dim()), w),
             SearchRow::Song(song) => song_line(song, &marks, 0, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(*song, p)), true),
             SearchRow::Album(a) => entry(Entry::Album(a)),
             SearchRow::Artist(a) => entry(Entry::Artist(a)),

@@ -1,4 +1,14 @@
 <script lang="ts" module>
+  import { ask, askShowing, facts, readShowing } from "../rpc";
+  import type { Album, Found, MixTile, Playlist, Song } from "../state/types";
+
+  /** A plugin's shelf, in its words. */
+  export type FeedShelf = Found & { title: string };
+  /** One of Home's rows, or of the plugins' shelves. */
+  type Place = ["row" | "feed", number];
+  type HomeFeed = { shelves: FeedShelf[]; places: Place[] };
+  /** The plugins' shelves in their places among the rows: `shown` has them as kept, then as they change. */
+  export const homeFeed = (shown: (feed: HomeFeed) => void) => askShowing<HomeFeed>("home_feed_showing", [], shown);
   /** One of Home's rows as the core lays it out (`home_rows`): its albums, its playlists, or its songs. */
   export type HomeRow = { row: string; kind: "albums"; sort: string; size: number } | { row: string; kind: "playlists"; take: number } | { row: string; kind: "songs" };
 </script>
@@ -9,14 +19,13 @@
   // device left, offered to carry on here; then "For you", the mixes made from
   // what plays here and the favourites (as the desktop's and Android's Home: at once as last drawn, then
   // brought up to date); then the rows kept in their order (the core's, from the Home rows setting), each
-  // a shelf of prints (of songs, rows in columns) whose title opens the whole row. A row with nothing in it
-  // is not drawn.
-  import { ask, askShowing, facts, readShowing } from "../rpc";
+  // a shelf of prints (of songs, rows in columns) whose title opens the whole row, the plugins' shelves in
+  // their places among them (the core's `home_woven`). A row with nothing in it is not drawn.
   import { folder } from "../state/folder.svelte";
-  import { library, reading } from "../state/library.svelte";
+  import { bound, library, reading } from "../state/library.svelte";
+  import { slots } from "../state/slots.svelte";
   import { looks, today } from "../state/theme.svelte";
   import { href, route } from "../state/route.svelte";
-  import type { Album, MixTile, Playlist, Song } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Continue from "../ui/Continue.svelte";
@@ -58,6 +67,32 @@
     return all;
   });
 
+  /** The plugins' shelves, and the order they and the rows show in. */
+  let fed = $state.raw<{ opened: number; feed: HomeFeed }>();
+  $effect(() => {
+    void route.visit;
+    void library.rev;
+    const opened = library.opened;
+    if (!slots.rev) return;
+    let gone = false;
+    const came = (feed: HomeFeed) => {
+      if (!gone) fed = { opened, feed };
+    };
+    // One that can't be read leaves what shows.
+    bound(() => homeFeed(came)).then((got) => got && came(got.value), () => {});
+    return () => {
+      gone = true;
+    };
+  });
+  const feed = $derived(fed?.opened === library.opened ? fed.feed : undefined);
+  /** What shows: as the rows, a shelf waits for those above it. */
+  const places = $derived.by<Place[]>(() => {
+    const rows = page.data ?? [];
+    if (!feed) return rows.map((_, at) => ["row", at]);
+    const next = feed.places.findIndex(([of, at]) => of === "row" && at >= rows.length);
+    return next < 0 ? feed.places : feed.places.slice(0, next);
+  });
+
   let mixes = $state.raw<MixTile[]>([]);
   $effect(() => {
     void route.visit;
@@ -89,11 +124,19 @@
       </Shelf>
     </section>
   {/if}
-  {#each page.data ?? [] as s (s.row)}
-    {#if s.albums.length || s.playlists.length || s.songs.length}
+  {#each places as [of, at] (`${of} ${at}`)}
+    {@const s = of === "row" ? page.data?.[at] : undefined}
+    {@const f = of === "feed" ? feed?.shelves[at] : undefined}
+    {#if s && (s.albums.length || s.playlists.length || s.songs.length)}
       <section class="shelf" data-row={s.row}>
         <SectionTitle title={W.homeRows[s.row] ?? s.row} href={href("row", s.row)} />
         {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row />{/if}
+      </section>
+    {:else if f}
+      <section class="shelf" data-feed={at}>
+        <SectionTitle title={f.title} href={href("row", `feed-${at}`)} />
+        {#if f.songs.length}<SongShelf songs={f.songs} />{/if}
+        {#if f.albums.length || f.artists.length || f.playlists.length}<Cards albums={f.albums} artists={f.artists} playlists={f.playlists} row />{/if}
       </section>
     {/if}
   {/each}

@@ -33,6 +33,9 @@ export type WebPlugin = {
   permissions?: string[];
   rows: Row[];
   blocks: string[];
+  /** Its shelves on Home, and whether it has a group in Search. Absent from a plugin kept before they were read. */
+  shelves?: { id: string; title: string }[];
+  search?: boolean;
 };
 
 /** A package read, not yet installed; `key`, its author's as its repo lists it (none for a file). */

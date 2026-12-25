@@ -274,6 +274,9 @@ pub struct Host {
     /// The items the menu action running now acts on, by id, each with the source it came from
     /// ([`nori_model::Song::source`]): its `subsonic` calls on one go to that source.
     pub(crate) subjects: Vec<(String, Option<String>)>,
+    /// The call running now only reads (a shelf, a search): once its caller goes, what it reads of the
+    /// library is given up as its requests are.
+    pub(crate) only_reads: bool,
     /// Its sockets and pipes.
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
@@ -345,6 +348,7 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         parts: None,
         home_filters: None,
         subjects: Vec::new(),
+        only_reads: false,
         table: Default::default(),
         radio,
         usb,

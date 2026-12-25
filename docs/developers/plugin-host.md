@@ -565,6 +565,9 @@ At startup, `nori-plugins` in `localStorage` tells the client whether it has plu
 - Run blocking host calls in a dedicated worker (`runner.ts`). `wasi.ts` supplies clocks
   and stderr. `settings.stored` and `effective` return no value because the worker can't
   synchronously query the core.
+- The core, in a worker of its own, asks the page for shelves and search groups
+  (`crates/web/src/companions.rs`): `pluginAsk` goes to the plugin's worker, and its answer comes back
+  through `plugin_items`. A plugin's titles are its `en.toml` ones.
 - Run sound stages in the AudioWorklet (`stage.ts` and `web/src/worklet.ts`) after volume.
   The route is always `speaker`. The worklet doesn't compensate for `latency`.
 

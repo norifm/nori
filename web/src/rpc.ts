@@ -29,7 +29,7 @@ const waiting = new Map<number, Call>();
 /** Reads a new worker is asked again where the old one had not answered: they change nothing, and stand on
  * nothing asked before them. */
 const ASKED_AGAIN = new Set([
-  "read", "read_showing", "search_typed", "search_showing", "home_row_page_showing", "mix_page_showing", "album_page_showing",
+  "read", "read_showing", "search_typed", "search_showing", "home_row_page_showing", "home_feed_showing", "mix_page_showing", "album_page_showing",
   "mixes", "queue_offer_kept", "queue_offer", "stats", "music_folders", "playlist_link_match",
 ]);
 /** Counts the workers started: what a page asked one to keep for it (its place in a list), the next has not. */

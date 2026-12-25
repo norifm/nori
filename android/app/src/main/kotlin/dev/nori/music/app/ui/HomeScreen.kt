@@ -165,8 +165,8 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                 firstSection = false
                 item(key = "mixes") { Column(itemMotion()) { SectionTitle(say.forYou, first = first); MixTiles() } }
             }
-            // A source's own shelves (`ProfileRules.feed`), titled as it titles them; each kind drawn as the
-            // library's shelves of that kind are.
+            // A source's own shelves (`ProfileRules.feed`) and the plugins', titled as each titles them; each kind
+            // drawn as the library's shelves of that kind are.
             // Kept apart by title, not place, so a newer feed moves each shelf to its own place.
             // The library's rows and the sources' own shelves in the order the core weaves them.
             val titled = mutableMapOf<String, Int>()
@@ -184,6 +184,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         if (f.songs.isNotEmpty()) songColumns(f.title, f.songs, vm, actions, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, f.title), "$route-songs", "$key-songs", claimFirst())
                         if (f.albums.isNotEmpty()) shelf(f.title, f.albums, vm, "$route-albums", "$key-albums", claimFirst())
                         if (f.playlists.isNotEmpty()) playlistShelf(f.title, f.playlists, vm, "$route-playlists", "$key-playlists", claimFirst())
+                        if (f.artists.isNotEmpty()) artistShelf(f.title, f.artists, vm, "$key-artists", claimFirst()) { nav.homeRow("$route-artists", vm.filteredShelf(route)) }
                     }
                     is dev.nori.music.ffi.HomePlace.Row -> {
                         val s = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
@@ -517,15 +518,15 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
 
 private val CONTINUE_ART = 120.dp
 
-/** The prints of a full view: two across, as many as fit on a wide screen, [onEnd] when the last row nears. */
+/** The prints of a full view: [across], as many as fit on a wide screen, [onEnd] when the last row nears. */
 @Composable
-internal fun PrintGrid(onEnd: () -> Unit, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
+internal fun PrintGrid(onEnd: () -> Unit, across: Int = 2, content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit) {
     val list = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     LaunchedEffect(list) {
         androidx.compose.runtime.snapshotFlow { list.layoutInfo.let { it.totalItemsCount - (it.visibleItemsInfo.lastOrNull()?.index ?: 0) <= 12 } }.collect { if (it) onEnd() }
     }
     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        if (LocalWide.current) androidx.compose.foundation.lazy.grid.GridCells.Adaptive(GRID_MIN) else androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+        if (LocalWide.current) androidx.compose.foundation.lazy.grid.GridCells.Adaptive(GRID_MIN * 2 / across) else androidx.compose.foundation.lazy.grid.GridCells.Fixed(across),
         Modifier.remoteRestores().fadesUnderTitle(list),
         state = list,
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, top = Space.gutter, bottom = Space.gutter + LocalChromeInset.current),
@@ -558,6 +559,12 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                     gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                         val cardMenu = LocalCardMenu.current
                         CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source)
+                    }
+                }
+                // Three across, as Search shows its artists whole.
+                is dev.nori.music.app.vm.RowEntries.Artists -> PrintGrid(vm::loadMore, across = 3) {
+                    gridItems(e.artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
+                        androidx.compose.foundation.layout.BoxWithConstraints { ArtistPrint(a, vm, maxWidth) }
                     }
                 }
                 is dev.nori.music.app.vm.RowEntries.Songs -> {

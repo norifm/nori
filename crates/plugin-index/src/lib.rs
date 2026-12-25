@@ -260,6 +260,17 @@ pub struct WebPlugin {
     pub permissions: Vec<&'static str>,
     pub rows: Vec<WebRow>,
     pub blocks: Vec<WebBlock>,
+    /// Its shelves on Home.
+    pub shelves: Vec<WebShelf>,
+    /// It fills a group of Search's results.
+    pub search: bool,
+}
+
+/// A shelf of a plugin's on Home, `title` in its words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebShelf {
+    pub id: String,
+    pub title: String,
 }
 
 /// The browser generator lists the imports its bindings call, omitting type-only imports.
@@ -279,6 +290,8 @@ fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied: boo
         permissions: section.later.iter().flat_map(|l| &l.permissions).filter_map(|b| section::PERMISSIONS.get(*b as usize).copied()).collect(),
         blocks: web_blocks(&named, &section.net, imports.iter().filter_map(|i| interface(i)), proxied),
         points,
+        shelves: section.shelves.iter().map(|id| WebShelf { id: id.clone(), title: said(id).unwrap_or_else(|| id.clone()) }).collect(),
+        search: section.search,
         rows: section
             .rows
             .iter()
@@ -437,6 +450,8 @@ mod tests {
             travel: None,
             usb: vec![],
             equalizers: vec![],
+            shelves: vec![],
+            search: false,
         };
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
         assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);
@@ -448,5 +463,11 @@ mod tests {
         assert_eq!(row(1).options, ["Round", "flat"]);
         assert_eq!(row(1).hint.as_deref(), Some("How"));
         assert!(!row(2).numeric);
+        assert!(p.shelves.is_empty() && !p.search);
+
+        let companion = Section { shelves: all(&["fresh", "untitled"]), search: true, ..section };
+        let p = web_plugin(&companion, &[], "fresh = \"Fresh picks\"\n", false);
+        assert!(p.search);
+        assert_eq!(p.shelves.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect::<Vec<_>>(), [("fresh", "Fresh picks"), ("untitled", "untitled")]);
     }
 }

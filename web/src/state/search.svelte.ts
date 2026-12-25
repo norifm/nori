@@ -5,18 +5,18 @@
 import { failure, type Failure } from "../errors";
 import { ask, onPlayerUp, onRestart, searchMoreShowing, searchShowing } from "../rpc";
 import { bound } from "./library.svelte";
-import type { Album, Artist, Playlist, Song } from "./types";
+import type { Found } from "./types";
 
 export type Kind = "songs" | "albums" | "artists" | "playlists";
 export type Item = { kind: Kind; at: number };
 export type Line = { line: "top" } | { line: "head"; kind: Kind } | { line: "artist" | "album" | "playlist" | "song"; at: number } | { line: "all" };
-export type View = {
+/** What a plugin found, under its name. */
+export type Group = Found & { plugin: string; title: string; preview: Line[] };
+export type View = Found & {
   state: "blank" | "asking" | "failed" | "found" | "nothing";
   query: string;
-  artists: Artist[];
-  albums: Album[];
-  playlists: Playlist[];
-  songs: Song[];
+  /** What each plugin found, below the answer whatever its state; none of them empty. */
+  groups: Group[];
   preview: Line[];
   layout: { top: Item | null; sections: { kind: Kind; items: number[]; more: boolean }[] };
   kinds: Kind[];
@@ -46,7 +46,7 @@ async function show(call: (part: (json: string) => void) => Promise<string>) {
     if (!edit || edit !== request) return;
     const v: View | null = JSON.parse(json);
     if (!v || v.query !== edit.query || v.state === "blank") return;
-    if (v.state === "asking" && !v.kinds.length) return;
+    if (v.state === "asking" && !v.kinds.length && !v.groups.length) return;
     search.view = v;
     search.error = undefined;
   }
@@ -110,11 +110,14 @@ onRestart(() => void again());
 /** Keep the current kind and replace the old matches in place after a playlist write. */
 export function refreshPlaylistSearch() {
   const query = request?.query;
-  if (!query || !search.view?.playlists.length) return;
+  if (!query || ![search.view, ...(search.view?.groups ?? [])].some((f) => f?.playlists.length)) return;
   request = { query };
   clearTimeout(timer);
   void show((part) => searchShowing(query, part));
 }
+
+/** The plugins changed: the core's search is `json` now, without the groups that went (null: it stays). */
+export const pluginsChanged = (json: string) => show(async () => json);
 
 /** The kind picked nears the end of its list: the server's next page of it, if it has one. */
 export function more() {

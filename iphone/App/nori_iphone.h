@@ -48,7 +48,7 @@ SeekPace *nori_ios_pace(int32_t reduced, float density);
 void nori_ios_pace_step(SeekPace *pace, int32_t how, int64_t position_ms, int64_t duration_ms, float dt_s, float width_px, float rate, float bar, NoriPaceStep *out);
 void nori_ios_pace_free(SeekPace *pace);
 
-#define NORI_REPORT_PLUGINS 33
+#define NORI_REPORT_PLUGINS 33  // flag 1: what they put on Home changed too
 #define NORI_REPORT_PLUGIN_NOTICE 34
 #define NORI_REPORT_SIGN_IN 35
 #define NORI_REPORT_CAST 36

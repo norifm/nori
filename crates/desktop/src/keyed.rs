@@ -5,7 +5,7 @@
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 
-use crate::app::over_pill;
+use crate::app::{over_pill, GROUP_LISTS};
 use crate::keys::Action;
 use crate::{AppWindow, Card, View};
 
@@ -236,7 +236,7 @@ enum Item {
 #[derive(Clone, Debug)]
 enum SongAt {
     /// Row `index` of list `list` (`SongGo`'s lists: 0 a page's, 1 the songs' views, 2 the search's, 6 a
-    /// folder's).
+    /// folder's, 7 and on what each plugin found).
     Listed { list: i32, index: i32, id: SharedString },
     /// Row `at` of Home's shelf `shelf`.
     Home { shelf: i32, at: i32 },
@@ -359,11 +359,21 @@ impl Keyed {
         let songs = |list, rows, own_index, whole| region(List, Rows::Songs { list, rows, own_index, whole });
         let grid = |cards| region(Grid(m.global::<crate::KeyPick>().get_columns().max(1) as usize), Rows::Cards(cards));
         let shelf = |cards| region(Shelf(1), Rows::Cards(cards));
+        // The search's own results, then what each plugin found: its songs and its cards.
+        let found = |mut own: Vec<Region>| {
+            if m.get_search_groups_shown() {
+                for (i, g) in m.get_search_groups().iter().enumerate() {
+                    own.push(region(Shelf(3), Rows::Songs { list: GROUP_LISTS + i as i32, rows: g.songs, own_index: false, whole: None }));
+                    own.push(shelf(g.cards));
+                }
+            }
+            Self::stacked(own)
+        };
         match m.get_view() {
             View::Songs | View::Favorites | View::History => Self::stacked(vec![songs(1, m.get_songs(), false, None)]),
             View::Downloads if m.get_downloads_picked() < 0 || m.get_downloads_picked() == 2 => Self::stacked(vec![songs(1, m.get_songs(), false, None)]),
             View::Page => Self::stacked(vec![songs(0, m.get_page_songs(), true, Some(Whole::Page))]),
-            View::Search if m.get_search_picked() == 0 => Self::stacked(vec![songs(2, m.get_search_songs(), false, None)]),
+            View::Search if m.get_search_picked() == 0 => found(vec![songs(2, m.get_search_songs(), false, None)]),
             // A shelf per section, each moved along as Home's.
             View::All => {
                 let shelves = m.get_library_shelves();
@@ -404,16 +414,16 @@ impl Keyed {
                 });
                 Self::stacked(std::iter::once(region(Shelf(1), Rows::Picks(picks))).chain(shelves).collect())
             }
-            View::Search if m.get_search_picked() < 0 => Self::stacked(vec![
+            View::Search if m.get_search_picked() < 0 => found(vec![
                 region(Shelf(1), Rows::Top(m.get_search_has_top())),
                 songs(2, m.get_search_songs(), false, None),
                 shelf(m.get_search_albums()),
                 shelf(m.get_search_artists()),
                 shelf(m.get_search_playlists()),
             ]),
-            View::Search if m.get_search_picked() == 1 => Self::stacked(vec![grid(m.get_search_albums())]),
-            View::Search if m.get_search_picked() == 2 => Self::stacked(vec![grid(m.get_search_artists())]),
-            View::Search if m.get_search_picked() == 3 => Self::stacked(vec![grid(m.get_search_playlists())]),
+            View::Search if m.get_search_picked() == 1 => found(vec![grid(m.get_search_albums())]),
+            View::Search if m.get_search_picked() == 2 => found(vec![grid(m.get_search_artists())]),
+            View::Search if m.get_search_picked() == 3 => found(vec![grid(m.get_search_playlists())]),
             View::Playlists if m.get_shared_playlists().row_count() == 0 => Self::stacked(vec![grid(m.get_playlists())]),
             View::Genres => Self::stacked(vec![region(List, Rows::Cards(m.get_genres()))]),
             View::Radio => Self::stacked(vec![region(List, Rows::Cards(m.get_stations()))]),

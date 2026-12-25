@@ -556,23 +556,27 @@ private val ALL_SONGS = dev.nori.music.ffi.model.PageOrigin(OriginKind.SHELF, "l
 /** An artist's portrait on a shelf of the All page: Search's size, so the names under them fit. */
 private val ARTIST_PRINT = 96.dp
 
-/** The All page's artists, round as everywhere, each opening its page; a long press opens its menu. */
-private fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
+/** An artist [size] across: how many albums under the name; it opens its page, a long press its menu. */
+@Composable
+internal fun ArtistPrint(a: Artist, vm: dev.nori.music.app.vm.NoriViewModel, size: Dp, modifier: Modifier = Modifier) {
+    val nav = LocalNav.current
+    val cardMenu = LocalCardMenu.current
+    ArtistCard(
+        a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), size,
+        onClick = { nav.artist(a.id, a) }, modifier = modifier, remote = a.isExternal,
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source,
+    )
+}
+
+/** A shelf of artists (the All page's, a feed's), round as everywhere. */
+internal fun androidx.compose.foundation.lazy.LazyListScope.artistShelf(
     title: String, artists: List<Artist>, vm: dev.nori.music.app.vm.NoriViewModel, key: String, first: Boolean, more: () -> Unit,
 ) {
     item(key = key, contentType = "artist-shelf") {
-        val nav = LocalNav.current
-        val cardMenu = LocalCardMenu.current
         Column(itemMotion()) {
             SectionTitle(title, onMore = more, first = first)
             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(artists.firstOrNull()?.rowKey), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(artists, key = { it.rowKey }, contentType = { "artist" }) { a ->
-                    ArtistCard(
-                        a.name, remember(a.albumCount, say) { a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty() }, vm.cover(a.coverArt, CoverSize.ROW), ARTIST_PRINT,
-                        onClick = { nav.artist(a.id, a) }, modifier = itemMotion(), remote = a.isExternal,
-                        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }, mark = a.source,
-                    )
-                }
+                items(artists, key = { it.rowKey }, contentType = { "artist" }) { a -> ArtistPrint(a, vm, ARTIST_PRINT, itemMotion()) }
             }
         }
     }
