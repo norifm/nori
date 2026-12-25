@@ -14,6 +14,7 @@ import os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 command = sys.argv[-1]
 if "getprop" in sys.argv: print(36)
+if command == "get-state": print("device")
 if not command.endswith(" session"):
     if "app_process" in command: print("<?xml one-shot</hierarchy>")
     sys.exit()
@@ -63,6 +64,13 @@ class Session(unittest.TestCase):
         done = self.session('"$0" && "$0" --click text Play', "1.5 1.5")
         self.assertEqual((done.returncode, done.stdout), (0, "<?xml whole</hierarchy>\nclicked\n"))
         self.assertEqual(len(self.asked()), 2)
+
+    def test_a_call_before_the_connection_is_up_is_answered(self):
+        script = Path(self.dump).read_text()
+        self.assertIn("  set +e\n", script)
+        Path(self.dump).write_text(script.replace("  set +e\n", "  set +e; sleep 0.5\n"))
+        done = self.session('"$0"')
+        self.assertEqual((done.returncode, done.stdout), (0, "<?xml whole</hierarchy>\n"))
 
     def test_a_dropped_connection_is_asked_again(self):
         for plan in ("drop", "cut"):

@@ -32,32 +32,41 @@ push_dex() {
 # replies from another; by name, as feature-e2e.sh has its own use for file descriptors. `adb root` ends the
 # connection, so it is made again.
 keep_session() { # keep_session <pid of the command>
-  local server='' began short=0
+  local server='' began=0 lost=$SECONDS short=0
   exec </dev/null >/dev/null 2>&1
   # A connection that ends is no error here.
   set +e
-  trap 'kill "$server"; rm -rf "$session"; exit 0' TERM HUP
-  # Open both ways, so that neither end sees the other close between two calls.
-  exec 5<>"$session/in" 6<>"$session/out"
+  trap 'end_session; exit 0' TERM HUP
+  end_session() {
+    [ -z "$server" ] || kill "$server"
+    rm -rf "$session"
+  }
+  # Has a call that still waits for its reply look again, and ends a reply that was cut off.
+  look_again() {
+    echo >>"$session/ended"
+    printf '\0' >&6
+  }
   while kill -0 "$1"; do
-    if [ -p "$session/in" ] && ! kill -0 "$server"; then
-      if [ -n "$server" ]; then
-        if [ $((SECONDS - began)) -lt 3 ]; then short=$((short + 1)); else short=0; fi
-        # Three that end at once: it doesn't work here, and each call connects by itself.
-        if [ "$short" -ge 3 ] || ! timeout 30 adb wait-for-device; then rm -f "$session/in"; fi
-        # Has a call that still waits for its reply look again, and ends a reply that was cut off.
-        echo >>"$session/ended"
-        printf '\0' >&6
-        [ -p "$session/in" ] || continue
+    if [ -n "$server" ] && ! kill -0 "$server"; then
+      server='' lost=$SECONDS
+      if [ $((lost - began)) -lt 3 ]; then short=$((short + 1)); else short=0; fi
+      # Three that end at once: it doesn't work here, and each call connects by itself.
+      [ "$short" -lt 3 ] || rm -f "$session/in"
+      look_again
+    fi
+    if [ -z "$server" ] && [ -p "$session/in" ]; then
+      if [ "$(adb get-state)" = device ]; then
+        began=$SECONDS
+        adb shell -T "exec env $dump session" <&5 >&6 5>&- 6>&- &
+        server=$!
+      elif [ $((SECONDS - lost)) -ge 30 ]; then
+        rm -f "$session/in"
+        look_again
       fi
-      began=$SECONDS
-      adb shell -T "exec env $dump session" <&5 >&6 5>&- 6>&- &
-      server=$!
     fi
     sleep 0.2
   done
-  kill "$server"
-  rm -rf "$session"
+  end_session
 }
 if [ "${1:-}" = --session ]; then
   shift
@@ -67,7 +76,11 @@ if [ "${1:-}" = --session ]; then
     session=$(mktemp -d)
     mkfifo "$session/in" "$session/out"
     : >"$session/ended"
+    # Open both ways, so that neither end sees the other close between two calls, and before the first call: what
+    # it writes is lost if nothing else has the FIFO open.
+    exec 5<>"$session/in" 6<>"$session/out"
     keep_session $$ &
+    exec 5>&- 6>&-
     export NORI_UI_SESSION="$session"
   else
     export NORI_UI_SESSION=0
@@ -76,17 +89,18 @@ if [ "${1:-}" = --session ]; then
 fi
 # Prints the session's reply, empty when the action failed or none came. Fails itself without a session.
 ask_session() {
-  local reply ended='' asked=no now end=$((SECONDS + 10))
+  local reply ended='' asked=no now left end=$((SECONDS + 10))
   while [ -p "${NORI_UI_SESSION:-}/in" ]; do
+    left=$((end - SECONDS))
     # Another connection could not open beside the session's.
-    [ "$SECONDS" -lt "$end" ] || return 0
+    [ "$left" -gt 0 ] || return 0
     now=$(wc -c <"$NORI_UI_SESSION/ended")
     # Again after a new connection: UiDump acts once on a request it gets twice.
     if [ "$asked" = no ] || [ "$now" != "$ended" ]; then
       printf '%s %s\n' "$$" "$*" 1<>"$NORI_UI_SESSION/in"
       asked=yes ended=$now
     fi
-    IFS= read -r -d '' -t $((end - SECONDS)) reply 0<>"$NORI_UI_SESSION/out" || continue
+    IFS= read -r -d '' -t "$left" reply 0<>"$NORI_UI_SESSION/out" || continue
     # Whole, and not one that an earlier call gave up on.
     [[ $reply == "$$"$'\n'*$'\n'"$$" ]] || continue
     reply=${reply#*$'\n'}
