@@ -1692,6 +1692,11 @@ pub fn jam_listening(n: usize) -> String {
     }
 }
 
+/// All of a jam, as a guest counts it: the host too.
+pub fn jam_people(n: usize) -> String {
+    tr_plural("jam_people", n as u64, "%1$d person", "%1$d people").replace("%1$d", &n.to_string())
+}
+
 /// The jam as the player's strip says it: "Jam · 2 joined".
 pub fn jam_strip(n: usize) -> String {
     tr("Jam · {value}").replace("{value}", &jam_listening(n))
@@ -1707,9 +1712,9 @@ pub fn jam_outside(waits: bool) -> String {
     if waits { tr("Jam · {value}").replace("{value}", tr("Waiting for the host")) } else { tr("Jam").into() }
 }
 
-/// A guest's strip: "Jam · Desk · 2 joined".
+/// A guest's strip: "Jam · Desk · 3 people".
 pub fn jam_guest_strip(host: &str, n: usize) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_listening(n))])
+    message(tr("Jam · {host} · {value}"), &[("host", host.to_string()), ("value", jam_people(n))])
 }
 
 /// Under a song a guest asked for.

@@ -42,6 +42,7 @@ impl Choice {
 
 /// What the panels show of a jam.
 pub struct Shown {
+    /// Who joined; for a guest everyone, its host first.
     pub people: Vec<JamPerson>,
     /// The host's: every request waiting; a guest's: its own.
     pub asks: Vec<JamAsk>,
@@ -69,7 +70,8 @@ pub fn shown(v: &JamView) -> Shown {
         role: role.into(),
         admin: m.role == Role::Admin,
     };
-    let people: Vec<JamPerson> = v.listeners().map(|m| person(m, words::jam_role(m.role).into())).collect();
+    let hosts = v.members.iter().filter(|m| !v.hosting && m.role == Role::Host);
+    let people: Vec<JamPerson> = hosts.chain(v.listeners()).map(|m| person(m, words::jam_role(m.role).into())).collect();
     let knocking = if v.admits() { v.knocking.iter().map(|m| person(m, words::jam_knocking(&m.name))).collect() } else { Vec::new() };
     let note = v.note().map_or_else(String::new, |n| words::jam_note(&n));
     let calling = v.call().map_or_else(String::new, |c| words::jam_call(&c));
@@ -84,7 +86,11 @@ pub fn shown(v: &JamView) -> Shown {
         })
         .collect();
     let asked = if v.hosting { HashSet::new() } else { v.asks().map(|p| p.song.id.clone()).collect() };
-    let listening = if v.lists_people() { words::jam_listening(people.len()) } else { String::new() };
+    let listening = match v.lists_people() {
+        false => String::new(),
+        true if v.hosting => words::jam_listening(people.len()),
+        true => words::jam_people(people.len()),
+    };
     let strip = match () {
         _ if !calling.is_empty() => words::jam_called(&calling),
         _ if v.hosting => words::jam_strip(people.len()),
@@ -188,7 +194,9 @@ mod tests {
             needs_plugin: None,
         };
         let s = shown(&v);
-        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 2 joined"));
+        assert_eq!((s.host.as_str(), s.strip.as_str()), ("Desk", "Jam · Desk · 3 people"));
+        let people: Vec<&str> = s.people.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(people, ["Desk", "Gus", "Dee"], "the host is one of them");
         let asks: Vec<(&str, &str, bool)> = s.asks.iter().map(|a| (a.title.as_str(), a.line.as_str(), a.note.is_empty())).collect();
         assert_eq!(asks, [("X", "Waiting for Desk", true)], "only its own, with nothing to accept");
         assert_eq!(s.asked, HashSet::from(["x".to_string()]));
