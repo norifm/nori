@@ -197,7 +197,7 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
                 tags.year = tags.year.or(Some(y));
                 take_date(&mut tags.release_date, ReleaseDate { year: y, month: None, day: None });
             }
-            StandardTag::OriginalReleaseYear(y) | StandardTag::OriginalRecordingYear(y) if *y > 0 => {
+            StandardTag::OriginalReleaseYear(y) if *y > 0 => {
                 let y = *y as u32;
                 tags.year = tags.year.or(Some(y));
                 take_date(&mut tags.original_release_date, ReleaseDate { year: y, month: None, day: None });
@@ -208,9 +208,9 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
                     take_date(&mut tags.release_date, d);
                 }
             }
-            StandardTag::OriginalReleaseDate(s) | StandardTag::OriginalRecordingDate(s) => {
+            // Not the year shown, which would follow the order of the tags in the file.
+            StandardTag::OriginalReleaseDate(s) => {
                 if let Some(d) = date_of(s) {
-                    tags.year = tags.year.or(Some(d.year));
                     take_date(&mut tags.original_release_date, d);
                 }
             }
@@ -283,16 +283,10 @@ fn decibels(s: &str) -> Option<f32> {
     s.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).trim().parse().ok()
 }
 
-/// Keeps the more specific of the date already read and `next`.
+/// Keeps the date read first, as the year is, or `next` where it says the same date more exactly.
 fn take_date(slot: &mut Option<ReleaseDate>, next: ReleaseDate) {
-    let replace = match *slot {
-        None => true,
-        Some(cur) => {
-            (cur.month.is_none() && next.month.is_some())
-                || (cur.year == next.year && cur.month == next.month && cur.day.is_none() && next.day.is_some())
-        }
-    };
-    if replace {
+    let exacter = |cur: ReleaseDate| cur.year == next.year && (cur.month.is_none() || cur.month == next.month && cur.day.is_none());
+    if slot.is_none_or(exacter) {
         *slot = Some(next);
     }
 }
@@ -386,6 +380,22 @@ mod tests {
         assert_eq!(ufid_recording(&ufid("http://musicbrainz.org", b"ab-12")).as_deref(), Some("ab-12"));
         assert_eq!(ufid_recording(&ufid("http://www.cddb.com/id3/taginfo1.html", b"ab-12")), None, "another owner's id");
         assert_eq!(ufid_recording(&RawTag::new("TXXX", "ab-12")), None);
+    }
+
+    /// The year shown is the release's wherever the original date stands in the file, and a date of another
+    /// year never takes the place of the first.
+    #[test]
+    fn an_original_date_leaves_the_year_and_the_release_date_alone() {
+        let d = |year, month, day| Some(ReleaseDate { year, month, day });
+        for (comments, year, release, original) in [
+            (&["ORIGINALDATE=1982-11", "DATE=1997-05-21"][..], Some(1997), d(1997, Some(5), Some(21)), d(1982, Some(11), None)),
+            (&["DATE=1997", "ORIGINALYEAR=1982", "ORIGINALDATE=1982-11-03"], Some(1997), d(1997, None, None), d(1982, Some(11), Some(3))),
+            (&["DATE=1997-05-21", "YEAR=1997"], Some(1997), d(1997, Some(5), Some(21)), None),
+            (&["YEAR=1973", "DATE=2011-03-04"], Some(1973), d(1973, None, None), None),
+        ] {
+            let t = read_flac(flac(440.0, comments, None)).unwrap().tags;
+            assert_eq!((t.year, t.release_date, t.original_release_date), (year, release, original), "{comments:?}");
+        }
     }
 
     #[test]
