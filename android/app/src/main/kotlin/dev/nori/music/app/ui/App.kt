@@ -305,6 +305,9 @@ val LocalPlayerMenu = staticCompositionLocalOf<(Song) -> Unit> { {} }
 /** Opens the devices sheet (RemoteScreens.DevicesHost): where the music plays. */
 val LocalDevices = staticCompositionLocalOf<() -> Unit> { {} }
 
+/** Opens the devices sheet on the jam: who is in it and its settings, or its invite. */
+val LocalJam = staticCompositionLocalOf<(JamPage) -> Unit> { {} }
+
 /** A song's seal tapped: the favorite flipped, on the account or, where it can't keep one, on this phone. */
 val LocalSealTap = staticCompositionLocalOf<(dev.nori.music.ffi.model.Song, Boolean) -> Unit> { { _, _ -> } }
 
@@ -479,6 +482,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         var menuPage by remember { mutableStateOf<dev.nori.music.ffi.model.PageOrigin?>(null) }
         var menuEdits by remember { mutableStateOf<dev.nori.music.app.vm.RowEdits?>(null) }
         var devicesOpen by remember { mutableStateOf(false) }
+        var devicesAt by remember { mutableStateOf<JamPage?>(null) }
         // Said on the profile the phone went back to: the guest's page is fading out by then. Taken only
         // while this activity is started: an invite opened from another app's task left a second one
         // stopped behind it, and that one would take the note and show it unseen.
@@ -500,11 +504,16 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         }
         // Someone wants into the jam, or asked for a song: said wherever the app is, with the answer beside it.
         LaunchedEffect(Unit) {
+            // The queue and the devices sheet show who and what waits themselves.
+            val shows = { devicesOpen || sheet.isOpen && sheet.jamShown }
             remote.called.collectLatest { call ->
+                val waits = call !is dev.nori.music.ffi.JamCall.Song || call.request != null
+                if (waits && shows()) return@collectLatest
+                val seen = androidx.compose.runtime.snapshotFlow { waits && shows() }.filter { it }.map { null }
                 // It goes once answered elsewhere: on the queue's row, or by another admin.
                 val answered = remote.jam.map { j -> j != null && dev.nori.music.ffi.jamWaits(j, call) }.dropWhile { !it }.filter { !it }.map { null }
                 val asked = flow { emit(snackbar.showSnackbar(say.jamCall(call), actionLabel = say.jamCallAnswer(call), withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)) }
-                if (merge(asked, answered).first() == androidx.compose.material3.SnackbarResult.ActionPerformed) remote.answer(call)
+                if (merge(asked, answered, seen).first() == androidx.compose.material3.SnackbarResult.ActionPerformed) remote.answer(call)
             }
         }
         // Sync kept one side of a profile: the snackbar's button takes the other.
@@ -551,7 +560,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
 
         // The debug build's test bridge drives the app through this (src/debug TestDriver.kt); every
         // other build has an empty one (src/noTest), so a release carries none of it.
-        dev.nori.music.app.TestDriver(controller, nav, sheet, settings, actions, player) { devicesOpen = true }
+        dev.nori.music.app.TestDriver(controller, nav, sheet, settings, actions, player) { devicesAt = null; devicesOpen = true }
 
         // The perf build's recorder starts a new stretch when the player goes up or away. See PerfHooks.
         dev.nori.music.app.PerfHooks.recorder?.let { r ->
@@ -599,7 +608,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalSongRowMenu provides { s, edits -> menuSong = s; menuFromPlayer = false; menuPage = pageOf(controller.currentBackStackEntry); menuEdits = edits },
             LocalCardMenu provides { menuCard = it },
             LocalPlayerMenu provides { menuSong = it; menuFromPlayer = true; menuEdits = null },
-            LocalDevices provides { devicesOpen = true },
+            LocalDevices provides { devicesAt = null; devicesOpen = true },
+            LocalJam provides { devicesAt = it; devicesOpen = true },
             LocalSealTap provides { s, on -> actions.star(s, on) },
             LocalMessages provides actions::tell,
             LocalRules provides rules,
@@ -900,7 +910,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             }
             SongMenu(menuSong, actions, onDismiss = { menuSong = null }, player = player.takeIf { menuFromPlayer }, page = menuPage.takeUnless { menuFromPlayer }, edits = menuEdits.takeUnless { menuFromPlayer })
             CardMenu(menuCard, actions, onDismiss = { menuCard = null })
-            DevicesHost(devicesOpen) { devicesOpen = false }
+            DevicesHost(devicesOpen, devicesAt) { devicesOpen = false }
             SyncUpgradeHost(settings, pairNotice, waits = actions.analysisOffer.collectAsStateWithLifecycle().value != null) { nav.go("pair-device") }
             // A jam that would not start says so, whichever menu started it.
             if (prefs.remoteControl && rules.remote) JamFailures(actions)

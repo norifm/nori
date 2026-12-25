@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.IconButton
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
@@ -47,7 +46,6 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.RemoteViewModel
 import dev.nori.music.ffi.remote.DeviceKind
 import dev.nori.music.ffi.remote.Refusal
-import dev.nori.music.ffi.remote.Role
 
 /** A device's glyph. */
 internal fun kindIcon(kind: DeviceKind): ImageVector = when (kind) {
@@ -85,13 +83,13 @@ internal fun refusal(r: Refusal): String = words(
  * or jams are on.
  */
 /**
- * The devices sheet's page: the devices, a hosted jam's invite or settings, joining a jam (its invite scanned
- * or pasted), or a controlled device's page.
+ * The devices sheet's page: the devices, a jam (who is in, its settings) or its invite, joining a jam (its invite
+ * scanned or pasted), or a controlled device's page.
  */
 private sealed interface RoomPage {
     data object Main : RoomPage
     data object Invite : RoomPage
-    data object Settings : RoomPage
+    data object Jam : RoomPage
     data object Join : RoomPage
     /** A jam's settings before it starts. */
     data object Start : RoomPage
@@ -99,10 +97,14 @@ private sealed interface RoomPage {
     data class Device(val id: String) : RoomPage
 }
 
+/** What of the jam the sheet opens on, from the jam's row over the queue; going back closes it. */
+enum class JamPage { JAM, INVITE }
+
 @Composable
-fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jams: Boolean, remote: Boolean, sound: dev.nori.music.app.vm.SettingsViewModel) {
+fun DevicesSheet(open: Boolean, at: JamPage?, onDismiss: () -> Unit, onOutput: () -> Unit, jams: Boolean, remote: Boolean, sound: dev.nori.music.app.vm.SettingsViewModel) {
     val vm: RemoteViewModel = viewModel()
     val plugins: dev.nori.music.app.vm.PluginsViewModel = viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = viewModel()
     val nav = LocalNav.current
     NoriSheet(open, onDismiss) {
         // Other devices are looked for only with remote control on; a plugin's rows alone need none of it.
@@ -123,7 +125,16 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             onDismiss()
         }
         val hosted = jam?.takeIf { it.hosting }
-        var page by remember(hosted?.link) { mutableStateOf<RoomPage>(RoomPage.Main) }
+        val first = when (at) {
+            JamPage.JAM -> RoomPage.Jam
+            JamPage.INVITE -> RoomPage.Invite
+            null -> RoomPage.Main
+        }
+        var page by remember(hosted?.link) { mutableStateOf(first) }
+        // The jam it was opened on ended: the sheet goes with it, and shows it as it was while it does.
+        val seen = remember { arrayOfNulls<dev.nori.music.ffi.JamView>(1) }
+        jam?.let { seen[0] = it }
+        if (at != null) LaunchedEffect(jam == null) { if (jam == null) onDismiss() }
         // Jams nearby are looked for while the sheet is open, for its rows and Join a Jam's.
         if (jams) LifecycleResumeEffect(Unit) { vm.lookForJams(true); onPauseOrDispose { vm.lookForJams(false) } }
         val controlled by plugins.controlled.collectAsStateWithLifecycle()
@@ -134,12 +145,13 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
         // What is showing: a page whose reason for being is gone is the main one.
         val showing = when {
             pageDevice != null -> page
-            hosted != null && (page == RoomPage.Invite || page == RoomPage.Settings) -> page
+            page == RoomPage.Invite && (hosted != null || at != null) -> page
+            page == RoomPage.Jam && (jam != null || at != null) -> page
             page == RoomPage.Join && jam == null -> page
             page == RoomPage.Start && jam == null -> page
             else -> RoomPage.Main
         }
-        BackHandler(showing != RoomPage.Main) { page = RoomPage.Main }
+        BackHandler(showing != first) { page = first }
         // One page fades into the next, as the sheet takes the new one's height.
         androidx.compose.animation.AnimatedContent(
             showing,
@@ -164,13 +176,16 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
             if (shownDevice != null) {
                 SheetTitle(shownDevice.name)
                 ControlledDevicePage(plugins, shownDevice)
-            } else if (hosted != null && (p == RoomPage.Invite || p == RoomPage.Settings)) {
-                SheetTitle(words(if (p == RoomPage.Invite) R.string.jam_invite_title else R.string.settings))
-                if (p == RoomPage.Invite) {
+            } else if (p == RoomPage.Invite) {
+                SheetTitle(words(R.string.jam_invite_title))
+                seen[0]?.let { j ->
                     // Over the code, which stays where a camera is on it as the sheet grows.
-                    Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(hosted) }
-                    hosted.link?.let { InviteBody(it) }
-                } else JamSettings(hosted)
+                    Column(Modifier.animateContentSize(AppMotion.settle())) { Knocks(j) }
+                    j.link?.let { InviteBody(it) }
+                }
+            } else if (p == RoomPage.Jam) {
+                SheetTitle(jamName(seen[0]))
+                seen[0]?.let { j -> JamBody(j, { player.cover(it, CoverSize.ROW) }, { page = RoomPage.Invite }) { if (at != null) onDismiss() else page = RoomPage.Main } }
             } else if (p == RoomPage.Join) {
                 SheetTitle(words(R.string.jam_join_title))
                 JoinPage(vm, onDismiss)
@@ -225,17 +240,19 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                 // The phone's own speaker, headphones or Bluetooth: Android's picker. The speaker's outline, as the
                 // player's button has it idle: a filled glyph is one lit in the accent.
                 GroupCard {
-                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = offered || joinable || (jams && hosted != null), onClick = onOutput)
+                    SheetRow(words(R.string.devices_output), Iconoir.SoundHigh, divider = offered || joinable, onClick = onOutput)
                     if (offered) DeviceRow(
                         words(R.string.jam_start), Iconoir.Community, if (unsupported) words(R.string.jam_unsupported) else null, false, divider = joinable,
                         enabled = !unsupported, wraps = true,
                     ) { page = RoomPage.Start }
                     if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
                     if (joinable) JamsToJoin(vm, onDismiss)
-                    if (jams && hosted != null) YourJam(hosted, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
-                AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
-                    hosted?.let { JamControls(it, { page = RoomPage.Invite }, { page = RoomPage.Settings }) }
+                AnimatedVisibility(jam != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+                    seen[0]?.let { j ->
+                        val raised = MaterialTheme.colorScheme.surfaceContainer
+                        GroupCard { JamRow(j, calls = true, ring = { raised }, Modifier.padding(start = GROUP_INSET, end = 4.dp), { page = RoomPage.Invite }) { page = RoomPage.Jam } }
+                    }
                 }
                 if (open) {
                     val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
@@ -385,9 +402,9 @@ private fun JamStartPage(vm: RemoteViewModel) {
 /** What a sheet's handle and foot take, kept out of how tall a page of the devices sheet may be. */
 private val SHEET_ROOM = 48.dp
 
-/** The devices sheet, opened from the player's output button and the bar's speaker ([LocalDevices]). */
+/** The devices sheet, opened from the player's output button and the bar's speaker ([LocalDevices]), or on the jam ([LocalJam]). */
 @Composable
-fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
+fun DevicesHost(open: Boolean, at: JamPage?, onDismiss: () -> Unit) {
     val settings: dev.nori.music.app.vm.SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
@@ -398,19 +415,8 @@ fun DevicesHost(open: Boolean, onDismiss: () -> Unit) {
     val cast by settings.pluginCast.collectAsStateWithLifecycle()
     val finds by settings.pluginsFindOutputs.collectAsStateWithLifecycle()
     val remote = prefs.remoteControl && LocalRules.current.remote
-    if (remote || pluginDevices.isNotEmpty() || controlled.isNotEmpty() || cast != null || finds) DevicesSheet(open, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
-}
-
-/** The jam this phone hosts, as the devices list it: how many joined, or who waits for an answer. A tap opens its queue, End ends it. */
-@Composable
-private fun YourJam(j: dev.nori.music.ffi.JamView, onOpen: () -> Unit, onEnd: () -> Unit) {
-    val call = remember(j) { dev.nori.music.ffi.jamCall(j) }
-    GroupRow(
-        words(R.string.jam_yours), onOpen, subtitle = call?.let(say::jamCall) ?: jamListening(j.members.count { it.role != Role.HOST }), icon = Iconoir.Community, divider = false,
-        trailing = {
-            IconButton(onEnd) { Icon(Iconoir.LogOut, words(R.string.jam_end_short), Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) }
-        },
-    )
+    // A guest has no devices to choose from, but its jam's page.
+    if (at != null || remote || pluginDevices.isNotEmpty() || controlled.isNotEmpty() || cast != null || finds) DevicesSheet(open, at, onDismiss, { onDismiss(); openOutputPicker(context, output, tell) }, prefs.remoteControl, remote, settings)
 }
 
 /** The icon of what a plugin casts to. */
