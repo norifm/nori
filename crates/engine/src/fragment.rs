@@ -34,6 +34,8 @@ pub struct Entry {
 
 /// Ticks read before the time for the decoder to warm up (`demux`'s `AAC_WARM_UP`).
 const WARM_UP: u64 = 2048;
+/// A fragment is taken from an index for a time this far into it: past the warm-up at any sample rate.
+const EARLY_MS: i64 = 300;
 /// How far the fragment's own time may be from the index's beyond its rounding, µs.
 const OFF_US: i64 = 10_000;
 /// The largest header, and the largest fragment description and boxes before it, looked at.
@@ -48,15 +50,27 @@ pub(crate) fn entered(mut source: Box<dyn MediaSource>, enter: &dyn Fn() -> Opti
         let _ = source.read(&mut [0u8; 1])?;
         entry = enter();
     }
-    if let Some(entry) = entry {
-        let start = match known(start(&mut Cursor::new(&entry.first[..])))? {
+    let start = match &entry {
+        Some(entry) => match known(start(&mut Cursor::new(&entry.first[..])))? {
             Some(start) => Some(start),
             None => known(start(&mut source))?,
-        };
-        if let Some(start) = start {
-            if let Some((at, ticks)) = known(land(&mut source, &start, &entry, from_ms))? {
-                return Ok((Box::new(Landed::new(start.head, source, at)), ticks));
-            }
+        },
+        None => None,
+    };
+    opened(source, start.zip(entry), from_ms)
+}
+
+/// `source`, an MP4 whose index (`sidx`) lists its fragments, to open at `from_ms`: from the fragment of
+/// that time on, or as it was, at its start; and the ticks its stamps are then short by.
+pub(crate) fn indexed(mut source: Box<dyn MediaSource>, from_ms: i64) -> io::Result<(Box<dyn MediaSource>, u64)> {
+    let listed = known(listed(&mut source, from_ms))?;
+    opened(source, listed, from_ms)
+}
+
+fn opened(mut source: Box<dyn MediaSource>, found: Option<(Start, Entry)>, from_ms: i64) -> io::Result<(Box<dyn MediaSource>, u64)> {
+    if let Some((start, entry)) = found {
+        if let Some((at, ticks)) = known(land(&mut source, &start, &entry, from_ms))? {
+            return Ok((Box::new(Landed::new(start.head, source, at)), ticks));
         }
     }
     source.seek(SeekFrom::Start(0))?;
@@ -100,6 +114,64 @@ fn started(r: &mut (impl Read + Seek), head: u64) -> io::Result<Option<Start>> {
     let Some((track, scale)) = track(&mut Cursor::new(&head))? else { return Ok(None) };
     let first = fragment(r, head.len() as u64, track)?;
     Ok(first.map(|(_, first)| Start { head, track, scale, first }))
+}
+
+/// How the song starts, its index in the header, and the last fragment that starts [`EARLY_MS`] before
+/// `from_ms`, unless that is the first. None where the index leaves something open: it has parts of its
+/// own, another follows it, or it counts bytes from elsewhere than its end.
+fn listed(r: &mut Box<dyn MediaSource>, from_ms: i64) -> io::Result<Option<(Start, Entry)>> {
+    let mut at = 0;
+    let end = loop {
+        let Some(a) = atom(r, at, MOST)? else { return Ok(None) };
+        match &a.kind {
+            b"sidx" => break a.end,
+            b"mdat" | b"moof" => return Ok(None),
+            _ if at == 0 && &a.kind != b"ftyp" => return Ok(None),
+            _ => at = a.end,
+        }
+    };
+    // Boxes a segment may start with, and no other index.
+    let mut next = end;
+    loop {
+        let Some(a) = atom(r, next, u64::MAX)? else { return Ok(None) };
+        match &a.kind {
+            b"moof" => break,
+            b"styp" | b"emsg" | b"prft" if a.end - end <= MOST => next = a.end,
+            _ => return Ok(None),
+        }
+    }
+    let Some(start) = started(r, end)? else { return Ok(None) };
+    let r = &mut Cursor::new(&start.head[..]);
+    let Some(index) = atom(r, at, end)? else { return Ok(None) };
+    // The first fragment's time and place are of 64 bits from version 1 on.
+    let (place, words, past) = if version(r, &index)? == 0 { (16, 1, 20) } else { (20, 2, 28) };
+    for k in 0..words {
+        if word(r, &index, place + k * 4)? != 0 {
+            return Ok(None);
+        }
+    }
+    // symphonia counts the song's time in the index's ticks: only the track's own are sure.
+    if word(r, &index, 4)? != start.track || word(r, &index, 8)? as u64 != start.scale {
+        return Ok(None);
+    }
+    let wanted = (from_ms - EARLY_MS).max(0) as u128 * start.scale as u128 / 1000;
+    let (mut byte, mut ticks, mut found) = (end, 0u64, None);
+    for k in 0..(word(r, &index, past)? & 0xffff) as u64 {
+        if ticks as u128 > wanted {
+            break;
+        }
+        found = Some((k, byte, ticks));
+        let size = word(r, &index, past + 4 + k * 12)?;
+        // The top bit: another index, not a fragment.
+        if size >> 31 != 0 {
+            return Ok(None);
+        }
+        byte += size as u64;
+        ticks += word(r, &index, past + 8 + k * 12)? as u64;
+    }
+    let us = |ticks: u64| (ticks as u128 * 1_000_000 / start.scale as u128) as i64;
+    let entry = found.filter(|&(k, ..)| k > 0).map(|(_, at, ticks)| Entry { first: Vec::new(), at, us: us(ticks), off_us: 0 });
+    Ok(entry.map(|entry| (start, entry)))
 }
 
 /// The fragment `entry` names: the byte of its `moof` and the ticks into the song it starts at. None

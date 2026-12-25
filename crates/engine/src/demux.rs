@@ -599,6 +599,11 @@ impl Stream {
             Some(len) => crate::flac::landed(source, len, from_ms).map_err(|e| e.to_string())?,
             None => (source, None),
         };
+        // A fragmented MP4 with an index starts at that time's fragment.
+        let (source, behind) = match byte_len.filter(|_| sized && from_ms > 0 && behind == 0 && landed.is_none()) {
+            Some(_) => crate::fragment::indexed(source, from_ms).map_err(|e| e.to_string())?,
+            None => (source, behind),
+        };
         let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let mut h = Hint::new();
         if let Some(x) = hint {

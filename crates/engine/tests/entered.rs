@@ -1,9 +1,10 @@
 //! Fragmented AAC songs opened far in: a provider's HLS playlist asks for its header and the segments from
-//! the time on, and what is heard is what reading the song up to there would give, sample for sample.
+//! the time on, an MP4 with an index (`sidx`) for its start and the fragment of the time, and what is heard
+//! is what reading the song up to there would give, sample for sample.
 //! Needs ffmpeg; passes trivially without it.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use nori_player::pcm::Encoding;
 use nori_player::pipeline::{Patience, Reading};
 use nori_time::Instant;
 use parking_lot::Mutex;
+use symphonia::core::io::MediaSource;
 
 use crate::common::{ffmpeg, Signal, Virtual};
 use crate::transcode::Rig;
@@ -627,4 +629,387 @@ fn a_song_cut_anew_while_entered_plays_on() {
     assert!(cdn.then.lock().is_none(), "cut anew");
     // The card counts from its opening, anew when the song is opened again.
     assert!((14.5..=15.5).contains(&heard), "the last 15 seconds of a: {heard} s");
+}
+
+/// [`rising`] as one MP4 of 2 s fragments behind an index of them, as YouTube's AAC is.
+fn listed() -> &'static [u8] {
+    static MADE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let dir = nori_testdir::TempDir::new("entered-sidx");
+        let sound = format!("aevalsrc=0.4*sin(2*PI*(300+20*t)*t):s=44100:d={SECS}");
+        let args = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &sound, "-ac", "2", "-c:a", "aac", "-aac_pns", "0", "-b:a", "96k"];
+        let mp4 = ["-movflags", "+dash+global_sidx", "-frag_duration", "2000000", "a.mp4"];
+        assert!(std::process::Command::new("ffmpeg").current_dir(&*dir).args(args).args(mp4).status().is_ok_and(|s| s.success()), "ffmpeg made the song");
+        let song = std::fs::read(dir.join("a.mp4")).unwrap();
+        assert!(places(&song, b"moof").len() > 20 && places(&song, b"sidx").len() == 1);
+        song
+    })
+}
+
+/// Where the top boxes of `kind` start in `song`.
+fn places(song: &[u8], kind: &[u8; 4]) -> Vec<usize> {
+    let (mut at, mut found) = (0, Vec::new());
+    while at + 8 <= song.len() {
+        if &song[at + 4..at + 8] == kind {
+            found.push(at);
+        }
+        at += u32::from_be_bytes(song[at..at + 4].try_into().unwrap()) as usize;
+    }
+    found
+}
+
+/// [`listed`] with its index passed over: the song is walked from its start.
+fn unlisted() -> Vec<u8> {
+    let mut song = listed().to_vec();
+    let at = places(&song, b"sidx")[0];
+    song[at + 4..at + 8].copy_from_slice(b"free");
+    song
+}
+
+/// A song's bytes that note which were read.
+struct Noted {
+    song: Cursor<Vec<u8>>,
+    read: Arc<Mutex<Vec<std::ops::Range<u64>>>>,
+}
+
+impl Read for Noted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let at = self.song.position();
+        let n = self.song.read(buf)?;
+        self.read.lock().push(at..at + n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for Noted {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.song.seek(to)
+    }
+}
+
+impl MediaSource for Noted {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.song.get_ref().len() as u64)
+    }
+}
+
+/// `song` opened at `ms`: its first sample's time and at most `most` samples, or why not; and the bytes read
+/// to open it.
+#[allow(clippy::type_complexity)]
+fn opened(song: Vec<u8>, ms: i64, most: usize) -> (Result<(i64, Vec<i16>), String>, Vec<std::ops::Range<u64>>) {
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let source = Noted { song: Cursor::new(song), read: read.clone() };
+    let mut d = match Demuxed::open(Box::new(source), Some("m4a"), ms, Some(SECS * 1000), Encoding::Pcm16, Platform::default()) {
+        Ok(d) => d,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let to_open = read.lock().clone();
+    let (mut at, mut out) = (-1, Vec::new());
+    while out.len() < most && d.fill() {
+        if at < 0 {
+            at = d.at_us();
+        }
+        out.extend(d.buffer().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)));
+    }
+    out.truncate(most);
+    (Ok((at, out)), to_open)
+}
+
+/// A place far into an MP4 with an index is opened by its start and the fragment there, and heard sample
+/// for sample and stamped as when every fragment before it is walked.
+#[test]
+fn an_indexed_mp4_is_entered_where_it_is_wanted() {
+    if !ffmpeg() {
+        return;
+    }
+    let first = places(listed(), b"moof");
+    for ms in [30_000, 30_001, 32_199, 32_250, 45_678, 12_345, SECS * 1000 - 20, SECS * 1000 + 5_000, 2_100, 300, 1] {
+        let (whole, walked) = opened(unlisted(), ms, usize::MAX);
+        let (heard, read) = opened(listed().to_vec(), ms, usize::MAX);
+        assert!(heard == whole, "at {ms} ms");
+        if ms > 10_000 {
+            // The third fragment on is not touched before the one 2.3 s ahead of the place at the earliest.
+            let near = first[((ms.min(SECS * 1000) - 2_300) / 2_100) as usize] as u64;
+            let between = |read: &[std::ops::Range<u64>]| read.iter().any(|r| r.end > first[2] as u64 && r.start < near);
+            assert!(!between(&read), "at {ms} ms read {read:?}, the place at {near}");
+            assert!(between(&walked), "at {ms} ms");
+        }
+    }
+    // The same index with 32-bit numbers, eight bytes shorter.
+    let (mut short, at) = (listed().to_vec(), places(listed(), b"sidx")[0]);
+    let size = u32::from_be_bytes(short[at..at + 4].try_into().unwrap()) - 8;
+    short[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    short[at + 8] = 0;
+    short.drain(at + 20..at + 28);
+    let (heard, read) = opened(short, 30_000, usize::MAX);
+    assert!(heard == opened(unlisted(), 30_000, usize::MAX).0);
+    assert!(read.iter().any(|r| r.start > first[10] as u64) && !read.iter().any(|r| r.end > first[2] as u64 && r.start < first[10] as u64), "{read:?}");
+}
+
+/// A song at one address, each request's first byte kept; a body holds only so much, as on a slow link, or
+/// drops once.
+struct Server {
+    song: Vec<u8>,
+    asked: Mutex<Vec<u64>>,
+    /// Bytes sent from the song's start before nothing more comes.
+    first: u64,
+    /// A body from the middle on drops once after so many bytes.
+    breaks: Mutex<Option<u64>>,
+}
+
+/// Nothing more comes, until the request is called off.
+struct Quiet(Arc<Signal>);
+
+impl Read for Quiet {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        self.0.reach(1);
+        Err(std::io::ErrorKind::ConnectionReset.into())
+    }
+}
+
+impl ByteSource for Server {
+    fn open(&self, _: &str, _: u64) -> Result<Body, OpenError> {
+        unreachable!("asked for with its cancel")
+    }
+
+    fn open_cancellable(&self, _: &str, _: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+        self.asked.lock().push(from);
+        let rest = Cursor::new(self.song[from as usize..].to_vec());
+        let reader: Box<dyn Read + Send> = if from < self.first {
+            let off = Arc::new(Signal::default());
+            let o = off.clone();
+            cancel.on_cancel(move || o.bump());
+            Box::new(rest.take(self.first - from).chain(Quiet(off)))
+        } else {
+            match self.breaks.lock().take() {
+                Some(after) => Box::new(rest.take(after).chain(Reset)),
+                None => Box::new(rest),
+            }
+        };
+        Ok(Body { start: from, len: Some(self.song.len() as u64), reader })
+    }
+}
+
+/// Over the network the place takes two requests, or one more when the connection drops there.
+#[test]
+fn an_indexed_mp4_takes_two_requests_to_enter() {
+    if !ffmpeg() {
+        return;
+    }
+    let (whole, _) = opened(unlisted(), 40_300, usize::MAX);
+    let whole = whole.unwrap();
+    for breaks in [None, Some(0), Some(10), Some(500), Some(9_000), Some(60_000)] {
+        let server = Arc::new(Server { song: listed().to_vec(), asked: Mutex::default(), first: 30_000, breaks: Mutex::new(breaks) });
+        let l = Loader::start(server.clone(), "song".into(), nori_player::transport::load_control(256), Some(SECS * 1000), None);
+        assert!(heard(&l, 40_300, usize::MAX) == whole, "dropped after {breaks:?}");
+        assert!(server.breaks.lock().is_none());
+        let asked = server.asked.lock();
+        assert_eq!(asked.len(), 2 + breaks.is_some() as usize, "{asked:?}");
+    }
+}
+
+/// An index that is broken, says something else than the fragments, or isn't the only one, and a broken
+/// fragment, never crash; a fragment is only entered at its own time, so the sound stays the song's.
+#[test]
+fn an_mp4s_wrong_index_never_changes_the_sound() {
+    if !ffmpeg() {
+        return;
+    }
+    let song = listed();
+    let (sidx, moofs) = (places(song, b"sidx")[0], places(song, b"moof"));
+    let most = RATE / 5;
+    let (whole, _) = opened(unlisted(), 30_000, most);
+    let changed = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut song = song.to_vec();
+        edit(&mut song);
+        opened(song, 30_000, most).0
+    };
+    for at in sidx + 8..moofs[0] {
+        for bits in [0x01, 0x80, 0xff] {
+            let heard = changed(&|s| s[at] ^= bits);
+            // The scale it is in and its version are read by the walk as well.
+            let read_anyway = (sidx + 8..sidx + 20).contains(&at) || (sidx + 36..sidx + 40).contains(&at);
+            assert!(heard == whole || read_anyway, "byte {} of the index by {bits:x}: {:?}", at - sidx, heard.map(|h| h.0));
+        }
+    }
+    let index = song[sidx..moofs[0]].to_vec();
+    assert!(changed(&|s| drop(s.splice(sidx..sidx, index.clone()))) == whole, "two indexes");
+    assert!(changed(&|s| drop(s.splice(moofs[0]..moofs[0], *b"\0\0\0\x08free"))) == whole, "something between");
+    assert!(changed(&|s| s.truncate(moofs[10])).is_ok(), "ends before the place");
+    let near = moofs.iter().rposition(|&m| opened(song.to_vec(), 30_000, 1).1.iter().any(|r| r.start == m as u64)).unwrap();
+    for at in moofs[near]..moofs[near] + 160 {
+        for bits in [0x01, 0x80, 0xff] {
+            let _ = changed(&|s| s[at] ^= bits);
+        }
+    }
+}
+
+/// How a muxer lays out a song behind its index.
+#[derive(Debug, Clone, Default)]
+struct Layout {
+    /// 32-bit numbers in the index and the fragments' times.
+    short: bool,
+    /// Boxes before the index, each segment and the end.
+    before: Vec<u8>,
+    each: Vec<u8>,
+    after: Vec<u8>,
+    /// Fragments to an index entry.
+    to_one: usize,
+    /// Ticks the fragments' times and the index start at.
+    from: u64,
+    /// The fragments leave it unsaid that their bytes count from themselves.
+    unsaid: bool,
+}
+
+fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+
+/// `song` laid out anew, behind an index of its fragments.
+fn laid_out(song: &[u8], l: &Layout) -> Vec<u8> {
+    let (sidx, moofs) = (places(song, b"sidx")[0], places(song, b"moof"));
+    let ends = moofs[1..].iter().copied().chain([places(song, b"mfra").first().copied().unwrap_or(song.len())]);
+    let lasts: Vec<u32> = (0..moofs.len()).map(|k| u32::from_be_bytes(song[sidx + 40 + k * 12 + 4..][..4].try_into().unwrap())).collect();
+    let fragments: Vec<Vec<u8>> = moofs.iter().zip(ends).map(|(&at, end)| {
+        let mut f = song[at..end].to_vec();
+        let tfhd = f.windows(4).position(|w| w == b"tfhd").unwrap();
+        if l.unsaid {
+            f[tfhd + 5] &= !0x02;
+        }
+        let tfdt = f.windows(4).position(|w| w == b"tfdt").unwrap();
+        assert_eq!(f[tfdt + 4], 1);
+        let ticks = u64::from_be_bytes(f[tfdt + 8..tfdt + 16].try_into().unwrap()) + l.from;
+        if l.short {
+            // The four bytes left over stay at its end.
+            f[tfdt + 4] = 0;
+            f[tfdt + 8..tfdt + 12].copy_from_slice(&(ticks as u32).to_be_bytes());
+        } else {
+            f[tfdt + 8..tfdt + 16].copy_from_slice(&ticks.to_be_bytes());
+        }
+        [&l.each[..], &f].concat()
+    }).collect();
+    let entries: Vec<u8> = fragments.chunks(l.to_one.max(1)).zip(lasts.chunks(l.to_one.max(1))).flat_map(|(f, d)| {
+        let size: usize = f.iter().map(Vec::len).sum();
+        [(size as u32).to_be_bytes(), d.iter().sum::<u32>().to_be_bytes(), 0x9000_0000u32.to_be_bytes()].concat()
+    }).collect();
+    let mut index = song[sidx + 8..sidx + 20].to_vec();
+    index[0] = !l.short as u8;
+    index.extend(if l.short { [(l.from as u32).to_be_bytes(), [0; 4]].concat() } else { [l.from.to_be_bytes(), [0; 8]].concat() });
+    index.extend([[0, 0], ((entries.len() / 12) as u16).to_be_bytes()].concat());
+    index.extend(entries);
+    [&song[..sidx], &l.before, &boxed(b"sidx", &index), &fragments.concat(), &l.after].concat()
+}
+
+/// The layouts of YouTube, shaka's packager, MP4Box and ffmpeg, and turns of them: each is entered, and
+/// sounds as when its fragments are walked.
+#[test]
+fn every_muxers_index_is_entered() {
+    if !ffmpeg() {
+        return;
+    }
+    let styp = boxed(b"styp", b"msdh\0\0\0\0msdhmsix");
+    let layouts = [
+        ("YouTube", Layout::default()),
+        ("YouTube, 32-bit", Layout { short: true, ..Default::default() }),
+        ("MP4Box", Layout { before: boxed(b"free", b"IsoMedia File Produced with GPAC"), to_one: 3, ..Default::default() }),
+        ("MP4Box, a type to each segment", Layout { each: styp.clone(), to_one: 2, ..Default::default() }),
+        ("an event to each segment", Layout { each: [&styp[..], &boxed(b"emsg", &[0; 40]), &boxed(b"prft", &[0; 24])].concat(), ..Default::default() }),
+        ("a table at the end", Layout { after: boxed(b"mfra", &boxed(b"mfro", &[0; 8])), ..Default::default() }),
+        ("cut from a longer one", Layout { from: 5_000_000_000, ..Default::default() }),
+        ("an encoder delay in", Layout { from: 1024, short: true, ..Default::default() }),
+        ("bytes counted unsaid", Layout { unsaid: true, ..Default::default() }),
+    ];
+    crate::common::par_each(&layouts, |(what, layout)| {
+        let song = laid_out(listed(), layout);
+        let (sidx, moofs) = (places(&song, b"sidx")[0], places(&song, b"moof"));
+        let mut walked = song.clone();
+        walked[sidx + 4..sidx + 8].copy_from_slice(b"free");
+        for ms in [30_000, 45_678, SECS * 1000 - 20, SECS * 1000 + 5_000, 2_100] {
+            let (whole, _) = opened(walked.clone(), ms, usize::MAX);
+            let (heard, read) = opened(song.clone(), ms, usize::MAX);
+            assert!(heard == whole, "{what}, at {ms} ms");
+            assert!(whole.is_ok_and(|w| ms > SECS * 1000 || !w.1.is_empty()), "{what}");
+            let between = moofs[3] as u64..moofs[9] as u64;
+            assert!(ms < 30_000 || !read.iter().any(|r| r.end > between.start && r.start < between.end), "{what}, at {ms} ms: {read:?}");
+        }
+    });
+}
+
+/// Every codec behind ffmpeg's index, and the layouts of ffmpeg that aren't entered.
+#[test]
+fn every_codec_behind_an_index_is_entered_as_it_is_walked() {
+    if !ffmpeg() {
+        return;
+    }
+    let sound = format!("aevalsrc=0.4*sin(2*PI*(300+20*t)*t):s=48000:d={SECS}");
+    let codecs: [&[&str]; 6] = [
+        &["aac", "-aac_pns", "0"],
+        &["aac_at", "-profile:a", "4", "-b:a", "64k"],
+        &["aac_at", "-profile:a", "28", "-b:a", "32k"],
+        &["libopus", "-b:a", "96k"],
+        &["flac", "-sample_fmt", "s16"],
+        &["alac"],
+    ];
+    crate::common::par_each(&codecs, |codec| {
+        let dir = nori_testdir::TempDir::new("entered-codec");
+        let made = |flags: &str| {
+            let args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", &sound, "-ac", "2", "-strict", "-2", "-c:a"];
+            let mp4 = ["-movflags", flags, "-frag_duration", "2000000", "a.mp4"];
+            let ok = std::process::Command::new("ffmpeg").current_dir(&*dir).args(args).args(*codec).args(mp4).status().is_ok_and(|s| s.success());
+            ok.then(|| std::fs::read(dir.join("a.mp4")).unwrap())
+        };
+        // Apple's encoder is a Mac's.
+        let Some(song) = made("+dash+global_sidx") else { return assert_eq!(codec[0], "aac_at") };
+        for flags in ["+dash+global_sidx", "+dash", "+empty_moov+default_base_moof", "+frag_keyframe+empty_moov", "+delay_moov+default_base_moof+global_sidx"] {
+            let song = made(flags).unwrap();
+            let mut walked = song.clone();
+            for at in places(&song, b"sidx") {
+                walked[at + 4..at + 8].copy_from_slice(b"free");
+            }
+            for ms in [30_000, 41_007, 12_345] {
+                let (whole, _) = opened(walked.clone(), ms, usize::MAX);
+                assert!(whole.as_ref().is_ok_and(|w| !w.1.is_empty()), "{codec:?} {flags} at {ms} ms: {:?}", whole.err());
+                assert!(opened(song.clone(), ms, usize::MAX).0 == whole, "{codec:?} {flags} at {ms} ms");
+            }
+        }
+        let first = places(&song, b"moof");
+        let read = opened(song, 41_007, 1).1;
+        assert!(!read.iter().any(|r| r.end > first[4] as u64 && r.start < first[10] as u64), "{codec:?}: {read:?}");
+    });
+}
+
+/// An encoder delay said by iTunes' tag is cut where the place is entered as where it is walked to.
+#[test]
+fn an_indexed_mp4s_encoder_delay_is_cut() {
+    if !ffmpeg() {
+        return;
+    }
+    let plain = listed();
+    let text = [&[0; 8][..], b" 00000000 00000840 000001CA 0000000000059E36"].concat();
+    let tag = boxed(b"----", &[boxed(b"mean", b"\0\0\0\0com.apple.iTunes"), boxed(b"name", b"\0\0\0\0iTunSMPB"), boxed(b"data", &text)].concat());
+    let udta = boxed(b"udta", &boxed(b"meta", &[vec![0; 4], boxed(b"ilst", &tag)].concat()));
+    let moov = places(plain, b"moov")[0];
+    let size = u32::from_be_bytes(plain[moov..moov + 4].try_into().unwrap());
+    let mut song = plain.to_vec();
+    // Only the first of its kind is read.
+    let own = song.windows(4).position(|w| w == b"udta").unwrap();
+    song[own..own + 4].copy_from_slice(b"free");
+    song[moov..moov + 4].copy_from_slice(&(size + udta.len() as u32).to_be_bytes());
+    let end = moov + size as usize;
+    song.splice(end..end, udta);
+    let mut walked = song.clone();
+    let at = places(&song, b"sidx")[0];
+    walked[at + 4..at + 8].copy_from_slice(b"free");
+    for ms in [30_000, 41_007, SECS * 1000 - 100, SECS * 1000 + 5_000] {
+        let (whole, _) = opened(walked.clone(), ms, usize::MAX);
+        let (heard, read) = opened(song.clone(), ms, usize::MAX);
+        assert!(heard == whole && whole.is_ok(), "at {ms} ms");
+        let first = places(&song, b"moof");
+        assert!(!read.iter().any(|r| r.end > first[4] as u64 && r.start < first[10] as u64), "at {ms} ms");
+        assert!(ms > SECS * 1000 || heard != opened(plain.to_vec(), ms, usize::MAX).0, "the delay is cut at {ms} ms");
+    }
 }
