@@ -799,9 +799,19 @@ impl Client {
         }
         // Asked now, never a kept copy: songs missing from it lose their downloads. The answer is kept as the
         // playlist's page, which its open screen reads next. A source with nothing for it gives a page naming none.
-        let songs = match c.read_fetch(Read::PlaylistById { id: id.clone() }, None, None).await? {
-            Some(Page::PlaylistPage { v }) if !v.playlist.id.is_empty() => v.songs,
-            _ => return Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() }),
+        let answer = c.read_fetch(Read::PlaylistById { id: id.clone() }, None, None).await?;
+        let answer = answer.and_then(|page| match page {
+            Page::PlaylistPage { v } if !v.playlist.id.is_empty() => Some(v.songs),
+            _ => None,
+        });
+        // Unless it is no playlist, or a plugin account's, which may not list the change yet: the page is asked for again.
+        if answer.is_none() || !c.core.provider().subsonic_api() {
+            if let Some(key) = c.playlist_key(id) {
+                c.core.playlist_written(&key, false)?;
+            }
+        }
+        let Some(songs) = answer else {
+            return Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() });
         };
         let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
         Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)
