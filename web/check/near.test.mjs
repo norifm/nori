@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pieces, stretch } from "../src/ui/pieces.ts";
+import { followed, pieces, stretch } from "../src/ui/pieces.ts";
 
 /** Every row a list's pieces stand for, once and in order. */
 const covered = (list) => list.flatMap((p) => (p.gap ? Array.from({ length: p.gap }, (_, k) => p.at + k) : [p.at]));
@@ -27,4 +27,12 @@ test("what is in sight is drawn with rows to spare on both sides", () => {
     }
   }
   assert.deepEqual(stretch(-9000, 800, 56), [0, 0], "a list far below the screen draws none");
+});
+
+test("rows in sight are found again when others come in above them", () => {
+  assert.deepEqual(followed(["a", "b", "c", "d"], ["a", "x", "y", "b", "c", "d"], 1, 3), [3, 4]);
+  assert.deepEqual(followed(["a", "x", "y", "b", "c"], ["a", "b", "c"], 2, 5), [1, 2], "one of them gone");
+  assert.deepEqual(followed(["a", "b", "c"], ["c", "b", "a"], 0, 3), [], "the order turned: the list stays, not its rows");
+  assert.deepEqual(followed(["a", "b"], ["x", "a", "b"], -5, 9), [1, 2], "past both ends");
+  assert.deepEqual(followed([], ["a"], 0, 9), []);
 });

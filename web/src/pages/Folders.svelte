@@ -2,7 +2,7 @@
   // Music folders as a two-pane file explorer on wide windows (collapsible directory tree on the left,
   // breadcrumbs, subfolders and songs on the right), and a drill-down list on phones. Folder-level
   // playback and queue actions live in the right-click / long-press context menu.
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { read, readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
   import { reading } from "../state/library.svelte";
@@ -16,6 +16,7 @@
   import { motion, still } from "../ui/motion";
   import { fade } from "svelte/transition";
   import Lines from "../ui/Lines.svelte";
+  import { Near } from "../ui/near.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
@@ -269,6 +270,33 @@
     for (const r of roots) collect(r, 0, out);
     return out;
   });
+
+  /** The folder whose row has the focus, or is about to: a folder read in above moves the row down the tree,
+   * which must not lose it. */
+  let focusedKey = $state<string | null>(null);
+  const focusedAt = $derived(focusedKey === null ? -1 : treeNodes.findIndex((n) => n.key === focusedKey));
+  const chosenAt = $derived(treeNodes.findIndex((n) => n.selected));
+  /** The rows drawn of a long tree: those near sight, the chosen one, where the keys return to, and the focused
+   * one with the rows beside it. */
+  const near = new Near(() => treeNodes.length, "li[data-piece]", () => [chosenAt, ...(focusedAt < 0 ? [] : [focusedAt - 1, focusedAt, focusedAt + 1])], () => treeNodes.map((n) => n.key));
+  const nearSub = new Near(() => subfolders.length, "li[data-piece]", () => [], () => subfolders.map(keyOf));
+  /** Each row's place among the folders beside it in the one that holds them, and how many those are, for a
+   * screen reader where not all of the tree is drawn. */
+  const places = $derived.by(() => {
+    /** The levels open at a row, each counting its folders. */
+    const open: { of: number }[] = [];
+    return treeNodes.map((n) => {
+      open.length = Math.min(open.length, n.depth + 1);
+      const level = (open[n.depth] ??= { of: 0 });
+      return { level, at: ++level.of };
+    });
+  });
+  /** Gives the tree's row `at` the focus, drawn first where it is far from sight. */
+  async function focusRow(at: number) {
+    focusedKey = treeNodes[at].key;
+    await tick();
+    tree?.querySelector<HTMLElement>(`[data-piece="${at}"] .node`)?.focus();
+  }
 </script>
 
 <Page bind:find section="Folders" sketch="Genres" ready={!!page.data} error={page.error} again={page.again}>
@@ -283,9 +311,12 @@
         <!-- The keys (shortcuts.svelte.ts): Enter shows a folder beside and leads them to what it holds. -->
         <div class="side">
         {@render bar()}
-        <ul class="tree" role="tree" aria-label={W.librarySections.Folders} data-key-pane="side" bind:this={tree}>
-          {#each treeNodes as n, i (n.key)}
-            <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined}>
+        <ul class="tree" role="tree" aria-label={W.librarySections.Folders} data-key-pane="side" bind:this={tree} use:near.watch>
+          {#each near.pieces as p (p.gap ? `gap:${p.nth}` : treeNodes[p.at].key)}
+            {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+            {@const i = p.at}
+            {@const n = treeNodes[i]}
+            <li role="treeitem" aria-selected={n.selected} aria-expanded={n.hasChildren ? n.expanded : undefined} data-piece={i} aria-level={near.long ? n.depth + 1 : undefined} aria-setsize={near.long ? places[i].level.of : undefined} aria-posinset={near.long ? places[i].at : undefined}>
               <div
                 class="node"
                 class:chosen={n.selected}
@@ -293,6 +324,8 @@
                 role="button"
                 tabindex="0"
                 {...folderMark(n.folder.id, n.name, n.folder)}
+                onfocusin={() => (focusedKey = n.key)}
+                onfocusout={() => focusedKey === n.key && (focusedKey = null)}
                 onclick={() => choose(n.folder)}
                 ondblclick={() => {
                   choose(n.folder);
@@ -313,7 +346,7 @@
                     // open is no seek.
                     e.preventDefault();
                     const to = e.key === "ArrowRight" ? (n.expanded && treeNodes[i + 1]?.depth > n.depth ? i + 1 : -1) : holder(i);
-                    if (to >= 0) tree?.querySelectorAll<HTMLElement>(".node")[to]?.focus();
+                    if (to >= 0) void focusRow(to);
                   }
                 }}
               >
@@ -336,6 +369,7 @@
                 <span class="clip node-name">{n.name}</span>
               </div>
             </li>
+            {/if}
           {/each}
         </ul>
         </div>
@@ -356,9 +390,11 @@
               <p class="empty">{folderError}</p>
             {:else if chosenDir}
               {#if subfolders.length}
-                <ul class="subfolders">
-                  {#each subfolders as f (keyOf(f))}
-                    <li>
+                <ul class="subfolders" use:nearSub.watch>
+                  {#each nearSub.pieces as p (p.gap ? `gap:${p.nth}` : keyOf(subfolders[p.at]))}
+                    {#if p.gap}<li class="gap" aria-hidden="true" style:height={nearSub.tall(p)}></li>{:else}
+                    {@const f = subfolders[p.at]}
+                    <li data-piece={p.at} aria-setsize={nearSub.long ? subfolders.length : undefined} aria-posinset={nearSub.long ? p.at + 1 : undefined}>
                       <button type="button" class="sub-row" {...folderMark(f.id, W.folderTitle(f.name), f)} onclick={() => openSubfolder(f)}>
                         <span class="sub-icon"><Icon name="folder" /></span>
                         <span class="clip sub-name">{W.folderTitle(f.name)}</span>
@@ -367,6 +403,7 @@
                         <span class="sub-arrow"><Icon name="nav-arrow-right" /></span>
                       </button>
                     </li>
+                    {/if}
                   {/each}
                 </ul>
               {/if}
