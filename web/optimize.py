@@ -18,8 +18,6 @@ def optimize(name, level, previous):
     output = pkg / f"{name}.wasm"
     options = [level, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
                "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-simd"]
-    if name in ("rhythm", "letters", "player"):
-        options += ["--enable-simd"]
     # These are seconds of arithmetic: for speed, not size.
     if name in ("rhythm", "letters"):
         options[0] = "-O3" if level == "-Oz" else level
