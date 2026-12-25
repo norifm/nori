@@ -7,13 +7,20 @@ import { ask } from "../rpc";
 import { library } from "./library.svelte";
 import type { LibraryFacets, LibraryFilter } from "./types";
 
+/** Longest the dialog waits for its choices, ms: a worker busy for longer does not hold up its Favorites. */
+const WAIT_MS = 1000;
+
 /** The Filter of a page's Albums (`albums`) or Songs in `scope`. The dialog opens once its choices are in, so
- * none come in under it; they are kept while the page stays open. Called while a component starts. */
+ * none come in under it, or after `WAIT_MS`; they are kept while the page stays open. Called while a component starts. */
 export function filterChoices(albums: boolean, scope: () => LibraryFilter | undefined) {
   let facets = $state.raw<LibraryFacets | null>(null);
   let open = $state(false);
   let waiting = $state(false);
   let reading: Promise<void> | undefined;
+  let gone = false;
+  $effect(() => () => {
+    gone = true;
+  });
 
   // The choices are the profile's: with another opened, the last one's are no one's.
   let of = library.opened;
@@ -65,11 +72,12 @@ export function filterChoices(albums: boolean, scope: () => LibraryFilter | unde
     read: () => void read(),
     async show() {
       waiting = true;
+      const late = new Promise<void>((r) => setTimeout(r, WAIT_MS));
       let asked;
       do {
         asked = library.opened;
-        await read();
-      } while (asked !== library.opened);
+        await Promise.race([read(), late]);
+      } while (asked !== library.opened && !gone);
       waiting = false;
       open = true;
     },
