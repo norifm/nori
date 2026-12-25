@@ -1079,17 +1079,33 @@ component RightPress inherits TouchArea {
     }
 }
 
-// The press of a row drawn in a slot (`RowSlots`), and a right press's place, as [RightPress]. A key or a resize can
-// hand the slot another row while the pointer rests, and Slint keeps `has-hover` until the pointer moves: only the row
-// the pointer was last on is `hovered` or `held`.
+// The press of a row drawn in a slot (`RowSlots`), and a right press's place, as [RightPress]. The slot can be handed
+// another row, `key` its name, while the pointer rests or is held, and Slint keeps `has-hover` and the press on the
+// slot. Only the row the pointer was last on is `hovered` or `held`, and only the one pressed is `tapped`.
+// `hinted` is that row's `hint`, for a tooltip still open.
 component RowPress inherits TouchArea {
-    in property <int> index;
+    in property <string> key;
+    in property <string> hint;
+    property <string> last-hint;
+    out property <string> hinted: root.hovered ? root.hint : root.last-hint;
+    callback tapped();
+    callback double-tapped();
     callback menu(length, length);
-    property <int> on: -1;
-    out property <bool> hovered: self.has-hover && root.on == root.index;
-    out property <bool> held: self.pressed && root.on == root.index;
+    property <string> on;
+    property <string> down;
+    out property <bool> hovered: self.has-hover && root.on == root.key;
+    out property <bool> held: self.pressed && root.on == root.key;
+    clicked => { if root.down == root.key { root.tapped(); } }
+    double-clicked => { if root.down == root.key { root.double-tapped(); } }
     pointer-event(e) => {
-        root.on = root.index;
+        if e.kind == PointerEventKind.down {
+            root.down = root.key;
+        }
+        // Held, the slot hears the pointer wherever it goes.
+        if !self.pressed || root.down == root.key {
+            root.on = root.key;
+            root.last-hint = root.hint;
+        }
         if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
             root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
@@ -3121,7 +3137,9 @@ component RowSlots inherits Rectangle {
     // The most `to` is past `from`. Not worked out from them: they move with every scroll, and a repeater makes
     // its elements anew whenever its count is worked out again.
     in property <length> span;
-    out property <int> first: clamp(floor(root.from / root.step), 0, root.length);
+    // At the list's end it is a few rows early, so that every slot has a row: one left empty has no element there for
+    // the pointer when the list scrolls back under it.
+    out property <int> first: clamp(floor(root.from / root.step), 0, max(0, root.length - root.slots));
     out property <int> end: clamp(ceil(root.to / root.step), root.first, root.length);
     property <int> need: ceil(root.span / root.step) + 2;
     out property <int> slots;
@@ -4201,8 +4219,8 @@ component PlainLine inherits Rectangle {
     in property <int> count;
     // Chosen with the keys (`KeyPick`): washed as under the pointer and outlined in the accent.
     in property <bool> picked;
-    // Which row of its list it shows.
-    in property <int> index;
+    // Names it among its list's rows.
+    in property <string> key;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
@@ -4240,9 +4258,9 @@ component PlainLine inherits Rectangle {
         }
     }
     touch := RowPress {
-        index: root.index;
+        key: root.key;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
     }
 }
@@ -4333,8 +4351,6 @@ component FolderTreeLine inherits Rectangle {
     in property <FolderNode> node;
     // Chosen with the keys: outlined in the accent.
     in property <bool> picked;
-    // Which row of its list it shows.
-    in property <int> index;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
@@ -4352,10 +4368,10 @@ component FolderTreeLine inherits Rectangle {
             border-width: root.node.selected || root.picked ? 1px : 0;
             border-color: root.picked ? Theme.accent : Theme.hairline;
             row-touch := RowPress {
-                index: root.index;
+                key: root.node.id;
                 mouse-cursor: pointer;
-                clicked => { root.chosen(); }
-                double-clicked => { root.expanded(); }
+                tapped => { root.chosen(); }
+                double-tapped => { root.expanded(); }
                 menu(x, y) => { root.menu(x, y); }
             }
             HorizontalLayout {
@@ -4378,12 +4394,13 @@ component FolderTreeLine inherits Rectangle {
                             height: 13px;
                         }
                         fold-touch := RowPress {
-                            index: root.index;
+                            key: root.node.id;
                             mouse-cursor: pointer;
                             accessible-role: button;
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
-                            clicked => { root.toggled(); }
-                            Tooltip { Hint { label: fold-touch.hovered ? fold-touch.accessible-label : ""; } }
+                            tapped => { root.toggled(); }
+                            hint: self.accessible-label;
+                            Tooltip { Hint { label: fold-touch.hinted; } }
                         }
                     }
                 }
@@ -4413,8 +4430,6 @@ component FolderSubLine inherits Rectangle {
     in property <Card> folder;
     // Chosen with the keys, as a song's line is.
     in property <bool> picked;
-    // Which row of its list it shows.
-    in property <int> index;
     // The keys' choice is the selected item, for screen readers and the shared checks of every list.
     accessible-role: list-item;
     accessible-item-selected: root.picked;
@@ -4477,9 +4492,9 @@ component FolderSubLine inherits Rectangle {
         }
     }
     touch := RowPress {
-        index: root.index;
+        key: root.folder.id;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        tapped => { root.clicked(); }
         menu(x, y) => { root.menu(x, y); }
     }
 }
@@ -15878,7 +15893,7 @@ export component AppWindow inherits Window {
                                     width: parent.width;
                                     opacity: waiting.answer;
                                     picked: KeyPick.at == i;
-                                    index: i;
+                                    key: self.g.id;
                                     text: self.g.title;
                                     count: self.g.count;
                                     clicked => { root.open-genre(self.g.id); }
@@ -15889,7 +15904,7 @@ export component AppWindow inherits Window {
                                     width: parent.width;
                                     opacity: waiting.answer;
                                     picked: KeyPick.at == i;
-                                    index: i;
+                                    key: self.d.name;
                                     text: self.d.name;
                                     count: self.d.count;
                                     clicked => { root.open-decade(self.d.start); }
@@ -16013,7 +16028,6 @@ export component AppWindow inherits Window {
                                     width: parent.width;
                                     node: root.folder-tree[i];
                                     picked: KeyPick.section == 0 && KeyPick.at == i;
-                                    index: i;
                                     chosen => { root.choose-folder(self.node.id, self.node.source); }
                                     toggled => { root.toggle-folder(self.node.id, self.node.source); }
                                     expanded => {
@@ -16166,7 +16180,6 @@ export component AppWindow inherits Window {
                                         width: parent.width;
                                         folder: root.folder-children[i];
                                         picked: KeyPick.section == 1 && KeyPick.at == i;
-                                        index: i;
                                         clicked => { root.open-subfolder(self.folder.id, self.folder.source); }
                                         menu(x, y) => { Go.card-menu({ kind: 7, id: self.folder.id, source: self.folder.source, title: self.folder.title }, @image-url(""), x, y); }
                                     }

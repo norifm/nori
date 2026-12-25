@@ -21578,6 +21578,67 @@ pub(crate) mod tests {
         }
     }
 
+    /// A press belongs to the folder it began on: once the list changed or the keys scrolled it, letting go opens no
+    /// other folder that now stands there.
+    #[test]
+    fn letting_go_on_another_folder_than_the_one_pressed_opens_nothing() {
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let ui = shown_window(1280.0, 820.0);
+        let node = |i: usize| FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
+        let tree = Rc::new(VecModel::from((0..200).map(node).collect::<Vec<_>>()));
+        ui.set_folder_tree(ModelRc::from(tree.clone()));
+        let chosen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = chosen.clone();
+        ui.on_choose_folder(move |id, _| heard.borrow_mut().push(id.into()));
+        ui.set_view(View::Folders);
+        ui.show().unwrap();
+        settled(&ui);
+        let (x, y) = middle(&ui, "Folder 5").unwrap();
+        let position = slint::LogicalPosition::new(x, y);
+        let press_through = |between: &dyn Fn()| {
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+            settled(&ui);
+            between();
+            settled(&ui);
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+            settled(&ui);
+            chosen.borrow_mut().drain(..).collect::<Vec<_>>()
+        };
+        assert_eq!(press_through(&|| {}), ["f5"]);
+        assert!(press_through(&|| drop(tree.remove(0))).is_empty(), "a folder above was removed");
+        assert!(press_through(&|| tree.insert(0, node(900))).is_empty(), "a folder above came");
+        // The keys scroll while the button is held: every distance, as some bring the element pressed back under the
+        // pointer with another folder.
+        let pick = ui.global::<crate::KeyPick>();
+        for row in 60..100 {
+            pick.set_at(0);
+            settled(&ui);
+            assert!(press_through(&|| pick.set_at(row)).is_empty(), "scrolled to row {row}");
+        }
+    }
+
+    /// The row a long turn of the wheel brings under the resting pointer is lit, from the list's end too.
+    #[test]
+    fn the_wheel_lights_the_row_it_brings_under_the_pointer() {
+        use slint::platform::WindowEvent;
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_genres(cards((0..300).map(|i| Card { id: format!("g{i}").into(), title: format!("Genre {i}").into(), ..Default::default() })));
+        ui.set_view(View::Genres);
+        ui.show().unwrap();
+        settled(&ui);
+        for y in [260.0, 300.0, 340.0, 380.0, 420.0, 460.0, 500.0] {
+            let position = slint::LogicalPosition::new(640.0, y);
+            let wheel = |d: f32| ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: d });
+            wheel(-1e6);
+            settled(&ui);
+            wheel(1500.0);
+            let turned = settled(&ui);
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            assert!(turned.as_bytes() == settled(&ui).as_bytes(), "moving at {y} lights nothing more");
+        }
+    }
+
     /// The tree's rows change between the ends they share: rows come and go in the middle, at either end,
     /// or all at once, and what is left is the new list.
     #[test]
