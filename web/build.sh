@@ -2,23 +2,26 @@
 # The web client into web/dist: core.wasm (nori-web without the engine: sign-in and the library),
 # player.wasm (with it: the shared session and the engine, loaded on the first Play, decoding with the
 # browser's WebCodecs) and player-codecs.wasm (the same with Vorbis, ALAC and Opus decoded in Rust, for a
-# browser without them), and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell
-# (Svelte 5, type-checked with svelte-check and built with Vite; web/package.json pins them). Prints
-# each piece's raw and brotli size, the first paint's and the full load's. Every file gets .br and .gz
-# twins for the server to send.
+# browser without them), and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each
+# with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with
+# svelte-check and built with Vite; web/package.json pins them). Prints each piece's raw and brotli
+# size, the first paint's and the full load's. Every file gets .br and .gz twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
 # brotli, python3, node 22.12 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
 # `web/build.sh --shell` builds the shell again over the modules already in web/dist/pkg.
+# `web/build.sh --module NAME` builds only that module, for CI to build each on its own runner before --shell.
 # `web/build.sh --check` skips release LTO and precompression, and runs wasm-opt at -O0.
 set -euo pipefail
 shell_only=false
 check_only=false
+only=
 case "${1:-}" in
   --shell) shell_only=true ;;
   --check) check_only=true ;;
+  --module) only="${2:?usage: web/build.sh --module player-codecs|player|core|rhythm}" ;;
   "") ;;
-  *) echo "usage: web/build.sh [--shell|--check]" >&2; exit 2 ;;
+  *) echo "usage: web/build.sh [--shell|--check|--module NAME]" >&2; exit 2 ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
@@ -54,7 +57,7 @@ else
 fi
 mkdir -p "$dist/pkg" "$here/src/pkg"
 # The network that takes a singer out of a song: fetched by the player for the first mix that would go by it.
-cp "$root/crates/beat-model/solo.weights" "$dist/pkg/"
+if [ -z "$only" ]; then cp "$root/crates/beat-model/solo.weights" "$dist/pkg/"; fi
 
 # One module: `name` built with cargo's `flags`. An old browser without vector instructions can run it.
 module() {
@@ -139,20 +142,38 @@ if $check_only; then
   export CARGO_PROFILE_WEB_CODEGEN_UNITS="${CARGO_PROFILE_WEB_CODEGEN_UNITS:-16}"
 fi
 
+# One of the four modules, by name.
+build_module() {
+  case "$1" in
+    player-codecs) module player-codecs --features rust-codecs --config "$fast" ;;
+    player) player ;;
+    core) module core --no-default-features ;;
+    rhythm) rhythm ;;
+    *) echo "no web module $1" >&2; return 2 ;;
+  esac
+}
+
+if [ -n "$only" ]; then
+  jobs=()
+  build_module "$only"
+  wait "${jobs[@]}"
+  exit
+fi
+
 if $shell_only; then
   prepare_shell
   typecheck &
   checker=$!
   build_shell
 else
-  # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
+  # Vite leaves dist/pkg intact. Type-check after all four declarations are ready.
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player-codecs --features rust-codecs --config "$fast"
-  player
-  module core --no-default-features
-  rhythm
+  build_module player-codecs
+  build_module player
+  build_module core
+  build_module rhythm
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!
