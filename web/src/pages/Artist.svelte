@@ -54,8 +54,8 @@
   $effect(() => {
     if (a) hostConfig.shown = { id: a.id, own: !a.remote };
   });
-  // Its seal, asked again once the marks move elsewhere.
-  const artistSeal = sealed("artist", () => (data ? [data.artist] : []));
+  // Its seal, asked again once the marks move, also before the artist is read.
+  const artistSeal = sealed("artist", () => (a ? [a] : []));
   const albums = $derived(data?.albums ?? []);
   const songs = $derived(data?.songs ?? []);
   const shelves = $derived((data?.groups ?? []).map((g) => ({ name: W.shelf(g.kind), albums: g.albums.map((i) => albums[i]) })));

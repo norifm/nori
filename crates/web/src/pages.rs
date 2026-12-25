@@ -735,6 +735,9 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
         m.insert("editable".into(), Value::Bool(client.playlist_editable_in(p, &core.user_of(&p.source).unwrap_or_default())));
         m.insert("shared".into(), Value::Bool(core.playlist_is_shared(p)));
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
+        // As [`with_cover`]'s, without what the core knows itself: a heart kept on this device, or marked this session.
+        let record = p.starred == Some(true) && !core.starred_in(p.source.clone(), Starrable::Playlist, &p.id, false);
+        m.insert("record".into(), Value::Bool(record));
     }
     v
 }
