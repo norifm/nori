@@ -103,7 +103,19 @@ jobs:
           PLAYBACK: ${{ inputs.playback }}
         run: |
           .github/actions/background.sh wait emulator
-          trap 'adb emu kill || true' EXIT
+          # Why the app froze or died goes away with the emulator, and /data/anr opens only to root.
+          finish() {
+            if [[ $? != 0 ]]; then
+              mkdir -p build/e2e
+              timeout 30 adb logcat -d -b main,system,crash > build/e2e/logcat.txt || true
+              timeout 30 adb root && timeout 30 adb wait-for-device || true
+              timeout 30 adb pull /data/anr build/e2e/ || true
+              timeout 30 adb pull /data/tombstones build/e2e/ || true
+            fi
+            adb emu kill || true
+          }
+          trap finish EXIT
+          adb logcat -G 8M
           # A cold APK build can outlast the screen timeout.
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
