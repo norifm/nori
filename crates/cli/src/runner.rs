@@ -2412,15 +2412,16 @@ mod tests {
         app.go(View::Home);
         assert!(app.cmds.contains(&home()));
         r.carry_out(&mut app);
+        let rev = app.home.rev;
         r.carry(&mut app, Cmd::Plugin(PluginCmd::Uninstall(id())));
-        app.cmds.clear();
-        while !app.cmds.contains(&home()) {
+        loop {
+            r.carry_out(&mut app);
+            // Only a read of Home takes the new one.
+            if app.home.rev != rev {
+                break;
+            }
             let m = rx.recv_timeout(nori_testdir::STUCK).expect("Home read again once it is removed");
             r.take(&mut app, m);
-            // As the loop does, but for Home's read, which is what is looked for.
-            for c in std::mem::take(&mut app.cmds) {
-                r.carry(&mut app, c);
-            }
         }
         r.session.take().unwrap().close();
     }
