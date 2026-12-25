@@ -2024,6 +2024,8 @@ if (!only || only.includes("historyswitch")) {
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
   const second = await addProfile();
+  // The pages read again once its index is filled, which would take a page answered here.
+  await indexed();
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
   const tracks = (await read({ kind: "album", id: album("Long Album", "Nori E2E") })).songs;
