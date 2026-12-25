@@ -324,6 +324,9 @@ if (embedded || !only || only.includes("jam")) {
   // Under Ask me first the guest waits outside, with nothing made up about who is in there, and its Home fills
   // by itself once the host lets it in.
   if (!embedded) {
+    // The queue shows who knocks itself; with it closed a note does.
+    if (await host.$("#side #queue")) await host.click("#bar [data-pane=queue]");
+    await host.waitForSelector("#side #queue", { hidden: true });
     const asking = await ask(host, "jam_open", true, true, false);
     await join(asking);
     await until(guest, () => document.querySelector("#jam-note") && document.querySelector(".library-wait"), null, 60000);

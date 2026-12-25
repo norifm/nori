@@ -69,6 +69,10 @@
   listenKeys();
   const lyricsInfo = () => import("./LyricsInfo.svelte");
   const shareSheet = () => import("./ShareSheet.svelte");
+  $effect(() => {
+    if (remote.callsShown) remote.callSeen();
+  });
+  const jamSheet = () => import("./JamSheet.svelte");
   // Fetched while the browser is idle after the first page, so nothing waits for them later.
   void drawn.then(() => {
     const all = () => [...Object.values(pages), nowPlaying, lyricsInfo].forEach((f) => void f());
@@ -99,7 +103,7 @@
   };
   // Escape closes the side sheet, unless a menu, a dialog or a field is there to take it first.
   const escaped = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.editingPlaylist || ui.lyricsInfo || ui.sharing) return;
+    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.editingPlaylist || ui.lyricsInfo || ui.sharing || ui.jam) return;
     if ((e.target as HTMLElement).closest?.("dialog, input, textarea, select, [contenteditable]")) return;
     ui.side = null;
   };
@@ -159,6 +163,7 @@
 {#if ui.full && playing}{#await nowPlaying() then m}<m.default />{/await}{/if}
 {#if ui.lyricsInfo}{#await lyricsInfo() then m}<m.default />{/await}{/if}
 {#if ui.sharing}{#await shareSheet() then m}<m.default />{/await}{/if}
+{#if ui.jam && (remote.jam?.hosting || remote.jam?.guest)}{#await jamSheet() then m}<m.default />{/await}{/if}
 {#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
