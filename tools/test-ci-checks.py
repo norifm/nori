@@ -3,12 +3,14 @@ from contextlib import chdir
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 import ci_checks
+from affected import affected, workspace
 from ci_checks import ALL, CLIENT_JOBS, changed_paths, plan, runner_jobs, select
 
 
@@ -142,6 +144,13 @@ class Checks(unittest.TestCase):
         for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
+
+    def test_the_web_image_leaves_out_only_crates_it_does_not_build(self):
+        dirs, users = workspace()
+        workflow = Path(__file__).parents[1].joinpath(".github/workflows/web.yml").read_text()
+        left_out = re.findall(r"- '!(crates/[^/]+/)\*\*'", workflow)
+        self.assertCountEqual(left_out, [path for path in dirs
+                                         if "nori-web" not in affected([path + "src/lib.rs"], dirs, users)])
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
