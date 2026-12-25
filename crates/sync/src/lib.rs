@@ -20,6 +20,7 @@ mod link;
 mod nearby;
 mod packed;
 mod pairing;
+mod parting;
 mod presence;
 mod profile;
 mod room;

@@ -278,7 +278,7 @@ fn a_device_alone_in_its_group_leaves_nobody() {
     let mut mac = Device::new(&hub, "MacBook", phone(), vec![navidrome("m", "https://mac.example")]);
     pair(&mut mac, &mut ipad, NOW);
     settle(&mut [&mut mac, &mut ipad], NOW);
-    ipad.act(|s, l| s.reset(l));
+    ipad.act(|s, l| s.reset(l, NOW));
     settle(&mut [&mut mac, &mut ipad], NOW + 1);
     let mut pixel = Device::new(&hub, "Pixel", phone(), vec![youtube("y")]);
     let confirm = pair(&mut pixel, &mut ipad, NOW + 2);
