@@ -22,7 +22,8 @@ ci_mtime = import_module("ci-mtime")
 
 def profiles(target):
     """The folders Cargo builds in, as `debug` or `wasm32-unknown-unknown/web`."""
-    found = {lock.parent for pattern in ("*/.cargo-*lock", "*/*/.cargo-*lock") for lock in target.glob(pattern)}
+    found = {lock.parent for pattern in ("*/.cargo-*lock", "*/*/.cargo-*lock") for lock in target.glob(pattern)
+             if not lock.relative_to(target).parts[0].startswith(".")}
     return sorted(found)
 
 
@@ -98,9 +99,12 @@ def move_paths(profile, other, root):
         when = record.stat().st_mtime_ns
         record.write_bytes(new + old[end:])
         ci_mtime.set_mtime(record, when)
-    # The program an integration test starts is compiled in, and Cargo doesn't look at it again.
+    # The program an integration test starts is compiled in, as is a package's folder where the code asks for it
+    # (CARGO_MANIFEST_DIR). Cargo doesn't look at either again.
     for listing in profile.glob("deps/*.d"):
-        if b"# env-dep:CARGO_BIN_EXE_" in listing.read_bytes():
+        compiled_in = [line for line in listing.read_bytes().splitlines() if line.startswith(b"# env-dep:")]
+        if any(line.startswith(b"# env-dep:CARGO_BIN_EXE_") or source in line.replace(build, b"") + b"/"
+               for line in compiled_in):
             for record in profile.glob(f".fingerprint/*-{listing.stem.rpartition('-')[2]}/dep-*"):
                 record.unlink()
 
@@ -113,6 +117,9 @@ def warm(root):
     """
     root = Path(root).resolve()
     target = root / "target"
+    # What a warm-up that was killed left. The queue lets one build at a time into a worktree.
+    for left in target.glob(".warming-*"):
+        subprocess.run(["rm", "-rf", str(left)], check=False)
     if "CARGO_TARGET_DIR" in os.environ or profiles(target):
         return None
     others = [Path(path).resolve() for path in worktrees(root)]

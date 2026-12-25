@@ -153,6 +153,22 @@ class WarmTarget(unittest.TestCase):
         self.assertEqual(self.build(), {"app"})
         self.assertEqual(self.app(), "mine")
 
+    def test_a_program_without_a_build_script_names_its_own_worktree(self):
+        self.write(self.first, "app/src/main.rs", 'fn main() { println!("{}", env!("CARGO_MANIFEST_DIR")); }')
+        self.commit_and_build()
+        warm_target.warm(self.second)
+        self.assertEqual(self.build(), {"app"})
+        self.assertEqual(self.app(), f"{self.second}/app")
+
+    def test_a_warm_up_that_was_killed_is_cleared(self):
+        left = self.second / "target/.warming-1"
+        warm_target.clone(self.first / "target", self.first.parent / "partial")
+        left.parent.mkdir()
+        (self.first.parent / "partial").rename(left)
+        self.assertEqual(warm_target.warm(self.second), self.first)
+        self.assertFalse(left.exists())
+        self.assertEqual(self.build(), set())
+
     def test_an_integration_test_starts_this_worktrees_program(self):
         self.write(self.first, "app/tests/start.rs",
                    '#[test] fn path() { println!("starts {}", env!("CARGO_BIN_EXE_app")); }')
