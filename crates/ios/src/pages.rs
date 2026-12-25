@@ -1342,7 +1342,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             }
             let rows = h.home_rows();
             let home = Mutex::new((Vec::new(), None));
-            h.read_home(rows.clone(), true, move |r| {
+            h.read_home(rows.clone(), true, false, move |r| {
                 let mut home = lock(&home);
                 let (mixes, shelves) = &mut *home;
                 match r {
