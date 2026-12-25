@@ -232,8 +232,8 @@ impl ByteSource for Audio {
     }
 
     /// Never while the profile is opened offline: no network ends that.
-    fn network_gone(&self) -> bool {
-        !self.offline && self.http.network_gone()
+    fn network_gone(&self, url: &str) -> bool {
+        !self.offline && self.http.network_gone(url)
     }
 
     /// The platform's HTTP fetches on its own events where nothing may block (the web).

@@ -375,8 +375,8 @@ impl ByteSource for CheckedStream {
         self.bytes.open_cancellable(url, key, from, cancel)
     }
 
-    fn network_gone(&self) -> bool {
-        self.bytes.network_gone()
+    fn network_gone(&self, url: &str) -> bool {
+        self.bytes.network_gone(url)
     }
 
     fn forget(&self, url: &str) -> bool {
@@ -456,8 +456,8 @@ impl ByteSource for Resolving {
         self.bytes.whole(url)
     }
 
-    fn network_gone(&self) -> bool {
-        self.bytes.network_gone()
+    fn network_gone(&self, url: &str) -> bool {
+        self.bytes.network_gone(url)
     }
 
     fn forget(&self, url: &str) -> bool {
@@ -704,6 +704,8 @@ struct Work {
     /// Those the network came back for and that have not answered since, each with its tries. One song of
     /// each is asked for until then.
     returning: HashMap<Option<String>, usize>,
+    /// Where each source was last asked for a song: what tells whether a network is missing for it.
+    asked_at: HashMap<Option<String>, String>,
     /// Songs at once, and whether the network was metered, as last started.
     slots: usize,
     metered: bool,
@@ -898,7 +900,7 @@ impl Downloader {
     /// waiting, or just called back, is so for the songs it was fetching then too.
     fn waits(&self, w: &Work, id: &ItemKey, failure: transfers::DownloadFailure) -> bool {
         use transfers::DownloadFailure as Failure;
-        matches!(failure, Failure::Network | Failure::Timeout) && (w.away.contains(&id.source) || w.returning.contains_key(&id.source) || self.bytes.network_gone())
+        matches!(failure, Failure::Network | Failure::Timeout) && (w.away.contains(&id.source) || w.returning.contains_key(&id.source) || w.asked_at.get(&id.source).is_some_and(|url| self.bytes.network_gone(url)))
     }
 
     /// Whether to ask for `id` again after `failure` (None: it came), once a moment passed: its source's
@@ -1016,6 +1018,7 @@ impl Downloader {
         let mut part = self.store.resume_download(&name, &format!("{}{}", quality.bit_rate, quality.format), folder.as_deref(), &parts).map_err(storage)?;
         let target = transfers::DownloadQuality::format_stored(quality.bit_rate, &quality.format);
         let url = self.client.download_target(id.clone(), quality).ok_or_else(|| (Failure::Other, "No download source is available for this song".into()))?.url;
+        self.work.lock().asked_at.insert(id.source.clone(), url.clone());
         core.download_record_target(id.clone(), target).map_err(|e| (Failure::Storage, e.to_string()))?;
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let size = |part: &std::path::Path| match std::fs::metadata(part) {

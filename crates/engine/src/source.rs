@@ -721,10 +721,10 @@ pub trait ByteSource: Send + Sync {
         false
     }
 
-    /// Whether the device has no network at all now, as against one server being out of reach: a download that
-    /// failed then waits for the network instead of failing. Asked of the system, nothing is sent. False where
+    /// Whether the device has no network at all now to reach `url`'s server by, as against that server being out
+    /// of reach: a download that failed then waits for the network instead of failing. Asked of the system, nothing is sent. False where
     /// the platform can't tell, or never says that the network came back.
-    fn network_gone(&self) -> bool {
+    fn network_gone(&self, _url: &str) -> bool {
         false
     }
 

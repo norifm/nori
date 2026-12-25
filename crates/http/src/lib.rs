@@ -561,15 +561,26 @@ fn network() -> nori_core::transport::Network {
 /// the route up: nothing is sent, and these addresses are for documentation, nobody's. A link-local address leads
 /// nowhere (macOS keeps such IPv6 routes to its own tunnels with every network off).
 fn has_route() -> bool {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
-    let out = |any: IpAddr, to: IpAddr| UdpSocket::bind((any, 0)).and_then(|s| s.connect((to, 9)).and_then(|()| s.local_addr())).ok().map(|from| from.ip());
-    let v4 = || out(Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(192, 0, 2, 1).into());
-    let v6 = || out(Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into());
-    let leads = |from: IpAddr| match from {
-        IpAddr::V4(a) => !a.is_link_local(),
-        IpAddr::V6(a) => !a.is_unicast_link_local(),
-    };
-    v4().is_some_and(leads) || v6().is_some_and(leads)
+    leads_to(Ipv4Addr::new(192, 0, 2, 1).into()) || leads_to(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into())
+}
+
+/// Whether the system knows a way to `to`, other than from a link-local address.
+fn leads_to(to: IpAddr) -> bool {
+    let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    match UdpSocket::bind((any, 0)).and_then(|s| s.connect((to, 9)).and_then(|()| s.local_addr())).map(|from| from.ip()) {
+        Ok(IpAddr::V4(from)) => !from.is_link_local(),
+        Ok(IpAddr::V6(from)) => !from.is_unicast_link_local(),
+        Err(_) => false,
+    }
+}
+
+/// Whether `url`'s server is this computer, or an address there is a way to now: one on a home network without
+/// internet needs no other network, so none coming back would bring it. Names are not looked up, which could
+/// take long with no network.
+fn near(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
+    let host = uri.host().unwrap_or_default().trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|to| to.is_loopback() || leads_to(to))
 }
 
 /// Refuses a hop to a Wi-Fi only profile's server on a metered network, as Android's interceptor does.
@@ -921,8 +932,8 @@ impl ByteSource for Http {
         self.open_under(cancel, url, from, Some(end))
     }
 
-    fn network_gone(&self) -> bool {
-        network() == nori_core::transport::Network::Offline || !has_route()
+    fn network_gone(&self, url: &str) -> bool {
+        !near(url) && (network() == nori_core::transport::Network::Offline || !has_route())
     }
 
     /// Radio stream with ICY metadata requested; also returns `icy-metaint` (audio bytes between metadata blocks).
@@ -961,6 +972,17 @@ mod tests {
         });
         assert_eq!(Http::new().open(&url, 0).err(), Some(OpenError::stream_response()));
         answer.join().unwrap();
+    }
+
+    /// A server on this computer needs no network: a song of it that failed did not fail for want of one.
+    #[test]
+    fn a_server_on_this_computer_never_waits_for_a_network() {
+        for url in ["http://127.0.0.1:4533/rest/stream?id=1", "http://localhost:4533/", "http://LOCALHOST/", "http://[::1]:4533/"] {
+            assert!(near(url) && !Http::new().network_gone(url), "{url}");
+        }
+        for url in ["http://music.example/", "", "nori:song"] {
+            assert!(!near(url), "{url}: not told without looking its name up");
+        }
     }
 
     /// A server that answers a page's head and then stalls: the request fails on its stall wait, as

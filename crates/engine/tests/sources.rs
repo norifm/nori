@@ -465,7 +465,7 @@ impl ByteSource for Roaming {
         Ok(Body { start: from, len: Some(ROAMING_LEN as u64), reader: Box::new(c) })
     }
 
-    fn network_gone(&self) -> bool {
+    fn network_gone(&self, _url: &str) -> bool {
         self.gone.load(std::sync::atomic::Ordering::SeqCst)
     }
 }

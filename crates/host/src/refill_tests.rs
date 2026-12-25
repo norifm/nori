@@ -586,7 +586,7 @@ impl ByteSource for Roaming {
         if self.gone() { Err("no route to host".into()) } else { self.0.open(url, from) }
     }
 
-    fn network_gone(&self) -> bool {
+    fn network_gone(&self, _url: &str) -> bool {
         self.gone()
     }
 }
