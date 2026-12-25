@@ -80,6 +80,8 @@ class Ui {
   prompt = $state.raw<{ title: string; value: string; done: (v: string | null) => void } | null>(null);
   /** A question before something that cannot be undone (deleting a playlist). */
   confirming = $state.raw<{ title: string; line: string; action: string; other?: string; done: (answer: boolean | "other") => void } | null>(null);
+  /** What of the jam stands over the page: its invite, or who is in it and its settings. */
+  jam = $state<"invite" | "jam" | null>(null);
   /** Joining someone's jam: the sheet asking for its link. */
   joining = $state(false);
   editingPlaylist = $state.raw<{ playlist: PlaylistAt; head: Head } | null>(null);
@@ -265,6 +267,7 @@ class Ui {
     this.picking = null;
     this.editingPlaylist = null;
     this.sharing = null;
+    this.jam = null;
   }
 
   /** Shows `pane`: on a wide screen in the full player when it is open, else in the side sheet (closed
