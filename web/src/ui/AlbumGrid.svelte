@@ -22,7 +22,7 @@
   import { Near } from "./near.svelte";
   import Reads from "./Reads.svelte";
 
-  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head, onlisted }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet; onlisted?: () => void } = $props();
+  let { sort, reversed = false, favorites = false, filter = "", metaFilter = {}, scope, top, head }: { sort: string; reversed?: boolean; favorites?: boolean; filter?: string; metaFilter?: LibraryFilter; scope?: LibraryFilter; top: string; head?: Snippet } = $props();
   /** This grid's pages, as the core reads them (`album_page`): `first` from the top again; null when none is to be read. */
   const list = ++grids;
   const metaJson = $derived(filterEmpty(metaFilter) ? "" : JSON.stringify(metaFilter));
@@ -32,9 +32,6 @@
   // The page's name for a check: it does not change while the grid is shown.
   // svelte-ignore state_referenced_locally
   const first = reading(top, () => top, (_, shown: (part: GridPage) => void) => page(true, shown));
-  $effect(() => {
-    if (first.data) onlisted?.();
-  });
   // As a page's own failure: tried again once the browser is back online.
   $effect(() => {
     if (!first.error) return;

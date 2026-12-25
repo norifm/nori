@@ -8,12 +8,13 @@
   // in the core; a scope's come whole, so Find and a click's queue have every one.
   import type { Snippet } from "svelte";
   import { ask, read } from "../rpc";
+  import { filterChoices } from "../state/filterChoices.svelte";
   import { found } from "../state/find.svelte";
   import { library } from "../state/library.svelte";
   import { paged } from "../state/paged.svelte";
   import { player } from "../state/player.svelte";
   import { keepPart, keptPart } from "../state/route.svelte";
-  import type { LibraryFacets, LibraryFilter, Song } from "../state/types";
+  import type { LibraryFilter, Song } from "../state/types";
   import { W } from "../words";
   import Empty from "../ui/Empty.svelte";
   import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
@@ -30,19 +31,17 @@
   const left = keptPart<{ favorites: boolean; metaFilter: LibraryFilter }>("filter");
   let favorites = $state(left?.favorites ?? false);
   let metaFilter = $state<LibraryFilter>(left?.metaFilter ?? {});
-  let facets = $state<LibraryFacets | null>(null);
-  let filterOpen = $state(false);
+  const choices = filterChoices(false, () => scope);
   void Promise.all([ask<string>("song_sorts"), ask<string>("song_sort")]).then(([all, kept]) => {
     sorts = JSON.parse(all);
     sort = JSON.parse(kept);
   });
-  // The filter is the profile's: another opened, it goes and its choices are read again.
+  // The filter is the profile's: another opened, it goes.
   let of = library.opened;
   $effect.pre(() => {
     if (library.opened === of) return;
     of = library.opened;
     metaFilter = {};
-    facets = null;
   });
   $effect(() => keepPart("filter", { favorites, metaFilter: $state.snapshot(metaFilter) }));
   const chips = $derived(filterChips(metaFilter));
@@ -65,17 +64,6 @@
     const p = await read<{ songs: Song[]; exhausted: boolean }>({ ...list, offset: from });
     return { rows: p.songs ?? [], next: p.exhausted ? null : from + p.songs.length };
   });
-  // What the Filter offers takes looking through the whole index: after the list, which waits for nothing else.
-  const due = $derived(!!page.rows || filterOpen);
-  $effect(() => {
-    void library.opened;
-    if (!due || facets) return;
-    let gone = false;
-    void ask<string>("library_facets", false, scope && JSON.stringify(scope)).then((f) => !gone && (facets = JSON.parse(f)), () => {});
-    return () => {
-      gone = true;
-    };
-  });
   /** What is listed narrows with each letter, before the core's answer and where it has no index to ask. */
   const kept = found(() => page.rows ?? [], (s) => [s.title, s.artist, s.album], () => find);
   /** None listed are none there: the answer to these words is in, whole. */
@@ -90,7 +78,7 @@
   {#if sort}
     <div class="bar list-bar">
       <SortButton name={sort.name} way={sort.way} orders={sorts} labels={W.songSorts} {choose} />
-      <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} onclick={() => (filterOpen = true)}>
+      <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} aria-busy={choices.waiting} onpointerdown={choices.read} onclick={() => void choices.show()}>
         <Icon name="filter-list" />{W.filter}
       </button>
       {#if !scope}
@@ -112,7 +100,7 @@
   {/if}
   {#if kept.rows.length}<SongList songs={kept.rows} kind="Songs" />{:else if none && filtered}<Empty icon="filter-list" title={W.nothingMatchesFilter} {find} />{:else if none}<Empty icon="music-note" title={W.none.Songs} line={W.noneYet} {find} />{/if}
   <ReadOn list={page} />
-  {#if filterOpen}
-    <FilterDialog albums={false} facets={facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={() => (filterOpen = false)} />
+  {#if choices.open}
+    <FilterDialog albums={false} facets={choices.facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={choices.close} />
   {/if}
 </Page>
