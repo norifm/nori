@@ -657,14 +657,12 @@ impl Runner {
             PluginCmd::Uninstall(id) => {
                 app.settings.plugin_gone(&id);
                 // It waits for an install under way, so off the screen's thread.
-                nori_host::spawn("nori-plugin-remove", move || host.uninstall(id));
+                nori_host::spawn("nori-plugin-remove", move || {
+                    host.uninstall(id);
+                    let _ = tx.send(Msg::PluginsChanged);
+                });
             }
-            PluginCmd::Set(id, row, v) => {
-                if host.set(id, row, v) {
-                    app.home.shelves = crate::app::Load::Idle;
-                    app.home.sel = Default::default();
-                }
-            }
+            PluginCmd::Set(id, row, v) => _ = host.set(id, row, v),
             PluginCmd::Act(id, row) => host.act(id, row),
             PluginCmd::CastTo(target) => host.cast_to(target),
             PluginCmd::EndCast => {
@@ -736,6 +734,9 @@ impl Runner {
         let host = &plugged.host;
         let lang = crate::i18n_gen::language();
         let mut cards = host.cards(lang.into());
+        if self.session.is_some() && host.home_rev() != app.home.rev {
+            app.home_moved();
+        }
         let own = &mut app.settings.own;
         // What was installed since the repos were asked shows as installed.
         if let crate::settings_view::Shelf::Read(offers) = &mut own.shelf {
@@ -1655,7 +1656,12 @@ impl Runner {
         }
         let Some(s) = &self.session else { return };
         match c {
-            Cmd::Load(req) => s.load(req),
+            Cmd::Load(req) => {
+                if req == crate::backend::Req::Home {
+                    app.home.rev = self.root.plugins().host.home_rev();
+                }
+                s.load(req)
+            }
             Cmd::Play { songs, start, shuffle, from } => s.play(songs, start, shuffle, from),
             Cmd::PlayFetch(what, shuffle) => s.play_later(what, shuffle),
             Cmd::Enqueue(songs, next) => s.enqueue(songs, next),
@@ -1975,7 +1981,7 @@ impl Runner {
             Cmd::SearchTyped(text) => {
                 // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
                 if let Some(v) = s.search_typed_soon(&text) {
-                    app.search.view = Some(v);
+                    app.search.show(v);
                 }
             }
             Cmd::SearchServer(q) => {
@@ -1984,8 +1990,7 @@ impl Runner {
             Cmd::SearchMore(kind) => s.search_more(kind),
             Cmd::SearchUsed => s.search_used(),
             Cmd::SearchPick(kind) => {
-                app.search.view = Some(s.search_pick(kind));
-                app.search.settle(true);
+                app.search.show(s.search_pick(kind));
             }
             Cmd::ClearHistory => {
                 if let Err(e) = s.core.history_clear() {
@@ -2377,6 +2382,46 @@ mod tests {
         assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
         answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Home, _)));
         dump("member-change-home", &draw(&mut app, 140, 40));
+        r.session.take().unwrap().close();
+    }
+
+    /// A plugin with shelves turned off or on, or removed on a thread of its own, has Home read again: at once
+    /// where it is in view, else as it next is, and not again while nothing more changes.
+    #[test]
+    fn home_is_read_again_as_a_plugins_shelves_come_and_go() {
+        use crate::app::{Load, PluginCmd};
+        let dir = nori_testdir::TempDir::new("cli-runner-shelves");
+        let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann")]);
+        let home = || Cmd::Load(crate::backend::Req::Home);
+        let host = r.root.plugins().host.clone();
+        host.install(&nori_plugins::testing::fixture("companion")).unwrap();
+        let id = || nori_plugins::testing::FIXTURE.to_string();
+        r.carry(&mut app, home());
+        app.cmds.clear();
+        r.carry(&mut app, Cmd::Plugin(PluginCmd::Read));
+        assert!(!app.cmds.contains(&home()), "nothing changed");
+        r.carry(&mut app, Cmd::Plugin(PluginCmd::Turn(id(), false)));
+        assert_eq!(app.cmds.iter().filter(|c| **c == home()).count(), 1, "in view: {:?}", app.cmds);
+        r.carry_out(&mut app);
+
+        app.go(View::Settings);
+        r.carry_out(&mut app);
+        app.home.shelves = Load::Ready(Vec::new());
+        r.carry(&mut app, Cmd::Plugin(PluginCmd::Turn(id(), true)));
+        assert!(matches!(app.home.shelves, Load::Idle) && !app.cmds.contains(&home()), "read as it next shows");
+        app.go(View::Home);
+        assert!(app.cmds.contains(&home()));
+        r.carry_out(&mut app);
+        r.carry(&mut app, Cmd::Plugin(PluginCmd::Uninstall(id())));
+        app.cmds.clear();
+        while !app.cmds.contains(&home()) {
+            let m = rx.recv_timeout(nori_testdir::STUCK).expect("Home read again once it is removed");
+            r.take(&mut app, m);
+            // As the loop does, but for Home's read, which is what is looked for.
+            for c in std::mem::take(&mut app.cmds) {
+                r.carry(&mut app, c);
+            }
+        }
         r.session.take().unwrap().close();
     }
 
