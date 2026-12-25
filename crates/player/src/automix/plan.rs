@@ -1271,9 +1271,11 @@ fn let_go_slowly(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, r
 /// the bass it comes down over its last bars instead, every word still heard.
 fn ease_out(p: &mut TransitionPlan, a: &TrackAnalysis) {
     let Some(swap) = p.bass_swap.filter(|_| p.out_tail.is_none() && p.roll.is_none() && p.brake.is_none()) else { return };
-    let (bar, end) = (bar_ms(a), p.out_fade_end_ms);
-    let from = (swap.at_ms + swap.len_ms).max(end - (LET_GO_BARS.1 * bar) as i64).max(p.in_heard_ms());
-    if ((end - p.out_fade_start_ms) as f64) < DJ_FALL_BARS * bar && (end - from) as f64 >= DJ_FALL_BARS * bar {
+    let end = p.out_fade_end_ms;
+    let bars = |n: f64| (n * bar_ms(a)) as i64;
+    let from = (swap.at_ms + swap.len_ms).max(end - bars(DJ_FALL_BARS)).max(p.in_heard_ms());
+    // Where it has a bar or two left after its last word it goes down over those.
+    if end - from >= bars(LET_GO_BARS.0) && end - p.out_fade_start_ms < bars(LET_GO_BARS.0) {
         p.out_tail = Some(Tail { db: LAST_WORDS_DB, end_ms: end });
         (p.out_fade_start_ms, p.out_fade_end_ms) = (from, end - MIN_FADE_MS);
     }
@@ -7882,15 +7884,19 @@ mod tests {
     #[test]
     fn a_song_that_sings_to_its_end_comes_down_before_it() {
         let edge = |note: usize| Some(Edge { levels: vec![24; Edge::LEVELS], bass_percent: vec![50; Edge::LEVELS], harmony: (0..12).map(|n| f32::from(u8::from(n == note))).collect(), ..Edge::default() });
-        let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, tail: edge(0), ..track(120.0) });
-        let b = profiled(TrackAnalysis { vocal_start_ms: 40_000, vocal_end_ms: 200_000, intro_end_ms: 120 + 8 * 2_000, head: edge(6), ..track(120.0) }, band);
-        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
-        assert!(p.kind.beat_matched(), "{}", p.reason);
-        let gains = super::super::mixer::deck_gains(&p);
-        let last = p.wall_of_out_heard((a.vocal_end_ms - 300 - p.out_start_ms) as f64);
-        let db = 20.0 * gains(last).0.log10();
-        assert!((-13.0..=-3.0).contains(&db), "{db:.1} dB at its last word: {p:?}");
-        assert!(20.0 * gains(last - 7_500.0).0.log10() >= -1.0, "{p:?}");
+        // Few songs have bars of whole milliseconds.
+        for bpm in [120.0, 121.3] {
+            let bar = 240_000.0 / bpm;
+            let a = sung_bars(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, tail: edge(0), ..track(bpm) });
+            let b = profiled(TrackAnalysis { vocal_start_ms: 40_000, vocal_end_ms: 200_000, intro_end_ms: 120 + (8.0 * bar) as i64, head: edge(6), ..track(bpm) }, band);
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched(), "{}", p.reason);
+            let gains = super::super::mixer::deck_gains(&p);
+            let last = p.wall_of_out_heard((a.vocal_end_ms - 300 - p.out_start_ms) as f64);
+            let db = 20.0 * gains(last).0.log10();
+            assert!((-13.0..=-3.0).contains(&db), "{db:.1} dB at its last word at {bpm} BPM: {p:?}");
+            assert!(20.0 * gains(last - 3.75 * bar).0.log10() >= -1.0, "{p:?}");
+        }
     }
 
     /// Two voices about as loud as each other are heard as a clash: a DJ's mix over a singer who goes on to the end is one
