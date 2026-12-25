@@ -43,6 +43,10 @@
       "one": "%d folder",
       "other": "%d folders"
     },
+    "jam_people": {
+      "one": "%1$d person",
+      "other": "%1$d people"
+    },
     "playlist_has_all": {
       "one": "Has it",
       "other": "Has all %d"
@@ -1225,6 +1229,7 @@
     "In a private browser window, sign in to %1$s.": "In a private browser window, sign in to %1$s.",
     "In a private browser window, sign in to {service}.": "In a private browser window, sign in to {service}.",
     "In nori": "In nori",
+    "In the Jam": "In the Jam",
     "In the full player": "In the full player",
     "In the full player: the next panel, playing, queue, lyrics, devices": "In the full player: the next panel, playing, queue, lyrics, devices",
     "In the plugin browser, search the plugins": "In the plugin browser, search the plugins",
@@ -1589,7 +1594,6 @@
     "No nori yet? Get it at %1$s.": "No nori yet? Get it at %1$s.",
     "No one has joined yet": "No one has joined yet",
     "No one has joined yet.": "No one has joined yet.",
-    "No one has joined yet. Invite people with the link or the code.": "No one has joined yet. Invite people with the link or the code.",
     "No one yet": "No one yet",
     "No other device of yours is on.": "No other device of yours is on.",
     "No playlists": "No playlists",
@@ -2480,7 +2484,6 @@
     "These aren’t a signed-in session’s cookies. Copy them while signed in.": "These aren’t a signed-in session’s cookies. Copy them while signed in.",
     "These cookies weren’t accepted. Sign in again in a private window and copy them anew.": "These cookies weren’t accepted. Sign in again in a private window and copy them anew.",
     "These files are on another device. Open nori there.": "These files are on another device. Open nori there.",
-    "They hear the music on their own phones, in step with this computer": "They hear the music on their own phones, in step with this computer",
     "They no longer play offline.": "They no longer play offline.",
     "They take about %1$@, more than the %2$@ free on this phone.": "They take about %1$@, more than the %2$@ free on this phone.",
     "They take about %1$@; this phone has %2$@ free.": "They take about %1$@; this phone has %2$@ free.",
