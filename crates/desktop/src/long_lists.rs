@@ -8,7 +8,7 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::tests::testing_window;
-use crate::{AppWindow, Card, PageLayout, SongRow, View};
+use crate::{AppWindow, Card, FolderNode, PageLayout, SongRow, View};
 
 /// Milliseconds `f` takes.
 fn ms(f: impl FnOnce()) -> f64 {
@@ -45,7 +45,7 @@ fn frame(ui: &AppWindow) {
 fn long_lists() {
     let sizes: Vec<usize> = std::env::var("NORI_SCALE").map_or(vec![100, 1000, 10_000], |s| s.split(',').map(|n| n.parse().unwrap()).collect());
     type Show = fn(&AppWindow, usize);
-    let lists: [(&str, Show); 6] = [
+    let lists: [(&str, Show); 9] = [
         ("playlist", |ui, n| {
             ui.set_page_kind(PageLayout::List);
             ui.set_page_songs(songs(n));
@@ -63,6 +63,22 @@ fn long_lists() {
             ui.set_folder_chosen("f".into());
             ui.set_folder_songs(songs(n));
             ui.set_view(View::Folders);
+        }),
+        ("tree", |ui, n| {
+            let node = |i: usize| FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), has_children: true, ..Default::default() };
+            ui.set_folder_tree(ModelRc::new(VecModel::from((0..n).map(node).collect::<Vec<_>>())));
+            ui.set_view(View::Folders);
+        }),
+        ("subfolders", |ui, n| {
+            ui.set_folder_tree(ModelRc::default());
+            ui.set_folder_songs(ModelRc::default());
+            ui.set_folder_chosen("f".into());
+            ui.set_folder_children(cards(n));
+            ui.set_view(View::Folders);
+        }),
+        ("genres", |ui, n| {
+            ui.set_genres(cards(n));
+            ui.set_view(View::Genres);
         }),
         ("songs", |ui, n| {
             ui.set_songs(songs(n));
@@ -86,7 +102,8 @@ fn long_lists() {
             });
             (0..60).for_each(|_| frame(&ui));
             let still = ms(|| (0..20).for_each(|_| frame(&ui))) / 20.0;
-            let position = slint::LogicalPosition::new(700.0, 500.0);
+            // The tree is the pane at the left.
+            let position = slint::LogicalPosition::new(if name == "tree" { 200.0 } else { 700.0 }, 500.0);
             ui.window().dispatch_event(WindowEvent::PointerMoved { position });
             let scrolled = ms(|| {
                 for _ in 0..60 {

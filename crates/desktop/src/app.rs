@@ -21518,6 +21518,66 @@ pub(crate) mod tests {
         assert_eq!(middle(&ui, &name), before, "{name} stays where it was once closed");
     }
 
+    /// Folders, a folder's folders and genres make the rows in sight alone, however long they are. The keys still
+    /// reach a row far out of sight and open its menu there, and a row drawn where another was is not lit by the
+    /// pointer resting where that one stood.
+    #[test]
+    fn long_folder_and_genre_lists_draw_only_the_rows_in_sight() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::Key;
+        const ROWS: usize = 500;
+        let ui = shown_window(1280.0, 820.0);
+        page_shortcuts(&ui);
+        let named = |what: &'static str| cards((0..ROWS).map(move |i| Card { id: format!("{what}{i}").into(), title: format!("{what} {i}").into(), ..Default::default() }));
+        let node = |i: usize| FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), has_children: true, ..Default::default() };
+        ui.set_folder_tree(ModelRc::new(VecModel::from((0..ROWS).map(node).collect::<Vec<_>>())));
+        ui.set_folder_chosen("f0".into());
+        ui.set_folder_children(named("Sub"));
+        ui.set_genres(named("Genre"));
+        let menus: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = menus.clone();
+        ui.global::<crate::Go>().on_card_menu(move |card, _, _, _| heard.borrow_mut().push(card.title.into()));
+        ui.show().unwrap();
+        let pick = ui.global::<crate::KeyPick>();
+        let point = |x, y| ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        for (view, section, line, x, last) in [
+            (View::Folders, 0, "FolderTreeLine", 200.0, "Folder 499"),
+            (View::Folders, 1, "FolderSubLine", 800.0, "Sub 499"),
+            (View::Genres, 0, "PlainLine", 800.0, "Genre 499"),
+        ] {
+            ui.set_view(view);
+            pick.set_section(section);
+            pick.set_at(0);
+            settled(&ui);
+            for y in [400.0, 430.0, 460.0] {
+                pick.set_at(0);
+                settled(&ui);
+                point(x, y);
+                settled(&ui);
+                chord(&ui, &[], Key::End);
+                let resting = settled(&ui);
+                let picked: Vec<_> = ElementHandle::find_by_element_type_name(&ui, line).filter(|e| e.accessible_item_selected() == Some(true)).collect();
+                assert_eq!(picked.len(), 1, "{line}: End draws the last row");
+                let (top, foot) = (picked[0].absolute_position().y, picked[0].absolute_position().y + picked[0].size().height);
+                assert!(top >= 0.0 && foot <= 820.0, "{last} in the window: {top}..{foot}");
+                // Down the rows' ends, clear of their words and the scroll bar.
+                let end = (picked[0].absolute_position().x + picked[0].size().width) as u32 - if line == "FolderTreeLine" { 16 } else { 4 };
+                let washes = |shot: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| (0..shot.height()).map(|y| shot.as_slice()[(y * shot.width() + end) as usize]).collect::<Vec<_>>();
+                point(1.0, 1.0);
+                assert!(washes(&resting) == washes(&settled(&ui)), "{line}: no row lit by a pointer resting at {y}");
+            }
+            let made = ElementHandle::find_by_element_type_name(&ui, line).count();
+            assert!(made < 60, "{made} of {ROWS} {line} made");
+            // Scrolled away from, the row chosen has no element.
+            point(x, 400.0);
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(x, 400.0), delta_x: 0.0, delta_y: 9000.0 });
+            settled(&ui);
+            chord(&ui, &[], "m");
+            settled(&ui);
+            assert_eq!(menus.borrow_mut().drain(..).collect::<Vec<_>>(), [last], "{line}: the menu of the row chosen");
+        }
+    }
+
     /// The tree's rows change between the ends they share: rows come and go in the middle, at either end,
     /// or all at once, and what is left is the new list.
     #[test]
