@@ -286,9 +286,6 @@ fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     if !have.iter().any(|h| h == "partial_folder") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN partial_folder TEXT;")?;
     }
-    if !have.iter().any(|h| h == "file_owner") {
-        c.execute_batch("ALTER TABLE downloads ADD COLUMN file_owner TEXT;")?;
-    }
     if !have.iter().any(|h| h == "dl_quality") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN dl_quality TEXT;")?;
     }
@@ -605,6 +602,21 @@ pub fn db_forget_server(db_path: String, server: String) -> nori_model::Result<(
 const FORGET_BATCH: i64 = if cfg!(test) { 1 } else { 1_000 };
 #[cfg(not(target_arch = "wasm32"))]
 const FORGET_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// A profile with local data must remain accessible under its original ID after a sync merge.
+/// The settings connection can be open before the first library created the per-profile tables.
+pub fn has_profile_data(c: &Connection, server: &str) -> rusqlite::Result<bool> {
+    let mut tables = c.prepare_cached("SELECT name FROM sqlite_master WHERE type='table'")?;
+    for name in tables.query_map([], |row| row.get::<_, String>(0))? {
+        let name = name?;
+        if SERVER_TABLES.contains(&name.as_str()) && c.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {name} WHERE server=?1)"), [server], |row| row.get(0),
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// Deletes all rows of `server`.
 pub fn forget_server(c: &Connection, server: &str) -> rusqlite::Result<()> {
@@ -1248,7 +1260,9 @@ mod tests {
         assert!(search(&def, "bones", 10).unwrap().songs.is_empty());
         assert_eq!(search(&x1, "bones", 10).unwrap().songs[0].id, "b1");
 
+        assert!(has_profile_data(&open_app(&path).unwrap(), "x1").unwrap());
         forget_server(&def, "x1").unwrap();
+        assert!(!has_profile_data(&open_app(&path).unwrap(), "x1").unwrap());
         assert!(search(&x1, "bones", 10).unwrap().songs.is_empty());
         assert_eq!(search(&def, "airbag", 10).unwrap().songs.len(), 1);
         drop((def, x1));

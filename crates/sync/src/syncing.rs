@@ -167,21 +167,12 @@ enum ToRemote {
     Elsewhere,
 }
 
-/// A local ID that became another. Its files and history still belong to the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct ProfileMerge {
-    pub from: String,
-    pub into: String,
-}
-
 /// What a change sync brought means for the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ProfilesSynced {
     /// Profiles removed here: their rows in the database go, as on removing one by hand.
     pub removed: Vec<String>,
-    pub merged: Vec<ProfileMerge>,
     pub active: ActiveProfile,
 }
 
@@ -199,34 +190,23 @@ pub enum ActiveProfile {
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
 /// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place.
 pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
-    // Resolve chains before telling the client which database rows to move. Even a missing
-    // destination is no permission to delete the original downloads.
-    let successor = |id: &str| replaced.iter().fold(id.to_string(), |id, (drop, keep)| if *drop == id { keep.clone() } else { id });
-    let mut removed = Vec::new();
-    let mut merged = Vec::new();
-    for old in prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)) {
-        if replaced.iter().any(|(id, _)| id == &old.id) {
-            let into = successor(&old.id);
-            if servers.iter().any(|s| s.id == into) {
-                merged.push(ProfileMerge { from: old.id.clone(), into });
-            }
-        } else {
-            removed.push(old.id.clone());
-        }
-    }
-    let in_use = successor(&prefs.active_server_id);
-    let kept = servers.iter().any(|s| s.id == in_use);
-    let active_server_id = if kept { in_use } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
+    // Only a deletion authorizes clients to erase rows and files.
+    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)
+        && !replaced.iter().any(|(old, _)| old == &s.id)).map(|s| s.id.clone()).collect();
+    // The profile in use, or what several merges in a row made of it.
+    let in_use = replaced.iter().fold(&prefs.active_server_id, |id, (dropped, kept)| if dropped == id { kept } else { id });
+    let kept = servers.iter().any(|s| s.id == *in_use);
+    let active_server_id = if kept { in_use.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
     let after = StoredPrefs { servers, active_server_id, ..prefs.clone() };
     // An open group also holds its members' connections, including their sign-ins.
-    let unchanged = |id: &String| !merged.iter().any(|m| &m.into == id) && prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
+    let unchanged = |id: &String| prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
     let active = match (prefs.active_server(), after.active_server()) {
-        (Some(b), Some(a)) if b == a && unchanged(&a.id) && (!a.is_group() || a.members.iter().all(unchanged)) => ActiveProfile::Same,
+        (Some(b), Some(a)) if b == a && (!a.is_group() || a.members.iter().all(unchanged)) => ActiveProfile::Same,
         (Some(b), Some(a)) if b.id == a.id => ActiveProfile::Edited,
         (None, None) => ActiveProfile::Same,
         _ => ActiveProfile::Switched,
     };
-    (after, ProfilesSynced { removed, merged, active })
+    (after, ProfilesSynced { removed, active })
 }
 
 /// Whether what was typed for the user's own sync server reads: its address, and its auth key. What doesn't
@@ -980,7 +960,7 @@ impl Syncing {
             if switched { StoredPrefs { active_server_id: local.clone(), ..p.clone() } } else { p.clone() }
         });
         if switched {
-            tells.push(Tell::Profiles(ProfilesSynced { removed: Vec::new(), merged: Vec::new(), active: ActiveProfile::Switched }));
+            tells.push(Tell::Profiles(ProfilesSynced { removed: Vec::new(), active: ActiveProfile::Switched }));
         }
     }
 

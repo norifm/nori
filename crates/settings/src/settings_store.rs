@@ -733,6 +733,13 @@ impl Settings {
         self.kept.read().as_ref()?.app_value(key)
     }
 
+    /// A merge can discard an empty duplicate. If the database cannot answer, keep the profile.
+    pub fn has_profile_data(&self, id: &str) -> bool {
+        let Some(db) = self.app_db() else { return true };
+        let connection = db.lock();
+        db::has_profile_data(&connection, &crate::settings::server_db_id(id)).unwrap_or(true)
+    }
+
     /// The app database the settings were opened from, for other app-wide tables; None before it is open.
     pub fn app_db(&self) -> Option<Arc<Mutex<Connection>>> {
         self.kept.read().as_ref().map(|k| k.db.clone())
