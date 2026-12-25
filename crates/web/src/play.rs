@@ -209,15 +209,16 @@ impl DisplayedQueue {
         self.since.map(|at| (at, self.shown)).or(self.sent)
     }
 
-    /// The rows for a page that got its own from request `held`: all of them, or from those it holds how many
-    /// it keeps at the start and at the end, the rows between and each row's list index:
-    /// `{ start, end, rows, order }`.
+    /// The rows for a page that got its own from request `held`: all of them; `{ places }`, where each stood
+    /// among those it holds, when only their order changed; or from those it holds how many it keeps at the
+    /// start and at the end, the rows between and each row's list index: `{ start, end, rows, order }`.
     fn rows_for(&self, core: &nori_core::Core, held: Option<u32>) -> Value {
         let all = self.shown.rows.order.len();
-        let (start, end) = match &self.sent {
-            Some((at, sent)) if held.is_some_and(|held| held >= *at) => self.shown.rows_shared(sent),
-            _ => (0, 0),
-        };
+        let sent = self.sent.as_ref().filter(|(at, _)| held.is_some_and(|held| held >= *at)).map(|(_, sent)| sent);
+        if let Some(places) = sent.and_then(|sent| self.shown.rows_moved(sent)) {
+            return json!({ "places": places });
+        }
+        let (start, end) = sent.map_or((0, 0), |sent| self.shown.rows_shared(sent));
         let rows = self.rows(core, start..all - end);
         if start + end == 0 {
             return rows;
