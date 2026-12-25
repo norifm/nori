@@ -192,10 +192,10 @@
 "AutoEQ for headphones" = "AutoEQ para auriculares";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ no tiene curva para ese, así que desde ahora no sale en la lista.";
 "AutoEQ list updates" = "Actualizar la lista de AutoEQ";
+"AutoMix" = "AutoMix";
+"AutoMix mixes songs best once they're analyzed." = "AutoMix mezcla mejor las canciones ya analizadas.";
+"AutoMix's analysis changed in this update." = "El análisis de AutoMix cambió en esta actualización.";
 "Automatic" = "Automático";
-"Automix" = "Automix";
-"Automix mixes songs best once they're analyzed." = "Automix mezcla mejor las canciones ya analizadas.";
-"Automix's analysis changed in this update." = "El análisis de Automix cambió en esta actualización.";
 "Autoplay" = "Repr. automática";
 "Autumn" = "Otoño";
 "BPM" = "BPM";

@@ -35,7 +35,7 @@
     <string name="settings_section_queue">Kolejka</string>
     <string name="settings_held_by_dac">Wyłączone w trybie bit-perfect.</string>
     <string name="settings_crossfade">Przenikanie</string>
-    <string name="settings_automix">Automix</string>
+    <string name="settings_automix">AutoMix</string>
     <string name="settings_automix_smooth">Płynnie</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Zużywa więcej baterii podczas analizy utworów</string>
@@ -458,8 +458,8 @@
         <item quantity="many">Przeanalizować %d pobranych utworów?</item>
         <item quantity="other">Przeanalizować %d pobranego utworu?</item>
     </plurals>
-    <string name="analysis_offer_turned_on">Automix miksuje najlepiej po analizie utworów. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.</string>
-    <string name="analysis_offer_changed">Analiza Automix zmieniła się w tej aktualizacji. Inaczej każdy utwór zostanie przeanalizowany ponownie przy odtwarzaniu.</string>
+    <string name="analysis_offer_turned_on">AutoMix miksuje najlepiej po analizie utworów. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.</string>
+    <string name="analysis_offer_changed">Analiza AutoMix zmieniła się w tej aktualizacji. Inaczej każdy utwór zostanie przeanalizowany ponownie przy odtwarzaniu.</string>
     <string name="analysis_offer_time">Czas</string>
     <string name="analysis_offer_under_a_minute">Poniżej minuty</string>
     <string name="analysis_offer_minutes">Około %1$d min</string>

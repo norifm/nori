@@ -50,7 +50,7 @@
     <string name="settings_section_queue">Queue</string>
     <string name="settings_held_by_dac">Off in bit-perfect mode.</string>
     <string name="settings_crossfade">Crossfade</string>
-    <string name="settings_automix">Automix</string>
+    <string name="settings_automix">AutoMix</string>
     <string name="settings_automix_smooth">Smooth</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">Uses more battery while songs are measured</string>
@@ -493,13 +493,13 @@
     <string name="download_mobile_title">Download on mobile data?</string>
     <string name="download_mobile_text">You’re not on Wi-Fi. The songs will download over mobile data now.</string>
     <string name="download_mobile_yes">Download</string>
-    <!-- Downloaded songs offered an analysis, when Automix is turned on or an update changed it. -->
+    <!-- Downloaded songs offered an analysis, when AutoMix is turned on or an update changed it. -->
     <plurals name="analysis_offer_title">
         <item quantity="one">Analyze %d downloaded song?</item>
         <item quantity="other">Analyze %d downloaded songs?</item>
     </plurals>
-    <string name="analysis_offer_turned_on">Automix mixes songs best once they\'re analyzed. Otherwise each is analyzed when it plays.</string>
-    <string name="analysis_offer_changed">Automix\'s analysis changed in this update. Otherwise each is analyzed again when it plays.</string>
+    <string name="analysis_offer_turned_on">AutoMix mixes songs best once they\'re analyzed. Otherwise each is analyzed when it plays.</string>
+    <string name="analysis_offer_changed">AutoMix\'s analysis changed in this update. Otherwise each is analyzed again when it plays.</string>
     <string name="analysis_offer_time">Time</string>
     <string name="analysis_offer_under_a_minute">Under a minute</string>
     <string name="analysis_offer_minutes">About %1$d min</string>

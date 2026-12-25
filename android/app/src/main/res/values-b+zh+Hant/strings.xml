@@ -35,7 +35,7 @@
     <string name="settings_section_queue">播放佇列</string>
     <string name="settings_held_by_dac">位元完美模式下關閉。</string>
     <string name="settings_crossfade">淡入淡出</string>
-    <string name="settings_automix">Automix</string>
+    <string name="settings_automix">AutoMix</string>
     <string name="settings_automix_smooth">平滑</string>
     <string name="settings_automix_dj">DJ</string>
     <string name="settings_beat_model_cost">分析歌曲時較耗電</string>
@@ -428,8 +428,8 @@
     <plurals name="analysis_offer_title">
         <item quantity="other">要分析 %d 首已下載的歌曲嗎？</item>
     </plurals>
-    <string name="analysis_offer_turned_on">歌曲分析後 Automix 混音效果最好。否則會在播放時逐首分析。</string>
-    <string name="analysis_offer_changed">此次更新改進了 Automix 的分析。否則會在播放時逐首重新分析。</string>
+    <string name="analysis_offer_turned_on">歌曲分析後 AutoMix 混音效果最好。否則會在播放時逐首分析。</string>
+    <string name="analysis_offer_changed">此次更新改進了 AutoMix 的分析。否則會在播放時逐首重新分析。</string>
     <string name="analysis_offer_time">時間</string>
     <string name="analysis_offer_under_a_minute">不到一分鐘</string>
     <string name="analysis_offer_minutes">約 %1$d 分鐘</string>

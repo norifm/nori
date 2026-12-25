@@ -1629,7 +1629,7 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "crossfadeSec" => tr("Crossfade"),
         "autoMix" => {
             let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
-            return ("Automix".into(), detail.into());
+            return ("AutoMix".into(), detail.into());
         }
         // What leaves the computer, and what casting the file skips, said where they are switched.
         "similarListenBrainz" => return (tr("Similar music from ListenBrainz").into(), tr("Shares artist and song names").into()),

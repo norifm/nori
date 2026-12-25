@@ -361,7 +361,7 @@
     <string name="setup_listening">歌曲之间</string>
     <string name="setup_no_mixing">不混音</string>
     <string name="setup_no_mixing_detail">歌曲完整播放，一首接一首</string>
-    <string name="setup_automix">Automix</string>
+    <string name="setup_automix">AutoMix</string>
     <string name="setup_automix_detail">踩着节拍将每首歌衔接到下一首</string>
     <string name="setup_automix_dj">DJ</string>
     <string name="setup_automix_dj_detail">循环、变速和 Drop，像 DJ 一样</string>
@@ -528,7 +528,7 @@
     <string name="under_the_hood">底层</string>
     <string name="playback">播放</string>
     <string name="library_and_search">音乐库和搜索</string>
-    <string name="automix">Automix</string>
+    <string name="automix">AutoMix</string>
     <string name="interface_title">界面</string>
     <string name="open_source">开源</string>
     <string name="free_software">nori 是自由软件</string>
@@ -798,7 +798,7 @@
     <string name="about_library">SQLite 全文搜索，通过 rusqlite%1$s  ·  通过 uniffi%2$s 调用 Rust 核心</string>
     <string name="about_automix">在设备上用 RustFFT%1$s 分析节拍和调性  ·  变速由移植到 Rust 的 Signalsmith Stretch 完成</string>
     <string name="about_ui">Jetpack Compose 和 Material 3（BOM%1$s）  ·  封面由 Rust 核心获取、保存和解码</string>
-    <string name="about_report">%1$s (%2$s)\n播放：%3$s\n音乐库：%4$s\nAutomix：%5$s\n界面：%6$s</string>
+    <string name="about_report">%1$s (%2$s)\n播放：%3$s\n音乐库：%4$s\nAutoMix：%5$s\n界面：%6$s</string>
     <string name="menu_play_next">下一首播放</string>
     <string name="menu_add_to_playlist">添加到歌单</string>
     <string name="menu_remove_download">移除下载</string>
@@ -1072,7 +1072,7 @@
     <string name="plugins_kind_provider">音乐来源</string>
     <string name="plugins_kind_sound">声音</string>
     <string name="plugins_kind_lyrics">歌词</string>
-    <string name="plugins_kind_automix">Automix</string>
+    <string name="plugins_kind_automix">AutoMix</string>
     <string name="plugins_kind_scrobbler">收听记录</string>
     <string name="plugins_kind_devices">设备控制</string>
     <string name="plugins_kind_slots">添加到界面</string>

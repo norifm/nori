@@ -19,7 +19,7 @@ struct Plugin: Identifiable {
 
     /// What it adds, in words.
     var kinds: [String] {
-        let words = ["provider": L("Music source"), "sound-stage": L("Sound"), "lyrics": L("Lyrics"), "automix": L("Automix"), "scrobbler": L("Scrobbling"), "device-control": L("Device controls"), "onboard-eq": L("Device controls"),
+        let words = ["provider": L("Music source"), "sound-stage": L("Sound"), "lyrics": L("Lyrics"), "automix": L("AutoMix"), "scrobbler": L("Scrobbling"), "device-control": L("Device controls"), "onboard-eq": L("Device controls"),
                      "slots": L("Adds to screens"), "deciders": L("Chooses what plays"), "preparation": L("Prepares songs"), "notification": L("Notification buttons")]
         var kinds: [String] = []
         for w in (d["points"] as? [String] ?? []).compactMap({ words[$0] }) where !kinds.contains(w) { kinds.append(w) }
