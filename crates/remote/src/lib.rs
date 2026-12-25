@@ -14,6 +14,8 @@ use alloc::{format, string::{String, ToString}, vec::Vec};
 pub mod clock;
 pub mod device;
 #[cfg(feature = "std")]
+pub mod digest;
+#[cfg(feature = "std")]
 pub mod jam;
 pub mod lan;
 pub mod wire;

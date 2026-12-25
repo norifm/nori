@@ -209,6 +209,9 @@ pub enum Body {
         rev: u64,
         from: u32,
         entries: Vec<Entry>,
+        /// The digest of the whole queue at `rev` ([`crate::digest`]), if it is the revision asked about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<u64>,
         #[serde(skip)]
         waits: bool,
     },
@@ -312,11 +315,15 @@ pub enum Op {
     },
     /// Asks for `count` songs of the queue from turn `from` of its play order; answered with [`Body::Page`].
     /// `waits`: an empty answer has the asker wait (1.4 on); an older one would ask again at once.
+    /// `since`: the asker has the queue as it was at that revision and asks whether it still holds; an older
+    /// device says nothing to that.
     Page {
         from: u32,
         count: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waits: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
     },
     /// A time exchange sent at `t1` on the sender's clock; answered with [`Body::Clock`].
     Clock { t1: i64 },
@@ -1252,7 +1259,7 @@ mod tests {
         assert!(json.contains(r#""t":"event""#), "{json}");
         assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);
 
-        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)], waits: false };
+        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)], digest: Some(u64::MAX), waits: false };
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), page);
         assert!(Entry::of(3, 40, &song, None).song().is_external, "the provider flag goes both ways");

@@ -3014,7 +3014,7 @@ fn a_page_past_the_end_of_a_queue_that_shrank_is_empty() {
     let desk = Puppet::new(&relay, "desk");
     phone.playing(&["s1", "s2", "s3"], 0);
     phone.remote.clone().serve(true);
-    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50, waits: true }) };
+    let asked = Body::Command { id: 1, op: Box::new(Op::Page { from: 10, count: 50, waits: true, since: None }) };
     desk.say(Some(&phone), GroupSaid::Event { from: "desk".into(), to: phone.remote.id(), body: asked, at: None });
     eventually(&relay, "an empty page", || desk.heard.lock().iter().any(|s| matches!(s, GroupSaid::Event { body: Body::Page { from: 10, entries, .. }, .. } if entries.is_empty())));
     relay.close();
@@ -3796,11 +3796,12 @@ fn a_drop_that_lasts_ends_the_mirror() {
     relay.close();
 }
 
-/// A long queue is asked for once: a device back with it unchanged after a drop that hid it says only that
-/// it is here, and one whose queue was edited meanwhile is asked again.
+/// A long queue is asked for once: a device back with it unchanged after a drop that hid it says so in one
+/// answer. One whose queue is another in any way is asked for all of it, also where its revision says
+/// nothing of that.
 #[test]
 fn a_mirrored_queue_is_read_again_after_a_drop_only_if_it_changed() {
-    for edited in [false, true] {
+    for (how, again) in [("nothing", false), ("a song out", true), ("a far heart", true), ("a far heart liked by the mirror", true), ("far tags", true)] {
         let relay = Relay::new();
         let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
         let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
@@ -3817,19 +3818,35 @@ fn a_mirrored_queue_is_read_again_after_a_drop_only_if_it_changed() {
         net.blackhole(true);
         net.drop_all();
         phone.until("the desk gone", |r| r.active().is_none().then_some(()));
-        if edited {
-            desk.core.session.remove(900, 901);
-            desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
+        let far = || ItemKey::own("s900");
+        let rev = desk.core.session.playlist(|p| p.rev());
+        match how {
+            "a song out" => { desk.core.session.remove(900, 901); }
+            "a far heart" => relay.sim.run("a like", desk.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks))).unwrap(),
+            "a far heart liked by the mirror" => relay.sim.run("a like", async {
+                desk.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks)).await?;
+                phone.client.star(Starrable::Song, "s900".into(), true, Arc::new(NoMarks)).await
+            }).unwrap(),
+            "far tags" => desk.core.session.register(vec![Song { id: "s900".into(), title: "Corrected".into(), duration: 200, ..Default::default() }]),
+            _ => {}
         }
+        assert_eq!(desk.core.session.playlist(|p| p.rev()) != rev, how == "a song out", "{how}: the revision");
+        desk.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
         let said = desk.billed();
         net.blackhole(false);
         phone.until("the desk again", |r| r.devices().into_iter().find(|d| d.id == desk_id).and_then(|d| d.state));
         phone.remote.clone().pick(Some(desk_id.clone()));
-        let there: Vec<String> = desk.core.session.playlist(|p| p.ids().iter().map(|k| k.id.clone()).collect());
-        phone.until("its queue", |r| r.active().filter(|m| m.rows.iter().map(|r| &r.song.id).eq(&there)));
+        let there: Vec<(String, String, bool)> = desk.core.session.playlist(|p| p.ids().to_vec()).into_iter().map(|k| {
+            let title = desk.core.session.songs(vec![k.clone()]).remove(0).title;
+            (k.id.clone(), title, how.contains("heart") && k == far())
+        }).collect();
+        phone.until(how, |r| r.active().filter(|m| m.rows.len() >= 999).inspect(|m| {
+            let shown: Vec<_> = m.rows.iter().map(|r| (r.song.id.clone(), r.song.title.clone(), r.song.starred)).collect();
+            assert!(shown == there, "{how}: rows that are not the desk's");
+        }));
         relay.sim.settle();
-        let pages = desk.billed() - said;
-        assert!(if edited { pages >= 5 } else { pages < 5 }, "edited {edited}: the desk said {pages} messages");
+        let said = desk.billed() - said;
+        assert!(if again { said >= 6 } else { said < 6 }, "{how}: the desk said {said} messages");
         relay.close();
     }
 }
