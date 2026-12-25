@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use nori_model::{ItemKey, Song};
 use nori_net::transport::{Exchange, FailureKind, HttpHeader, HttpMethod, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::wit::types as t;
-use nori_plugins::{Card, Cast, CastButton, CastKind, CastLook, Control, Found, Hook, ItemKind, Library, Media, Moment, Plugins, Profile, Repeat, Service, Side, TxtEntry, Value};
+use nori_plugins::{Card, Cast, CastButton, CastKind, CastLook, Control, Found, Hook, ItemKind, Library, Media, Moment, Plugins, Profile, Repeat, ResolvedStream, Service, Side, TxtEntry, Value};
 use nori_testdir::STUCK;
 use serde_json::{json, Value as Json};
 
@@ -159,21 +159,50 @@ impl Library for Shelf {
 }
 
 /// The profile's server: one on the LAN no test reaches, unless a test's own server is set. A song
-/// with a file on this device (`files`) has no stream, as a local profile's song.
-struct Urls(Mutex<String>, Mutex<HashMap<String, Vec<u8>>>);
+/// with a file on this device (`files`) or a resolved stream (`resolved`) has no fixed stream URL,
+/// matching a local profile or a provider plugin (such as YouTube Music).
+struct Urls {
+    base: Mutex<String>,
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    resolved: Mutex<HashMap<String, ResolvedStream>>,
+    refreshed: Mutex<HashMap<String, ResolvedStream>>,
+    refusals: Mutex<Vec<String>>,
+    covers: Mutex<HashMap<String, String>>,
+}
+
+impl Urls {
+    fn new(base: &str) -> Self {
+        Self { base: Mutex::new(base.into()), files: Mutex::default(), resolved: Mutex::default(), refreshed: Mutex::default(), refusals: Mutex::default(), covers: Mutex::default() }
+    }
+}
 
 impl Media for Urls {
     fn stream_url(&self, id: &str) -> Option<String> {
-        if self.1.lock().unwrap().contains_key(id) {
+        if self.files.lock().unwrap().contains_key(id) || self.resolved.lock().unwrap().contains_key(id) {
             return None;
         }
-        Some(format!("{}/rest/stream?id={id}", self.0.lock().unwrap()))
+        Some(format!("{}/rest/stream?id={id}", self.base.lock().unwrap()))
     }
     fn file(&self, id: &str) -> Option<Box<dyn nori_plugins::SongBytes>> {
-        let bytes = self.1.lock().unwrap().get(id)?.clone();
+        let bytes = self.files.lock().unwrap().get(id)?.clone();
         Some(Box::new(std::io::Cursor::new(bytes)))
     }
+    fn has_resolved_stream(&self, id: &str) -> bool {
+        self.resolved.lock().unwrap().contains_key(id)
+    }
+    fn resolve_stream(&self, id: &str) -> Option<ResolvedStream> {
+        self.resolved.lock().unwrap().get(id).cloned()
+    }
+    fn stream_refused(&self, id: &str) {
+        self.refusals.lock().unwrap().push(id.to_string());
+        if let Some(next) = self.refreshed.lock().unwrap().remove(id) {
+            self.resolved.lock().unwrap().insert(id.to_string(), next);
+        }
+    }
     fn cover_url(&self, id: &str, _: u32) -> Option<String> {
+        if let Some(url) = self.covers.lock().unwrap().get(id) {
+            return Some(url.clone());
+        }
         Some(format!("http://192.168.77.1:4533/rest/getCoverArt?id={id}"))
     }
 }
@@ -200,7 +229,7 @@ impl Rig {
         let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
         plugins.set_transport(Some(Arc::new(Http)));
         plugins.set_library(Some(Arc::new(Shelf)));
-        let media = Arc::new(Urls(Mutex::new("http://192.168.77.1:4533".into()), Mutex::default()));
+        let media = Arc::new(Urls::new("http://192.168.77.1:4533"));
         plugins.set_media(Arc::downgrade(&media) as std::sync::Weak<dyn Media>);
         plugins.use_tasks(Arc::new(nori_tasks::Native::simulated("casters-clock", 0).unwrap()));
         let played: Played = Arc::default();
@@ -603,7 +632,7 @@ fn cast_to_renderer(rig: &Rig, renderer: &Renderer) {
 #[test]
 fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     let rig = Rig::new("casters-dlna-files");
-    *rig.media.0.lock().unwrap() = navidrome();
+    *rig.media.base.lock().unwrap() = navidrome();
     rig.moment(0, true);
     let renderer = Renderer::start();
     cast_to_renderer(&rig, &renderer);
@@ -645,7 +674,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
 fn a_dlna_renderer_is_sent_a_local_songs_file_from_this_device() {
     let rig = Rig::new("casters-dlna-local");
     let local: Vec<u8> = (0..300_000).map(|i| (i % 241) as u8).collect();
-    rig.media.1.lock().unwrap().insert("a".into(), local.clone());
+    rig.media.files.lock().unwrap().insert("a".into(), local.clone());
     rig.moment(0, true);
     let renderer = Renderer::start();
     cast_to_renderer(&rig, &renderer);
@@ -863,6 +892,14 @@ struct Chromecast {
     heard: Heard,
     /// It let go of what it held while paused: told to play on, it is idle.
     resume_error: Arc<Mutex<Option<Json>>>,
+    /// Refuse the next non-WAV LOAD with LOAD_FAILED followed by an unsolicited IDLE/ERROR.
+    fail_file_load: Arc<AtomicBool>,
+    /// Refuse the next non-WAV LOAD using only an unsolicited IDLE/ERROR (requestId 0, no LOAD_FAILED).
+    fail_file_unsolicited_only: Arc<AtomicBool>,
+    /// Refuse the next WAV LOAD using only an unsolicited IDLE/ERROR (requestId 0, no LOAD_FAILED).
+    fail_sound_unsolicited_only: Arc<AtomicBool>,
+    /// Delay answering the next WAV LOAD until the sender probes with GET_STATUS.
+    slow_sound_load: Arc<AtomicBool>,
     say: std::sync::mpsc::Sender<Option<(String, Json)>>,
 }
 
@@ -884,12 +921,21 @@ impl Chromecast {
         let noted = heard.clone();
         let resume_error: Arc<Mutex<Option<Json>>> = Arc::default();
         let gone_when_paused = resume_error.clone();
+        let fail_file_load: Arc<AtomicBool> = Arc::default();
+        let failing_file = fail_file_load.clone();
+        let fail_file_unsolicited_only: Arc<AtomicBool> = Arc::default();
+        let failing_unsolicited = fail_file_unsolicited_only.clone();
+        let fail_sound_unsolicited_only: Arc<AtomicBool> = Arc::default();
+        let failing_sound_unsolicited = fail_sound_unsolicited_only.clone();
+        let slow_sound_load: Arc<AtomicBool> = Arc::default();
+        let slowing_sound = slow_sound_load.clone();
         std::thread::spawn(move || {
             let (sock, _) = l.accept().unwrap();
             sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
             let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(Arc::new(config)).unwrap(), sock);
             let app = json!({ "appId": "CC1AD845", "sessionId": "s1", "transportId": "t1" });
             let mut volume = 0.4;
+            let mut media_status = json!([]);
             let status = |apps: Json, volume: f64| json!({ "type": "RECEIVER_STATUS", "status": { "applications": apps, "volume": { "level": volume, "muted": false } } });
             loop {
                 match said.try_recv() {
@@ -906,6 +952,7 @@ impl Chromecast {
                     Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
                     Err(_) => return,
                 };
+                let mut trailing: Option<(&str, Json)> = None;
                 let answer = match (namespace.as_str(), payload["type"].as_str().unwrap()) {
                     (RECEIVER, "LAUNCH") => Some((RECEIVER, status(json!([app]), volume))),
                     (RECEIVER, "SET_VOLUME") => {
@@ -915,9 +962,29 @@ impl Chromecast {
                     (RECEIVER, "STOP") => Some((RECEIVER, status(json!([]), volume))),
                     (MEDIA, "LOAD") => {
                         assert_eq!(to, "t1", "media goes to the app");
-                        let state = if payload["autoplay"] == true { "PLAYING" } else { "PAUSED" };
-                        Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": [{ "mediaSessionId": 7, "playerState": state, "currentTime": payload["currentTime"] }] })))
+                        let is_wav = payload["media"]["contentType"] == "audio/wav";
+                        if !is_wav && failing_file.swap(false, Ordering::AcqRel) {
+                            // Real Cast receivers often emit an unsolicited IDLE/ERROR (requestId 0)
+                            // right after LOAD_FAILED, which can race with the fallback LOAD.
+                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            Some((MEDIA, json!({ "type": "LOAD_FAILED", "itemId": 1 })))
+                        } else if !is_wav && failing_unsolicited.swap(false, Ordering::AcqRel) {
+                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            None
+                        } else if is_wav && failing_sound_unsolicited.swap(false, Ordering::AcqRel) {
+                            media_status = json!([]);
+                            trailing = Some((MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": 0, "status": [{ "mediaSessionId": 7, "playerState": "IDLE", "idleReason": "ERROR" }] })));
+                            None
+                        } else if is_wav && slowing_sound.swap(false, Ordering::AcqRel) {
+                            media_status = json!([{ "mediaSessionId": 7, "playerState": "BUFFERING" }]);
+                            None
+                        } else {
+                            let state = if payload["autoplay"] == true { "PLAYING" } else { "PAUSED" };
+                            media_status = json!([{ "mediaSessionId": 7, "playerState": state, "currentTime": payload["currentTime"] }]);
+                            Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": media_status })))
+                        }
                     }
+                    (MEDIA, "GET_STATUS") => Some((MEDIA, json!({ "type": "MEDIA_STATUS", "status": media_status }))),
                     (MEDIA, "PLAY") if gone_when_paused.lock().unwrap().is_some() => {
                         Some((MEDIA, gone_when_paused.lock().unwrap().take().unwrap()))
                     }
@@ -937,12 +1004,16 @@ impl Chromecast {
                     let from = if namespace == MEDIA { "t1" } else { "receiver-0" };
                     tls.write_all(&cast_message(from, "sender-0", namespace, &payload)).unwrap();
                 }
+                if let Some((namespace, payload)) = trailing {
+                    let from = if namespace == MEDIA { "t1" } else { "receiver-0" };
+                    tls.write_all(&cast_message(from, "sender-0", namespace, &payload)).unwrap();
+                }
                 let (h, told) = &*noted;
                 h.lock().unwrap().push((namespace, payload));
                 told.notify_all();
             }
         });
-        Chromecast { port, heard, resume_error, say }
+        Chromecast { port, heard, resume_error, fail_file_load, fail_file_unsolicited_only, fail_sound_unsolicited_only, slow_sound_load, say }
     }
 
     /// Waits for a message of `kind`, the `n`th (from 1); its payload.
@@ -1068,6 +1139,235 @@ fn a_chromecast_fetches_the_songs_files_and_noris_queue_follows_it() {
     assert_eq!(rig.played().as_deref(), Some("back"));
 }
 
+/// A provider plugin's song (such as YouTube Music) resolves its stream on demand and has no fixed
+/// HTTP `stream_url`: Chromecast relays it through nori's door with its resolved MIME type, full
+/// track metadata and cover art instead of dropping into `Feed::Sound` with no metadata.
+#[test]
+fn a_chromecast_casts_a_provider_plugins_song_with_cover_and_metadata() {
+    let rig = Rig::new("casters-chromecast-provider");
+    // Record every upstream Range header so we verify the provider's chunk limit is respected.
+    let asked_ranges: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let recorded = asked_ranges.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let song = song_bytes();
+        for conn in l.incoming() {
+            let Ok(mut c) = conn else { continue };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let mut range = None;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("range")).map(|(_, v)| v.trim().to_string()) {
+                    range = Some(v);
+                }
+            }
+            let (from, to) = range
+                .and_then(|r| r.strip_prefix("bytes=").map(str::to_string))
+                .and_then(|r| r.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().map_or(SONG - 1, |b| b.min(SONG - 1)))))
+                .unwrap_or((0, SONG - 1));
+            recorded.lock().unwrap().push((from as u64, to as u64));
+            let _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/webm\r\nContent-Range: bytes {from}-{to}/{SONG}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", to - from + 1);
+            let _ = c.write_all(&song[from..=to]);
+        }
+    });
+    let yt_cover = "https://lh3.googleusercontent.com/yt-art=w600-h600-l90-rj";
+    let part_limit = 32 * 1024;
+    rig.media.covers.lock().unwrap().insert("art-a".into(), yt_cover.into());
+    rig.media.resolved.lock().unwrap().insert("a".into(), ResolvedStream {
+        url: format!("{upstream}/videoplayback?itag=251&mime=audio%2Fwebm"),
+        part: Some(part_limit),
+        content_type: Some("audio/webm".into()),
+    });
+    // A provider plugin's song (e.g. YouTube Music) carries no content_type on the Song record.
+    struct NoMimeShelf;
+    impl Library for NoMimeShelf {
+        fn profile(&self) -> Option<Profile> { Shelf.profile() }
+        fn server_urls(&self) -> Vec<String> { Shelf.server_urls() }
+        fn queue(&self, start: u32, count: u32) -> Vec<Song> {
+            Shelf.queue(start, count).into_iter().map(|mut s| { s.content_type.clear(); s }).collect()
+        }
+        fn queue_length(&self) -> u32 { Shelf.queue_length() }
+        fn queue_rev(&self) -> u64 { Shelf.queue_rev() }
+        fn shuffle(&self) -> bool { Shelf.shuffle() }
+        fn repeat(&self) -> Repeat { Shelf.repeat() }
+        fn songs(&self, ids: &[String]) -> Result<Vec<Song>, t::Error> { Shelf.songs(ids) }
+        fn queued(&self, key: &ItemKey) -> Option<Song> {
+            Shelf.queued(key).map(|mut s| { s.content_type.clear(); s })
+        }
+        fn search(&self, q: &str, c: u32) -> Result<Vec<Found>, t::Error> { Shelf.search(q, c) }
+        fn lookup(&self, k: ItemKind, id: &str) -> Result<Found, t::Error> { Shelf.lookup(k, id) }
+        fn songs_of(&self, k: ItemKind, id: &str) -> Result<Vec<Song>, t::Error> { Shelf.songs_of(k, id) }
+        fn star(&self, k: ItemKind, id: &str, on: bool) -> Result<(), t::Error> { Shelf.star(k, id, on) }
+        fn add_to_playlist(&self, p: &str, ids: &[String]) -> Result<(), t::Error> { Shelf.add_to_playlist(p, ids) }
+        fn subsonic(&self, m: &str, p: &[(String, String)], s: Option<&str>) -> Result<Vec<u8>, t::Error> { Shelf.subsonic(m, p, s) }
+        fn synced_lyrics(&self, s: &Song) -> Option<Vec<(u32, String)>> { Shelf.synced_lyrics(s) }
+    }
+    rig.plugins.set_library(Some(Arc::new(NoMimeShelf)));
+
+    // Start with follows() == false (no playback-hook plugins): opening the devices picker flips
+    // follows() to true so the client reports the playing song before the first cast starts.
+    assert!(!rig.plugins.follows());
+    let device = Chromecast::start();
+    rig.plugins.output_picker(true);
+    assert!(rig.plugins.follows(), "opening the picker lets the client publish the current moment");
+    rig.moment(0, true);
+    until("mDNS browses", || rig.session.browsed.lock().unwrap().last() == Some(&("_googlecast._tcp".to_string(), true)));
+    rig.plugins.discovered("_googlecast._tcp".into(), device.service());
+    until("the TV is offered", || rig.plugins.cast_targets().iter().any(|t| t.plugin == "nori.chromecast"));
+    let target = rig.plugins.cast_targets().into_iter().find(|t| t.plugin == "nori.chromecast").unwrap();
+    rig.plugins.output_picker(false);
+    rig.plugins.cast_to(target);
+
+    let load = device.heard("LOAD", 1);
+    let content_url = load["media"]["contentId"].as_str().unwrap().to_string();
+    assert!(content_url.contains("/f/"), "resolved plugin stream is relayed through nori's door: {content_url}");
+    assert_eq!(load["media"]["contentType"], "audio/webm");
+    assert_eq!(load["media"]["metadata"]["metadataType"], 3);
+    assert_eq!(load["media"]["metadata"]["title"], "A");
+    assert_eq!(load["media"]["metadata"]["artist"], "Ada");
+    assert_eq!(load["media"]["metadata"]["albumName"], "Blue");
+    assert_eq!(load["media"]["metadata"]["images"][0]["url"], yt_cover);
+    until("the cast starts as Target", || rig.session.cast().is_some_and(|c| c.kind == CastKind::Target && c.playing));
+
+    // Request 96 KiB (3x part_limit) and verify every upstream chunk respected part_limit.
+    let want = 96 * 1024;
+    let (head, body) = fetch_at(&content_url, "GET", Some(&format!("bytes=0-{}", want - 1)));
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert_eq!(body.len(), want);
+    assert_eq!(body, song_bytes()[..want]);
+    let chunks = asked_ranges.lock().unwrap().clone();
+    assert!(chunks.len() >= 3, "expected multiple bounded upstream chunks, got {chunks:?}");
+    assert!(chunks.iter().all(|&(from, to)| to - from + 1 <= part_limit), "exceeded part_limit {part_limit}: {chunks:?}");
+}
+
+/// If an upstream provider stream URL expires with HTTP 403 mid-song (as YouTube URLs do), the
+/// relay notifies `Media::stream_refused`, resolves a fresh URL, and continues serving bytes.
+#[test]
+fn a_relayed_provider_stream_recovers_from_http_403_expiry() {
+    let rig = Rig::new("casters-chromecast-provider-403");
+    let fresh = navidrome();
+    let expired = TcpListener::bind("127.0.0.1:0").unwrap();
+    let expired_at = format!("http://{}", expired.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for conn in expired.incoming() {
+            let Ok(mut c) = conn else { continue };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let _ = write!(c, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    rig.media.resolved.lock().unwrap().insert("a".into(), ResolvedStream {
+        url: format!("{expired_at}/expired"),
+        part: Some(128 * 1024),
+        content_type: Some("audio/webm".into()),
+    });
+    rig.media.refreshed.lock().unwrap().insert("a".into(), ResolvedStream {
+        url: format!("{fresh}/refreshed"),
+        part: Some(128 * 1024),
+        content_type: Some("audio/webm".into()),
+    });
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    cast_to(&rig, &device);
+    let content_url = device.heard("LOAD", 1)["media"]["contentId"].as_str().unwrap().to_string();
+
+    let (head, body) = fetch_at(&content_url, "GET", Some("bytes=0-1023"));
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert_eq!(body, song_bytes()[..1024]);
+    assert_eq!(*rig.media.refusals.lock().unwrap(), vec!["a".to_string()]);
+}
+
+/// An unsolicited IDLE/ERROR emitted by the receiver right after LOAD_FAILED must not be treated
+/// as a refusal of the fallback `Feed::Sound` LOAD.
+#[test]
+fn a_stale_idle_error_after_load_failed_does_not_abort_sound_fallback() {
+    let rig = Rig::new("casters-chromecast-stale-idle-error");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_load.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    // Ensure the client has processed both the trailing IDLE/ERROR and the fallback's PLAYING status.
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    assert!(rig.session.cast().is_some_and(|c| c.kind == CastKind::Sink && c.playing));
+    assert!(rig.session.notices.lock().unwrap().is_empty(), "stale IDLE/ERROR must not fail the cast");
+}
+
+/// A receiver that reports an initial LOAD failure solely via an unsolicited IDLE/ERROR (requestId 0,
+/// without LOAD_FAILED) must still trigger fallback to `Feed::Sound` instead of hanging.
+#[test]
+fn an_unsolicited_idle_error_on_initial_load_still_falls_back_to_sound() {
+    let rig = Rig::new("casters-chromecast-unsolicited-error");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_unsolicited_only.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    // Ensure the client has processed the fallback's PLAYING status.
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    assert!(rig.session.cast().is_some_and(|c| c.kind == CastKind::Sink && c.playing));
+    assert!(rig.session.notices.lock().unwrap().is_empty());
+}
+
+/// If the fallback `LOAD` itself fails solely via an unsolicited IDLE/ERROR (requestId 0) while the
+/// receiver keeps answering heartbeats, the sender probes via `GET_STATUS` and fails the cast once
+/// the receiver reports no active media.
+#[test]
+fn a_fallback_failing_with_unsolicited_idle_error_fails_the_cast() {
+    let rig = Rig::new("casters-chromecast-fallback-unsolicited-error");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_load.store(true, Ordering::Release);
+    device.fail_sound_unsolicited_only.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    // Receiver continues answering heartbeats while never confirming the fallback LOAD.
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    device.heard("GET_STATUS", 1);
+    until("the cast fails after GET_STATUS confirms idle", || rig.session.cast().is_none() && !rig.session.notices.lock().unwrap().is_empty());
+}
+
+/// If a rejected file LOAD emits a stale unsolicited IDLE/ERROR and the replacement fallback LOAD
+/// takes longer than 2s to send its first status, the `GET_STATUS` probe sees the receiver is
+/// buffering and keeps the healthy fallback alive.
+#[test]
+fn a_slow_fallback_survives_a_stale_idle_error_via_get_status_probe() {
+    let rig = Rig::new("casters-chromecast-slow-fallback-probe");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    device.fail_file_load.store(true, Ordering::Release);
+    device.slow_sound_load.store(true, Ordering::Release);
+    cast_to(&rig, &device);
+    assert_eq!(device.heard("LOAD", 1)["media"]["contentType"], "audio/flac");
+    assert_eq!(device.heard("LOAD", 2)["media"]["contentType"], "audio/wav");
+    // Wait for the 2s probe, then sync via PING/PONG to confirm the receiver's BUFFERING reply kept
+    // the cast alive without error.
+    device.heard("GET_STATUS", 1);
+    device.say.send(Some((HEARTBEAT.into(), json!({ "type": "PING" })))).unwrap();
+    device.heard("PONG", 1);
+    assert!(rig.session.cast().is_some_and(|c| c.kind == CastKind::Sink && c.playing));
+    assert!(rig.session.notices.lock().unwrap().is_empty(), "healthy slow fallback must survive GET_STATUS probe");
+}
+
 /// nori's sound, or a song's file, cast to a real renderer for a while: whether it takes and keeps
 /// playing what nori sends. Not run by CI or by default; for open-source renderers such as
 /// gmrender-resurrect and upmpdcli (with mpd), found through `NORI_RENDERER_SEARCH`, an address
@@ -1087,7 +1387,7 @@ fn a_real_renderer_plays_what_nori_casts() {
     rig.set("castOriginal", files);
     if files {
         let song = std::fs::read(var("NORI_SONG")).unwrap();
-        *rig.media.0.lock().unwrap() = serve_song(song);
+        *rig.media.base.lock().unwrap() = serve_song(song);
     }
     rig.moment(0, true);
     nori_plugins::testing::dlna_search_at(&rig.plugins, search);

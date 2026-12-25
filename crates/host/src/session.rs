@@ -2448,6 +2448,7 @@ impl Handle {
     pub(crate) fn cast_from_afar(&self, output: nori_remote::wire::CastOutput) {
         #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
+            self.plugins_moment();
             p.cast_to(nori_plugins::CastTarget { plugin: output.plugin, id: output.id, name: output.name, look: Default::default() });
         }
         #[cfg(not(feature = "plugins"))]

@@ -61,7 +61,7 @@ pub use repo::{offer_for, offer_of, offers_found, offers_to_update, plugin_displ
 pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry, MenuError};
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
-pub use cast::{Card, Cards, Media, Service, SongBytes, TxtEntry};
+pub use cast::{Card, Cards, Media, ResolvedStream, Service, SongBytes, TxtEntry};
 pub use usb::{UsbDevice, UsbFailure, UsbHid, UsbModel};
 pub use hooks::Press;
 pub use host::{Side, Value};

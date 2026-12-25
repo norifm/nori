@@ -366,7 +366,8 @@ impl Casting {
     /// Has the renderer fetch queue song `index`, `song`, from `url`, from `from_ms`, and play it if
     /// `play`.
     fn load(&mut self, cx: &mut Cx, index: u32, song: &Song, file: SongUrl, play: bool, from_ms: u64) -> Result<(), String> {
-        let (item, length_ms) = item(cx, song, &file.url, upnp::other_name(&self.sink, &song.content_type));
+        let kind = upnp::other_name(&self.sink, &song.content_type).or(file.content_type.as_deref());
+        let (item, length_ms) = item(cx, song, &file.url, kind);
         self.send(cx, &file.url, &item)?;
         self.told = false;
         if play {
@@ -474,7 +475,7 @@ impl Casting {
         }
         let kind = upnp::other_name(&self.sink, &song.content_type);
         let Ok(file) = cx.song_url(&song, false, kind) else { return };
-        let (item, length_ms) = item(cx, &song, &file.url, kind);
+        let (item, length_ms) = item(cx, &song, &file.url, kind.or(file.content_type.as_deref()));
         match self.transport(cx, "SetNextAVTransportURI", &[("NextURI", &file.url), ("NextURIMetaData", &item)]) {
             Ok(_) => {
                 if let Feed::Files(Some(track)) = &mut self.feed {

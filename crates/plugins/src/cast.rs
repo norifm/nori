@@ -15,6 +15,18 @@ use crate::sockets::{error, Tcp};
 use crate::manifest::Hook;
 use crate::Plugins;
 
+/// A stream resolved on demand for a song whose URL isn't fixed ahead of time (a provider plugin's
+/// song, such as YouTube Music).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStream {
+    pub url: String,
+    /// When set, each ranged fetch asks for at most this many bytes (for servers that throttle long
+    /// ranges, such as YouTube).
+    pub part: Option<u64>,
+    /// Audio MIME type inferred from the resolved stream, when known (e.g. `audio/webm`, `audio/mp4`).
+    pub content_type: Option<String>,
+}
+
 /// What makes a song's URLs for another device: the open profile.
 pub trait Media: Send + Sync {
     /// Song `id`'s stream at its own quality.
@@ -25,6 +37,18 @@ pub trait Media: Send + Sync {
     fn file(&self, _id: &str) -> Option<Box<dyn SongBytes>> {
         None
     }
+    /// Whether `id` has a stream that can be resolved on demand (a provider plugin's song). Checking
+    /// this must not perform network I/O or publish a proxy URL.
+    fn has_resolved_stream(&self, _id: &str) -> bool {
+        false
+    }
+    /// Resolves `id`'s stream URL when it has no fixed HTTP URL (a provider plugin's song).
+    fn resolve_stream(&self, _id: &str) -> Option<ResolvedStream> {
+        None
+    }
+    /// Marks `id`'s resolved stream URL as refused (e.g. HTTP 401/403 / expired), so the next
+    /// [`Media::resolve_stream`] call fetches a fresh URL.
+    fn stream_refused(&self, _id: &str) {}
 }
 
 /// A song file's bytes, read from anywhere in it.

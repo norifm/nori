@@ -280,14 +280,17 @@ pub(crate) fn byte_range(header: &str) -> Option<(u64, Option<u64>)> {
 /// server in pieces through `fetch`. DLNA renderers ask HEAD before they fetch, and a Subsonic API
 /// refuses it (Navidrome: 405), so a renderer given the server's URL plays nothing; some won't follow
 /// a redirect either. A server that ignores ranges sends the whole song once, and its parts are read of that.
-pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
+/// When `piece_limit` is set, no upstream request asks for more than that many bytes.
+pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream, piece_limit: Option<u64>) {
+    let first_piece = piece_limit.filter(|&n| n > 0).map_or(FIRST_PIECE, |n| FIRST_PIECE.min(n));
+    let piece_size = piece_limit.filter(|&n| n > 0).map_or(PIECE, |n| PIECE.min(n));
     let head_only = request.method.eq_ignore_ascii_case("HEAD");
     let range = request.header("range");
     // A suffix request needs the file size first. Use the same one-byte probe as HEAD.
     let suffix = range.and_then(|r| r.trim().strip_prefix("bytes=-")?.parse::<u64>().ok());
     let asked = range.and_then(byte_range);
     let (mut from, to) = asked.unwrap_or((0, None));
-    let first_end = if head_only || suffix.is_some() { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(FIRST_PIECE - 1)) };
+    let first_end = if head_only || suffix.is_some() { from } else { to.unwrap_or(u64::MAX).min(from.saturating_add(first_piece - 1)) };
     let first_range = format!("bytes={from}-{first_end}");
     let first_most = (first_end - from).saturating_add(1);
     let mut first = match fetch(&first_range, Some(first_most)) {
@@ -346,7 +349,7 @@ pub(crate) fn relay(fetch: &Fetch, request: &Request, mut conn: &TcpStream) {
         let skip = usize::try_from(next - at).unwrap_or(usize::MAX);
         let take = (piece.len().saturating_sub(skip) as u64).min(end - next + 1) as usize;
         if take == 0 {
-            let piece_end = end.min(next.saturating_add(PIECE - 1));
+            let piece_end = end.min(next.saturating_add(piece_size - 1));
             match piece_of(fetch, next, piece_end) {
                 Ok(f) if f.status == 206 && !f.body.is_empty() => (piece, at) = (f.body, next),
                 _ => break,
@@ -424,7 +427,7 @@ mod tests {
         let request = Request { method: method.into(), path: "/f/0".into(), query: None, headers, body: Vec::new(), http11: true };
         let fetch = fetch.clone();
         // Served as the door serves it, on a thread of its own: a song outgrows the socket's buffer.
-        let serving = std::thread::spawn(move || relay(&fetch, &request, &conn));
+        let serving = std::thread::spawn(move || relay(&fetch, &request, &conn, None));
         let mut answer = Vec::new();
         device.read_to_end(&mut answer).unwrap();
         serving.join().unwrap();

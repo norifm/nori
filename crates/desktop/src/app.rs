@@ -10217,6 +10217,9 @@ impl App {
         }
         let host = &self.root.plugins().host;
         if let Some(target) = host.cast_targets().into_iter().find(|t| words::target_id(t) == id) {
+            if let Some(session) = &self.session {
+                session.plugins_moment();
+            }
             return host.cast_to(target);
         }
         if let Some(r) = self.session.as_ref().and_then(|s| s.remote()) {

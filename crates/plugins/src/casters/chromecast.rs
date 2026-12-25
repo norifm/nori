@@ -42,6 +42,9 @@ const END_MS: u32 = 3000;
 /// The timer that gives up on nori's paused stream playing on: the receiver let it go while paused.
 const RESUME_TIMER: u32 = 4;
 const RESUME_MS: u32 = 3000;
+/// The timer that revisits a deferred unsolicited IDLE/ERROR if a fallback LOAD never answers.
+const FALLBACK_TIMER: u32 = 5;
+const FALLBACK_MS: u32 = 2000;
 /// How far ahead of real time nori's sound is sent: the receiver (Chrome's media stack) plays once it
 /// holds about 1.4 s, and in real time would stay silent that long.
 const LEAD: Lead = Lead { start_ms: 3_000, ms: 3_000 };
@@ -103,6 +106,17 @@ struct Track {
     ended: bool,
 }
 
+/// Pending fallback `LOAD` awaiting confirmation from the receiver.
+struct Fallback {
+    /// The `requestId` of the fallback `LOAD`, or of the `GET_STATUS` probe sent if a deferred
+    /// unsolicited `IDLE/ERROR` was still unresolved when `FALLBACK_TIMER` fired.
+    request: u64,
+    /// An unsolicited `IDLE/ERROR` (`requestId: 0`) seen before the fallback answered.
+    error: Option<Json>,
+    /// Whether `GET_STATUS` has already been sent to confirm the receiver's state.
+    probed: bool,
+}
+
 /// A cast that runs.
 struct Casting {
     to: Device,
@@ -125,6 +139,9 @@ struct Casting {
     resuming: bool,
     /// The request of nori's last media message: a status answering one before it is out of date.
     asked: u64,
+    /// Set while a fallback `LOAD` from `refused()` awaits confirmation so a stale unsolicited
+    /// `IDLE/ERROR` (`requestId: 0`) left over from the rejected load does not abort it immediately.
+    fallback: Option<Fallback>,
     heard_at: Instant,
     request: u64,
 }
@@ -224,13 +241,13 @@ impl Chromecast {
         };
         let files = cx.original() && cx.now().song.is_some_and(|s| cx.has_file(&s));
         let feed = if files { Feed::Files } else { Feed::Sound(None) };
-        let mut casting = Casting { to, link, feed, app: None, media: None, track: Track::default(), state: String::new(), volume: None, started: None, refused_once: false, resuming: false, asked: 0, heard_at: Instant::now(), request: 0 };
+        let mut casting = Casting { to, link, feed, app: None, media: None, track: Track::default(), state: String::new(), volume: None, started: None, refused_once: false, resuming: false, asked: 0, fallback: None, heard_at: Instant::now(), request: 0 };
         let launch = json!({ "type": "LAUNCH", "appId": APP, "requestId": casting.request() });
         let opened = casting.link.send(CONNECTION, PLATFORM, &json!({ "type": "CONNECT" })).and_then(|()| casting.link.send(RECEIVER, PLATFORM, &launch));
         if let Err(e) = opened {
             return self.failed(cx, &casting.to.name, &e);
         }
-        cx.info(&format!("{}: starting the receiver", casting.to.name));
+        cx.info(&format!("{}: starting the receiver ({})", casting.to.name, if files { "files" } else { "sound" }));
         cx.start_timer(HEARTBEAT_TIMER, HEARTBEAT_MS, true);
         cx.start_timer(LAUNCH_TIMER, LAUNCH_MS, false);
         self.casting = Some(casting);
@@ -245,7 +262,7 @@ impl Chromecast {
     /// Ends the cast. `tell`: the device still plays it and its app is stopped.
     fn stop(&mut self, cx: &mut Cx, tell: bool) {
         let Some(mut casting) = self.casting.take() else { return };
-        for timer in [HEARTBEAT_TIMER, LAUNCH_TIMER, END_TIMER, RESUME_TIMER] {
+        for timer in [HEARTBEAT_TIMER, LAUNCH_TIMER, END_TIMER, RESUME_TIMER, FALLBACK_TIMER] {
             cx.stop_timer(timer);
         }
         if let (true, Some(session)) = (tell, casting.app.as_ref().map(|a| a.session.clone())) {
@@ -307,6 +324,8 @@ impl Chromecast {
             "metadata": metadata,
         });
         casting.media(cx, json!({ "type": "LOAD", "media": media, "autoplay": true }));
+        casting.fallback = None;
+        cx.stop_timer(FALLBACK_TIMER);
         casting.resuming = false;
         cx.stop_timer(RESUME_TIMER);
         if casting.started.is_none() {
@@ -335,10 +354,17 @@ impl Chromecast {
         if let Some(cover) = cover {
             metadata["images"] = json!([{ "url": cover }]);
         }
+        let content_type = if !song.content_type.is_empty() {
+            song.content_type.as_str()
+        } else if let Some(ct) = file.content_type.as_deref() {
+            ct
+        } else {
+            "audio/mpeg"
+        };
         let mut media = json!({
             "contentId": url,
             "contentUrl": url,
-            "contentType": if song.content_type.is_empty() { "audio/mpeg" } else { &song.content_type },
+            "contentType": content_type,
             "streamType": "BUFFERED",
             "metadata": metadata,
         });
@@ -347,6 +373,8 @@ impl Chromecast {
         }
         let playing = cx.now().playing;
         casting.media(cx, json!({ "type": "LOAD", "media": media, "autoplay": playing, "currentTime": from_ms as f64 / 1000.0 }));
+        casting.fallback = None;
+        cx.stop_timer(FALLBACK_TIMER);
         casting.resuming = false;
         cx.stop_timer(RESUME_TIMER);
         casting.track = Track { _file: file, index, length_ms: song.duration as u64 * 1000, ended: false };
@@ -454,7 +482,10 @@ impl Chromecast {
             }
             (MEDIA, "MEDIA_STATUS") => {
                 if let Some(status) = payload["status"].as_array().and_then(|s| s.first()) {
-                    self.media_status(cx, status);
+                    self.media_status(cx, status, answering);
+                } else if let Some(error) = casting.fallback.take().filter(|f| f.probed && f.request == answering).and_then(|f| f.error) {
+                    cx.stop_timer(FALLBACK_TIMER);
+                    self.refused(cx, &error);
                 }
             }
             (MEDIA, "INVALID_REQUEST" | "INVALID_PLAYER_STATE") if casting.resuming => self.load_sound(cx),
@@ -492,13 +523,32 @@ impl Chromecast {
         }
     }
 
-    fn media_status(&mut self, cx: &mut Cx, status: &Json) {
+    fn media_status(&mut self, cx: &mut Cx, status: &Json, answering: u64) {
         let Some(casting) = &mut self.casting else { return };
+        let state = status["playerState"].as_str().unwrap_or_default();
+        if let Some(fallback) = &mut casting.fallback {
+            if fallback.request != casting.asked {
+                casting.fallback = None;
+                cx.stop_timer(FALLBACK_TIMER);
+            } else if answering == 0 && state == "IDLE" && status["idleReason"].as_str() == Some("ERROR") {
+                // An unsolicited IDLE/ERROR arriving right after a fallback switch may belong to
+                // the previously failed LOAD; hold it until the fallback answers or a status probe
+                // confirms the receiver is idle.
+                fallback.error = Some(status.clone());
+                return;
+            } else if fallback.probed && answering == fallback.request && state == "IDLE" {
+                let error = casting.fallback.take().and_then(|f| f.error).unwrap_or_else(|| status.clone());
+                cx.stop_timer(FALLBACK_TIMER);
+                return self.refused(cx, &error);
+            } else if answering == fallback.request || matches!(state, "PLAYING" | "BUFFERING" | "PAUSED") {
+                casting.fallback = None;
+                cx.stop_timer(FALLBACK_TIMER);
+            }
+        }
         if let Some(session) = status["mediaSessionId"].as_i64() {
             casting.media = Some(session);
         }
         let at = status["currentTime"].as_f64().map(|s| (s.max(0.0) * 1000.0) as u64);
-        let state = status["playerState"].as_str().unwrap_or_default();
         if !state.is_empty() {
             casting.state = state.to_string();
         }
@@ -558,6 +608,10 @@ impl Chromecast {
                 self.load_file(cx, index, at);
             }
         }
+        if let Some(casting) = &mut self.casting {
+            casting.fallback = Some(Fallback { request: casting.asked, error: None, probed: false });
+            cx.start_timer(FALLBACK_TIMER, FALLBACK_MS, false);
+        }
     }
 
     fn on_event(&mut self, cx: &mut Cx, event: Event) {
@@ -591,6 +645,19 @@ impl Chromecast {
                 casting.track.ended = false;
                 let length = casting.track.length_ms;
                 casting.report(cx, false, length);
+            }
+            Event::Timer(FALLBACK_TIMER) => {
+                let Some(casting) = &mut self.casting else { return };
+                let Some(mut fallback) = casting.fallback.take().filter(|f| f.request == casting.asked) else { return };
+                let Some(error) = fallback.error.take() else { return };
+                if fallback.probed {
+                    return self.refused(cx, &error);
+                }
+                // Before treating the deferred unsolicited IDLE/ERROR as a fallback failure, ask
+                // the receiver for its current media status so a slow but healthy fallback survives.
+                casting.media(cx, json!({ "type": "GET_STATUS" }));
+                casting.fallback = Some(Fallback { request: casting.asked, error: Some(error), probed: true });
+                cx.start_timer(FALLBACK_TIMER, FALLBACK_MS, false);
             }
             Event::SettingChanged((key, _)) if key == ORIGINAL => {
                 if let Some(to) = self.casting.as_ref().map(|c| c.to.clone()) {

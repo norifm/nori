@@ -665,14 +665,85 @@ impl ResolveStream for Resolver {
     }
 }
 
+/// Extracts a sanitized `audio/...` MIME type from a stream URL's `mime=` query parameter (such as
+/// YouTube's `googlevideo.com` URLs, which carry `mime=audio%2Fwebm` or `mime=audio%2Fmp4`).
+fn mime_from_url(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    let raw = query.split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == "mime").map(|(_, v)| v))?;
+    let mut decoded = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                decoded.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let text = String::from_utf8(decoded).ok()?;
+    let base = text.split(';').next()?.trim().to_ascii_lowercase();
+    (base.starts_with("audio/") && base.len() > 6 && base.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'+'))).then_some(base)
+}
+
 /// A song's URLs for another device on the LAN (a plugin's `media`): the provider's own address at the
-/// song's own quality, when that is a URL. A provider plugin's songs open through their plugin, so they
-/// have none.
+/// song's own quality, when that is a URL, or resolved on demand through its provider's resolver
+/// (such as YouTube Music).
 impl nori_plugins::Media for Client {
     fn stream_url(&self, id: &str) -> Option<String> {
         let key = crate::ItemKey::from_text(id);
         let url = self.in_song_source(&key, |c| c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url)?;
         url.starts_with("http").then_some(url)
+    }
+
+    fn has_resolved_stream(&self, id: &str) -> bool {
+        let key = crate::ItemKey::from_text(id);
+        self.in_song_source(&key, |c| {
+            let url = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
+            !url.is_empty() && !url.starts_with("http") && c.me.upgrade().and_then(|arc| c.core.provider().resolver(&arc)).is_some()
+        })
+        .unwrap_or(false)
+    }
+
+    fn resolve_stream(&self, id: &str) -> Option<nori_plugins::ResolvedStream> {
+        let key = crate::ItemKey::from_text(id);
+        self.in_song_source(&key, |c| {
+            let address = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
+            if address.is_empty() || address.starts_with("http") {
+                return None;
+            }
+            let arc = c.me.upgrade()?;
+            let resolver = c.core.provider().resolver(&arc)?;
+            let url = resolver.resolve(&address)?.ok()?;
+            if !url.starts_with("http") {
+                return None;
+            }
+            let part = resolver.parts(&address).map(|p| p.most).filter(|&m| m > 0);
+            let content_type = mime_from_url(&url);
+            Some(nori_plugins::ResolvedStream { url, part, content_type })
+        })?
+    }
+
+    fn stream_refused(&self, id: &str) {
+        let key = crate::ItemKey::from_text(id);
+        let _ = self.in_song_source(&key, |c| {
+            let address = c.core.provider().stream(c, key.id.clone(), StreamQuality::default()).url;
+            if address.is_empty() || address.starts_with("http") {
+                return;
+            }
+            if let Some(resolver) = c.me.upgrade().and_then(|arc| c.core.provider().resolver(&arc)) {
+                resolver.refused(&address);
+            }
+        });
     }
 
     fn cover_url(&self, id: &str, size: u32) -> Option<String> {
@@ -736,5 +807,36 @@ mod tests {
         assert!(!rules(said(false, lists()), false).playlists);
         assert!(!rules(said(true, Vec::new()), false).playlists);
         assert!(!rules(said(true, lists()), true).playlists);
+    }
+
+    #[test]
+    fn mime_from_url_extracts_audio_types() {
+        assert_eq!(mime_from_url("https://rr1.googlevideo.com/videoplayback?itag=251&mime=audio%2Fwebm&dur=180").as_deref(), Some("audio/webm"));
+        assert_eq!(mime_from_url("https://rr1.googlevideo.com/videoplayback?mime=audio%2Fmp4%3B+codecs%3Dmp4a#frag").as_deref(), Some("audio/mp4"));
+        assert_eq!(mime_from_url("https://rr1.googlevideo.com/videoplayback?mime=video%2Fmp4"), None);
+        assert_eq!(mime_from_url("https://rr1.googlevideo.com/videoplayback?itag=251"), None);
+    }
+
+    #[test]
+    fn media_resolves_provider_streams_and_https_covers() {
+        use nori_plugins::Media;
+        let yt = crate::providers::fake::source(String::new(), "yt");
+        assert!(yt.stream_url("f-1").is_none());
+        assert!(yt.has_resolved_stream("f-1"));
+        let resolved = yt.resolve_stream("f-1").expect("fake provider resolves its stream");
+        assert_eq!(resolved.url, "https://fake.example/f-1");
+        let cover = yt.cover_url("https://lh3.googleusercontent.com/abc=w{size}-h{size}", 600);
+        assert_eq!(cover.as_deref(), Some("https://lh3.googleusercontent.com/abc=w1200-h1200"));
+
+        // Also resolves a provider source inside a merged/group profile via its ItemKey text.
+        let (group, _) = crate::client::tests::client(crate::client::NetProfile::default());
+        group.core.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        group.core.source_added("yt".into(), yt).unwrap();
+        let key = crate::ItemKey { source: Some("yt".into()), id: "f-1".into() }.text().into_owned();
+        assert!(group.stream_url(&key).is_none());
+        assert!(group.has_resolved_stream(&key));
+        assert_eq!(group.resolve_stream(&key).unwrap().url, "https://fake.example/f-1");
+        let cover_key = crate::ItemKey { source: Some("yt".into()), id: "https://lh3.googleusercontent.com/abc=w{size}-h{size}".into() }.text().into_owned();
+        assert_eq!(group.cover_url(&cover_key, 600).as_deref(), Some("https://lh3.googleusercontent.com/abc=w1200-h1200"));
     }
 }

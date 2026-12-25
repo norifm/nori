@@ -267,10 +267,10 @@ impl Plugins {
         self.live.heard.load(Ordering::Relaxed) & bit(hook) != 0 || (hook == Hook::OutputPicker && self.casters.on(self))
     }
 
-    /// Whether an enabled plugin or a caster's cast follows the player, or a cast's device plays the
-    /// songs: only then does a client say its [`Moment`]s.
+    /// Whether an enabled plugin or a caster's cast follows the player, the devices picker is open,
+    /// or a cast's device plays the songs: only then does a client say its [`Moment`]s.
     pub fn follows(&self) -> bool {
-        self.live.follows.load(Ordering::Relaxed) || self.casters.casting() || self.lan.cast().is_some_and(|c| c.kind == crate::CastKind::Target)
+        self.live.follows.load(Ordering::Relaxed) || self.live.picker.load(Ordering::Relaxed) || self.casters.casting() || self.lan.cast().is_some_and(|c| c.kind == crate::CastKind::Target)
     }
 
     /// The player as it is now: playing or paused, the song, the queue, the route; said when any of

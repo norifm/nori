@@ -367,6 +367,7 @@ class PlaybackService : MediaLibraryService() {
         nori.remotes.service = remotePlayer
         nori.remotes.engine = player
         nori.remotes.onGuestQueue = ::guestQueue
+        nori.plugins.currentMoment = { kotlinx.coroutines.withContext(Dispatchers.Main) { currentMoment() } }
         // A jam guest's controls by its role: what the session, the notification and a car offer.
         scope.launch { nori.remotes.jamControls.collect { dev.nori.music.logged("jam controls") { player.offer(it) } } }
         scope.launch { nori.settings.effective.map { it.remoteControl }.distinctUntilChanged().collect { dev.nori.music.logged("remote control") { nori.remotes.serve(true) } } }
@@ -541,6 +542,7 @@ class PlaybackService : MediaLibraryService() {
         nori.sync.engine(null)
         nori.sync.playing(false)
         nori.remotes.onGuestQueue = null
+        nori.plugins.currentMoment = null
         nori.widgets.onPlaced = null
         sessionPlayer = null
         skips = null
@@ -1413,11 +1415,15 @@ class PlaybackService : MediaLibraryService() {
         observer?.shallow(!was)
     }
 
+    private fun currentMoment(): dev.nori.music.ffi.plugins.Moment {
+        val index = player.currentMediaItemIndex.takeIf { it >= 0 && player.mediaItemCount > 0 }?.toUInt()
+        return dev.nori.music.ffi.plugins.Moment(player.isPlaying, index, player.currentMediaItem?.key, player.currentPosition.coerceAtLeast(0).toULong(), nori.outputs.current.value)
+    }
+
     /** What plays now, for the plugins, while one follows the player (crates/plugins hooks.rs tells the events apart). */
     private fun pluginMoment() {
         if (!nori.plugins.follows()) return
-        val index = player.currentMediaItemIndex.takeIf { it >= 0 && player.mediaItemCount > 0 }?.toUInt()
-        val moment = dev.nori.music.ffi.plugins.Moment(player.isPlaying, index, player.currentMediaItem?.key, player.currentPosition.coerceAtLeast(0).toULong(), nori.outputs.current.value)
+        val moment = currentMoment()
         scope.launch(Dispatchers.IO) { dev.nori.music.logged("plugins: played") { nori.plugins.played(moment) } }
     }
 
