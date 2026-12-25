@@ -37,6 +37,112 @@ env:
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
 jobs:
+  # Linux compiles the Mac clients in half the time: its runners have the memory for the desktop interface,
+  # and a Mac's have 7 GB. `macos` below packages and runs them. With macos_on_linux, Docker does all of it.
+  macos-compile:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: The Support page's service is set
+        run: |
+          test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
+            { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Package for macOS in Docker
+        if: inputs.macos_on_linux
+        env:
+          PLATFORM: macos-${{ matrix.arch }}
+        run: release-tooling/tools/host-release.sh --allow-untested-macos --no-test --workspace "$PWD" --platform "$PLATFORM" --output build/host-release
+      - uses: actions/upload-artifact@v7
+        if: inputs.macos_on_linux
+        with:
+          name: host-macos-${{ matrix.arch }}
+          overwrite: true
+          path: build/host-release/macos-${{ matrix.arch }}/*
+          if-no-files-found: error
+      - uses: ./release-tooling/.github/actions/apt
+        if: ${{ !inputs.macos_on_linux }}
+        with:
+          packages: clang lld llvm
+      - name: Install the macOS SDK
+        if: ${{ !inputs.macos_on_linux }}
+        run: release-tooling/tools/host-release/macos-cross.sh
+      - name: Compile the clients
+        if: ${{ !inputs.macos_on_linux }}
+        env:
+          PLATFORM: macos-${{ matrix.arch }}
+        run: |
+          mkdir -p build/compiled
+          release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform "$PLATFORM" --compile-into "$PWD/build/compiled"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !inputs.macos_on_linux }}
+        with:
+          name: compiled-macos-${{ matrix.arch }}
+          overwrite: true
+          path: build/compiled/
+          if-no-files-found: error
+          retention-days: 1
+  # One Mac for both: they are scarce, and a second one can take ten minutes to start.
+  macos:
+    needs: macos-compile
+    if: ${{ !inputs.macos_on_linux }}
+    timeout-minutes: 30
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tooling
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: compiled-macos-*
+          path: compiled
+      - name: Install Rosetta for Intel tests
+        run: sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Stamp the version
+        if: inputs.version != ''
+        run: tools/bump-version.sh "${{ inputs.version }}"
+      - name: Package and verify clients
+        run: |
+          for arch in aarch64 x86_64; do
+            chmod +x compiled/compiled-macos-$arch/*
+            release-tooling/tools/host-release.sh --native --package-only --workspace "$PWD" --platform macos-$arch \
+              --binaries "$PWD/compiled/compiled-macos-$arch" --output build/host-release
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: host-macos-aarch64
+          overwrite: true
+          path: build/host-release/macos-aarch64/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: host-macos-x86_64
+          overwrite: true
+          path: build/host-release/macos-x86_64/*
+          if-no-files-found: error
   build:
     timeout-minutes: 90
     strategy:
@@ -47,10 +153,6 @@ jobs:
             platform: linux-x86_64
           - runner: ubuntu-22.04-arm
             platform: linux-aarch64
-          - runner: ${{ inputs.macos_on_linux && 'ubuntu-22.04' || 'macos-26' }}
-            platform: macos-aarch64
-          - runner: ${{ inputs.macos_on_linux && 'ubuntu-22.04' || 'macos-26' }}
-            platform: macos-x86_64
           - runner: windows-2025
             platform: windows-x86_64
     runs-on: ${{ matrix.runner }}
@@ -79,9 +181,6 @@ jobs:
       - name: Install appimagetool
         if: startsWith(matrix.platform, 'linux-')
         run: sudo release-tooling/tools/host-release/appimagetool.sh
-      - name: Install Rosetta for Intel tests
-        if: runner.os == 'macOS' && runner.arch == 'ARM64' && matrix.platform == 'macos-x86_64'
-        run: sudo softwareupdate --install-rosetta --agree-to-license
       - name: Install Rust
         run: |
           rustup update stable --no-self-update && rustup default stable
@@ -96,7 +195,7 @@ jobs:
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
       # Dependencies only; the clients are optimized again for every version. The Linux runners compile the
-      # dependencies in about the time a cache takes, and theirs pushed the Mac's out of the repository's 10 GB.
+      # dependencies in about the time a cache takes, and theirs pushed others out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2
         if: "!startsWith(matrix.platform, 'linux-')"
         with:
@@ -108,11 +207,7 @@ jobs:
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          flags=(--native)
-          if [[ "$RUNNER_OS" == Linux && "$TARGET_PLATFORM" == macos-* ]]; then
-            flags=(--allow-untested-macos)
-          fi
-          release-tooling/tools/host-release.sh "${flags[@]}" --no-test --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
+          release-tooling/tools/host-release.sh --native --no-test --workspace "$PWD" --platform "$TARGET_PLATFORM" --output build/host-release
       # Signed: compiled, the executables signed by SignPath, then packaged and verified.
       - name: Compile the Windows clients to sign
         if: ${{ inputs.sign && matrix.platform == 'windows-x86_64' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
@@ -192,8 +287,9 @@ jobs:
       - name: Test the Linux clients
         run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
-    needs: [build, test]
-    if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+    needs: [macos-compile, macos, build, test]
+    # Either way of building the Mac's packages skips a job.
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
