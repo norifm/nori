@@ -363,8 +363,8 @@ for behavior that specifically depends on elapsed time, such as a 20-second paus
 | Inspect a list | Call `scrolled_to` before `tools/ui-dump.sh`. Rows behind the player are absent from the accessibility tree. |
 
 For a time-limited action like Undo, act before dumping the tree. A dump can take a second.
-`feature-e2e.sh` keeps one accessibility connection open on Android 14 and later, where a dump takes under
-0.1 seconds. No other accessibility client, such as `uiautomator`, can connect while it runs.
+`feature-e2e.sh` keeps one accessibility connection open on Android 14 and later, where a dump of a screen
+at rest takes 0.1 to 0.3 seconds. One that moves is read after a second at most. No other accessibility client, such as `uiautomator`, can connect while it runs.
 `NORI_UI_SESSION=0` goes back to a connection for each dump.
 A device disconnect lasting over 30 seconds stops the run. A normal adbd restart should
 finish within that limit.

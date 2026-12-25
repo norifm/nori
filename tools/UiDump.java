@@ -66,14 +66,6 @@ public final class UiDump {
             // Read the active window after Android finishes its window transitions.
             UiAutomation.class.getMethod("syncInputTransactions").invoke(automation);
         }
-        if (args.length > 0 && args[0].endsWith("click")) {
-            // A press while a sheet or a page still moves can be lost. A playing player never rests: a second at most.
-            try {
-                automation.waitForIdle(100, 1000);
-            } catch (java.util.concurrent.TimeoutException moving) {
-                // Pressed as it is.
-            }
-        }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         AccessibilityNodeInfo root;
         while ((root = automation.getRootInActiveWindow()) == null) {
@@ -156,6 +148,13 @@ public final class UiDump {
                 java.io.PrintStream replies = System.out;
                 String last = "";
                 for (String line; (line = input.readLine()) != null; ) {
+                    // Answer once the screen rests, as the script's next press can be lost on a sheet or page that
+                    // still moves. A playing player never rests: a second at most.
+                    try {
+                        automation.waitForIdle(100, 1000);
+                    } catch (java.util.concurrent.TimeoutException moving) {
+                        // Answered as it is.
+                    }
                     changed.drainPermits();
                     if (!automation.clearCache()) throw new IllegalStateException("stale accessibility cache");
                     String[] request = line.split(" ", 2);
