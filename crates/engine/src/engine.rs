@@ -3327,7 +3327,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let heard = self.state() == State::Playing && !stalled && !switching;
         let mut mix_out = mix_out;
         let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
-        let file_quality = if need_quality { self.p.file_quality(i).cloned() } else { None };
+        let song = self.told.heard.as_ref().filter(|_| need_quality);
+        let file_quality = song.and_then(|h| self.p.file_quality(i, &h.1)).cloned();
         if file_quality.is_some() {
             self.told.quality_for = self.told.heard.clone();
         } else if other {
@@ -3405,7 +3406,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         let switching = self.dip.is_some();
         let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
-        let file_quality = if need_quality { self.off.as_ref().and_then(|o| o.file_quality(i)).cloned() } else { None };
+        let song = self.told.heard.as_ref().filter(|_| need_quality);
+        let file_quality = song.and_then(|h| self.off.as_ref()?.file_quality(i, &h.1)).cloned();
         if file_quality.is_some() {
             self.told.quality_for = self.told.heard.clone();
         } else if other {

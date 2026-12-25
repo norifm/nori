@@ -483,8 +483,8 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     preparing: Option<Arc<dyn Preparing>>,
     /// What the stages read of each stream's song, by its serial, while there are stages.
     facts: Vec<(u64, Arc<SongFacts>)>,
-    /// Actual file facts of each opened stream, by its serial.
-    file_qualities: Vec<(u64, crate::types::FileQuality)>,
+    /// Actual file facts of each opened stream, by its serial and song.
+    file_qualities: Vec<(u64, ItemKey, crate::types::FileQuality)>,
 }
 
 impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
@@ -615,6 +615,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let serial = self.serial_for(i);
         self.periods = vec![Period { index: i, offset_us, duration_us: 0, gain: 1.0, serial }];
         self.on_serial = Some(serial);
+        self.file_qualities.clear();
         self.place(offset_us + from_ms * 1000);
         self.resumed_at = None;
         self.heard_period = None;
@@ -740,7 +741,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.facts.clear();
         self.file_qualities.clear();
         if let Some(fq) = file_quality {
-            self.file_qualities.push((serial, fq));
+            self.file_qualities.push((serial, self.id_at(i), fq));
         }
         let song = self.tell(i, serial, gain, from_ms);
         let reader = self.reader(i, offset_us, r, &song, from_ms);
@@ -1332,10 +1333,11 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         self.current.map(|i| self.id_at(i))
     }
 
-    /// Actual file facts of the latest opened stream for song `i`.
-    pub fn file_quality(&self, i: usize) -> Option<&crate::types::FileQuality> {
+    /// Actual file facts of the latest opened stream for song `i`, if it is of `id`: after a queue is
+    /// replaced, the stream at `i` is the song before's until the new one opens.
+    pub fn file_quality(&self, i: usize, id: &ItemKey) -> Option<&crate::types::FileQuality> {
         let serial = self.periods.iter().rev().find(|p| p.index == i)?.serial;
-        self.file_qualities.iter().rev().find(|(s, _)| *s == serial).map(|(_, fq)| fq)
+        self.file_qualities.iter().rev().find(|(s, of, _)| *s == serial && of == id).map(|(.., fq)| fq)
     }
 
     /// Position in the current song, ms.
@@ -1707,8 +1709,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             self.periods.push(Period { index: n, offset_us: end, duration_us, gain, serial });
             if let Some(fq) = file_quality {
                 let periods = &self.periods;
-                self.file_qualities.retain(|(s, _)| *s != serial && periods.iter().any(|p| p.serial == *s));
-                self.file_qualities.push((serial, fq));
+                self.file_qualities.retain(|(s, ..)| *s != serial && periods.iter().any(|p| p.serial == *s));
+                self.file_qualities.push((serial, self.id_at(n), fq));
             }
         }
     }

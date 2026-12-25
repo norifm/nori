@@ -984,8 +984,8 @@ impl Offload {
     }
 
     /// Actual file facts of the placed song at `index`.
-    pub(crate) fn file_quality(&self, index: usize) -> Option<&nori_player::types::FileQuality> {
-        self.t.placed.iter().find(|p| p.index == index)?.file_quality.as_ref()
+    pub(crate) fn file_quality(&self, index: usize, id: &ItemKey) -> Option<&nori_player::types::FileQuality> {
+        self.t.placed.iter().find(|p| p.index == index && p.id == *id)?.file_quality.as_ref()
     }
 
     /// Written music not yet played, µs.
