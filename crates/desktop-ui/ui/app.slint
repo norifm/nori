@@ -632,6 +632,14 @@ export struct Shelf {
     shape: ShelfShape,
 }
 
+// What one plugin found for the search, under its own title: its songs, then its albums, artists and
+// playlists as cards.
+export struct FoundGroup {
+    title: string,
+    songs: [SongRow],
+    cards: [Card],
+}
+
 // The chrome's geometry (the compositor's layout, compositor.rs, which must match) and its look.
 export global Chrome {
     // The top pill's and the player pill's places in the window (app.rs fills them from the compositor).
@@ -4833,7 +4841,8 @@ component ShelfView inherits VerticalLayout {
     }
     spacing: 14px;
     padding-bottom: 52px;
-    HorizontalLayout {
+    // None for a shelf that goes on under the title of the one before it.
+    if root.title != "": HorizontalLayout {
         padding-left: root.pad;
         padding-right: root.pad;
         SectionTitle {
@@ -12445,6 +12454,7 @@ export component AppWindow inherits Window {
             || root.view == View.playlists || root.view == View.songs || root.view == View.favorites || root.view == View.genres);
     in property <string> show-all-text;
     in-out property <int> shown-shelf;
+    in property <string> shelf-title;
     in property <[Pick]> picks;
     // Home's Continue card: offered, the song, where it stands ("Artist · 3 of 12") and its cover.
     in property <bool> offer-shown;
@@ -12683,6 +12693,10 @@ export component AppWindow inherits Window {
     in property <[Card]> search-albums;
     in property <[Card]> search-playlists;
     in property <[SongRow]> search-songs;
+    // What the plugins found, below the results; with a kind picked, once its pages are all in, as each comes
+    // in above them.
+    in property <[FoundGroup]> search-groups;
+    out property <bool> search-groups-shown: root.search-groups.length > 0 && (root.search-picked < 0 || (!root.search-more && !root.search-loading-more));
     in property <string> search-note;
     // The server has not answered the search yet.
     in property <bool> search-busy;
@@ -12946,7 +12960,7 @@ export component AppWindow inherits Window {
     property <length> artist-hero: max(280px, root.height * 0.4);
     // The library list shown has nothing in it.
     property <bool> list-empty: (root.view == View.all && root.library-shelves.length == 0) || (root.view == View.albums && root.albums.length == 0) || (root.view == View.artists && root.artists.length == 0) || (root.view == View.playlists && root.playlists.length == 0 && root.shared-playlists.length == 0) || (root.view == View.songs && root.songs.length == 0) || (root.view == View.favorites && root.songs.length == 0 && root.favorite-albums.length == 0 && root.favorite-artists.length == 0 && root.favorite-playlists.length == 0) || (root.view == View.genres && root.genres.length == 0) || (root.view == View.decades && root.decade-list.length == 0) || (root.view == View.folders && root.folder-tree.length == 0) || (root.view == View.radio && root.stations.length == 0) || (root.view == View.history && root.songs.length == 0) || (root.view == View.downloads && root.songs.length == 0 && root.downloaded-albums.length == 0 && root.downloaded-artists.length == 0 && root.downloaded-playlists.length == 0 && root.download-lines.length == 0);
-    property <string> list-name: root.view == View.shelf ? root.shelves[root.shown-shelf].title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.radio ? L10n.t("Radio") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
+    property <string> list-name: root.view == View.shelf ? root.shelf-title : root.view == View.all ? L10n.t("All") : root.view == View.albums ? L10n.t("Albums") : root.view == View.artists ? L10n.t("Artists") : root.view == View.playlists ? L10n.t("Playlists") : root.view == View.songs ? L10n.t("Songs") : root.view == View.genres ? L10n.t("Genres") : root.view == View.decades ? L10n.t("Decades") : root.view == View.folders ? L10n.t("Folders") : root.view == View.radio ? L10n.t("Radio") : root.view == View.favorites ? L10n.t("Favorites") : root.view == View.page && root.page-kind == PageLayout.album ? L10n.t("Album") : root.view == View.page && root.page-kind == PageLayout.list ? (root.page-mix ? L10n.t("Mix") : L10n.t("Playlist")) : "";
     callback find-edited(string);
     // What failed to load is asked for again.
     callback try-again();
@@ -13630,7 +13644,7 @@ export component AppWindow inherits Window {
     callback play-album(string, string);
     callback play-playlist(string, string, bool);
     // A song of a list: 0 the page, 1 the songs, 2 search, 3 the queue (by list index), 4 a line of the
-    // search's preview, 5 the song card whose menu is open; at a row, with its id (`SongRow::id`, empty for
+    // search's preview, 5 the song card whose menu is open, 7 and on what each plugin found; at a row, with its id (`SongRow::id`, empty for
     // 4 and 5), so it is found where it moved if the list changed. `how`: -1 play, else a line of its menu
     // (`SongGo::kind`), whose lines `song-menu` gives.
     callback song(int, int, string, int);
@@ -13657,6 +13671,8 @@ export component AppWindow inherits Window {
     // `search_preview` as cards, a group's head as kind -1 (its title the group's name) and the way to every
     // result as kind 5; the line the arrows or the pointer are on (-1 none), and a line picked.
     in property <[Card]> search-preview;
+    // Only plugins have something in the preview: what became of the search itself still shows over it.
+    in property <bool> search-preview-plugins;
     in-out property <bool> search-preview-open;
     in-out property <int> search-preview-at: -1;
     callback search-preview-pick(int);
@@ -14873,14 +14889,14 @@ export component AppWindow inherits Window {
                                         padding-right: -8px;
                                         // The row the keys chose comes into view: where the songs start in the page's
                                         // content, from where they stand in the window.
-                                        property <int> picked: KeyPick.at;
+                                        property <int> picked: KeyPick.section == 0 ? KeyPick.at : -1;
                                         changed picked => {
                                             if self.picked >= 0 {
                                                 search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y + self.picked * 56px, 56px, Chrome.top-room);
                                             }
                                         }
                                         for s[i] in root.search-songs: SongLine {
-                                            picked: KeyPick.at == i;
+                                            picked: search-songs.picked == i;
                                             dimmed: root.search-library-only && s.remote;
                                             song: s;
                                             number: i + 1;
@@ -14939,6 +14955,109 @@ export component AppWindow inherits Window {
                                     if root.search-picked == 1 && root.search-loading-more: PageSketch {
                                         parts: [{ kind: SketchKind.grid, art: SketchArt.square }];
                                         fill: 1px;
+                                    }
+                                    // What each plugin found, its songs as rows and the rest as cards. These shelves reach
+                                    // into the gutters, where their arrows are: no page lists the whole of them.
+                                    if root.search-groups-shown: groups-found := VerticalLayout {
+                                        property <length> pad: 32px;
+                                        // The keys' sections after the results' own (keyed.rs), two to a group.
+                                        property <int> sections: root.search-picked < 0 ? 5 : 1;
+                                        padding-left: -self.pad;
+                                        padding-right: -self.pad;
+                                        padding-top: root.search-picked < 0 ? 0px : 52px;
+                                        for g[at] in root.search-groups: VerticalLayout {
+                                            if g.songs.length > 0: songs-by := ShelfView {
+                                                picked: KeyPick.section == groups-found.sections + 2 * at ? KeyPick.at : -1;
+                                                changed picked => {
+                                                    if self.picked >= 0 {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
+                                                flow: root.slide-flow;
+                                                lag: root.page-lag;
+                                                swing: root.slide-swing;
+                                                pad: groups-found.pad;
+                                                shape: ShelfShape.songs;
+                                                title: g.title;
+                                                count: g.songs.length;
+                                                for slot in songs-by.slots: song-column := Rectangle {
+                                                    property <int> column: songs-by.first + slot;
+                                                    property <int> count: min(songs-by.rows, g.songs.length - self.column * songs-by.rows);
+                                                    // Held as Home's columns hold theirs, so a scroll or a newer answer keeps the rows.
+                                                    property <int> held;
+                                                    init => { self.held = self.count; }
+                                                    changed count => { self.held = self.count; }
+                                                    x: songs-by.gap + self.column * songs-by.step;
+                                                    width: songs-by.side;
+                                                    height: songs-by.band;
+                                                    for r in self.held: ShelfSong {
+                                                        property <int> i: song-column.column * songs-by.rows + r;
+                                                        property <SongRow> s: g.songs[self.i];
+                                                        dimmed: root.search-library-only && self.s.remote;
+                                                        y: r * songs-by.drop;
+                                                        width: song-column.width;
+                                                        picked: songs-by.picked == self.i;
+                                                        card: { id: self.s.id, title: self.s.title, sub: self.s.artist, art: self.s.art, sub-artist: self.s.artist-id, kind: 3, remote: self.s.remote };
+                                                        time: self.s.time;
+                                                        playing: self.s.playing;
+                                                        picture: root.art(self.s.art, 0, root.covers-rev);
+                                                        play => { root.song(7 + at, self.i, self.s.id, -1); }
+                                                        menu => { return root.song-menu(7 + at, self.i, self.s.id); }
+                                                        act(kind, id) => { root.song(7 + at, self.i, self.s.id, kind); }
+                                                    }
+                                                }
+                                            }
+                                            if g.cards.length > 0: cards-by := ShelfView {
+                                                picked: KeyPick.section == groups-found.sections + 2 * at + 1 ? KeyPick.at : -1;
+                                                changed picked => {
+                                                    if self.picked >= 0 {
+                                                        search-flick.reveal(self.absolute-position.y - search-flick.absolute-position.y - search-flick.content-y, self.height, Chrome.top-room);
+                                                    }
+                                                }
+                                                flow: root.slide-flow;
+                                                lag: root.page-lag;
+                                                swing: root.slide-swing;
+                                                pad: groups-found.pad;
+                                                least: Frame.least;
+                                                title: g.songs.length > 0 ? "" : g.title;
+                                                count: g.cards.length;
+                                                for slot in cards-by.slots: CardView {
+                                                    property <int> i: cards-by.first + slot;
+                                                    property <int> asked: KeyPick.menu-asked;
+                                                    changed asked => {
+                                                        if self.picked {
+                                                            Go.card-menu(self.card, self.picture, self.absolute-position.x + self.side / 2, self.absolute-position.y + self.side / 2);
+                                                        }
+                                                    }
+                                                    visible: self.i < g.cards.length;
+                                                    dimmed: root.search-library-only && self.card.remote;
+                                                    x: cards-by.gap + self.i * cards-by.step;
+                                                    side: cards-by.side;
+                                                    card: g.cards[self.i];
+                                                    round: self.card.kind == 1;
+                                                    picked: cards-by.picked == self.i;
+                                                    picture: root.art(self.card.art, 0, root.covers-rev);
+                                                    open => {
+                                                        if self.card.kind == 1 {
+                                                            root.open-artist(self.card);
+                                                        } else if self.card.kind == 2 {
+                                                            root.open-playlist(self.card);
+                                                        } else {
+                                                            root.open-album(self.card);
+                                                        }
+                                                    }
+                                                    play => {
+                                                        if self.card.kind == 1 {
+                                                            root.play-artist(self.card.id, self.card.source);
+                                                        } else if self.card.kind == 2 {
+                                                            root.play-playlist(self.card.id, self.card.source, self.card.mixed);
+                                                        } else {
+                                                            root.play-album(self.card.id, self.card.source);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -21344,7 +21463,7 @@ export component AppWindow inherits Window {
                         fill: 3 * 56px;
                         opacity: search-wait.sketch;
                     }
-                    if root.search-preview.length == 0 && (root.search-nothing || root.search-note != ""): HorizontalLayout {
+                    if (root.search-preview.length == 0 || root.search-preview-plugins) && (root.search-nothing || root.search-note != ""): HorizontalLayout {
                         opacity: search-wait.answer;
                         padding-left: 10px;
                         Text {
