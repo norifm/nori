@@ -1199,6 +1199,8 @@ pub struct App {
     /// The search's answer shown, as the core laid it out, and its kind chips after All.
     search_found: nori_core::SearchResult,
     search_layout: nori_core::search::SearchLayout,
+    /// The view shown ([`SearchView::turn`]).
+    search_turn: u64,
     search_kinds: Vec<nori_core::search::SearchKind>,
     /// The search field's preview of the answer shown, line by line as the main window lists it.
     search_preview: Vec<nori_core::search::PreviewLine>,
@@ -2058,6 +2060,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             failed: None,
             search_found: Default::default(),
             search_layout: Default::default(),
+            search_turn: 0,
             search_kinds: Vec::new(),
             search_preview: Vec::new(),
             autoeq_query: String::new(),
@@ -6413,6 +6416,7 @@ impl App {
     }
 
     fn show_search(&mut self, v: SearchView) {
+        self.search_turn = v.turn;
         let ui = self.ui();
         if v.query.trim().is_empty() {
             let recent = self.session.as_ref().and_then(|s| s.core.search_history().ok()).unwrap_or_default();
@@ -9145,7 +9149,7 @@ impl App {
             Msg::NoCover(key) => self.art.borrow_mut().failed(key, Instant::now()),
             // A keystroke may have changed the field since the host sent this answer.
             Msg::Search(v) => {
-                if v.query == self.ui().get_search_query().as_str() {
+                if v.turn >= self.search_turn && v.query == self.ui().get_search_query().as_str() {
                     self.show_search(v);
                 }
             }

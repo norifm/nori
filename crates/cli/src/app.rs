@@ -3878,7 +3878,7 @@ impl App {
             }
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Search(v) => {
-                if v.query == self.search.text.trim() {
+                if v.query == self.search.text.trim() && self.search.view.as_ref().is_none_or(|shown| v.turn >= shown.turn) {
                     self.search.view = Some(v);
                     self.search.settle(true);
                 }
