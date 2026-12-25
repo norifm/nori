@@ -1,7 +1,7 @@
 //! What a shuffled queue plays next when AutoMix is on: of the next few songs, the one that mixes best with the song
 //! before it. A smooth mix needs two tempos close together, and two songs drawn at random rarely have them (one pair in
 //! six over a mixed library): looking [`LOOK`] songs ahead finds one for about half of them. A DJ brings nearly any two
-//! together, but not equally well, and how close their tempos and keys are says nothing of how well.
+//! together, but not equally well: best where neither is heard to change its tempo, and then where the mix is cleanest.
 
 use super::plan::{at_end, at_start, bar_beats, bar_ms, camelot_dist, grid_ok, tempo_limit, tempo_reach, MAX_SKIP_MS};
 use super::structure::harmony_fit;
@@ -11,7 +11,7 @@ use crate::types::{AutoMixSettings, MixStyle, TrackAnalysis};
 /// The songs looked through for each next one. None is passed over more often than this.
 pub const LOOK: usize = 10;
 /// The likeliest of them tried in full, at most. Planning a DJ's mix keeps a phone busy for 80 ms, or half a second on
-/// its slow cores, and all ten tried make the order no better.
+/// its slow cores, and all ten tried make the order hardly better.
 const TRIED: usize = 3;
 /// The shortest steady run a mix is laid over, bars.
 const STEADY_BARS: f64 = 4.0;
@@ -65,10 +65,9 @@ impl Ends {
         if s.style == MixStyle::Smooth {
             return Some(carries);
         }
-        // This song brought down to a slower one is what a DJ's listeners like most (`plan::worth`). Up to the limit the
-        // next song alone changes its speed.
-        let slower = match_ratio(self.end.as_ref()?.bpm, next.start.as_ref()?.bpm) - 1.0;
-        Some(if slower > tempo_limit(s) { 1.0 } else { 0.0 })
+        // Up to the limit the next song alone changes its speed, and neither is heard to: those first, in turn.
+        let gap = (match_ratio(self.end.as_ref()?.bpm, next.start.as_ref()?.bpm) - 1.0).abs();
+        Some(if gap <= tempo_limit(s) { 1.0 } else { 0.0 })
     }
 }
 
@@ -123,14 +122,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dj_tries_the_slower_songs_first() {
+    fn a_dj_tries_the_songs_of_about_one_tempo_first() {
         let (style, out) = (MixStyle::Dj, song(124.0, 1));
         let s = AutoMixSettings { max_transition_s: style.longest_s() as f32, max_tempo_change_pct: style.tempo_pct(), style, ..Default::default() };
-        let songs = [song(124.0, 1), song(150.0, 1), song(125.0, 1), song(118.0, 1), song(100.0, 6), song(52.0, 6)];
+        let songs = [song(100.0, 1), song(150.0, 1), song(118.0, 6), song(130.0, 6), song(62.0, 6), song(124.0, 1)];
         let near = waiting(&songs);
         let tried = std::cell::RefCell::new(Vec::new());
-        assert_eq!(next(&out, &near, &s, |i| { tried.borrow_mut().push(i); Some([1.0, 9.0, 9.0, 9.0, 1.4, 1.2][i]) }), 4, "the best of those tried");
-        assert_eq!(*tried.borrow(), [4, 5, 0], "slower by more than one song's stretch, then in turn; the keys do not matter");
+        assert_eq!(next(&out, &near, &s, |i| { tried.borrow_mut().push(i); Some([9.0, 9.0, 1.0, 1.4, 1.2, 9.0][i]) }), 3, "the best of those tried");
+        assert_eq!(*tried.borrow(), [2, 3, 4], "in turn; the keys do not matter");
     }
 
     #[test]
