@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn embedded_model_matches_export() {
-        assert_eq!(Sha256::digest(SMALL0).iter().map(|b| format!("{b:02x}")).collect::<String>(), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
+        assert_eq!(Sha256::digest(&SMALL0[..]).iter().map(|b| format!("{b:02x}")).collect::<String>(), "b14bddb7381df3d18eb15246034173b5cd12ec9be7a8d8ecdc530b979b8238e8");
     }
 
     #[test]
