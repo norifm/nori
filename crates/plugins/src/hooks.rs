@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nori_time::Duration;
 
@@ -68,7 +68,7 @@ pub(crate) struct Live {
 /// A song's synced lyrics: each line's start ms and words.
 type Lines = Arc<Vec<(u32, String)>>;
 
-/// The synced lyrics of the songs heard, by id.
+/// The synced lyrics of the song heard, and those on their way, by id.
 #[derive(Default)]
 struct Lyrics(HashMap<nori_model::ItemKey, SongLyrics>);
 
@@ -105,6 +105,7 @@ impl Plugins {
         self.rehear();
         self.wake_again();
         self.rewatch();
+        self.equalizers_changed();
     }
 
     /// The hooks heard, after the enabled plugins changed or a caster's cast started or ended; the
@@ -128,6 +129,11 @@ impl Plugins {
 
     /// Hands `event` to plugin `id`'s hooks, starting its instance if it has none.
     pub(crate) fn tell_one(&self, id: &str, event: Event) {
+        self.tell_one_holding(id, event, ());
+    }
+
+    /// [`Plugins::tell_one`], with `held` kept until the plugin's hook returned, or never ran.
+    pub(crate) fn tell_one_holding(&self, id: &str, event: Event, held: impl Send + 'static) {
         if crate::casters::builtin(id) {
             if let Some(me) = self.me.upgrade() {
                 self.casters.tell(&me, id, crate::casters::Job::Event(event));
@@ -138,7 +144,10 @@ impl Plugins {
             return;
         }
         if let Some(w) = self.worker(id) {
-            w.post(move |s, p| p.nori_plugin_hooks().call_on(s, &event));
+            w.post(move |s, p| {
+                let _held = held;
+                p.nori_plugin_hooks().call_on(s, &event)
+            });
         }
     }
 
@@ -167,9 +176,9 @@ impl Plugins {
     fn follow_lyrics(&self) {
         let turn = self.live.lyric_turn.fetch_add(1, Ordering::Relaxed) + 1;
         self.lyrics_changed.notify();
-        let (m, at) = self.live.moment.lock().expect("not poisoned").clone();
+        let (m, at) = self.live.moment.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let (Some(id), true) = (m.song.clone(), m.playing) else { return };
-        let mut lyrics = self.live.lyrics.lock().expect("not poisoned");
+        let mut lyrics = self.live.lyrics.lock().unwrap_or_else(PoisonError::into_inner);
         let lines = match lyrics.0.get_mut(&id) {
             Some(SongLyrics::Lines(lines)) => lines.clone(),
             Some(SongLyrics::Without) => return,
@@ -178,23 +187,28 @@ impl Plugins {
                 return;
             }
             None => {
+                // The last song's words are let go of, and a song nothing was found for is asked again when
+                // it next plays: the network may have been away.
+                lyrics.0.retain(|_, l| matches!(l, SongLyrics::Fetching { .. }));
                 lyrics.0.insert(id.clone(), SongLyrics::Fetching { turn });
                 drop(lyrics);
-                let (me, library) = (self.me.clone(), self.library());
+                let (me, library, asked) = (self.me.clone(), self.library(), id.clone());
                 let fetch = move || {
                     let song = library.as_ref().and_then(|l| l.queued(&id));
                     let lines = song.and_then(|s| library?.synced_lyrics(&s)).filter(|l| !l.is_empty()).map(Arc::new);
                     let Some(p) = me.upgrade() else { return };
                     let had = lines.is_some();
                     let came = lines.map_or(SongLyrics::Without, SongLyrics::Lines);
-                    let was = p.live.lyrics.lock().expect("not poisoned").0.insert(id, came);
+                    let was = p.live.lyrics.lock().unwrap_or_else(PoisonError::into_inner).0.insert(id, came);
                     if let (true, Some(SongLyrics::Fetching { turn })) = (had, was) {
                         if p.live.lyric_turn.load(Ordering::Relaxed) == turn {
                             p.follow_lyrics();
                         }
                     }
                 };
-                let _ = std::thread::Builder::new().name("nori-plugin-lyrics".into()).spawn(fetch);
+                if std::thread::Builder::new().name("nori-plugin-lyrics".into()).spawn(fetch).is_err() {
+                    self.live.lyrics.lock().unwrap_or_else(PoisonError::into_inner).0.remove(&asked);
+                }
                 return;
             }
         };
@@ -238,7 +252,7 @@ impl Plugins {
 
     /// The moment's position now, as it runs on while playing.
     pub(crate) fn moment(&self) -> (Moment, u64) {
-        let (m, at) = self.live.moment.lock().expect("not poisoned").clone();
+        let (m, at) = self.live.moment.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let ran = if m.playing { ((self.tasks().now_us() - at).max(0) / 1000) as u64 } else { 0 };
         let position = m.position_ms + ran;
         (m, position)
@@ -267,7 +281,7 @@ impl Plugins {
         // Only on as it was going: no change (a client may say each position it hears).
         let on_course = Moment { position_ms: moment.position_ms, ..was.clone() } == moment && moment.position_ms.abs_diff(ran) < ON_COURSE_MS;
         let queue_same = || {
-            let kept = *self.live.queue_rev.lock().expect("not poisoned");
+            let kept = *self.live.queue_rev.lock().unwrap_or_else(PoisonError::into_inner);
             !self.hears(Hook::QueueChanged) || (kept.is_some() && kept == self.library().map(|l| l.queue_rev()))
         };
         if let Some(c) = self.lan.cast().filter(|c| c.kind == crate::CastKind::Target) {
@@ -276,7 +290,7 @@ impl Plugins {
         if on_course && queue_same() {
             return;
         }
-        *self.live.moment.lock().expect("not poisoned") = (moment.clone(), now);
+        *self.live.moment.lock().unwrap_or_else(PoisonError::into_inner) = (moment.clone(), now);
         self.gate.playing(moment.playing);
         if moment.playing != was.playing {
             self.tell(if moment.playing { Hook::PlaybackStarted } else { Hook::PlaybackPaused }, || if moment.playing { Event::PlaybackStarted } else { Event::PlaybackPaused });
@@ -290,7 +304,7 @@ impl Plugins {
         }
         if self.hears(Hook::QueueChanged) {
             if let Some(rev) = self.library().map(|l| l.queue_rev()) {
-                let before = self.live.queue_rev.lock().expect("not poisoned").replace(rev);
+                let before = self.live.queue_rev.lock().unwrap_or_else(PoisonError::into_inner).replace(rev);
                 if before.is_some_and(|b| b != rev) {
                     self.tell(Hook::QueueChanged, || Event::QueueChanged);
                 }
@@ -320,7 +334,8 @@ impl Plugins {
 
     /// A profile opened: `id` is nori's id of it.
     pub fn profile_opened(&self, id: String) {
-        *self.live.queue_rev.lock().expect("not poisoned") = None;
+        *self.live.queue_rev.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.live.lyrics.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
         self.tell(Hook::ProfileOpened, || Event::ProfileOpened(id));
     }
 

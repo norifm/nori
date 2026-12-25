@@ -505,6 +505,7 @@ pub enum HomeRow {
     TopSongs,
     Random,
     Starred,
+    NewReleases,
 }
 
 impl HomeRow {
@@ -513,6 +514,7 @@ impl HomeRow {
         HomeRow::Recent,
         HomeRow::Newest,
         HomeRow::TopSongs,
+        HomeRow::NewReleases,
         HomeRow::Playlists,
         HomeRow::Random,
         HomeRow::Starred,
@@ -758,6 +760,13 @@ pub struct SavedServer {
     /// A group's items show no mark of the member each comes from ([`source_marks_shown`]).
     #[cfg_attr(feature = "ffi", uniffi(default))]
     pub hides_sources: bool,
+    /// Kept on this device only, out of profile sync ("Sync this profile" off).
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub sync_off: bool,
+    /// This device reaches the server at addresses of its own: `url` and `alt_url` stay here, and the
+    /// rest of the profile syncs.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub own_address: bool,
 }
 
 impl SavedServer {
@@ -893,6 +902,9 @@ pub struct StoredPrefs {
     /// Autofill may queue provider songs (octo-fiesta downloads each one played into the library).
     #[setting("autoFillRemote", FLAG, default = false, show = K::Switch)]
     pub auto_fill_remote: bool,
+    /// Autofill may queue live songs and albums, known by their release types and names (nori-model live.rs).
+    #[setting("autoFillLive", FLAG, default = true, show = K::Switch)]
+    pub auto_fill_live: bool,
     /// Radios and autofill also ask ListenBrainz what is like a seed, sending its artist and title (nori-core
     /// similar.rs). Under the lookups switch.
     #[setting("similarListenBrainz", FLAG, default = true, show = K::Switch, lookups)]
@@ -996,6 +1008,9 @@ pub struct StoredPrefs {
     /// The desktop app's icon in the system tray (the menu bar on macOS).
     #[setting("trayIcon", FLAG, default = false, show = K::Switch)]
     pub tray_icon: bool,
+    /// The iPhone app: the song on the Lock Screen and in the Dynamic Island as a Live Activity.
+    #[setting("liveActivity", FLAG, default = false, show = K::Switch)]
+    pub live_activity: bool,
     // Lyrics.
     #[setting("lyricsSweep", FLAG, default = true, show = K::Switch)]
     pub lyrics_sweep: bool,
@@ -1062,11 +1077,28 @@ pub struct StoredPrefs {
     /// is open (nori_plugins' casters).
     #[setting("castDevices", FLAG, default = true, show = K::Switch)]
     pub cast_devices: bool,
+    /// What a volume key changes a cast's volume by, of 100 (nori_plugins' `cast_volume_step`).
+    #[setting("castVolumeStep", within(1, 10), default = 5, show = K::Choice(&["1", "2", "3", "5", "10"]))]
+    pub cast_volume_step: i32,
     /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
     /// sound: the phone does almost no work, without the equalizer and AutoMix. On by default: the device
     /// then shows the song, its cover and its timeline, and pauses and seeks at once.
     #[setting("castOriginal", FLAG, default = true, show = K::Switch)]
     pub cast_original: bool,
+    /// Pairing and profile sync through a sync server; off, nothing connects to one.
+    #[setting("sync", FLAG, default = true, hidden)]
+    pub sync: bool,
+    /// The sync server's address; None for nori's own.
+    #[setting("syncServer", SYNC_SERVER, default = None, hidden)]
+    pub sync_server: Option<String>,
+    /// A group this device starts keeps an encrypted copy of its profiles on the sync server. In a group,
+    /// the group's own choice counts (`nori_sync::Syncing::keeps_copy`).
+    #[setting("syncKeepCopy", FLAG, default = true, hidden)]
+    pub sync_keep_copy: bool,
+    /// The share sheet's "Open in nori": the link it makes opens the item in nori (`nori_core::share`).
+    /// Set in the sheet, so it has no row in Settings.
+    #[setting("shareInNori", FLAG, default = true, hidden)]
+    pub share_in_nori: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
     #[setting("pluginsOff", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
@@ -1114,6 +1146,14 @@ const SERVERS: Custom<Vec<SavedServer>> = Custom {
             .unwrap_or_default()
     },
     save: |s| Value::Array(s.iter().map(server_json).collect()).to_string(),
+    set: None,
+    show: None,
+};
+
+/// An address, stored empty for none.
+const SYNC_SERVER: Custom<Option<String>> = Custom {
+    load: |t, d| t.map_or(d, |t| Some(t.trim()).filter(|t| !t.is_empty()).map(String::from)),
+    save: |a| a.clone().unwrap_or_default(),
     set: None,
     show: None,
 };
@@ -1642,7 +1682,7 @@ fn with_bass_boost(s: SoundSettings, db: f32) -> SoundSettings {
 }
 
 /// One server from the stored list; None without an id.
-fn server_from(v: &Value) -> Option<SavedServer> {
+pub fn server_from(v: &Value) -> Option<SavedServer> {
     let o = v.as_object()?;
     // Absent in profiles saved before there were kinds.
     let kind = o.get("kind").and_then(Value::as_str);
@@ -1676,6 +1716,8 @@ fn server_from(v: &Value) -> Option<SavedServer> {
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
         members: o.get("members").and_then(Value::as_array).filter(|_| kind == Some("group")).map_or_else(Vec::new, |a| a.iter().map(text).collect()),
         hides_sources: kind == Some("group") && opt_bool(o, "hidesSources"),
+        sync_off: opt_bool(o, "syncOff"),
+        own_address: opt_bool(o, "ownAddress"),
     })
 }
 
@@ -1697,6 +1739,13 @@ fn proxy_json(p: &SavedProxy) -> Value {
     }
     v
 }
+
+/// Every key [`server_from`] reads.
+pub const SERVER_KEYS: [&str; 28] = [
+    "id", "kind", "name", "url", "altUrl", "user", "password", "apiKey", "legacyAuth", "headers", "allowSelfSigned", "clientCert", "clientCertPassword",
+    "wifiOnly", "musicFolderIds", "musicFolderId", "altMaxBitRate", "icon", "picture", "ownPicture", "scrobbleOff", "scrobblers", "proxy", "folders",
+    "members", "hidesSources", "syncOff", "ownAddress",
+];
 
 /// An account of a kind nori no longer has is left out.
 fn scrobbler_from(v: &Value) -> Option<SavedScrobbler> {
@@ -1725,7 +1774,8 @@ fn folder_ids(o: &Map<String, Value>) -> Vec<String> {
     }
 }
 
-fn server_json(s: &SavedServer) -> Value {
+/// One server as the list stores it.
+pub fn server_json(s: &SavedServer) -> Value {
     let mut v = serde_json::json!({
         "id": s.id, "kind": s.kind.id(), "name": s.name, "url": s.url, "altUrl": s.alt_url, "user": s.user, "password": s.password,
         "apiKey": s.api_key, "legacyAuth": s.legacy_auth, "headers": s.headers, "allowSelfSigned": s.allow_self_signed,
@@ -1755,6 +1805,12 @@ fn server_json(s: &SavedServer) -> Value {
     }
     if s.is_group() && s.hides_sources {
         v["hidesSources"] = true.into();
+    }
+    if s.sync_off {
+        v["syncOff"] = true.into();
+    }
+    if s.own_address {
+        v["ownAddress"] = true.into();
     }
     v
 }
@@ -1859,7 +1915,7 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     }
     // Settings stored before Home's rows were: the rows as that install has always shown them.
     if !raw.is_empty() && !raw.contains_key("homeRows") {
-        p.home_rows = HomeRow::every().to_vec();
+        p.home_rows = HomeRow::every().iter().copied().filter(|r| *r != HomeRow::NewReleases).collect();
     }
     // Home's row of favorite playlists (to 1.3.5): the playlists row in its place, where the sealed lead.
     if let Some(PrefValue::Text { v }) = raw.get("homeRows") {
@@ -3220,6 +3276,37 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_is_stored_with_every_key_it_is_read_from() {
+        let full = SavedServer {
+            id: "a".into(), kind: ServerKind::Plugin { id: "fm.nori.example".into() }, name: "n".into(), url: "u".into(), alt_url: "v".into(), user: "w".into(),
+            password: "x".into(), api_key: "y".into(), legacy_auth: true, headers: [("h".to_string(), "1".to_string())].into(), allow_self_signed: true,
+            client_cert: "c".into(), client_cert_password: "d".into(), wifi_only: true, music_folder_ids: vec!["1".into()], alt_max_bit_rate: 96,
+            proxy: Some(crate::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(crate::proxy::ProxyLogin { user: "me".into(), password: "pw".into() }) }),
+            icon: ProfileIcon::Think, picture: Some("p".into()), own_picture: None, scrobble_off: true, scrobblers: vec![SavedScrobbler { id: "s".into(), ..Default::default() }],
+            folders: vec!["/music".into()], members: Vec::new(), hides_sources: false, sync_off: true, own_address: true,
+        };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, icon: ProfileIcon::Picture, own_picture: Some("g-1.png".into()), members: vec!["a".into()], hides_sources: true, ..SavedServer::default() };
+        let mut written: Vec<String> = Vec::new();
+        for profile in [full, group] {
+            let json = server_json(&profile);
+            written.extend(json.as_object().unwrap().keys().cloned());
+            assert_eq!(server_from(&json), Some(profile));
+        }
+        written.sort_unstable();
+        written.dedup();
+        let mut read: Vec<&str> = SERVER_KEYS.into_iter().filter(|k| *k != "musicFolderId").collect();
+        read.sort_unstable();
+        assert_eq!(written, read);
+    }
+
+    #[test]
+    fn an_empty_sync_server_is_nori_s_own() {
+        assert_eq!(load(&raw(&[("syncServer", t(" "))])).sync_server, None);
+        assert_eq!(load(&raw(&[("syncServer", t(" https://sync.example "))])).sync_server.as_deref(), Some("https://sync.example"));
+        assert_eq!(save(&StoredPrefs::default()).get("syncServer"), Some(&t("")));
+    }
+
+    #[test]
     fn loading() {
         assert_eq!(load(&HashMap::new()), StoredPrefs::default());
 
@@ -3261,7 +3348,9 @@ mod tests {
         assert!(pinned(&old));
         assert_eq!(pinned_playlists(&old, &load(&old).servers), [pin("a", "p1"), pin("a", "p2"), pin("b", "p2"), pin("b", "p1"), pin("c", "p1")], "Home's first, the All list's after, each once");
         assert!(!pinned(&save(&load(&old))), "written again without them");
-        assert_eq!(load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows, HomeRow::every(), "an older install's rows stay");
+        let older = load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows;
+        assert_eq!(older, HomeRow::every()[..7], "an older install's rows stay");
+        assert_eq!(home_rows_hidden(older), [HomeRow::NewReleases], "one added since is offered");
         assert_eq!(load(&raw(&[])).home_rows, HomeRow::FRESH, "a new install's");
 
         // Home rows edit.
@@ -3271,7 +3360,7 @@ mod tests {
         assert_eq!(home_rows_toggled(vec![A, C], B, true), [A, C, B]);
         assert_eq!(home_rows_toggled(rows.clone(), A, true), [B, C, A], "never twice");
         let shown = [HomeRow::Playlists, HomeRow::Recent, HomeRow::Frequent, HomeRow::TopSongs, HomeRow::Random];
-        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::Starred]);
+        assert_eq!(home_rows_hidden(shown.to_vec()), [HomeRow::Newest, HomeRow::NewReleases, HomeRow::Starred]);
         assert_eq!(home_rows_moved(rows.clone(), 0, 2), [B, C, A]);
         assert_eq!(home_rows_moved(rows.clone(), 2, 0), [C, A, B]);
         assert_eq!(home_rows_moved(rows.clone(), 1, 3), rows, "out of range: unchanged");

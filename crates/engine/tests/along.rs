@@ -73,6 +73,8 @@ struct Songs(Vec<(String, PathBuf, i64)>, Arc<Net>);
 struct Net {
     clock: Virtual,
     stalled_until: AtomicI64,
+    /// No request gets through until then on the rig's clock.
+    lost_until: AtomicI64,
     /// The songs are read from disk.
     downloaded: AtomicBool,
     /// Each file's bytes, by its path.
@@ -87,6 +89,9 @@ impl ByteSource for Net {
         let until = self.stalled_until.load(Ordering::Relaxed);
         if self.clock.now_ns() < until {
             self.clock.wait_until(until);
+        }
+        if self.clock.now_ns() < self.lost_until.load(Ordering::Relaxed) {
+            return Err(OpenError::Failed("the network is unreachable".into()));
         }
         let file = self.files.iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
         let len = file.len() as u64;
@@ -168,7 +173,7 @@ impl Songs {
                 (id.to_string(), path, (s.len() / 2) as i64 * 1000 / RATE as i64)
             })
             .collect();
-        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), files: bytes, turns: Mutex::new(None), dir }))
+        Songs(files, Arc::new(Net { clock, stalled_until: AtomicI64::new(0), lost_until: AtomicI64::new(0), downloaded: AtomicBool::new(false), files: bytes, turns: Mutex::new(None), dir }))
     }
 }
 
@@ -467,7 +472,7 @@ fn matching_audio(host: &Card, guest: &Card, ns: i64) -> Option<(f64, f64)> {
     }
     let g = &all[(REACH + best.1) as usize..][..WINDOW];
     let error = h.iter().zip(g).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / hp;
-    (best.0 > 0.9).then(|| (best.1 as f64 * 1000.0 / RATE as f64, error))
+    (best.0 > 0.9).then_some((best.1 as f64 * 1000.0 / RATE as f64, error))
 }
 
 /// The sums of `h`·`g` and `g`·`g`, kept in four lanes so the loop runs on vectors.
@@ -973,6 +978,17 @@ fn guests_play_the_host_mix() {
     }
 }
 
+#[test]
+fn a_skip_out_of_a_mix_reaches_the_guest_before_the_mix_ends() {
+    let (a, b, c) = (song(30.0, 1, None), song(40.0, 2, None), song(25.0, 3, None));
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b), ("c", &c)], Some(mix(20_000, 6.0, 1.0, 0.0)), Settings::default(), &two_ways()[..1], 17_000);
+    jam.run(3_000);
+    assert!(jam.guests[0].rig.engine.status().mixing);
+    jam.host.engine.play_at(2, 0);
+    in_step(&mut jam, 800, 1_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.engine.status().index, Some(2));
+}
+
 /// A plan delayed by the relay: the guest rejoins the remaining overlap instead of cutting to one song.
 #[test]
 fn a_late_plan_rejoins_the_remaining_mix() {
@@ -1000,19 +1016,35 @@ fn a_late_plan_rejoins_the_remaining_mix() {
 }
 
 #[test]
+fn a_skip_before_the_guest_starts_keeps_the_first_song_silent() {
+    let (a, b) = (song(10.0, 1, None), song(10.0, 2, None));
+    let mut jam = Jam::joined(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways()[..1], 0);
+    jam.run(70);
+    jam.host.engine.play_at(1, 0);
+    // Past the first scheduled start, before the replacement is due.
+    jam.run(300);
+    assert!(jam.guests[0].rig.card.0.lock().heard.is_empty());
+    in_step(&mut jam, 500, 1_000, 2.5, 5.0);
+    assert_eq!(jam.guests[0].rig.engine.status().index, Some(1));
+}
+
+#[test]
 fn guests_follow_seeks_pauses_and_skips() {
     let (a, b) = (song(60.0, 1, None), song(60.0, 2, None));
     let mut jam = Jam::joined(&[("a", &a), ("b", &b)], None, Settings::default(), &two_ways(), 0);
-    in_step(&mut jam, 2_000, 3_000, 2.5, 5.0);
+    // A seek just after joining reaches both guests while their outputs still settle.
+    jam.run(700);
+    jam.host.engine.seek(45_000);
+    in_step(&mut jam, 800, 1_000, 1.0, 2.0);
     jam.host.engine.seek(30_000);
-    in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+    in_step(&mut jam, 1_500, 3_000, 1.0, 2.0);
     jam.host.engine.pause();
     jam.run(2_000);
     for g in &jam.guests {
         assert_eq!(g.rig.engine.status().state, nori_engine::State::Paused, "the guests pause with the host");
     }
     jam.host.engine.play();
-    in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
+    in_step(&mut jam, 1_500, 3_000, 1.0, 2.0);
     jam.host.engine.next();
     in_step(&mut jam, 1_500, 3_000, 2.5, 5.0);
     assert!(jam.guests.iter().all(|g| g.rig.engine.status().index == Some(1)), "on b");
@@ -1098,6 +1130,57 @@ fn a_stalled_guest_catches_up() {
     in_step(&mut jam, 2_000, 8_000, 2.5, 5.0);
 }
 
+/// A guest whose song the network will not bring says so once, as playing alone does, however often it
+/// tries again; it joins the host where it is once the song comes, and waits for nothing while the host is
+/// paused or once it left.
+#[test]
+fn a_guest_waits_for_the_network() {
+    let (a, b, c) = (song(120.0, 1, None), song(120.0, 2, None), song(120.0, 3, None));
+    let mut jam = Jam::new(&[("a", &a), ("b", &b), ("c", &c)], None, Settings::default(), &two_ways()[..1]);
+    jam.host.engine.play_at(0, 0);
+    jam.run(1_000);
+    let lost = |jam: &Jam, ms: i64| {
+        let g = &jam.guests[0].rig;
+        g.net.lost_until.store(g.now_ns() + ms * 1_000_000, Ordering::Relaxed);
+    };
+    let said = |jam: &Jam| {
+        let events = jam.guests[0].rig.events.lock();
+        let count = |what: fn(&Event) -> bool| events.iter().filter(|(_, e)| what(e)).count();
+        (count(|e| *e == Event::Waiting(true)), count(|e| *e == Event::Waiting(false)), count(|e| matches!(e, Event::Error { .. })))
+    };
+    let state = |jam: &Jam| {
+        let s = jam.guests[0].rig.engine.status();
+        (s.state, s.waiting, s.buffering)
+    };
+    lost(&jam, 40_000);
+    jam.join(0);
+    jam.run(35_000);
+    assert_eq!(state(&jam), (nori_engine::State::Playing, true, true), "{:?}", jam.guests[0].rig.logs.lock());
+    assert_eq!(said(&jam), (1, 0, 1), "said once: {:?}", jam.guests[0].rig.events.lock());
+    let (there, here) = (jam.host.engine.status().position_ms, jam.guests[0].rig.engine.status().position_ms);
+    assert!((there - here).abs() < 15_000, "it shows where the host is: {here} ms, {there} ms there");
+    jam.run(15_000);
+    assert_eq!(state(&jam), (nori_engine::State::Playing, false, false), "{:?}", jam.guests[0].rig.logs.lock());
+    assert_eq!(said(&jam), (1, 1, 1));
+    in_step(&mut jam, 1_000, 4_000, 2.5, 5.0);
+
+    // Nothing to wait for while the host is paused, nor for a guest that left.
+    lost(&jam, 60_000);
+    jam.host.engine.play_at(2, 0);
+    jam.run(20_000);
+    assert!(state(&jam).1, "{:?}", jam.guests[0].rig.logs.lock());
+    jam.host.engine.pause();
+    jam.run(1_000);
+    assert_eq!(state(&jam), (nori_engine::State::Paused, false, false));
+    jam.host.engine.play();
+    jam.run(15_000);
+    assert!(state(&jam).1, "{:?}", jam.guests[0].rig.logs.lock());
+    jam.guests[0].listening = false;
+    jam.guests[0].rig.engine.follow(None);
+    jam.run(1_000);
+    assert_eq!(state(&jam), (nori_engine::State::Paused, false, false));
+}
+
 /// How guest `g` said it follows the host, last.
 fn followed(jam: &Jam, g: usize) -> Option<Option<Followed>> {
     jam.guests[g].rig.events.lock().iter().rev().find_map(|(_, e)| match e {
@@ -1123,6 +1206,7 @@ fn a_guest_paused_here_joins_again_where_the_host_is() {
     jam.run(1_000);
     assert_eq!(g.status().state, nori_engine::State::Paused, "paused here");
     assert_eq!(followed(&jam, 0), Some(Some(Followed { playing: true, held: true })));
+    assert!(g.status().held, "its own pause, for the jam's controls");
     let heard = jam.guests[0].rig.card.0.lock().heard.len();
     jam.run(10_000);
     assert_eq!(jam.guests[0].rig.card.0.lock().heard.len(), heard, "silent here");
@@ -1131,6 +1215,7 @@ fn a_guest_paused_here_joins_again_where_the_host_is() {
     g.play();
     jam.run(1_000);
     assert_eq!(followed(&jam, 0), Some(Some(Followed { playing: true, held: false })));
+    assert!(!g.status().held);
     in_step(&mut jam, 1_000, 4_000, 2.5, 5.0);
 }
 
@@ -1487,13 +1572,24 @@ fn a_song_that_cannot_open_stops_the_play() {
 #[test]
 fn a_pause_reports_the_place_that_stopped() {
     let a = song(20.0, 1, None);
-    let rig = Rig::new(&[("a", &a)], None, Settings::default());
-    rig.engine.play_at(0, 0);
-    rig.run(1_037);
-    rig.engine.pause();
-    rig.run(0);
-    let (at, _, ms, pace, _) = *rig.said.lock().last().expect("the pause is reported");
-    assert_eq!(pace, 0.0);
-    let heard = rig.card.place_at(at, rig.now_ns() as f64 / 1e6).expect("the paused output's last place");
-    assert!((heard - ms as f64).abs() < 3.0, "a remote must receive the paused place, reported {ms} ms while {heard:.1} ms was heard");
+    for (fade_ms, cut_short) in [(0, false), (150, false), (1_500, true)] {
+        let rig = Rig::new(&[("a", &a)], None, Settings { fade_ms, ..Settings::default() });
+        rig.engine.play_at(0, 0);
+        rig.run(2_037);
+        rig.engine.pause();
+        rig.run(0);
+        assert_eq!(rig.said.lock().last().expect("a report").3, 0.0, "a remote sees the pause at once");
+        if cut_short {
+            rig.run(210);
+            rig.engine.pause_now();
+        }
+        rig.run(500);
+        let (_, _, ms, pace, _) = *rig.said.lock().last().expect("the pause is reported");
+        assert_eq!(pace, 0.0);
+        // The fade changes the sawtooth's amplitude. Count the frames the card played instead.
+        let card = rig.card.0.lock();
+        let &(at, frame) = card.pulls.last().expect("played");
+        let heard = frame as f64 * 1000.0 / RATE as f64 + (card.paused_ns - at) as f64 / 1e6;
+        assert!((heard - ms as f64).abs() < 3.0, "with a {fade_ms} ms fade the remote got {ms} ms, the output stopped at {heard:.1} ms");
+    }
 }

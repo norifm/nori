@@ -165,12 +165,20 @@ class MotionPlayer(
 
     /** Plays [url] (HLS or a single file) on a loop, from where it last stopped, also after a [release]. */
     fun play(url: String) {
+        // A plugin names the address: one of a kind this app can't play (DASH, RTSP) throws as its source is
+        // made. The still cover stays.
+        val source = if (url == loaded) null else try {
+            DefaultMediaSourceFactory(bytes).createMediaSource(MediaItem.fromUri(url))
+        } catch (e: RuntimeException) {
+            dev.nori.music.NoriLog.w("motion cover: no source for it", e)
+            return release()
+        }
         val p = player ?: build().also { player = it }
         if (url != loaded || p.mediaItemCount == 0) {
             keepPosition(p)
             loaded = url
             _ready.value = null
-            p.setMediaSource(DefaultMediaSourceFactory(bytes).createMediaSource(MediaItem.fromUri(url)))
+            p.setMediaSource(source ?: DefaultMediaSourceFactory(bytes).createMediaSource(MediaItem.fromUri(url)))
             // Before its first frame, so that frame is the one it stopped on.
             positions[url]?.let(p::seekTo)
             p.prepare()

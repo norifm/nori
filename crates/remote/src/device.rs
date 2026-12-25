@@ -97,7 +97,7 @@ impl Controls {
 
 /// Whether `op` is a jam's to apply rather than the player's.
 pub fn is_jam(op: &Op) -> bool {
-    matches!(op, Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. })
+    matches!(op, Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. })
 }
 
 #[cfg(test)]
@@ -148,6 +148,7 @@ mod tests {
             shuffle: false,
             repeat: 0,
             transfer: None,
+            marks: None,
             listen: None,
             mix: None,
         };

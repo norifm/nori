@@ -31,6 +31,10 @@ until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d
   sleep 0.3
 done
 trap - EXIT
+# A system app that stops answering on a loaded machine (System UI) would put its dialog over nori and take the
+# focus. Set right after boot, since a dialog already up stays. nori's own crashes and ANRs are checked from the
+# dropbox, not from dialogs.
+adb -s "$serial" shell settings put global hide_error_dialogs 1
 # Read by each app process as it starts; gone after a reboot, which only this script does.
 [ "$(uname)" = Darwin ] || adb -s "$serial" shell setprop debug.hwui.renderer skiavk
 echo "$serial ready ($avd)"

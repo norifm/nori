@@ -1,5 +1,6 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.boundsInWindow
 import dev.nori.music.settings.label
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -21,7 +22,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,7 +56,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
@@ -65,7 +64,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.toArgb
@@ -156,11 +154,11 @@ private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp,
     // The sheen outlives the load by the length of the picture's fade, so it goes away underneath a
     // picture that is already covering it instead of vanishing from on top of the plate.
     var sheen by remember(cover) { mutableStateOf(loading) }
-    androidx.compose.runtime.LaunchedEffect(loading) { if (!loading) kotlinx.coroutines.delay(SHEEN_LEAVE_MS.toLong()); sheen = loading }
+    LaunchedEffect(loading) { if (!loading) kotlinx.coroutines.delay(SHEEN_LEAVE_MS.toLong()); sheen = loading }
     // Read while drawing, so the fade redraws the picture and recomposes nothing.
     val fade = remember(cover) { androidx.compose.animation.core.Animatable(if (cover.image != null) 1f else 0f) }
     val here = cover.image != null
-    androidx.compose.runtime.LaunchedEffect(cover, here) {
+    LaunchedEffect(cover, here) {
         if (!here || fade.value == 1f) return@LaunchedEffect
         fade.animateTo(1f, AppMotion.fadeIn())
     }
@@ -302,7 +300,7 @@ internal fun Modifier.swipeable(
     /** The last command its list's state has answered, read with that state: what [SwipeState.leaving] waits for. */
     answered: Long = 0L,
 ): Modifier = composed {
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val back = AppMotion.settle<Float>()
     // A row that went but is still here once its list has answered (the change did not happen) comes
@@ -550,7 +548,7 @@ private const val BARS_STEP_MS = 34L
 fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.graphics.Rect? = null) {
     // Read here rather than threaded through every list: these bars exist on exactly one row, so this
     // is one collector on one boolean, not one per song.
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val advancing by player.advancing.collectAsStateWithLifecycle()
     // On an e-ink screen they stand still: every frame there is paid for.
     val moving = advancing && !LocalEinkScreen.current
@@ -561,7 +559,7 @@ fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.grap
     val slot = rememberIsland(drawing, wanted = moving && seen, overPage = true, within = within, pace = IslandPace.FOLLOWS)
     val head = LocalPinnedHead.current
     var hidden by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(moving, seen, slot.apart, hidden) {
+    LaunchedEffect(moving, seen, slot.apart, hidden) {
         if (slot.apart || !moving || !seen || hidden) return@LaunchedEffect
         // One callback object for every frame, handed to the frame clock as it is: the millisecond
         // variants wrap it in a new lambda each frame, which is garbage for as long as the music plays.
@@ -626,7 +624,7 @@ data class SongListState(val playing: ItemKey?, val downloaded: Set<ItemKey>, va
 
 @Composable
 fun rememberSongListState(actions: ActionsViewModel): SongListState {
-    val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val player: dev.nori.music.app.vm.PlayerViewModel = appViewModel()
     val playing by player.currentKey.collectAsStateWithLifecycle()
     val done = actions.downloads.collectAsState().value.doneIds
     val selection by actions.selection.collectAsStateWithLifecycle()
@@ -636,15 +634,6 @@ fun rememberSongListState(actions: ActionsViewModel): SongListState {
     return remember(playing, done, selected, menu, rowMenu) { SongListState(playing, done, selected, menu, rowMenu) }
 }
 
-/** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]). */
-private class Sealed(val asked: List<Song>, val songs: List<Song>) {
-    /** [newer] with the seals answered here: what a list that changed shows until its own are answered. */
-    fun over(newer: List<Song>): List<Song> {
-        val seals = songs.associate { it.key to it.starred }
-        return newer.map { s -> seals[s.key]?.takeIf { it != s.starred }?.let { s.copy(starred = it) } ?: s }
-    }
-}
-
 /**
  * [songs] with each seal as the core has it ([ActionsViewModel.sealed]), asked again whenever a star moves:
  * what a list of songs shows. Always [songs]' own rows: until the core answers for them they carry the
@@ -652,12 +641,12 @@ private class Sealed(val asked: List<Song>, val songs: List<Song>) {
  */
 @Composable
 fun rememberSealed(songs: List<Song>, actions: ActionsViewModel): List<Song> {
-    var answer by remember(actions) { mutableStateOf<Sealed?>(null) }
+    var answer by remember(actions) { mutableStateOf<dev.nori.music.app.vm.Sealed?>(null) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(songs, actions, lifecycle) {
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(songs).collect { answer = Sealed(songs, it) } }
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { actions.sealed(songs, answer).collect { answer = it } }
     }
-    return remember(songs, answer) { answer?.let { if (it.asked === songs) it.songs else it.over(songs) } ?: songs }
+    return remember(songs, answer) { answer?.over(songs) ?: songs }
 }
 
 /**
@@ -728,6 +717,8 @@ internal fun LazyListScope.songRows(
     keyedItems(
         count,
         key = { k -> rowKey(rows?.get(k)?.toInt() ?: k) },
+        // A row's place is in its key, or a count where the page made them (`row_keys`).
+        apart = keys != null || !animated,
         contentType = { "song" },
     ) { k ->
         val at = rows?.get(k)?.toInt() ?: k
@@ -922,6 +913,17 @@ fun Modifier.arriving(arrival: State<Float>): Modifier = graphicsLayer {
 }
 
 /**
+ * The app's one [VM], the activity's: for what every page shares (the settings, the player). `viewModel()` in a page
+ * makes one for that page, which goes on working under every page opened after it: each settings one read all
+ * plugins anew, and each player one asked for the covers around every song.
+ */
+@Composable
+internal inline fun <reified VM : androidx.lifecycle.ViewModel> appViewModel(): VM {
+    val activity = androidx.activity.compose.LocalActivity.current as? androidx.lifecycle.ViewModelStoreOwner
+    return androidx.lifecycle.viewmodel.compose.viewModel(activity ?: checkNotNull(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current))
+}
+
+/**
  * A page's content once read, faded in over what stood in for it: its [sketch] (a [PageSketch]) or, without
  * one, the loading dots. Under reduced motion the content takes their place directly.
  */
@@ -968,6 +970,7 @@ fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: @Composabl
             is Load.Failed -> Column(modifier.fillMaxSize().padding(Space.gutter), Arrangement.Center, Alignment.CenterHorizontally) {
                 Text(noteText(Note.COULD_NOT_LOAD), style = MaterialTheme.typography.titleLarge)
                 Text(state.message, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                state.retry?.let { PillButton(say.tryAgain, null, it, Modifier.padding(top = 16.dp).testTag("load-retry")) }
             }
         }
     }
@@ -1042,6 +1045,9 @@ fun <I> androidx.activity.result.ActivityResultLauncher<I>.launchPicker(input: I
         dev.nori.music.NoriLog.w("no file picker", e)
     }
 }
+
+/** Opens the screen [intent] asks for; a device with none for it (some TVs have no share sheet) logs it, and nothing opens. */
+internal fun android.content.Context.openScreen(intent: android.content.Intent): Boolean = dev.nori.music.logged("no screen for it") { startActivity(intent) } != null
 
 /** A mouse's secondary button opens the same menu as holding the item. */
 internal fun Modifier.secondaryClick(menu: (() -> Unit)?): Modifier = if (menu == null) this else pointerInput(menu) {

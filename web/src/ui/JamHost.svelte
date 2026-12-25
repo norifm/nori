@@ -1,5 +1,6 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
+  import { choices } from "./choices";
   // The jam in the devices pane, as Android's devices sheet has it: Start a Jam, or Your Jam with Invite
   // (the code and the link), its settings, who is in (admins made and people removed here) and End; and
   // joining someone's. A guest's jam is over its queue. The rules are the core's; this draws them.
@@ -8,12 +9,15 @@
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
+  import { copyLink } from "./copyLink";
   import Icon from "./Icon.svelte";
+  import Knocks from "./Knocks.svelte";
   import PanelRow from "./PanelRow.svelte";
 
   const j = $derived(remote.jam);
   let inviting = $state(false);
   let copied = $state(false);
+  let invite = $state<HTMLInputElement>();
   let said = $state("");
   let qr = $state<{ size: number; dark: string } | null>(null);
   const guests = $derived(j?.members.filter((m) => m.role !== "Host") ?? []);
@@ -26,10 +30,33 @@
       said = W.jamFailed(e, false);
     }
   };
-  $effect(() => {
-    const l = j?.link;
-    if (inviting && l) void ask<string>("qr", l).then((q) => (qr = JSON.parse(q)));
+  // The start sheet: the jam's settings before it starts.
+  let starting = $state(false);
+  let choice = $state({ askFirst: false, along: true, remoteSongs: false });
+  const start = act(async () => {
+    await ask("jam_open", choice.askFirst, choice.along, choice.remoteSongs);
+    starting = false;
   });
+  const inviteLink = $derived(inviting ? j?.link : null);
+  $effect(() => {
+    const link = inviteLink;
+    qr = null;
+    copied = false;
+    if (link) void ask<string>("qr", link).then((q) => {
+      if (inviteLink === link) qr = JSON.parse(q);
+    });
+  });
+  async function copyInvite() {
+    const link = inviteLink;
+    if (!link) return;
+    const ok = await copyLink(link);
+    if (inviteLink !== link) return;
+    copied = ok;
+    if (!ok) {
+      invite?.select();
+      ui.say(W.copyLinkFailed);
+    }
+  }
   /** One square per dark module, as one path. */
   const path = (q: { size: number; dark: string }) => {
     let d = "";
@@ -38,27 +65,42 @@
   };
 </script>
 
+{#snippet whoJoins(askFirst: boolean, set: (on: boolean) => void)}
+  <div class="who-joins">
+    <span>{W.jamWhoJoins}</span>
+    <div class="choices" use:choices={[W.jamAnyone, W.jamAskFirst]} role="radiogroup" aria-label={W.jamWhoJoins}>
+      <button class="chip" class:on={!askFirst} role="radio" aria-checked={!askFirst} onclick={() => askFirst && set(false)}><span>{W.jamAnyone}</span></button>
+      <button class="chip" class:on={askFirst} role="radio" aria-checked={askFirst} id="jam-ask-first" onclick={() => !askFirst && set(true)}><span>{W.jamAskFirst}</span></button>
+    </div>
+  </div>
+{/snippet}
+
 <div class="jam" id="jam-host">
   {#if !player.up || !j}
     <!-- The player module runs the remote: it loads in the background, or now. -->
-    <PanelRow icon="community" title={W.jamStart} onclick={act(playerUp)} />
+    <PanelRow icon="community" title={W.jamStart} onclick={act(() => playerUp())} />
   {:else if j.hosting && inviting}
-    <button class="pill small quiet" onclick={() => (inviting = false)}><Icon name="arrow-left" />{W.back}</button>
-    <h3>{W.jamInviteTitle}</h3>
+    <div class="line">
+      <button class="glyph back" aria-label={W.back} title={W.back} onclick={() => (inviting = false)}><Icon name="arrow-left" /></button>
+      <h3>{W.jamInviteTitle}</h3>
+    </div>
     {#if qr}
       <svg class="qr" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.jamInviteTitle}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={path(qr)} fill="black" /></svg>
     {/if}
     <p class="sub">{W.jamInviteHint}</p>
     <div class="invite">
-      <input class="field link" readonly value={j.link ?? ""} aria-label={W.jamLink} />
-      <button class="pill quiet" onclick={() => void navigator.clipboard.writeText(j.link ?? "").then(() => (copied = true), () => ui.say(W.copyLinkFailed))}>{copied ? W.copied : W.copyLink}</button>
+      <input class="field link" bind:this={invite} readonly value={j.link ?? ""} aria-label={W.jamLink} />
+      <button class="pill small quiet" disabled={!j.link} onclick={copyInvite}>{copied ? W.copied : W.copyLink}</button>
     </div>
+    <Knocks />
   {:else if j.hosting}
     <div class="line">
-      <Icon name="community" /><span class="name">{W.jamYours}</span><span class="sub">{W.jamListening(guests.length)}</span>
+      <Icon name="community" />
+      <div class="name"><h3>{W.jamYours}</h3><span class="sub">{j.call ? W.jamCall(j.call) : W.jamListening(guests.length)}</span></div>
+      <button class="pill small" id="jam-invite" onclick={() => (inviting = true)}><Icon name="user-plus" />{W.jamInvite}</button>
       <button class="glyph end" aria-label={W.jamEnd} title={W.jamEnd} onclick={act(() => ask("jam_close"))}><Icon name="log-out" /></button>
     </div>
-    <button class="pill" id="jam-invite" onclick={() => (inviting = true)}><Icon name="user-plus" />{W.jamInvite}</button>
+    {@render whoJoins(j.askFirst, (on) => void act(() => ask("jam_ask_first", on))())}
     <label class="row">
       <span>{W.jamAlong}</span>
       <input type="checkbox" class="switch" checked={j.along} onchange={(e) => void act(() => ask("jam_along", e.currentTarget.checked))()} />
@@ -74,6 +116,7 @@
       <input type="checkbox" class="switch" checked={j.autoAccept} onchange={(e) => void act(() => ask("jam_auto_accept", e.currentTarget.checked))()} />
     </label>
     <h4>{W.jamPeople}</h4>
+    <Knocks />
     <ul class="members">
       {#each guests as m, ki (keyAt(guests, ki, (m) => m.id))}
         <li>
@@ -82,16 +125,37 @@
           <button class="glyph" aria-label={W.jamSendOut} title={W.jamSendOut} onclick={act(() => ask("jam_kick", m.id))}><Icon name="xmark" /></button>
         </li>
       {:else}
-        <li class="sub">{W.jamNoOne}</li>
+        {#if !j.knocking.length}<li class="sub">{W.jamNoOne}</li>{/if}
       {/each}
     </ul>
   {:else if !j.guest}
     {#if j.start === "Unsupported"}
+      <!-- Grayed, with the reason: no guest could get anything from this library. -->
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" disabled />
       <p class="sub">{W.jamUnavailable}</p>
+    {:else if j.start !== "Unavailable" && starting}
+      <h3>{W.jamStart}</h3>
+      {@render whoJoins(choice.askFirst, (on) => (choice.askFirst = on))}
+      <label class="row">
+        <span>{W.jamAlong}</span>
+        <input type="checkbox" class="switch" bind:checked={choice.along} />
+      </label>
+      {#if j.remoteSongsOffered}
+        <label class="row">
+          <span>{W.jamRemoteSongs}<span class="sub line2">{W.jamRemoteSongsLine}</span></span>
+          <input type="checkbox" class="switch" bind:checked={choice.remoteSongs} />
+        </label>
+      {/if}
+      <p class="sub">{W.jamStreams}</p>
+      {#if j.homeOnly}<p class="sub">{W.jamHomeOnly(j.homeOnly)}</p>{/if}
+      <div class="actions">
+        <button class="pill small quiet" onclick={() => (starting = false)}>{W.cancel}</button>
+        <button class="pill small" id="jam-start-go" onclick={start}>{W.jamStart}</button>
+      </div>
     {:else if j.start !== "Unavailable"}
-      <PanelRow icon="community" title={j.start === "Starting" ? W.jamStarting : W.jamStart} id="jam-start" disabled={j.start === "Starting"} onclick={act(() => ask("jam_open"))} />
+      <PanelRow icon="community" title={W.jamStart} id="jam-start" onclick={() => (starting = true)} />
     {/if}
-    <PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />
+    {#if !starting}<PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />{/if}
   {/if}
   {#if said}<p class="sub">{said}</p>{/if}
 </div>
@@ -100,18 +164,23 @@
   .jam {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-tight);
     align-items: stretch;
-    padding: 8px 0 16px;
+    padding: 12px 8px 16px;
     border-top: var(--hairline) solid var(--hair);
     margin-top: 8px;
   }
-  .jam > .pill {
-    align-self: flex-start;
+  .jam:has(> :global(.panel-row)) {
+    padding: 4px 0;
+    gap: 2px;
   }
-  .jam > :global(.panel-row) {
-    margin: 0 -8px;
-    width: calc(100% + 16px);
+  .glyph {
+    width: 40px;
+    height: 40px;
+  }
+  .glyph :global(.icon) {
+    width: 20px;
+    height: 20px;
   }
   .line {
     display: flex;
@@ -123,15 +192,19 @@
   }
   .line .name {
     flex: 1;
-    font-size: 16px;
-    font-weight: 700;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   h3 {
-    font-size: 19px;
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0;
   }
   h4 {
     font-size: 14px;
-    margin-top: 8px;
+    border-top: var(--hairline) solid var(--hair);
+    padding-top: 12px;
+    margin: 4px 0 0;
   }
   .sub {
     margin: 0;
@@ -144,11 +217,17 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    min-height: 40px;
     font-size: 14px;
   }
   .invite {
     display: flex;
     gap: 8px;
+  }
+  .link {
+    min-width: 0;
+    height: 34px;
+    font-size: 13px;
   }
   .qr {
     width: 232px;
@@ -170,5 +249,25 @@
   }
   .who {
     flex: 1;
+  }
+  .who-joins {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 14px;
+    padding: 6px 0;
+  }
+  .choices .chip {
+    padding-inline: 8px;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .actions .pill {
+    white-space: normal;
+    padding: 6px 8px;
   }
 </style>

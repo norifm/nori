@@ -14,7 +14,7 @@
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 
 use crate::BackupError;
 
@@ -69,7 +69,7 @@ pub(crate) fn seal(plain: &[u8], password: &str, cost: Cost) -> Result<Vec<u8>, 
     file.extend_from_slice(&salt);
     file.extend_from_slice(&nonce);
     file.extend_from_slice(&check);
-    let sealed = XChaCha20Poly1305::new(&key.into()).encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &file }).expect("a backup fits the cipher");
+    let sealed = XChaCha20Poly1305::new(&key.into()).encrypt(&nonce.into(), Payload { msg: plain, aad: &file }).expect("a backup fits the cipher");
     file.extend_from_slice(&sealed);
     Ok(file)
 }
@@ -96,7 +96,7 @@ pub(crate) fn open(file: &[u8], password: &str) -> Result<Vec<u8>, BackupError> 
         return Err(BackupError::WrongPassword);
     }
     let (header, sealed) = file.split_at(HEADER);
-    XChaCha20Poly1305::new(&key.into()).decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: header }).map_err(|_| BackupError::Damaged)
+    XChaCha20Poly1305::new(&key.into()).decrypt(nonce.try_into().expect("24 bytes"), Payload { msg: sealed, aad: header }).map_err(|_| BackupError::Damaged)
 }
 
 #[cfg(test)]

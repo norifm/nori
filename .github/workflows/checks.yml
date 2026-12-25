@@ -17,8 +17,6 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   NEXTEST_STATUS_LEVEL: slow
-  # Clippy and the library tests can use the same apt cache.
-  NATIVE_DEPS: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
   # Ubuntu's pkg-config --libs fontconfig, without watching all of /usr/lib/x86_64-linux-gnu.
   # Fresh files there invalidate yeslogic-fontconfig-sys and the entire Slint build on every runner.
   FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
@@ -26,8 +24,13 @@ jobs:
   changes:
     timeout-minutes: 5
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       jobs: ${{ steps.touched.outputs.jobs }}
+      iphone: ${{ steps.touched.outputs.iphone }}
+      macos-widgets: ${{ steps.touched.outputs.macos-widgets }}
       tests: ${{ steps.touched.outputs.tests }}
     steps:
       # For a PR, HEAD is GitHub's merge commit and its first parent is the base.
@@ -39,6 +42,7 @@ jobs:
         name: Select checks for the complete change
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # A push can span several commits. If the old tip is gone, run everything.
           if [[ "$BASE" =~ [^0] ]] && ! git cat-file -e "$BASE"; then
@@ -49,8 +53,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
       - run: python3 tools/test-release.py
+      - run: python3 tools/test-altstore.py
       - run: python3 tools/test-ci-checks.py
       - run: python3 tools/test-ci-caches.py
+      - run: python3 tools/test-ci-sweep.py
       - run: python3 tools/test-check-changed.py
       - name: Check translations and generated text
         run: python3 tools/i18n.py check
@@ -72,12 +78,12 @@ jobs:
   rust:
     name: >-
       ${{ strategy.job-total == 1 && 'Rust · focused tests'
-          || matrix.shard == 1 && 'Rust · binaries & integration 1/2'
-          || matrix.shard == 2 && 'Rust · binaries & integration 2/2 + doctests'
+          || matrix.shard == 1 && 'Rust · engine tests'
+          || matrix.shard == 2 && 'Rust · binaries, integration & doctests'
           || 'Rust · library tests' }}
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'rust')
-    # Split long runs by target, then by test name. Keep focused checks on one runner.
+    # Split long runs by target. Keep focused checks on one runner.
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +97,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: ${{ matrix.shard == 3 && env.NATIVE_DEPS || 'ffmpeg libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev' }}
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -123,22 +129,31 @@ jobs:
       # Only integration tests generate audio samples.
       - id: audio
         if: matrix.shard != 3
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: target/test-fixtures/ffmpeg
           key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/transcode.rs') }}
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
+      # Most programs come out the same as master's or this pull request's last ones, whose tests passed. A pull
+      # request skips those. Master runs every test, and records what passed.
+      - if: strategy.job-total == 3 && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: tested-rust${{ matrix.shard }}-
       # Select targets within the same workspace so dependency features match the shared cache.
-      # Library tests take about half as long as the binary and integration tests together.
+      # The engine's tests take about as long as every other integration test together, and naming the
+      # binaries keeps each runner from compiling the other's.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
           SHARD: ${{ matrix.shard }}
@@ -147,13 +162,21 @@ jobs:
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
           targets=()
           # --lib overrides test = false on the wasm-only library.
+          if [[ $SHARDS == 3 ]]; then export NORI_TESTED="$HOME/tested.json"; fi
           if [[ $SHARD == 3 ]]; then
             targets=(--lib --exclude nori-web)
           elif [[ $SHARDS == 3 ]]; then
-            targets=(--bins --test '*' --partition "hash:$SHARD/2")
+            targets=(--test engine)
+            if [[ $SHARD == 2 ]]; then
+              targets=(--bins)
+              for test in $(cargo metadata --locked --no-deps --format-version=1 |
+                jq -r '.packages[].targets[] | select(.kind == ["test"] and .name != "engine") | .name' | sort -u); do
+                targets+=(--test "$test")
+              done
+            fi
           fi
           TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" "${targets[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
-          # The second partition usually finishes first, so it handles the extra builds.
+          # The second runner handles the extra builds.
           if [[ $SHARDS == 3 && $SHARD != 2 ]]; then exit 0; fi
           # The default build also checks examples. Cache writers need all test binaries too.
           if [[ $SHARDS == 3 && $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -162,16 +185,24 @@ jobs:
             cargo test "${workspace[@]}" --no-run
           fi
           cargo test "${workspace[@]}" --doc
+      - if: "!cancelled() && strategy.job-total == 3"
+        uses: actions/cache/save@v6
+        with:
+          path: ~/tested.json
+          key: tested-rust${{ matrix.shard }}-${{ github.sha }}
       - if: strategy.job-total == 1 || matrix.shard == 2
         uses: ./.github/actions/cargo-cache-save
+        with:
+          # A focused run builds a part of the workspace.
+          complete: ${{ strategy.job-total == 3 }}
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
       - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
@@ -190,7 +221,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev xvfb xdotool sway dbus-daemon libgl1-mesa-dri
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -204,7 +235,7 @@ jobs:
           PLUGIN_INPUTS: *plugin-inputs
         run: echo "prefix=plugin-fixture-$(rustc -vV | sha256sum | cut -c1-16)-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
       - id: plugin-fixture
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
@@ -231,8 +262,10 @@ jobs:
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
       - if: steps.plugin-fixture.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
@@ -250,7 +283,7 @@ jobs:
       - uses: ./.github/actions/apt
         with:
           parallel: true
-          packages: ${{ env.NATIVE_DEPS }}
+          packages: checks
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -263,6 +296,8 @@ jobs:
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
       - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   # Windows' media controls (SMTC, the taskbar's buttons) and the cover the host hands them, and a plugin's
   # named pipes, run only there, and only there does a `\` in a plugin package's file name separate folders.
   windows:
@@ -296,6 +331,8 @@ jobs:
             "${flags[@]}" -p nori-mpris -p nori-host -p nori-plugins -p nori-output-cpal --lib \
             -E 'package(nori-output-cpal) | package(nori-mpris) | (package(nori-host) & (test(/^remote::tests::/) | test(/^desktop::instance::tests::/) | test(/^desktop::watch::/) | test(=tests::a_panic_is_kept_in_the_log) | test(=tests::a_native_fault_is_kept_in_the_log))) | (package(nori-plugins) & (test(/^package::tests::a_(refused_package|package_whose_names)/) | test(/^pipes::/)))'
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   web:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'web')
@@ -313,7 +350,7 @@ jobs:
           name: web
       # The Android job saves the generated library. Only the seed script needs FFmpeg.
       - id: dev-music
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .dev/music
           key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
@@ -345,54 +382,53 @@ jobs:
         if: ${{ !cancelled() && steps.web-clippy.outcome == 'success' }}
         run: .github/actions/background.sh wait web-clippy
       - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
   # A debug APK (android-dev); nightly.yml and release.yml build the shipping core (dist).
   android:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.jobs), 'android')
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/android-tests.yml
     with:
       source: ${{ github.sha }}
       playback: true
-  # The iPod's Swift is compiled only here and by the release builds.
-  ipod:
+  iphone:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.jobs), 'ipod')
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'iphone')
     timeout-minutes: 40
-    runs-on: ubuntu-22.04
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Build directly in the host daemon: buildx's docker-container driver spent ~100-140 s exporting
-      # the 2 GB Swift image tarball and stored 1.5 GB in GitHub's cache.
-      - name: Build the iPod toolchain while restoring the SDK and Cargo cache
-        run: .github/actions/background.sh start ipod docker build -t nori-ios-build tools/ios-build
-      - id: ipod-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/nori-ios-cache
-          key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
-          restore-keys: |
-            ipod-
-      # Compile and link check only: skip LTO, size optimization and strip (nightly.yml and release.yml ship dist).
-      - env:
-          NORI_IOS_IMAGE_BUILT: '1'
-          CARGO_PROFILE_DIST_LTO: 'off'
-          CARGO_PROFILE_DIST_OPT_LEVEL: '0'
-          CARGO_PROFILE_DIST_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_DIST_STRIP: 'false'
-          NORI_SWIFT_FLAGS: -Onone
+      - name: Install Rust and XcodeGen
         run: |
-          mkdir -p "$HOME/nori-ios-cache"
-          CARGO_TARGET_DIR="$HOME/nori-ios-cache/target" python3 tools/ci-mtime.py restore "$HOME/nori-ios-cache/ci-mtimes.json"
-          .github/actions/background.sh wait ipod
-          NORI_IOS_CACHE_DIR="$HOME/nori-ios-cache" tools/with-resource.py build tools/ipod.sh build
-          python3 tools/ci-mtime.py save "$HOME/nori-ios-cache/ci-mtimes.json"
-      - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.ipod-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios-sim
+          brew install --quiet xcodegen
+      - uses: ./.github/actions/cargo-cache
         with:
-          path: ~/nori-ios-cache
-          key: ipod-${{ hashFiles('tools/ios-build/**', 'Cargo.lock') }}
+          name: iphone-sim
+      - name: Build iPhone app and widgets for the simulator
+        run: |
+          app=$(tools/iphone.sh sim)
+          test -f "$app/nori"
+          test -f "$app/PlugIns/noriWidgets.appex/noriWidgets"
+      - uses: ./.github/actions/cargo-cache-save
+        with:
+          complete: true
+      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: ${{ needs.changes.outputs.iphone }}
+          path: tools/ci_checks.py
+          overwrite: true
+          retention-days: 7
 
   macos-widgets:
     needs: changes
@@ -412,14 +448,24 @@ jobs:
           for arch in arm64 x86_64; do
             out="$RUNNER_TEMP/widgets-$arch"
             python3 macos/Widgets/build.py --output "$out" --version 1.3.5 --arch "$arch"
-            codesign --verify --deep --strict "$out/NoriWidgets.appex"
+            codesign --verify --deep --strict "$out/NoriWidgetHost.app"
             codesign --verify --strict "$out/libNoriWidgetBridge.dylib"
-            test "$(lipo -archs "$out/NoriWidgets.appex/Contents/MacOS/NoriWidgets")" = "$arch"
+            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/MacOS/NoriWidgetHost")" = "$arch"
+            test "$(lipo -archs "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/MacOS/NoriWidgets")" = "$arch"
             test "$(lipo -archs "$out/libNoriWidgetBridge.dylib")" = "$arch"
-            test -f "$out/NoriWidgets.appex/Contents/Resources/Fonts/literata.ttf"
-            test -f "$out/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
-            test -d "$out/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
+            test -f "$out/NoriWidgetHost.app/Contents/Resources/nori.icns"
+            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/literata.ttf"
+            test -f "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Fonts/inter.ttf"
+            test -d "$out/NoriWidgetHost.app/Contents/PlugIns/NoriWidgets.appex/Contents/Resources/Metadata.appintents"
           done
+      # The changes job looks for this before it asks for a Mac again (tools/ci_checks.py).
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: ${{ needs.changes.outputs.macos-widgets }}
+          path: tools/ci_checks.py
+          overwrite: true
+          retention-days: 7
 
   nix:
     needs: changes
@@ -430,7 +476,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [changes, rust, clippy, desktop, windows, web, android, ipod, macos-widgets, nix]
+    needs: [changes, rust, clippy, desktop, windows, web, android, iphone, macos-widgets, nix]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, Linker};
@@ -14,13 +14,13 @@ use wasmtime::Store;
 use crate::host::Caller;
 use crate::manifest::{Manifest, Refusal};
 use crate::runtime::points::provider::{Page, ProviderInfo};
-use crate::runtime::{self, Host, Plugin};
+use crate::runtime::{self, Exports, Host};
 use crate::safe::Mark;
 
 /// A running instance: its store and its exports.
 pub struct Running {
     pub store: Store<Host>,
-    pub plugin: Plugin,
+    pub plugin: Exports,
 }
 
 type Job = Box<dyn FnOnce(&mut Option<Running>) + Send>;
@@ -29,7 +29,7 @@ type Job = Box<dyn FnOnce(&mut Option<Running>) + Send>;
 pub(crate) type Parts = Box<dyn Fn(Page) + Send>;
 
 /// What tells an instance a profile is the one open.
-type Opens = Box<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync>;
+type Opens = Box<dyn Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync>;
 
 /// A profile a provider's calls are made for ([`Worker::serving`]): its id, and what tells the instance
 /// it is the one open.
@@ -73,15 +73,15 @@ impl InfoAsked {
     }
 
     fn set(&self, answer: ProviderAnswer) {
-        self.answer.lock().expect("not poisoned").get_or_insert(answer);
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(answer);
         self.came.notify_all();
     }
 
     /// Its answer; None while it is on its way past [`INFO_WAIT`] after the ask.
     fn wait(&self) -> Option<ProviderAnswer> {
-        let answer = self.answer.lock().expect("not poisoned");
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         let left = self.waited.saturating_duration_since(Instant::now());
-        self.came.wait_timeout_while(answer, left, |a| a.is_none()).expect("not poisoned").0.clone()
+        self.came.wait_timeout_while(answer, left, |a| a.is_none()).unwrap_or_else(PoisonError::into_inner).0.clone()
     }
 }
 
@@ -120,10 +120,50 @@ impl HomeChoices {
     }
 }
 
+/// A plugin's calls, in turn: first those something waits for, then those made in the background.
+enum Queued {
+    Now(Job),
+    Later(Job),
+}
+
+/// The calls that came, for the plugin's thread.
+struct Turns {
+    came: mpsc::Receiver<Queued>,
+    now: std::collections::VecDeque<Job>,
+    later: std::collections::VecDeque<Job>,
+}
+
+impl Iterator for Turns {
+    type Item = Job;
+
+    /// The next call, waited for; None once no handle is left.
+    fn next(&mut self) -> Option<Job> {
+        loop {
+            while let Ok(q) = self.came.try_recv() {
+                self.take(q);
+            }
+            if let Some(job) = self.now.pop_front().or_else(|| self.later.pop_front()) {
+                return Some(job);
+            }
+            let q = self.came.recv().ok()?;
+            self.take(q);
+        }
+    }
+}
+
+impl Turns {
+    fn take(&mut self, q: Queued) {
+        match q {
+            Queued::Now(job) => self.now.push_back(job),
+            Queued::Later(job) => self.later.push_back(job),
+        }
+    }
+}
+
 /// The handle the core calls a plugin through.
 #[derive(Clone)]
 pub struct Worker {
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Queued>,
     home: Option<Arc<HomeChoices>>,
     /// The profile the instance served last: a fresh one opens it before its calls.
     opening: Arc<Mutex<Option<Arc<Opening>>>>,
@@ -155,7 +195,7 @@ impl Worker {
     pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
         let home = if provider { HomeChoices::load(&manifest, &dir) } else { None };
-        let (jobs, rx) = mpsc::channel::<Job>();
+        let (jobs, came) = mpsc::channel::<Queued>();
         let name = format!("plugin {}", manifest.id);
         let opening: Arc<Mutex<Option<Arc<Opening>>>> = Arc::default();
         let told = opening.clone();
@@ -172,20 +212,25 @@ impl Worker {
                     };
                     let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone(), code.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
-                    let plugin = Plugin::instantiate(&mut store, component, linker)?;
+                    let plugin = Exports::instantiate(&mut store, component, linker)?;
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
                         // What it started and never took is no first call's.
                         store.data_mut().started.call_ended();
+                        if !manifest.usb.is_empty() {
+                            store.data().usb.call_ended(&manifest.id);
+                        }
                     }
                     Ok(Running { store, plugin })
                 };
                 let mut running: Option<Running> = None;
-                for job in rx {
+                let mut starts = Starts::default();
+                for job in (Turns { came, now: Default::default(), later: Default::default() }) {
                     mark.calling(|| {
-                        if running.is_none() {
+                        if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
-                            let open = told.lock().expect("not poisoned").clone();
+                            starts.tried(running.is_some(), Instant::now());
+                            let open = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
                             if let Some(open) = open {
                                 open.open(&mut running);
                             }
@@ -200,7 +245,7 @@ impl Worker {
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
         let worker = Worker { jobs, home, opening, serves: None, through: None, info: Arc::default() };
         if provider {
-            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info());
+            *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
         }
         Ok(worker)
     }
@@ -208,9 +253,9 @@ impl Worker {
     fn ask_info(&self) -> Arc<InfoAsked> {
         let asked = Arc::new(InfoAsked::new());
         let reply = InfoReply(asked.clone());
-        let _ = self.jobs.send(Box::new(move |running| {
+        let _ = self.jobs.send(Queued::Now(Box::new(move |running| {
             reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
-        }));
+        })));
         asked
     }
 
@@ -221,14 +266,14 @@ impl Worker {
     /// network). A look waits for an answer at most [`INFO_WAIT`] after its ask, then answers None until
     /// it comes.
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
-        let asked = self.info.lock().expect("not poisoned").clone()?;
+        let asked = self.info.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
         match asked.wait() {
             Some(Some(said)) => return Some(said),
             None => return None,
             Some(None) => {}
         }
         let again = {
-            let mut info = self.info.lock().expect("not poisoned");
+            let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
             if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
                 *info = Some(self.ask_info());
             }
@@ -241,7 +286,7 @@ impl Worker {
     /// kind (a group's members among them), so before a call the instance is told `open` (the profile's
     /// open, which a plugin keeps in memory) when it last served another. A fresh instance (started
     /// after a failed call) opens the profile it served last before its calls.
-    pub fn serving(&self, profile: String, open: impl Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
+    pub fn serving(&self, profile: String, open: impl Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
         Worker { serves: Some(Arc::new(Opening { profile, open: Box::new(open) })), ..self.clone() }
     }
 
@@ -257,7 +302,7 @@ impl Worker {
         Box::new(move |running| {
             if let Some(serves) = serves {
                 serves.open(running);
-                *opening.lock().expect("not poisoned") = Some(serves);
+                *opening.lock().unwrap_or_else(PoisonError::into_inner) = Some(serves);
             }
             if let Some(r) = running.as_mut() {
                 r.store.data_mut().through = through;
@@ -270,26 +315,26 @@ impl Worker {
     }
 
     /// Runs `f` on the plugin's thread without waiting for it.
-    pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + Send + 'static) {
-        let _ = self.jobs.send(self.job(move |running| {
+    pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + 'static) {
+        let _ = self.jobs.send(Queued::Now(self.job(move |running| {
             attempt(running, f);
-        }));
+        })));
     }
 
     /// Runs `f` on the plugin's thread; None when it isn't running or its call failed (a trap, its
     /// budget spent). Dropped before its answer, the call is skipped, or, begun, its requests are dropped
     /// ([`crate::host::Caller`]).
-    pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         self.answer(None, f).await
     }
 
     /// [`Worker::call`], each part of its answer the plugin shows before the whole (`parts`) handed to
     /// `parts` as it comes, on the plugin's thread.
-    pub async fn call_in_parts<R: Send + 'static>(&self, parts: impl Fn(Page) + Send + 'static, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub async fn call_in_parts<R: Send + 'static>(&self, parts: impl Fn(Page) + Send + 'static, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         self.answer(Some(Box::new(parts)), f).await
     }
 
-    async fn answer<R: Send + 'static>(&self, parts: Option<Parts>, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    async fn answer<R: Send + 'static>(&self, parts: Option<Parts>, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
@@ -311,9 +356,31 @@ impl Worker {
                 let _ = tx.send(v);
             }
         });
-        self.jobs.send(job).ok()?;
+        self.jobs.send(if nori_tasks::in_background() { Queued::Later(job) } else { Queued::Now(job) }).ok()?;
         let _leaves = Leaves(caller);
         rx.await.ok()
+    }
+}
+
+/// When a plugin that can't start is tried again. Every call asks for it, and each try can compile it on all
+/// cores: after five in a row that failed the calls go unanswered at once for a second, then for twice as
+/// long each time, up to [`START_WAIT_MOST`].
+#[derive(Default)]
+struct Starts {
+    failed: u32,
+    next: Option<Instant>,
+}
+
+const START_WAIT_MOST: Duration = Duration::from_secs(60);
+
+impl Starts {
+    fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    fn tried(&mut self, started: bool, now: Instant) {
+        self.failed = if started { 0 } else { self.failed.saturating_add(1) };
+        self.next = (self.failed > 4).then(|| now + Duration::from_secs(1 << (self.failed - 5).min(6)).min(START_WAIT_MOST));
     }
 }
 
@@ -348,7 +415,7 @@ pub(crate) const DECIDE_FUEL: u64 = 2_000_000_000;
 impl Worker {
     /// Runs `f` on the plugin's thread with a decider's fuel; None when its call failed. Dropped before
     /// its turn (its caller's budget spent, [`crate::Plugins::within`]), the call is skipped.
-    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
         let job: Job = Box::new(move |running| {
             // Its caller has gone: the thread goes on to what is still awaited.
@@ -361,16 +428,20 @@ impl Worker {
             }
             let _ = answer.send(attempt(running, f));
         });
-        self.jobs.send(job).ok()?;
+        self.jobs.send(Queued::Now(job)).ok()?;
         answered.await.ok().flatten()
     }
 }
 
 /// `f` on the running instance; a failed call lets it go, and the next job starts a fresh one.
-fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R>) -> Option<R> {
+fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R>) -> Option<R> {
     let r = running.as_mut()?;
     let called = f(&mut r.store, &r.plugin);
-    r.store.data_mut().started.call_ended();
+    let host = r.store.data_mut();
+    host.started.call_ended();
+    if !host.manifest.usb.is_empty() {
+        host.usb.call_ended(&host.id);
+    }
     match called {
         Ok(v) => Some(v),
         Err(e) => {
@@ -378,5 +449,55 @@ fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &P
             *running = None;
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page's call goes before those an update by itself still has waiting, each kind in its own order.
+    #[test]
+    fn a_pages_call_goes_before_the_background_ones() {
+        let (jobs, came) = mpsc::channel();
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let call = |n: u32| -> Job {
+            let ran = ran.clone();
+            Box::new(move |_| ran.lock().unwrap().push(n))
+        };
+        for n in 0..3 {
+            jobs.send(Queued::Later(call(n))).unwrap();
+        }
+        let mut turns = Turns { came, now: Default::default(), later: Default::default() };
+        turns.next().unwrap()(&mut None);
+        for n in 10..12 {
+            jobs.send(Queued::Now(call(n))).unwrap();
+        }
+        drop(jobs);
+        turns.for_each(|job| job(&mut None));
+        assert_eq!(*ran.lock().unwrap(), [0, 10, 11, 1, 2]);
+        assert!(!nori_tasks::in_background());
+        let mut work = std::pin::pin!(nori_tasks::background(async { nori_tasks::in_background() }));
+        assert_eq!(std::future::Future::poll(work.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())), std::task::Poll::Ready(true));
+        assert!(!nori_tasks::in_background(), "only while it runs");
+    }
+
+    #[test]
+    fn a_plugin_that_cant_start_is_tried_ever_more_rarely() {
+        let mut now = Instant::now();
+        let mut starts = Starts::default();
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            assert!(starts.due(now));
+            starts.tried(false, now);
+            let wait = starts.next.map_or(Duration::ZERO, |next| next - now);
+            assert_eq!(starts.due(now), wait.is_zero());
+            waits.push(wait.as_secs());
+            now += wait;
+        }
+        assert_eq!(waits, [0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 60, 60]);
+        starts.tried(true, now);
+        starts.tried(false, now);
+        assert!(starts.due(now), "one that started before is tried again at once");
     }
 }

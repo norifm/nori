@@ -48,7 +48,7 @@ internal fun AboutContent(
         InfoRow(say.reportProblem, say.reportProblemDetail, divider = false) {
             report(facts.report) { uri ->
                 if (uri == null) tell(say.reportFailed)
-                else context.startActivity(
+                else context.openScreen(
                     android.content.Intent.createChooser(
                         android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),

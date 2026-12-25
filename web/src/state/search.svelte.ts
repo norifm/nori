@@ -3,7 +3,7 @@
 // index at once, the server once the typing pauses; which answer still stands, its layout and its chips
 // are the core's.
 import { failure, type Failure } from "../errors";
-import { ask, searchMoreShowing, searchShowing } from "../rpc";
+import { ask, onPlayerUp, onRestart, searchMoreShowing, searchShowing } from "../rpc";
 import { bound } from "./library.svelte";
 import type { Album, Artist, Playlist, Song } from "./types";
 
@@ -32,9 +32,10 @@ export const search = $state<{ view: View | null; error?: Failure; recent: strin
 let request: { query: string } | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** A route can change before its reader runs. Only show answers for the field on screen. */
+/** What shows for the field's `text`: its answer, and until one comes the last there was, rather than nothing
+ * at every key ([`View.query`] says whose it is). */
 export function results(text: string) {
-  return search.view?.query === text.trim() ? search.view : null;
+  return text.trim() || search.view?.state === "blank" ? search.view : null;
 }
 
 /** The index, the server's first matches and its full answer belong to the same edit, even when
@@ -53,7 +54,10 @@ async function show(call: (part: (json: string) => void) => Promise<string>) {
     const got = await bound(() => call(apply));
     if (got) apply(got.value);
   } catch (e) {
-    if (edit === request) search.error = failure(e);
+    if (edit === request) {
+      if (search.view?.query !== edit?.query) search.view = null;
+      search.error = failure(e);
+    }
   }
 }
 
@@ -73,7 +77,7 @@ export async function typed(text: string) {
   const edit = { query };
   request = edit;
   clearTimeout(timer);
-  search.view = null;
+  if (!query) search.view = null;
   search.error = undefined;
   await show(() => ask<string>("search_typed", text));
   if (edit !== request) return;
@@ -90,6 +94,19 @@ export async function typed(text: string) {
   }
 }
 
+const asked = () => request?.query;
+
+/** Another worker took over, which holds no search: the one shown is asked of it, and its kind picked again. */
+async function again() {
+  const query = request?.query, kind = search.view?.kind ?? null;
+  if (!query) return;
+  request = undefined;
+  await typed(query);
+  if (kind && asked() === query) await pick(kind);
+}
+onPlayerUp(() => void again());
+onRestart(() => void again());
+
 /** Keep the current kind and replace the old matches in place after a playlist write. */
 export function refreshPlaylistSearch() {
   const query = request?.query;
@@ -103,7 +120,7 @@ export function refreshPlaylistSearch() {
 export function more() {
   const v = search.view;
   const kind = v?.kind;
-  if (!kind || !v.moreToLoad.includes(kind) || v.loadingMore) return;
+  if (!kind || v.query !== request?.query || !v.moreToLoad.includes(kind) || v.loadingMore) return;
   void show((part) => searchMoreShowing(kind, part));
 }
 

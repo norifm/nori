@@ -4,7 +4,7 @@
 
 use nori_core::dsp::{eq_drawing, eq_presets, graphic_bands, graphic_layouts, CURVE_DB};
 use nori_core::numbers::{self, POINT};
-use nori_core::settings::{eq_bypass, BandField, EqMode, StoredPrefs, EQ_RANGES};
+use nori_core::settings::{eq_bypass, BandField, EqMode, SoundError, StoredPrefs, EQ_RANGES};
 use nori_core::settings_store::{BandPoint, SoundTool};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
@@ -128,12 +128,14 @@ impl Nori {
         json!({ "headphones": headphones, "profiles": profiles }).to_string()
     }
 
-    /// The AutoEQ list's headphones `query` finds (`Core::autoeq_browse`): `[{ name, source, form, target,
-    /// path }]`, none for a query too short. A browser can't name the headphones it plays on, so nothing is
-    /// suggested before a search.
+    /// The AutoEQ list's headphones `query` finds (`Core::autoeq_browse`): `{ tooShort, hits: [{ name,
+    /// source, form, target, path }] }`, no hits for a query too short, which is no empty result. A browser
+    /// can't name the headphones it plays on, so nothing is suggested before a search.
     pub fn autoeq_search(&self, query: String) -> String {
-        let hits = self.client().map(|c| c.core().autoeq_browse(query).hits).unwrap_or_default();
-        Value::from(hits.iter().map(|e| json!({ "name": e.name, "source": e.source, "form": e.form, "target": e.target, "path": e.path })).collect::<Vec<_>>()).to_string()
+        let found = self.client().map(|c| c.core().autoeq_browse(query));
+        let too_short = found.as_ref().is_none_or(|f| f.too_short);
+        let hits: Vec<Value> = found.map(|f| f.hits).unwrap_or_default().iter().map(|e| json!({ "name": e.name, "source": e.source, "form": e.form, "target": e.target, "path": e.path })).collect();
+        json!({ "tooShort": too_short, "hits": hits }).to_string()
     }
 
     /// Fetches the curve of the headphones a search found (its hit's fields) and makes it the equalizer:
@@ -143,6 +145,21 @@ impl Nori {
         let entry = nori_core::AutoEqEntry { name, source, form, target, path };
         let Some(text) = client.autoeq_curve(entry).await.map_err(crate::error)? else { return Ok("null".into()) };
         Ok(self.eq_sound_tool(SoundTool::Import { text }))
+    }
+
+    /// Pasted AutoEQ or Equalizer APO text made the equalizer (`SoundTool::Import`): the page as it is then,
+    /// or null when the text holds no filters, for the dialog to say so and keep the text.
+    pub fn eq_import(&self, text: String) -> Result<String, JsValue> {
+        match self.app.settings.sound_tool(SoundTool::Import { text }) {
+            Ok(change) => {
+                if let Some(change) = change {
+                    self.sound_applied(change.effect);
+                }
+                Ok(self.equalizer())
+            }
+            Err(SoundError::NoFilters) => Ok("null".into()),
+            Err(e) => Err(crate::error(e)),
+        }
     }
 
     /// Fetches the AutoEQ list, asked for.

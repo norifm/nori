@@ -80,6 +80,9 @@ class Imports(private val context: Context, private val language: AppLanguage, p
     /** The import open and what became of it; null when there is none. */
     val state: StateFlow<Pair<ImportSource, ImportState>?> = _state.asStateFlow()
     private var job: Job? = null
+    private val _failures = kotlinx.coroutines.flow.MutableSharedFlow<Exception>(extraBufferCapacity = 1)
+    /** Why the looking ended before every song was looked for, those found kept. */
+    val failures: kotlinx.coroutines.flow.SharedFlow<Exception> = _failures
 
     /** Opens the import of [source] in place of any other; the one open already stays as it is. */
     fun open(source: ImportSource) {
@@ -121,8 +124,11 @@ class Imports(private val context: Context, private val language: AppLanguage, p
                 throw e
             } catch (e: Exception) {
                 NoriLog.w("import", e)
-                show(ImportState.Failed(e))
-                ended(null)
+                // What was found and chosen stays; the rest is as good as not found.
+                if ((review()?.looked ?: 0) == 0) { show(ImportState.Failed(e)); return@launch ended(null) }
+                _failures.tryEmit(e)
+                edit { picks -> picks.replaceAll { if (it == ImportPick.Looking) ImportPick.Missing else it } }
+                ended(review())
             }
         }
     }
@@ -133,6 +139,19 @@ class Imports(private val context: Context, private val language: AppLanguage, p
 
     /** Row [index] takes [song], or is left out. */
     fun choose(index: Int, song: Song?) = edit { it[index] = song?.let(ImportPick::Found) ?: ImportPick.LeftOut }
+
+    private val _sending = MutableStateFlow<ImportSource?>(null)
+    /** The import whose playlist is being made, or its songs added: it is not sent twice. */
+    val sending: StateFlow<ImportSource?> = _sending.asStateFlow()
+
+    /** The import open is sent now; null when it is already, or none is open. */
+    fun sends(): ImportSource? = _state.value?.first?.takeIf { _sending.value == null }?.also { _sending.value = it }
+
+    /** Import [source] was sent: [done], it is over, unless another was opened since. */
+    fun sent(source: ImportSource, done: Boolean) {
+        _sending.value = null
+        if (done && _state.value?.first == source) close()
+    }
 
     /** The import is over (made a playlist, or given up): it stops, and its notifications go. */
     fun close() {
@@ -251,13 +270,15 @@ class ImportService : Service() {
         val shown = runCatching {
             ServiceCompat.startForeground(this, Imports.PROGRESS_NOTIFICATION, imports.progress(review), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
+        coming = false
         // Android may refuse it (the app started it from out of sight): the import goes on while the app lives.
-        if (shown.isFailure) {
-            NoriLog.w("import: no foreground service", shown.exceptionOrNull())
-            stopSelf()
-        }
+        shown.onFailure { NoriLog.w("import: no foreground service", it) }
+        if (shown.isFailure || over) stopSelf()
         return START_NOT_STICKY
     }
+
+    /** Android 15 gives such a service some hours a day, then ends the app unless it stops; the import goes on while the app lives. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
     override fun onDestroy() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -273,12 +294,18 @@ class ImportService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        /** Asked for and not in the foreground yet: Android ends an app that stops it now, so it stops itself once there ([over]). Main thread. */
+        private var coming = false
+        private var over = false
+
         fun start(context: Context) {
-            runCatching { context.startForegroundService(Intent(context, ImportService::class.java)) }.onFailure { NoriLog.w("import: could not start its service", it) }
+            over = false
+            coming = runCatching { context.startForegroundService(Intent(context, ImportService::class.java)) }
+                .onFailure { NoriLog.w("import: could not start its service", it) }.isSuccess
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, ImportService::class.java))
+            if (coming) over = true else context.stopService(Intent(context, ImportService::class.java))
         }
     }
 }

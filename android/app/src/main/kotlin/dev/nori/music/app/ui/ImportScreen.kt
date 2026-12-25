@@ -13,7 +13,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +29,7 @@ import dev.nori.music.data.ImportSource
 import dev.nori.music.ffi.library.ImportPick
 import dev.nori.music.ffi.model.M3uEntry
 import dev.nori.music.ffi.model.Song
+import kotlinx.coroutines.launch
 
 /**
  * An import under review: each song of the list as found, changed by a tap, then made a playlist; or the
@@ -40,16 +40,22 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
     val nav = LocalNav.current
     LaunchedEffect(source) { if (source != null) vm.open(source) else if (!vm.opened) nav.back() }
     val load by vm.ui.collectAsStateWithLifecycle()
+    val tell = LocalMessages.current
+    LaunchedEffect(vm) { vm.failures.collect { tell(say.pageFailure(it)) } }
     var reviewing by remember { mutableStateOf<Int?>(null) }
     var naming by remember { mutableStateOf(false) }
+    // The playlist being made: the review stays until it is.
+    val sending = vm.sending.collectAsStateWithLifecycle().value != null
+    val scope = rememberCoroutineScope()
+    val send: (suspend () -> Boolean) -> Unit = { done -> scope.launch { if (done()) nav.back() } }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { review ->
         val name = remember(review.list, say) { say.importName(review.list) }
         val chosen = review.chosen
         val missed = vm.source as? ImportSource.Missed
         Column {
             LargeTitle(name) {
-                if (missed != null) TextAction(say.done, { actions.answerImported(missed.playlist, missed.asked, review.picks); vm.close(); nav.back() })
-                else TextAction(say.createPlaylist, { naming = true }, enabled = !review.matching && chosen.isNotEmpty())
+                if (missed != null) TextAction(say.done, { send { actions.answerImported(missed.playlist, missed.asked, review.picks) } }, enabled = !sending)
+                else TextAction(say.createPlaylist, { naming = true }, enabled = !sending && !review.matching && chosen.isNotEmpty())
             }
             if (review.matching) {
                 Caption(say.importFinding(review.looked, review.picks.size, review.secondsLeft), Modifier.padding(horizontal = Space.gutter), caps = false)
@@ -70,14 +76,13 @@ fun ImportScreen(source: ImportSource?, actions: ActionsViewModel, vm: ImportVie
         NoriDialog(naming, { naming = false }) {
             NewPlaylistDialog(name, { naming = false }) { named ->
                 naming = false
-                actions.saveImported(named, (vm.source as? ImportSource.Link)?.link, review.list, review.picks)
-                vm.close()
-                nav.back()
+                val link = (vm.source as? ImportSource.Link)?.link
+                send { actions.saveImported(named, link, review.list, review.picks) }
             }
         }
         val at = reviewing
         NoriSheet(at != null, { reviewing = null }) {
-            if (at != null) StandIns(review.list.songs[at], vm) { song -> vm.choose(at, song); reviewing = null }
+            if (at != null && at in review.list.songs.indices) StandIns(review.list.songs[at], vm) { song -> vm.choose(at, song); reviewing = null }
         }
     }
 }

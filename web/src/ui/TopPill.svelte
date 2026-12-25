@@ -11,6 +11,7 @@
     Genres: [href("genres"), "view-grid"],
     Decades: [href("decades"), "calendar"],
     Folders: [href("folders"), "folder"],
+    Radio: [href("radio"), "antenna-signal"],
     Favourites: [href("favorites"), "seal"],
     History: [href("history"), "clock-rotate-right"],
   };
@@ -55,8 +56,9 @@
   /** A profile being added. */
   let adding = $state(false);
   /** Its name, and under it who signs in, or where when that is its name already (the desktop's). */
-  const named = (p: Profile) => p.label || W.subsonic;
+  const named = (p: Profile) => p.label || (p.kind === "local" ? W.local : W.subsonic);
   const line = (p: Profile) => {
+    if (p.elsewhere) return W.libraryElsewhere;
     const base = p.user && p.user !== named(p) ? p.user : p.host;
     return p.kind === "group" ? W.membersLine(p.members) : base;
   };
@@ -123,7 +125,7 @@
     gap: 2px;
     padding: 0 8px;
     border-radius: 24px;
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
   }
   .tabs {
     flex: 1;
@@ -154,9 +156,6 @@
   .tab.on {
     color: var(--accent);
     font-weight: 700;
-  }
-  .tab.fav.on :global(.icon) {
-    transform: rotate(-4deg);
   }
   /* The bold name's room, held by an unseen copy, so nothing moves as a tab lights. */
   .name {

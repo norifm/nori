@@ -6,6 +6,26 @@ pub mod board;
 
 pub use nori_library::mixes::*;
 
+impl Core {
+    /// The indexed songs of albums whose release types say live, of each of the profile's sources. A song
+    /// doesn't carry its album's types; what its names say, [`crate::Song::is_live`] tells.
+    pub(crate) fn live_album_songs(&self) -> Result<Vec<ItemKey>> {
+        let c = self.db.lock();
+        // Joined from the few live albums to their songs by the album index.
+        let mut q = c.prepare_cached(&format!(
+            "SELECT nullif(s.server, sid()), s.id FROM items a CROSS JOIN items s
+             WHERE a.server {} AND a.kind={} AND a.release_types IS NOT NULL
+               AND instr(char(30) || lower(a.release_types) || char(30), char(30) || 'live' || char(30)) > 0
+               AND s.server=a.server AND s.kind={} AND s.album_id=a.id",
+            db::IN_PROFILE,
+            db::ItemKind::Album as i64,
+            db::ItemKind::Song as i64
+        ))?;
+        let keys = db::decoded(q.query_map([], |r| db::key_of(r, 0))?, "live albums' songs")?;
+        Ok(keys)
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// The songs left out of every mix, of each of the profile's sources.
@@ -30,7 +50,7 @@ impl Core {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::model::Song;
+    use crate::model::{Keyed, Song};
 
     /// The instant mix around song `id`; `seed` picks the draw. Empty when the song is not indexed.
     pub(crate) fn mix_instant(core: &Core, id: &str, limit: usize, seed: u64) -> Vec<Song> {
@@ -76,7 +96,7 @@ pub(crate) mod tests {
         {
             let c = core.db.lock();
             assert!(quick_picks(&c, 20, 1, NOW).unwrap().is_empty());
-            assert!(discover(&c, 20, 1, NOW).unwrap().is_empty());
+            assert!(discover(&c, 20, 1, NOW, &Known::default()).unwrap().is_empty());
             assert!(listen_again(&c, 20, 1, NOW).unwrap().is_empty());
             assert!(rewind(&c, 20, 1, NOW).unwrap().is_empty());
             assert!(top(&c, 20, NOW).unwrap().is_empty());
@@ -160,7 +180,7 @@ pub(crate) mod tests {
         let c = core.db.lock();
         let (mut jazz, mut total) = (0, 0);
         for seed in 0..20 {
-            let mix = discover(&c, 20, seed, NOW).unwrap();
+            let mix = discover(&c, 20, seed, NOW, &Known::default()).unwrap();
             assert_eq!(mix.len(), 20);
             assert_eq!(adjacent_artists(&mix), 0);
             assert!(mix.iter().all(|s| s.id != all[0].id), "skipped");
@@ -170,15 +190,68 @@ pub(crate) mod tests {
             total += mix.len();
         }
         assert!(jazz * 2 > total, "{jazz}/{total} jazz; a quarter of the library is");
-        assert_eq!(ids(&discover(&c, 20, 5, NOW).unwrap()), ids(&discover(&c, 20, 5, NOW).unwrap()));
-        assert_ne!(ids(&discover(&c, 20, 5, NOW).unwrap()), ids(&discover(&c, 20, 6, NOW).unwrap()));
+        assert_eq!(ids(&discover(&c, 20, 5, NOW, &Known::default()).unwrap()), ids(&discover(&c, 20, 5, NOW, &Known::default()).unwrap()));
+        assert_ne!(ids(&discover(&c, 20, 5, NOW, &Known::default()).unwrap()), ids(&discover(&c, 20, 6, NOW, &Known::default()).unwrap()));
 
         // Discover without history spans genres.
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         library(&core);
-        let mix = discover(&core.db.lock(), 30, 1, NOW).unwrap();
+        let mix = discover(&core.db.lock(), 30, 1, NOW, &Known::default()).unwrap();
         assert_eq!(mix.len(), 30);
         assert!(mix.iter().map(|s| s.genre.clone()).collect::<HashSet<_>>().len() > 1);
+    }
+
+    /// Discover offers what the user hasn't found: no favorite, nothing in a playlist or heard on another
+    /// device, and not the last draw again. A library too small for that gives what it has.
+    #[test]
+    fn discover_leaves_out_what_is_known() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut all = library(&core);
+        for s in &mut all {
+            // Of each artist's ten songs: a favorite, one played elsewhere, one rated, seven left.
+            match &s.id[4..] {
+                "0" => s.starred = true,
+                "1" => s.play_count = 5,
+                "2" => s.user_rating = 4,
+                _ => {}
+            }
+        }
+        db::index(&mut core.db.lock(), &[], &[], &all).unwrap();
+        let c = core.db.lock();
+        let keys = |l: &[Song]| l.iter().map(Keyed::key).collect::<HashSet<_>>();
+        let playlisted: HashSet<ItemKey> = all.iter().filter(|s| s.id.ends_with("-3")).map(Keyed::key).collect();
+        let first = discover(&c, 50, 1, NOW, &Known { playlisted: playlisted.clone(), ..Known::default() }).unwrap();
+        assert_eq!(first.len(), 50);
+        assert!(first.iter().all(|s| s.id[4..].parse::<u32>().unwrap() > 3), "{:?}", ids(&first));
+        let second = discover(&c, 50, 2, NOW, &Known { playlisted: playlisted.clone(), shown: keys(&first), ..Known::default() }).unwrap();
+        assert!(keys(&first).is_disjoint(&keys(&second)), "120 songs are new: a second draw of 50 has others");
+
+        // Everything new shown and the rest in playlists: those come before nothing at all, favorites never.
+        let everything = keys(&all);
+        let last = discover(&c, 50, 3, NOW, &Known { playlisted: everything.clone(), shown: everything, ..Known::default() }).unwrap();
+        assert_eq!(last.len(), 50);
+        assert!(last.iter().all(|s| !s.starred && s.play_count == 0 && s.user_rating == 0));
+
+        // A small library heard whole still fills a draw, sooner with what was heard least.
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut heard = library(&core);
+        heard.truncate(60);
+        heard.iter_mut().enumerate().for_each(|(i, s)| s.play_count = if i % 2 == 0 { 3 } else { 300 });
+        let rest: Vec<Song> = library(&core).into_iter().skip(60).map(|s| Song { starred: true, ..s }).collect();
+        db::index(&mut core.db.lock(), &[], &[], &[heard.clone(), rest].concat()).unwrap();
+        let c = core.db.lock();
+        assert_eq!(discover(&c, 50, 1, NOW, &Known::default()).unwrap().len(), 50);
+        let few = discover(&c, 20, 1, NOW, &Known { shown: keys(&heard), ..Known::default() }).unwrap();
+        assert!(few.iter().filter(|s| s.play_count == 3).count() > 14, "{:?}", ids(&few));
+
+        // An artist the sources say is like the favorites comes more often than one nobody named.
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        library(&core);
+        let c = core.db.lock();
+        let near: std::collections::HashMap<String, f64> = [("ar-folk artist 2".to_string(), 1.0)].into();
+        let count = |known: &Known| (0..20).flat_map(|seed| discover(&c, 20, seed, NOW, known).unwrap()).filter(|s| s.artist == "Folk Artist 2").count();
+        let (named, unnamed) = (count(&Known { near, ..Known::default() }), count(&Known::default()));
+        assert!(named > unnamed * 3 / 2, "{named} against {unnamed}");
     }
 
     #[test]

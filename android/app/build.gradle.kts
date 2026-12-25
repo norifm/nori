@@ -8,6 +8,9 @@ plugins {
 /** The builds with Stripe's payment sheet: all but F-Droid's. */
 val STRIPE_BUILDS = listOf("debug", "release", "perf", "nightly")
 
+// nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
+kotlin { compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") } }
+
 android {
     namespace = "dev.nori.music.app"
     // The car's own API, for where its driver sits (ui/DriverSide.kt): present only on a car, and asked for there only.
@@ -81,6 +84,12 @@ android {
     } else ""
 
     buildTypes {
+        getByName("debug") {
+            // The sync runner resets only this disposable installation.
+            val isolated = providers.gradleProperty("syncTest").isPresent
+            if (isolated) applicationIdSuffix = ".synctest"
+            manifestPlaceholders["debugLabel"] = if (isolated) "nori sync test" else "nori"
+        }
         release {
             buildConfigField("String", "GIT_SHA", "\"$releaseGitSha\"")
             isMinifyEnabled = true
@@ -107,9 +116,9 @@ android {
             isDebuggable = false
             matchingFallbacks += "release"
         }
-        // F-Droid's: the release, its id and all, with nothing non-free in it (no Stripe: Support pays on its
-        // web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to install). F-Droid
-        // builds it from a tag and signs it with its own key. Plugin updates wait for the user there.
+        // F-Droid's: the release under an id of its own (below), with nothing non-free in it (no Stripe: Support
+        // pays on its web checkout) and no updater (F-Droid installs updates; src/fdroid drops the right to
+        // install). F-Droid builds it from a tag and signs it with its own key. Plugin updates wait for the user.
         create("fdroid") {
             initWith(getByName("release"))
             buildConfigField("boolean", "STORE", "true")
@@ -120,22 +129,22 @@ android {
 
     // The benchmarks: run over adb in a debug build (TestBridge), from the Performance page in a perf build.
     sourceSets {
-        getByName("debug").kotlin.srcDir("src/bench/kotlin")
-        getByName("perf").kotlin.srcDir("src/bench/kotlin")
+        getByName("debug").kotlin.directories += "src/bench/kotlin"
+        getByName("perf").kotlin.directories += "src/bench/kotlin"
         // The test bridge (TestBridge over adb, what it drives) is the debug build's alone (src/debug); the
         // release and perf builds get its empty twin, so they carry none of it. The perf build's self test
         // drives the app by itself and needs none of the bridge.
-        getByName("release").kotlin.srcDir("src/noTest/kotlin")
-        getByName("perf").kotlin.srcDir("src/noTest/kotlin")
-        getByName("nightly").kotlin.srcDir("src/noTest/kotlin")
-        getByName("fdroid").kotlin.srcDir("src/noTest/kotlin")
+        getByName("release").kotlin.directories += "src/noTest/kotlin"
+        getByName("perf").kotlin.directories += "src/noTest/kotlin"
+        getByName("nightly").kotlin.directories += "src/noTest/kotlin"
+        getByName("fdroid").kotlin.directories += "src/noTest/kotlin"
         // Stripe's payment sheet, in every build but F-Droid's (src/fdroid has its stand-in).
-        for (type in STRIPE_BUILDS) getByName(type).kotlin.srcDir("src/stripe/kotlin")
+        for (type in STRIPE_BUILDS) getByName(type).kotlin.directories += "src/stripe/kotlin"
         // The self test's plain logic (no Android in it): built into the perf build, and tested on the JVM
         // with the unit tests, which AGP runs for the debug build only.
-        getByName("perf").kotlin.srcDir("src/perf/logic")
-        getByName("test").kotlin.srcDir("src/perf/logic")
-        getByName("test").kotlin.srcDir("src/testPerf/kotlin")
+        getByName("perf").kotlin.directories += "src/perf/logic"
+        getByName("test").kotlin.directories += "src/perf/logic"
+        getByName("test").kotlin.directories += "src/testPerf/kotlin"
     }
 
     compileOptions {
@@ -143,6 +152,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Code under test logs through android.util.Log, as in :core.
+    testOptions { unitTests.isReturnDefaultValues = true }
     buildFeatures { compose = true; buildConfig = true }
 
     // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries (Stripe's sheet ships some 160) would only add weight.
@@ -170,6 +181,9 @@ androidComponents {
     val abiPlace = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
         .indexOf((project.findProperty("rustTargets") as String?)?.takeUnless { "," in it }) + 1
     onVariants(selector().withBuildType("fdroid")) { variant ->
+        // On our own domain, as Flathub's. F-Droid's key could not update the GitHub release anyway, so the two
+        // install side by side instead of one blocking the other.
+        variant.applicationId.set("com.norifm.nori")
         val code = android.defaultConfig.versionCode!! * 10 + abiPlace
         variant.outputs.forEach { it.versionCode.set(code) }
     }
@@ -185,6 +199,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
+    constraints {
+        // Compose asks for 1.1, which ends the app when a back swipe reaches a menu that has just closed (#460):
+        // Android hands the swipe to the menu's back input, already removed.
+        implementation(libs.androidx.navigationevent)
+    }
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.compose.ui)

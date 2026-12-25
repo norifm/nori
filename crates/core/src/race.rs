@@ -263,8 +263,9 @@ impl Client {
             }
         };
         let ended = match select(Box::pin(lookup), Box::pin(elsewhere)).await {
-            Either::Left((Ok(()), elsewhere)) => elsewhere.await,
-            Either::Left((Err(e), _)) => Err(e),
+            Either::Left((Err(e), _)) if screen.own => Err(e),
+            // A follower's lookup is a fallback. The device playing the song may still send lyrics.
+            Either::Left((_, elsewhere)) => elsewhere.await,
             Either::Right((never, _)) => never,
         };
         ended
@@ -546,7 +547,7 @@ pub(crate) mod tests {
         fake.answer(r#"[{"duration":1024,"syncedLyrics":"[00:02.00]line one\n[01:00.00]line two here\n[02:00.00]a third line\n[03:00.00]and the fourth"}]"#);
         let screen = Arc::new(Screen::default());
         let asked = lrclib();
-        let mut lookup = Box::pin(c.lyrics_found(ItemKey::own(s.id), &asked, screen.clone()));
+        let mut lookup = std::pin::pin!(c.lyrics_found(ItemKey::own(s.id), &asked, screen.clone()));
         assert!(lookup.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         assert_eq!(screen.0.lock().last().map(|p| p.origin.clone()), Some(LyricsOrigin::Lrclib));
     }
@@ -649,7 +650,7 @@ pub(crate) mod tests {
         c.lyrics_view(true);
         c.core.session.register(vec![Song { id: "first".into(), ..song() }, Song { id: "second".into(), ..song() }]);
         c.core.session.set(vec![ItemKey::own("now"), ItemKey::own("first")], Some(0), false, None);
-        let mut first = Box::pin(c.lyrics_prefetch());
+        let mut first = std::pin::pin!(c.lyrics_prefetch());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(first.as_mut().poll(&mut cx).is_pending());
         assert_eq!(active.load(Ordering::SeqCst), 1);
@@ -675,7 +676,7 @@ pub(crate) mod tests {
         assert_eq!(active.load(Ordering::SeqCst), 1);
         drop(retry);
         assert_eq!(active.load(Ordering::SeqCst), 0);
-        let mut removed = Box::pin(c.lyrics_prefetch());
+        let mut removed = std::pin::pin!(c.lyrics_prefetch());
         assert!(removed.as_mut().poll(&mut cx).is_pending());
         c.core.session.set(vec![ItemKey::own("now")], Some(0), false, None);
         block(c.lyrics_prefetch());
@@ -960,7 +961,7 @@ pub(crate) mod tests {
         let screen = Arc::new(Screen::default());
         let asked = lrclib();
         let mut cx = Context::from_waker(Waker::noop());
-        let mut lookup = Box::pin(c.lyrics_found(ItemKey::own(s.id.clone()), &asked, screen.clone()));
+        let mut lookup = std::pin::pin!(c.lyrics_found(ItemKey::own(s.id.clone()), &asked, screen.clone()));
         assert!(lookup.as_mut().poll(&mut cx).is_pending(), "waits for the measurement");
         assert_eq!(screen.0.lock().last().map(|p| p.lyrics.timing), Some(LyricsTiming::NotChecked));
         c.core.analysis_finish(&crate::Keyed::key(&s), a).unwrap().expect("stored");
@@ -972,7 +973,7 @@ pub(crate) mod tests {
         c.core.session.window();
         fake.answer(NONE);
         fake.answer(&answer);
-        let mut lookup = Box::pin(c.lyrics_found(ItemKey::own(other.id.clone()), &asked, screen.clone()));
+        let mut lookup = std::pin::pin!(c.lyrics_found(ItemKey::own(other.id.clone()), &asked, screen.clone()));
         assert!(lookup.as_mut().poll(&mut cx).is_pending());
         c.core.session.set(vec![ItemKey::own(s.id.clone())], Some(0), false, None);
         c.core.session.window();

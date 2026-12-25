@@ -25,6 +25,7 @@ mod lan;
 mod lyrics;
 mod manifest;
 mod notification;
+mod onboard_eq;
 mod package;
 mod pipes;
 mod prepare;
@@ -42,6 +43,7 @@ mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod timers;
+mod usb;
 mod view;
 mod wake;
 mod worker;
@@ -60,6 +62,7 @@ pub use slots::{menu_entry_shown, Artwork, InfoGroup, InfoLine, Items, MenuEntry
 pub use view::{categories_shown, page_rows, pages_standing, row_on_device_page, PluginCard, PluginPreview, PluginRow};
 pub use assets::{AssetLine, AssetState};
 pub use cast::{Card, Cards, Media, Service, SongBytes, TxtEntry};
+pub use usb::{UsbDevice, UsbFailure, UsbHid, UsbModel};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
@@ -69,7 +72,7 @@ pub use lan::PeerWaits;
 pub use sink::{Encoding, Lead, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use package::PackageId;
-pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, PipeGrant, Place, Refusal, RowKind, RowSpec, Slot, SongLink, WakeEvent, API, POINTS};
+pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuSpec, Permission, Equalizer, PipeGrant, Place, Refusal, RowKind, RowSpec, SignInCopy, Slot, SongLink, UsbFilter, WakeEvent, API, POINTS};
 pub use session::{Control, Found, Library, Moment, Profile, Repeat, Route};
 pub use wake::Command;
 pub use runtime::{Host, LINKED};
@@ -84,7 +87,7 @@ pub type CallResult<T> = wasmtime::Result<T>;
 /// The plugin API's generated types and calls, for the core's side of an extension point.
 pub mod wit {
     pub use crate::runtime::points::{lifecycle, provider};
-    pub use crate::runtime::{types, Plugin};
+    pub use crate::runtime::{types, Exports};
 }
 
 use nori_player::stage::StageSpec;
@@ -133,6 +136,29 @@ struct Index {
     checked_ms: i64,
 }
 
+/// The list of plugins installed, in the plugins' folder.
+const INDEX: &str = "index.json";
+/// What the index is renamed to once it can't be read.
+const DAMAGED: &str = "index.json.damaged";
+
+impl Index {
+    /// The plugins whose folders stand in `dir`, off, each with the repo its record names.
+    fn found(dir: &std::path::Path) -> Index {
+        let mut index = Index::default();
+        for folder in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let Some(manifest) = std::fs::read(folder.join(package::MANIFEST)).ok().and_then(|m| Manifest::of_installed(&m)) else { continue };
+            if folder.file_name().is_none_or(|n| n != manifest.id.as_str()) {
+                continue;
+            }
+            let record = package::record(&folder);
+            let repo = record.as_ref().and_then(|r| r.repo.clone());
+            repo.iter().for_each(|url| index.repos.add(url));
+            index.plugin.push(IndexEntry { id: manifest.id.clone(), enabled: false, repo, held: false, key: record.and_then(|r| r.package.key), crashed: false });
+        }
+        index
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
@@ -176,8 +202,12 @@ pub struct Plugins {
     repos: Mutex<AddedRepos>,
     /// When updates were last looked for, device ms.
     checked_ms: Mutex<i64>,
+    /// When this run last looked for the update of a plugin that can't run here, device ms.
+    stuck_looked_ms: std::sync::atomic::AtomicI64,
     /// The platform's Bluetooth, the devices connected and the links plugins hold.
     pub(crate) radio: Arc<bluetooth::Radio>,
+    /// The platform's USB and the device a plugin has open.
+    pub(crate) usb: Arc<usb::Bus>,
     /// Which plugin controls which connected device.
     pub(crate) controls: Arc<devices::Controls>,
     /// Whether the platform watches devices connecting (while an enabled plugin reaches devices, or
@@ -219,6 +249,10 @@ pub struct Plugins {
     buttons: notification::Decided,
     /// nori's own casters (DLNA, Chromecast), over the same LAN as a plugin's cast.
     casters: casters::Casters,
+    /// The playing device's own equalizer, once a client asked for it.
+    onboard: std::sync::OnceLock<Arc<nori_devices::onboard_eq::controller::OnboardEq>>,
+    /// A cast has the music, not the output.
+    casting: std::sync::atomic::AtomicBool,
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
@@ -234,7 +268,22 @@ impl Plugins {
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
         package::recover(&dir);
-        let index: Index = std::fs::read(dir.join("index.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        nori_net::whole::sweep(&dir);
+        let mut found = false;
+        let index = match std::fs::read(dir.join(INDEX)) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
+                nori_model::alog::info(&format!("the list of plugins can't be read ({e}): it is made again from their folders, each off"));
+                let _ = std::fs::rename(dir.join(INDEX), dir.join(DAMAGED));
+                found = true;
+                Index::found(&dir)
+            }),
+            // Found damaged by a start that could not write it anew.
+            Err(_) if dir.join(DAMAGED).exists() => {
+                found = true;
+                Index::found(&dir)
+            }
+            Err(_) => Index::default(),
+        };
         let mut installed: Vec<Installed> = index
             .plugin
             .iter()
@@ -244,6 +293,7 @@ impl Plugins {
                 Some(Installed { manifest: Arc::new(manifest), enabled: e.enabled, repo: e.repo.clone(), held: e.held, key: e.key.clone(), crashed: e.crashed })
             })
             .collect();
+        let replaced = turn_replaced_off(&mut installed);
         let (marks, last) = safe::Marks::open(dir.join("safe"), !installed.is_empty());
         let (mut safe_start, mut paused) = (None, Vec::new());
         if let Some(last) = last.map(|l| l.crashed(side.last_exit())) {
@@ -280,7 +330,9 @@ impl Plugins {
             transport: Arc::default(),
             repos: Mutex::new(index.repos),
             checked_ms: Mutex::new(index.checked_ms),
+            stuck_looked_ms: std::sync::atomic::AtomicI64::new(i64::MIN / 2),
             radio: Arc::default(),
+            usb: Arc::default(),
             controls: Arc::default(),
             watching: Mutex::new(false),
             bluetooth_outputs: Default::default(),
@@ -302,9 +354,11 @@ impl Plugins {
             paused: Mutex::new(paused),
             buttons: Default::default(),
             casters: Default::default(),
+            onboard: Default::default(),
+            casting: Default::default(),
         });
         plugins.lan.set_plugins(Arc::downgrade(&plugins));
-        if crashed {
+        if crashed || replaced || found {
             plugins.keep(&plugins.installed());
         }
         plugins.marks.starting(starts);
@@ -340,7 +394,7 @@ impl Plugins {
 
     /// The plugins on that don't run at this start (safe mode).
     fn paused(&self) -> Vec<String> {
-        self.paused.lock().expect("not poisoned").clone()
+        self.paused.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Whether plugin `id` runs now: it is on, built for this API, not paused, and the switch over every
@@ -353,12 +407,12 @@ impl Plugins {
     /// read after `made` ([`pipes::Open::now`]).
     fn shared(&self, id: &str, made: u64) -> runtime::Shared {
         let pipes = pipes::Reach::new(&self.pipes, id, self.folder(id), made);
-        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
+        runtime::Shared { side: self.side.clone(), transport: self.transport.clone(), radio: self.radio.clone(), usb: self.usb.clone(), lan: self.lan.clone(), pipes, plugins: self.me.clone() }
     }
 
     /// How the open profile's songs are found by id.
     pub fn set_songs(&self, songs: prepare::Songs) {
-        *self.songs.lock().expect("not poisoned") = Some(songs);
+        *self.songs.lock().unwrap_or_else(PoisonError::into_inner) = Some(songs);
     }
 
     /// The sound stages and the preparation are made again at their next need: the plugins changed.
@@ -389,7 +443,7 @@ impl Plugins {
                 .collect();
             let songs = self.songs.clone();
             let find: prepare::Songs = Arc::new(move |id: &nori_model::ItemKey| {
-                let found = songs.lock().expect("not poisoned").as_ref().and_then(|f| f(id));
+                let found = songs.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|f| f(id));
                 Some(found.unwrap_or_else(|| nori_model::Song::only_key(id.clone())))
             });
             *made = prepare::Preparation::start(hearers, find);
@@ -400,18 +454,18 @@ impl Plugins {
     /// The open profile's transport, for plugins' HTTP; assets waiting for Wi-Fi try again. The one it
     /// replaces.
     pub fn set_transport(&self, t: Option<Arc<dyn nori_net::transport::Transport>>) -> Option<Arc<dyn nori_net::transport::Transport>> {
-        let was = std::mem::replace(&mut *self.transport.lock().expect("not poisoned"), t);
+        let was = std::mem::replace(&mut *self.transport.lock().unwrap_or_else(PoisonError::into_inner), t);
         self.fetch_waiting();
         was
     }
 
     /// The open profile's queue and library, for plugins' `session` and `subsonic`.
     pub fn set_library(&self, library: Option<Arc<dyn Library>>) {
-        *self.library.write().expect("not poisoned") = library;
+        *self.library.write().unwrap_or_else(PoisonError::into_inner) = library;
     }
 
     pub(crate) fn library(&self) -> Option<Arc<dyn Library>> {
-        self.library.read().expect("not poisoned").clone()
+        self.library.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Where the timers and lyric lines wait: the client's executor, given before the first plugin
@@ -442,11 +496,11 @@ impl Plugins {
     }
 
     pub(crate) fn tasks(&self) -> Arc<dyn nori_tasks::Tasks> {
-        self.tasks.get_or_init(|| Arc::new(nori_tasks::Native::new("nori-plugin-timers").expect("a thread for the plugins' timers"))).clone()
+        self.tasks.get_or_init(|| Arc::new(nori_tasks::Native::lasting("nori-plugin-timers"))).clone()
     }
 
     pub fn installed(&self) -> Vec<Installed> {
-        self.installed.lock().expect("not poisoned").clone()
+        self.installed.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(crate) fn folder(&self, id: &str) -> PathBuf {
@@ -463,7 +517,7 @@ impl Plugins {
     /// any may while none is, unless `turned` refuses a new one, or while the one installed is unsigned
     /// ([`Plugins::signer`]).
     pub(crate) fn admits(&self, id: &str, key: Option<&str>, turned: Turned) -> Result<(), Refusal> {
-        if turned == Turned::Refused && !self.installed.lock().expect("not poisoned").iter().any(|i| i.manifest.id == id) {
+        if turned == Turned::Refused && !self.installed.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|i| i.manifest.id == id) {
             return Err(Refusal::Unreadable("The plugin was removed before its update".into()));
         }
         if nori_plugin_index::package::admits(self.signer(id).as_deref(), key) { Ok(()) } else { Err(Refusal::OtherKey) }
@@ -498,7 +552,7 @@ impl Plugins {
         let folder = self.folder(id);
         match package::record(&folder) {
             Some(r) => r.package.key,
-            None if folder.exists() => self.installed.lock().expect("not poisoned").iter().find(|i| i.manifest.id == id).and_then(|i| i.key.clone()),
+            None if folder.exists() => self.installed.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|i| i.manifest.id == id).and_then(|i| i.key.clone()),
             None => None,
         }
     }
@@ -529,7 +583,7 @@ impl Plugins {
             Ok(())
         })?;
         let manifest = Arc::new(swapped.manifest.clone());
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
         let standing = installed_over(had, list.len() as u32, turned != Turned::Off);
@@ -563,12 +617,12 @@ impl Plugins {
     }
 
     pub(crate) fn added_repos(&self) -> AddedRepos {
-        self.repos.lock().expect("not poisoned").clone()
+        self.repos.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Changes the repos the user added with `change`, and keeps them if it did.
     pub(crate) fn change_repos(&self, change: impl FnOnce(&mut AddedRepos)) {
-        let mut repos = self.repos.lock().expect("not poisoned");
+        let mut repos = self.repos.lock().unwrap_or_else(PoisonError::into_inner);
         let was = repos.clone();
         change(&mut repos);
         if *repos != was {
@@ -578,11 +632,11 @@ impl Plugins {
     }
 
     pub(crate) fn checked_ms(&self) -> i64 {
-        *self.checked_ms.lock().expect("not poisoned")
+        *self.checked_ms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn keep_checked(&self, ms: i64) {
-        *self.checked_ms.lock().expect("not poisoned") = ms;
+        *self.checked_ms.lock().unwrap_or_else(PoisonError::into_inner) = ms;
         self.keep(&self.installed());
     }
 
@@ -590,15 +644,20 @@ impl Plugins {
         let plugin = list.iter().map(|i| IndexEntry { id: i.manifest.id.clone(), enabled: i.enabled, repo: i.repo.clone(), held: i.held, key: i.key.clone(), crashed: i.crashed }).collect();
         let index = Index { plugin, repos: self.added_repos(), checked_ms: self.checked_ms() };
         let _ = std::fs::create_dir_all(&self.dir);
-        // Whole, at once: nori stopping mid-write leaves the one before.
+        // Whole, at once: nori stopping mid-write leaves the one before, and so does the power going, once
+        // what is renamed is on the disk.
         let part = self.dir.join("index.json.part");
-        if std::fs::write(&part, serde_json::to_vec(&index).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(part, self.dir.join("index.json"));
+        let written = std::fs::File::create(&part).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &serde_json::to_vec(&index).unwrap_or_default())?;
+            f.sync_all()
+        });
+        if written.is_ok() {
+            let _ = std::fs::rename(part, self.dir.join(INDEX));
         }
     }
 
-    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, and its pipes, closed before
-    /// this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
+    /// Plugin `id`'s instances go, and what they hold with them: on the LAN, its USB device, and its pipes, closed
+    /// before this returns even under a read or a write waiting on one. The one way a plugin's pipes are taken
     /// from it in this nori: turning it off, removing, installing, restoring or allowing it, and the switch
     /// over every plugin, all stop it here.
     pub(crate) fn stop(&self, id: &str) {
@@ -614,6 +673,7 @@ impl Plugins {
         let at = self.pipes.stop(id);
         drop(workers);
         self.lan.forget(id);
+        self.usb.let_go(id);
         self.pipes.close(id, at);
         changed
     }
@@ -729,7 +789,7 @@ impl Plugins {
     /// What the enabled plugins lay over the settings.
     pub(crate) fn layer(&self) -> nori_settings::overrides::Layer {
         let preparing = self.preparing().map(|p| nori_player::stage::Prepares(Arc::downgrade(&p)));
-        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing }
+        nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing, onboard_eq: self.bypassed() }
     }
 
     /// What the enabled plugins make of songs as the player reads them; None while none hears songs.
@@ -745,7 +805,7 @@ pub(crate) const ROWS: &str = "nori/row/";
 impl Plugins {
     /// Keeps plugin `id` at its version, or lets it update again.
     pub fn hold(&self, id: String, held: bool) {
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = list.iter_mut().find(|i| i.manifest.id == *id) {
             i.held = held;
         }
@@ -756,13 +816,13 @@ impl Plugins {
     /// now); off, its instance goes.
     pub fn turn(&self, id: String, on: bool) {
         let id = id.as_str();
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(i) = list.iter_mut().find(|i| i.manifest.id == id) else { return };
         i.enabled = on;
         // Turned on, it is no longer held by safe mode.
         if on {
             i.crashed = false;
-            self.paused.lock().expect("not poisoned").retain(|p| p != id);
+            self.paused.lock().unwrap_or_else(PoisonError::into_inner).retain(|p| p != id);
         }
         let starts = on && i.manifest.extends("lifecycle");
         self.keep(&list);
@@ -781,7 +841,7 @@ impl Plugins {
     /// Moves plugin `id` to `index` in the order they apply in.
     pub fn place(&self, id: String, index: u32) {
         let id = id.as_str();
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = list.iter().position(|i| i.manifest.id == id) else { return };
         let p = list.remove(at);
         let index = (index as usize).min(list.len());
@@ -839,7 +899,7 @@ impl Plugins {
         let _installing = package::installing(&self.dir).inspect_err(|e| nori_model::alog::info(&format!("plugin {id}: removed without the plugins folder held: {e}")));
         // Its instances stopped before it is gone from the index and its folder: no worker of it outlives it.
         let list = self.stop_with(id, || {
-            let mut list = self.installed.lock().expect("not poisoned");
+            let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
             list.retain(|i| i.manifest.id != id);
             list.clone()
         });
@@ -858,7 +918,7 @@ impl Plugins {
 
     /// Why plugins are off at this start, once: the client says so when it shows.
     pub fn take_safe_start(&self) -> Option<SafeStart> {
-        let mut safe_start = self.safe_start.lock().expect("not poisoned").take();
+        let mut safe_start = self.safe_start.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Every plugin paused this start has been turned on: nothing is off to say.
         if safe_start == Some(SafeStart::AllOff) && self.paused().is_empty() {
             safe_start = None;
@@ -915,6 +975,17 @@ impl Plugins {
     }
 }
 
+/// nori casts to DLNA devices itself: the plugin that did, still on from before, would stand in its own
+/// caster's way. Off, it stays installed and listed. Whether one was on.
+fn turn_replaced_off(installed: &mut [Installed]) -> bool {
+    let mut replaced = false;
+    for i in installed.iter_mut().filter(|i| i.enabled && i.manifest.id == casters::DLNA_PLUGIN) {
+        nori_model::alog::info("plugins: nori casts to DLNA devices itself, so the DLNA plugin is off");
+        (i.enabled, replaced) = (false, true);
+    }
+    replaced
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,6 +994,23 @@ mod tests {
 
     fn open(root: &Path) -> Arc<Plugins> {
         crate::open(root.to_path_buf(), nori_settings::settings_store::Settings::new(), Arc::new(crate::testing::Quiet))
+    }
+
+    /// The DLNA plugin, on from before nori cast to DLNA devices itself, is off after an update: on, it
+    /// would keep nori's own caster from ever looking.
+    #[test]
+    fn the_dlna_plugin_nori_replaced_is_turned_off() {
+        let root = nori_testdir::TempDir::new("plugins-replaced");
+        let plugins = open(root.path());
+        plugins.install(&fixture("")).unwrap();
+        let other = plugins.installed().remove(0);
+        let mut dlna = other.clone();
+        Arc::make_mut(&mut dlna.manifest).id = casters::DLNA_PLUGIN.into();
+        let mut all = vec![other, dlna];
+        assert!(all.iter().all(|i| i.enabled));
+        assert!(turn_replaced_off(&mut all));
+        assert_eq!(all.iter().map(|i| i.enabled).collect::<Vec<_>>(), [true, false], "only it, and it stays installed");
+        assert!(!turn_replaced_off(&mut all), "nothing to keep the next time");
     }
 
     /// A worker of a plugin removed since reaches nothing of the store of a plugin of the same id installed

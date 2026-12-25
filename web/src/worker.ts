@@ -14,7 +14,7 @@ const scope = self as unknown as Worker;
 /** The Web Lock a worker holds over the databases' files for its life. */
 const FILES = "nori-files";
 /** Interleaved frames pulled per message to the worklet. */
-const CHUNK = 4096;
+const CHUNK = 8192;
 
 let nori: Record<string, (...a: unknown[]) => unknown> | undefined;
 let worklet: MessagePort | undefined;
@@ -269,13 +269,11 @@ scope.onmessage = async (e: MessageEvent) => {
     else if (call === "heard") value = await diagnose();
     else if (call === "picture_kept") value = await pictureKept(args[0] as string, args[1] as Blob);
     // What the page shows before the answer goes to it as it comes, a part of this call.
-    else if (call === "search_showing") value = await nori!.search_showing(args[0], (part: string) => scope.postMessage({ id, part }));
-    else if (call === "search_more_showing") value = await nori!.search_more_showing(args[0], (part: string) => scope.postMessage({ id, part }));
-    else if (call === "read_showing") value = await nori!.read_showing(args[0], (part: string) => scope.postMessage({ id, part }));
     else {
       const f = nori![call];
       if (typeof f !== "function") throw new Error(`no call ${call}`);
-      value = await f.apply(nori, args);
+      const given = call.endsWith("_showing") ? [...args, (part: string) => scope.postMessage({ id, part })] : args;
+      value = await f.apply(nori, given);
     }
     scope.postMessage({ id, value });
   } catch (err) {

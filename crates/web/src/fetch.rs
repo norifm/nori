@@ -15,6 +15,9 @@ use web_sys::{AbortController, ReadableStreamDefaultReader, ReadableStreamReadRe
 /// `ByteSource`), `()` where nothing plays.
 pub struct Fetch<W = ()>(pub W);
 
+/// The longest answer held. The whole module's memory grows with it and never shrinks.
+const MAX_ANSWER: u64 = 64 << 20;
+
 fn failed(kind: FailureKind, detail: &str) -> TransportError {
     TransportError::Failed { kind, detail: Some(detail.into()) }
 }
@@ -93,6 +96,9 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
     for (k, v) in headers {
         let _ = req.headers().set(k, v);
     }
+    if x.to_file.is_some() {
+        return Err(failed(FailureKind::Other, "The browser keeps no files"));
+    }
     let deadline_us = (x.timeout_ms > 0).then(|| Local.now_us() + i64::from(x.timeout_ms) * 1000);
     let stall = Duration::from_millis(nori_core::transport::net_policy().read_timeout_ms.into());
     let wait = || deadline_us.map_or(stall, |d| Duration::from_micros((d - Local.now_us()).max(0) as u64));
@@ -103,6 +109,7 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
     let answer: Response = answer.unchecked_into();
     let status = answer.status();
     let body_failed = || failed(FailureKind::Io, "The browser could not read the server response");
+    let most = x.most.unwrap_or(MAX_ANSWER).min(MAX_ANSWER) as usize;
     let mut body = Vec::new();
     if let Some(stream) = answer.body() {
         let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
@@ -113,6 +120,16 @@ async fn fetch_at(x: &Exchange, url: &str, headers: &[(String, String)]) -> Resu
             }
             let chunk = js_sys::Uint8Array::new(&got.get_value());
             let at = body.len();
+            if at + chunk.length() as usize > most {
+                // Dropped with the rest unread, `abort` ends the download.
+                if x.most.is_none() {
+                    return Err(failed(FailureKind::Other, "The server's answer is too long"));
+                }
+                let chunk = chunk.subarray(0, (most - at) as u32);
+                body.resize(most, 0);
+                chunk.copy_to(&mut body[at..]);
+                break;
+            }
             body.resize(at + chunk.length() as usize, 0);
             chunk.copy_to(&mut body[at..]);
         }

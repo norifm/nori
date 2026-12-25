@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value as Json};
 
 use super::castv2::{Link, Message, CONNECTION, HEARTBEAT, MEDIA, PLATFORM, RECEIVER};
-use super::{Caster, Cx, Job, SoundFormat, ORIGINAL, VOLUME_STEP};
+use super::{Caster, Cx, Job, SoundFormat, ORIGINAL};
 use crate::lan::{CastKind, CastLook};
 use crate::runtime::points::hooks::Event;
 use crate::runtime::types::Service;
@@ -217,6 +217,7 @@ impl Chromecast {
     fn start(&mut self, cx: &mut Cx, to: Device) {
         self.stop(cx, true);
         self.serial += 1;
+        cx.face(&to.at.ip().to_string());
         let link = match Link::open(to.at, self.serial, cx.sender()) {
             Ok(link) => link,
             Err(e) => return self.failed(cx, &to.name, &e),
@@ -256,6 +257,8 @@ impl Chromecast {
         }
         if casting.started.is_some() {
             cx.end_cast();
+        } else {
+            cx.no_cast();
         }
     }
 
@@ -318,7 +321,7 @@ impl Chromecast {
     /// to send turns the cast to nori's sound.
     fn load_file(&mut self, cx: &mut Cx, index: u32, from_ms: u64) {
         let Some(song) = cx.queued(index) else { return };
-        let file = match cx.song_url(&song, true) {
+        let file = match cx.song_url(&song, true, None) {
             Ok(url) => url,
             Err(e) => {
                 cx.info(&format!("{}: no file to send ({e}), nori's sound instead", song.id));
@@ -621,8 +624,14 @@ impl Chromecast {
                 }
                 _ => match button.as_str() {
                     "cast-stop" => self.stop(cx, true),
-                    "volume-up" => self.volume(cx, |v| v + VOLUME_STEP),
-                    "volume-down" => self.volume(cx, |v| v - VOLUME_STEP),
+                    "volume-up" => {
+                        let step = cx.volume_step();
+                        self.volume(cx, |v| v + step);
+                    }
+                    "volume-down" => {
+                        let step = cx.volume_step();
+                        self.volume(cx, |v| v - step);
+                    }
                     _ => {}
                 },
             },
@@ -642,7 +651,7 @@ impl Caster for Chromecast {
             }
             Job::Heard(serial, m) if self.casting.as_ref().is_some_and(|c| c.link.serial == serial) => self.heard(cx, m),
             Job::Closed(serial) if self.casting.as_ref().is_some_and(|c| c.link.serial == serial) => self.lost(cx, "the connection closed"),
-            Job::Heard(..) | Job::Closed(_) => {}
+            Job::Heard(..) | Job::Closed(_) | Job::Found(_) | Job::Searched(_) => {}
             Job::Quit => cx.browse(KIND, false),
         }
     }

@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use nori_model::{Album, Artist, Playlist, Song};
 
@@ -110,16 +111,26 @@ pub struct Rank<'a> {
 /// starred; then the rest by last listen. Whatever was never played or counted comes last in either
 /// direction, by name.
 pub fn ranked<T>(items: Vec<T>, sort: LibrarySort, reversed: bool, seed: u64, rank: impl Fn(&T) -> Rank<'_>) -> Vec<T> {
+    first_ranked(items, usize::MAX, sort, reversed, seed, rank)
+}
+
+/// The first `n` of [`ranked`]; the rest are not put in order among themselves.
+fn first_ranked<T>(items: Vec<T>, n: usize, sort: LibrarySort, reversed: bool, seed: u64, rank: impl Fn(&T) -> Rank<'_>) -> Vec<T> {
     let order: Vec<usize> = {
         let ranks: Vec<Rank<'_>> = items.iter().map(&rank).collect();
+        // Keyed by name rather than place, so an item keeps its place as others come and go.
+        let keys: Vec<u64> = if sort == LibrarySort::Random { ranks.iter().map(|r| shuffle_key(seed, &r.name)).collect() } else { Vec::new() };
+        // Equal ones stay in the order given.
+        let by = |&a: &usize, &b: &usize| {
+            let order = if sort == LibrarySort::Random { keys[a].cmp(&keys[b]) } else { compare(&ranks[a], &ranks[b], sort, reversed) };
+            order.then(a.cmp(&b))
+        };
         let mut at: Vec<usize> = (0..items.len()).collect();
-        if sort == LibrarySort::Random {
-            // Keyed by name rather than place, so an item keeps its place as others come and go.
-            let keys: Vec<u64> = ranks.iter().map(|r| Rng::new(seed ^ fnv(&r.name)).next_u64()).collect();
-            at.sort_by_key(|&i| keys[i]);
-        } else {
-            at.sort_by(|&a, &b| compare(&ranks[a], &ranks[b], sort, reversed));
+        if n < at.len() {
+            at.select_nth_unstable_by(n, by);
+            at.truncate(n);
         }
+        at.sort_unstable_by(by);
         at
     };
     let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
@@ -147,6 +158,11 @@ fn compare(a: &Rank<'_>, b: &Rank<'_>, sort: LibrarySort, reversed: bool) -> Ord
     }
 }
 
+/// The place of a name in a shuffle, also used to choose a shelf from a larger catalog.
+pub fn shuffle_key(seed: u64, name: &str) -> u64 {
+    Rng::new(seed ^ fnv(name)).next_u64()
+}
+
 /// FNV-1a: a name's stable number, to seed its place in a shuffle.
 fn fnv(name: &str) -> u64 {
     name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
@@ -171,16 +187,14 @@ pub fn playlists_favorite_first(playlists: Vec<Playlist>, reversed: bool, played
 /// The playlists shelf of `playlists`: under Favorite the sealed lead, the newest sealed first; `played`
 /// is a playlist's last listen.
 pub fn overview_playlists(playlists: Vec<Playlist>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Playlist) -> i64) -> Vec<Playlist> {
-    let mut v = ranked(playlists, sort, reversed, seed, |p| playlist_rank(p, &played));
-    v.truncate(OVERVIEW_SHELF);
-    v
+    first_ranked(playlists, OVERVIEW_SHELF, sort, reversed, seed, |p| playlist_rank(p, &played))
 }
 
 /// The albums shelf: `listed` is the head of the albums in the page's order (the last played first for
 /// Favorite), which under Favorite the `starred` lead, the newest starred first.
 pub fn overview_albums(starred: Vec<Album>, listed: Vec<Album>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Album) -> i64) -> Vec<Album> {
     let mut v = if sort == LibrarySort::Favorite {
-        let mut v = ranked(starred, sort, reversed, seed, |a| Rank { name: Cow::Borrowed(&a.name), starred: true, starred_at: a.starred_at, played: played(a), ..Default::default() });
+        let mut v = first_ranked(starred, OVERVIEW_SHELF, sort, reversed, seed, |a| Rank { name: Cow::Borrowed(&a.name), starred: true, starred_at: a.starred_at, played: played(a), ..Default::default() });
         let rest: Vec<Album> = listed.into_iter().filter(|a| !v.iter().any(|s| album_key(s) == album_key(a))).collect();
         v.extend(rest);
         v
@@ -194,19 +208,22 @@ pub fn overview_albums(starred: Vec<Album>, listed: Vec<Album>, sort: LibrarySor
 /// The artists shelf of `artists`, the whole list, with the `starred` it lacks (an artist the source lists
 /// apart) and the dates they were starred; `played` is an artist's last listen and plays.
 pub fn overview_artists(artists: Vec<Artist>, starred: Vec<Artist>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Artist) -> (i64, u64)) -> Vec<Artist> {
-    let key = |a: &Artist| (a.source.clone(), a.id.clone());
-    let dates: std::collections::HashMap<_, _> = starred.iter().map(|a| (key(a), a.starred_at)).collect();
-    let mut all: Vec<Artist> = starred.iter().filter(|s| !artists.iter().any(|a| key(a) == key(s))).cloned().collect();
+    fn key(a: &Artist) -> (Option<&str>, &str) {
+        (a.source.as_deref(), &a.id)
+    }
+    let dates: HashMap<_, _> = starred.iter().map(|a| (key(a), a.starred_at)).collect();
+    let mut all: Vec<Artist> = {
+        let listed: HashSet<_> = artists.iter().map(key).filter(|k| dates.contains_key(k)).collect();
+        starred.iter().filter(|s| !listed.contains(&key(s))).cloned().collect()
+    };
     all.extend(artists.into_iter().map(|a| match dates.get(&key(&a)) {
         Some(&at) => Artist { starred: true, starred_at: at, ..a },
         None => a,
     }));
-    let mut v = ranked(all, sort, reversed, seed, |a| {
+    first_ranked(all, OVERVIEW_SHELF, sort, reversed, seed, |a| {
         let (at, plays) = played(a);
         Rank { name: Cow::Borrowed(&a.name), starred: a.starred, starred_at: a.starred_at, played: at, plays, ..Default::default() }
-    });
-    v.truncate(OVERVIEW_SHELF);
-    v
+    })
 }
 
 /// The songs shelf. With an index, `listed` is the head of the songs in the page's order (the last played
@@ -224,9 +241,9 @@ pub fn overview_songs(starred: Vec<Song>, listed: Option<Vec<Song>>, sort: Libra
         }
     }
     let mut v = match listed {
-        None => ranked(starred, sort, reversed, seed, rank),
+        None => first_ranked(starred, OVERVIEW_SHELF, sort, reversed, seed, rank),
         Some(listed) if sort == LibrarySort::Favorite => {
-            let mut v = ranked(starred, sort, reversed, seed, rank);
+            let mut v = first_ranked(starred, OVERVIEW_SHELF, sort, reversed, seed, rank);
             let rest: Vec<Song> = listed.into_iter().filter(|s| !v.iter().any(|f| f.source == s.source && f.id == s.id)).collect();
             v.extend(rest);
             v
@@ -244,22 +261,18 @@ fn unstarred(sort: LibrarySort) -> LibrarySort {
 
 /// The genres shelf; `played` is a genre's last listen and plays. Never played, the biggest lead.
 pub fn overview_genres(genres: Vec<GenreTile>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&GenreTile) -> (i64, u64)) -> Vec<GenreTile> {
-    let mut v = ranked(genres, unstarred(sort), reversed, seed, |g| {
+    first_ranked(genres, OVERVIEW_SHELF, unstarred(sort), reversed, seed, |g| {
         let (at, plays) = played(g);
         Rank { name: Cow::Borrowed(&g.name), played: at, plays, size: g.song_count as u64, ..Default::default() }
-    });
-    v.truncate(OVERVIEW_SHELF);
-    v
+    })
 }
 
 /// The decades shelf, by name oldest first; `played` is a decade's last listen and plays.
 pub fn overview_decades(decades: Vec<Decade>, sort: LibrarySort, reversed: bool, seed: u64, played: impl Fn(&Decade) -> (i64, u64)) -> Vec<Decade> {
-    let mut v = ranked(decades, unstarred(sort), reversed, seed, |d| {
+    first_ranked(decades, OVERVIEW_SHELF, unstarred(sort), reversed, seed, |d| {
         let (at, plays) = played(d);
         Rank { name: Cow::Owned(d.start.to_string()), played: at, plays, size: d.song_count as u64, ..Default::default() }
-    });
-    v.truncate(OVERVIEW_SHELF);
-    v
+    })
 }
 
 #[cfg(test)]

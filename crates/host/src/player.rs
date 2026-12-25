@@ -45,7 +45,16 @@ impl Playback {
         }
     }
 
-    /// Whether the system's media controls (MPRIS, Now Playing, the iPod's lock screen) show it, by the
+    /// Whether the music shown plays, so its place moves on: `here` for this device's own, else on the device
+    /// or in the jam, also for a guest who hears none of it ([`Now::playing`] is that one's own listening).
+    pub fn plays(&self, here: bool) -> bool {
+        match self {
+            Playback::Here => here,
+            _ => self.mirrored().is_some_and(|e| e.mirror.playing),
+        }
+    }
+
+    /// Whether the system's media controls (MPRIS, Now Playing, the iPhone's lock screen) show it, by the
     /// core's [`Destination::shown_to_system`]: another device's playback is [`Destination::Mirroring`].
     pub fn shown_to_system(&self) -> bool {
         match self {
@@ -62,6 +71,7 @@ pub struct Now {
     /// The play button shows playing: a jam guest's as its controls say (paused here while the jam plays
     /// on), else while the music plays.
     pub playing: bool,
+    /// The song; a radio station's as it is on air ([`nori_core::Core::on_air`]).
     pub song: Option<Song>,
     /// The song's list index.
     pub index: Option<usize>,
@@ -163,7 +173,7 @@ pub struct QueueShown {
     /// The queue: its order, place and switches. Its `songs` are moved to [`QueueShown::songs`].
     pub view: PlaylistView,
     /// Each song at its list index, shared with the queue shown before while they have not changed.
-    pub songs: Arc<[Song]>,
+    pub songs: Arc<[Arc<Song>]>,
     /// Its rows in play order around the song heard: what has played, that song, what plays next
     /// (`Core::queue_rows`).
     pub rows: QueueRows,
@@ -172,6 +182,8 @@ pub struct QueueShown {
     /// Another device's queue (or the jam's), read only here but for a tap.
     pub mirrored: bool,
     pub jam: bool,
+    /// Another device's rows as numbered there (`Mirror::rows_rev`); 0 for this device's own.
+    pub rows_rev: u64,
 }
 
 impl QueueShown {
@@ -182,16 +194,36 @@ impl QueueShown {
 
     /// The songs after the one heard, in play order, with their list indexes.
     pub fn upcoming(&self) -> impl Iterator<Item = (u32, &Song)> {
-        self.rows.upcoming().iter().filter_map(|&i| Some((i, self.songs.get(i as usize)?)))
+        self.rows.upcoming().iter().filter_map(|&i| Some((i, &**self.songs.get(i as usize)?)))
     }
 
-    /// A mirrored queue: its rows are its play order already.
-    fn mirrored(e: &Elsewhere, jam: bool, by: HashMap<String, String>) -> QueueShown {
-        let mut view = e.view();
+    /// How many rows at the start and at the end, in play order, are `before`'s too: the same songs, asked
+    /// for by the same people, wherever they stand in the list. The rest is all a reader of `before` lacks.
+    pub fn rows_shared(&self, before: &QueueShown) -> (usize, usize) {
+        let alike = |a: usize, b: usize| {
+            let (song, was) = (self.songs.get(self.rows.order[a] as usize), before.songs.get(before.rows.order[b] as usize));
+            match (song, was) {
+                (Some(song), Some(was)) => (Arc::ptr_eq(song, was) || song == was) && self.by.get(&song.id) == before.by.get(&was.id),
+                (song, was) => song.is_none() && was.is_none(),
+            }
+        };
+        let (now, then) = (self.rows.order.len(), before.rows.order.len());
+        let most = now.min(then);
+        let start = (0..most).take_while(|&i| alike(i, i)).count();
+        let end = (1..=most - start).take_while(|&i| alike(now - i, then - i)).count();
+        (start, end)
+    }
+
+    /// A mirrored queue: its rows are its play order already. Its songs are `before`'s while the rows are.
+    fn mirrored(e: &Elsewhere, jam: bool, by: HashMap<String, String>, before: Option<&QueueShown>) -> QueueShown {
+        let view = e.view_without_songs();
         let now = e.mirror.at.map_or(-1, |a| a as i32);
-        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0 }.from_songs(|i| view.songs.get(i as usize));
-        let songs = std::mem::take(&mut view.songs).into();
-        QueueShown { view, songs, rows, by, mirrored: true, jam }
+        let songs: Arc<[Arc<Song>]> = match before.filter(|q| q.rows_rev != 0 && q.rows_rev == e.mirror.rows_rev) {
+            Some(q) => q.songs.clone(),
+            None => e.rows.iter().map(|r| Arc::new(r.song.clone())).collect(),
+        };
+        let rows = QueueRows { order: view.order.clone(), reorderable: false, kept: view.order.clone(), now, from: None, next_songs: 0, next_seconds: 0 }.from_songs(|i| songs.get(i as usize).map(|s| &**s));
+        QueueShown { view, songs, rows, by, mirrored: true, jam, rows_rev: e.mirror.rows_rev }
     }
 }
 
@@ -226,7 +258,7 @@ impl Handle {
     fn now_here(&self) -> Now {
         let (repeat, shuffle, len) = self.core.session.playlist(|p| (p.repeat(), p.lit(), p.len() as u32));
         let held = self.remote().is_some_and(|r| r.play_held());
-        let (now, id, file_quality) = self.engine.status_with(|st| {
+        let (now, id, file_quality, announced) = self.engine.status_with(|st| {
             let now = Now {
                 state: if held { State::Playing } else { st.state },
                 playing: held || st.state == State::Playing,
@@ -246,9 +278,17 @@ impl Handle {
                 device: None,
                 jam: false,
             };
-            (now, st.id.clone(), st.file_quality.clone())
+            (now, st.id.clone(), st.file_quality.clone(), st.announced.clone())
         });
-        let song = id.and_then(|id| self.core.session.song(&id)).map(|s| self.analyses.song_now(s, file_quality));
+        let song = id.and_then(|id| self.core.session.song(&id)).map(|s| {
+            if let Some(on_air) = announced.and_then(|a| self.core.on_air(nori_core::Keyed::key(&s), Some(a.title), a.picture)) {
+                on_air
+            } else if nori_core::is_radio(&s.id) {
+                s
+            } else {
+                self.analyses.song_now(s, file_quality)
+            }
+        });
         Now { song, ..now }
     }
 
@@ -256,29 +296,38 @@ impl Handle {
     /// changed since.
     pub fn queue_shown(&self, before: Option<&QueueShown>) -> QueueShown {
         let by = self.remote().map(|r| r.jam_added()).unwrap_or_default();
+        let there = before.filter(|q| q.mirrored);
+        // The revision of another device's list says nothing of this one's.
+        let before = before.filter(|q| !q.mirrored);
         match self.playback() {
-            Playback::There(e) => QueueShown::mirrored(&e, false, by),
-            Playback::Jam(Some(e)) => QueueShown::mirrored(&e, true, by),
+            Playback::There(e) => QueueShown::mirrored(&e, false, by, there),
+            Playback::Jam(Some(e)) => QueueShown::mirrored(&e, true, by, there),
             Playback::Jam(None) => {
-                let view = PlaylistView { songs: Vec::new(), len: 0, list_rev: 0, order: Vec::new(), queued: Vec::new(), index: -1, shuffle: false, repeat: 0, bridging: false, rev: 0 };
-                QueueShown { view, songs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true }
+                let view = PlaylistView { songs: Vec::new(), held_start: 0, held_end: 0, len: 0, list_rev: 0, order: Vec::new(), queued: Vec::new(), index: -1, shuffle: false, repeat: 0, bridging: false, rev: 0 };
+                QueueShown { view, songs: Arc::default(), rows: nori_core::stage::mirrored_queue_rows(Vec::new(), -1), by, mirrored: true, jam: true, rows_rev: 0 }
             }
             Playback::Here => {
-                let mut view = self.core.session.view(before.map_or(u64::MAX, |q| q.view.list_rev));
-                let songs = match before {
-                    Some(b) if view.songs.is_empty() && view.len > 0 => b.songs.clone(),
-                    _ => std::mem::take(&mut view.songs).into(),
-                };
-                let rows = self.core.queue_rows(view.len, self.heard_index(view.index));
-                QueueShown { view, songs, rows, by, mirrored: false, jam: false }
+                let (view, songs) = self.core.session.view_shared(before.map_or(u64::MAX, |q| q.view.list_rev));
+                let songs = songs.map(Arc::from).or(before.map(|q| q.songs.clone())).unwrap_or_default();
+                let rows = nori_core::stage::rows_of_view(&view, &songs, self.heard_index(view.index));
+                QueueShown { view, songs, rows, by, mirrored: false, jam: false, rows_rev: 0 }
             }
         }
     }
 
-    /// Whether `shown` is behind the queue: another device's or the jam's always may be; this device's
-    /// once the queue or the song heard moved on.
+    /// Whether `shown` is behind the queue: the jam's always may be, another device's or this one's once
+    /// the queue or the song heard moved on.
     pub fn queue_stale(&self, shown: Option<&QueueShown>) -> bool {
-        let Some(q) = shown.filter(|q| !q.mirrored && matches!(self.playback(), Playback::Here)) else { return true };
+        let Some(q) = shown else { return true };
+        match self.playback() {
+            Playback::There(e) => {
+                let m = &e.mirror;
+                return q.rows_rev == 0 || q.rows_rev != m.rows_rev || (q.view.rev, q.view.repeat, q.view.shuffle) != (m.rev, m.repeat, m.shuffle) || q.rows.now != m.at.map_or(-1, |a| a as i32);
+            }
+            Playback::Jam(_) => return true,
+            Playback::Here if q.mirrored => return true,
+            Playback::Here => {}
+        }
         let (rev, repeat, index) = self.core.session.playlist(|p| (p.rev(), p.repeat(), p.current().map_or(-1, |c| c as i32)));
         q.view.rev != rev || q.view.repeat != repeat || q.view.index != index || q.heard().map_or(-1, |i| i as i32) != self.heard_index(index)
     }
@@ -304,7 +353,7 @@ impl Handle {
     /// or a skip does what the core says (`Session::media_button`, a plugin's word).
     pub fn media_key(&self, key: MediaKey) {
         use nori_core::deciders::Press;
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.heard_press(match key {
             MediaKey::Play => nori_plugins::Press::Play,
             MediaKey::Pause => nori_plugins::Press::Pause,
@@ -361,7 +410,7 @@ impl nori_mpris::Controls for Handle {
         }
         let now = self.now_of(&playback);
         let song = now.song.clone().unwrap_or_default();
-        let lines = now.song.as_ref().and_then(|s| self.core.session.now_playing(nori_core::Keyed::key(s))).unwrap_or_else(|| nori_core::deciders::Shown::of(&song));
+        let lines = now.song.as_ref().filter(|s| !nori_core::is_radio(&s.id)).and_then(|s| self.core.session.now_playing(nori_core::Keyed::key(s))).unwrap_or_else(|| nori_core::deciders::Shown::of(&song));
         let mut shown = nori_mpris::Now {
             playing: now.state == State::Playing,
             loaded: now.state == State::Paused,
@@ -393,13 +442,34 @@ mod tests {
     #[test]
     fn a_mirrored_queue_is_shown_in_its_play_order() {
         let mut e = crate::remote::tests::desk();
-        let q = QueueShown::mirrored(&e, false, HashMap::new());
+        let q = QueueShown::mirrored(&e, false, HashMap::new(), None);
         let upcoming: Vec<(u32, &str)> = q.upcoming().map(|(i, s)| (i, s.id.as_str())).collect();
         assert_eq!((q.heard(), upcoming), (Some(1), vec![(2, "c")]));
         assert_eq!((q.rows.order.clone(), q.rows.kept.clone(), q.rows.reorderable), (vec![0, 1, 2], vec![0, 1, 2], false));
         e.mirror.at = None;
-        let q = QueueShown::mirrored(&e, false, HashMap::new());
+        let q = QueueShown::mirrored(&e, false, HashMap::new(), None);
         assert_eq!((q.heard(), q.upcoming().count()), (None, 3));
+    }
+
+    /// Only the rows that changed are new to a reader: around a song put in or taken out, whatever that did
+    /// to the others' list indexes, and the row of a song someone else is said to have asked for.
+    #[test]
+    fn a_changed_queue_shares_the_rows_around_the_change() {
+        let songs: Vec<Arc<Song>> = ["a", "b", "c", "a", "d"].iter().map(|id| Arc::new(Song { id: id.to_string(), ..Default::default() })).collect();
+        let of = |list: &[usize], order: Vec<u32>, by: &[(&str, &str)]| {
+            let mut q = QueueShown::mirrored(&crate::remote::tests::desk(), false, by.iter().map(|(s, who)| (s.to_string(), who.to_string())).collect(), None);
+            q.songs = list.iter().map(|&i| songs[i].clone()).collect();
+            q.rows.order = order;
+            q
+        };
+        let all = of(&[0, 1, 2, 3], vec![0, 1, 2, 3], &[]);
+        assert_eq!(all.rows_shared(&all), (4, 0));
+        assert_eq!(of(&[0, 4, 1, 2, 3], vec![0, 1, 2, 3, 4], &[]).rows_shared(&all), (1, 3), "one put in");
+        assert_eq!(of(&[0, 1, 3], vec![0, 1, 2], &[]).rows_shared(&all), (2, 1), "one taken out");
+        assert_eq!(of(&[0, 1, 2, 3], vec![0, 2, 1, 3], &[]).rows_shared(&all), (1, 1), "two swapped");
+        assert_eq!(of(&[0, 1, 2, 3], vec![0, 1, 2, 3], &[("b", "Guest")]).rows_shared(&all), (1, 2), "asked for");
+        assert_eq!(of(&[], vec![], &[]).rows_shared(&all), (0, 0), "cleared");
+        assert_eq!(of(&[0, 0, 0], vec![0, 1, 2], &[]).rows_shared(&of(&[0, 0], vec![0, 1], &[])), (2, 0), "a row is shared once");
     }
 
     /// The device's playback as the player shows it: its song, place and volume, paused once it pauses.
@@ -411,5 +481,15 @@ mod tests {
         e.mirror.playing = false;
         let now = Now::mirrored(&e, true, false);
         assert_eq!((now.state, now.device.as_deref(), now.jam, now.position_now()), (State::Paused, None, true, now.position_ms));
+        assert!(!Playback::Jam(Some(e)).plays(true), "paused in the jam");
+    }
+
+    /// A guest who joined muted hears nothing here, and still sees the jam's song move.
+    #[test]
+    fn a_muted_guests_song_moves_with_the_jam() {
+        let e = crate::remote::tests::desk();
+        assert!(!Now::mirrored(&e, true, false).playing, "its play button shows its own listening");
+        assert!(Playback::Jam(Some(e.clone())).plays(false) && Playback::There(e).plays(false));
+        assert!(!Playback::Jam(None).plays(true) && !Playback::Here.plays(false) && Playback::Here.plays(true));
     }
 }

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,8 +83,9 @@ impl Transport for Http {
             _ => "GET",
         };
         let headers: String = e.headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-        write!(c, "{method} {} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n", if path.is_empty() { "/" } else { path }, body.len()).unwrap();
-        c.write_all(&body).unwrap();
+        // In one piece, as an HTTP client sends it: some renderers' servers stall on a head in fragments.
+        let head = format!("{method} {} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n", if path.is_empty() { "/" } else { path }, body.len());
+        c.write_all(&[head.as_bytes(), &body].concat()).unwrap();
         let mut answer = Vec::new();
         c.read_to_end(&mut answer).map_err(|e| TransportError::Failed { kind: FailureKind::Connect, detail: Some(e.to_string()) })?;
         let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -234,8 +236,12 @@ impl Rig {
 
     /// The player now plays (or not) queue song `index`.
     fn moment(&self, index: u32, playing: bool) {
+        self.moment_at(index, playing, 0);
+    }
+
+    fn moment_at(&self, index: u32, playing: bool, position_ms: u64) {
         let song = ItemKey { source: None, id: ["a", "b"][index as usize].into() };
-        self.plugins.played(Moment { playing, index: Some(index), song: Some(song), position_ms: 0, output: "Speaker".into() });
+        self.plugins.played(Moment { playing, index: Some(index), song: Some(song), position_ms, output: "Speaker".into() });
     }
 }
 
@@ -283,23 +289,28 @@ fn navidrome() -> String {
 }
 
 /// A device asking `method` at `url` with `headers`, its connection open: what nori sends comes on it.
-fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> TcpStream {
+fn open_with(url: &str, method: &str, headers: &[(&str, &str)]) -> std::io::Result<TcpStream> {
     let rest = url.strip_prefix("http://").unwrap();
     let (authority, path) = rest.split_at(rest.find('/').unwrap());
-    let mut c = TcpStream::connect(authority).unwrap();
-    c.set_read_timeout(Some(STUCK)).unwrap();
+    let mut c = TcpStream::connect(authority)?;
+    c.set_read_timeout(Some(STUCK))?;
     let headers: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n").unwrap();
-    c
+    write!(c, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n")?;
+    Ok(c)
+}
+
+/// [`fetch_with`]; None when nori ends the connection without an answer, as it does to a device still
+/// asking for a song it lets go, or takes no connection.
+fn try_fetch(url: &str, method: &str, headers: &[(&str, &str)]) -> Option<(String, Vec<u8>)> {
+    let mut answer = Vec::new();
+    open_with(url, method, headers).ok()?.read_to_end(&mut answer).ok()?;
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    Some((String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec()))
 }
 
 /// What a device gets asking `method` at `url` with `headers`, until nori ends it: the head and body.
 fn fetch_with(url: &str, method: &str, headers: &[(&str, &str)]) -> (String, Vec<u8>) {
-    let mut c = open_with(url, method, headers);
-    let mut answer = Vec::new();
-    c.read_to_end(&mut answer).unwrap();
-    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    (String::from_utf8_lossy(&answer[..split]).into_owned(), answer[split..].to_vec())
+    try_fetch(url, method, headers).expect("an answer")
 }
 
 /// What a device gets asking the door `method` at `url`, with `range`: the head and the body.
@@ -318,9 +329,16 @@ struct Renderer {
     /// What it won't play: nori's endless stream (an Android-based TV), the songs' files, or both.
     refuses: Arc<Mutex<(bool, bool)>>,
     reject: Arc<Mutex<Option<&'static str>>>,
+    /// It takes its time as a real TV does ([`SLOW`]).
+    slow: Arc<AtomicBool>,
     searches: Arc<Mutex<u32>>,
     actions: Arc<Mutex<Vec<(String, String)>>>,
 }
+
+/// A slow renderer, as a Sony BRAVIA was recorded: told to play, it says STOPPED for a while yet, then
+/// TRANSITIONING as it fetches, then PLAYING. Until it plays it refuses to seek (701), and told of a next
+/// song it drops this one. It takes no Play right after a new URI (701).
+const SLOW: [Duration; 3] = [Duration::from_millis(200), Duration::from_millis(500), Duration::from_millis(1500)];
 
 const DESCRIPTION: &str = "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device>\
     <friendlyName>Test renderer</friendlyName><UDN>uuid:test-1</UDN><serviceList>\
@@ -345,6 +363,10 @@ impl Renderer {
         let refuses: Arc<Mutex<(bool, bool)>> = Arc::default();
         let reject = Arc::new(Mutex::new(None));
         let rejecting = reject.clone();
+        let slow: Arc<AtomicBool> = Arc::default();
+        let slowly = slow.clone();
+        // When a slow renderer was given its URI, when told to play it, and where in it it plays, ms.
+        let (mut given, mut told, mut at) = (Instant::now(), None::<Instant>, 0u64);
         let (refusing, mut uri, mut failed) = (refuses.clone(), String::new(), false);
         let actions: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let heard = actions.clone();
@@ -380,11 +402,45 @@ impl Renderer {
                         let _ = write!(c, "HTTP/1.1 500 Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{fault}", fault.len());
                         continue;
                     }
+                    let slowly = slowly.load(Ordering::Relaxed);
+                    let since = told.map_or(Duration::ZERO, |t: Instant| t.elapsed());
+                    if slowly && *s == "STARTING" && since >= SLOW[2] {
+                        *s = "PLAYING".into();
+                    }
+                    let early = match action.as_str() {
+                        "Play" => *s == "STOPPED" && given.elapsed() < SLOW[0],
+                        "Seek" => *s != "PLAYING",
+                        "SetNextAVTransportURI" if *s == "STARTING" => {
+                            (*s, failed) = ("STOPPED".into(), true);
+                            false
+                        }
+                        _ => false,
+                    };
+                    if slowly && early {
+                        let fault = "<errorCode>701</errorCode>";
+                        let _ = write!(c, "HTTP/1.1 500 Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{fault}", fault.len());
+                        heard.lock().unwrap().push((format!("{action} refused"), body));
+                        continue;
+                    }
                     let said = match action.as_str() {
                         "SetAVTransportURI" => {
                             uri = tag(&body, "CurrentURI").to_string();
+                            (given, at) = (Instant::now(), 0);
+                            if slowly {
+                                *s = "STOPPED".into();
+                            }
                             String::new()
                         }
+                        "Play" if slowly && *s == "STOPPED" => {
+                            (*s, told, failed) = ("STARTING".into(), Some(Instant::now()), false);
+                            String::new()
+                        }
+                        "Seek" => {
+                            let mut t = tag(&body, "Target").split(':').map(|n| n.parse::<u64>().unwrap());
+                            at = (t.next().unwrap() * 3600 + t.next().unwrap() * 60 + t.next().unwrap()) * 1000;
+                            String::new()
+                        }
+                        "GetPositionInfo" => format!("<TrackURI>{uri}</TrackURI><RelTime>0:{:02}:{:02}</RelTime>", at / 60_000, at / 1000 % 60),
                         "Play" => {
                             let (stream, files) = *refusing.lock().unwrap();
                             // It fetches what it was sent, can't play it and stops, saying it failed.
@@ -400,7 +456,11 @@ impl Renderer {
                             *s = "STOPPED".into();
                             String::new()
                         }
-                        "GetTransportInfo" => format!("<CurrentTransportState>{s}</CurrentTransportState><CurrentTransportStatus>{}</CurrentTransportStatus>", if failed { "ERROR_OCCURRED" } else { "OK" }),
+                        "GetTransportInfo" => format!("<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>{}</CurrentTransportStatus>", match s.as_str() {
+                            "STARTING" if since < SLOW[1] => "STOPPED",
+                            "STARTING" => "TRANSITIONING",
+                            s => s,
+                        }, if failed { "ERROR_OCCURRED" } else { "OK" }),
                         "GetProtocolInfo" => format!("<Source></Source><Sink>{PLAYS}</Sink>"),
                         "GetVolume" => format!("<CurrentVolume>{}</CurrentVolume>", volume.lock().unwrap()),
                         "SetVolume" => {
@@ -429,7 +489,7 @@ impl Renderer {
                 }
             }
         });
-        Renderer { search, refuses, reject, searches, actions }
+        Renderer { search, refuses, reject, slow, searches, actions }
     }
 
     /// Whether it was told to play `uri`'s end, as its last SetAVTransportURI.
@@ -440,6 +500,11 @@ impl Renderer {
     /// Whether its last SetAVTransportURI was a song's file, which nori relays.
     fn playing_file(&self) -> bool {
         self.asked("SetAVTransportURI").is_some_and(|b| tag(&b, "CurrentURI").contains("/f/"))
+    }
+
+    /// How often it was told `action`.
+    fn times(&self, action: &str) -> usize {
+        self.actions.lock().unwrap().iter().filter(|(a, _)| a == action).count()
     }
 
     fn asked(&self, action: &str) -> Option<String> {
@@ -488,8 +553,7 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     let (head, _) = fetch_with(&stream, "HEAD", &dlna);
     assert!(head.contains("Content-Type: audio/x-wav\r\n"), "{head}");
     assert!(head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=00") && head.contains("transferMode.dlna.org: Streaming") && head.contains("Accept-Ranges: bytes"), "{head}");
-    let early = open_with(&stream, "GET", &dlna);
-    early.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let early = open_with(&stream, "GET", &dlna).unwrap();
     let mut reader = BufReader::new(early);
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
@@ -504,6 +568,10 @@ fn a_dlna_renderer_is_found_while_the_list_is_open_and_plays_noris_sound() {
     assert!(rig.plugins.cast_button(CastButton::VolumeUp));
     until("the volume is set", || rig.session.cast().is_some_and(|c| c.volume == Some(35)));
     assert_eq!(tag(&renderer.asked("SetVolume").unwrap(), "DesiredVolume"), "35");
+    // By as much as the user set.
+    rig.session.stored.lock().unwrap().insert("castVolumeStep".into(), Value::Level(1.0));
+    assert!(rig.plugins.cast_button(CastButton::VolumeDown));
+    until("the volume moves by the step set", || rig.session.cast().is_some_and(|c| c.volume == Some(34)));
 
     // nori pauses: the renderer is paused, not left to play out what it holds.
     rig.moment(0, true);
@@ -544,7 +612,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     let song = tag(&uri, "CurrentURI").to_string();
     assert!(song.contains("/f/"), "the song comes from nori's door: {song}");
     let (head, body) = fetch_with(&song, "HEAD", &[("transferMode.dlna.org", "Streaming"), ("getcontentFeatures.dlna.org", "1")]);
-    assert!(head.contains("transferMode.dlna.org: Streaming") && head.contains("contentFeatures.dlna.org: *"), "{head}");
+    assert!(head.contains("transferMode.dlna.org: Streaming") && head.contains("contentFeatures.dlna.org: DLNA.ORG_OP=01;"), "{head}");
     assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {SONG}")) && head.contains("Content-Type: audio/mpeg"), "{head}");
     assert!(body.is_empty());
     let (head, body) = fetch_at(&song, "GET", Some("bytes=0-"));
@@ -560,7 +628,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
 
     // A previous queue entry must no longer be reachable, even while the next file is playing.
     rig.moment(1, true);
-    until("the previous file is released", || fetch_at(&song, "HEAD", None).0.starts_with("HTTP/1.1 404"));
+    until("the previous file is released", || try_fetch(&song, "HEAD", &[]).is_some_and(|(head, _)| head.starts_with("HTTP/1.1 404")));
     let current = tag(&renderer.asked("SetAVTransportURI").unwrap(), "CurrentURI").to_string();
     assert_ne!(current, song);
     assert!(fetch_at(&current, "HEAD", None).0.starts_with("HTTP/1.1 200"));
@@ -568,8 +636,7 @@ fn a_dlna_renderer_is_sent_the_songs_file_with_its_cover_and_length() {
     // The cast ends: nori no longer serves its songs.
     assert!(rig.plugins.cast_button(CastButton::Stop));
     until("the cast ends", || rig.session.casts.lock().unwrap().last() == Some(&None));
-    let gone = std::panic::catch_unwind(|| fetch_at(&current, "HEAD", None));
-    assert!(gone.map_or(true, |(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
+    assert!(try_fetch(&current, "HEAD", &[]).is_none_or(|(head, _)| head.starts_with("HTTP/1.1 404")), "served after its cast");
 }
 
 /// A song in a local profile has no server: nori serves its file from this device, as it would serve a
@@ -595,6 +662,71 @@ fn a_dlna_renderer_is_sent_a_local_songs_file_from_this_device() {
     assert!(head.starts_with("HTTP/1.1 206") && tail == local[local.len() - 128..], "suffix range: {head}");
     let (head, _) = fetch_at(&song, "GET", Some("bytes=300000-"));
     assert!(head.starts_with("HTTP/1.1 416") && head.contains("Content-Range: bytes */300000"), "{head}");
+}
+
+/// A TV that takes seconds to start is waited for: it is sent the song once, told where to go on from only
+/// once it plays, and of the next song after that.
+#[test]
+fn a_slow_renderer_is_given_time_to_start_the_song() {
+    let rig = Rig::new("casters-dlna-slow");
+    rig.moment_at(0, true, 60_000);
+    let renderer = Renderer::start();
+    renderer.slow.store(true, Ordering::Relaxed);
+    cast_to_renderer(&rig, &renderer);
+    until("the cast starts", || rig.session.cast().is_some());
+    // nori's output moves to the cast: it stops for a moment and plays on.
+    let looked = renderer.times("GetTransportInfo");
+    rig.moment_at(0, false, 60_000);
+    until("the caster hears the pause", || renderer.times("GetTransportInfo") > looked);
+    rig.moment_at(0, true, 60_000);
+    until("the renderer is told of the next song", || renderer.times("SetNextAVTransportURI") > 0);
+    assert_eq!(renderer.times("SetAVTransportURI"), 1, "the song it was starting was sent again");
+    assert_eq!(renderer.times("Seek refused"), 0, "it was told to seek before it played");
+    assert_eq!(tag(&renderer.asked("Seek").unwrap(), "Target"), "0:01:00");
+    let cast = rig.session.cast().unwrap();
+    assert!(cast.kind == CastKind::Target && cast.playing && cast.position_ms >= 60_000, "{cast:?}");
+    assert!(rig.session.notices.lock().unwrap().is_empty());
+}
+
+/// nori paused while a TV starts the song: the TV can't pause yet, and is paused once it plays.
+#[test]
+fn a_slow_renderer_paused_as_it_starts_is_paused_once_it_plays() {
+    let rig = Rig::new("casters-dlna-slow-pause");
+    rig.moment(0, true);
+    let renderer = Renderer::start();
+    renderer.slow.store(true, Ordering::Relaxed);
+    cast_to_renderer(&rig, &renderer);
+    until("the cast starts", || rig.session.cast().is_some());
+    rig.moment(0, false);
+    until("the renderer is paused", || renderer.asked("Pause").is_some());
+}
+
+/// A device that never answers for its description hides no other, and holds nothing up.
+#[test]
+fn a_dead_device_hides_no_renderer() {
+    let rig = Rig::new("casters-dlna-dead");
+    let renderer = Renderer::start();
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_at = dead.local_addr().unwrap();
+    // Asked, the dead device answers first; the renderer's own answer comes after.
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    nori_plugins::testing::dlna_search_at(&rig.plugins, udp.local_addr().unwrap());
+    let real = renderer.search;
+    std::thread::spawn(move || {
+        let _held = dead;
+        let mut b = [0; 1024];
+        let (n, from) = udp.recv_from(&mut b).unwrap();
+        let answer = format!("HTTP/1.1 200 OK\r\nLOCATION: http://{dead_at}/desc.xml\r\n\r\n");
+        udp.send_to(answer.as_bytes(), from).unwrap();
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        relay.send_to(&b[..n], real).unwrap();
+        let n = relay.recv(&mut b).unwrap();
+        udp.send_to(&b[..n], from).unwrap();
+        // The dead device's connection stays open, unanswered, while the test runs.
+        std::thread::sleep(STUCK);
+    });
+    rig.plugins.output_picker(true);
+    until("the renderer is offered", || rig.plugins.cast_targets().iter().any(|t| t.name == "Test renderer"));
 }
 
 #[test]
@@ -739,6 +871,7 @@ impl Chromecast {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

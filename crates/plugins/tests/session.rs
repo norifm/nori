@@ -373,7 +373,9 @@ fn timers_fire_only_while_their_gate_is_open_and_never_wait_on_the_clock_otherwi
 
     r.act("cast-target");
     r.clock.settle();
-    r.pass(3500);
+    // A second at a time: firings the plugin has yet to hear are one.
+    (0..3).for_each(|_| r.pass(1000));
+    r.pass(500);
     assert_eq!(r.heard(), ["timer 1", "timer 1", "timer 1"], "a cast makes its session active");
     r.act("cast-end");
     r.clock.settle();
@@ -388,7 +390,7 @@ fn timers_fire_only_while_their_gate_is_open_and_never_wait_on_the_clock_otherwi
     r.pass(3000);
     assert!(r.heard().is_empty(), "the player isn't on screen");
     r.plugins.player_shown(true);
-    r.pass(2000);
+    (0..2).for_each(|_| r.pass(1000));
     assert_eq!(r.heard(), ["timer 2", "timer 2"]);
     r.plugins.screen(false);
     r.pass(2000);
@@ -402,6 +404,35 @@ fn timers_fire_only_while_their_gate_is_open_and_never_wait_on_the_clock_otherwi
     r.plugins.turn(ID.into(), false);
     r.clock.settle();
     assert!(r.clock.waits().is_empty(), "turned off, its timers go");
+}
+
+/// A plugin slower than its timer hears it once it is free, not every firing it missed: those would pile up
+/// faster than it can ever hear them.
+#[test]
+fn a_timer_faster_than_its_plugin_never_piles_up() {
+    let r = Rig::on("plugins-timers-fast");
+    r.plugins.player_shown(true);
+    r.act("fast");
+    r.clock.settle();
+    let (held, hold) = std::sync::mpsc::channel();
+    let (busy, is_busy) = std::sync::mpsc::channel();
+    r.plugins.worker(ID).unwrap().post(move |_, _| {
+        let _ = busy.send(());
+        let _ = hold.recv();
+        Ok(())
+    });
+    is_busy.recv_timeout(nori_testdir::STUCK).expect("the plugin is busy");
+    r.clock.pass(Duration::from_secs(2));
+    held.send(()).unwrap();
+    r.settle();
+    assert_eq!(r.heard(), ["timer 4"]);
+    // Free again, it hears a timer of 1 ms as often as one may fire.
+    let mut fired = 0;
+    for _ in 0..50 {
+        r.pass(20);
+        fired += r.heard().len();
+    }
+    assert!((45..=50).contains(&fired), "{fired} in a second");
 }
 
 #[test]

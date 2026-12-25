@@ -1,89 +1,379 @@
 //! Saving the queue in the core's database. The song store is nori-queue's.
 
-use crate::Core;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rusqlite::{params, Connection};
+
+use nori_model::Keyed;
+
+use crate::{Core, Song};
 
 pub use nori_queue::queue::*;
 pub use nori_queue::Session;
+use nori_player::playlist::Playlist;
 use nori_queue::playlist::Hand;
 
 impl Core {
-    /// Saves the known songs of `now` (radio streams dropped), the current `index`, the shuffle order and
-    /// the songs' marks remapped to the kept songs. The songs are written only when `now` changed since the
-    /// last save, or another app over the database saved its own; otherwise only the place.
+    /// The queue as it is now. Its songs are copied only when it is not the one `stored`: a song ending, a
+    /// pause or a seek then saves the place alone, however long the queue.
+    pub(crate) fn queue_taken(&self, stored: Option<QueueAt>) -> QueueTaken {
+        self.session.playing_from(|p, origin, list| {
+            let (at, index) = (QueueAt::of(p), p.current().unwrap_or(0) as u32);
+            let whole = (stored != Some(at)).then(|| QueueWhole {
+                songs: self.session.store(|s| p.ids().iter().map(|id| s.song(id).filter(|_| !is_radio(&id.id)).cloned()).collect()),
+                order: p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect()),
+                hands: (0..p.len()).map(|i| p.hand(i)).collect(),
+                origin: origin.cloned(),
+                list: list.cloned(),
+            });
+            QueueTaken { at, index, whole }
+        })
+    }
+
+    /// Saves the known songs of `queue` (radio streams dropped), its current index, its shuffle order and
+    /// the songs' marks remapped to the kept songs. When it did not change since the last save only the place
+    /// is written; when it did, where each song stands and the records of those the edit brought. Another
+    /// app over the database that saved its own meanwhile has its queue replaced whole.
     pub(crate) fn queue_save(&self, queue: &QueueTaken, position_ms: u64) -> crate::Result<()> {
-        let index = queue.index;
         let mut saved = self.saved_queue.lock();
-        if let Some(s) = saved.as_ref().filter(|s| s.now == queue.now) {
-            if self.save_place(s.place(index), position_ms, &s.stamp)? {
+        if let Some(s) = saved.as_ref().filter(|s| s.at == queue.at) {
+            if save_place(&self.db.lock(), s.place(queue.index), position_ms, &s.stamp, &s.stamp)? {
                 return Ok(());
             }
         }
-        let kept = queue.songs.iter().map(Option::is_some).collect();
-        let songs = queue.songs.iter().flatten().cloned().collect();
-        let mut s = SavedQueue { now: queue.now.clone(), kept, stamp: String::new() };
-        let at = s.kept_at();
-        let marked = |by: fn(Hand) -> bool| s.now.hands.iter().enumerate().filter(|(_, &h)| by(h)).filter_map(|(i, _)| at[i]).collect();
-        let queue = crate::PlayQueue {
-            index: s.place(index),
-            songs,
-            position_ms,
-            origin: s.now.origin.clone(),
-            order: s.now.order.as_ref().map(|o| o.iter().filter_map(|&i| at[i as usize]).collect()),
-            repeat: s.now.repeat,
+        let again;
+        let whole = match &queue.whole {
+            Some(whole) => whole,
+            // Stored when it was taken, and another's now: written again only while it is still the queue.
+            None => {
+                again = self.queue_taken(None);
+                match &again.whole {
+                    Some(whole) if again.at == queue.at => whole,
+                    _ => return Ok(()),
+                }
+            }
+        };
+        let mut s = SavedQueue::of(queue.at, whole);
+        let marked = |by: fn(Hand) -> bool| whole.hands.iter().zip(0..).filter(|(&h, _)| by(h)).filter_map(|(_, i)| s.kept_at(i)).collect();
+        let songs: Vec<Arc<Song>> = whole.songs.iter().flatten().cloned().collect();
+        let list = QueueList {
+            index: s.place(queue.index),
+            position: position_ms,
+            origin: whole.origin.as_ref(),
+            list: whole.list.as_ref().map(ListAsked::of),
+            order: whole.order.as_ref().map(|o| o.iter().filter_map(|&i| s.kept_at(i)).collect()),
+            repeat: queue.at.repeat,
             queued: marked(Hand::by_user),
             auto: marked(|h| h == Hand::Auto),
+            ..Default::default()
         };
-        s.stamp = self.write_queue(queue)?;
+        let (stamp, rows) = self.write_queue(list, &songs, saved.as_ref())?;
+        (s.stamp, s.songs) = (stamp, songs.into_iter().zip(rows).collect());
         *saved = Some(s);
         Ok(())
     }
+
+    /// Stores `list` over `songs` in one transaction: over `was`, when it is still what is stored, only the
+    /// songs that differ from its. Returns the stamp written and the row each song has.
+    pub(crate) fn write_queue(&self, mut list: QueueList, songs: &[Arc<Song>], was: Option<&SavedQueue>) -> crate::Result<(String, Vec<u32>)> {
+        // The records are put into words before the database is held.
+        let mut change = RowChange::between(was.map_or(&[], |w| &w.songs), songs)?;
+        list.stamp = nori_remote::new_id();
+        let c = self.db.lock();
+        let tx = c.unchecked_transaction()?;
+        // Asked by writing: from here on no other app writes.
+        let over = match was {
+            Some(w) => save_place(&tx, list.index, list.position, &list.stamp, &w.stamp)?,
+            None => false,
+        };
+        if !over {
+            if was.is_some() {
+                change = RowChange::between(&[], songs)?;
+            }
+            tx.execute("DELETE FROM queue_songs WHERE server=sid()", [])?;
+            nori_db::kv_put(&tx, "queue_place", &place_json(list.index, list.position, &list.stamp))?;
+        }
+        {
+            let mut gone = tx.prepare_cached("DELETE FROM queue_songs WHERE server=sid() AND id=?1")?;
+            for row in &change.gone {
+                gone.execute([row])?;
+            }
+            let mut fresh = tx.prepare_cached("INSERT OR REPLACE INTO queue_songs(server, id, song) VALUES(sid(), ?1, ?2)")?;
+            for (row, song) in &change.fresh {
+                fresh.execute(params![row, song])?;
+            }
+        }
+        list.rows = runs(&change.rows);
+        nori_db::kv_put(&tx, "queue", &json(&list)?)?;
+        tx.commit()?;
+        Ok((list.stamp, change.rows))
+    }
+
+    /// The queue as saved, at the place saved last; nothing saved, or a save that no longer parses, is an
+    /// empty one. A song whose row is gone or does not parse is one with no id, in its place.
+    pub(crate) fn read_queue(&self) -> crate::Result<StoredQueue> {
+        let c = self.db.lock();
+        // One look at the file, so another app's write does not come between the list and its songs.
+        let tx = c.unchecked_transaction()?;
+        let Some(mut q) = nori_db::kv_get(&tx, "queue")?.and_then(|j| serde_json::from_str::<StoredQueue>(&j).ok()) else { return Ok(StoredQueue::default()) };
+        if let Some(p) = nori_db::kv_get(&tx, "queue_place")?.and_then(|j| serde_json::from_str::<StoredPlace>(&j).ok()).filter(|p| p.stamp == q.stamp) {
+            (q.index, q.position) = (p.index, p.position);
+        }
+        if q.rows.is_empty() {
+            return Ok(q);
+        }
+        // A list naming more songs than there have been rows is damaged, however well it parses.
+        let last: u32 = tx.prepare_cached("SELECT coalesce(max(id), 0) FROM queue_songs WHERE server=sid()")?.query_row([], |r| r.get(0))?;
+        if q.rows.iter().map(|&(_, n)| u64::from(n)).sum::<u64>() > u64::from(last) + 1 {
+            return Ok(StoredQueue::default());
+        }
+        // Each row and where its song goes, in the order the rows are read in.
+        let mut places: Vec<(u32, usize)> = q.rows.iter().flat_map(|&(first, n)| first..first.saturating_add(n)).zip(0..).collect();
+        places.sort_unstable();
+        q.songs.resize_with(places.len(), Song::default);
+        let mut places = places.into_iter().peekable();
+        let mut st = tx.prepare_cached("SELECT id, song FROM queue_songs WHERE server=sid() ORDER BY id")?;
+        let mut stored = st.query([])?;
+        while let Some(r) = stored.next()? {
+            let id: u32 = r.get(0)?;
+            while places.next_if(|p| p.0 < id).is_some() {}
+            let Some((_, at)) = places.next_if(|p| p.0 == id) else { continue };
+            if let Some(song) = r.get_ref(1)?.as_str().ok().and_then(|j| serde_json::from_str(j).ok()) {
+                q.songs[at] = song;
+            }
+        }
+        drop(stored);
+        drop(st);
+        Ok(q)
+    }
+
+    /// `songs`, just loaded from `rows` as saved with `stamp` and registered, are the queue stored: the first
+    /// save after a start writes what changed since, not every song.
+    pub(crate) fn queue_loaded(&self, stamp: String, rows: Vec<u32>, songs: &[Song]) {
+        let shared = self.session.shared(&songs.iter().map(Keyed::key).collect::<Vec<_>>());
+        let mut saved = self.saved_queue.lock();
+        if saved.as_ref().is_some_and(|s| s.stamp == stamp) {
+            return;
+        }
+        *saved = Some(SavedQueue { at: QueueAt::LOADED, len: songs.len() as u32, songs: shared.into_iter().zip(rows).collect(), dropped: Vec::new(), stamp });
+    }
 }
 
-/// The queue as it was at one moment ([`Core::queue_now`]), to be saved: what it is, its current index, and
-/// each id's song as the session knew it then (None for a radio stream or an unknown song, not saved).
+/// Moves the stored place to `index` and `position_ms` under `stamp`, when the songs stored are still the
+/// ones written with `was`; false when another app has written its own since.
+fn save_place(c: &Connection, index: u32, position_ms: u64, stamp: &str, was: &str) -> crate::Result<bool> {
+    let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
+    Ok(st.execute([place_json(index, position_ms, stamp).as_str(), was])? > 0)
+}
+
+fn place_json(index: u32, position_ms: u64, stamp: &str) -> String {
+    serde_json::json!({ "index": index, "position": position_ms, "stamp": stamp }).to_string()
+}
+
+fn json(v: &impl serde::Serialize) -> crate::Result<String> {
+    serde_json::to_string(v).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })
+}
+
+/// Which queue of the session's, by what a save holds of it: every change of the songs, their order,
+/// marks or origin is a new revision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueueAt {
+    rev: u64,
+    repeat: u8,
+}
+
+impl QueueAt {
+    /// None of the session's: what was stored before it.
+    const LOADED: QueueAt = QueueAt { rev: u64::MAX, repeat: u8::MAX };
+
+    fn of(p: &Playlist) -> QueueAt {
+        QueueAt { rev: p.rev(), repeat: p.repeat() }
+    }
+}
+
+/// The queue as it was at one moment ([`Core::queue_now`]), to be saved: which one it is, its current
+/// index, and what it holds unless that was stored already.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
 pub struct QueueTaken {
-    pub(crate) now: Kept,
-    pub(crate) index: u32,
-    pub(crate) songs: Vec<Option<crate::Song>>,
+    at: QueueAt,
+    index: u32,
+    whole: Option<QueueWhole>,
 }
 
-/// The queue as it is to be saved: its ids, play order under shuffle, repeat mode, each song's mark and
-/// the page it came from.
-#[derive(Clone, PartialEq)]
-pub(crate) struct Kept {
-    pub(crate) ids: Vec<crate::ItemKey>,
+/// What a queue holds: each id's song as the session knew it (None for a radio stream or an unknown song,
+/// not saved), its play order under shuffle, each song's mark and the page it came from.
+struct QueueWhole {
+    songs: Vec<Option<Arc<Song>>>,
+    order: Option<Vec<u32>>,
+    hands: Vec<Hand>,
+    origin: Option<crate::PageOrigin>,
+    /// The songs list it follows once shuffled.
+    list: Option<crate::follow::SongList>,
+}
+
+/// The songs list a queue follows once shuffled, as it was asked for.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ListAsked {
+    sort: String,
+    reversed: bool,
+    starred_only: bool,
+    filter: crate::browse::LibraryFilter,
+}
+
+impl ListAsked {
+    fn of(l: &crate::follow::SongList) -> ListAsked {
+        ListAsked { sort: l.sort.clone(), reversed: l.reversed, starred_only: l.starred_only, filter: l.filter.clone() }
+    }
+
+    /// The list as told by the queue of `songs` saved with it, however that was edited since it was started.
+    pub(crate) fn of_queue(self, songs: &[Song]) -> Option<crate::follow::SongList> {
+        let (first, last) = (songs.first()?.key(), (songs.len() - 1, songs.last()?.key()));
+        Some(crate::follow::SongList { first, last, sort: self.sort, reversed: self.reversed, starred_only: self.starred_only, filter: self.filter })
+    }
+}
+
+/// The queue as it is written to the database, under `queue` in `kv` ([`StoredQueue`] reads it): each song's
+/// record is a row of `queue_songs`, and `rows` lists the songs' rows in the queue's order, a run of
+/// following ones as its first and how many. So an edit writes the songs it brought and this, not every song.
+#[derive(Default, serde::Serialize)]
+pub(crate) struct QueueList<'a> {
+    pub(crate) rows: Vec<(u32, u32)>,
+    pub(crate) index: u32,
+    pub(crate) position: u64,
+    pub(crate) origin: Option<&'a crate::PageOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) list: Option<ListAsked>,
     pub(crate) order: Option<Vec<u32>>,
     pub(crate) repeat: u8,
-    pub(crate) hands: Vec<Hand>,
-    pub(crate) origin: Option<crate::PageOrigin>,
+    pub(crate) queued: Vec<u32>,
+    pub(crate) auto: Vec<u32>,
+    pub(crate) stamp: String,
 }
 
-/// The queue whose songs are stored, and which of its ids were kept.
+/// [`QueueList`] as it is read back.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct StoredQueue {
+    /// The songs themselves: those of `rows`, or written here by a nori from before `queue_songs`.
+    pub(crate) songs: Vec<Song>,
+    rows: Vec<(u32, u32)>,
+    pub(crate) index: u32,
+    pub(crate) position: u64,
+    /// Parsed separately so an unknown origin kind loses only the origin.
+    pub(crate) origin: serde_json::Value,
+    /// Parsed separately as well.
+    pub(crate) list: serde_json::Value,
+    pub(crate) order: Option<Vec<u32>>,
+    pub(crate) repeat: u8,
+    pub(crate) queued: Vec<u32>,
+    pub(crate) auto: Vec<u32>,
+    /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
+    /// apps over one database never pair one's place with the other's songs.
+    stamp: Option<String>,
+}
+
+impl StoredQueue {
+    /// The stamp it was saved with and the row of each of its songs; None for songs written in the list itself.
+    pub(crate) fn stored(&self) -> Option<(String, Vec<u32>)> {
+        let rows: Vec<u32> = self.rows.iter().flat_map(|&(first, n)| first..first.saturating_add(n)).collect();
+        self.stamp.clone().filter(|_| !rows.is_empty() && rows.len() == self.songs.len()).map(|stamp| (stamp, rows))
+    }
+}
+
+/// Where the queue is, under `queue_place` in `kv`.
+#[derive(serde::Deserialize)]
+struct StoredPlace {
+    index: u32,
+    position: u64,
+    stamp: Option<String>,
+}
+
+/// What storing a queue's songs over those stored changes in `queue_songs`.
+struct RowChange {
+    /// The row each song has.
+    rows: Vec<u32>,
+    /// The rows to write, with their songs' records.
+    fresh: Vec<(u32, String)>,
+    gone: Vec<u32>,
+}
+
+impl RowChange {
+    /// From `was`, the songs stored and their rows, to `songs`: a song that stayed or only moved keeps its
+    /// row. An edit changes a stretch of the queue, so only what lies between its unchanged ends is matched up.
+    fn between(was: &[(Arc<Song>, u32)], songs: &[Arc<Song>]) -> crate::Result<RowChange> {
+        fn key(s: &Song) -> (Option<&str>, &str) {
+            (s.source.as_deref(), &s.id)
+        }
+        let same = |new: &Arc<Song>, old: &(Arc<Song>, u32)| Arc::ptr_eq(new, &old.0) || **new == *old.0;
+        let head = songs.iter().zip(was).take_while(|(n, o)| same(n, o)).count();
+        let tail = songs[head..].iter().rev().zip(was[head..].iter().rev()).take_while(|(n, o)| same(n, o)).count();
+        let (left, end) = (&was[head..was.len() - tail], songs.len() - tail);
+        let mut gone = Vec::new();
+        let mut moved: HashMap<_, &(Arc<Song>, u32)> = HashMap::with_capacity(left.len());
+        for old in left {
+            // Of a song queued twice one row is found again.
+            gone.extend(moved.insert(key(&old.0), old).map(|twice| twice.1));
+        }
+        let mut next = was.iter().map(|old| old.1 + 1).max().unwrap_or(0);
+        let mut rows: Vec<u32> = was[..head].iter().map(|old| old.1).collect();
+        let mut fresh = Vec::new();
+        for song in &songs[head..end] {
+            let old = moved.remove(&key(song));
+            rows.push(match old {
+                Some(old) if same(song, old) => old.1,
+                _ => {
+                    gone.extend(old.map(|o| o.1));
+                    fresh.push((next, json(&**song)?));
+                    next += 1;
+                    next - 1
+                }
+            });
+        }
+        gone.extend(moved.values().map(|old| old.1));
+        rows.extend(was[was.len() - tail..].iter().map(|old| old.1));
+        Ok(RowChange { rows, fresh, gone })
+    }
+}
+
+/// `rows` as runs of following ones: each its first and how many.
+fn runs(rows: &[u32]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for &row in rows {
+        match out.last_mut() {
+            Some((first, n)) if *first + *n == row => *n += 1,
+            _ => out.push((row, 1)),
+        }
+    }
+    out
+}
+
+/// The queue whose songs are stored, and which of its songs were not.
 pub(crate) struct SavedQueue {
-    now: Kept,
-    kept: Vec<bool>,
+    pub(crate) at: QueueAt,
+    /// The songs stored, shared with the session, and the row each has.
+    songs: Vec<(Arc<Song>, u32)>,
+    /// The list indexes of the songs left out, in order.
+    dropped: Vec<u32>,
+    len: u32,
     /// The stamp written with them.
     stamp: String,
 }
 
 impl SavedQueue {
-    /// `index` among the kept songs.
-    fn place(&self, index: u32) -> u32 {
-        let before = self.kept.iter().take(index as usize).filter(|k| **k).count();
-        before.min(self.kept.iter().filter(|k| **k).count().saturating_sub(1)) as u32
+    fn of(at: QueueAt, whole: &QueueWhole) -> SavedQueue {
+        let dropped = whole.songs.iter().zip(0..).filter(|(s, _)| s.is_none()).map(|(_, i)| i).collect();
+        SavedQueue { at, songs: Vec::new(), dropped, len: whole.songs.len() as u32, stamp: String::new() }
     }
 
-    /// Each list index's place among the kept songs; None for one dropped.
-    fn kept_at(&self) -> Vec<Option<u32>> {
-        let mut n = 0;
-        self.kept
-            .iter()
-            .map(|&k| {
-                let at = n;
-                n += k as u32;
-                k.then_some(at)
-            })
-            .collect()
+    /// `index` among the kept songs.
+    fn place(&self, index: u32) -> u32 {
+        let before = index - self.dropped.partition_point(|&d| d < index) as u32;
+        before.min((self.len - self.dropped.len() as u32).saturating_sub(1))
+    }
+
+    /// List index `i`'s place among the kept songs; None for one dropped.
+    fn kept_at(&self, i: u32) -> Option<u32> {
+        self.dropped.binary_search(&i).err().map(|before| i - before as u32)
     }
 }

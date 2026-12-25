@@ -10,11 +10,40 @@ on:
         default: false
 permissions:
   contents: read
+  # The app job collects the core while the core job's run is still going.
+  actions: read
 env:
   RUSTC_WRAPPER: ''
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
+  # The Rust core on a runner of its own: beside it, Kotlin and the booting emulator took most of its cores.
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/android-toolchain
+        with:
+          targets: x86_64-linux-android
+      - uses: ./.github/actions/cargo-cache
+        with:
+          name: android-debug
+      # The app job generates the same bindings from this cache.
+      - name: Build the core and the binding generator
+        run: tools/with-resource.py build ./gradlew :core:cargoNdkBuild :core:uniffiBindgen -PrustTargets=x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-core-debug
+          path: android/core/build/rust/jniLibs/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 1
+      - uses: ./.github/actions/cargo-cache-save
   debug:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -25,7 +54,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/android-toolchain
         with:
-          targets: x86_64-linux-android
+          targets: ''
+          ndk: false
           emulator: true
       - name: Compile the accessibility helper while restoring the caches
         run: |
@@ -40,7 +70,7 @@ jobs:
         with:
           name: android-debug
       - id: dev-music
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .dev/music
           key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
@@ -49,15 +79,22 @@ jobs:
         with:
           packages: ffmpeg
       - name: Build and test the APK while preparing the music
-        id: build
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tools/dev-server.sh &
           server=$!
-          if [[ "${NORI_NDK_PENDING:-}" == true ]]; then
-            .github/actions/background.sh wait ndk
-          fi
-          nice -n 10 tools/with-resource.py build ./gradlew :app:assembleDebug :core:testDebugUnitTest :app:testDebugUnitTest -PrustTargets=x86_64 2>&1 | tee "$RUNNER_TEMP/nori-android-build.log"
+          mkdir -p "$RUNNER_TEMP/core"
+          .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug &
+          core=$!
+          gradle() {
+            nice -n 10 tools/with-resource.py build ./gradlew "$@" -PrustTargets=x86_64 -PrustJniLibs="$RUNNER_TEMP/core" 2>&1 |
+              tee -a "$RUNNER_TEMP/nori-android-build.log"
+          }
+          gradle :app:compileDebugKotlin :core:testDebugUnitTest :app:testDebugUnitTest
+          wait "$core"
+          gradle :app:assembleDebug
           wait "$server"
       - name: Check startup, search and playback on the test emulator
         env:
@@ -73,10 +110,6 @@ jobs:
           for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$scale" 0
           done
-          # A system app that stops answering on the loaded emulator (System UI, seen once) would put its
-          # dialog over nori and take the focus from it. nori's own crashes and ANRs are still checked,
-          # from the dropbox, not from dialogs.
-          adb shell settings put global hide_error_dialogs 1
           adb install android/app/build/outputs/apk/debug/app-debug.apk
           tools/android-startup.sh
           .github/actions/background.sh wait ui-dump
@@ -84,11 +117,8 @@ jobs:
           if [[ "$PLAYBACK" == true ]]; then
             tools/smoke.sh --only launch,play,controls,queue,crashes
           fi
-      # A device check that fails leaves the build's cache worth keeping.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: ./.github/actions/cargo-cache-save
       - if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.dev-music.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .dev/music
           key: ${{ steps.dev-music.outputs.cache-primary-key }}

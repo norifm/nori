@@ -9,6 +9,6 @@
 <li><b>It is yours.</b> nori has no account and no analytics. Downloads play offline, and each profile can scrobble to ListenBrainz, Libre.fm or Last.fm.</li>
 </ul>
 
-<p>It runs on phones, Android TV and Android Auto. The same player runs on Windows, macOS, Linux, the terminal and the iPod touch: see <a href="https://norifm.com">norifm.com</a>.</p>
+<p>It runs on phones, Android TV and Android Auto. The same player runs on iPhone, Windows, macOS, Linux and the terminal: see <a href="https://norifm.com">norifm.com</a>.</p>
 
 <p><a href="https://norifm.com/docs/privacy/">Privacy and network</a> lists every request nori makes, and the switch that stops it.</p>

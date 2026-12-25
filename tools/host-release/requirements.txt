@@ -1,2 +1,2 @@
 dmgbuild==1.6.7
-Pillow==11.3.0
+Pillow==12.3.0

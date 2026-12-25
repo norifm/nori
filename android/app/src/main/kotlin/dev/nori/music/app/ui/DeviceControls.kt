@@ -47,8 +47,14 @@ fun DeviceControls(vm: PluginsViewModel, d: ControlledDevice, modifier: Modifier
         )
         if (d.noiseModes.isNotEmpty()) {
             if (onOpen != null || battery.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
-            Row(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
-                d.noiseModes.forEach { m -> Chip(say.noise(m), m == d.noise, Modifier.weight(1f), sidePadding = 4.dp) { vm.setNoise(d.id, m) } }
+            val noiseLine = remember(d.noiseModes) { SlidingUnderlineState() }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(noiseLine, d.noiseModes.indexOf(d.noise)),
+                Arrangement.spacedBy(6.dp),
+            ) {
+                d.noiseModes.forEachIndexed { index, m ->
+                    Chip(say.noise(m), m == d.noise, Modifier.weight(1f), sidePadding = 4.dp, drawUnderline = false, onLabelPlaced = { noiseLine.placeLabel(index, it) }) { vm.setNoise(d.id, m) }
+                }
             }
         }
         if (onOpen != null) {
@@ -68,7 +74,7 @@ fun ControlledDevicePage(vm: PluginsViewModel, d: ControlledDevice) {
 /** The headphones the music plays on, when a plugin controls them. */
 @Composable
 internal fun outputHeadphones(): ControlledDevice? {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
     val controlled by viewModel<PluginsViewModel>().controlled.collectAsStateWithLifecycle()
     return remember(controlled, output) {
@@ -80,7 +86,7 @@ internal fun outputHeadphones(): ControlledDevice? {
 /** [outputHeadphones], when they have noise control and the music plays on this phone ([playingOn]: another device). */
 @Composable
 internal fun noiseHeadphones(playingOn: String?): ControlledDevice? {
-    val cast by viewModel<SettingsViewModel>().pluginCast.collectAsStateWithLifecycle()
+    val cast by appViewModel<SettingsViewModel>().pluginCast.collectAsStateWithLifecycle()
     return outputHeadphones()?.takeIf { playingOn == null && cast == null && it.noiseModes.isNotEmpty() }
 }
 

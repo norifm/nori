@@ -2,7 +2,7 @@
 //! around them (nori-library's `mixes::radio`). The profile's source says what is like a seed, and
 //! with the `similarListenBrainz` switch ListenBrainz does too, from what people listen to together.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use futures_util::future::{join, join_all};
 use nori_library::mixes::radio::{songs_of, Draw, LibraryArtists, Neighborhood, Recording};
@@ -74,9 +74,9 @@ struct HeardRecording {
 
 impl Client {
     /// Up to `count` songs near `seeds`, none of `left_out`, the artists of `tail` (the queue's last
-    /// songs, the latest last) not so soon again; provider songs only with `remote`. A source's failure
+    /// songs, the latest last) not so soon again; only songs `allowed`. A source's failure
     /// only when nothing could be drawn.
-    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], remote: bool) -> NetResult<Vec<Song>> {
+    pub(crate) async fn near(&self, seeds: &[Seed], count: usize, left_out: &HashSet<ItemKey>, tail: &[Song], allowed: impl Fn(&Song) -> bool) -> NetResult<Vec<Song>> {
         let listenbrainz = self.settings().in_effect(|p| p.similar_listenbrainz && p.third_party_lookups);
         let said = join_all(seeds.iter().map(|s| self.like(s, listenbrainz))).await;
         let mut n = Neighborhood::default();
@@ -98,20 +98,53 @@ impl Client {
             true => Some(LibraryArtists::read(&c)?),
             false => None,
         };
-        for said in said {
+        let heard: Vec<&[Recording]> = said.iter().map(|s| &s.heard_songs[..]).collect();
+        let heard = songs_of(&c, &heard)?;
+        for (said, heard) in said.into_iter().zip(heard) {
             n.similar_artists(said.artists);
-            n.similar_songs(said.songs.into_iter().filter(|s| remote || !s.is_provider()).collect());
+            n.similar_songs(said.songs.into_iter().filter(|s| allowed(s)).collect());
             if let Some(library) = &library {
                 n.similar_artists(said.heard_artists.iter().filter_map(|(name, score)| Some((library.named(name)?.to_string(), *score))).collect());
             }
-            n.similar_songs(songs_of(&c, &said.heard_songs)?);
+            n.similar_songs(heard);
             failed = failed.or(said.failed);
         }
-        let drawn = n.draw(&c, Draw { count, left_out, tail, seed: seed_now(), now_ms: db::now_ms() })?;
+        let drawn = n.draw(&c, Draw { count, left_out, allowed: &allowed, tail, seed: seed_now(), now_ms: db::now_ms() })?;
         match failed {
             Some(e) if drawn.is_empty() => Err(e),
             _ => Ok(drawn),
         }
+    }
+
+    /// The library's artists like those of `favorites`, by id, the nearest 1: as the source and, where it
+    /// may be asked, ListenBrainz have them. An error when nobody could say.
+    pub(crate) async fn near_artists(&self, favorites: &[Song]) -> NetResult<HashMap<String, f64>> {
+        let listenbrainz = self.settings().in_effect(|p| p.similar_listenbrainz && p.third_party_lookups);
+        let mut near: HashMap<String, f64> = HashMap::new();
+        let mut failed = None;
+        for s in favorites {
+            // One after another: nobody waits for this.
+            let said = self.like(&Seed::Queued(Box::new(s.clone())), listenbrainz).await;
+            let library = match said.heard_artists.is_empty() {
+                true => None,
+                false => Some(LibraryArtists::read(&self.core.db.lock())?),
+            };
+            let heard = said.heard_artists.iter().filter_map(|(name, score)| Some((library.as_ref()?.named(name)?.to_string(), *score))).collect();
+            for ranked in [said.artists, heard] {
+                let top = ranked.iter().map(|(_, s)| *s).fold(f64::MIN_POSITIVE, f64::max);
+                for (id, score) in ranked {
+                    *near.entry(id).or_default() += score.max(0.0) / top;
+                }
+            }
+            failed = failed.or(said.failed);
+        }
+        match failed {
+            Some(e) if near.is_empty() => return Err(e),
+            _ => {}
+        }
+        let top = near.values().copied().fold(f64::MIN_POSITIVE, f64::max);
+        near.values_mut().for_each(|v| *v /= top);
+        Ok(near)
     }
 
     /// What the seed's source, and with `listenbrainz` ListenBrainz, say is like it.

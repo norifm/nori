@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +47,6 @@ import dev.nori.music.ffi.library.DownloadAct
 import dev.nori.music.ffi.library.PageAction
 import dev.nori.music.ffi.library.PageKind
 import dev.nori.music.ffi.model.Artist
-import dev.nori.music.ffi.library.PlaylistDetail
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.Song
@@ -172,12 +170,19 @@ private fun downloadAction(act: DownloadAct, songs: List<Song>, missing: List<So
 /**
  * The places in [songs] a filter keeps, by the fields nori-core's `song_index` finds songs by; null
  * with no filter, for all of them. The index takes the list's text once, and only when a filter is first
- * typed; each keystroke then sends the filter.
+ * typed; each keystroke then sends the filter. Both are off the UI thread, for a playlist of thousands, and
+ * the rows of the letter before stay until they are found. Songs that change under a filter are looked
+ * through at once instead: the whole list would show for a frame.
  */
 @Composable
 private fun rememberMatching(songs: List<Song>, q: String): List<UInt>? {
     val index = remember(songs) { lazy { dev.nori.music.ffi.library.songIndex(songs) } }
-    return remember(index, q) { if (q.isBlank()) null else index.value.view(q).rows }
+    var found by remember(songs) { mutableStateOf(if (q.isBlank()) null else q to index.value.view(q).rows) }
+    LaunchedEffect(index, q) {
+        if (q.isBlank()) found = null
+        else if (found?.first != q) found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { q to index.value.view(q).rows }
+    }
+    return if (q.isBlank()) null else found?.second
 }
 
 /**
@@ -236,9 +241,10 @@ private fun LazyItemScope.late(arrival: State<Float>): Modifier =
 private fun albumYear(song: Song): String = listOfNotNull(song.album.takeIf { it.isNotEmpty() }, song.year.takeIf { it > 0u }).joinToString(" · ")
 
 /** An artist's releases by kind, as the core grouped them when the artist was read (`pages::release_groups`). */
-private fun groupsOf(d: dev.nori.music.ffi.library.ArtistDetail): List<Pair<String, List<Album>>> =
-    d.groups.map { g -> say.releaseShelf(g) to g.albums.map { d.albums[it.toInt()] } }
+private class Releases(val kind: dev.nori.music.ffi.library.ReleaseKind, val title: String, val albums: List<Album>)
 
+private fun groupsOf(d: dev.nori.music.ffi.library.ArtistDetail): List<Releases> =
+    d.groups.map { g -> Releases(g.kind, say.releaseShelf(g), g.albums.map { d.albums[it.toInt()] }) }
 
 /**
  * A page's own queue before its songs are read, from what it shows (a queue started from it carries
@@ -254,7 +260,10 @@ internal fun rememberOrigin(kind: OriginKind, id: String, source: String? = null
 
 /** Each of [songs]' key in the page's newer answers (the core's `row_keys`). */
 @Composable
-private fun rememberRowKeys(songs: List<Song>): List<String> = remember(songs) { dev.nori.music.ffi.library.rowKeys(songs.map { it.id }) }
+private fun rememberRowKeys(songs: List<Song>): List<String> = remember(songs) { rowKeysOf(songs) }
+
+/** A key for each of [songs]' rows, none twice. */
+fun rowKeysOf(songs: List<Song>): List<String> = uniqueKeys(dev.nori.music.ffi.library.rowKeys(songs.map { it.id })).map(Any::toString)
 
 /** Under a playlist still filling in: the rest of its songs are on their way. */
 @Composable
@@ -265,12 +274,10 @@ private fun MoreSongsComing(modifier: Modifier) {
 
 /** Why a hero page's detail did not come, under the hero. */
 @Composable
-private fun LoadFailed(message: String) = Text(
-    message,
-    Modifier.fillMaxWidth().padding(Space.gutter),
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-)
+private fun LoadFailed(failed: Load.Failed) = Column(Modifier.fillMaxWidth().padding(Space.gutter), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+    Text(failed.message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    failed.retry?.let { PillButton(say.tryAgain, null, it, Modifier.testTag("load-retry")) }
+}
 
 /*
  * Album, artist and playlist pages each have one drawing path, from whatever is known of the page so far.
@@ -291,12 +298,12 @@ fun AlbumScreen(id: String, actions: ActionsViewModel, vm: AlbumViewModel = view
         return
     }
     val detail = (load as? Load.Ready)?.data
-    AlbumPage(detail?.album ?: hint, detail, (load as? Load.Failed)?.message, actions, vm)
+    AlbumPage(detail?.album ?: hint, detail, load as? Load.Failed, actions, vm)
 }
 
 /** An album's page: [detail] null while the songs are on the wire, [failed] when they did not come. */
 @Composable
-private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actions: ActionsViewModel, vm: AlbumViewModel) {
+private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: Load.Failed?, actions: ActionsViewModel, vm: AlbumViewModel) {
     val stars = LocalRules.current.stars
     val list = rememberSongListState(actions)
     val nav = LocalNav.current
@@ -317,12 +324,13 @@ private fun AlbumPage(album: Album, detail: AlbumDetail?, failed: String?, actio
     HeroPage(
         coverUrl = vm.cover(album.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(album.coverArt, CoverSize.FULL),
+        coverOf = CoverOf(album.key, album.coverArt),
         item = album.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfAlbum(album)) },
         title = album.name,
         subtitle = album.artist,
         onSubtitle = album.artistId?.let { a ->
-            { nav.artist(a, Artist(a, album.artist, album.coverArt, null, 0u, false, isExternal = false)) }
+            { nav.artist(a, Artist(a, album.artist, album.coverArt, null, 0u, false, isExternal = false, source = album.source)) }
         },
         // Play and shuffle wait for the songs: pressing them with an empty list would queue nothing.
         // The row itself is reserved ([awaitingPlay]) so the page does not reflow when they land.
@@ -384,24 +392,44 @@ fun ArtistScreen(
         return
     }
     val ui = (load as? Load.Ready)?.data
-    ArtistPage(ui?.detail?.artist ?: hint, ui, (load as? Load.Failed)?.message, actions, vm) { leaving = it }
+    ArtistPage(ui?.detail?.artist ?: hint, ui, load as? Load.Failed, actions, vm) { leaving = it }
 }
 
 /** One shelf of an artist's page in full ("see all"): its releases as a grid, the size of a home row's. */
 @Composable
-fun ArtistReleasesScreen(id: String, group: Int, vm: ArtistViewModel = viewModel()) {
+fun ArtistReleasesScreen(id: String, group: dev.nori.music.ffi.library.ReleaseKind, vm: ArtistViewModel = viewModel()) {
     val source = LocalNav.current.sourceOf("artist/${android.net.Uri.encode(id)}")
     LaunchedEffect(id) { vm.open(id, source) }
     val load by vm.ui.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { ready ->
-        val (title, albums) = remember(ready.detail) { groupsOf(ready.detail).getOrNull(group) } ?: return@LoadBox
-        Column {
-            LargeTitle(title)
-            PrintGrid(onEnd = {}) {
-                gridItems(albums, key = { it.rowKey }, contentType = { "album" }) { a ->
-                    AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { nav.album(a.id, a) }, Modifier.fillMaxWidth(), fill = true)
-                }
+        ReleasesPage(ready, group, vm) { a -> nav.album(a.id, a) }
+    }
+}
+
+/** [ArtistReleasesScreen] of a downloaded artist's page, whose key is [key]: the downloads alone. */
+@Composable
+fun DownloadedReleasesScreen(key: String, group: dev.nori.music.ffi.library.ReleaseKind, vm: dev.nori.music.app.vm.DownloadedArtistViewModel = viewModel()) {
+    val nav = LocalNav.current
+    val source = nav.sourceOf("downloaded-artist/${android.net.Uri.encode(key)}")
+    val hint = nav.artistHint(key)
+    LaunchedEffect(key) { vm.openDownloaded(hint?.id ?: key, hint?.name ?: key, source) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { ready ->
+        ReleasesPage(ready, group, vm) { a -> nav.downloadedAlbum(a.id, a) }
+    }
+}
+
+@Composable
+private fun ReleasesPage(ready: ArtistUi, group: dev.nori.music.ffi.library.ReleaseKind, vm: ArtistViewModel, open: (Album) -> Unit) {
+    val shown = remember(ready.detail) { groupsOf(ready.detail).firstOrNull { it.kind == group } }
+    // Its last release of the kind went (a download removed, a newer answer of the server).
+    if (shown == null) return EmptyNote(Note.NO_ALBUMS)
+    Column {
+        LargeTitle(shown.title)
+        PrintGrid(onEnd = {}) {
+            gridItems(shown.albums, key = { it.rowKey }, contentType = { "album" }) { a ->
+                AlbumCard(a, vm.cover(a.coverArt, CoverSize.CARD), PRINT, { open(a) }, Modifier.fillMaxWidth(), fill = true)
             }
         }
     }
@@ -409,7 +437,7 @@ fun ArtistReleasesScreen(id: String, group: Int, vm: ArtistViewModel = viewModel
 
 /** An artist's page: [ui] null while the detail is on the wire, [failed] when it did not come. */
 @Composable
-private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: ActionsViewModel, vm: ArtistViewModel, leave: (String) -> Unit) {
+private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: Load.Failed?, actions: ActionsViewModel, vm: ArtistViewModel, leave: (String) -> Unit) {
     val stars = LocalRules.current.stars
     val list = rememberSongListState(actions)
     val nav = LocalNav.current
@@ -417,11 +445,13 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
     val groups = remember(ui?.detail) { ui?.detail?.let(::groupsOf).orEmpty() }
     val similar = remember(ui?.info) { ui?.info?.similar?.let { dev.nori.music.ffi.library.similarArtists(it) }.orEmpty() }
     val topFrom = rememberOrigin(OriginKind.ARTIST_TOP, artist.id, artist.source)
-    var allSongs by remember(artist.id) { mutableStateOf(false) }
+    var allSongs by androidx.compose.runtime.saveable.rememberSaveable(artist.id) { mutableStateOf(false) }
     // "14 releases · 162 songs"; until the albums are read, the count the row that opened the page knew.
     val head = remember(ui?.detail, artist.albumCount, say) {
         val albums = ui?.detail?.albums
-        if (albums != null) listOfNotNull(
+        // More may be on their way: no count stands yet.
+        if (ui?.detail?.filling == true) ""
+        else if (albums != null) listOfNotNull(
             say.releases(albums.size).takeIf { albums.isNotEmpty() },
             ui.detail.releaseSongs?.toInt()?.takeIf { it > 0 }?.let(say::songs),
         ).joinToString(" · ").ifEmpty { ui.detail.songs.size.takeIf { it > 0 }?.let(say::songs).orEmpty() }
@@ -476,10 +506,14 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: String?, actions: 
                         ui.info?.musicBrainzId?.let { m -> TextAction("MusicBrainz", { leave(dev.nori.music.ffi.library.musicbrainzArtistUrl(m)) }) }
                     }
                 }
-                groups.forEachIndexed { n, (group, albums) ->
-                    item(key = "group-$n", contentType = "shelf") {
+                groups.forEach { group ->
+                    val albums = group.albums
+                    item(key = "group-${group.kind}", contentType = "shelf") {
                         Column(late(arrival)) {
-                            SectionTitle(group, onMore = { nav.artistReleases(artist.id, n) })
+                            SectionTitle(group.title, onMore = {
+                                if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) nav.downloadedReleases(artist.id.ifEmpty { artist.name }, group.kind.name)
+                                else nav.artistReleases(artist.id, group.kind.name)
+                            })
                             LazyRow(Modifier.remoteRestores().bleedsToEdges(), rememberShelfState(albums.firstOrNull()?.id), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(albums, key = { it.rowKey }) { a ->
                                     val open = if (vm is dev.nori.music.app.vm.DownloadedArtistViewModel) {
@@ -541,30 +575,31 @@ fun PlaylistScreen(
 ) {
     LaunchedEffect(id, at) { vm.open(id, at) }
     val load by vm.ui.collectAsStateWithLifecycle()
-    var filter by remember { mutableStateOf("") }
-    val detail = (load as? Load.Ready)?.data
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val shown = (load as? Load.Ready)?.data
     val hint = LocalNav.current.playlistHint(id)
     if (hint == null) {
-        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLIST) }) { d -> PlaylistPage(id, d.playlist, d, null, actions, vm, filter, { filter = it }) }
+        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.PLAYLIST) }) { s -> PlaylistPage(id, s.detail.playlist, s, null, actions, vm, filter, { filter = it }) }
         return
     }
-    PlaylistPage(id, detail?.playlist ?: hint, detail, (load as? Load.Failed)?.message, actions, vm, filter, { filter = it })
+    PlaylistPage(id, shown?.detail?.playlist ?: hint, shown, load as? Load.Failed, actions, vm, filter, { filter = it })
 }
 
-/** A playlist's page: [detail] null while the songs are on the wire, [failed] when they did not come. */
+/** A playlist's page: [shown] null while the songs are on the wire, [failed] when they did not come. */
 @Composable
 private fun PlaylistPage(
     id: String,
     playlist: dev.nori.music.ffi.model.Playlist,
-    detail: PlaylistDetail?,
-    failed: String?,
+    shown: dev.nori.music.app.vm.PlaylistShown?,
+    failed: Load.Failed?,
     actions: ActionsViewModel,
     vm: PlaylistViewModel,
     filter: String,
     onFilter: (String) -> Unit,
 ) {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
+    val detail = shown?.detail
     val list = rememberSongListState(actions)
     val arrival = rememberArrival(detail != null)
     val head = remember(detail, playlist, say) {
@@ -573,29 +608,24 @@ private fun PlaylistPage(
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
         if (count > 0) say.listCaption(count, seconds) else ""
     }
-    // Shown and played in the order picked; edits still name the row the playlist holds (`places`).
-    val order by remember(playlist.id, playlist.source, playlist.mixed) { vm.order(playlist) }.collectAsStateWithLifecycle()
+    // Shown and played in the order picked; edits still name the row the playlist holds (`place`).
     val own = detail?.songs.orEmpty()
-    val ordered = remember(own, order) { dev.nori.music.ffi.library.playlistSongsOrdered(own, order) }
-    val inOrder = remember(own, ordered) { ordered.places.map { own[it.toInt()] } }
-    val ownOrder = remember(order) { dev.nori.music.ffi.library.playlistSongOrderOwn(order) }
-    val shown = rememberMatching(inOrder, filter)
+    val inOrder = shown?.songs.orEmpty()
+    val matching = rememberMatching(inOrder, filter)
     val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val movable = detail != null && !detail.filling && ownOrder && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
+    val movable = shown != null && !shown.detail.filling && shown.rowsEditable && shown.own && filter.isEmpty() && own.size > 1 && actions.editable(playlist)
     val reorder = if (movable) remember(playlist, own, scroll) {
         PlaylistDrag(scroll, own.size) { from, to -> actions.movePlaylistSong(playlist, own, from, to) }
     } else null
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(own, list.downloaded)
-    // Each row keeps its key in every order, so a new order moves the rows to their places.
-    val ownKeys = rememberRowKeys(own)
-    val keys = remember(ownKeys, ordered) { ordered.places.map { ownKeys[it.toInt()] } }
     val sealed = rememberSealed(inOrder, actions)
     val cardMenu = LocalCardMenu.current
     HeroPage(
         list = scroll,
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(playlist.coverArt, CoverSize.FULL),
+        coverOf = CoverOf(null, playlist.coverArt),
         item = playlist.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(playlist)) },
         title = playlist.name,
@@ -624,7 +654,7 @@ private fun PlaylistPage(
                 val save = androidx.activity.compose.rememberLauncherForActivityResult(
                     androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
                 ) { uri -> if (uri != null) actions.exportPlaylist(uri, detail.playlist, detail.songs) }
-                GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launch("playlist.m3u8") }
+                GlyphButton(Iconoir.Download, say.saveM3u, quiet = true) { save.launchPicker("playlist.m3u8") }
             }
             PageActionGlyphs(
                 PageKind.Playlist(imported = detail?.imported == true), detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed },
@@ -637,17 +667,17 @@ private fun PlaylistPage(
         },
     ) {
         when {
-            detail != null -> {
+            shown != null -> {
                 item(key = "filter", contentType = "filter") {
-                    Box(Modifier.arriving(arrival)) { PlaylistBar(ordered.sorts, order, detail.songs.size, filter, onFilter, vm::pickOrder) }
+                    Box(Modifier.arriving(arrival)) { PlaylistBar(shown.sorts, shown.order, own.size, filter, onFilter, vm::pickOrder) }
                 }
                 // A row each: a playlist of a thousand songs composes the dozen on screen, not all of them.
                 songRows(
                     sealed, actions, list,
-                    cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = shown, arrival = arrival, from = from,
-                    pageWhole = whole, edits = { at -> actions.rowEdits(playlist, detail.songs, ordered.places[at].toInt()) }, keys = keys, reorder = reorder,
+                    cover = { vm.cover(it.coverArt, CoverSize.ROW) }, rows = matching, arrival = arrival, from = from,
+                    pageWhole = whole, edits = { at -> if (shown.rowsEditable) actions.rowEdits(playlist, own, shown.place(at)) else null }, keys = shown.keys, reorder = reorder,
                 )
-                if (detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
+                if (shown.detail.filling) item(key = "filling", contentType = "filling") { MoreSongsComing(Modifier.animateItem()) }
             }
             failed != null -> item(key = "fail") { LoadFailed(failed) }
             else -> sketchItem(dev.nori.music.ffi.library.Reading.PLAYLIST)

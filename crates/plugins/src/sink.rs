@@ -14,7 +14,7 @@
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use nori_time::{Duration, Instant};
 
 use crate::deep::Deep;
@@ -251,7 +251,7 @@ impl Sink {
     /// A pumped sink's encoding and output; a deep sink is played over its connection and has neither.
     fn out(&self) -> Option<(Encoding, std::sync::MutexGuard<'_, Out>)> {
         match &self.route {
-            Route::Pumped { encoding, out } => Some((*encoding, out.lock().expect("not poisoned"))),
+            Route::Pumped { encoding, out } => Some((*encoding, out.lock().unwrap_or_else(PoisonError::into_inner))),
             Route::Deep(_) => None,
         }
     }
@@ -267,7 +267,7 @@ impl Sink {
 
     /// What is still unheard, including while the initial burst plays down without writes.
     pub fn ahead_us(&self) -> u64 {
-        let left = match *self.playout.lock().expect("not poisoned") {
+        let left = match *self.playout.lock().unwrap_or_else(PoisonError::into_inner) {
             Playout::Playing(due) => due.saturating_duration_since(Instant::now()),
             Playout::Paused(held) => held,
         };
@@ -275,15 +275,15 @@ impl Sink {
     }
 
     pub fn playing_until(&self, due: Instant) {
-        *self.playout.lock().expect("not poisoned") = Playout::Playing(due);
+        *self.playout.lock().unwrap_or_else(PoisonError::into_inner) = Playout::Playing(due);
     }
 
     pub fn paused_with(&self, held: Duration) {
-        *self.playout.lock().expect("not poisoned") = Playout::Paused(held);
+        *self.playout.lock().unwrap_or_else(PoisonError::into_inner) = Playout::Paused(held);
     }
 
     pub fn set_pump(&self, pump: Option<std::thread::Thread>) {
-        *self.pump.lock().expect("not poisoned") = pump;
+        *self.pump.lock().unwrap_or_else(PoisonError::into_inner) = pump;
     }
 
     /// Built-in casters publish the URL before the renderer connects. Do not consume the
@@ -471,7 +471,7 @@ impl Sink {
                 if send(&mut conn, chunked, &caught, &mut scratch) {
                     if start || listeners.is_empty() {
                         self.started.store(true, Ordering::Release);
-                        if let Some(pump) = self.pump.lock().expect("not poisoned").as_ref() {
+                        if let Some(pump) = self.pump.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                             pump.unpark();
                         }
                     }
@@ -710,7 +710,8 @@ mod tests {
         reading
     }
 
-    /// What a device heard until the sink let it go: the head, and the body unchunked if it came so.
+    /// What a device heard until the sink let it go: the head, and the body unchunked if it came so. One
+    /// that stops reading is let go in the middle of a chunk.
     fn answer(device: TcpStream) -> (String, Vec<u8>) {
         let got = heard(device);
         let split = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
@@ -718,10 +719,10 @@ mod tests {
         let mut body = got[split..].to_vec();
         if head.contains("Transfer-Encoding: chunked") {
             let (mut plain, mut at) = (Vec::new(), 0);
-            while let Some(eol) = body[at..].windows(2).position(|w| w == b"\r\n") {
+            while let Some(eol) = body.get(at..).and_then(|b| b.windows(2).position(|w| w == b"\r\n")) {
                 let n = usize::from_str_radix(std::str::from_utf8(&body[at..at + eol]).unwrap(), 16).unwrap();
                 at += eol + 2;
-                plain.extend_from_slice(&body[at..at + n]);
+                plain.extend_from_slice(&body[at..body.len().min(at + n)]);
                 at += n + 2;
             }
             body = plain;

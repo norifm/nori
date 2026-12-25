@@ -408,7 +408,10 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
         b.play_count.cmp(&a.play_count)
     }
     fn by_year(a: &Album, b: &Album) -> Ordering {
-        b.year.cmp(&a.year).then_with(|| by_name(a, b))
+        b.year_day().cmp(&a.year_day()).then_with(|| by_name(a, b))
+    }
+    fn new_releases(a: &Album, b: &Album) -> Ordering {
+        b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| by_name(a, b))
     }
     match sort {
         AlbumSort::ByName | AlbumSort::ByGenre => Some(by_name),
@@ -416,6 +419,7 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
         AlbumSort::Newest => Some(newest),
         AlbumSort::Frequent => Some(most_played),
         AlbumSort::ByYear => Some(by_year),
+        AlbumSort::NewReleases => Some(new_releases),
         AlbumSort::Recent | AlbumSort::Random | AlbumSort::Starred => None,
     }
 }
@@ -428,6 +432,8 @@ struct Lane<T> {
     given: HashSet<String>,
     asked: u32,
     ended: bool,
+    /// When it could not be read, ms: it waits for [`ListMerge::again`].
+    out: Option<i64>,
 }
 
 /// A list read across sources a page at a time, in the list's order: each source is read on from where
@@ -445,7 +451,7 @@ pub struct ListMerge<T> {
 impl<T: OneItem> ListMerge<T> {
     /// A list over sources holding `kinds`, in their order.
     pub fn new(kinds: Vec<SourceKind>, order: Option<fn(&T, &T) -> Ordering>) -> Self {
-        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false }).collect();
+        let lanes = kinds.into_iter().map(|kind| Lane { kind, waiting: VecDeque::new(), given: HashSet::new(), asked: 0, ended: false, out: None }).collect();
         ListMerge { lanes, order, shown: Vec::new(), candidates: Candidates::default(), turn: 0 }
     }
 
@@ -456,7 +462,7 @@ impl<T: OneItem> ListMerge<T> {
             if self.shown.len() >= upto {
                 return None;
             }
-            if let Some(at) = self.lanes.iter().position(|l| l.waiting.is_empty() && !l.ended) {
+            if let Some(at) = self.lanes.iter().position(|l| l.waiting.is_empty() && !l.ended && l.out.is_none()) {
                 return Some((at, self.lanes[at].asked));
             }
             let at = self.next()?;
@@ -467,8 +473,7 @@ impl<T: OneItem> ListMerge<T> {
     }
 
     /// Source `at`'s items from where it was read up to, `size` asked: fewer means it has no more, and
-    /// so does a page with nothing it had not given before (a server answering every offset alike). A
-    /// source that could not be read is `ended` with none.
+    /// so does a page with nothing it had not given before (a server answering every offset alike).
     pub fn got(&mut self, at: usize, items: Vec<T>, size: u32) {
         let lane = &mut self.lanes[at];
         let read = items.len() as u32;
@@ -476,6 +481,22 @@ impl<T: OneItem> ListMerge<T> {
         lane.ended = read < size || new.is_empty();
         lane.asked += read;
         lane.waiting.extend(new);
+    }
+
+    /// Source `at` could not be read at `now_ms`: the list goes on without it until [`ListMerge::again`].
+    pub fn failed(&mut self, at: usize, now_ms: i64) {
+        self.lanes[at].out = Some(now_ms);
+    }
+
+    /// Whether a source is left out for now: a page that comes short is not the list's end.
+    pub fn away(&self) -> bool {
+        self.lanes.iter().any(|l| l.out.is_some())
+    }
+
+    /// The sources that failed at `until_ms` or before are asked again as the list goes on; their items then
+    /// follow those shown.
+    pub fn again(&mut self, until_ms: i64) {
+        self.lanes.iter_mut().filter(|l| l.out.is_some_and(|at| at <= until_ms)).for_each(|l| l.out = None);
     }
 
     /// Items `from..from + n`, as far as they show.
@@ -537,6 +558,7 @@ pub fn merged_found(found: Vec<Sourced<SearchResult>>) -> SearchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_model::ReleaseDate;
     use SourceKind::*;
 
     fn song(id: &str, title: &str, artist: &str, album: &str, duration: u32) -> Song {
@@ -681,6 +703,40 @@ mod tests {
         assert_eq!(reads, [(0, 0), (1, 0), (0, 2), (1, 2)], "each source read on from where it stopped, until a short page ends it");
         let (shown, _) = pages(album_order(AlbumSort::Random), 3, 2);
         assert_eq!(shown, [vec!["l1", "s1", "l2"], vec!["l3", "s3"]], "no order: turns, the service's Delta its library twin");
+    }
+
+    /// By year, sources merge by the whole release date (#502), one that says the year alone after those with a date.
+    #[test]
+    fn sources_merge_by_release_date() {
+        let album = |id: &str, month: Option<u8>| Album {
+            id: id.into(), name: id.into(), year: 2001, release_date: month.map(|m| ReleaseDate { year: 2001, month: Some(m), day: Some(1) }), ..Default::default()
+        };
+        let mut m = ListMerge::new(vec![Library, Service], album_order(AlbumSort::ByYear));
+        m.got(0, vec![album("november", Some(11)), album("march", Some(3))], 3);
+        m.got(1, vec![album("december", Some(12)), album("june", Some(6)), album("a year", None)], 4);
+        assert!(m.wants(5).is_none());
+        assert_eq!(m.page(0, 5).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["december", "november", "june", "march", "a year"]);
+
+        let released = |id: &str, year: u32, rel: Option<(u32, Option<u8>, Option<u8>)>, orig: Option<(u32, Option<u8>, Option<u8>)>, created: &str| Album {
+            id: id.into(),
+            name: id.into(),
+            year,
+            release_date: rel.map(|(y, m, d)| ReleaseDate { year: y, month: m, day: d }),
+            original_release_date: orig.map(|(y, m, d)| ReleaseDate { year: y, month: m, day: d }),
+            created: Some(created.into()),
+            ..Default::default()
+        };
+        let mut nr = ListMerge::new(vec![Library, Service], album_order(AlbumSort::NewReleases));
+        nr.got(0, vec![
+            released("new-lib", 2026, Some((2026, Some(3), Some(10))), None, "2026-03-10T00:00:00Z"),
+            released("reissue", 2026, Some((2026, Some(5), Some(1))), Some((1973, Some(3), Some(1))), "2026-05-01T00:00:00Z"),
+        ], 3);
+        nr.got(1, vec![
+            released("new-svc", 2026, Some((2026, Some(4), Some(1))), Some((2026, None, None)), "2026-04-01T00:00:00Z"),
+            released("year-only", 2026, None, None, "2026-02-01T00:00:00Z"),
+        ], 3);
+        assert!(nr.wants(4).is_none());
+        assert_eq!(nr.page(0, 4).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["new-svc", "new-lib", "year-only", "reissue"]);
     }
 
     /// A source that answers every offset with the same page ends there: the list still ends.

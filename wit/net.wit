@@ -181,3 +181,33 @@ interface bluetooth {
         notify: func(service: string, characteristic: string, on: bool) -> result<_, error>;
     }
 }
+
+/// HID reports to the USB devices the manifest's `usb` filters match: DACs and the like, never a
+/// keyboard, a mouse or a security key. One device is open at a time over every plugin, and only within
+/// the call that opened it: nori closes it when that call ends. Needs a host that links `usb-hid`.
+interface usb-hid {
+    use types.{error};
+
+    record device {
+        /// The host's id of it, another once it is plugged in again.
+        id: string,
+        vendor: u16,
+        product: u16,
+        name: string,
+    }
+
+    /// The attached devices the filters match, whether or not the user let nori open them.
+    connected: func() -> list<device>;
+
+    /// The HID interface the device's filter names.
+    resource connection {
+        /// `refused` while the user hasn't let nori open the device (Android asks), another device is open,
+        /// or it is one no plugin may reach.
+        open: static func(device: string) -> result<connection, error>;
+        /// One output report, its report ID in the first byte (0 for a device with none), at most 1024
+        /// bytes. `refused` unless it starts as one of the filter's `reads` does. nori spaces them out.
+        send: func(report: list<u8>) -> result<_, error>;
+        /// The next input report, waiting at most `timeout-ms` and never more than 1 s.
+        receive: func(timeout-ms: u32) -> result<list<u8>, error>;
+    }
+}

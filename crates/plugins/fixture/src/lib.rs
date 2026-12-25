@@ -2,12 +2,20 @@
 
 // The headphones are a plugin of their own, and rows-only exports its lifecycle alone: the test
 // plugin's other points go unused.
-#![cfg_attr(any(feature = "headphones", feature = "rows-only"), allow(dead_code))]
+#![cfg_attr(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only"), allow(dead_code))]
 
 #[cfg(feature = "headphones")]
 mod headphones;
 #[cfg(feature = "headphones")]
 nori_plugin_sdk::plugin!(headphones::Headphones, headphones::MANIFEST, device_control, hooks, lifecycle);
+#[cfg(feature = "usb")]
+mod usb;
+#[cfg(feature = "usb")]
+nori_plugin_sdk::plugin!(usb::Usb, usb::MANIFEST, lifecycle);
+#[cfg(feature = "equalizer")]
+mod equalizer;
+#[cfg(feature = "equalizer")]
+nori_plugin_sdk::plugin!(equalizer::Eq, equalizer::MANIFEST, onboard_eq);
 mod automix;
 mod deciders;
 mod lan;
@@ -23,7 +31,7 @@ use nori_plugin_sdk::types::Value;
 use nori_plugin_sdk::slots::{InfoLine, Motion, Sleeve};
 use nori_plugin_sdk::provider;
 use nori_plugin_sdk::types::{Artist, Error, Explicit, Found, Item, Playlist, PlaylistPage, Song};
-use nori_plugin_sdk::{settings, state, store, Glyph, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, Slot, Slots, SongLink, SoundStage};
+use nori_plugin_sdk::{settings, state, store, Account, Glyph, GuestStreams, Hooks, ItemKind, Lifecycle, Manifest, MenuAction, Place, Provider, Row, SignInCopy, Slot, Slots, SongLink, SoundStage};
 
 #[derive(Default)]
 struct Test {
@@ -318,6 +326,13 @@ impl Provider for Test {
     }
 }
 
+/// Its account is the same wherever it is signed in.
+impl Account for Test {
+    fn id(&mut self) -> Option<String> {
+        (self.ended == Some(false)).then(|| "ada-account".into())
+    }
+}
+
 impl Slots for Test {
     /// The song titled "loop" plays a loop with a poster; any other keeps nori's cover.
     fn artwork(&mut self, song: Song) -> Option<Sleeve> {
@@ -378,10 +393,12 @@ const MANIFEST: Manifest = Manifest {
     assets: hooked::ASSETS,
     pipes: pipes::PIPES,
     song_link: Some(SongLink { ids: "test-", url: "https://songs.example/{id}" }),
+    sign_in_copy: SignInCopy::Copied,
+    guest_streams: GuestStreams::GuestLookup,
     ..Manifest::new(if cfg!(feature = "second") { "fm.nori.test.second" } else { "fm.nori.test" })
 };
 
 #[cfg(feature = "rows-only")]
 nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle);
-#[cfg(not(any(feature = "headphones", feature = "rows-only")))]
-nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification);
+#[cfg(not(any(feature = "headphones", feature = "usb", feature = "equalizer", feature = "rows-only")))]
+nori_plugin_sdk::plugin!(Test, MANIFEST, lifecycle, hooks, sound_stage, provider, slots, preparation, automix, deciders, lyrics, scrobbler, notification, account);

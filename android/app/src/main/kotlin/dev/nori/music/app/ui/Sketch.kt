@@ -1,11 +1,6 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,8 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +63,7 @@ import dev.nori.music.look.CoverLook
  */
 
 /** The shimmer's place in its pass, 0 to 1; null while the plates stand still. */
-private val LocalSheen = staticCompositionLocalOf<State<Float>?> { null }
+private val LocalSheen = staticCompositionLocalOf<Loop?> { null }
 
 /** A page's placeholders for [reading], under [top] (what the page shows of itself before it reads: its title). */
 @Composable
@@ -114,9 +107,7 @@ fun SketchShown(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
     }
     // Composed only once due, so nothing runs through the wait, and only while the sketch is on screen.
     if (!due) return
-    val sheen = if (AppMotion.reduce) null else rememberInfiniteTransition(label = "sketch").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(stage.sheenMs, easing = LinearEasing)), label = "sketch",
-    )
+    val sheen = if (AppMotion.reduce) null else rememberLoop(stage.sheenMs)
     CompositionLocalProvider(LocalSheen provides sheen) {
         Box(modifier.graphicsLayer { alpha = shown.value }) { content() }
     }

@@ -4,7 +4,7 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { close }: { close: () => void } = $props();
+  let { close, joined }: { close: () => void; joined?: () => void } = $props();
   let link = $state("");
   let busy = $state(false);
   let said = $state("");
@@ -16,7 +16,7 @@
     said = "";
     try {
       const r = await remote.join(link, "");
-      if (r === "joined") close();
+      if (r === "joined") (joined ?? close)();
       else said = r === "own" ? W.jamOwn : W.jamEnded;
     } catch (err) {
       said = W.jamFailed(err, true);
@@ -25,10 +25,10 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
+<svelte:window onkeydown={(e) => !busy && e.key === "Escape" && close()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
+<div class="scrim" onclick={(e) => !busy && e.target === e.currentTarget && close()}>
   <div class="sheet tinted" role="dialog" aria-modal="true" aria-label={W.jamJoinTitle}>
   <form class="form" id="jam-join" onsubmit={join}>
     <Icon name="community" />
@@ -41,7 +41,7 @@
     </label>
     {#if said}<p class="error">{said}</p>{/if}
     <div class="buttons">
-      <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
+      <button type="button" class="pill small quiet" disabled={busy} onclick={close}>{W.cancel}</button>
       <button class="pill small" disabled={busy || !link.trim()}>{busy ? W.joining : W.join}</button>
     </div>
   </form>

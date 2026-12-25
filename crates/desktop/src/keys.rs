@@ -27,7 +27,7 @@ pub enum Action {
     /// Index into [`GO`].
     Go(u8),
     /// The page's chip before or after the one chosen (Search's kinds, the downloads' kinds, the stats' periods,
-    /// Settings' categories), else the one of [`GO`] before or after the one shown, as the terminal's `[` and
+    /// Settings' categories), else the one of [`STEPS`] before or after the one shown, as the terminal's `[` and
     /// `]` step.
     SectionBack,
     SectionOn,
@@ -74,6 +74,12 @@ pub enum Action {
 pub const GO: [crate::View; 10] = {
     use crate::View::*;
     [Home, All, Albums, Artists, Songs, Playlists, Genres, Decades, Folders, Favorites]
+};
+
+/// The sections `[` and `]` step through: [`GO`]'s and Radio, which has no digit left for it.
+pub const STEPS: [crate::View; 11] = {
+    use crate::View::*;
+    [Home, All, Albums, Artists, Songs, Playlists, Genres, Decades, Folders, Radio, Favorites]
 };
 
 /// The modifiers a shortcut is pressed with. `primary` is Ctrl, or ⌘ on macOS (Slint's `control` there).

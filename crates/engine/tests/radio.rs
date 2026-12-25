@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::card::{Card, Pull};
 use common::{Stepper, Virtual};
-use nori_engine::{Body, ByteSource, Config, Engine, Library, Located, OutputFormat, SharedQueue, Source};
+use nori_engine::{Body, ByteSource, Cancel, Config, Engine, Library, Located, OutputFormat, SharedQueue, Source};
 use nori_player::decode::{Fault, PlatformAac, PlatformDecoder};
 use nori_player::sim;
 use nori_player::transitions::WindowSong;
@@ -121,7 +121,7 @@ impl ByteSource for Station {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, _: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, _: &str, _: &Cancel) -> Result<(Body, Option<usize>), String> {
         Ok((Body { start: 0, len: None, reader: Box::new(Live { bytes: self.0.clone(), at: 0, since: 0, meta: Vec::new() }) }, Some(EVERY)))
     }
 }
@@ -161,7 +161,7 @@ impl ByteSource for Unmarked {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, _: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, _: &str, _: &Cancel) -> Result<(Body, Option<usize>), String> {
         let reader = Paced { bytes: self.bytes.clone(), at: 0, clock: self.clock.clone(), t0: self.clock.now_ns(), rate: self.rate };
         Ok((Body { start: 0, len: None, reader: Box::new(reader) }, None))
     }

@@ -11,6 +11,7 @@
   import { looks, RECOLOR_MS, worn } from "../state/theme.svelte";
   import { beside, pointer, ui, type Pane } from "../state/ui.svelte";
   import { motion, still } from "./motion";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
@@ -83,7 +84,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="title-row" oncontextmenu={menu}>
         <span class="title clip">{s.title}</span>
-        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+        {#if !s.station && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
       </div>
       <div class="line clip">
         {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album || s.albumId}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}{s.album}{/if}</span>{/if}
@@ -93,8 +94,16 @@
       {/if}
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
-      <div class="transport"><Controls big /></div>
-      <div class="volume"><Volume ends /></div>
+      <div class="transport" class:local={!!remote.guestAudio}><Controls big /></div>
+      {#if remote.guestAudio || remote.can("volume") || remote.adminSpeaker}
+        <div class="volume" class:local={!!remote.guestAudio}>
+          {#if remote.guestAudio === "HostPaused"}
+            <span class="badge">{W.jamHostPaused}</span>
+          {:else if remote.can("volume") || remote.adminSpeaker}
+            <Volume ends />
+          {/if}
+        </div>
+      {/if}
     </section>
     <div class="tabs"><PanelTabs current={pane} pick={(p) => (ui.pane = p)} /></div>
     <section class="side {pane}">{#if pane}<PaneView {pane} look="full" />{/if}</section>
@@ -126,7 +135,7 @@
           {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
           {#if s.albumId}<a class="album clip" href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else if s.album}<span class="album clip">{s.album}</span>{/if}
         </div>
-        {#if !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
+        {#if !s.station && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
         <button class="glyph" aria-label={W.more} title={W.more} onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
       <Seek />
@@ -138,7 +147,7 @@
       <div class="badges">
         {#if !n?.asks}<OutputButton named />{/if}
         {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
-        {#if n?.jam}<span class="badge">{W.jam}</span>{/if}
+        {#if remote.adminSpeaker}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     </section>
@@ -181,7 +190,7 @@
     background: var(--glass);
     -webkit-backdrop-filter: var(--frost);
     backdrop-filter: var(--frost);
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
     color: var(--ink);
   }
   .close :global(.icon) {
@@ -301,6 +310,16 @@
   .transport :global(.controls.big) {
     justify-content: space-between;
     gap: 0;
+  }
+  .transport.local :global(.controls.big) {
+    justify-content: center;
+  }
+  /* Keep the button in place when pausing drops the volume slider. */
+  .volume.local {
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .volume {
     margin-top: 14px;

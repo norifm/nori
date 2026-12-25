@@ -224,7 +224,10 @@ impl Ahead {
             if let Some(r) = plan.run.as_mut() {
                 r.fetching = None;
             }
-            plan.tried.insert(song.key);
+            // One called off, then asked for again as it ended, is fetched on.
+            if !request.cancelled() || request.timed_out() {
+                plan.tried.insert(song.key);
+            }
             self.cv.notify_all();
         }
     }
@@ -241,7 +244,20 @@ impl Ahead {
         let mut promised = None;
         for again in [false, true] {
             let from = entry.written();
-            let body = match open_watched(bytes, &song.url, Some(&song.key), from, request) {
+            // Never asked for from a later byte: the player goes on with it.
+            if from > 0 && bytes.whole(&song.url) {
+                entry.leave();
+                return;
+            }
+            let opened = loop {
+                match open_watched(bytes, &song.url, Some(&song.key), from, request) {
+                    // Another way to the song before any of its bytes: that way. After some, the part
+                    // is dropped rather than spliced onto another source's bytes.
+                    Err(OpenError::Moved) if from == 0 => {}
+                    opened => break opened,
+                }
+            };
+            let body = match opened {
                 // Another length than the first answer said: the server's copy changed, and the bytes after are
                 // another file's.
                 Ok(b) if b.start == from && (promised.is_none() || b.len == promised) => b,
@@ -279,11 +295,12 @@ impl Ahead {
                             t.take(&chunk[..n]);
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // First: a request called off stays so, though its song is asked for again.
                     Err(_) if request.cancelled() && !request.timed_out() => {
                         entry.leave();
                         return;
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break true,
                 }
             };
@@ -349,6 +366,8 @@ mod tests {
         held: Mutex<Option<(String, Receiver<()>)>>,
         stopped: Arc<Signal>,
         called_off: Arc<Signal>,
+        /// Fetched whole from their start ([`ByteSource::whole`]).
+        whole: Mutex<Vec<String>>,
     }
 
     struct Held(Cursor<Vec<u8>>, Option<Receiver<()>>, Arc<Signal>);
@@ -380,6 +399,10 @@ mod tests {
             let off = self.called_off.clone();
             cancel.on_cancel(move || off.bump());
             self.open(url, from)
+        }
+
+        fn whole(&self, url: &str) -> bool {
+            self.whole.lock().iter().any(|w| w == url)
         }
     }
 
@@ -442,6 +465,75 @@ mod tests {
         });
         assert!(finished.recv_timeout(nori_testdir::STUCK).is_ok(), "{} requests", net.asked.lock().len());
         assert_eq!(*net.asked.lock(), ["http://m/a", "http://m/b", "http://m/c"]);
+    }
+
+    /// A song whose server labels a part as the whole file is never resumed from a later byte: the
+    /// player goes on with what came.
+    #[test]
+    fn a_song_fetched_whole_is_not_resumed() {
+        let (_dir, s) = store("whole-only");
+        let net = Arc::new(Net::default());
+        let (go, wait) = channel();
+        *net.held.lock() = Some(("http://m/a".into(), wait));
+        s.fetch_ahead(net.clone(), songs(&["a"]), None);
+        wait_held(&net);
+        s.fetch_ahead(net.clone(), songs(&["b"]), None);
+        go.send(()).unwrap();
+        s.wait_ahead();
+        net.whole.lock().push("http://m/a".into());
+        s.fetch_ahead(net.clone(), songs(&["a"]), None);
+        s.wait_ahead();
+        assert!(s.peek("a:0").is_none(), "not whole here");
+        assert!(net.from.lock().iter().all(|&f| f == 0), "{:?}", net.from.lock());
+    }
+
+    /// A song let go and asked for again while its request, called off, has yet to end: that request is
+    /// over, whatever its reads say, and a new one goes on from where it got to.
+    #[test]
+    fn a_song_asked_for_again_as_its_request_ends_is_fetched_on() {
+        /// [`Net`], whose reads of a request called off say they were interrupted.
+        struct Interrupted(Arc<Net>);
+
+        struct CalledOff(Box<dyn Read + Send>, Cancel);
+
+        impl Read for CalledOff {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                if self.1.cancelled() { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(n) }
+            }
+        }
+
+        impl ByteSource for Interrupted {
+            fn open(&self, url: &str, from: u64) -> Result<Body, crate::source::OpenError> {
+                self.0.open(url, from)
+            }
+
+            fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, crate::source::OpenError> {
+                let mut body = self.0.open_cancellable(url, key, from, cancel)?;
+                body.reader = Box::new(CalledOff(body.reader, cancel.clone()));
+                Ok(body)
+            }
+        }
+
+        let (_dir, s) = store("again");
+        let net = Arc::new(Net::default());
+        let bytes = Arc::new(Interrupted(net.clone()));
+        let (go, wait) = channel();
+        *net.held.lock() = Some(("http://m/a".into(), wait));
+        s.fetch_ahead(bytes.clone(), songs(&["a"]), None);
+        wait_held(&net);
+        s.fetch_ahead(bytes.clone(), Vec::new(), None);
+        s.fetch_ahead(bytes, songs(&["a"]), None);
+        go.send(()).unwrap();
+        let (done, finished) = channel();
+        let ahead = s.clone();
+        std::thread::spawn(move || {
+            ahead.wait_ahead();
+            let _ = done.send(());
+        });
+        finished.recv_timeout(STUCK).expect("the fetch ends");
+        assert_eq!(std::fs::metadata(s.peek("a:0").expect("whole")).unwrap().len(), LEN as u64);
+        assert_eq!(*net.from.lock(), [0, CHUNK as u64], "taken up where it was called off");
     }
 
     #[test]

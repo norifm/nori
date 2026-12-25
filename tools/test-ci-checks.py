@@ -1,10 +1,16 @@
 """Which checks a complete PR needs, including changes before the latest push."""
 from contextlib import chdir
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
+import os
+import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+import ci_checks
+from affected import affected, workspace
 from ci_checks import ALL, CLIENT_JOBS, changed_paths, plan, runner_jobs, select
 
 
@@ -47,7 +53,7 @@ class Checks(unittest.TestCase):
 
     def test_full_build_for_shared_inputs_or_missing_comparison(self):
         for path in ["Cargo.lock", ".github/workflows/checks.yml", ".github/actions/apt/action.yml",
-                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh"]:
+                     "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path), (CLIENT_JOBS, None))
         self.assertEqual(select(changed_paths("0" * 40), {}, {}), (ALL, None))
@@ -88,6 +94,8 @@ class Checks(unittest.TestCase):
   clippy:
     steps:
       - run: lint
+  nix:
+    uses: ./.github/workflows/nix.yml
   ci:
     needs: [changes, web, rust, clippy]
 """
@@ -103,16 +111,25 @@ class Checks(unittest.TestCase):
                 (quick, (set(), {"nori-testdir"}, True)),
                 (quick.replace("run: build", "run: bundle"), ({"web"}, {"nori-testdir"}, True)),
                 (quick.replace("run: lint", "run: lint-all"), ({"clippy"}, {"nori-testdir"}, True)),
-                (quick.replace("needs: [changes,", "needs: ["), (ALL, None, False)),
+                (quick.replace("needs: [changes,", "needs: ["), (ALL - {"nix"}, None, False)),
                 (quick.replace("cargo test", "cargo nextest run"), ({"rust"}, None, True)),
-                (quick.replace("run: select", "run: select-all"), (ALL, None, False)),
-                ("env: {SHARED: 1}\n" + quick, (ALL, None, False)),
+                (quick.replace("run: select", "run: select-all"), (ALL - {"nix"}, None, False)),
+                ("env: {SHARED: 1}\n" + quick, (ALL - {"nix"}, None, False)),
+                (quick.replace("  clippy:\n    steps:\n      - run: lint\n", ""), (ALL - {"nix"}, None, False)),
+                ("permissions: {contents: read}\n" + quick, (ALL, None, False)),
+                (quick.replace("nix.yml", "nix-all.yml"), ({"nix"}, {"nori-testdir"}, True)),
+                (quick.replace("nix.yml", "nix-all.yml").replace("run: select", "run: select-all"), (ALL, None, False)),
             ]:
                 with self.subTest(expected=expected):
                     workflow.write_text(contents)
                     git("add", ".")
                     git("commit", "-qm", "change")
                     self.assertEqual(plan("base", {}, {}), expected)
+            Path("flake.lock").write_text("{}")
+            workflow.write_text("env: {SHARED: 1}\n" + quick)
+            git("add", ".")
+            git("commit", "-qm", "both")
+            self.assertEqual(plan("base", {}, {}), (ALL, None, False))
 
     def test_integration_test_edits_stop_at_the_owning_crate(self):
         self.assertEqual(self.plan("crates/engine/src/lib.rs")[0], CLIENT_JOBS)
@@ -127,17 +144,24 @@ class Checks(unittest.TestCase):
             jobs, tests = self.plan(path)
             self.assertIn("nori-host", tests)
             self.assertIn("windows", jobs)
-            self.assertFalse({"android", "ipod"} & jobs)
+            self.assertFalse({"android", "iphone"} & jobs)
 
     def test_packaging_builds_only_when_needed(self):
         for path in ["flake.lock", "flake.nix", "packaging/nix/desktop.nix"]:
             self.assertEqual(self.plan(path)[0], {"nix"})
         self.assertEqual(self.plan("flake.lock", "Cargo.lock")[0], CLIENT_JOBS | {"nix"})
         self.assertEqual(self.plan("macos/Widgets/build.py")[0], {"macos-widgets"})
-        self.assertEqual(self.plan("ios/Sources/Iconoir.swift")[0], {"ipod", "macos-widgets"})
-        for path in ["macos/Widgets/build.py", "ios/Sources/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
+        self.assertEqual(self.plan("iphone/Shared/Iconoir.swift")[0], {"iphone", "macos-widgets"})
+        for path in ["macos/Widgets/build.py", "iphone/Shared/Iconoir.swift", "android/app/src/main/res/font/inter.ttf"]:
             with self.subTest(path=path):
                 self.assertEqual(self.plan(path, "Cargo.lock")[0], CLIENT_JOBS | {"macos-widgets"})
+
+    def test_the_web_image_leaves_out_only_crates_it_does_not_build(self):
+        dirs, users = workspace()
+        workflow = Path(__file__).parents[1].joinpath(".github/workflows/web.yml").read_text()
+        left_out = re.findall(r"- '!(crates/[^/]+/)\*\*'", workflow)
+        self.assertCountEqual(left_out, [path for path in dirs
+                                         if "nori-web" not in affected([path + "src/lib.rs"], dirs, users)])
 
     def test_client_inputs_outside_cargo(self):
         for path in ["tools/test-avd.sh", "tools/emulator.sh"]:
@@ -147,8 +171,8 @@ class Checks(unittest.TestCase):
         self.assertIn("android", self.plan("crates/uniffi-bindgen/src/main.rs")[0])
         self.assertEqual(self.plan("web/src/page.svelte")[0], {"web"})
         self.assertIn("web", self.plan("tools/check.sh")[0])
-        self.assertEqual(self.plan("ios/Sources/App.swift")[0], {"ipod"})
-        self.assertTrue({"ipod", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
+        self.assertEqual(self.plan("iphone/App/Shell.swift")[0], {"iphone"})
+        self.assertTrue({"iphone", "web", "android", "desktop", "macos-widgets"} <= self.plan("android/app/src/main/res/font/a.ttf")[0])
 
     def test_earlier_rename_still_counts_after_a_docs_only_push(self):
         with tempfile.TemporaryDirectory() as work, chdir(work):
@@ -172,6 +196,72 @@ class Checks(unittest.TestCase):
             paths = changed_paths(base)
             self.assertCountEqual(paths, ["web/page.svelte", "page.txt", "README.md"])
             self.assertEqual(self.plan(*paths)[0], {"web"})
+
+
+class RepeatedMacJobs(unittest.TestCase):
+    DIRS = {"crates/ios/": "nori-ios", "crates/player/": "nori-player", "crates/cli/": "nori-cli",
+            "crates/testdir/": "nori-testdir"}
+    USERS = {"nori-ios": set(), "nori-player": {"nori-ios"}, "nori-cli": set(), "nori-testdir": set()}
+
+    def test_the_record_follows_every_file_that_selects_the_job(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            git("init", "-q")
+
+            def records(**files):
+                for name, text in files.items():
+                    path = Path(name.replace("__", "/"))
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                git("add", "-A")
+                git("commit", "-q", "--allow-empty", "-m", "change")
+                return ci_checks.fingerprints(self.DIRS, self.USERS)
+
+            first = records(**{"crates__player__lib.rs": "a", "iphone__App.swift": "a", "macos__Widgets__W.swift": "a"})
+            self.assertEqual(records(), first)
+            unrelated = {"crates__cli__main.rs": "a", "README.md": "a", "crates__player__tests__t.rs": "a"}
+            self.assertEqual(records(**unrelated), first)
+            for name in ("crates__player__lib.rs", "iphone__App.swift", "Cargo.lock", "tools__iphone.sh"):
+                before = records()
+                after = records(**{name: "b"})
+                self.assertNotEqual(after["iphone"], before["iphone"], name)
+                self.assertEqual(after["macos-widgets"], before["macos-widgets"], name)
+            before = records()
+            after = records(**{"macos__Widgets__W.swift": "b"})
+            self.assertEqual(after["iphone"], before["iphone"])
+            self.assertNotEqual(after["macos-widgets"], before["macos-widgets"])
+            after, before = records(**{".github__workflows__checks.yml": "b"}), after
+            self.assertTrue(all(after[job] != before[job] for job in ci_checks.MAC_JOBS))
+
+    def repeated(self, artifact=None, cache_age=None, event="pull_request", ref="refs/pull/1/merge"):
+        run = {"head_repository_id": 1, "repository_id": 1}
+        artifacts = [{"name": "passed", "expired": False, "workflow_run": run} | artifact] if artifact is not None else []
+        caches = []
+        if cache_age is not None:
+            caches = [{"created_at": (datetime.now(timezone.utc) - cache_age).isoformat()}]
+        answers = lambda path: {"artifacts": artifacts} if path.startswith("artifacts") else {"actions_caches": caches}
+        with mock.patch.object(ci_checks, "github", answers), \
+                mock.patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref):
+            return ci_checks.repeated({"iphone", "rust"}, {"iphone": "passed", "macos-widgets": "other"})
+
+    def test_only_this_repositorys_live_record_counts(self):
+        self.assertEqual(self.repeated({}), {"iphone"})
+        self.assertEqual(self.repeated(), set())
+        self.assertEqual(self.repeated({"expired": True}), set())
+        self.assertEqual(self.repeated({"name": "passed-too"}), set())
+        self.assertEqual(self.repeated({"workflow_run": {"head_repository_id": 2, "repository_id": 1}}), set())
+        self.assertEqual(self.repeated({}, event="workflow_dispatch"), set())
+
+    def test_master_still_refreshes_the_cache_daily(self):
+        master = {"event": "push", "ref": "refs/heads/master"}
+        self.assertEqual(self.repeated({}, **master), set())
+        self.assertEqual(self.repeated({}, timedelta(days=2), **master), set())
+        self.assertEqual(self.repeated({}, timedelta(hours=2), **master), {"iphone"})
+
+    def test_a_failed_lookup_runs_the_job(self):
+        failed = subprocess.CompletedProcess([], 1, "", "HTTP 502")
+        with mock.patch.object(ci_checks.subprocess, "run", return_value=failed):
+            self.assertFalse(ci_checks.has_passed("passed"))
+            self.assertFalse(ci_checks.has_fresh_cache(datetime.now(timezone.utc)))
 
 
 if __name__ == "__main__":

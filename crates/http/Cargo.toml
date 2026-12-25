@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 autotests = false
-description = "nori's HTTP for the desktop: the core's Transport and the engine's ByteSource over one ureq agent"
+description = "nori's HTTP for the desktop: the core's Transport and the engine's ByteSource over one ureq agent, and the sync server's WebSockets"
 
 [lib]
 name = "nori_http"
@@ -26,12 +26,18 @@ percent-encoding = "2"
 # A redirect's Location against the URL it answered.
 url = "2"
 # Its key in PEM, as ureq takes one.
-base64 = "0.22"
-# rustls, no OpenSSL: one small TLS stack that builds the same everywhere.
-ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+base64 = "0.23"
+# rustls, no OpenSSL: one small TLS stack that builds the same everywhere. Its "rustls" feature would build
+# AWS's crypto beside ring, a C library that needs CMake; every agent is given ring instead (lib.rs).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
-# Classify TLS errors wrapped by socket I/O and validate saved client keys.
+# Classify TLS errors wrapped by socket I/O and validate saved client keys; the sync server's
+# WebSockets (socket.rs): TLS by the rustls, ring and Mozilla roots ureq uses, its handshake key by
+# ring's SHA-1, its masks by the system's randomness.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+webpki-roots = "1"
+getrandom = "0.4"
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }

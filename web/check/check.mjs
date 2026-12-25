@@ -47,6 +47,8 @@ const facts = () => page.evaluate(async () => ({ ...JSON.parse(JSON.stringify(wi
 const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
 const now = async () => JSON.parse(await ask("now"));
 const read = async (q) => JSON.parse(await ask("read", JSON.stringify(q)));
+/** The offline index fills after a sign-in: its artists come last. */
+const indexed = () => page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
 const report = {};
 const failures = [];
 const expect = (ok, what) => ok || failures.push(what);
@@ -227,6 +229,8 @@ async function makeGroup(name, ids) {
 await page.goto(url, { waitUntil: "load" });
 await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
 await signIn(page);
+// A server just started answers its first shelf a moment later.
+await page.waitForFunction(() => window.nori.albums > 0, { timeout: 10000 }).catch(() => {});
 const start = await facts();
 report.start = { coreMs: start.coreMs, loginMs: start.loginMs, homeAlbums: start.albums };
 expect(start.albums > 0, "the home page shows albums");
@@ -304,7 +308,7 @@ if (!only || only.includes("wash")) {
 
 if (!only || only.includes("lists")) {
   // The Songs page's bar: an order picked lists the songs in it, picked again turns it around, kept by the
-  // core; Favorites lists the starred alone. Genres come from the core in name order, each with songs. A
+  // core; Favorites lists the starred alone. Genres come from the core in the page's order, each with songs. A
   // long playlist offers its filter, which narrows its rows. History reads.
   const titles = () => page.$$eval(".songs li .title", (t) => t.map((x) => x.textContent));
   const artists = () => page.$$eval(".songs li .artist", (t) => t.map((x) => x.textContent));
@@ -319,6 +323,8 @@ if (!only || only.includes("lists")) {
     return words;
   };
   const sorted = (v, dir) => v.every((x, i) => i === 0 || dir * v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
+  // A page opened before the index filled shows what was there.
+  await indexed();
   // The Library shortcut restores the last section, which earlier phases may have changed.
   await hash("#/all", "all");
   const libraryOrders = await pickOrder("Played", "all");
@@ -327,12 +333,21 @@ if (!only || only.includes("lists")) {
   // Each shelf the core sends shows its items in its order, under its section's title.
   const shelfNames = (section) =>
     page.$$eval(`section[data-section=${section}] :is(.card .title, .song-shelf .title, .genre .name, .chip)`, (t) => t.map((x) => x.textContent));
-  const showsByName = async (reversed) => {
+  const byName = async (reversed) => {
     const shelves = await read({ kind: "library", sort: "name", reversed });
     const arrow = await page.$(`.bar [aria-label="Sort by Name"] use[href="#i-arrow-${reversed ? "down" : "up"}"]`);
     const drawn = await Promise.all(shelves.map((s) => shelfNames(s.section)));
     const named = shelves.map((s) => (s.kind === "decades" ? null : s.items.map((x) => x.title ?? x.name)));
     return arrow && shelves.length > 0 && shelves.every((s, i) => drawn[i].length === s.items.length && (!named[i] || named[i].every((n, k) => n === drawn[i][k])));
+  };
+  // Cards of the order before fade out among the new ones: the shelves are looked at until they are gone.
+  const showsByName = async (reversed) => {
+    const until = Date.now() + 5000;
+    while (!(await byName(reversed))) {
+      if (Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return true;
   };
   expect(await showsByName(false), "All by name");
   await pickOrder("Name", "all");
@@ -370,7 +385,11 @@ if (!only || only.includes("lists")) {
   const favorites = await page.$$eval(".songs li", (l) => l.map((x) => ({ title: x.querySelector(".title")?.textContent, starred: !!x.querySelector(".starred") })));
   await page.click(".bar .active-filter");
   await hash("#/genres", "genres");
-  const genres = await page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
+  const genreLines = () => page.$$eval(".lines li", (l) => l.map((x) => ({ name: x.querySelector(".name").textContent, count: Number(x.querySelector(".count").textContent) })));
+  const genres = await genreLines();
+  const genreOrders = await pickOrder("Name", "genres");
+  const genresByName = await genreLines();
+  await pickOrder("Songs", "genres");
   const lists = (await read({ kind: "playlists" })).playlists;
   const long = lists.reduce((a, b) => (b.songCount > (a?.songCount ?? 0) ? b : a), undefined);
   await hash(`#/playlist/${long.id}`, "playlist");
@@ -387,7 +406,9 @@ if (!only || only.includes("lists")) {
   expect(sorted(byArtist, 1) && kept.name === "ARTIST" && !kept.reversed, "the songs by artist, kept");
   expect(sorted(reversed, -1) && turned.reversed && turned.way === "down", "Artist again turns the order around");
   expect(favorites.some((f) => f.title === "Pale Song") && favorites.every((f) => f.starred), "Favorites lists the starred songs alone, Pale Song among them (tools/dev-server.sh stars it)");
-  expect(genres.length > 0 && genres.every((g) => g.count > 0) && sorted(genres.map((g) => g.name), 1), "the genres with songs, by name");
+  expect(genreOrders.join() === "Songs,Name", "Genres offers Songs and Name");
+  expect(genres.length > 1 && genres.every((g, i) => g.count > 0 && (i === 0 || genres[i - 1].count >= g.count)), "the genres with songs, the most songs first");
+  expect(genresByName.length === genres.length && sorted(genresByName.map((g) => g.name), 1), "the genres by name");
   expect(all > 12 && narrowed.length > 0 && narrowed.every((t) => t.includes("Second Wind")), "a long playlist's filter narrows it");
   expect(!(await facts()).pageError, "History reads");
 }
@@ -418,8 +439,7 @@ if (!only || only.includes("grouped")) {
     await page.waitForFunction(() => !document.querySelector("dialog.menu"), { timeout: 5000 }).catch(() => {});
     return rows;
   };
-  // The offline index fills after a sign-in: its artists come last.
-  await page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
+  await indexed();
   await ask("songs_view", SUMMARY, "albums");
   await hash("#/genre/Test", "genre");
   await page.waitForSelector(".views .chip", { timeout: 10000 });
@@ -704,6 +724,17 @@ if (!only || only.includes("play")) {
   expect(firstSoundMs < 1000, "the first Play sounds within a second");
   report.play = { firstSoundMs, song: n.song?.title, codecs: (await facts()).codecs, heardS: Math.round(after.seconds - before.seconds), dry: after.dry - before.dry, underruns: n.underruns };
   expect(after.seconds - before.seconds > 9 && after.dry === before.dry, "ten seconds play without running dry");
+  // The album's Play is Pause while the queue it started sounds: a press pauses there, the next goes on.
+  const pressed = async (state, label) => {
+    await page.click(".hero [data-key-play]");
+    await page.waitForFunction(async (s, l) => JSON.parse(await window.ask("now"))?.state === s && document.querySelector(".hero [data-key-play]").textContent.trim() === l, { timeout: 10000, polling: 100 }, state, label).catch(() => {});
+    const { state: is, id, positionMs } = await now();
+    return { is, id, positionMs, label: await page.$eval(".hero [data-key-play]", (b) => b.textContent.trim()) };
+  };
+  const reads = await page.$eval(".hero [data-key-play]", (b) => b.textContent.trim());
+  const [held, goes] = [await pressed("Paused", "Play"), await pressed("Playing", "Pause")];
+  report.play.press = { reads, held, goes };
+  expect(reads === "Pause" && held.is === "Paused" && held.label === "Play" && goes.is === "Playing" && goes.label === "Pause" && goes.id === n.id && goes.positionMs >= held.positionMs, "an album's Play pauses and resumes the queue it started");
 }
 
 if (!only || only.includes("recolor")) {
@@ -1249,15 +1280,13 @@ if (!only || only.includes("eq")) {
   const viewport = page.viewport();
   await page.setViewport({ width: 390, height: 844 });
   await page.waitForSelector(".plate .layouts .chip");
-  const edges = await page.$eval(".plate .chips-line", (modes) => {
-    const start = (chip) => {
+  const edges = await page.evaluate(() =>
+    [".eq-modes", ".layouts"].map((line) => {
       const range = document.createRange();
-      range.selectNodeContents(chip);
+      range.selectNodeContents(document.querySelector(`.plate ${line} .chip`));
       return range.getBoundingClientRect().left;
-    };
-    const bands = modes.querySelector(".layouts");
-    return [start(modes.firstElementChild), start(bands.firstElementChild)];
-  });
+    }),
+  );
   expect(Math.abs(edges[0] - edges[1]) <= 1, "the mode and band labels start together in the narrow equalizer");
   await page.setViewport(viewport);
   const openProfiles = async () => {
@@ -1270,12 +1299,22 @@ if (!only || only.includes("eq")) {
   };
   await openProfiles();
   expect(!(await page.$("#sound-profiles input")), "the profile picker offers saved sounds before asking for a name");
+  const longName = "Check sound" + "StudioReference".repeat(4);
   await page.click("#sound-profiles .save-as");
-  await page.type("#sound-profiles .save .field", "Check sound" + "StudioReference".repeat(4));
+  await page.type("#sound-profiles .save .field", longName);
   await page.click("#sound-profiles .save .chip");
   const listed = (on) => page.waitForFunction((o) => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check sound")) === o, { timeout: 10000 }, on);
   await listed(true);
+  // Saving under an already-taken name asks before replacing, and keeps one profile.
+  await page.click("#sound-profiles .save-as");
+  await page.type("#sound-profiles .save .field", longName);
+  await page.click("#sound-profiles .save .chip");
+  await page.waitForSelector("#confirm-yes");
+  await page.click("#confirm-yes");
+  await page.waitForSelector("#confirm", { hidden: true });
+  await page.waitForSelector("#sound-profiles .save-as");
   const saved = await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()));
+  const replaced = saved.filter((x) => x.includes("Check sound")).length;
   const at = saved.findIndex((x) => x.includes("Check sound"));
   const remove = (await page.$$("#sound-profiles .profile .glyph"))[at];
   await remove.click();
@@ -1289,11 +1328,28 @@ if (!only || only.includes("eq")) {
   await page.click("#confirm-yes");
   await listed(false);
   await dismissPicker();
+  const curve = () => page.$eval(".curve path.line", (p) => p.getAttribute("d"));
+  const curveBefore = await curve();
   await page.click("#open-headphones");
   await page.waitForSelector("#headphones");
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
+  await dismissPicker();
+  const untouched = (await curve()) === curveBefore;
+  const focused = await page.evaluate(() => document.activeElement?.id);
+  // Pasting text with no filters keeps the dialog open with the text kept.
+  await page.click("#open-paste");
+  await page.waitForSelector("#eq-paste textarea");
+  await page.type("#eq-paste textarea", "no filters here");
+  await page.click("#eq-paste .end button:last-child");
+  await page.waitForSelector("#eq-paste .wrong", { timeout: 10000 });
+  const pasteKept = await page.$eval("#eq-paste textarea", (t) => t.value);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("#eq-paste"), { timeout: 10000 });
+  const pasteFocused = await page.evaluate(() => document.activeElement?.id);
   // The headphones clicked are the ones applied, though the field changed after their row was drawn and
   // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
+  await page.click("#open-headphones");
+  await page.waitForSelector("#headphones");
   if (headphones.download) {
     await page.click("#headphones .chip");
     await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
@@ -1319,6 +1375,14 @@ if (!only || only.includes("eq")) {
   });
   const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
   await dismissPicker();
+  // A pasted preset becomes the curve in the mode shown: the graphic equalizer fits its sliders to it.
+  const curveApplied = await curve();
+  await page.click("#open-paste");
+  await page.waitForSelector("#eq-paste textarea");
+  await page.type("#eq-paste textarea", "Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.00");
+  await page.click("#eq-paste .end button:last-child");
+  await page.waitForFunction(() => !document.querySelector("#eq-paste"), { timeout: 10000 });
+  const pasted = { changed: (await curve()) !== curveApplied, mode: await page.$eval(".plate .eq-modes .chip.on", (b) => b.textContent.trim()) };
   await openProfiles();
   const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
   await (await page.$$("#sound-profiles .profile .line"))[before].click();
@@ -1329,9 +1393,11 @@ if (!only || only.includes("eq")) {
   await page.click("#confirm-yes");
   await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
   await dismissPicker();
-  report.eq = { saved, headphones, clicked, said };
-  expect(at >= 0, "a sound saved under a name is listed and removed");
+  report.eq = { saved, replaced, headphones, untouched, focused, pasteKept, pasteFocused, pasted, clicked, said };
+  expect(at >= 0 && replaced === 1, "a sound saved under a name asks before replacing, keeps one, and is removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
+  expect(untouched && focused === "open-headphones", "closing the headphones dialog leaves the sound unchanged and returns focus");
+  expect(pasteKept === "no filters here" && pasteFocused === "open-paste" && pasted.changed && pasted.mode === "Graphic", "pasting keeps invalid text, returns focus on close, and fits a valid preset to the graphic sliders");
   expect(said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
 }
 
@@ -2128,10 +2194,14 @@ if (!only || only.includes("reopen")) {
   await playAlbum(album("Second Wind", "Alpha Waves"), 1);
   await ask("seek", 20000);
   await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > 23000, { timeout: 30000, polling: 100 });
+  const previousVolume = (await now()).volume;
+  await ask("volume", 0.27);
   const was = await now();
   await page.reload({ waitUntil: "load" });
   await page.waitForFunction(async () => window.nori?.playerReadyAt !== undefined && JSON.parse(await window.ask("now"))?.song, { timeout: 60000, polling: 250 });
   const back = await now();
+  expect(Math.abs(back.volume - 0.27) < 0.001, "the browser restores its volume before playback resumes");
+  await ask("volume", previousVolume);
   report.reopen = { song: [was.song?.title, back.song?.title], ms: [was.positionMs, back.positionMs], state: back.state, queue: [was.queue.length, back.queue.length] };
   expect(back.song?.id === was.song?.id && back.state === "Idle" && Math.abs(back.positionMs - was.positionMs) < 1500 && back.queue.length === was.queue.length, "a page closed while it plays comes back paused at the song and place it left, with its queue");
 }

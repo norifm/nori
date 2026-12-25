@@ -32,7 +32,7 @@ plugins = ["dep:nori-plugins"]
 # Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 nori-player = { path = "../player", default-features = false, features = ["std"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 # Containers: the format readers only. Decoding is nori-player's, so every platform hears the same samples.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "ogg", "mkv", "wav", "pcm"] }
 nori-core = { path = "../core", default-features = false, optional = true }

@@ -80,6 +80,7 @@ struct NowPlayingWidgetView: View {
                 emptyView(app: app)
             }
         }
+        .widgetURL(family == .systemSmall ? nil : WidgetCommand.openURL)
         .containerBackground(for: .widget) {
             app.containerBackdrop
         }

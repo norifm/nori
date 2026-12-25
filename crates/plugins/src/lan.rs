@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::cast::{Card, Cards, Media};
@@ -64,11 +64,15 @@ pub(crate) fn public(host: &str) -> bool {
     })
 }
 
-/// This device's address on the LAN: the one a route to a LAN address leaves from (no packet is sent).
-pub(crate) fn lan_ip() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+/// This device's address on the LAN: the one a route to `facing` leaves from, else to any other network
+/// (no packet is sent). The two differ under a VPN, whose own address no device on the LAN reaches.
+pub(crate) fn lan_ip(facing: Option<IpAddr>) -> Option<IpAddr> {
+    let from = |to: IpAddr| {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect((to, 9)).ok()?;
+        socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+    };
+    facing.filter(IpAddr::is_ipv4).and_then(from).or_else(|| from(IpAddr::from([192, 0, 2, 1])))
 }
 
 /// A cast the host owns while a plugin runs one.
@@ -164,6 +168,8 @@ struct Inner {
     audio: Option<Audio>,
     cast: Option<Cast>,
     door: Option<Door>,
+    /// The device last cast to: the door's URLs are at the address it reaches this device at.
+    facing: Option<IpAddr>,
 }
 
 /// A plugin's sink that nori's music plays into.
@@ -286,12 +292,12 @@ impl Lan {
     }
 
     pub(crate) fn waits(&self) -> PeerWaits {
-        *self.waits.lock().expect("not poisoned")
+        *self.waits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(feature = "testing")]
     pub(crate) fn set_waits(&self, waits: PeerWaits) {
-        *self.waits.lock().expect("not poisoned") = waits;
+        *self.waits.lock().unwrap_or_else(PoisonError::into_inner) = waits;
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -304,11 +310,11 @@ impl Lan {
     }
 
     pub(crate) fn set_media(&self, media: Option<Weak<dyn Media>>) {
-        *self.media.lock().expect("not poisoned") = media;
+        *self.media.lock().unwrap_or_else(PoisonError::into_inner) = media;
     }
 
     pub(crate) fn media(&self) -> Option<Arc<dyn Media>> {
-        self.media.lock().expect("not poisoned").as_ref()?.upgrade()
+        self.media.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.upgrade()
     }
 
     pub(crate) fn set_cards(&self, cards: Cards) {
@@ -363,8 +369,15 @@ impl Lan {
 
     /// The door's base URL, once it is open.
     pub(crate) fn base(&self) -> Option<String> {
-        let port = self.inner().door.as_ref()?.port();
-        Some(format!("http://{}", SocketAddr::new(lan_ip()?, port)))
+        let i = self.inner();
+        let (port, facing) = (i.door.as_ref()?.port(), i.facing);
+        drop(i);
+        Some(format!("http://{}", SocketAddr::new(lan_ip(facing)?, port)))
+    }
+
+    /// The door's URLs are for the device at `host` from now on.
+    pub(crate) fn face(&self, host: &str) {
+        self.inner().facing = private_addresses(host, 0).and_then(|all| all.into_iter().map(|a| a.ip()).find(IpAddr::is_ipv4));
     }
 
     /// Opens the door when it is wanted and is not open; closes it when it is not wanted.
@@ -410,7 +423,8 @@ impl Lan {
 
     /// The track owns this URL. A failed load, replacement or stop releases its file.
     pub(crate) fn relay(&self, fetch: crate::door::Fetch) -> Option<SongUrl> {
-        let ip = lan_ip()?;
+        let facing = self.inner().facing;
+        let ip = lan_ip(facing)?;
         let mut i = self.inner();
         let at = i.next_relay;
         i.next_relay += 1;
@@ -640,13 +654,20 @@ impl Lan {
         {
             let mut i = self.inner();
             i.serving.remove(id);
-            for p in i.proxied.iter_mut().filter(|p| p.as_ref().is_some_and(|(by, _)| by == id)) {
-                *p = None;
-            }
             self.keep_door(&mut i);
         }
+        self.forget_proxied(id);
         self.stop_sink(id);
         self.end_cast(id);
+    }
+
+    /// The addresses given to `id`'s devices ([`Lan::proxy`]) lead nowhere from now on.
+    pub(crate) fn forget_proxied(&self, id: &str) {
+        let mut i = self.inner();
+        for p in i.proxied.iter_mut().filter(|p| p.as_ref().is_some_and(|(by, _)| by == id)) {
+            *p = None;
+        }
+        self.keep_door(&mut i);
     }
 
     /// Answers a request at the door.
@@ -681,6 +702,8 @@ impl Lan {
                     relay.readers.push(Arc::downgrade(&conn));
                     Some(relay.fetch.clone())
                 });
+                // A renderer that won't play a song is told apart by what it asked: a few lines a song.
+                nori_model::alog::info(&format!("door: {} {path} {} (known: {})", request.method, request.header("range").unwrap_or("whole"), fetch.is_some()));
                 match fetch {
                     Some(fetch) => crate::door::relay(&fetch, &request, &conn),
                     None => respond(&conn, &Response::status(404)),

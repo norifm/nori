@@ -67,7 +67,7 @@ Chinese, with a space between Chinese and Latin text or numbers.
 
 ```sh
 python3 tools/i18n.py extract    # update i18n/en.json from Android XML and client code
-python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web, and iPod artifacts
+python3 tools/i18n.py generate   # regenerate Android, Desktop, CLI, Web and iPhone artifacts
 python3 tools/i18n.py check      # verify placeholders, plural forms, and generated-file freshness
 ```
 
@@ -79,7 +79,7 @@ Generated artifacts:
 | Desktop | `crates/desktop/src/i18n_gen.rs` | Static sorted Rust lookup tables + Slint `L10n.t(...)` |
 | Terminal | `crates/cli/src/i18n_gen.rs` | Static sorted Rust lookup tables via `tr(...)` |
 | Web | `web/src/i18n/<lang>.json` | Lazy-loaded JSON bundle (`en` loads 0 bytes) |
-| iPod | `ios/Resources/<lang>.lproj/Localizable.strings` and `.stringsdict` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)` |
+| iPhone | `iphone/Resources/<lang>.lproj/` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)`, plus `InfoPlist.strings` and `AppShortcuts.strings` for what the system shows |
 
 ## Adding a language
 
@@ -89,7 +89,7 @@ Generated artifacts:
 2. Add the language’s native name to each client’s language picker. On Android,
    update `strings.xml` and `SettingsPages.kt`. For the other clients, use
    `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs` (also its
-   `localized_groups`), `web/src/words.ts`, `web/src/ui/Look.svelte` and `ios/Sources/Say.swift`.
+   `localized_groups`), `web/src/words.ts`, `web/src/ui/Look.svelte` and `iphone/App/Core/Say.swift`.
 3. Include the locale in `androidResources.localeFilters` in `android/app/build.gradle.kts`
    and register the web loader in `web/src/state/i18n.svelte.ts`. Android TV words live in
    hand-written `values-<lang>-television` files in `android/app` and `android/core`; add the
@@ -97,5 +97,5 @@ Generated artifacts:
 4. Add the required plural forms to `REQUIRED_PLURALS` in `tools/i18n.py` and create
    `i18n/<lang>.json`. Run `python3 tools/i18n.py generate` and `python3 tools/i18n.py check`.
 5. If adding a language changes the stored format, regenerate the fixture with
-   `NORI_BLESS=1 cargo test -j4 -p nori-settings --test stored_format`. Review the
+   `NORI_BLESS=1 cargo test -p nori-settings --test stored_format`. Review the
    changes to `crates/settings/testdata/stored_format.txt` before committing.

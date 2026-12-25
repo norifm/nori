@@ -44,6 +44,64 @@ impl Format {
     }
 }
 
+/// How loud each channel of a frame of `channels` is on the left and the right when folded to stereo: each side
+/// its own fronts whole, the center and its surrounds 3 dB down, the LFE left out, all turned down so that no
+/// frame clips. The channels stand in the wave order, as every decoder hands them out, laid out as FLAC does
+/// for their count.
+fn fold_gains(channels: usize) -> Vec<[f32; 2]> {
+    const L: [f32; 2] = [1.0, 0.0];
+    const R: [f32; 2] = [0.0, 1.0];
+    const LOW: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const C: [f32; 2] = [LOW, LOW];
+    const SL: [f32; 2] = [LOW, 0.0];
+    const SR: [f32; 2] = [0.0, LOW];
+    const LFE: [f32; 2] = [0.0, 0.0];
+    let mut gains: Vec<[f32; 2]> = match channels {
+        3 => vec![L, R, C],
+        4 => vec![L, R, SL, SR],
+        5 => vec![L, R, C, SL, SR],
+        6 => vec![L, R, C, LFE, SL, SR],
+        7 => vec![L, R, C, LFE, C, SL, SR],
+        // Channels past the eighth have no place known: left out.
+        _ => vec![L, R, C, LFE, SL, SR, SL, SR],
+    };
+    let most = gains.iter().map(|g| g[0]).sum::<f32>();
+    gains.iter_mut().flatten().for_each(|g| *g /= most);
+    gains
+}
+
+/// Folds sound of more than two channels to stereo.
+pub struct Fold {
+    channels: usize,
+    gains: Vec<[f32; 2]>,
+}
+
+impl Fold {
+    /// For `channels`; None for mono and stereo, which need none.
+    pub fn new(channels: usize) -> Option<Fold> {
+        (channels > 2).then(|| Fold { channels, gains: fold_gains(channels) })
+    }
+
+    /// `input` (interleaved, `enc`) as interleaved stereo float bytes in `out`, replacing what it held.
+    pub fn run(&self, input: &[u8], enc: Encoding, out: &mut Vec<u8>) {
+        out.clear();
+        let mut fold = |samples: &mut dyn Iterator<Item = f32>| {
+            let mut side = [0f32; 2];
+            for (g, v) in self.gains.iter().zip(samples) {
+                side[0] += g[0] * v;
+                side[1] += g[1] * v;
+            }
+            out.extend(side.map(f32::to_le_bytes).as_flattened());
+        };
+        for frame in input.chunks_exact(self.channels * enc.width()) {
+            match enc {
+                Encoding::Float => fold(&mut frame.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b))),
+                Encoding::Pcm16 => fold(&mut frame.as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b) as f32 / 32768.0)),
+            }
+        }
+    }
+}
+
 fn i16s(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
     b.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c) as f32 / 32768.0)
 }
@@ -230,5 +288,34 @@ impl ByteStretcher {
             }
         }
         done * w
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every layout keeps left and right apart and alike, and its loudest frame just reaches full scale.
+    #[test]
+    fn a_fold_is_even_and_never_clips() {
+        assert!(Fold::new(1).is_none() && Fold::new(2).is_none());
+        for channels in 3..=10 {
+            let gains = fold_gains(channels);
+            let sum = |side: usize| gains.iter().map(|g| g[side]).sum::<f32>();
+            assert!((sum(0) - 1.0).abs() < 1e-6 && (sum(1) - 1.0).abs() < 1e-6, "{channels}: {gains:?}");
+            assert_eq!((gains[0][1], gains[1][0], gains[0][0]), (0.0, 0.0, gains[1][1]), "{channels}: the fronts keep their sides");
+            // A frame of full scale, then one of silence.
+            let mut bytes: Vec<u8> = vec![1.0f32; channels].into_iter().chain(vec![0.0; channels]).flat_map(f32::to_le_bytes).collect();
+            let mut out = vec![7; 3];
+            Fold::new(channels).unwrap().run(&bytes, Encoding::Float, &mut out);
+            let got: Vec<f32> = out.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
+            assert_eq!(got.len(), 4, "{channels}: a stereo frame each");
+            // Past eight channels the rest are left out.
+            assert!((got[0] - 1.0).abs() < 1e-6 && (got[1] - 1.0).abs() < 1e-6 && got[2..] == [0.0, 0.0], "{channels}: {got:?}");
+            bytes.truncate(channels * 2);
+            bytes.fill(0);
+            Fold::new(channels).unwrap().run(&bytes, Encoding::Pcm16, &mut out);
+            assert_eq!(out, [0; 8], "{channels}: 16-bit");
+        }
     }
 }

@@ -35,13 +35,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import dev.nori.music.ffi.settings.ServerKind
@@ -112,6 +110,10 @@ private fun AccountPart(vm: SettingsViewModel, info: ProviderInfo, profile: Stri
             say.signInAction, { open = true }, Modifier.testTag("sign-in-open"), icon = Iconoir.User, chevron = true, divider = false,
             subtitle = words.signedOutAgain.takeIf { ui.account == AccountState.ENDED },
         )
+    }
+    val other by vm.otherAccount.collectAsStateWithLifecycle()
+    other?.takeIf { it.profile == profile }?.let {
+        Text(say.syncOtherAccount(it.syncsWith), Modifier.padding(horizontal = Space.gutter).padding(top = 8.dp).testTag("other-account"), color = MaterialTheme.colorScheme.error)
     }
     NoriSheet(open, { open = false }) {
         Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
@@ -278,6 +280,9 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     var advanced by remember(info != null) { mutableStateOf(!adding && dev.nori.music.ffi.advancedShown(shown, p)) }
     var proxySheet by rememberSaveable { mutableStateOf(false) }
     var certSheet by rememberSaveable { mutableStateOf(false) }
+    // Saving a synced profile with another address asks who uses it.
+    val sync: dev.nori.music.app.vm.SyncViewModel? = if (adding) null else androidx.lifecycle.viewmodel.compose.viewModel()
+    var addressAsked by rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
     var headers by rememberSaveable { mutableStateOf(dev.nori.music.ffi.settings.serverHeadersText(p.headers)) }
     LaunchedEffect(vm) { vm.added.collect { onClose?.invoke() } }
     // Local files read the device's music: its permission is asked as the kind is chosen, and it goes on once granted.
@@ -308,7 +313,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 
     // Reading the form - the headers typed, the addresses trimmed, whether it can be sent, the schemes
     // offered for an address typed without one - is the core's (settings.rs, providers).
-    val ready by androidx.compose.runtime.produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
+    val ready by produceState(false, p.kind, p.url, p.user, p.apiKey) { value = vm.serverReady(p) }
     val schemes = remember(p.url) { dev.nori.music.ffi.settings.serverUrlSchemes(p.url) }
 
     /** One of the form's options, a row of its card: typed, a switch, or an entry opening its sheet. */
@@ -402,7 +407,8 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                 if (info != null && info.signIn.isNotEmpty() && !adding) AccountPart(vm, info, p.id) { name -> p = p.copy(user = name) }
                 if (!asksNothing) sections.filter { !it.advanced }.forEach { Section(it) }
                 val folded = sections.filter { it.advanced }
-                if (folded.isNotEmpty()) {
+                // The provider's advanced fields, and Sync this profile.
+                run {
                     GroupCard(Modifier.padding(top = 20.dp)) {
                         GroupRow(say.advanced, { advanced = !advanced }, Modifier.testTag("advanced"), divider = false) {
                             val turned by animateFloatAsState(if (advanced) 180f else 0f, AppMotion.move(), label = "advanced")
@@ -413,7 +419,12 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                         advanced,
                         enter = expandVertically(AppMotion.move()) + fadeIn(AppMotion.move()),
                         exit = shrinkVertically(AppMotion.move()) + fadeOut(AppMotion.move()),
-                    ) { Column { folded.forEach { Section(it) } } }
+                    ) {
+                        Column {
+                            folded.forEach { Section(it) }
+                            GroupCard(Modifier.padding(top = 12.dp)) { SyncProfileSwitch(saved, !p.syncOff) { on -> p = p.copy(syncOff = !on) } }
+                        }
+                    }
                 }
                 // A group's members scrobble on their own.
                 if (saved != null && saved.kind != ServerKind.Group) ScrobblingPart(vm, saved)
@@ -440,13 +451,17 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
                     )
                 } else if (saves) PillButton(
                     if (busy) say.connecting else if (adding) words.add else say.save, null,
-                    { vm.login(dev.nori.music.ffi.settings.serverFromForm(p, headers)) },
+                    {
+                        val form = dev.nori.music.ffi.settings.serverFromForm(p, headers)
+                        if (sync == null) vm.login(form) else sync.addressed(form, { addressAsked = it }, { vm.login(it) })
+                    },
                     Modifier.fillMaxWidth().testTag("connect"), prominent = true,
                     enabled = !busy && ready,
                 )
             }
         }
     }
+    AddressAsked(addressAsked, { addressAsked = null }) { vm.login(it) }
     NoriSheet(proxySheet, { proxySheet = false }) {
         ProxySheet(p.proxy, close = { proxySheet = false }) { p = p.copy(proxy = it) }
     }
@@ -468,7 +483,7 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
 private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf<dev.nori.music.ffi.cert.CertException?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             failed = import(uri, password)

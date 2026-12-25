@@ -15,7 +15,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../wit");
     let mut resolve = Resolve::default();
     let (package, _) = resolve.push_dir(&wit).expect("wit/ parses");
-    let world = resolve.select_world(&[package], Some("plugin")).expect("the plugin world");
+    let world = resolve.select_world(&[package], Some("current")).expect("the current world");
     let exported: Vec<_> = resolve.worlds[world]
         .exports
         .values()
@@ -50,7 +50,7 @@ fn main() {
         let generics: Vec<String> = params.iter().enumerate().map(|(j, p)| if j == k { format!("{p}: {name} + Default + 'static") } else { p.clone() }).collect();
         writeln!(out, "impl<{}> exports::nori::plugin::{module}::Guest for Shim<{}> {{", generics.join(", "), params.join(", ")).unwrap();
         for f in resolve.interfaces[id].functions.values().filter(|f| !HAND_EXPORTED.contains(&f.name.as_str())) {
-            let args: Vec<String> = f.params.iter().map(|(n, _)| rust_name(n)).collect();
+            let args: Vec<String> = f.params.iter().map(|p| rust_name(&p.name)).collect();
             writeln!(out, "    fn {}({}){} {{ with::<P{k}, _>(|p| p.{}({})) }}", rust_name(&f.name), g.params(f).trim_start_matches(", "), g.returns(f), rust_name(&f.name), args.join(", ")).unwrap();
         }
         writeln!(out, "}}\n").unwrap();
@@ -96,7 +96,7 @@ struct Gen<'a> {
 
 impl Gen<'_> {
     fn params(&self, f: &Function) -> String {
-        f.params.iter().map(|(n, t)| format!(", {}: {}", rust_name(n), self.ty(t))).collect()
+        f.params.iter().map(|p| format!(", {}: {}", rust_name(&p.name), self.ty(&p.ty))).collect()
     }
 
     fn returns(&self, f: &Function) -> String {
@@ -107,8 +107,8 @@ impl Gen<'_> {
     fn default(&self, f: &Function, module: &str) -> String {
         let Some(result) = &f.result else { return String::new() };
         let shown = self.ty(result);
-        if let Some((n, _)) = f.params.iter().find(|(_, t)| self.ty(t) == shown) {
-            return rust_name(n);
+        if let Some(p) = f.params.iter().find(|p| self.ty(&p.ty) == shown) {
+            return rust_name(&p.name);
         }
         self.value(result).unwrap_or_else(|| panic!("{module}.{} answers {shown}, which has no answer of its own: make it option<...>", f.name))
     }

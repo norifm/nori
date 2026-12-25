@@ -389,6 +389,7 @@ impl Keyed {
                 let releases = shelves.iter().map(|shelf| grid(shelf.cards));
                 Some(Keyed { regions: std::iter::once(region(List, Rows::Artists(artists))).chain(releases).collect(), layout: Layout::Beside { shown } })
             }
+            View::Home if m.get_waiting_home() => None,
             View::Home => {
                 let picks = if m.get_picks_loaded() && m.get_home_filter() == 0 { m.get_picks() } else { ModelRc::default() };
                 let shelves = m.get_shelves();
@@ -415,7 +416,8 @@ impl Keyed {
             View::Search if m.get_search_picked() == 3 => Self::stacked(vec![grid(m.get_search_playlists())]),
             View::Playlists if m.get_shared_playlists().row_count() == 0 => Self::stacked(vec![grid(m.get_playlists())]),
             View::Genres => Self::stacked(vec![region(List, Rows::Cards(m.get_genres()))]),
-            View::Decades => Self::stacked(vec![region(List, Rows::Decades(m.get_decades()))]),
+            View::Radio => Self::stacked(vec![region(List, Rows::Cards(m.get_stations()))]),
+            View::Decades => Self::stacked(vec![region(List, Rows::Decades(m.get_decade_list()))]),
             View::Folders => {
                 let tree = m.get_folder_tree();
                 let folds = tree.iter().map(|n| Fold { depth: n.depth, opens: n.has_children, open: n.expanded }).collect();
@@ -552,6 +554,7 @@ fn open_card(m: &AppWindow, card: Card) {
         1 => m.invoke_open_artist(card),
         2 => m.invoke_open_playlist(card),
         3 => m.invoke_shelf_song(m.get_shown_shelf(), card.id),
+        9 => m.invoke_play_station(card),
         4 => m.invoke_open_mix(card.id),
         6 => m.invoke_open_genre(card.id),
         7 => {
@@ -579,6 +582,8 @@ fn song_how(action: Action) -> Option<i32> {
 fn card_key(m: &AppWindow, card: &Card, action: Action) -> bool {
     let (kind, id, source, mixed) = (card.kind, card.id.clone(), card.source.clone(), card.mixed);
     match action {
+        Action::PlayAll if kind == 9 => m.invoke_play_station(card.clone()),
+        _ if kind == 9 => return false,
         Action::PlayAll | Action::ShuffleAll => m.invoke_play_card(kind, id, source, mixed, action == Action::ShuffleAll),
         Action::Enqueue | Action::PlayNext => m.invoke_queue_card(kind, id, source, mixed, action == Action::PlayNext),
         _ => return false,

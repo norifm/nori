@@ -19,7 +19,7 @@ use super::narrow;
 /// nobody else to wait for it; every other client has it in the program.
 const SIZE: usize = 5_268_608;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-static WEIGHTS: &[u8; SIZE] = include_bytes!("../../models/solo.weights");
+static WEIGHTS: &[u8; SIZE] = &nori_beat_model::SOLO;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 static FETCHED: std::sync::OnceLock<Box<[u8]>> = std::sync::OnceLock::new();
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -154,7 +154,7 @@ impl Matrix {
                     for ((y, row), scale) in out.iter_mut().zip(values.chunks_exact(padded)).zip(scale) {
                         let mut sum = i32x4::ZERO;
                         for (a, b) in row.as_chunks::<8>().0.iter().zip(to.as_chunks::<8>().0) {
-                            sum += i16x8::new(*a).dot(i16x8::new(*b));
+                            sum += i16x8::from_array(*a).dot(i16x8::from_array(*b));
                         }
                         *y = sum.reduce_add() as f32 * scale * (top / 127.0);
                     }
@@ -228,7 +228,7 @@ impl Norm {
 
     fn run(&self, x: &[f32], out: &mut [f32]) {
         for (x, out) in x.as_chunks::<WIDTH>().0.iter().zip(out.as_chunks_mut::<WIDTH>().0) {
-            let eights = || x.as_chunks::<8>().0.iter().map(|x| f32x8::new(*x));
+            let eights = || x.as_chunks::<8>().0.iter().map(|x| f32x8::from_array(*x));
             let mean = eights().fold(f32x8::ZERO, |a, x| a + x).reduce_add() / WIDTH as f32;
             let spread = eights().fold(f32x8::ZERO, |a, x| a + (x - mean) * (x - mean)).reduce_add() / WIDTH as f32;
             let scale = 1.0 / (spread + 1e-5).sqrt();
@@ -264,12 +264,12 @@ impl Follow {
         self.kept.run_on(&self.kept_bias, state, b, rounded);
         let hidden = self.kept.inputs;
         for ((a, b), state) in a.chunks_exact(3 * hidden).zip(b.chunks_exact(3 * hidden)).zip(state.chunks_exact_mut(hidden)) {
-            let eights = |x: &[f32], gate: usize, i: usize| f32x8::new(x[gate * hidden..].as_chunks::<8>().0[i]);
+            let eights = |x: &[f32], gate: usize, i: usize| f32x8::from_array(x[gate * hidden..].as_chunks::<8>().0[i]);
             for (i, state) in state.as_chunks_mut::<8>().0.iter_mut().enumerate() {
                 let reset = sigmoid(eights(a, 0, i) + eights(b, 0, i));
                 let update = sigmoid(eights(a, 1, i) + eights(b, 1, i));
                 let new = tanh(eights(a, 2, i) + reset * eights(b, 2, i));
-                *state = (new + update * (f32x8::new(*state) - new)).to_array();
+                *state = (new + update * (f32x8::from_array(*state) - new)).to_array();
             }
         }
     }
@@ -614,7 +614,7 @@ impl Solo {
                 }
                 let (y, bias) = (&mut y[..BLOCK * MASKS], &network.wide_bias[b * MASKS..(b + 1) * MASKS]);
                 network.wide[b].run_on(bias, &x[..BLOCK * WIDTH], y, &mut self.rounded);
-                y.as_chunks_mut::<8>().0.iter_mut().for_each(|v| *v = tanh(f32x8::new(*v)).to_array());
+                y.as_chunks_mut::<8>().0.iter_mut().for_each(|v| *v = tanh(f32x8::from_array(*v)).to_array());
                 let (out, bias) = &network.out[b];
                 out.run_on(bias, y, &mut x[..BLOCK * out.outputs], &mut self.rounded);
                 self.mask(b);
@@ -638,7 +638,7 @@ impl Solo {
                         *z = [(l + r) * scale, (l - r) * scale];
                     }
                 }
-                let size = f32x8::new(z.map(|z| z.norm_sqr())) + 1e-10;
+                let size = f32x8::from_array(z.map(|z| z.norm_sqr())) + 1e-10;
                 let gain = (size.ln() * -0.35).exp().to_array();
                 for (to, (z, gain)) in to.as_chunks_mut::<4>().0.iter_mut().zip(z.iter().zip(gain)) {
                     let at = i % PATCH * 2;

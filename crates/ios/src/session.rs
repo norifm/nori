@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use nori_core::profiles::CurveNotice;
-use nori_core::remote::Discovery;
+use nori_core::remote::{Discovery, JamCall};
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
 use nori_core::settings::StoredPrefs;
@@ -18,11 +18,11 @@ use nori_host::session::{Note, Open, OpenError, Out, Said, Session};
 use nori_host::Level;
 use nori_http::Http;
 
-/// How much decoded audio the engine may hold. The iPod has 1 GB.
-const MEMORY_MB: u32 = 96;
+/// How much decoded audio the engine may hold. Every iPhone that runs iOS 18 has at least 3 GB.
+const MEMORY_MB: u32 = 192;
 
-/// This iPod, as the account's other devices and a jam list it.
-pub(crate) const DEVICE_NAME: &str = "iPod touch";
+/// This device, as the account's other devices and a jam list it. iOS gives an app no name the user chose.
+pub(crate) const DEVICE_NAME: &str = "iPhone";
 
 /// [`Report::kind`]: the engine's state changed. [`Report::state`] is a [`STATE_IDLE`] value.
 pub const REPORT_STATE: i32 = 1;
@@ -48,8 +48,6 @@ pub const REPORT_NOTE: i32 = 9;
 pub const REPORT_REACHABLE: i32 = 10;
 /// Lyrics arrived for [`Report::id`]. The record itself is a later call.
 pub const REPORT_LYRICS: i32 = 11;
-/// A search answer. [`Report::text`] is the query.
-pub const REPORT_SEARCH: i32 = 12;
 /// A live stream's title. [`Report::text`].
 pub const REPORT_TITLE: i32 = 13;
 /// A mix became audible (`flag` 1) or ended (`flag` 0).
@@ -76,9 +74,6 @@ pub const REPORT_CURVE: i32 = 22;
 pub const REPORT_STARRED: i32 = 23;
 /// A song waits for the network (`flag` 1), tried again by itself, or no longer (`flag` 0).
 pub const REPORT_WAITING: i32 = 24;
-/// A device paired (`flag` 1, [`Report::text`] its name) or not (`flag` 0: [`Report::index`] is why, a
-/// `NORI_PAIR_*` code, [`Report::text`] the device's name when its code says it).
-pub const REPORT_PAIRED: i32 = 25;
 /// Downloaded songs offered an analysis: [`Report::index`] of them, about [`Report::ms`] minutes; `flag` 1
 /// when an update changed the analysis, 0 when AutoMix was turned on. `nori_ios_analyse_downloads` is the yes.
 pub const REPORT_ANALYSIS_OFFER: i32 = 26;
@@ -93,6 +88,10 @@ pub const REPORT_IMPORTED: i32 = 29;
 /// A download asks first: [`Report::index`] songs of about [`Report::ms`] bytes, [`Report::text`] the bytes
 /// free (empty: not known), `flag` 1 when they fit. `nori_ios_download_answer` answers it.
 pub const REPORT_DOWNLOAD_ASK: i32 = 30;
+/// Sync told the app something: `flag` is a `SYNC_*` (crates/ios/src/sync.rs).
+pub const REPORT_SYNC: i32 = 31;
+/// Someone knocks at the jam this iPhone is an admin in. [`Report::text`] is their name.
+pub const REPORT_JAM_KNOCK: i32 = 32;
 
 pub const STATE_IDLE: i32 = 0;
 pub const STATE_PLAYING: i32 = 1;
@@ -165,10 +164,16 @@ fn deliver_one(said: Said) {
             with_session(|s| crate::pages::warm_around(s, *index));
         }
         Said::JamEnded { host } => return crate::jam::left(Some(host.clone())),
-        // The state events say what these do to the music; the app draws nothing of them. The Downloads
-        // page follows the work while it shows, and the iPod draws no account pictures, nor update notes yet;
-        // it has no plugins, whose rules come late.
-        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing => return,
+        // The index's answer to the words typed, for the search page.
+        Said::Search(v) => return crate::pages::search_indexed(v),
+        Said::JamCalled(call) => return report(crate::phone::REPORT_JAM_CALLED, 0, 0, &crate::phone::called(call).to_string()),
+        Said::Overridden => return report(crate::phone::REPORT_SETTINGS, 0, 0, ""),
+        Said::Rules => return report(crate::phone::REPORT_RULES, 0, 0, ""),
+        Said::Pictured => return report(crate::phone::REPORT_PICTURED, 0, 0, ""),
+        Said::Working => return report(crate::phone::REPORT_WORKING, 0, 0, ""),
+        Said::Syncing => return report(crate::phone::REPORT_SYNCING, 0, 0, ""),
+        // The state events say what these do to the music; the app draws nothing of them.
+        Said::Engine(Event::LongPause | Event::Focus { .. }) | Said::NetworkBack | Said::Update(_) | Said::OnboardEq(_) => return,
         _ => {}
     }
     emit_packed(pack(said));
@@ -178,6 +183,11 @@ fn deliver_one(said: Said) {
 /// kind says.
 pub(crate) fn report(kind: i32, flag: i32, index: i32, text: &str) {
     emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(""), text: c(text) });
+}
+
+/// [`report`] about `id`.
+pub(crate) fn report_of(kind: i32, flag: i32, index: i32, id: &str, text: &str) {
+    emit_packed(Packed { kind, state: 0, index, ms: 0, jumps: 0, flag, id: c(id), text: c(text) });
 }
 
 fn emit_packed(packed: Packed) {
@@ -207,7 +217,7 @@ struct Packed {
     text: CString,
 }
 
-fn c(s: &str) -> CString {
+pub(crate) fn c(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
 }
 
@@ -241,10 +251,6 @@ fn pack(said: Said) -> Packed {
             p.kind = REPORT_LYRICS;
             p.id = c(&now.song().map(|k| k.text().into_owned()).unwrap_or_default());
         }
-        Said::Search(view) => {
-            p.kind = REPORT_SEARCH;
-            p.text = c(&view.query);
-        }
         Said::Note(n) => {
             p.kind = REPORT_NOTE;
             let (code, value, detail) = note(n);
@@ -263,6 +269,12 @@ fn pack(said: Said) -> Packed {
         Said::Remote => p.kind = REPORT_REMOTE,
         // Reported as the guest profile is dropped (jam::left).
         Said::JamEnded { .. } => {}
+        // Reported before, with what it asks (deliver_one).
+        Said::JamCalled(JamCall::Song { .. }) => {}
+        Said::JamCalled(JamCall::Knock { name, .. }) => {
+            p.kind = REPORT_JAM_KNOCK;
+            p.text = c(&name);
+        }
         Said::Volume(v) => {
             p.kind = REPORT_VOLUME;
             p.ms = (v * 1000.0).round() as i64;
@@ -270,19 +282,23 @@ fn pack(said: Said) -> Packed {
         Said::Starred => p.kind = REPORT_STARRED,
         Said::Imported => p.kind = REPORT_IMPORTED,
         // Dropped before (deliver_one).
-        Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing => {}
+        Said::Search(_) | Said::NetworkBack | Said::Working | Said::Pictured | Said::Update(_) | Said::Overridden | Said::Rules | Said::Syncing | Said::OnboardEq(_) => {}
         Said::AnalysisOffer(o) => {
             p.kind = REPORT_ANALYSIS_OFFER;
             p.index = o.songs as i32;
             p.ms = o.minutes.into();
             p.flag = i32::from(o.reason == nori_core::automix::AnalysisReason::Changed);
         }
-        Said::DownloadAsk(a) => {
+        Said::DownloadAsk(_) | Said::DownloadMobile(_) => {
+            let mobile = matches!(said, Said::DownloadMobile(_));
             p.kind = REPORT_DOWNLOAD_ASK;
-            p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
-            p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
-            p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
-            p.flag = i32::from(a.fits);
+            if let Said::DownloadAsk(a) | Said::DownloadMobile(Some(a)) = said {
+                p.index = i32::try_from(a.songs).unwrap_or(i32::MAX);
+                p.ms = i64::try_from(a.bytes).unwrap_or(i64::MAX);
+                p.text = c(&a.free_bytes.map(|f| f.to_string()).unwrap_or_default());
+                p.flag = i32::from(a.fits);
+            }
+            p.flag |= i32::from(mobile) << 1;
         }
         Said::Curve(n) => {
             p.kind = REPORT_CURVE;
@@ -303,6 +319,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         Event::State(s) => {
             p.kind = REPORT_STATE;
             p.state = state_code(*s);
+            crate::sync::playing(p.state == STATE_PLAYING);
         }
         Event::Song {
             index, id, jumps, ..
@@ -353,7 +370,7 @@ fn pack_event(p: &mut Packed, e: &Event) {
         }
         Event::Title(t) => {
             p.kind = REPORT_TITLE;
-            p.text = c(t);
+            p.text = c(&t.title);
         }
         Event::Mixing(on) => {
             p.kind = REPORT_MIXING;
@@ -386,6 +403,8 @@ fn pack_event(p: &mut Packed, e: &Event) {
 pub const NOTE_QUEUED_NEXT: i32 = 1;
 pub const NOTE_QUEUED_LAST: i32 = 2;
 pub const NOTE_NOTHING_TO_PLAY: i32 = 3;
+/// A jam guest's pick went to the host: the detail is the song's title.
+pub const NOTE_ASKED: i32 = 17;
 pub const NOTE_SONGS_FAILED: i32 = 4;
 pub const NOTE_NOTHING_TO_PUT_BACK: i32 = 5;
 pub const NOTE_DOWNLOADING: i32 = 6;
@@ -403,6 +422,7 @@ fn note(n: Note) -> (i32, i32, String) {
     match n {
         Note::Queued { next: true, songs } => (NOTE_QUEUED_NEXT, count(songs), String::new()),
         Note::Queued { next: false, songs } => (NOTE_QUEUED_LAST, count(songs), String::new()),
+        Note::Asked(title) => (NOTE_ASKED, 0, title),
         Note::NothingToPlay => (NOTE_NOTHING_TO_PLAY, 0, String::new()),
         Note::SongsFailed(e) => failed_note(NOTE_SONGS_FAILED, e),
         Note::NothingToPutBack => (NOTE_NOTHING_TO_PUT_BACK, 0, String::new()),
@@ -412,7 +432,10 @@ fn note(n: Note) -> (i32, i32, String) {
         Note::Indexing => (NOTE_INDEXING, 0, String::new()),
         Note::Indexed(t) => (NOTE_INDEXED, count(t.songs as usize), String::new()),
         Note::IndexStopped(e) => failed_note(NOTE_INDEX_STOPPED, e),
-        Note::Done(_) => (NOTE_DONE, 0, String::new()),
+        Note::Done(_) => {
+            crate::phone::settings::clearing(false);
+            (NOTE_DONE, 0, String::new())
+        }
         Note::CurveFailed(e) => failed_note(NOTE_CURVE_FAILED, e),
     }
 }
@@ -431,7 +454,8 @@ pub(crate) fn audio_changed() {
     let interrupt = take_interruption();
     with_session(|s| {
         if lost {
-            s.engine.pause();
+            // At once: a fade would be heard from the speaker.
+            s.engine.pause_now();
         }
         // An interruption is the audio focus: what it does is the engine's focus state.
         use nori_player::focus::Focus;
@@ -518,8 +542,8 @@ fn device_output() -> Result<Box<dyn AudioOutput>, String> {
     }
 }
 
-/// Opens `profile` on `output`, finding nearby devices through `discovery`. Its settings' writes land
-/// only where something waits for them ([`nori_core::background::Writer::held`]).
+/// Opens `profile` on `output`, finding nearby devices through `discovery`, over the app's settings
+/// under `dir` ([`crate::app::app`]), which sync shares.
 #[cfg(test)]
 pub(crate) fn start(
     dir: &Path,
@@ -528,7 +552,7 @@ pub(crate) fn start(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
 ) -> Result<(), String> {
-    start_opening(dir, profile, output, offline, discovery, Session::open)
+    start_opening(dir, profile, output, offline, discovery, None, Session::open)
 }
 
 /// [`start`] with the engine on the test's `clock`.
@@ -539,9 +563,10 @@ pub(crate) fn start_on(
     output: Box<dyn AudioOutput>,
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     clock: nori_engine::testing::Virtual,
 ) -> Result<(), String> {
-    start_opening(dir, profile, output, offline, discovery, |o| Session::open_on(o, clock))
+    start_opening(dir, profile, output, offline, discovery, sync, |o| Session::open_on(o, clock))
 }
 
 #[cfg(test)]
@@ -551,18 +576,14 @@ fn start_opening(
     output: Box<dyn AudioOutput>,
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
 ) -> Result<(), String> {
-    let mut settings = nori_core::settings_store::Settings::default();
-    settings.writer = nori_core::background::Writer::held();
-    let queue = Arc::new(nori_core::queue::Session::new(Arc::new(settings)));
-    queue
-        .settings
-        .open(&nori_host::db_path(dir))
-        .map_err(|e| format!("the database: {e}"))?;
-    start_queue(dir, queue, profile, output, offline, discovery, open).map_err(String::from)
+    let queue = crate::app::app(dir)?;
+    start_queue(dir, queue, profile, output, offline, discovery, sync, open).map_err(String::from)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_queue(
     dir: &Path,
     queue: Arc<nori_core::queue::Session>,
@@ -570,6 +591,7 @@ fn start_queue(
     output: Box<dyn AudioOutput>,
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
 ) -> Result<(), OpenError> {
     if held().is_some() {
@@ -594,6 +616,7 @@ fn start_queue(
         mpris: None,
         device: nori_core::remote::RemoteMe { name: DEVICE_NAME.into(), kind: nori_core::remote::wire::DeviceKind::Phone },
         discovery,
+        sync,
         tasks: nori_host::tasks(),
         keeps_music: true,
         decoders: Default::default(),
@@ -603,6 +626,8 @@ fn start_queue(
         session.check();
     }
     session.analysis_offer();
+    crate::phone::opened(&session, || device_output().ok());
+    crate::sync::ride(&session.engine);
     {
         let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
@@ -629,14 +654,8 @@ fn open_saved(
     if held().is_some() {
         return Err(OpenError::Other("already open".into()));
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    let queue = Arc::new(nori_core::queue::Session::new(
-        nori_core::settings_store::Settings::new(),
-    ));
-    let prefs = queue
-        .settings
-        .open(&nori_host::db_path(dir))
-        .map_err(OpenError::Database)?;
+    let queue = crate::app::app(dir)?;
+    let prefs = queue.settings.current().unwrap_or_default();
     // No form or picker is open while a session opens: the client certificates and pictures no saved
     // profile uses go.
     if let Some(servers) = queue.settings.saved_servers() {
@@ -654,7 +673,7 @@ fn open_saved(
 /// A session on this device's sound card, finding nearby devices through Bonjour.
 fn on_device(dir: &Path) -> impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError> + '_ {
     move |queue, profile| {
-        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)
+        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), crate::sync::syncing(), Session::open)
     }
 }
 
@@ -668,7 +687,7 @@ fn reopen(
     let _turn = turns.take();
     // The saved list may have been changed through another handle on the database.
     with_session(|s| s.core.session.settings.writer.flush());
-    let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
+    let next = crate::app::app(dir).ok().and_then(|app| app.settings.current()?.active_server().cloned());
     closing(|s| s.close_for(next.as_ref()));
     crate::pages::forget_lists();
     crate::import::forget();
@@ -777,7 +796,7 @@ pub(crate) fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
 /// Saves the queue, stops playback and empties the slot, the settings' writes in the database first, as
 /// [`nori_ios_reopen`] has them: the next session reads them through settings of its own.
 #[cfg(test)]
-fn close() {
+pub(crate) fn close() {
     with_session(|s| s.core.session.settings.writer.flush());
     closing(|s| s.close());
 }
@@ -973,6 +992,7 @@ pub extern "C" fn nori_ios_move(from: i32, to: i32) {
 pub extern "C" fn nori_ios_background() {
     nori_core::door::door(|| {
         BACKGROUND.store(true, Ordering::Relaxed);
+        crate::sync::shown(false);
         with_session(|s| {
             s.keep(QueueMoment::Closing);
             s.in_sight(false);
@@ -985,7 +1005,18 @@ pub extern "C" fn nori_ios_background() {
 pub extern "C" fn nori_ios_foreground() {
     nori_core::door::door(|| {
         BACKGROUND.store(false, Ordering::Relaxed);
+        crate::sync::shown(true);
         with_session(|s| s.in_sight(true));
+    })
+}
+
+/// A network came up: a connection to the sync server or a nearby device that waits out a drop is tried
+/// at once, one that looks open is checked.
+#[no_mangle]
+pub extern "C" fn nori_ios_network_back() {
+    nori_core::door::door(|| {
+        crate::sync::network_back();
+        with_session(|s| s.network_back());
     })
 }
 
@@ -998,14 +1029,7 @@ pub extern "C" fn nori_ios_memory_warning() {
                 covers.trim();
             }
         });
-    })
-}
-
-/// 1 when a playback session is open.
-#[no_mangle]
-pub extern "C" fn nori_ios_is_open() -> i32 {
-    nori_core::door::door(|| {
-        i32::from(held().is_some())
+        crate::pages::trim_lists();
     })
 }
 
@@ -1255,6 +1279,67 @@ mod tests {
         }
     }
 
+    /// What a plugin adds to the menus, a song's info, the player and the devices sheet, asked in a session.
+    #[test]
+    fn a_plugin_fills_its_places_in_noris_screens() {
+        use serde_json::json;
+        let ask = crate::phone::ask_for_test;
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-plugin-places");
+        let _close = Close;
+        let (_unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), profile(), Box::new(out), true, None, None, clock).unwrap();
+        let shown = ask(json!({ "ask": "pluginPreviewFile", "path": nori_plugins::testing::fixture(""), "lang": "en" }));
+        let id = shown["value"]["card"]["id"].clone();
+        ask(json!({ "ask": "pluginInstall" }));
+        let song = Song { title: "loop".into(), ..song("s") };
+        super::with_session(|s| s.core.session.register(vec![song.clone()]));
+        let of = json!({ "song": { "list": crate::pages::keep_list(u64::MAX, vec![song], None), "index": 0 } });
+
+        let menu = ask(json!({ "ask": "pluginMenu", "of": of, "lang": "en" }))["value"].clone();
+        assert_eq!((&menu[0]["plugin"], &menu[0]["action"], &menu[0]["glyph"], &menu[0]["steps"]), (&id, &json!("count"), &json!("Info"), &json!(0)), "{menu}");
+        assert_eq!(ask(json!({ "ask": "pluginMenu", "of": { "album": { "id": "a", "external": false } }, "lang": "en" }))["value"], json!([]), "it has none for an album");
+        assert_eq!(ask(json!({ "ask": "pluginMenuRun", "of": of, "plugin": id, "action": "count", "to": null }))["value"], json!(0));
+        assert_eq!(ask(json!({ "ask": "pluginMenuRun", "of": of, "plugin": id, "action": "none", "to": null }))["refused"], "gone");
+        let info = ask(json!({ "ask": "pluginInfo", "list": of["song"]["list"], "index": 0, "lang": "en" }))["value"].clone();
+        assert_eq!(info[0]["lines"], json!([{ "words": "4 letters", "link": null }]), "{info}");
+        assert_eq!(ask(json!({ "ask": "pluginStatus" }))["value"], json!(["Testing"]));
+        assert_eq!(ask(json!({ "ask": "pluginDevices", "lang": "en" }))["value"][0]["id"], id);
+        let sleeve = ask(json!({ "ask": "pluginArtwork", "key": "s" }))["value"].clone();
+        assert_eq!(sleeve, json!({ "looping": true, "url": "https://allowed.example/loop.m3u8", "poster": "https://allowed.example/first/{size}.jpg" }));
+
+        ask(json!({ "ask": "pluginUninstall", "id": id }));
+        assert_eq!((ask(json!({ "ask": "pluginStatus" }))["value"].clone(), ask(json!({ "ask": "pluginArtwork", "key": "s" }))["value"].clone()), (json!([]), json!(null)), "gone, it says nothing");
+    }
+
+    /// The support card knows whose profile is open, whether they gave and whether nori is offline.
+    #[test]
+    fn the_support_card_is_held_back_by_the_session() {
+        use crate::phone::signed::around;
+        use nori_core::settings::{StoredPrefs, Supporter};
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-support-card");
+        let _close = Close;
+        let paid = Supporter { paid: vec![5], ..Supporter::default() };
+        let monthly = Supporter { monthly: true, ..Supporter::default() };
+        let guest = SavedServer { id: "guest".into(), api_key: nori_remote::guest_key("k"), ..profile() };
+        for (who, is_guest) in [(profile(), false), (guest, true)] {
+            let (_unit, out, clock) = Unit::new();
+            super::start_on(dir.path(), who, Box::new(out), true, None, None, clock).unwrap();
+            let s = super::held().unwrap();
+            for (offline_mode, support, given) in [(false, Supporter::default(), false), (true, paid.clone(), true), (false, monthly.clone(), true)] {
+                s.core.session.settings.put(StoredPrefs { offline_mode, support, ..StoredPrefs::default() });
+                let a = around(&s, false);
+                assert_eq!((a.offline_mode, a.given, a.guest, a.other), (offline_mode, given, is_guest, false));
+            }
+            let a = around(&s, true);
+            assert!(a.other && a.no_network, "the signature runs out, and the session has no network");
+            super::close();
+        }
+    }
+
     #[test]
     fn downloaded_albums_and_covers_work_offline() {
         use crate::pages::{nori_ios_on_page, nori_ios_read, nori_ios_tap_song, PAGE_DOWNLOADS, PAGE_DOWNLOADED_ALBUM, nori_ios_cover, nori_ios_on_cover, nori_ios_cover_release};
@@ -1291,7 +1376,7 @@ mod tests {
         let dir = nori_testdir::TempDir::new("ios-offline-album");
         let _close = Close;
         let (unit, out, clock) = Unit::new();
-        super::start_on(dir.path(), profile(), Box::new(out), true, None, clock).unwrap();
+        super::start_on(dir.path(), profile(), Box::new(out), true, None, None, clock).unwrap();
         let songs: Vec<Song> = [("a", 1), ("c", 3)].map(|(id, track)| Song {
             album_id: Some("album".into()), album: "Offline album".into(), cover_art: Some("cover".into()),
             track, duration: 2, ..song(id)
@@ -1307,6 +1392,13 @@ mod tests {
         unsafe { nori_ios_on_page(Some(page)); nori_ios_read(77, PAGE_DOWNLOADS, std::ptr::null()); }
         let downloads = answer(77);
         assert!(downloads.get("error").is_none(), "{downloads}");
+        // The queue's page has each section and how many more it holds; nothing waits, so stopping asks nothing.
+        unsafe { nori_ios_read(76, crate::pages::PAGE_DOWNLOADING, std::ptr::null()) };
+        let queue = answer(76);
+        let keys: Vec<(&str, u64)> = queue["sections"].as_array().unwrap().iter().map(|s| (s["key"].as_str().unwrap(), s["more"].as_u64().unwrap())).collect();
+        assert_eq!(keys, [("active", 0), ("queued", 0), ("failed", 0), ("finished", 0)]);
+        let now = crate::phone::ask_for_test(serde_json::json!({ "ask": "downloading" }));
+        assert_eq!((&now["value"]["head"], &now["value"]["waiting"], &now["value"]["asks"]), (&serde_json::Value::Null, &serde_json::json!(0), &serde_json::json!(false)), "{now}");
         let card = &downloads["sections"][0]["items"][0];
         assert_eq!((card["k"].as_str(), card["id"].as_str()), (Some("downloadedAlbum"), Some("album")));
         let album = CString::new("album").unwrap();
@@ -1487,7 +1579,7 @@ mod tests {
         expect(at, REPORT_STATE, |r| r.state == STATE_PLAYING);
 
         super::close();
-        assert_eq!(super::nori_ios_is_open(), 0);
+        assert!(super::held().is_none());
         super::start(
             dir.path(),
             SavedServer {
@@ -1516,15 +1608,15 @@ mod tests {
         hear_reports();
         let dir = nori_testdir::TempDir::new("ios-jam");
         let _close = Close;
-        let queue = std::sync::Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
-        let mut prefs = queue.settings.open(&nori_host::db_path(dir.path())).unwrap();
+        let queue = crate::app::app(dir.path()).unwrap();
+        let mut prefs = queue.settings.current().unwrap();
         prefs.servers = vec![profile()];
         prefs.active_server_id = "test".into();
         queue.settings.put(prefs);
         let pass = nori_core::remote::JamPass { url: "http://127.0.0.1:9".into(), api_key: nori_remote::guest_key("k"), kind: Default::default() };
         let guest = nori_host::jam_joined(&queue.settings, pass, "Jam");
         queue.settings.writer.flush();
-        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, nori_host::session::Session::open).unwrap();
+        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::open).unwrap();
 
         let json = |p: *mut std::ffi::c_char| -> serde_json::Value {
             let v = serde_json::from_str(unsafe { CStr::from_ptr(p) }.to_str().unwrap()).unwrap();
@@ -1537,7 +1629,7 @@ mod tests {
         assert_eq!((now["jam"].as_bool(), now["remote"].as_bool(), now.get("device")), (Some(true), Some(false), None), "{now}");
         assert_eq!(super::nori_ios_play_at(0, 0), 0, "the host's queue plays nothing here");
 
-        let link = CString::new("http://127.0.0.1:9/nori/jam#s=http%3A%2F%2F127.0.0.1%3A9&k=abc").unwrap();
+        let link = CString::new(nori_remote::app_invite_link(&["http://127.0.0.1:9".to_string()], "lan-abc")).unwrap();
         let name = CString::new("Jam").unwrap();
         let nope = CString::new("hello").unwrap();
         assert_eq!(unsafe { crate::jam::nori_ios_jam_join(nope.as_ptr(), name.as_ptr()) }, crate::jam::JOIN_NOT_AN_INVITE);
@@ -1554,7 +1646,7 @@ mod tests {
         assert_eq!((ids, p.active_server_id.as_str()), (vec!["test"], "test"), "the user's own again");
     }
 
-    /// What the iPod's remote asked Bonjour to announce.
+    /// What the iPhone's remote asked Bonjour to announce.
     #[derive(Default)]
     struct Announced(Mutex<Option<nori_core::remote::Announcement>>, std::sync::atomic::AtomicBool);
 
@@ -1583,15 +1675,62 @@ mod tests {
         }
 
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: nori_core::remote::JamCall) {}
     }
 
-    /// The iPod's session as a device of the account, and a phone controlling it over the network: it
-    /// starts the iPod playing, pauses it, sets its volume and marks, and the mirror follows the iPod.
-    /// That the place the iPod says is the place its listener hears is `a_deep_output_says_the_place_heard`
+    /// What sync tells a test's device: nothing it acts on, and that something changed.
+    struct Synced(Mutex<std::sync::mpsc::Sender<()>>);
+
+    impl nori_core::sync::SyncClient for Synced {
+        fn here(&self) -> nori_core::sync::Here {
+            nori_core::providers::Kinds::builtin().sync_here(nori_core::remote::wire::DeviceKind::Phone)
+        }
+        fn profiles(&self, _: nori_core::sync::ProfilesSynced) {}
+        fn event(&self, _: nori_core::sync::SyncEvent) {}
+        fn changed(&self) {
+            let _ = self.0.lock().unwrap().send(());
+        }
+    }
+
+    /// Sync over `settings`, through `hub`; its change notices.
+    fn synced(hub: &nori_sync::hub::Hub, settings: std::sync::Arc<nori_core::settings_store::Settings>) -> (std::sync::Arc<nori_core::sync::Syncing>, std::sync::mpsc::Receiver<()>) {
+        use std::sync::Arc;
+        let tasks: Arc<dyn nori_tasks::Tasks> = Arc::new(nori_tasks::Native::new("ios-test-sync").unwrap());
+        let net = nori_sync::hub::HubSockets::new(hub, Some(tasks.clone()));
+        let (changed_to, changed) = std::sync::mpsc::channel();
+        let sync = nori_core::sync::Syncing::new(settings, net.clone(), Arc::new(Synced(Mutex::new(changed_to))), nori_core::sync::Reach::Computer, Box::new(move || tasks.clone()));
+        net.tell(&sync);
+        (sync, changed)
+    }
+
+    /// Pairs `new` into `old`'s group through their hub.
+    fn pair(old: (&nori_core::sync::Syncing, &std::sync::mpsc::Receiver<()>), new: (&nori_core::sync::Syncing, &std::sync::mpsc::Receiver<()>)) {
+        use nori_core::sync::{Came, PairingView, SyncState};
+        let until = |what: &str, changed: &std::sync::mpsc::Receiver<()>, ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !ready() {
+                assert!(changed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok(), "waited for {what}");
+            }
+        };
+        new.0.pair_show("Phone".into());
+        until("a code", new.1, &|| matches!(new.0.pairing(), PairingView::Code { .. }));
+        let PairingView::Code { link, .. } = new.0.pairing() else { unreachable!() };
+        assert_eq!(old.0.pair_take(link, Came::Camera, "iPhone".into()), None);
+        until("what to confirm", old.1, &|| matches!(old.0.pairing(), PairingView::Confirm { .. }));
+        until("the new device asks", new.1, &|| matches!(new.0.pairing(), PairingView::Join { .. }));
+        old.0.pair_confirm(false);
+        new.0.pair_join();
+        until("paired", new.1, &|| new.0.pairing() == PairingView::Paired);
+        until("connected", new.1, &|| new.0.state() == SyncState::Connected);
+    }
+
+    /// This device's session paired with another phone, and that phone controlling it over the network:
+    /// it starts the iPhone playing, pauses it, sets its volume and marks, and the mirror follows the iPhone.
+    /// That the place the iPhone says is the place its listener hears is `a_deep_output_says_the_place_heard`
     /// (output.rs); that a mirror runs on from when the place was heard there is core's
     /// `a_mirrored_playhead_runs_on_from_when_it_was_heard_there`.
     #[test]
-    fn a_phone_controls_the_ipod_and_mirrors_the_place_heard() {
+    fn a_phone_controls_the_iphone_and_mirrors_the_place_heard() {
         use nori_core::remote::wire::{DeviceKind, Op};
         use nori_core::remote::{Remote, RemoteMe};
         use std::sync::atomic::Ordering;
@@ -1603,10 +1742,24 @@ mod tests {
         let _close = Close;
         let (unit, out, clock) = Unit::new();
         let announced = Arc::new(Announced::default());
-        super::start_on(dir.path(), profile(), Box::new(out), false, Some(announced.clone()), clock).unwrap();
+        // The iPhone and the phone, each with the profile, paired through a sync server in memory.
+        let hub = nori_sync::hub::Hub::real_time();
+        let with_profile = |dir: &std::path::Path, id: &str| {
+            let settings = crate::app::app(dir).unwrap().settings.clone();
+            let prefs = settings.current().unwrap();
+            settings.put(nori_core::settings::StoredPrefs { servers: vec![SavedServer { id: id.into(), ..profile() }], active_server_id: id.into(), sync: true, third_party_lookups: false, ..prefs });
+            settings.writer.flush();
+            settings
+        };
+        let phone_dir = nori_testdir::TempDir::new("ios-remote-phone");
+        let (iphone_settings, phone_settings) = (with_profile(dir.path(), "test"), with_profile(phone_dir.path(), "phone"));
+        let (iphone_sync, iphone_changed) = synced(&hub, iphone_settings);
+        let (phone_sync, phone_changed) = synced(&hub, phone_settings.clone());
+        pair((&iphone_sync, &iphone_changed), (&phone_sync, &phone_changed));
+        super::start_on(dir.path(), profile(), Box::new(out), false, Some(announced.clone()), Some(iphone_sync.clone()), clock).unwrap();
         let songs = vec![Song { duration: 60, ..song("a") }];
         downloaded(&songs, 60);
-        let ipod = {
+        let iphone = {
             let s = super::held().unwrap();
             assert!(s.setting("remoteControl", "true").is_some());
             s.remote().expect("remote control on").id()
@@ -1616,16 +1769,16 @@ mod tests {
         assert!(!announced.1.load(Ordering::Relaxed));
         super::nori_ios_foreground();
         assert!(announced.1.load(Ordering::Relaxed));
-        let door = announced.0.lock().unwrap().clone().expect("the door announced");
-
-        // The phone, signed in to the same account, finds the door as Bonjour would.
-        let core = nori_core::Core::new(String::new(), "phone".into(), Default::default()).unwrap();
+        // The phone, paired with it, finds the door as Bonjour would.
+        let core = nori_core::Core::new(String::new(), "phone".into(), Arc::new(nori_core::queue::Session::new(phone_settings))).unwrap();
         core.configure(nori_host::config(&profile())).unwrap();
         let client = nori_core::client::Client::new(core, nori_http::Http::new(), Default::default());
         client.set_profile(nori_host::net(&profile()));
         let (news_to, news) = std::sync::mpsc::channel();
         let me = RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone };
-        let phone = Remote::new(client, me, Arc::new(Obeys), Arc::new(News(Mutex::new(news_to))), None);
+        let phone = Remote::new(client, me, Arc::new(Obeys), Arc::new(News(Mutex::new(news_to))), None, Some(phone_sync.clone()));
+        // Announced as the group's devices sign once both are in it.
+        let door = announced.0.lock().unwrap().clone().expect("the door announced");
         phone.clone().watch(true);
         phone.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], door.port, door.txt.clone());
         let until = |what: &str, ready: &dyn Fn(&Remote) -> bool| {
@@ -1635,43 +1788,43 @@ mod tests {
                 assert!(news.recv_timeout(left).is_ok(), "waited for {what}");
             }
         };
-        until("the iPod listed", &|r| r.devices().iter().any(|d| d.id == ipod && d.name == "iPod touch"));
-        phone.clone().pick(Some(ipod.clone()));
-        until("the iPod mirrored", &|r| r.active().is_some());
+        until("the iPhone listed", &|r| r.devices().iter().any(|d| d.id == iphone && d.name == super::DEVICE_NAME));
+        phone.clone().pick(Some(iphone.clone()));
+        until("the iPhone mirrored", &|r| r.active().is_some());
 
-        // A queue handed over paused: the place shown is the iPod's word alone, and stands still.
+        // A queue handed over paused: the place shown is the iPhone's word alone, and stands still.
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
+        phone.clone().send(iphone.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None });
         // The song moves only while the test steps the clock: it steps while a command travels only with the
-        // iPod paused, and while playing only up to what it waits for.
+        // iPhone paused, and while playing only up to what it waits for.
         unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
-        until("the iPod's place mirrored", &|r| r.active().is_some_and(|m| m.at == Some(0) && !m.playing && m.position_now() == 12_000));
+        until("the iPhone's place mirrored", &|r| r.active().is_some_and(|m| m.at == Some(0) && !m.playing && m.position_now() == 12_000));
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Play);
+        phone.clone().send(iphone.clone(), Op::Play);
         // Stepped by what was heard alone: stepping until the report arrives could play the song out.
         unit.play_until("a second heard", || unit.heard_ms() >= 1_000);
         expect(at, REPORT_STATE, |r| r.state == STATE_PLAYING);
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Pause);
+        phone.clone().send(iphone.clone(), Op::Pause);
         expect(at, REPORT_STATE, |r| r.state == STATE_PAUSED);
-        // Moved on the iPod itself, the phone shows the place the iPod says.
+        // Moved on the iPhone itself, the phone shows the place the iPhone says.
         let at = mark();
         super::nori_ios_seek(30_000);
-        unit.play_until("the iPod's own seek", || seen(at, REPORT_POSITION, |r| r.ms == 30_000).is_some());
-        until("the iPod's own seek mirrored", &|r| r.active().is_some_and(|m| !m.playing && m.position_now() == 30_000));
+        unit.play_until("the iPhone's own seek", || seen(at, REPORT_POSITION, |r| r.ms == 30_000).is_some());
+        until("the iPhone's own seek mirrored", &|r| r.active().is_some_and(|m| !m.playing && m.position_now() == 30_000));
 
-        // The volume: set from the phone, the app is told to set the system's; moved by the iPod's own
+        // The volume: set from the phone, the app is told to set the system's; moved by the iPhone's own
         // buttons, the phone sees it.
-        let volume = |r: &Remote| r.devices().into_iter().find(|d| d.id == ipod).and_then(|d| d.state?.volume);
+        let volume = |r: &Remote| r.devices().into_iter().find(|d| d.id == iphone).and_then(|d| d.state?.volume);
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Volume { percent: 30 });
+        phone.clone().send(iphone.clone(), Op::Volume { percent: 30 });
         expect(at, REPORT_VOLUME, |r| r.ms == 300);
         super::nori_ios_volume(0.55);
-        until("the iPod's own volume", &|r| volume(r) == Some(55));
+        until("the iPhone's own volume", &|r| volume(r) == Some(55));
         for kind in [nori_core::client::Starrable::Song, nori_core::client::Starrable::Album] {
             for on in [true, false] {
                 let at = mark();
-                phone.clone().send(ipod.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
+                phone.clone().send(iphone.clone(), Op::LibraryMarks { marks: vec![nori_core::remote::wire::LibraryMark { kind, id: "a".into(), on, source: None }] });
                 expect(at, super::REPORT_STARRED, |_| true);
                 let h = super::held().unwrap();
                 assert_eq!(h.core.starred(kind, "a", !on), on);
@@ -1679,23 +1832,23 @@ mod tests {
         }
 
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Seek { ms: 59_000 });
+        phone.clone().send(iphone.clone(), Op::Seek { ms: 59_000 });
         unit.play_until("the phone's seek", || seen(at, REPORT_POSITION, |r| r.ms >= 59_000).is_some());
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Play);
+        phone.clone().send(iphone.clone(), Op::Play);
         unit.play_until("the song's end", || seen(at, REPORT_STATE, |r| r.state == super::STATE_ENDED).is_some());
         let next_album = Song { duration: 1, album_id: Some("next-album".into()), ..song("b") };
         downloaded(std::slice::from_ref(&next_album), 1);
         let heard_before = unit.heard_ms();
         let at = mark();
-        phone.clone().send(ipod.clone(), Op::Replace {
-            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
+        phone.clone().send(iphone.clone(), Op::Replace {
+            songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None, marks: None,
         });
         unit.play_until("the new remote album heard after the old one ended", || {
             seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500
         });
 
-        // The iPod first: its door closing answers the phone's held poll.
+        // The iPhone first: its door closing answers the phone's held poll.
         super::close();
         phone.clone().stop();
     }
@@ -1760,7 +1913,7 @@ mod tests {
         let free = |p: *mut std::ffi::c_char| unsafe { crate::nori_ios_free(p) };
         type Door = Box<dyn FnOnce() + Send>;
         let doors: [(&str, Door); 4] = [
-            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0)))),
+            ("createShare", Box::new(move || free(crate::menu::nori_ios_song_share(list, 0, 3, 0, 0)))),
             ("getMusicFolders", Box::new(move || free(crate::pages::nori_ios_music_folders()))),
             ("getPlayQueue", Box::new(move || free(crate::offer::nori_ios_queue_offer()))),
             ("search3", Box::new(|| {
@@ -1790,9 +1943,11 @@ mod tests {
         let questions: serde_json::Value = serde_json::from_str(&copy_c(raw)).unwrap();
         unsafe { crate::nori_ios_free(raw) };
         assert_eq!(questions[0]["step"], "Listening");
-        assert_eq!(questions[1]["step"], "Online", "no question about mobile data: {questions}");
-        assert!(questions[1]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
-        assert_eq!(questions[2]["step"], "Look");
+        let online = 2;
+        assert_eq!(questions[online]["step"], "Online", "{questions}");
+        assert!(questions.as_array().unwrap().iter().any(|q| q["step"] == "Data"), "{questions}");
+        assert!(questions[online]["settings"].as_array().is_some_and(|s| s.iter().any(|n| n == "lyricsOnline") && s.iter().any(|n| n == "similarListenBrainz")), "{questions}");
+        assert_eq!(questions[online + 1]["step"], "Look");
         assert_eq!(questions[0]["answers"][2], "AutoMixDj");
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 0, "nothing open");
 
@@ -1800,8 +1955,8 @@ mod tests {
         let _close = Close;
         super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
         assert_eq!(crate::pages::nori_ios_setup_answer(0, 2), 1);
-        assert_eq!(crate::pages::nori_ios_setup_answer(1, 0), 0, "the online lookups offer no answers");
-        assert_eq!(crate::pages::nori_ios_setup_answer(2, 0), 0, "nor does the look");
+        assert_eq!(crate::pages::nori_ios_setup_answer(online as u32, 0), 0, "the online lookups offer no answers");
+        assert_eq!(crate::pages::nori_ios_setup_answer(online as u32 + 1, 0), 0, "nor does the look");
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
@@ -1823,7 +1978,7 @@ mod tests {
         dir: &std::path::Path,
     ) -> impl FnOnce(std::sync::Arc<nori_core::queue::Session>, SavedServer) -> Result<(), nori_host::session::OpenError> + '_ {
         move |queue, profile| {
-            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, nori_host::session::Session::open)
+            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, None, nori_host::session::Session::open)
         }
     }
 

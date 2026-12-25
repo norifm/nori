@@ -60,6 +60,8 @@ pub enum PageAsk {
     Folders,
     /// One folder's subfolders and songs, by id, in the source it comes from (`Read::FolderById`).
     Folder(String, Option<String>),
+    /// The radio stations of the profile's sources (`Read::RadioList`).
+    Stations,
     /// The listening history, a page from `after` (None: the newest).
     History(Option<HistoryAfter>),
     /// The listening stats of `source`'s plays in `period`; with `sync`, the server account's new plays are
@@ -112,7 +114,7 @@ impl PageAsk {
             PageAsk::Artists => Reading::Artists,
             PageAsk::Playlists => Reading::Playlists,
             PageAsk::Favorites => Reading::Favorites,
-            PageAsk::Genres | PageAsk::Folders => Reading::Genres,
+            PageAsk::Genres | PageAsk::Folders | PageAsk::Stations => Reading::Genres,
             PageAsk::Album(..) | PageAsk::DownloadedAlbum(..) => Reading::Album,
             PageAsk::Artist(..) | PageAsk::DownloadedArtist { .. } => Reading::Artist,
             PageAsk::Playlist(..) | PageAsk::DownloadedPlaylist { .. } => Reading::Playlist,
@@ -144,6 +146,7 @@ pub enum PageGot {
     Folders(Vec<Artist>),
     /// One folder's subfolders and songs.
     Folder(Box<Directory>),
+    Stations(Vec<nori_core::RadioStation>),
     History(HistoryPage),
     /// The stats, and how the server account's plays stood when asked for (with `sync`).
     Stats { page: Box<StatsPage>, server: Option<ServerHistory> },
@@ -199,6 +202,8 @@ pub struct HomeShelves {
     /// The sources' own Homes (`ProfileRules::feed`): their shelves.
     pub feed: Vec<FeedShelf>,
     pub filters: Vec<nori_core::home::HomeFilter>,
+    /// The server refused this account a read (a jam's host's that shares no library with its guests).
+    pub refused: bool,
     /// The order `rows` and `feed` show in ([`nori_core::home::home_woven`]).
     pub places: Vec<HomePlace>,
 }
@@ -233,7 +238,7 @@ impl Handle {
     /// be read), so a shelf never shows without the others, and every answer holds each page as it last
     /// came. Only where none could be read and the index fills no shelf is there no page.
     fn library_shelves(&self, sort: LibrarySort, reversed: bool, seed: u64, each: &dyn Fn(Result<PageGot, PageFailed>)) {
-        let reads = self.core.library_overview_reads(sort);
+        let reads = self.core.library_overview_reads(sort, reversed, seed);
         let mut pages: Vec<Option<Page>> = vec![None; reads.len()];
         let mut settled = vec![false; reads.len()];
         let (mut sent, mut failed) = (false, None);
@@ -371,12 +376,20 @@ impl Handle {
             ),
             PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
             PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
+            PageAsk::Stations => pages(Read::RadioList, &|p| if let Page::Stations { v } = p { Some(PageGot::Stations(v)) } else { None }),
             PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),
             PageAsk::Stats { period, source, sync } => {
-                let server = sync.then(|| block_on(self.client.server_history_sync()));
                 let now = nori_core::db::now_ms();
                 let tz = (nori_core::library::local_offset_s(now / 1000) * 1000) as i32;
-                each(self.core.stats_page(period, source, tz).map(|page| PageGot::Stats { page: Box::new(page), server }).map_err(PageFailed::Stored));
+                let read = |server| self.core.stats_page(period, source, tz).map(|page| PageGot::Stats { page: Box::new(page), server }).map_err(PageFailed::Stored);
+                // The plays kept from before show while the server is asked for the new ones.
+                if let (true, Ok(PageGot::Stats { page, server })) = (sync, read(None)) {
+                    if page.stats.plays > 0 {
+                        each(Ok(PageGot::Stats { page, server }));
+                    }
+                }
+                let server = sync.then(|| block_on(self.client.server_history_sync()));
+                each(read(server));
             }
             PageAsk::Downloads => each(
                 self.core
@@ -391,7 +404,7 @@ impl Handle {
                     .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
                     .map_err(PageFailed::Stored),
             ),
-            // Offline mode's rows are the downloads, in the shelves' orders and pages.
+            // Offline mode's rows are the songs on this device, in the shelves' orders and pages.
             PageAsk::HomeRow { row, offset } if self.client.offline_mode() => each(match self.client.home_row_downloaded(row, offset) {
                 Ok(None) => Err(PageFailed::Nothing),
                 Ok(Some(ShelfItems::Albums { v })) => Ok(PageGot::Albums(v)),
@@ -414,13 +427,15 @@ impl Handle {
                 }),
                 Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.home_playlists(v, take))) } else { None }),
             },
-            PageAsk::Mix(id) => each(match block_on(self.client.mix_songs(id.clone())) {
-                Ok(_) => match self.core.mix_page(id) {
+            PageAsk::Mix(id) => {
+                let ready = || each(match self.core.mix_page(id.clone()) {
                     MixLookup::Ready { sheet } => Ok(PageGot::Mix(Box::new(sheet))),
                     MixLookup::NotDrawn | MixLookup::Unknown => Err(PageFailed::EmptyMix),
-                },
-                Err(e) => Err(PageFailed::Net(e)),
-            }),
+                });
+                if let Err(e) = block_on(self.client.mix_each(id.clone(), ready)) {
+                    each(Err(PageFailed::Net(e)));
+                }
+            }
         }
     }
 
@@ -450,6 +465,16 @@ impl Handle {
     }
 }
 
+/// One of Home's reads answered.
+enum HomeCame {
+    Feed(Result<Option<Vec<FeedShelf>>, NetError>),
+    /// The shelf's place, and its page where it differs from the one kept.
+    Shelf(usize, Box<Result<Option<Page>, NetError>>),
+}
+
+/// Subsonic's error for an account that may not do what was asked.
+const NOT_ALLOWED: i32 = 50;
+
 /// [`Handle::read_home`] on the calling thread.
 fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, mixes: bool, each: &dyn Fn(Result<HomePart, NetError>)) {
     let core = client.core();
@@ -465,14 +490,14 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         Ok(kept) => kept,
         Err(e) => return each(Err(e)),
     };
-    // Offline mode's Home is the downloads, whole as kept: nothing follows from the server.
+    // Offline mode's Home is what is on this device, whole as kept: nothing follows from the server.
     if offline {
         if mixes {
             each(Ok(HomePart::Mixes(Vec::new())));
         }
         return each(Ok(HomePart::Shelves(HomeShelves { rows: kept.shelves, places: kept.places, ..Default::default() })));
     }
-    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default() };
+    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default(), refused: false };
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
     let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
@@ -485,66 +510,107 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     if !waits {
         opened(&home);
     }
-    let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
-    let mut answered = |r: Result<(), NetError>| match r {
-        Ok(()) => {
-            any = true;
-            true
-        }
-        Err(e) if !any => {
-            each(Err(e));
-            false
-        }
-        Err(_) => true,
-    };
-    let r = block_on(client.clone().home_feed_refreshed()).map(|fresh| {
-        if let Some(v) = fresh {
-            home.places = home_woven(&home.rows, &v);
-            home.feed = v;
-            home.filters = client.home_filters().unwrap_or_default();
-            if !waits {
-                each(Ok(HomePart::Shelves(home.clone())));
-            }
-        }
-    });
-    if waits {
-        opened(&home);
-    }
     let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
+    // What an answer may still say of Home: an error only while nothing has come.
+    let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
+    let (mut answers, mut failed, mut feed_failed) = (0, None, None);
+    let refused = |r: &Result<(), NetError>| matches!(r, Err(NetError::Api { code: NOT_ALLOWED, .. }));
     // A feed that failed ends Home only when no shelf of the library follows: a group's other members
     // still have theirs, and say so if they fail too.
     let library = shelves.iter().any(|s| shelf_read(s).is_some());
-    if !(r.is_err() && library) && !answered(r) {
+    // All asked together, each shown as it comes: a slow source holds up no other's shelf.
+    let ended = block_on(async {
+        use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+        let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = FuturesUnordered::new();
+        asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
+        for (at, shelf) in shelves.iter().enumerate() {
+            if let Some(read) = shelf_read(shelf) {
+                asks.push(Box::pin(async move { HomeCame::Shelf(at, Box::new(client.read_refreshed(read).await)) }));
+            }
+        }
+        // With nothing kept, a shelf that comes before the sources' Homes waits for them, as the page does.
+        let mut opening = waits;
+        while let Some(came) = asks.next().await {
+            if client.offline_mode() {
+                return true;
+            }
+            let mut changed = false;
+            let r = match came {
+                HomeCame::Feed(answer) => {
+                    let r = answer.map(|fresh| {
+                        if let Some(v) = fresh {
+                            home.places = home_woven(&home.rows, &v);
+                            home.feed = v;
+                            home.filters = client.home_filters().unwrap_or_default();
+                            changed = true;
+                        }
+                    });
+                    home.refused |= refused(&r);
+                    if opening {
+                        opening = false;
+                        changed = false;
+                        opened(&home);
+                    }
+                    match r {
+                        Err(e) if library => {
+                            feed_failed = Some(e);
+                            continue;
+                        }
+                        r => r,
+                    }
+                }
+                HomeCame::Shelf(at, answer) => {
+                    let (page, r) = match *answer {
+                        Ok(page) => (page, Ok(())),
+                        Err(e) => (None, Err(e)),
+                    };
+                    home.refused |= refused(&r);
+                    // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
+                    if let Some(kept) = home.rows.get_mut(at) {
+                        match page.and_then(|p| shelf_items(&shelves[at], p, core)) {
+                            Some(items) => (*kept, changed) = (Some(items), true),
+                            None if kept.is_none() => (*kept, changed) = (Some(ShelfItems::Albums { v: Vec::new() }), true),
+                            None => {}
+                        }
+                    }
+                    r
+                }
+            };
+            match r {
+                Ok(()) => (any, answers) = (true, answers + 1),
+                Err(e) if !any => {
+                    each(Err(e));
+                    return true;
+                }
+                Err(e) => failed = Some(e),
+            }
+            if changed && !opening {
+                each(Ok(HomePart::Shelves(home.clone())));
+            }
+        }
+        false
+    });
+    if ended {
         return;
-    }
-    for (at, shelf) in shelves.iter().enumerate() {
-        if client.offline_mode() {
-            return;
-        }
-        let Some(read) = shelf_read(shelf) else { continue };
-        let (page, r) = match block_on(client.read_refreshed(read)) {
-            Ok(page) => (page, Ok(())),
-            Err(e) => (None, Err(e)),
-        };
-        if !answered(r) {
-            return;
-        }
-        // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
-        let Some(kept) = home.rows.get_mut(at) else { continue };
-        match page.and_then(|p| shelf_items(shelf, p, core)) {
-            Some(items) => *kept = Some(items),
-            None if kept.is_none() => *kept = Some(ShelfItems::Albums { v: Vec::new() }),
-            None => continue,
-        }
-        each(Ok(HomePart::Shelves(home.clone())));
     }
     let woven = home_woven(&home.rows, &home.feed);
     if woven != home.places {
         home.places = woven;
         each(Ok(HomePart::Shelves(home.clone())));
     }
+    // Nothing could be read and nothing was kept: the page says why, rather than stand empty.
+    let empty = |items: &Option<ShelfItems>| items.as_ref().is_none_or(|i| match i {
+        ShelfItems::Albums { v } => v.is_empty(),
+        ShelfItems::Playlists { v } => v.is_empty(),
+        ShelfItems::Songs { v } => v.is_empty(),
+    });
+    if let (0, Some(e)) = (answers, failed.or(feed_failed)) {
+        if home.feed.is_empty() && home.rows.iter().all(empty) {
+            return each(Err(e));
+        }
+    }
     if mixes && !client.offline_mode() && client.mixes_anywhere() {
-        match client.mix_favourites_stored() {
+        match client.mix_favourites_kept() {
             Ok(f) if f.fresh => {}
             stored => {
                 let _ = block_on(client.mix_favourites_refresh(stored.ok().and_then(|f| f.digest)));

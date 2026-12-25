@@ -4,6 +4,9 @@ inputs:
   targets:
     description: Rust Android targets to install
     default: aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  ndk:
+    description: Install the NDK. An app around an already built core doesn't need it.
+    default: 'true'
   emulator:
     description: Start nori-test in the background for the Android app checks
     default: 'false'
@@ -19,7 +22,7 @@ runs:
           rustup update stable --no-self-update
           rustup default stable
           read -ra targets <<< "$TARGETS"
-          rustup target add "${targets[@]}"
+          if [[ ${#targets[@]} != 0 ]]; then rustup target add "${targets[@]}"; fi
         '
     - uses: actions/setup-java@v6
       with:
@@ -55,25 +58,27 @@ runs:
     - name: Locate or install the pinned NDK
       shell: bash
       env:
-        EMULATOR: ${{ inputs.emulator }}
+        NDK: ${{ inputs.ndk }}
       run: |
         version=28.2.13676358
         ndk="$ANDROID_HOME/ndk/$version"
-        if [[ ! -f "$ndk/source.properties" ]]; then
-          if [[ "$EMULATOR" == true && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
-            .github/actions/background.sh start ndk bash .github/actions/android-toolchain/install.sh ndk "$version"
-            echo "NORI_NDK_PENDING=true" >> "$GITHUB_ENV"
+        if [[ "$NDK" == true && ! -f "$ndk/source.properties" ]]; then
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            "$GITHUB_ACTION_PATH/../background.sh" start ndk bash "$GITHUB_ACTION_PATH/install.sh" ndk "$version"
+            pending=true
           else
             (set +o pipefail; yes 2>/dev/null | sdkmanager "ndk;$version" >/dev/null)
           fi
         fi
         echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
         echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
+        echo "NORI_NDK_PENDING=${pending:-false}" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@v6
     - name: Wait for Rust before installing cargo-ndk
       shell: bash
       run: |
         "$GITHUB_ACTION_PATH/../background.sh" wait android-rust
+        if [[ "$NORI_NDK_PENDING" == true ]]; then "$GITHUB_ACTION_PATH/../background.sh" wait ndk; fi
     - uses: taiki-e/install-action@v2
       with:
         tool: cargo-ndk@4.1.2

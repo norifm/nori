@@ -1,5 +1,6 @@
 <script lang="ts">
   import { revealTab } from "../ui/revealTab";
+  import { underline } from "../ui/underline";
   import { keyAt } from "../state/keys";
   // The search's results page, as the core lays it out (`search_layout`): the kind chips (All, then the kinds
   // found). All shows the top result with the best
@@ -8,16 +9,18 @@
   import { facts, read } from "../rpc";
   import { library, reading } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
-  import { forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
+  import { forgetSearch, forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
   import { pointer, ui } from "../state/ui.svelte";
   import type { Decade, Genre, Song } from "../state/types";
   import { W } from "../words";
   import { come, go, lift, rise, settle } from "../ui/motion";
   import Cards from "../ui/Cards.svelte";
   import Cover from "../ui/Cover.svelte";
+  import Empty from "../ui/Empty.svelte";
   import GenreTile from "../ui/GenreTile.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
@@ -27,14 +30,18 @@
 
   let field = $state<HTMLInputElement>();
   // The route holds the query: typed here, in the top bar, or reached by a link or Back.
-  const page = reading("search", () => route.arg, typed);
+  const page = reading("search", () => route.arg, async (text) => {
+    // When the owner returns, allow the same query to run again.
+    if (remote.libraryWaits) forgetSearch();
+    else await typed(text);
+  });
   const query = $derived(route.arg.trim());
   const v = $derived(results(query));
   const error = $derived(page.error ?? search.error);
   $effect(() => {
     if (v && v.state !== "asking") facts.searched = { query: v.query, artists: v.artists.length, albums: v.albums.length, songs: v.songs.length };
   });
-  const busy = $derived(!error && v?.state === "asking");
+  const busy = $derived(!error && !!v && (v.state === "asking" || v.query !== query));
   // Before a search, ways in that need no words, as Android's: the library's biggest genres and its decades
   // (the core's `genre_tiles` and `browse_decades`).
   let browse = $state.raw<{ genres: Genre[]; decades: Decade[] } | null>();
@@ -43,6 +50,7 @@
     // Another profile's tiles go as it opens; the new one's come.
     const at = library.opened;
     browse = undefined;
+    if (remote.libraryWaits) return;
     void read<{ genres: Genre[]; decades: Decade[] }>({ kind: "browse" }).then(
       (b) => at === library.opened && (browse = b),
       () => at === library.opened && (browse = null),
@@ -103,8 +111,8 @@
   }
 </script>
 
-<!-- Before a search, a narrow page: in the top bar's column, as the desktop's. -->
-<Page title={W.search} narrow>
+<!-- Before a search, a narrow page: in the top bar's column, as the desktop's, whose field there names it. -->
+<Page libraryPage title={ui.wide ? "" : W.search} narrow>
   {#if !ui.wide}
     <label class="field search-field box"><Icon name="search" /><input bind:this={field} type="search" placeholder={W.searchHint} aria-label={W.search} value={route.arg} oninput={(e) => searchFor(e.currentTarget.value)} onkeydown={(e) => e.key === "Enter" && (remember(), e.currentTarget.blur())} /></label>
   {/if}
@@ -120,15 +128,20 @@
       </ul>
     {/if}
     {#if browse?.genres.length}
-      <SectionTitle title={W.librarySections.Genres} href={href("genres")} />
+      <div class="way-in"><SectionTitle title={W.librarySections.Genres} href={href("genres")} /></div>
       <div class="genres">
         {#each browse.genres as g, ki (keyAt(browse.genres, ki, (g) => g.name))}<GenreTile genre={g} />{/each}
       </div>
     {/if}
     {#if browse?.decades.length}
-      <SectionTitle title={W.librarySections.Decades} href={href("decades")} />
-      <div class="chips decades">
-        {#each browse.decades as d (d.start)}<a class="chip edged on" href={href("decade", String(d.start))}>{W.decade(d.start)}</a>{/each}
+      <div class="way-in"><SectionTitle title={W.librarySections.Decades} href={href("decades")} /></div>
+      <div class="decades-rail">
+        {#each browse.decades as d (d.start)}
+          <a class="decade-stop" href={href("decade", String(d.start))}>
+            <span class="yr">{W.decade(d.start)}</span>
+            <span class="axis" aria-hidden="true"></span>
+          </a>
+        {/each}
       </div>
     {/if}
   {:else if v?.state === "failed" && !v.kinds.length}
@@ -137,7 +150,7 @@
     {@const t = v.layout.top}
     {@const c = t && top(v, t)}
     {#if v.kinds.length}
-      <div class="chips" id="search-kinds" use:revealTab={v.kind} role="tablist" aria-label={W.search}>
+      <div class="chips" id="search-kinds" use:revealTab={v.kind} use:underline={v.kind} role="tablist" aria-label={W.search}>
         <button class="chip" class:on={v.kind === null} role="tab" aria-selected={v.kind === null} data-kind="all" onclick={() => void pick(null)}>{W.searchAll}</button>
         {#each v.kinds as k (k)}<button class="chip" class:on={v.kind === k} role="tab" aria-selected={v.kind === k} data-kind={k} onclick={() => void pick(k)}>{kindNames[k]} <small class="roll">{#key `${v[k].length}${v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}`}<span in:rise out:lift>{v[k].length}{v.moreToLoad.includes(k) || v.loadingMore === k ? "+" : ""}</span>{/key}</small></button>{/each}
       </div>
@@ -147,7 +160,7 @@
       {#key v.kind ?? c?.href ?? c?.songKey}
         <div in:come out:go>
           {#if v.state === "nothing"}
-            <p class="empty"><Icon name="search" />{W.noResults}</p>
+            <Empty icon="search" title={W.noResults} />
           {:else if v.kind === null}
             {@const songs = items(v, "songs")}
             {#if t || songs.length}
@@ -455,8 +468,83 @@
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 12px;
   }
-  .decades {
-    flex-wrap: wrap;
+  .decades-rail {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 calc(-1 * var(--gutter));
+    padding: 4px var(--gutter) 8px;
+  }
+  .decades-rail::-webkit-scrollbar {
+    display: none;
+  }
+  .decade-stop {
+    position: relative;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 28px 4px 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .decade-stop:last-child {
+    padding-right: 0;
+  }
+  .decade-stop .yr {
+    padding-bottom: 8px;
+    font: 600 17px/20px var(--display);
+    color: var(--ink);
+    transition: color var(--fade-ms, 160ms) ease-out;
+  }
+  .decade-stop .axis {
+    position: relative;
+    height: 1px;
+    background: var(--hair);
+    margin-right: -28px;
+  }
+  .decade-stop:last-child .axis {
+    margin-right: 0;
+  }
+  .decade-stop .axis::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -3px;
+    width: 1px;
+    height: 7px;
+    background: color-mix(in srgb, var(--ink) 45%, transparent);
+    transition: background-color var(--fade-ms, 160ms) ease-out;
+  }
+  .decade-stop:hover .yr,
+  .decade-stop:active .yr {
+    color: var(--accent);
+  }
+  .decade-stop:hover .axis::before,
+  .decade-stop:active .axis::before {
+    width: 2px;
+    background: var(--accent);
+  }
+  /* The desktop's start page: each heading 8 px in with its arrow beside it, 10 px over what it heads. */
+  @media (min-width: 720px) {
+    .busy:not(.more) {
+      margin-bottom: -2px;
+    }
+    .way-in :global(.section-title),
+    .recent-head :global(.section-title) {
+      justify-content: flex-start;
+      gap: 14px;
+      padding: 28px 8px 10px;
+    }
+    .way-in :global(.section-title > span) {
+      flex: none;
+    }
+    :global(.reads + .way-in > .section-title),
+    :global(.reads + .recent-head > .section-title) {
+      padding-top: 0;
+    }
+    .decades-rail {
+      margin: 0;
+      padding-inline: 8px;
+    }
   }
   .recent-head {
     display: flex;

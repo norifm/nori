@@ -177,12 +177,12 @@ pub struct Known<Q> {
 
 impl<Q: Queue> Known<Q> {
     fn new(live: Q) -> Self {
-        let list = live.read(Playlist::clone);
+        let list = live.read(Playlist::to_play);
         Known { live, list }
     }
 
     fn take_edits(&mut self) {
-        self.list = self.live.read(Playlist::clone);
+        self.list = self.live.read(Playlist::to_play);
     }
 
     pub fn read<R>(&self, f: impl FnOnce(&Playlist) -> R) -> R {
@@ -223,6 +223,12 @@ struct Period {
     duration_us: i64,
     gain: f32,
     serial: u64,
+}
+
+impl Period {
+    fn after(periods: &[Period], serial: u64) -> Option<&Period> {
+        periods.iter().filter(|p| p.serial > serial).min_by_key(|p| p.serial)
+    }
 }
 
 /// A place in renderer time, and the start of the period it was taken in.
@@ -470,7 +476,7 @@ pub struct Player<S: Songs, T: Track, A: App, Q: Queue> {
     /// Repeat-one loops heard.
     pub loops: u32,
     /// Queue entries as last seen, to map indexes across edits.
-    seqs: Vec<u64>,
+    seqs: Arc<Vec<u64>>,
     /// Plugins' song-slot stages, made for each song read.
     song_stages: Vec<StageSpec>,
     /// What plugins make of the songs read, and made.
@@ -515,14 +521,14 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             on_serial: None,
             serials: 0,
             loops: 0,
-            seqs: Vec::new(),
+            seqs: Arc::default(),
             song_stages: Vec::new(),
             preparing: None,
             facts: Vec::new(),
             file_qualities: Vec::new(),
         };
         p.engine.follow_rate = true;
-        p.seqs = p.queue.read(|q| q.seqs().to_vec());
+        p.seqs = p.queue.read(|q| q.seqs().clone());
         p.sync_queue();
         p
     }
@@ -1148,7 +1154,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// no longer next is dropped.
     pub fn queue_changed(&mut self) {
         self.queue.take_edits();
-        let seqs = self.queue.read(|q| q.seqs().to_vec());
+        let seqs = self.queue.read(|q| q.seqs().clone());
         let old = std::mem::replace(&mut self.seqs, seqs);
         let edited = old != self.seqs;
         // Emptied (another server's profile taken up): nothing is left to play or to point at.
@@ -1384,7 +1390,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         let find = |s: StreamAt| match s {
             StreamAt::Serial(s) => periods.iter().find(|p| p.serial == s).map(placed),
             // A stream not handed out yet is the song after the one being read.
-            StreamAt::After(s) => periods.iter().filter(|p| p.serial > s).min_by_key(|p| p.serial).map(placed).or(after.map(|n| (n, i64::MAX))),
+            StreamAt::After(s) => Period::after(periods, s).map(placed).or(after.map(|n| (n, i64::MAX))),
         };
         self.tracker.at(self.engine.heard(), now, &find)
     }
@@ -1404,6 +1410,13 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             .iter()
             .find(|p| p.serial == serial)
             .map(|p| p.index)
+    }
+
+    /// The two queue entries in the audible transition, in playback order.
+    pub fn mix_entries(&self) -> Option<[usize; 2]> {
+        let from = self.mix_from()?;
+        let to = Period::after(&self.periods, self.heard().from?).map(|p| p.index).or_else(|| self.next_of(from))?;
+        Some([from, to])
     }
 
     /// Position of the outgoing side of the audible transition.

@@ -2,58 +2,22 @@
   // What this browser played, newest first, a page at a time as the list nears its end; and a way to
   // forget it (the core's `history_page`, `history_clear`).
   import { ask, read } from "../rpc";
-  import { library, reading } from "../state/library.svelte";
+  import { library } from "../state/library.svelte";
+  import { paged } from "../state/paged.svelte";
   import { href } from "../state/route.svelte";
-  import { ui } from "../state/ui.svelte";
   import type { Song } from "../state/types";
   import { W } from "../words";
+  import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
+  import ReadOn from "../ui/ReadOn.svelte";
   import SongList from "../ui/SongList.svelte";
 
   type Place = { startedMs: number; row: number };
-  let more = $state<Song[]>([]);
-  let next = $state<Place | null>(null);
-  let asking = false;
-  const page = reading("history", () => "history", async () => {
-    const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: null });
-    more = [];
-    next = p.next;
-    return p.songs ?? [];
+  const page = paged("history", () => "history", async (_, after?: Place) => {
+    const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: after ?? null });
+    return { rows: p.songs ?? [], next: p.next };
   });
-  // Another profile's pages read on go with it.
-  $effect.pre(() => {
-    void library.opened;
-    more = [];
-    next = null;
-    asking = false;
-  });
-  const songs = $derived([...(page.data ?? []), ...more]);
-
-  /** The page after those shown; dropped when another profile opened meanwhile. One that fails is said,
-   * and the list nearing its end again asks again. */
-  async function readOn() {
-    if (!next || asking) return;
-    asking = true;
-    const opened = library.opened;
-    try {
-      const p = await read<{ songs: Song[]; next: Place | null }>({ kind: "history", after: next });
-      if (opened !== library.opened) return;
-      more = [...more, ...(p.songs ?? [])];
-      next = p.next;
-    } catch (e) {
-      if (opened === library.opened) ui.say(W.pageFailed(e));
-    } finally {
-      if (opened === library.opened) asking = false;
-    }
-  }
-
-  let end = $state<HTMLElement>();
-  $effect(() => {
-    if (!end) return;
-    const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && void readOn(), { rootMargin: "800px" });
-    seen.observe(end);
-    return () => seen.disconnect();
-  });
+  const songs = $derived(page.rows ?? []);
 
   async function clear() {
     await ask("history_clear");
@@ -61,15 +25,15 @@
   }
 </script>
 
-<Page title={W.history} back sketch="Songs" ready={!!page.data} error={page.error}>
+<Page title={W.history} back sketch="Songs" ready={!!page.rows} error={page.error} again={page.again}>
   {#snippet head()}
     <span class="actions">
       <a class="text-action" href={href("stats")}>{W.listeningStats}</a>
       {#if songs.length}<button class="text-action" onclick={() => void clear()}>{W.clearHistory}</button>{/if}
     </span>
   {/snippet}
-  {#if songs.length}<SongList {songs} />{:else}<p class="empty">{W.nothingPlayed}</p>{/if}
-  <div bind:this={end}></div>
+  {#if songs.length}<SongList {songs} />{:else}<Empty icon="clock-rotate-right" title={W.none.History} line={W.noneLine.History} />{/if}
+  <ReadOn list={page} />
 </Page>
 
 <style>

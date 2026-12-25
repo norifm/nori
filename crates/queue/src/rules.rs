@@ -85,12 +85,17 @@ impl Session {
     /// A song failed to play: what to do (`nori_player::queue::on_error`). `bridge_ready`: the platform
     /// can hand a network failure to the offline bridge.
     pub fn error(&self, kind: PlaybackError, offload_refused: bool, bridge_ready: bool) -> OnError {
-        let bridge = self.settings.in_effect(|p| p.bridge_offline);
-        let has_next = self.playlist(|p| p.next().is_some());
+        // An unavailable stream is skipped here alone. Advancing locally would try songs
+        // the host hasn't reached or shared yet, or replace the jam with offline playback.
+        let (guest, has_next) = {
+            let q = self.queue.lock();
+            (q.follows_jam(), q.list.next().is_some())
+        };
+        let bridge = !guest && bridge_ready && self.settings.in_effect(|p| p.bridge_offline);
         let mut c = self.controls.lock();
         c.last_error = Some(kind);
         c.index_doubted |= matches!(kind, PlaybackError::Source | PlaybackError::MissingFile);
-        c.errors.failed(kind, offload_refused, bridge && bridge_ready, has_next)
+        c.errors.failed(kind, offload_refused, bridge, !guest && has_next)
     }
 
     /// The offline bridge took a network failure over: ends the error run.
@@ -118,7 +123,10 @@ impl Session {
     /// The offline bridge could not take a network failure: whether to skip it.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "queue_bridge_failed"))]
     pub fn bridge_failed(&self) -> bool {
-        let has_next = self.playlist(|p| p.next().is_some());
+        let has_next = {
+            let q = self.queue.lock();
+            !q.follows_jam() && q.list.next().is_some()
+        };
         self.controls.lock().errors.bridge_failed(has_next)
     }
 
@@ -352,6 +360,22 @@ mod tests {
         s.set(vec![ItemKey::own("r1"), ItemKey::own("r2"), ItemKey::own("r3")], Some(1), false, None);
         s.repeat(REPEAT_ALL);
         assert_eq!(s.lyrics_ahead(false).into_iter().map(|(_, id)| id.id).collect::<Vec<_>>(), ["r3", "r1"]);
+    }
+
+    #[test]
+    fn only_the_host_advances_a_jam_when_a_stream_fails() {
+        use nori_model::{OriginKind, PageOrigin};
+        let (_dir, s) = crate::playlist::tests::opened(|p| p.bridge_offline = true);
+        let songs = ids(&["one", "two", "two", "ext-three"]);
+        s.set(songs.clone(), Some(0), false, Some(PageOrigin::new(OriginKind::Jam, "")));
+        assert_eq!(s.error(PlaybackError::Source, false, true), OnError::Stop);
+        assert_eq!(s.error(PlaybackError::Network, false, true), OnError::Wait);
+        assert!(!s.bridge_failed());
+        // The same songs in a personal queue still follow the listener's error and offline settings.
+        s.set(songs, Some(0), false, None);
+        assert_eq!(s.error(PlaybackError::Source, false, true), OnError::Skip);
+        assert_eq!(s.error(PlaybackError::Network, false, true), OnError::Bridge);
+        assert!(s.bridge_failed());
     }
 
     #[test]

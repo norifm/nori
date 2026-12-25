@@ -86,6 +86,10 @@ fn value(col: &str) -> String {
         "artists" => "(SELECT group_concat(json_extract(value, '$.id') || char(31) || json_extract(value, '$.name'), char(30)) FROM json_each(o.json, '$.artists'))".to_string(),
         "release_types" => "(SELECT group_concat(value, char(30)) FROM json_each(o.json, '$.releaseTypes'))".to_string(),
         "moods" => "(SELECT group_concat(value, char(30)) FROM json_each(o.json, '$.moods'))".to_string(),
+        "release_date" | "original_release_date" => {
+            let part = |k: &str| j(&format!("{}.{k}", camel(col)));
+            format!("{}*10000 + coalesce({}, 0)*100 + coalesce({}, 0)", part("year"), part("month"), part("day"))
+        }
         _ => j(&camel(col)),
     }
 }

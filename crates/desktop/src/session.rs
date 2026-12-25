@@ -62,6 +62,8 @@ pub const ICON_SIDE: u32 = 96;
 
 /// Messages from other threads to the UI thread.
 pub enum Msg {
+    /// The network is back: the page that failed is read again.
+    NetworkBack,
     #[cfg(unix)]
     PickOutput(String),
     #[cfg(unix)]
@@ -71,7 +73,9 @@ pub enum Msg {
     Engine(Event),
     PlaylistPicture(u64, Option<Result<PlaylistPicture, nori_covers::PictureError>>),
     /// Session `id` opened on its own thread ([`Session::open`]), or why it did not.
-    Opened(u64, Box<Result<Session, String>>),
+    Opened(u64),
+    /// A settings chore ended: the sizes Settings shows are read again.
+    ChoreDone,
     /// The picture picked for profile `id`'s circle, as kept (`nori_covers::profile_picture_file_kept`).
     PicturePicked { id: String, picked: Result<String, nori_covers::PictureError> },
     Data(Req, Result<Data, String>),
@@ -81,6 +85,8 @@ pub enum Msg {
     /// A decoded cover, with page colours for large sizes.
     /// A cover's picture, or one standing in for it while it comes.
     Cover { key: CoverKey, image: Arc<Image>, colours: Option<Box<CoverColours>>, shown: Shown },
+    /// The cover could not be had.
+    NoCover(CoverKey),
     Search(SearchView),
     Lyrics(LyricsNow),
     Facts(Box<crate::settings::Facts>),
@@ -89,6 +95,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, nori_core::transport::NetError>),
     /// The songs found for the page of import `serial` from the given place on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, nori_core::transport::NetError>),
+    /// An import was made a playlist, or its songs added to one: what is said and changed, if anything.
+    ImportMade(u32, Result<Option<(String, PlaylistChange)>, nori_core::transport::NetError>),
     /// What syncing the imported playlist did (`Handle::playlist_import_update`).
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, nori_core::transport::NetError>),
     /// Imported playlists synced by themselves: the playlists, and the one shown, are read again.
@@ -101,8 +109,12 @@ pub enum Msg {
     Indexed(String),
     /// A playlist write the server took, and what to say: the playlists are read again.
     Playlist { text: String, change: PlaylistChange },
+    /// A radio station was added or deleted: the stations are read again.
+    Stations,
     /// A playlist that did not take the songs, and why.
     PlaylistRefused(nori_core::menus::PlaylistRefusal),
+    /// A playlist write that failed or was refused: the page shown may already show it, so it is read again.
+    PlaylistUnchanged(PlaylistChange),
     /// A note with a button, answered with [`nori_host::session::Handle::curve_answer`].
     Ask { text: String, action: String },
     /// A newer nori is out: a note whose button opens its release `page`.
@@ -148,16 +160,17 @@ pub enum Msg {
     Cast,
     /// The jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
+    /// This computer is to be asked, once after the update that made devices pair (`Client::moved_notice`).
+    Moved,
     /// The first run's preview covers, decoded (`setup::decode_covers`).
     SetupCovers(Vec<Vec<u8>>),
     /// A plugin picked on the welcome installed and on, or not.
     WelcomeInstalled { plugin: String, on: bool },
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// The jam this guest is in ended (its host's name, if seen).
     JamEnded(Option<String>),
+    JamCalled(nori_core::remote::JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// A heart changed, here or on another device.
@@ -166,6 +179,8 @@ pub enum Msg {
     Working,
     /// The profile in use keeps another picture of its account.
     Pictured,
+    /// The playing device's own equalizer changed (crate::onboard).
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What plugins override of the settings changed.
     Overridden,
     /// The profile's rules came after it opened.
@@ -177,8 +192,10 @@ pub enum Msg {
     Identities(Vec<nori_core::providers::Identity>),
     /// The account acts as another of them now, or why not.
     IdentityChosen(Result<(), String>),
-    /// A link to a song from the server, to copy; None when it made none.
+    /// The share sheet's link, to copy; None when none was made.
     Shared(Option<String>),
+    /// Where a nori link nori was opened with leads (`Client::shared_at`).
+    SharedAt(nori_core::share::SharedAt),
     Choices(u64, Result<Picker, nori_core::transport::NetError>),
     /// A queue another device or app left on the server, worth offering here, or none.
     Offer(Option<nori_core::library::QueueOffer>),
@@ -221,6 +238,20 @@ pub enum Msg {
     Restored(Result<Box<nori_core::backup::Restored>, nori_host::desktop::BackupFailure>),
     /// A later launch named this server on its command line.
     ServerGiven(nori_host::GivenServer),
+    /// nori was opened with this pairing code, jam invitation or link to a song, album or playlist: a
+    /// link clicked outside it.
+    LinkGiven(String),
+    /// Sync changed the saved profiles, which the settings now keep.
+    ProfilesSynced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands or the pairing changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// Install on Your devices is done.
+    NeededInstalled,
+    /// A sign-in here was to another account than the profile syncs with, named when known, and was
+    /// signed out.
+    OtherAccount(Option<String>),
     /// A message from the session with this id; dropped once another session is open.
     From(u64, Box<Msg>),
 }
@@ -341,7 +372,7 @@ impl Session {
     /// unreachable server still opens. `mpris`: the process's media controls, driven by this session
     /// while it is open. `output`: where it plays; None for the device the settings keep. Run off the
     /// window's thread: a damaged database is repaired as it opens.
-    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64) -> Result<Session, String> {
+    pub fn open(root: &nori_host::desktop::Root, profile: SavedServer, tx: Tx, mpris: Option<Arc<nori_mpris::Mpris>>, output: Option<nori_host::desktop::Output>, id: u64, sync: Arc<nori_core::sync::Syncing>) -> Result<Session, String> {
         let to = tx.clone();
         let out = Arc::new(move |s: Said| to.send(Msg::From(id, Box::new(worded(s)))));
         let settings = &root.app.settings;
@@ -353,7 +384,8 @@ impl Session {
             covers: Some(nori_covers::Config { memory_bytes: 0, kept_dir: Some(root.data().join("download-covers")), ..nori_covers::Config::new(root.data().join("covers")) }),
             offline: false,
             mpris,
-            kind: DeviceKind::Desktop,
+            device: nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: DeviceKind::Desktop },
+            sync: Some(sync),
             out,
         };
         let host = nori_host::desktop::open(o)?;
@@ -471,7 +503,10 @@ impl Session {
     pub fn cover(&self, key: CoverKey, px: u32, colours: bool) -> Option<Ticket> {
         let send = self.sender();
         self.host.cover(key.id.clone(), px, colours, move |image, colours, shown| {
-            if let Ok(image) = image { send(Msg::Cover { key: key.clone(), image, colours, shown }); }
+            send(match image {
+                Ok(image) => Msg::Cover { key: key.clone(), image, colours, shown },
+                Err(_) => Msg::NoCover(key.clone()),
+            });
         })
     }
 
@@ -480,10 +515,27 @@ impl Session {
         self.host.remote()
     }
 
-    /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
-    pub fn jam_open(&self) {
+    /// Asks whether the notice after the update that made devices pair is owed; [`Msg::Moved`] says it is.
+    pub fn moved_notice(&self) {
+        let (client, send) = (self.client.clone(), self.sender());
+        nori_host::spawn("nori-moved", move || {
+            if client.moved_notice() {
+                send(Msg::Moved);
+            }
+        });
+    }
+
+    /// Starts hosting a jam with the start sheet's `choice`; [`Msg::Jam`] says whether it opened.
+    pub fn jam_open(&self, choice: crate::jam::Choice) {
         let (Some(r), send) = (self.remote(), self.sender()) else { return };
-        nori_host::spawn("nori-jam", move || send(Msg::Jam(block_on(r.jam_open()).map(drop))));
+        nori_host::spawn("nori-jam", move || {
+            let opened = block_on(r.clone().jam_open());
+            // Nobody has the invite before it shows: the settings are in place before anyone can join.
+            if matches!(opened, Ok(Some(_))) {
+                choice.apply(&r);
+            }
+            send(Msg::Jam(opened.map(drop)))
+        });
     }
 
     pub fn playlist_choices(&self, serial: u64, input: PlaylistInput) {
@@ -515,7 +567,7 @@ impl Session {
     /// Gathers [`Facts`](crate::settings::Facts) on a worker (asks the server for music folders).
     pub fn facts(&self) {
         let (core, client, store, db, send) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.sender());
-        let cover_bytes = self.covers.as_ref().and_then(|l| l.disk()).map_or(0, |d| d.bytes());
+        let cover_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
         nori_host::spawn("nori-facts", move || {
             let index = core.index_size().unwrap_or_default();
             // Every profile's: they share this computer's download folder.
@@ -523,11 +575,7 @@ impl Session {
             let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
             let profiles: Vec<(String, u64)> =
                 listed.into_iter().map(|p| { let b = store.as_ref().map_or(0, |s| s.download_bytes_of(&p.files)); (p.profile, b) }).collect();
-            let folders = match block_on(client.read_now(Read::MusicFolders)) {
-                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
-                _ => Vec::new(),
-            };
-            send(Msg::Facts(Box::new(crate::settings::Facts {
+            let facts = crate::settings::Facts {
                 indexed: (index.songs, index.albums, index.artists),
                 stream_bytes: store.as_ref().map_or(0, |s| s.cache_bytes()),
                 cover_bytes,
@@ -536,15 +584,24 @@ impl Session {
                 all_download_songs,
                 download_profiles: profiles,
                 database_bytes: std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0),
-                folders,
+                folders: Vec::new(),
+                asked: false,
                 devices: CpalOutput::devices(),
                 device: own::text(&core.session.settings, own::DEVICE).unwrap_or_default(),
                 syncing: false,
-                sync: None,
+                library_progress: None,
                 unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
                 rules: core.rules(),
                 folded: Vec::new(),
-            })));
+                sync: Default::default(),
+            };
+            // What this computer knows shows at once; the server's folders once it answers.
+            send(Msg::Facts(Box::new(facts.clone())));
+            let folders = match block_on(client.read_now(Read::MusicFolders)) {
+                Ok(Page::Folders { v }) => v.into_iter().map(|f| (f.name, f.id)).collect(),
+                _ => Vec::new(),
+            };
+            send(Msg::Facts(Box::new(crate::settings::Facts { folders, asked: true, ..facts })));
         });
     }
 }
@@ -570,11 +627,14 @@ fn worded(s: Said) -> Msg {
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| net_error(&e))),
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::JamEnded(host),
+        Said::JamCalled(call) => Msg::JamCalled(call),
         Said::Volume(v) => Msg::Volume(v),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Working,
         Said::Pictured => Msg::Pictured,
+        Said::NetworkBack => Msg::NetworkBack,
         Said::Overridden => Msg::Overridden,
+        Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
         Said::Syncing => Msg::Syncing,
@@ -585,12 +645,15 @@ fn worded(s: Said) -> Msg {
         },
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        // No computer says its network is metered: what comes instead only draws the downloads again.
+        Said::DownloadMobile(_) => Msg::Working,
         Said::Curve(n) => {
             let (text, action) = crate::words::curve_notice(&n);
             Msg::Ask { text, action: action.into() }
         }
         Said::Note(n) => match n {
             Note::Queued { next, songs: n } => note(crate::words::queued(next, n as u64), false),
+            Note::Asked(song) => note(tr("Asked the host for “{song}”").replace("{song}", &song), false),
             Note::NothingToPlay => note(tr("Nothing to play").into(), false),
             Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
             Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),

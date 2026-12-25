@@ -1,7 +1,8 @@
 <script lang="ts">
   // Songs as rows on the page's paper, under their columns' heads as the desktop's: a click plays them from
-  // there, as the page's list (`kind`, `id`); each has its menu (`extra`: the page's own entries).
-  // `numbered` shows track numbers instead of covers (an album's); `rows` the positions shown (a disc's);
+  // there, as the page's list (`kind`, `id`, `source`); each has its menu (`extra`: the page's own entries).
+  // `numbered` shows track numbers instead of covers (an album's); `rows` the positions shown (a disc's), `lines`
+  // what stands beside each one's title (the core's: nothing for the album's own artist);
   // `shown` only the first few, with Show all under them; `moved`, each row's handle drags it to another
   // place (a playlist's); `one`, a click plays that song alone (a search's results). Each seal is the core's,
   // asked again once the marks move elsewhere (`sealed`).
@@ -15,6 +16,7 @@
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import { Near } from "./near.svelte";
   import PlayingBars from "./PlayingBars.svelte";
   import { sortable } from "./sortable";
 
@@ -22,14 +24,16 @@
     songs,
     kind = "",
     id = "",
+    source,
     numbered = false,
     rows,
+    lines,
     shown,
     moved,
     one = false,
     libraryOnly = false,
     extra = () => [],
-  }: { songs: Song[]; kind?: string; id?: string; numbered?: boolean; rows?: number[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
+  }: { songs: Song[]; kind?: string; id?: string; source?: string | null; numbered?: boolean; rows?: number[]; lines?: string[]; shown?: number; moved?: (from: number, to: number) => unknown; one?: boolean; libraryOnly?: boolean; extra?: (s: Song, i: number) => Item[] | Promise<Item[]> } = $props();
   const playingKey = $derived(player.song?.key);
   let all = $state(false);
   const at = $derived(rows ?? songs.map((_, i) => i));
@@ -37,8 +41,9 @@
   /** Song `s` with its seal as shown, for its menu. */
   const shownAs = (s: Song) => ({ ...s, starred: seal(s) });
   const drawn = $derived(all || shown === undefined ? at : at.slice(0, shown));
+  const near = new Near(() => drawn.length, "li:not(.gap)");
   /** What a click on row `i` of `list` does, and its menu's Play: the list as it was when the menu opened. */
-  const play = (i: number, list = songs) => (one ? player.play([list[i]], 0, false, kind, id) : player.play(list, i, false, kind, id));
+  const play = (i: number, list = songs) => (one ? player.play([list[i]], 0, false, kind, id, source) : player.play(list, i, false, kind, id, source));
   const menu = (e: MouseEvent, s: Song, i: number) => {
     e.preventDefault();
     const list = songs;
@@ -48,7 +53,7 @@
    * f seals it or not. */
   const keysOf = (s: Song, i: number) => ({
     play: () => play(i),
-    shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id),
+    shuffle: one ? undefined : () => player.play(songs, 0, true, kind, id, source),
     queue: (next: boolean) => player.enqueue([s], next),
     star: () => library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on: !seal(s) }).then(() => player.refresh()),
   });
@@ -57,14 +62,16 @@
 {#if ui.wide && !numbered && !one}
   <div class="heads" aria-hidden="true">
     <span class="cols"><span></span><span>{W.songHeads.song}</span><span>{W.songHeads.artist}</span><span>{W.songHeads.album}</span></span>
-    <span class="seal"></span><span class="len">{W.songHeads.time}</span><span class="room"></span>{#if moved}<span class="room"></span>{/if}
+    <span class="seal"></span><span class="len">{W.songHeads.time}</span><span class="room dots"></span>{#if moved}<span class="room"></span>{/if}
   </div>
 {/if}
-<ol class="songs" class:numbered use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page" }}>
-  {#each drawn as i (`${i}:${songs[i].id}`)}
+<ol class="songs" class:numbered class:bare={lines?.every((l) => !l)} use:near.watch use:sortable={{ moved: (from, to) => moved?.(from, to), edgeScroll: "page", long: () => (near.long ? { first: 0, count: drawn.length } : null), hold: (at) => near.hold(at) }}>
+  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : `${drawn[p.at]}:${songs[drawn[p.at]].id}`)}
+    {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+    {@const i = drawn[p.at]}
     {@const s = songs[i]}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} use:keyed={keysOf(s, i)}>
+    <li inert={libraryOnly && !!s.isExternal} oncontextmenu={(e) => menu(e, s, i)} class:now={s.key === playingKey} data-row={moved ? "" : undefined} data-at={i} data-piece={p.at} aria-setsize={near.long ? drawn.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined} use:keyed={keysOf(s, i)}>
       <button class="play" onclick={() => void play(i)}>
         {#if numbered}
           <span class="n">{#if s.key === playingKey}<span class="now-bars"><PlayingBars moving={player.advancing} w={14} h={13} /></span>{:else}{s.track || i + 1}{/if}</span>
@@ -72,7 +79,7 @@
           <span class="art"><Cover src={s.cover} radius="var(--row-art)" mark={sources.mark(s)} /></span>
         {/if}
         <span class="title clip">{#if one && s.isExternal && !s.artist}<Icon name="cloud-download" inline />{/if}{s.title}</span>
-        <span class="artist clip">{#if one && s.isExternal && s.artist}<Icon name="cloud-download" inline />{/if}{s.artist}</span>
+        {#if !lines || lines[p.at]}<span class="artist clip">{#if one && s.isExternal && s.artist}<Icon name="cloud-download" inline />{/if}{lines?.[p.at] ?? s.artist}</span>{/if}
         {#if !numbered}<span class="album clip">{s.album}</span>{/if}
       </button>
       <span class="seal">{#if seal(s)}<span class="starred" aria-label={W.favorite}><Icon name="sealed" /></span>{/if}</span>
@@ -88,6 +95,7 @@
         }}><Icon name="menu" /></button>
       {/if}
     </li>
+    {/if}
   {/each}
 </ol>
 {#if drawn.length < at.length}<button class="text-action all" onclick={() => (all = true)}>{W.showAll}</button>{/if}
@@ -110,7 +118,7 @@
     padding-right: 8px;
     border-radius: 10px;
   }
-  li:hover {
+  li:not(.gap):hover {
     background: var(--hover);
   }
   li:has(> .play:active) {
@@ -261,10 +269,17 @@
     .heads .len {
       font-size: 12px;
     }
+    /* An album's keep to the page's column, as its head does. */
+    .numbered {
+      margin: 0;
+    }
     .numbered .play {
       grid-template-columns: 24px 2fr 1fr;
       min-height: 44px;
       padding-block: 0;
+    }
+    .bare .play {
+      grid-template-columns: 24px 1fr;
     }
     .n {
       justify-content: flex-end;
@@ -285,6 +300,26 @@
       height: 32px;
     }
   }
+  /* With a pointer the time stands at the row's end, and the menu's dots in its place under the pointer. */
+  @media (min-width: 720px) and (hover: hover) {
+    .dots {
+      display: none;
+    }
+    .more {
+      position: absolute;
+      right: 6px;
+    }
+    li:has(.handle) .more {
+      right: 46px;
+    }
+    .len {
+      transition: opacity 120ms;
+    }
+    li:hover .len,
+    li:has(.more:focus-visible) .len {
+      opacity: 0;
+    }
+  }
   @media (max-width: 719px) {
     .songs {
       --row-art: var(--r-cover);
@@ -294,8 +329,13 @@
       row-gap: 1px;
       padding-left: 8px;
     }
+    /* A title alone takes the height of two lines, and stands level with its number. */
     .numbered .play {
       grid-template-columns: 30px 1fr;
+      min-height: 58px;
+    }
+    .title:last-child {
+      grid-row: span 2;
     }
     .art,
     .n {

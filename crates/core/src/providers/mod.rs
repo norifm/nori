@@ -9,6 +9,7 @@ mod plugin;
 #[cfg(feature = "plugins")]
 mod plugged;
 pub(crate) mod hosted;
+pub use hosted::FAVORITES_PAGE;
 mod group;
 pub mod local;
 pub mod flow;
@@ -22,11 +23,14 @@ pub(crate) mod harness;
 use std::sync::Arc;
 
 pub use subsonic::login_check;
+pub(crate) use subsonic::rows::RowEdit;
 
 use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{ProfilePlace, SavedServer, ServerKind, ServerList};
+pub use nori_sync::SignInCopy;
+pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
@@ -220,6 +224,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// The signed-in account's stable identifier, the same on every device; None while signed out, or
+    /// when the source names none.
+    async fn account_id(&self, _client: &Client) -> Option<String> {
+        None
+    }
+
     /// Those the signed-in account may act as ([`ProviderInfo::identities`]), the account's own first.
     async fn identities(&self, _client: &Client) -> NetResult<Vec<Identity>> {
         Ok(Vec::new())
@@ -237,7 +247,22 @@ pub enum LibraryState {
     /// Still reading its files: what it lists may change before it is done.
     Scanning,
     /// A summary that changes when songs come, go or move.
-    At(String),
+    At {
+        /// What it holds: its songs counted, and the newest album.
+        holds: String,
+        /// When its server last looked through its files, which it may do every hour and find nothing new.
+        scanned: String,
+    },
+}
+
+impl LibraryState {
+    /// As kept of the index's last sync: [`SYNCED_STATE`].
+    fn text(&self) -> Option<String> {
+        match self {
+            LibraryState::Scanning => None,
+            LibraryState::At { holds, scanned } => Some(format!("{holds}\n{scanned}")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,10 +270,29 @@ enum Scan {
     All,
     Files,
     Changed,
+    /// The sources found changed ([`Client::library_changed`]), and those whose index was never filled.
+    Due,
+    /// On mobile data: files, and the servers never synced that are small enough ([`FIRST_ON_MOBILE`]).
+    Metered,
 }
+
+/// How long an index stays as it is when only its server's scan moved: retagged files change neither the
+/// count nor the newest album, and a server that scans every hour would have its whole library read each time.
+const RESCANNED_KEPT_MS: i64 = 24 * 3_600_000;
+/// When the index was last filled whole, in Unix ms.
+const SYNCED_AT: &str = "index.synced_at";
 
 /// The [`LibraryState`] read before the index's last full sync.
 const SYNCED_STATE: &str = "index.synced_state";
+/// The music folders the index's last full sync read, as the profile names them; none for all of them.
+const SYNCED_FOLDERS: &str = "index.synced_folders";
+/// Whether the source lists the albums the index held after its last full sync ([`Client::lists_as_indexed`]):
+/// not every server gives its whole library to one.
+const SYNCED_ALBUMS: &str = "index.synced_albums";
+/// Whether the index holds the albums' release dates: one filled before it kept them does not.
+const SYNCED_DATES: &str = "index.synced_dates";
+/// The most songs a first sync reads on mobile data: about 2 MB, compressed.
+const FIRST_ON_MOBILE: u32 = 20_000;
 /// When a source's [`LibraryState`] was last read for [`Client::sync_due`], in Unix ms.
 const STATE_CHECKED: &str = "index.state_checked_ms";
 /// How often a source is asked whether its library changed, unless a song failed from it.
@@ -258,6 +302,8 @@ const STATE_CHECK_EVERY_MS: i64 = 60 * 60 * 1000;
 pub enum Answer {
     /// Its page, kept in memory for the session.
     Page(Box<Page>),
+    /// A complete page the provider can validate on the next visit.
+    Versioned(Box<Page>, u64),
     /// Its answer as it came, kept on disk and parsed again on every read ([`Provider::parse`]), so a
     /// page reads as the current parser makes it.
     Raw(Vec<u8>),
@@ -269,8 +315,15 @@ pub trait ResolveStream: Send + Sync {
     /// The URL to open `address` at; None when `address` is a URL already.
     fn resolve(&self, address: &str) -> Option<NetResult<String>>;
 
-    /// The URL `address` resolved to was refused: the next open resolves it anew.
-    fn refused(&self, address: &str);
+    /// The URL `address` resolved to was refused: the next open resolves it anew. True when another way
+    /// to the song is left to resolve at once (a jam guest's next source), so the refusal is not the
+    /// song's.
+    fn refused(&self, address: &str) -> bool;
+
+    /// A temporary connection failure. Switch only if a different route is ready.
+    fn unavailable(&self, _address: &str) -> bool {
+        false
+    }
 
     /// Live stream `address` as one endless body, read on the reading thread; None when `address` is no
     /// live stream of the provider's.
@@ -314,6 +367,8 @@ pub struct ProviderInfo {
     /// What the signed-in account may act as besides itself ([`Client::identities`]); None when it is
     /// only itself.
     pub identities: Option<IdentityKind>,
+    /// Whether the account's sign-in may go to the group's other devices (profile sync).
+    pub sign_in_copy: SignInCopy,
 }
 
 /// What a signed-in account may act as besides itself.
@@ -524,13 +579,11 @@ fn field_set(what: FormField, profile: &SavedServer) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum Platform {
-    /// Android: it tells a metered network from others.
+    /// Android and iPhone: they tell a metered network from others.
     Phone,
     /// The desktop and terminal clients: every network is the same to them (their transport's
     /// `network` is always unmetered).
     Computer,
-    /// The iPod touch, which has only Wi-Fi.
-    Ipod,
 }
 
 impl Platform {
@@ -706,6 +759,21 @@ impl Kinds {
         *self.files.write() = Some(files);
     }
 
+    /// How a jam's guest gets the songs of plugin `id`'s provider, as its manifest declares;
+    /// [`GuestStreams::SameNetwork`] for a plugin not installed here.
+    pub fn guest_streams(&self, id: &str) -> GuestStreams {
+        #[cfg(feature = "plugins")]
+        if let Some(i) = self.plugins.iter().flat_map(|p| p.installed()).find(|i| i.manifest.id == id) {
+            return match i.manifest.guest_streams {
+                nori_plugins::GuestStreams::SameNetwork => GuestStreams::SameNetwork,
+                nori_plugins::GuestStreams::HostAddress => GuestStreams::HostAddress,
+                nori_plugins::GuestStreams::GuestLookup => GuestStreams::GuestLookup,
+            };
+        }
+        let _ = id;
+        GuestStreams::SameNetwork
+    }
+
     /// The enabled plugins' lyrics services; none without plugins.
     pub(crate) fn lyrics_services(&self) -> Vec<Arc<dyn nori_lyrics::race::PluginLyrics>> {
         #[cfg(feature = "plugins")]
@@ -795,6 +863,47 @@ impl Kinds {
         self.or_subsonic(&profile.kind).rules(&profile, guest)
     }
 
+    /// Installs `needed` (`nori_sync::Syncing::needed_plugins`), each from the repo it came from on the
+    /// other device, that repo added here first when missing, and only a version signed by the same key
+    /// once one was; the ids installed. One installed from a file there, or in no repo here, is passed
+    /// over.
+    pub async fn install_needed(&self, needed: Vec<nori_sync::NeededPlugin>) -> Vec<String> {
+        #[cfg(feature = "plugins")]
+        if let Some(p) = &self.plugins {
+            let repos: Vec<String> = p.repos().into_iter().map(|r| r.url).collect();
+            for repo in needed.iter().filter_map(|n| n.repo.as_ref()).filter(|r| !repos.contains(r)) {
+                p.add_repo(repo.clone()).await;
+            }
+            let offers = p.offers().await.offers;
+            let mut installed = Vec::new();
+            for n in &needed {
+                let Some(version) = needed_version(&offers, n) else {
+                    crate::alog::info(&format!("sync: plugin {} is in no repo here", n.id));
+                    continue;
+                };
+                match p.install_version(version.clone()).await {
+                    Ok(id) => installed.push(id),
+                    Err(e) => crate::alog::info(&format!("sync: plugin {}: {e}", n.id)),
+                }
+            }
+            return installed;
+        }
+        let _ = needed;
+        Vec::new()
+    }
+
+    /// What this device, a `kind`, brings to profile sync: the profiles it plays, the kinds whose sign-in
+    /// its provider lets go to another device, and the plugins installed here.
+    pub fn sync_here(&self, kind: nori_remote::wire::DeviceKind) -> nori_sync::Here {
+        let copied = self.kinds().iter().filter_map(|k| self.provider(k)).map(|p| p.info()).filter(|i| i.sign_in_copy == SignInCopy::Copied).map(|i| i.kind.id().to_string()).collect();
+        #[cfg(feature = "plugins")]
+        if let Some(p) = &self.plugins {
+            let plugins = p.installed().into_iter().map(|i| nori_sync::NeededPlugin { id: i.manifest.id.clone(), repo: i.repo, key: i.key }).collect();
+            return nori_sync::Here { kind, plays: nori_sync::Plays::ServersAndPlugins, copied, plugins };
+        }
+        nori_sync::Here { kind, plays: nori_sync::Plays::Servers, copied, plugins: Vec::new() }
+    }
+
     /// What saved `profile` waits for before it opens here; None for one that opens. A LAN jam's guest
     /// profile opens through its host, whatever its kind.
     pub fn waits(&self, profile: SavedServer) -> Option<ProfileWait> {
@@ -868,26 +977,34 @@ fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer)
     if let Some(saved) = list.servers.iter().find(|s| s.id == profile.id) {
         return over_saved(info, saved, profile);
     }
-    let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
     let same = |s: &&SavedServer| {
         s.kind == profile.kind && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
     };
     match list.servers.iter().find(same) {
         Some(saved) => {
             let name = if profile.name.trim().is_empty() { saved.name.clone() } else { profile.name.clone() };
-            SavedServer { name, ..over_saved(info, saved, profile) }
+            SavedServer { name, own_address: saved.own_address, ..over_saved(info, saved, profile) }
         }
         None => profile,
     }
 }
 
+/// An address as two forms may write it.
+fn address(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
 /// pages may have changed it while the form was open: its id (and so its library and downloads), music
 /// folders, bitrate cap, icon and the picture the user picked, account (its user, when the form does not
-/// ask it, and picture), and scrobbling.
+/// ask it, and picture), scrobbling, Sync this profile, and whether its address is this device's own, unless
+/// the form gives it another one.
 fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
+    let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
     SavedServer {
         id: saved.id.clone(),
+        sync_off: saved.sync_off,
+        own_address: if moved { form.own_address } else { saved.own_address },
         user: if info.asks(FormField::User) { form.user } else { saved.user.clone() },
         music_folder_ids: saved.music_folder_ids.clone(),
         alt_max_bit_rate: saved.alt_max_bit_rate,
@@ -906,28 +1023,28 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &crate::settings_store::Settings, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
     let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
     let profile = kinds.check_profile(transport, draft).await?;
-    let mut prefs = settings.current().unwrap_or_default();
-    let profile = crate::settings::checked_profile_looks(prefs.servers.clone(), profile);
-    if how == crate::settings::SignIn::Added {
-        prefs = profile_activated(prefs, profile.clone());
-    } else {
-        let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-        let list = crate::settings::servers_signed_in(list, profile.clone(), how);
-        (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    }
-    let kept = prefs.servers.iter().find(|s| s.id == profile.id).cloned().unwrap_or(profile);
-    settings.put(prefs);
-    Ok(kept)
+    let kept = settings.update(|prefs| {
+        let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
+        save_login(prefs, checked.clone(), how);
+        checked
+    });
+    Ok(kept.unwrap_or(profile))
 }
 
 /// `prefs` with `profile` the active profile, in place of the saved one with its id or added
 /// ([`crate::settings::servers_activated`]). A jam's guest profile lasts only while it is the one open.
 pub fn profile_activated(mut prefs: crate::settings::StoredPrefs, profile: SavedServer) -> crate::settings::StoredPrefs {
-    prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
-    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
-    let list = crate::settings::servers_activated(list, profile);
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
+    save_login(&mut prefs, profile, crate::settings::SignIn::Added);
     prefs
+}
+
+fn save_login(prefs: &mut crate::settings::StoredPrefs, profile: SavedServer, how: crate::settings::SignIn) {
+    if how == crate::settings::SignIn::Added {
+        prefs.servers.retain(|s| s.id == profile.id || !nori_remote::is_guest_key(&s.api_key));
+    }
+    let list = ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: std::mem::take(&mut prefs.active_server_id) };
+    let list = crate::settings::servers_signed_in(list, profile, how);
+    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
 }
 
 /// Whether saved profile `id` can join a group: it is a profile, not a group nor a jam's guest.
@@ -1065,15 +1182,34 @@ pub(crate) fn resolved_song(scheme: &str, address: &str) -> Option<(u32, String)
 pub(crate) struct Installed {
     pub(crate) kind: ServerKind,
     pub(crate) provider: Arc<dyn Provider>,
+    /// A jam guest's: its host's provider, not `kind`'s.
+    pub(crate) hosted: bool,
 }
 
 impl Default for Installed {
     fn default() -> Self {
-        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic::default()) }
+        Installed { kind: ServerKind::Subsonic, provider: Arc::new(subsonic::Subsonic::default()), hosted: false }
     }
 }
 
 impl Core {
+    /// Whether the offline index was filled whole from a source that says what state its library is in.
+    pub(crate) fn index_synced(&self) -> bool {
+        self.kv_get(SYNCED_STATE).is_some()
+    }
+
+    /// Whether the offline index holds the whole library: every source's, filled once at least.
+    pub(crate) fn index_whole(&self) -> bool {
+        let filled = |c: &Core| c.rules().indexed && c.index_synced();
+        let others = self.others();
+        (self.is_group() || filled(self)) && others.iter().all(|(_, c)| filled(&c.core)) && !(self.is_group() && others.is_empty())
+    }
+
+    /// Whether the offline index holds the albums' release dates.
+    pub(crate) fn index_dated(&self) -> bool {
+        self.kv_get(SYNCED_DATES).is_some()
+    }
+
     /// What every cover address of this core's source starts with, the cover's id and size appended
     /// ([`crate::covers::cover_rules`]); None when the core makes each one ([`Core::cover_address`]).
     pub(crate) fn cover_prefix(&self) -> Option<String> {
@@ -1094,13 +1230,23 @@ impl Core {
 
     /// Makes `provider` the profile's, for `kind`.
     pub(crate) fn install(&self, kind: ServerKind, provider: Arc<dyn Provider>) {
-        *self.provider.write() = Installed { kind, provider };
+        *self.provider.write() = Installed { kind, provider, hosted: false };
+    }
+
+    pub(crate) fn owns_local_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && !provider.hosted
+    }
+
+    pub(crate) fn paired_files(&self) -> bool {
+        let provider = self.provider.read();
+        provider.kind == ServerKind::Local && provider.hosted && !self.rules.read().asks
     }
 
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
-    /// resolved) lasts as long as the profile. A LAN jam host's answering for `kind` is not it.
+    /// resolved) lasts as long as the profile. A jam host's answering for `kind` is not it.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
-        let installed = self.provider.read().kind == kind && self.lan_jam.read().is_none();
+        let installed = self.provider.read().kind == kind && !self.provider.read().hosted;
         if !installed {
             let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
             self.install(kind, p);
@@ -1109,28 +1255,47 @@ impl Core {
     }
 }
 
+/// What a profile's library waits for ([`Core::library_waits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum LibraryWait {
+    /// The device whose files it reads, which offers them no more.
+    Owner,
+    /// The jam's host, or an admin, to let this guest in.
+    Host,
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
-    /// Points the core at saved `profile` through its kind's provider; a LAN jam's guest profile, of
+    /// Points the core at saved `profile` through its kind's provider; a jam's guest profile, of
     /// whatever kind, through its host ([`hosted::HostedProvider`]). Clears the library when the profile
     /// now names another server, user or kind.
     pub fn configure_profile(&self, profile: SavedServer) -> nori_model::Result<()> {
-        let provider = match nori_remote::lan::guest_secret(&profile.api_key) {
-            Some(secret) => {
-                *self.lan_jam.write() = Some((profile.url.clone(), secret.to_string()));
-                let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone() });
-                *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone() };
-                provider
-            }
-            None => {
-                // Installed while the jam's credential still says whether the host's provider is in.
-                let provider = self.install_kind(profile.kind.clone())?;
-                *self.lan_jam.write() = None;
-                provider
-            }
+        let lan = nori_remote::lan::guest_secret(&profile.api_key).map(str::to_string);
+        let room = nori_remote::is_guest_key(&profile.api_key) && matches!(nori_remote::parse_invite(&profile.url), Some(nori_remote::Invite::Sync { .. }));
+        let files = profile.kind == ServerKind::Local && nori_sync::imported_files(&self.session.settings, &profile.id);
+        let provider = if lan.is_some() || room || files {
+            *self.lan_jam.write() = lan.map(|secret| (profile.url.clone(), secret));
+            let provider: Arc<dyn Provider> = Arc::new(hosted::HostedProvider { kind: profile.kind.clone(), files, cover_scope: nori_remote::new_id(), likes: Default::default() });
+            *self.provider.write() = Installed { kind: profile.kind.clone(), provider: provider.clone(), hosted: true };
+            provider
+        } else {
+            let provider = self.install_kind(profile.kind.clone())?;
+            *self.lan_jam.write() = None;
+            provider
         };
         provider.configure(self, &profile)?;
         self.load_favorites_here()
+    }
+
+    /// What the open profile's library waits for, if anything. Its pages say so and read nothing until then.
+    pub fn library_waits(&self) -> Option<LibraryWait> {
+        let remote = self.remote.lock().upgrade();
+        if self.paired_files() {
+            // The same announcements as a read goes by, without a network probe.
+            return (!remote.is_some_and(|r| r.library_available(&None))).then_some(LibraryWait::Owner);
+        }
+        remote.is_some_and(|r| r.outside()).then_some(LibraryWait::Host)
     }
 
     /// What the profile plays from.
@@ -1193,6 +1358,42 @@ impl Client {
         self.resolvers()
     }
 
+    async fn sync_due_now(&self, asked: bool) -> bool {
+        if self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let rescans = self.core.any_rescans();
+        if rescans && !asked {
+            return true;
+        }
+        let network = self.transport.network();
+        if !asked && network == crate::transport::Network::Offline {
+            return false;
+        }
+        let metered = !asked && network == crate::transport::Network::Metered;
+        let now = self.core.session.index_doubted() || asked;
+        let others = self.core.others();
+        let own = std::iter::once(self).filter(|_| !self.core.is_group());
+        let indexed: Vec<&Client> = own.chain(others.iter().map(|(_, c)| &**c)).filter(|c| c.core.rules().indexed).collect();
+        // On mobile data only a first sync, of no more songs than [`FIRST_ON_MOBILE`]: until it ran, every
+        // page waits for the server.
+        let asks = indexed.iter().filter(|c| !metered || !c.core.index_synced()).map(|c| async move {
+            let changed = c.library_changed(now).await;
+            (changed, !changed || !metered || c.first_sync_is_small().await)
+        });
+        let answers = futures_util::future::join_all(asks).await;
+        let changed = answers.iter().any(|(changed, _)| *changed) && answers.iter().all(|(_, small)| *small);
+        if !changed && !metered {
+            for c in &indexed {
+                c.index_playlists_daily().await;
+                c.index_release_dates().await;
+                c.learn_for_discover().await;
+            }
+        }
+        self.sync_asked.store(asked, std::sync::atomic::Ordering::Relaxed);
+        changed || rescans
+    }
+
     async fn sync_sources(&self, scan: Scan) -> NetResult<crate::IngestStats> {
         struct Syncing<'a>(&'a std::sync::atomic::AtomicBool);
         impl Drop for Syncing<'_> {
@@ -1227,7 +1428,14 @@ impl Client {
             if !r.rescans {
                 match scan {
                     Scan::Files => continue,
-                    Scan::Changed if c.core.kv_get(SYNCED_STATE).is_some() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => continue,
+                    Scan::Due if c.index_current() && c.core.has_indexed_song()? && !c.sync_wanted.load(std::sync::atomic::Ordering::Relaxed) => continue,
+                    Scan::Changed if c.index_current() && c.core.has_indexed_song()? && !c.library_changed(doubted).await => {
+                        c.index_playlists_daily().await;
+                        c.index_release_dates().await;
+                        c.learn_for_discover().await;
+                        continue;
+                    }
+                    Scan::Metered if c.core.index_synced() || !c.library_changed(false).await || !c.first_sync_is_small().await => continue,
                     _ => {}
                 }
             }
@@ -1235,6 +1443,10 @@ impl Client {
                 Ok(s) => {
                     add(&mut total, s);
                     synced = true;
+                    // A server's is learned with the next daily look, which makes nobody wait; files have none.
+                    if r.rescans {
+                        c.learn_for_discover().await;
+                    }
                 }
                 Err(e) => {
                     err.get_or_insert(e);
@@ -1251,6 +1463,7 @@ impl Client {
         match (synced, err) {
             (true, _) => Ok(total),
             (false, Some(e)) => Err(e),
+            (false, None) if scan == Scan::Metered => Ok(self.core.index_size()?),
             (false, None) => self.sync_source().await,
         }
     }
@@ -1260,6 +1473,11 @@ impl Client {
     async fn sync_source(&self) -> NetResult<crate::IngestStats> {
         let provider = self.core.provider();
         let before = provider.library_state(self).await.ok().flatten();
+        let folders = self.folders_named();
+        // Its pages go into the index as they come: one of other folders is of neither until it is whole.
+        if self.core.index_synced() && !self.index_current() {
+            crate::db::kv_delete(&self.core.db.lock(), SYNCED_STATE)?;
+        }
         // First: a few requests, where the songs may take minutes.
         if let Err(e) = self.index_playlists().await {
             crate::alog::info(&format!("offline index: a playlist could not be kept: {e}"));
@@ -1273,22 +1491,112 @@ impl Client {
                 return Err(error);
             }
         };
-        if let Some(LibraryState::At(state)) = before {
+        if let Some(state) = before.as_ref().and_then(LibraryState::text) {
             self.core.kv_put(SYNCED_STATE, &state);
+            self.core.kv_put(SYNCED_FOLDERS, &folders);
+            match self.lists_as_indexed().await {
+                Ok(same) => self.core.kv_put(SYNCED_ALBUMS, if same { "1" } else { "0" }),
+                Err(_) => crate::db::kv_delete(&self.core.db.lock(), SYNCED_ALBUMS)?,
+            }
+            self.core.kv_put(SYNCED_DATES, "1");
+            self.core.kv_put(SYNCED_AT, &crate::db::now_ms().to_string());
         }
+        self.sync_wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(synced)
     }
 
-    /// Whether this client's own source says its library is not what the index last synced. Asked at
-    /// most once per [`STATE_CHECK_EVERY_MS`] unless `now`.
-    async fn library_changed(&self, now: bool) -> bool {
-        let checked = self.core.kv_get(STATE_CHECKED).and_then(|t| t.parse::<i64>().ok());
-        if !now && checked.is_some_and(|t| crate::db::now_ms() - t < STATE_CHECK_EVERY_MS) {
+    /// Fills in the release dates of an index synced before it kept them, once, where nothing else has the
+    /// library read again: from the source's list of albums, 500 a request, and none of the songs.
+    async fn index_release_dates(&self) {
+        if self.core.index_dated() || !self.index_current() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let read = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 500, offset: seen.len() as i32, genre: None };
+            // Reading a page indexes it.
+            let albums = match self.read_now_parts(read, None).await {
+                Ok(page) => page.albums(),
+                Err(e) => return crate::alog::info(&format!("offline index: the release dates wait for the next check: {e}")),
+            };
+            let before = seen.len();
+            seen.extend(albums.into_iter().map(|a| a.id));
+            // The end, or a server that ignores the offset. A short page may be all a server gives at once.
+            if seen.len() == before {
+                break;
+            }
+        }
+        self.core.kv_put(SYNCED_DATES, "1");
+    }
+
+    /// Whether the source lists as many albums as the index now holds: a server's search, which a sync reads,
+    /// need not find all of what its album pages show. One small request: the last of them, and none after it.
+    pub(crate) async fn lists_as_indexed(&self) -> NetResult<bool> {
+        let albums = self.core.index_size()?.albums as i32;
+        if albums == 0 || !self.core.rules().indexed {
+            return Ok(false);
+        }
+        let last = Read::AlbumList { kind: crate::browse::AlbumSort::ByName, size: 2, offset: albums - 1, genre: None };
+        Ok(self.read_now_parts(last, None).await?.albums().len() == 1)
+    }
+
+    /// The music folders the profile reads, the same for the same ones in any order.
+    fn folders_named(&self) -> String {
+        let mut ids = self.profile.read().music_folder_ids.clone();
+        ids.sort();
+        ids.join("\n")
+    }
+
+    /// Whether the offline index was filled whole ([`Core::index_synced`]) from the music folders the
+    /// profile reads now.
+    pub(crate) fn index_current(&self) -> bool {
+        self.core.index_synced() && self.core.kv_get(SYNCED_FOLDERS).unwrap_or_default() == self.folders_named()
+    }
+
+    /// Whether the index holds the library's albums as the server lists them. A sync by a version before
+    /// [`SYNCED_ALBUMS`] says nothing of it: it does where about as many songs as the server counted are here.
+    pub(crate) fn index_lists_albums(&self) -> bool {
+        if !self.index_current() {
             return false;
         }
-        let Ok(Some(LibraryState::At(state))) = self.core.provider().library_state(self).await else { return false };
+        match self.core.kv_get(SYNCED_ALBUMS) {
+            Some(any) => any == "1",
+            None => {
+                let counted = self.core.kv_get(SYNCED_STATE).and_then(|s| s.split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
+                self.core.index_size().is_ok_and(|size| size.albums > 0 && u64::from(size.songs) * 10 >= counted * 9)
+            }
+        }
+    }
+
+    /// Whether the source holds few enough songs to read them all on mobile data; false where it doesn't say.
+    async fn first_sync_is_small(&self) -> bool {
+        let Ok(Some(LibraryState::At { holds, .. })) = self.core.provider().library_state(self).await else { return false };
+        holds.split(' ').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|songs| songs <= FIRST_ON_MOBILE)
+    }
+
+    /// Whether this client's own source says its library is not what the index last synced. Asked at
+    /// most once per [`STATE_CHECK_EVERY_MS`] unless `now`, or while the index was never filled whole (a
+    /// first sync the app was closed in).
+    async fn library_changed(&self, now: bool) -> bool {
+        let at = |key: &str| self.core.kv_get(key).and_then(|t| t.parse::<i64>().ok());
+        // Of other music folders, what was synced says nothing of these.
+        let synced = self.core.kv_get(SYNCED_STATE).filter(|_| self.index_current());
+        if !now && synced.is_some() && at(STATE_CHECKED).is_some_and(|t| crate::db::now_ms() - t < STATE_CHECK_EVERY_MS) {
+            return false;
+        }
+        let Ok(Some(state @ LibraryState::At { .. })) = self.core.provider().library_state(self).await else { return false };
         self.core.kv_put(STATE_CHECKED, &crate::db::now_ms().to_string());
-        self.core.kv_get(SYNCED_STATE).as_deref() != Some(state.as_str())
+        let (Some(text), LibraryState::At { holds, .. }) = (state.text(), &state) else { return false };
+        let changed = match &synced {
+            Some(synced) if *synced == text => false,
+            // Only its scan moved: read again once a day, or when a song would not play.
+            Some(synced) if !now && synced.split('\n').next() == Some(holds.as_str()) => at(SYNCED_AT).is_none_or(|t| crate::db::now_ms() - t >= RESCANNED_KEPT_MS),
+            _ => true,
+        };
+        if changed {
+            self.sync_wanted.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        changed
     }
 }
 
@@ -1304,42 +1612,42 @@ impl Client {
 
     /// Fills the offline index from the profile's source (and any other indexed sources it merges); what it holds after.
     pub async fn sync_library(&self) -> NetResult<crate::IngestStats> {
-        self.sync_sources(Scan::All).await
+        nori_tasks::background(self.sync_sources(Scan::All)).await
     }
 
     /// An automatic scan of device files must not force a full sync of every server in the group.
-    /// Without files, the caller has already checked the server with sync_due.
+    /// Without files, or once the user asked, the caller has already checked the servers with sync_due: those
+    /// that changed are read.
     pub async fn sync_automatic(&self, offline: bool) -> NetResult<crate::IngestStats> {
-        let scan = if !self.core.any_rescans() {
-            Scan::All
-        } else if offline || self.transport.network() != crate::transport::Network::Unmetered {
+        let asked = self.sync_asked.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let network = self.transport.network();
+        let scan = if asked && !offline {
+            Scan::Due
+        } else if !offline && network == crate::transport::Network::Metered {
+            Scan::Metered
+        } else if !self.core.any_rescans() {
+            Scan::Due
+        } else if offline || network == crate::transport::Network::Offline {
             Scan::Files
         } else {
             Scan::Changed
         };
-        self.sync_sources(scan).await
+        nori_tasks::background(self.sync_sources(scan)).await
     }
 
     /// Whether the offline index should be synced now: a library of files to read again, or a source
     /// whose library changed since the index's last sync (a song added, removed or moved). A source is
     /// asked at most once an hour, at once after a song would not play from its source; one still
-    /// scanning is asked again next time. On a metered network a changed library waits.
+    /// scanning is asked again next time. On a metered network a changed library waits; one of a size for it
+    /// that was never synced does not.
     pub async fn sync_due(&self) -> bool {
-        if self.syncing.load(std::sync::atomic::Ordering::Acquire) {
-            return false;
-        }
-        if self.core.any_rescans() {
-            return true;
-        }
-        if self.transport.network() != crate::transport::Network::Unmetered {
-            return false;
-        }
-        let doubted = self.core.session.index_doubted();
-        let mut due = !self.core.is_group() && self.core.rules().indexed && self.library_changed(doubted).await;
-        for (_, c) in self.core.others() {
-            due |= c.core.rules().indexed && c.library_changed(doubted).await;
-        }
-        due
+        self.sync_due_now(false).await
+    }
+
+    /// [`Client::sync_due`] as the user asks for what is new (a pull on Home): every source is asked now,
+    /// on any network.
+    pub async fn sync_asked(&self) -> bool {
+        self.sync_due_now(true).await
     }
 
     /// How far the library's sync running is ([`Client::sync_library`]); None when none runs, or it
@@ -1384,6 +1692,24 @@ impl Client {
         self.core.provider().account_picture(self).await
     }
 
+    /// The signed-in account's stable identifier, for profile sync to check a sign-in here against
+    /// the account the profile syncs with (`nori_sync::Session::signed_in`); None while signed out,
+    /// or when the source names none.
+    pub async fn account_id(&self) -> Option<String> {
+        self.core.provider().account_id(self).await
+    }
+
+    /// Profile sync's word on a sign-in here, as `name`, to saved profile `profile`: it is accepted only
+    /// for the account the profile syncs with, and another account is signed out again at once, its
+    /// refusal naming the account to sign in to.
+    pub async fn synced_sign_in(&self, sync: Arc<nori_sync::Syncing>, profile: String, name: String) -> nori_sync::SignInCheck {
+        let check = sync.signed_in(profile, self.account_id().await, Some(name));
+        if matches!(check, nori_sync::SignInCheck::OtherAccount { .. }) {
+            self.sign_out();
+        }
+        check
+    }
+
     /// Those the signed-in account may act as, the account's own first, the one it acts as chosen.
     pub async fn identities(&self) -> NetResult<Vec<Identity>> {
         self.core.provider().identities(self).await
@@ -1399,16 +1725,50 @@ impl Client {
     }
 }
 
+/// The version of `needed` to install from `offers`: the newest its repo offers, signed by its key when it
+/// was signed; none for a plugin installed from a file.
+#[cfg(feature = "plugins")]
+fn needed_version<'a>(offers: &'a [nori_plugins::Offer], needed: &nori_sync::NeededPlugin) -> Option<&'a nori_plugins::Version> {
+    let offer = offers.iter().find(|o| o.id == needed.id && Some(&o.repo.url) == needed.repo.as_ref())?;
+    offer.versions.iter().find(|v| needed.key.is_none() || v.key == needed.key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_needed_plugin_installs_from_its_own_repo_signed_as_it_was() {
+        let version = |repo: &str, v: &str, key: Option<&str>| nori_plugins::Version { repo: repo.into(), version: v.into(), released: None, url: String::new(), sha256: String::new(), key: key.map(str::to_string), signature: None };
+        let offer = |repo: &str, versions| nori_plugins::Offer {
+            repo: nori_plugins::Repo { url: repo.into(), official: false, name: None }, id: "yt".into(), name: "YT".into(), about: None, source: None, readme: None, icon: None,
+            points: vec![], category: nori_plugins::Category::Service, versions, installed: None, state: nori_plugins::OfferState::New,
+        };
+        let offers = [
+            offer("https://fork.example", vec![version("https://fork.example", "9.0.0", Some("theirs"))]),
+            offer("https://repo.example", vec![version("https://repo.example", "2.0.0", Some("new key")), version("https://repo.example", "1.0.0", Some("k"))]),
+        ];
+        let needed = |repo: Option<&str>, key: Option<&str>| nori_sync::NeededPlugin { id: "yt".into(), repo: repo.map(str::to_string), key: key.map(str::to_string) };
+        let picked = |n| needed_version(&offers, &n).map(|v| (v.repo.as_str(), v.version.as_str()));
+        assert_eq!(picked(needed(Some("https://repo.example"), Some("k"))), Some(("https://repo.example", "1.0.0")), "its repo, its key: not the fork, not another key");
+        assert_eq!(picked(needed(Some("https://repo.example"), None)), Some(("https://repo.example", "2.0.0")), "unsigned there: the newest");
+        assert_eq!(picked(needed(None, None)), None, "installed from a file");
+        assert_eq!(picked(needed(Some("https://elsewhere.example"), None)), None);
+    }
+
     fn info(fields: Vec<FieldSpec>, sign_in: Vec<SignIn>) -> ProviderInfo {
-        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in, identities: None }
+        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in, identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     fn web() -> SignIn {
         SignIn::WebPage { start_url: "https://a.example".into() }
+    }
+
+    #[test]
+    fn a_device_without_plugins_plays_servers_and_copies_their_sign_ins() {
+        let here = Kinds::builtin().sync_here(Default::default());
+        assert_eq!((here.plays, here.copied, here.plugins), (nori_sync::Plays::Servers, vec!["subsonic".to_string()], vec![]));
     }
 
     #[test]
@@ -1489,7 +1849,6 @@ mod tests {
         for (platform, profile, adding, want) in [
             (Platform::Phone, SavedServer::default(), true, without(&[])),
             (Platform::Computer, SavedServer::default(), true, without(&[WifiOnly])),
-            (Platform::Ipod, SavedServer::default(), true, without(&[WifiOnly])),
             (Platform::Phone, keyed.clone(), true, without(&[User, Password])),
             (Platform::Computer, keyed, false, without(&[User, Password, Name, WifiOnly])),
             (Platform::Phone, SavedServer::default(), false, without(&[Name])),
@@ -1611,6 +1970,8 @@ mod tests {
             picture: Some("https://pictures.example.com/ann".into()),
             scrobble_off: true,
             scrobblers,
+            sync_off: true,
+            own_address: true,
             ..saved("a1", ServerKind::Subsonic, "https://music.example.com", "ann")
         };
         let list = ServerList { servers: vec![now.clone()], active_server_id: "a1".into() };
@@ -1619,7 +1980,11 @@ mod tests {
         for form in [edited, again] {
             assert_eq!(Kinds::builtin().login_profile(list.clone(), form), SavedServer { password: "new".into(), ..now.clone() });
         }
-        let signs_in = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: vec![SignIn::Paste], identities: None };
+        for own_address in [false, true] {
+            let moved = SavedServer { own_address, ..saved("a1", ServerKind::Subsonic, "https://new.example.com", "ann") };
+            assert_eq!(Kinds::builtin().login_profile(list.clone(), moved).own_address, own_address, "another address is for whom the form says");
+        }
+        let signs_in = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: vec![SignIn::Paste], identities: None, sign_in_copy: SignInCopy::EachDevice };
         let signed_in = saved("p1", signs_in.kind.clone(), "", "ann");
         let list = ServerList { servers: vec![signed_in], active_server_id: "p1".into() };
         let opened_signed_out = SavedServer { name: "Mine".into(), ..saved("p1", signs_in.kind.clone(), "", "") };
@@ -1629,7 +1994,7 @@ mod tests {
     /// A kind that asks no address (a service's account) takes a profile per login.
     #[test]
     fn a_login_without_an_address_adds_a_profile() {
-        let info = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: Vec::new(), identities: None };
+        let info = ProviderInfo { kind: ServerKind::Plugin { id: "x".into() }, fields: vec![FieldSpec { what: FormField::Name, advanced: false }], sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::EachDevice };
         let first = saved("a1", info.kind.clone(), "", "");
         let list = ServerList { servers: vec![first.clone()], active_server_id: "a1".into() };
         let second = saved("a2", info.kind.clone(), "", "");

@@ -3,11 +3,11 @@
 //! opened over them.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nori_core::settings_store::Settings;
 
-use nori_core::remote::wire::DeviceKind;
 use nori_core::settings::SavedServer;
 use nori_core::transport::{block_on, NetError};
 use nori_http::Http;
@@ -218,13 +218,7 @@ impl Root {
     /// `profile`'s account apart from the session open, with a core and client of its own over the
     /// profile's own connections, so editing it opens nothing else; `pictured` hears its picture change.
     pub fn account(&self, profile: &SavedServer, pictured: Box<dyn Fn() + Send + Sync>) -> Result<crate::account::Account, String> {
-        let core = nori_core::Core::new(crate::db_path(&self.data), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(|e| format!("the database: {e}"))?;
-        core.use_kinds(self.plugins().kinds.clone());
-        core.configure_profile(profile.clone()).map_err(|e| format!("the server: {e}"))?;
-        let http = Http::for_profile(profile, &self.data);
-        let client = nori_core::client::Client::new(core, http.clone(), nori_core::covers::CoverNet::over(http));
-        client.set_profile(crate::net(profile));
-        Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured))
+        crate::account::Account::apart(self.app.clone(), self.plugins().kinds.clone(), Http::for_profile(profile, &self.data), &self.data, profile, pictured)
     }
 
     /// Removes saved profile `id` (`Settings::profile_remove`) and, once that is written, off this thread
@@ -251,13 +245,7 @@ impl Root {
 
     /// Removed profile `id`'s rows and downloads forgotten, off this thread.
     fn forget(&self, id: &str) {
-        let (data, server) = (self.data.clone(), id.to_string());
-        let settings = self.app.settings.clone();
-        crate::spawn("nori-forget", move || {
-            if let Err(e) = crate::forget_profile(&data, &server, &settings) {
-                nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
-            }
-        });
+        crate::forget_profile_later(&self.data, id.to_string(), self.app.settings.clone());
     }
 
     /// The plugins, laid over the settings, and the kinds of profile they and nori open.
@@ -272,6 +260,8 @@ impl Root {
             host.use_bluetooth(Arc::new(crate::bluez::Bluez::new(Arc::downgrade(&host))), true);
             #[cfg(target_os = "macos")]
             host.use_bluetooth(Arc::new(crate::macbt::MacBluetooth::new(Arc::downgrade(&host))), true);
+            host.use_usb(crate::usb::port());
+            host.onboard_eq(self.app.settings.clone(), watched.clone());
             let kinds = nori_core::providers::Kinds::with_plugins(host.clone());
             kinds.set_files(Arc::new(nori_core::local::Disk::folders()));
             Plugged { kinds, host, watched }
@@ -317,7 +307,7 @@ impl Root {
     pub fn restore_backup(&self, path: PathBuf, password: String, done: impl FnOnce(Result<nori_core::backup::Restored, BackupFailure>) + Send + 'static) {
         let (host, settings) = (self.plugins().host.clone(), self.app.settings.clone());
         crate::spawn("nori-restore", move || {
-            let file = std::fs::read(&path).map_err(|e| BackupFailure::ReadFile(e.to_string()));
+            let file = crate::read_picked(&path).map_err(|e| BackupFailure::ReadFile(e.to_string()));
             done(file.and_then(|f| block_on(nori_core::backup::restore(&settings, &host, &f, &password)).map_err(BackupFailure::Backup)));
         });
     }
@@ -426,6 +416,15 @@ type CastSeen = Box<dyn Fn(Option<nori_plugins::Cast>) + Send + Sync>;
 struct Browsing {
     daemon: mdns_sd::ServiceDaemon,
     kinds: std::collections::BTreeSet<String>,
+}
+
+/// The view goes to the client through its session, as the engine's events do.
+impl nori_core::onboard_eq::controller::OnboardListener for Watched {
+    fn changed(&self, view: nori_core::onboard_eq::controller::OnboardView) {
+        if let Some(s) = self.session() {
+            (s.out)(crate::session::Said::OnboardEq(view));
+        }
+    }
 }
 
 impl Watched {
@@ -655,8 +654,10 @@ pub struct DesktopOpen<'a> {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
-    /// This client, as the account's other devices list it.
-    pub kind: DeviceKind,
+    /// This client, as my other devices and a jam list it.
+    pub device: nori_core::remote::RemoteMe,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     pub out: Out,
 }
 
@@ -703,6 +704,60 @@ impl<M, T> Opening<M, T> {
     }
 }
 
+/// The client's openings, one at a time: every session shares the app's queue, media keys and plugins, so one
+/// that another took the place of is closed before the next opens.
+pub struct Openings<S> {
+    /// The last asked for.
+    wanted: AtomicU64,
+    turn: Mutex<()>,
+    /// The one that opened, until the client takes it.
+    done: Mutex<Option<(u64, Result<S, String>)>>,
+}
+
+impl<S> Default for Openings<S> {
+    fn default() -> Self {
+        Openings { wanted: AtomicU64::new(0), turn: Mutex::new(()), done: Mutex::new(None) }
+    }
+}
+
+impl<S: Send + 'static> Openings<S> {
+    /// Opens session `id` with `open` on a thread of its own and calls `told` once [`Openings::take`] has it;
+    /// one that another was asked for after is given to `close`.
+    pub fn start(self: &Arc<Self>, id: u64, open: impl FnOnce() -> Result<S, String> + Send + 'static, close: impl Fn(S) + Send + 'static, told: impl FnOnce() + Send + 'static) {
+        fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+            m.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        self.wanted.store(id, Ordering::SeqCst);
+        let me = self.clone();
+        crate::spawn("nori-open", move || {
+            let _turn = lock(&me.turn);
+            let left = lock(&me.done).take();
+            if let Some((_, Ok(left))) = left {
+                close(left);
+            }
+            let wanted = || me.wanted.load(Ordering::SeqCst) == id;
+            if !wanted() {
+                return;
+            }
+            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)).unwrap_or_else(|_| Err("it stopped opening".into()));
+            match opened {
+                Ok(s) if !wanted() => return close(s),
+                opened => *lock(&me.done) = Some((id, opened)),
+            }
+            told();
+        });
+    }
+
+    /// Session `id`, or why it did not open; None where another was asked for since, which closes it.
+    pub fn take(&self, id: u64) -> Option<Result<S, String>> {
+        if self.wanted.load(Ordering::SeqCst) != id {
+            return None;
+        }
+        self.done.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(at, _)| *at == id).map(|(_, opened)| opened)
+    }
+}
+
 /// Opens the profile on the sound card, over its own connections, without touching the network
 /// ([`Session::open`]).
 pub fn open(o: DesktopOpen) -> Result<Session, String> {
@@ -729,8 +784,9 @@ pub fn open(o: DesktopOpen) -> Result<Session, String> {
         covers: o.covers,
         offline: o.offline,
         mpris: o.mpris,
-        device: nori_core::remote::RemoteMe { name: crate::device_name(), kind: o.kind },
+        device: o.device,
         discovery: None,
+        sync: o.sync,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),
@@ -919,7 +975,7 @@ mod tests {
         w.shown("p".into(), "gone".into(), false, true);
         w.shown("p".into(), "dim".into(), true, false);
         let row = |id: &str| PluginRow { id: id.into(), kind: RowKind::Status, label: id.into(), options: Vec::new(), min: None, max: None, step: None, value: None, hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None };
-        let mut cards = [PluginCard { id: "p".into(), version: "1.0.0".into(), name: "P".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![row("state"), row("gone"), row("dim")] }];
+        let mut cards = [PluginCard { id: "p".into(), version: "1.0.0".into(), name: "P".into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![row("state"), row("gone"), row("dim")] }];
         let off = w.as_said(&mut cards);
         let rows: Vec<(&str, Option<&Value>)> = cards[0].rows.iter().map(|r| (r.id.as_str(), r.value.as_ref())).collect();
         assert_eq!(rows, [("state", Some(&Value::Text("Fine now".into()))), ("dim", None)], "a hidden row is left out");

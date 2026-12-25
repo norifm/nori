@@ -536,6 +536,9 @@ pub struct ArtistDetail {
     /// not), so a part is never shown as the whole.
     pub release_songs: Option<u32>,
     pub queue: std::sync::Arc<PageQueue>,
+    /// What this device knows of the artist, shown while the source answers, which may add releases: no
+    /// count of them stands yet.
+    pub filling: bool,
 }
 
 impl ArtistDetail {
@@ -550,7 +553,7 @@ impl ArtistDetail {
         let groups = release_groups(&albums);
         let release_songs = albums.iter().try_fold(0u32, |n, a| (a.song_count > 0).then(|| n.saturating_add(a.song_count)));
         let queue = PageQueue::of(OriginKind::Artist, &artist.id, artist.source.clone());
-        ArtistDetail { artist, albums, songs, groups, release_songs, queue }
+        ArtistDetail { artist, albums, songs, groups, release_songs, queue, filling: false }
     }
 }
 
@@ -570,6 +573,9 @@ pub struct PlaylistDetail {
     pub total: u32,
     /// Made from a link it follows ([`crate::imported`]): the page offers to sync it.
     pub imported: bool,
+    /// Only its downloaded songs: a row's place here is not its place in the playlist, and the songs left
+    /// out would go with a move, which writes the whole list. Its rows are not moved or taken out here.
+    pub downloaded: bool,
 }
 
 impl PlaylistDetail {
@@ -577,7 +583,7 @@ impl PlaylistDetail {
         let seconds = total_seconds(&songs);
         let queue = PageQueue::of(OriginKind::Playlist, &playlist.id, playlist.source.clone());
         let total = playlist.song_count.unwrap_or(0).max(songs.len() as u32);
-        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false }
+        PlaylistDetail { playlist, songs, seconds, queue, filling: false, total, imported: false, downloaded: false }
     }
 }
 

@@ -58,6 +58,8 @@ pub struct Draw<'a> {
     pub count: usize,
     /// Never drawn: songs queued already or excluded by the caller.
     pub left_out: &'a HashSet<ItemKey>,
+    /// Whether a song may be drawn at all, asked of each one considered.
+    pub allowed: &'a dyn Fn(&Song) -> bool,
     /// The queue's last songs, the last playing just before: their artists are not wanted again so soon.
     pub tail: &'a [Song],
     pub seed: u64,
@@ -112,14 +114,15 @@ impl Neighborhood {
     /// Up to `d.count` songs, from the index and the named songs.
     pub fn draw(mut self, c: &Connection, d: Draw) -> rusqlite::Result<Vec<Song>> {
         let mut rng = Rng::new(d.seed);
+        let may = |s: &Song| !d.left_out.contains(&s.key()) && (d.allowed)(s);
         let songs_lately = songs_heard_since(c, d.now_ms - SONG_LATELY_MS)?;
-        let mut named = self.named_by_artist(d.left_out, &songs_lately);
+        let mut named = self.named_by_artist(&may, &songs_lately);
         let mut artists = self.weighed(c, d.tail, d.now_ms)?;
         let mut own_songs = Vec::new();
         if let Some(own) = &self.own {
             artists.retain(|(k, _)| k != own);
             own_songs = named.remove(own).unwrap_or_default();
-            own_songs.extend(artist_songs(c, own, d.left_out, &mut rng, d.now_ms)?);
+            own_songs.extend(artist_songs(c, own, &may, &mut rng, d.now_ms)?);
             let mut seen = HashSet::new();
             own_songs.retain(|s| seen.insert(s.key()));
             own_songs.truncate(d.count / OWN_EVERY);
@@ -144,12 +147,12 @@ impl Neighborhood {
                 break;
             }
             let key = &artists[i].0;
-            let fresh = |s: &Song| !d.left_out.contains(&s.key()) && !taken.contains(&s.key());
+            let fresh = |s: &Song| may(s) && !taken.contains(&s.key());
             let mut pick = named.get_mut(key).and_then(|list| take_first(list, fresh));
             if pick.is_none() {
                 let list = match indexed.entry(i) {
                     Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(artist_songs(c, key, d.left_out, &mut rng, d.now_ms)?),
+                    Entry::Vacant(e) => e.insert(artist_songs(c, key, &may, &mut rng, d.now_ms)?),
                 };
                 pick = take_first(list, fresh);
             }
@@ -168,7 +171,7 @@ impl Neighborhood {
                 if out.len() == count {
                     break;
                 }
-                if !d.left_out.contains(&s.key()) && !is_own(&s) && taken.insert(s.key()) {
+                if may(&s) && !is_own(&s) && taken.insert(s.key()) {
                     out.push(s);
                 }
             }
@@ -178,7 +181,7 @@ impl Neighborhood {
 
     /// The named songs by artist, best first and those heard lately last; their artists gain weight, and
     /// with similar artists known, songs of others are dropped.
-    fn named_by_artist(&mut self, left_out: &HashSet<ItemKey>, lately: &HashSet<String>) -> HashMap<String, Vec<Song>> {
+    fn named_by_artist(&mut self, may: &dyn Fn(&Song) -> bool, lately: &HashSet<String>) -> HashMap<String, Vec<Song>> {
         let mut by_artist: HashMap<String, Vec<Song>> = HashMap::new();
         let mut seen = HashSet::new();
         for list in std::mem::take(&mut self.named) {
@@ -190,7 +193,7 @@ impl Neighborhood {
                     continue;
                 }
                 *self.artists.entry(k.clone()).or_default() += NAMED * (n - i as f64) / n;
-                if !left_out.contains(&s.key()) && seen.insert(s.key()) {
+                if may(&s) && seen.insert(s.key()) {
                     by_artist.entry(k).or_default().push(s);
                 }
             }
@@ -267,28 +270,33 @@ pub struct Recording {
     pub title: String,
 }
 
-/// The library's songs of `recordings`, in their order, each found by its MusicBrainz id or else by
-/// its artist and title ([`name_key`]); those the library lacks left out.
-pub fn songs_of(c: &Connection, recordings: &[Recording]) -> rusqlite::Result<Vec<Song>> {
-    let by_id = |cond: &str, args: Vec<Value>| -> rusqlite::Result<Vec<Song>> {
+/// The library's songs of each of `lists`, in their order, each found by its MusicBrainz id or else by
+/// its artist and title ([`name_key`]); those the library lacks left out. All lists at once: no index
+/// has the MusicBrainz ids, so finding them reads every song.
+pub fn songs_of(c: &Connection, lists: &[&[Recording]]) -> rusqlite::Result<Vec<Vec<Song>>> {
+    let recordings = || lists.iter().copied().flatten();
+    let by_id = |index: &str, cond: &str, args: Vec<Value>, order: &str| -> rusqlite::Result<Vec<Song>> {
         if args.is_empty() {
             return Ok(Vec::new());
         }
         let marks = (1..=args.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let songs = super::songs(c)?;
-        let sql = format!("SELECT {} FROM items i WHERE {songs} AND {cond} IN ({marks})", db::items::SONG);
+        let sql = format!("SELECT {} FROM items i {index} WHERE {songs} AND {cond} IN ({marks}) {order}", db::items::SONG);
         let mut st = c.prepare_cached(&sql)?;
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
         db::decoded(rows, "recordings")
     };
-    let mbids = recordings.iter().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
-    let found_by_id: HashMap<String, Song> = by_id("i.music_brainz_id", mbids)?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
-    let titles = recordings.iter().map(|r| Value::Blob(db::natural_key(&r.title))).collect();
+    let mbids = recordings().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
+    let found_by_id: HashMap<String, Song> = by_id("", "i.music_brainz_id", mbids, "")?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
+    let titles = recordings().map(|r| Value::Blob(db::natural_key(&r.title))).collect();
     let mut by_name: HashMap<(String, String), Song> = HashMap::new();
-    for s in by_id("i.title_key", titles)? {
+    // The planner, without ANALYZE data, would read every song. `kind=2` as the index has it, so it can always
+    // be used; in the order of the ids, so of an artist's songs of one title the same is always taken.
+    for s in by_id("INDEXED BY items_title_key", "i.kind=2 AND i.title_key", titles, "ORDER BY i.server, i.id")? {
         by_name.entry((name_key(&s.artist), name_key(&s.title))).or_insert(s);
     }
-    Ok(recordings.iter().filter_map(|r| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned()).collect())
+    let found = |r: &Recording| found_by_id.get(&r.music_brainz_id).or_else(|| by_name.get(&(name_key(&r.artist), name_key(&r.title)))).cloned();
+    Ok(lists.iter().map(|list| list.iter().filter_map(found).collect()).collect())
 }
 
 /// `others` with one of `own` after each `n - 1` of them; the rest of `own` last.
@@ -312,12 +320,12 @@ fn take_first(list: &mut Vec<Song>, fits: impl Fn(&Song) -> bool) -> Option<Song
 }
 
 /// Artist `id`'s songs in the index in the order a draw takes them: the better liked and the longer
-/// unheard the sooner, never one excluded from mixes or `left_out`.
-fn artist_songs(c: &Connection, id: &str, left_out: &HashSet<ItemKey>, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
+/// unheard the sooner, never one excluded from mixes, only those that `may`.
+fn artist_songs(c: &Connection, id: &str, may: &dyn Fn(&Song) -> bool, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
     let cands = pool(c, false, "i.artist_id=?1", vec![text(id)], Order::Shuffled(rng.next_u64()), ARTIST_POOL, now_ms)?;
     let mut keyed: Vec<(f64, Song)> = cands
         .into_iter()
-        .filter(|c| !left_out.contains(&c.song.key()))
+        .filter(|c| may(&c.song))
         .map(|c| {
             let stale = if c.last_played_ms > now_ms - SONG_LATELY_MS { STALE } else { 1.0 };
             (rng.unit().ln() / (affinity(c.taste, c.skips) * stale), c.song)
@@ -364,7 +372,7 @@ mod tests {
 
     fn draw(n: Neighborhood, c: &Connection, count: usize, left_out: &[&str], tail: &[Song], seed: u64) -> Vec<Song> {
         let left_out: HashSet<ItemKey> = left_out.iter().map(|id| ItemKey::own(*id)).collect();
-        n.draw(c, Draw { count, left_out: &left_out, tail, seed, now_ms: NOW }).unwrap()
+        n.draw(c, Draw { count, left_out: &left_out, allowed: &|_| true, tail, seed, now_ms: NOW }).unwrap()
     }
 
     fn artists(songs: &[Song]) -> Vec<&str> {
@@ -404,7 +412,7 @@ mod tests {
         let mut count: HashMap<String, usize> = HashMap::new();
         let left_out = HashSet::from([ItemKey::own("a0")]);
         for seed in 0..400 {
-            for s in near_a().draw(c, Draw { count: 2, left_out: &left_out, tail, seed, now_ms }).unwrap() {
+            for s in near_a().draw(c, Draw { count: 2, left_out: &left_out, allowed: &|_| true, tail, seed, now_ms }).unwrap() {
                 *count.entry(s.artist).or_default() += 1;
             }
         }
@@ -509,8 +517,15 @@ mod tests {
 
         let recording = |mbid: &str, artist: &str, title: &str| Recording { music_brainz_id: mbid.into(), artist: artist.into(), title: title.into() };
         let wanted = [recording("mb-other", "Band", "dogs"), recording("mb-svefn", "Elsewhere", "Renamed"), recording("mb-none", "Nobody", "Dogs")];
-        let found: Vec<String> = songs_of(&c, &wanted).unwrap().into_iter().map(|s| s.id).collect();
-        assert_eq!(found, ["tb1", "sr1"], "by artist and title, by MusicBrainz id, and not the same title by another artist");
+        let found = |c: &Connection, lists: &[&[Recording]]| songs_of(c, lists).unwrap().into_iter().map(|l| l.into_iter().map(|s| s.id).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(found(&c, &[&wanted]), [["tb1", "sr1"]], "by artist and title, by MusicBrainz id, and not the same title by another artist");
+        assert_eq!(found(&c, &[&wanted[1..], &[], &wanted[..1]]), [vec!["sr1"], vec![], vec!["tb1"]], "each list its own");
+
+        // Two of one title, indexed last first: the first by id. With another source's songs in the mixes too.
+        db::index(&mut c, &[], &[], &[song("tb0", "Dogs", "The Band", "live", "Rock", 1971)]).unwrap();
+        assert_eq!(found(&c, &[&wanted[..1]]), [["tb0"]]);
+        c.execute("INSERT INTO temp.sources(server, mixes) SELECT 'm', 1", []).unwrap();
+        assert_eq!(found(&c, &[&wanted[..1]]), [["tb0"]]);
     }
 
     #[test]

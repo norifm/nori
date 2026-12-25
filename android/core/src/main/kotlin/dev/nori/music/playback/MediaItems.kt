@@ -8,7 +8,6 @@ import dev.nori.music.data.key
 import dev.nori.music.ffi.queue.Hand
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
-import dev.nori.music.ffi.model.RadioStation
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.model.itemKeyTexts
@@ -66,17 +65,12 @@ fun List<Song>.heldMediaItems(coverUrl: (Song) -> String?): List<MediaItem> =
 
 const val RADIO_PREFIX = "radio:"
 
-/** A station as media3 plays it; [artist] is what it is listed under where a song shows its artist ("Radio"). */
-fun RadioStation.toMediaItem(artist: String): MediaItem = MediaItem.Builder()
-    .setMediaId(RADIO_PREFIX + id)
-    .setUri(streamUrl)
-    .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(streamUrl)).build())
-    .setMediaMetadata(
-        MediaMetadata.Builder().setTitle(name).setArtist(artist).setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
-            .setIsPlayable(true).setIsBrowsable(false).build()
-    )
+/** A station's item: a live stream to the system, not a song. */
+fun MediaItem.asStation(): MediaItem = buildUpon()
+    .setMediaMetadata(mediaMetadata.buildUpon().setDurationMs(null).setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION).build())
     .build()
 
+val Song.isRadio get() = id.startsWith(RADIO_PREFIX)
 val MediaItem.isRadio get() = mediaId.startsWith(RADIO_PREFIX)
 
 /**
@@ -125,12 +119,17 @@ fun MediaItem.shuffled(order: IntArray): MediaItem = withExtra { putIntArray(SHU
  */
 private const val ORIGIN_KIND = "originKind"
 private const val ORIGIN_ID = "originId"
+private const val ORIGIN_SOURCE = "originSource"
 fun MediaItem.origin(): PageOrigin? {
     val extras = mediaMetadata.extras ?: return null
     val kind = extras.getString(ORIGIN_KIND)?.let { runCatching { OriginKind.valueOf(it) }.getOrNull() } ?: return null
-    return PageOrigin(kind, extras.getString(ORIGIN_ID).orEmpty())
+    return PageOrigin(kind, extras.getString(ORIGIN_ID).orEmpty(), extras.getString(ORIGIN_SOURCE))
 }
-fun MediaItem.from(origin: PageOrigin): MediaItem = withExtra { putString(ORIGIN_KIND, origin.kind.name); putString(ORIGIN_ID, origin.id) }
+fun MediaItem.from(origin: PageOrigin): MediaItem = withExtra {
+    putString(ORIGIN_KIND, origin.kind.name)
+    putString(ORIGIN_ID, origin.id)
+    putString(ORIGIN_SOURCE, origin.source)
+}
 
 /** [items] with [origin] marked on the first. */
 fun startedFrom(items: List<MediaItem>, origin: PageOrigin?): List<MediaItem> =

@@ -3,9 +3,13 @@
 
 import { failure } from "./errors";
 import { localized, t, ta, tf, tp } from "./state/i18n.svelte";
+import type { JamCall } from "./state/types";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
+
+/** A `SyncEvent` as the worker says it: its `kind`, its fields beside it. */
+export type SyncEventSaid = { kind: string; name?: string; refused?: string; id?: string; profile?: string; kept?: string; other?: string; removed?: string; changed?: string };
 
 /** A length: "3:07", or "1:02:03" from an hour. */
 const clock = (ms: number) => {
@@ -44,6 +48,8 @@ function serverProblem(error: unknown, signingIn = false): string | undefined {
         default: return e.detail || t("The Subsonic server rejected the request.");
       }
     case "playlistReadOnly": return t("This playlist is read-only for your account.");
+    case "playlistChanged": return t("This playlist changed. Reopen it and try again.");
+    case "libraryUnconfirmed": return t("The device with the files didn’t confirm the change.");
     case "parse": return t("The server didn’t return a valid Subsonic response. Check the server address.");
     case "storage": return t("Couldn’t access the browser’s saved data.");
   }
@@ -68,12 +74,11 @@ function playbackFailed(error: unknown): string {
 function jamFailed(error: unknown, joining: boolean): string {
   const e = failure(error);
   switch (e.kind) {
-    case "browserLan": return t("Local network jams require the nori app.");
-    case "invalidInvite": return t("That is not a jam invite. Paste the whole link the host sent you.");
-    case "unsupportedRelay": return t("This server does not support the nori jam relay.");
-    case "invalidRelayReply": return t("The Jam relay returned an invalid reply.");
-    case "remoteOff": return t("Turn on remote control and jams in Settings.");
-    default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the jam."));
+    case "browserLan": return t("Open this Jam in the nori app");
+    case "invalidInvite": return t("Not a Jam invite");
+    case "noSyncServer": return t("To start a Jam, turn on “Use a sync server”.");
+    case "remoteOff": return t("Turn on remote control and Jams in Settings.");
+    default: return serverProblem(e) || (joining ? t("Couldn’t join the Jam") : t("Couldn’t update the Jam."));
   }
 }
 
@@ -126,6 +131,9 @@ export const W = localized({
   subsonic: "OpenSubsonic",
   subsonicAbout: "Navidrome and other servers",
   local: "Local files",
+  libraryElsewhere: "On another device",
+  loadPairedLibrary: "Load the player to browse music on your other device.",
+  waitingForFiles: "These files are on another device. Open nori there.",
   /** Under a profile no one signs in to (the desktop's `no_user`). */
   noUser: (kind: string) => (kind === "local" ? t("On this computer") : t("API key")),
   localAbout: "Music in a folder on this computer",
@@ -140,7 +148,7 @@ export const W = localized({
   setupSkip: "Skip",
   setupStart: "Start listening",
   /** A question's title, by the core's `SetupStep`. */
-  setupSteps: { Listening: "Between songs", Online: "Online extras", Look: "Make it yours" } as Record<string, string>,
+  setupSteps: { Listening: "Between songs", Online: "Online extras", Look: "Make it yours", Pair: "Pair a device" } as Record<string, string>,
   /** An answer's name and line, by the core's `SetupAnswer`. */
   setupAnswers: {
     NoMixing: ["No mixing", "Songs play whole, one after another"],
@@ -168,6 +176,18 @@ export const W = localized({
   /** A song's album as the player names it, when it has none but a release to open. */
   single: "Single",
   empty: "Nothing here yet",
+  /** A list with nothing in it, by the core's `LibrarySection`, and the line under. */
+  none: { All: "No playlists or favorites yet", Albums: "No albums", Artists: "No artists", Songs: "No songs", Playlists: "No playlists", Genres: "No genres", Decades: "Decades", Folders: "No folders", Radio: "No stations yet", Favourites: "No favorites", History: "Nothing played yet" } as Record<string, string>,
+  noneLine: { Decades: "No songs with a release year", Playlists: "Playlists you make or save gather here.", Favourites: "Songs you mark with the seal gather here.", History: "Or listening history is off in Settings, under Library." } as Record<string, string>,
+  /** Where the seek bar would be while a radio station plays. */
+  live: "Live",
+  newStation: "New station",
+  stationName: "Name",
+  streamUrl: "Stream URL",
+  stationFailed: (e: unknown) => serverProblem(e) || t("Failed"),
+  noneYet: "Your library has none yet.",
+  /** Under a list its field left nothing of. */
+  nothingHas: (text: string) => t("Nothing here has “{text}” in its name.").replace("{text}", text),
   forYou: "For you",
   /** The mixes on "For you", by the core's `MixName`. */
   mixNames: { Favourites: "Favorites", QuickPicks: "Quick picks", Discover: "Discover", Rewind: "Rewind", ListenAgain: "Listen again", Top: "Top songs" } as Record<string, string>,
@@ -179,17 +199,14 @@ export const W = localized({
     Playlists: "Playlists",
     Recent: "Recently played",
     Newest: "Recently added",
+    NewReleases: "New releases",
     Frequent: "Most played albums",
     TopSongs: "Most played songs",
     Random: "Random",
     Starred: "Favorite albums",
   } as Record<string, string>,
   /** The Library's sections, by the core's `LibrarySection`. */
-  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Favourites: "Favorites", History: "History" } as Record<string, string>,
-  /** No decades: the offline index is empty. */
-  noDatedSongs: "No songs with a release year",
-  noGenres: "No genres",
-  noFolders: "No folders",
+  librarySections: { All: "All", Albums: "Albums", Artists: "Artists", Songs: "Songs", Playlists: "Playlists", Genres: "Genres", Decades: "Decades", Folders: "Folders", Radio: "Radio", Favourites: "Favorites", History: "History" } as Record<string, string>,
   /** A decade by its first year: "1990s". */
   decade: (start: number) => tf("%1$ds", start),
   /** A folder's title: its name, or Folder when unnamed. */
@@ -216,8 +233,10 @@ export const W = localized({
   playlistSongSorts: { custom: "Custom order", title: "Title", artist: "Artist", album: "Album", added: "Added", favorite: "Favorites", length: "Length" } as Record<string, string>,
   /** The genres list's orders, by the core's names (`genre_sorts`). */
   genreSorts: { songs: "Songs", name: "Name" } as Record<string, string>,
-  noLibrarySongs: "Your library has no songs yet",
-  nothingPlayed: "Nothing played yet, or listening history is off in Settings, under Library",
+  /** The decades list's one order, by the core's name (`decade_sorts`). */
+  decadeSorts: { decade: "Decade" } as Record<string, string>,
+  /** Which way the decades list runs, by the core's `way`. */
+  decadeWays: { down: "Newest first", up: "Oldest first" } as Record<string, string>,
   clearHistory: "Clear history",
   listeningStats: "Listening stats",
   listening: "Listening",
@@ -265,15 +284,16 @@ export const W = localized({
     alphabeticalByName: "Title",
     artistRows: "Artist",
     byYear: "Year",
+    newReleases: "New releases",
     newest: "Added",
     frequent: "Most played",
     random: "Random",
     recent: "Played",
   } as Record<string, string>,
   sortBy: "Sort by",
-  filterArtists: "Filter artists",
   filterAlbums: "Filter albums",
-  find: "Find",
+  /** A page's field, by what it lists. */
+  findIn: (list: string) => t("Find in {value}").replace("{value}", list),
   /** An artist's shelf, by the core's `ReleaseKind`. */
   shelf: (kind: string) =>
     t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? ""),
@@ -299,6 +319,7 @@ export const W = localized({
   cleared: (n: number) => tp("queue_cleared", n, "Cleared %1$d song", "Cleared %1$d songs"),
   undo: "Undo",
   more: "More",
+  newMix: "New mix",
   less: "Less",
   similarArtists: "Similar artists",
   lastFm: "last.fm",
@@ -457,12 +478,8 @@ export const W = localized({
   searchFallback: (reason: string) => (reason ? tf("Server search failed: %1$s — showing offline results", reason) : t("Server search failed — showing offline results")),
   recentSearches: "Recent searches",
   clearSearches: "Clear",
-  noAlbums: "No albums yet",
-  noPlaylists: "No playlists yet",
   noSongs: "No songs yet",
   moreSongsComing: "More songs on the way",
-  noFavoriteSongs: "No favorite songs yet. Tap the seal on a song and it will be here.",
-  noFavoriteAlbums: "No favorite albums yet. Tap the seal on an album and it will be here.",
   loading: "Loading",
   failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
@@ -474,7 +491,6 @@ export const W = localized({
   time: clock,
   /** The heads over a list of songs in columns. */
   songHeads: { song: "Song", artist: "Artist", album: "Album", time: "Time" },
-  servers: "Servers",
   profiles: "Profiles",
   thisProfile: "This profile",
   addProfile: "Add profile",
@@ -486,6 +502,9 @@ export const W = localized({
   removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   profilesUnsaved: "Could not save the profiles.",
+  removeProfileEverywhere: "It’s removed from all your devices.",
+  /** A plugin's profile, synced to a browser, which runs no plugins. */
+  profileUnavailable: "Unavailable: its plugin can’t run here",
   scrobbling: "Scrobbling",
   newGroup: "New group",
   newGroupAbout: "Several profiles as one library",
@@ -528,6 +547,7 @@ export const W = localized({
   scrobblerHelp: (kind: string) => (kind === "lastfm" ? t("Get an API key") : t("Get your token")),
   scrobblerContinue: (kind: string) => tf("Continue on %1$s", W.scrobbler(kind)),
   openInBrowser: "Open in browser",
+  openInNori: "Open in nori",
   signInBrowserFailed: "Couldn’t open the browser. Copy the link to open it yourself.",
   copyLinkFailed: "Couldn’t copy the link",
   linkCopied: "Link copied",
@@ -633,6 +653,7 @@ export const W = localized({
     Serving: "Needs to serve other devices",
     Casting: "Needs to send audio to a device",
     Bluetooth: "Needs Bluetooth",
+    Usb: "Needs a USB device",
     DeviceControl: "Needs to control your headphones",
     Wake: "Needs to start while nori is closed",
     LocalApps: "Needs apps on this computer",
@@ -643,12 +664,12 @@ export const W = localized({
   } as Record<string, string>,
   // Settings, by the core's pages (their title and what they hold), sections and setting names.
   settingsPages: {
-    Playing: ["Playback", "Crossfade, Automix, queue"],
+    Playing: ["Playback", "Transitions, queue and autoplay"],
     Sound: ["Sound", "Equalizer, effects, volume"],
     Look: ["Appearance", "Season, theme, language"],
     Lyrics: ["Lyrics", "Display and sources"],
     Library: ["Library", "History, lookups, playlists"],
-    Devices: ["Devices", "Remote control and jams"],
+    Devices: ["Devices", "Remote control and Jams"],
     Data: ["Data and storage", "Stream quality, browser storage"],
     About: ["About", "Version, licenses"],
   } as Record<string, [string, string]>,
@@ -685,9 +706,9 @@ export const W = localized({
     Effects: "Effects",
     Volume: "Volume",
     Display: "Display",
-    Sources: "Sources",
+    Sources: "Online lyrics",
     History: "Listening history",
-    Online: "Online",
+    Online: "Online services",
     Devices: "Other devices",
     Theme: "Theme",
     Home: "Layout",
@@ -699,6 +720,7 @@ export const W = localized({
   } as Record<string, string>,
   /** What this browser keeps, by part, and what clears it. */
   storedHere: "Stored in this browser",
+  storesNothing: "This browser keeps nothing. You'll sign in each time.",
   storedParts: { lyrics: "Lyrics", index: "Library index" } as Record<string, string>,
   clearLyrics: "Lyrics",
   clearLyricsLine: (size: string) => tf("%1$s from the web. Fetched again when needed.", size),
@@ -715,8 +737,9 @@ export const W = localized({
     crossfadeKeepAlbums: "Keep albums gapless",
     skipExplicit: "Skip explicit songs",
     autoFill: "When the queue ends",
-    autoFillBasis: "Chosen by",
+    autoFillBasis: "Choose by",
     autoFillRemote: "Include remote songs",
+    autoFillLive: "Include live songs",
     similarListenBrainz: "Similar music from ListenBrainz",
     compressor: "Compressor",
     replayGain: "Volume leveling",
@@ -730,10 +753,14 @@ export const W = localized({
     tasteModel: "Keep listening history",
     thirdPartyLookups: "Look things up online",
     updateImports: "Sync imported playlists",
-    remoteControl: "Remote control and jams",
+    remoteControl: "Remote control and Jams",
     theme: "Appearance",
     language: "Language",
     motion: "Motion",
+  } as Record<string, string>,
+  /** The line under a setting, where it says what leaves this browser. */
+  settingLines: {
+    similarListenBrainz: "Shares artist and song names",
   } as Record<string, string>,
   /** A setting's value in words, by setting and value. */
   choices: {
@@ -805,12 +832,26 @@ export const W = localized({
     autoeqNoCurve: "AutoEQ has no curve for these headphones.",
     autoeqCredit: "Curves from AutoEQ (autoeq.app), measured by the reviewers named under each.",
     profiles: "Profiles",
+    profilesNone: "No saved profiles",
     profileUse: (outputs: string[]) => (outputs.length ? t("Used on {outputs}").replace("{outputs}", outputs.join(", ")) : ""),
+    profileDeleteLine: (outputs: string[]) => (outputs.length ? `${tf("%1$s will stop using it.", outputs.join(", "))} ${t("This can’t be undone.")}` : t("This can’t be undone.")),
     saveAs: "Save the sound as…",
+    replaceTitle: (name: string) => tf("Replace “%1$s”?", name),
+    replaceLine: (outputs: string[]) => [t("The current sound takes its place."), outputs.length ? tf("It stays assigned to %1$s.", outputs.join(", ")) : ""].filter(Boolean).join(" "),
+    replace: "Replace",
     saveFailed: (detail?: string | null) => `${t("Couldn’t save the sound profile.")}${detail ? ` ${detail}` : ""}`,
     profilesRefreshFailed: "Saved the sound profile. Couldn’t refresh the list.",
     autoeqFailed: (error: unknown) => `${t("Couldn’t load AutoEQ data.")} ${serverProblem(error) ?? t("Try again.")}`,
+    pasteTitle: "Paste a preset",
+    pasteHint: "Paste an AutoEQ ParametricEQ.txt or GraphicEQ.txt, or an Equalizer APO config.",
+    pasteExample: "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70",
+    pasteNothing: "No filters found in that text",
+    pasteFailed: (detail?: string | null) => `${t("Couldn’t use the preset.")}${detail ? ` ${detail}` : ""}`,
+    pasteApply: "Import",
+    resetTitle: (graphic: boolean) => (graphic ? t("Reset the graphic equalizer?") : t("Reset the parametric equalizer?")),
+    resetLine: (graphic: boolean) => (graphic ? t("Every band goes back to 0 dB and Auto pre-amp turns on.") : t("Every band is removed and Auto pre-amp turns on.")),
     save: "Save",
+    addBand: "Add band",
     removeProfile: (name: string) => tf("Delete %1$s", name),
     preamp: "Pre-amp",
     preampAuto: "Auto pre-amp",
@@ -818,6 +859,7 @@ export const W = localized({
     balance: "Balance",
     mono: "Mono",
     limiter: "Limiter",
+    limiterLine: "Prevents clipping. Adds 5 ms of delay.",
     ceiling: "Ceiling",
     gain: "Gain",
     frequency: "Frequency",
@@ -862,9 +904,9 @@ export const W = localized({
   jam: "Jam",
   jamStart: "Start a Jam",
   jamJoin: "Join a Jam…",
-  jamJoinTitle: "Join a jam",
-  jamJoinLead: "Paste the invite link someone sent you. You can ask for songs, and see what plays and who added it.",
-  jamJoinField: "https://…/nori/jam#…",
+  jamJoinTitle: "Join a Jam",
+  jamJoinLead: "Paste the invite link",
+  jamJoinField: "https://…/jam#…",
   join: "Join",
   joining: "Joining…",
   jamYours: "Your Jam",
@@ -872,42 +914,77 @@ export const W = localized({
   jamLink: "Invite link",
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
-  jamHostOff: "The host isn’t letting guests listen along right now. You can still ask for songs.",
+  jamHostOff: "The host turned off listening along",
+  jamRefused: "You can only listen on the host’s network",
   jamRequests: "Requests",
   jamAskedBy: (who: string) => tf("Asked by %1$s", who),
   jamAddedBy: (who: string) => tf("Added by %1$s", who),
   jamPeople: "People",
-  jamEnd: "End Jam",
-  jamLeave: "Leave Jam",
-  jamStarting: "Starting",
-  jamUnavailable: "Jams need the relay on your server (octo-fiesta in front of it).",
+  jamEnd: "End the Jam",
+  jamLeave: "Leave the Jam",
+  jamUnavailable: "This library can’t play for guests",
+  jamWhoJoins: "Who can join",
+  jamAnyone: "Anyone with the link",
+  jamAskFirst: "Ask me first",
+  jamStreams: "Guests stream from your server",
+  jamHomeOnly: (address: string) => tf("Works only on your home network (%1$s)", address),
+  jamKnocking: (name: string) => tf("%1$s wants to join", name),
+  jamLetIn: "Let in",
+  jamCall: (c: JamCall) => (c.kind === "Knock" ? tf("%1$s wants to join", c.name) : tf("%1$s asked for “%2$s”", c.name, c.title)),
+  jamSkippedHere: "Skipped here",
+  /** The line under the jam's header, by the core's `JamNote`. */
+  jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
+    switch (n.kind) {
+      case "Waiting": return t("Waiting for the host to let you in");
+      case "HostGone": return t("The host left. The Jam ends in 5 minutes.");
+      case "Paused": return tf("Paused by %1$s", n.host ?? "");
+      case "NeedsPlugin": return tf("Install %1$s to listen from another network", n.plugin ?? "");
+      case "RequestsOnly": return t("Guests can request songs, but not listen");
+      case "Unreachable":
+        switch (n.why) {
+          case "HomeOnly": return t("Guests can only listen on your home network");
+          case "SharingOff": return t("Turn on sharing in Navidrome so guests can listen");
+          case "SameNetworkOnly": return t("Guests can only listen on your network");
+          case "NoPlugin": return t("A guest needs this library’s plugin to listen");
+          default: return t("Your server didn’t answer a guest");
+        }
+      default: return "";
+    }
+  },
   jamFailed,
-  jamOwn: "That is your own Jam.",
-  jamEnded: "That Jam has ended.",
+  jamOwn: "That’s your own Jam",
+  jamEnded: "This Jam has ended",
   jamInvite: "Invite",
   jamInviteTitle: "Invite to your Jam",
-  jamInviteHint: "Others join by scanning this code with nori, or by opening the link.",
+  jamInviteHint: "Scan with nori or open the link",
   copyLink: "Copy link",
   share: "Share",
   shareLasts: "Link works for",
   shareLastsChoice: { Day: "A day", Week: "A week", Month: "A month", Year: "A year" } as Record<string, string>,
   shareDownloads: "Allow downloads",
   shareFailed: "Couldn’t make the link",
+  /** A nori link opened to what the library open here does not hold. */
+  sharedElsewhere: (name: string) => tf("“%1$s” isn’t in this library", name),
+  playInBrowser: "Play in the browser",
+  /** Where to get nori, around the site's name, which is a link. */
+  getNori: () => t("No nori yet? Get it at %1$s.").split("%1$s"),
   jamRemoteSongs: "Allow remote songs",
-  jamRemoteSongsLine: "Guests can request songs from external providers.",
+  jamRemoteSongsLine: "Guests can request songs from external providers",
   jamAutoAccept: "Auto-accept song requests",
-  jamAutoAcceptLine: "New requests go straight to the queue.",
+  jamAutoAcceptLine: "New requests go straight to the queue",
   jamMakeAdmin: "Make admin",
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
-  jamListening: (n: number) => (n === 0 ? t("no one yet") : tf("%1$d listening", n)),
+  jamListening: (n: number) => (n === 0 ? t("No one yet") : tf("%1$d joined", n)),
   jamWillDownload: "Downloaded to your server if accepted",
   jamYoursWaiting: "You asked for",
   jamWaitingForHost: "Waiting for the host",
-  jamListenHere: "Listen here",
-  jamPlayingHere: "Playing here",
-  jamWatching: "Watching the Jam · Tap Listen here to hear the music",
+  jamPause: "Pause on this device",
+  jamRejoin: "Rejoin live Jam",
+  jamHostPaused: "Paused by host",
+  jamMute: "Mute Jam on this device",
+  jamUnmute: "Unmute Jam on this device",
   accept: "Accept",
   decline: "Decline",
   copied: "Copied",
@@ -922,11 +999,11 @@ export const W = localized({
   /** A device's answer to the last thing asked of it, by `Refusal`. */
   refused: {
     stale: "The queue changed there. Try again.",
-    notAllowed: "That device said no.",
+    notAllowed: "That device doesn’t allow this.",
     unknown: "That is no longer there.",
     tooMany: "Too many songs waiting.",
     otherSource: "That device plays from another source.",
-    deviceFiles: "Its songs are files on one device and play only there.",
+    deviceFiles: "Connect both devices to the same network",
   } as Record<string, string>,
   devicesNone: "No other device of yours is on.",
   devicesOff: "Remote control is off in Settings.",
@@ -946,4 +1023,133 @@ export const W = localized({
   openAlbumInNavidrome: "Open album in Navidrome",
   openArtistInNavidrome: "Open artist in Navidrome",
   openPlaylistInNavidrome: "Open playlist in Navidrome",
+
+  // Your devices and pairing (Settings › Devices › Your devices), as Android's sync_*.
+  yourDevices: "Your devices",
+  /** Settings' line to Your devices: whether this device is paired, and with how many. */
+  yourDevicesCount: (paired: boolean, others: number) => (paired ? tp("sync_devices", others + 1, "%d device", "%d devices") : t("Not paired")),
+  syncThisDevice: "This device",
+  syncNotPaired: "Share profiles and control playback",
+  syncMoved: "Pair your devices",
+  syncMovedPair: "Your devices now need to be paired once",
+  later: "Later",
+  syncPair: "Pair a device",
+  syncReset: "Unpair this device",
+  syncResetTitle: "Unpair this device?",
+  syncResetText: "It stops syncing. Nothing is deleted.",
+  syncResetConfirm: "Unpair",
+  syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
+  syncRemoveNote: "It keeps your sign-ins. If it’s lost, change your passwords.",
+  /** With an auth key, which a lost device could still get in with. */
+  syncRemoveNoteAuthKey: "It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.",
+  syncRemoveFailed: "Couldn’t unpair. Check your connection and update nori.",
+  syncSeen: (lastMs: number, online: boolean, now: number) => {
+    if (online) return t("Online");
+    const m = Math.floor(Math.max(0, now - lastMs) / 60000);
+    if (m < 1) return t("Seen just now");
+    if (m < 60) return tp("sync_seen_minutes", m, "Seen %d minute ago", "Seen %d minutes ago");
+    if (m < 24 * 60) return tp("sync_seen_hours", Math.floor(m / 60), "Seen %d hour ago", "Seen %d hours ago");
+    if (m < 48 * 60) return t("Seen yesterday");
+    return tp("sync_seen_days", Math.floor(m / (24 * 60)), "Seen %d day ago", "Seen %d days ago");
+  },
+  syncSectionDevices: "Devices",
+  syncSectionServer: "Sync server",
+  syncOn: "Use a sync server",
+  syncServer: "Sync server address",
+  syncServerNori: "nori’s server",
+  syncServerNoriDetail: "End-to-end encrypted",
+  syncServerMine: "Your own server",
+  syncServerFixed: "Unpair to use another server",
+  syncServerBad: "Not a server address",
+  syncOwnServer: "Use your own sync server",
+  syncAuthKey: "Auth key",
+  syncAuthKeyPlaceholder: "If your server has one",
+  syncAuthKeyWrong: "Not a valid auth key",
+  syncKeepCopy: "Keep an encrypted copy",
+  syncKeepCopyDetail: "Only your devices can read it",
+  /** Where sync stands, by the core's `SyncState`; a refusal, by its `Refusal`, says when it tries again. */
+  syncState: (state: string, refused?: string, retryMs?: number) => {
+    const at = retryMs ? new Date(retryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+    switch (state) {
+      case "Connecting": return t("Connecting");
+      case "Connected": return t("Connected");
+      case "Offline": return t("Offline");
+      case "Resting": return t("Paused in the background");
+      case "Refused": return `${W.syncRefused[refused ?? ""] ?? ""} ${tf("Trying again at %1$s.", at)}`;
+      case "Stopped": return W.syncRefused[refused ?? ""] ?? "";
+      default: return "";
+    }
+  },
+  syncRefused: {
+    Limit: "The sync server is busy.",
+    DailyWall: "The sync server reached its daily limit.",
+    Version: "Update nori to use this sync server.",
+    WrongSecret: "Couldn’t save the encrypted copy.",
+    Unavailable: "The sync server is down.",
+    Invalid: "Sync failed. Restart nori.",
+    AuthKey: "Check the sync server’s auth key.",
+  } as Record<string, string>,
+  /** What happened in the group, by the core's `SyncEvent`. */
+  syncEvent: (e: SyncEventSaid) => {
+    switch (e.kind) {
+      case "NewDevice": return tf("New device paired: %1$s", e.name ?? "");
+      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name ?? "");
+      case "Unpaired": return tf("%1$s unpaired this device.", e.name ?? "");
+      case "UpdateThis": return t("Update nori to keep syncing.");
+      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", e.name ?? "");
+      case "Refused": return W.syncRefused[e.refused ?? ""] ?? "";
+      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile ?? "", e.other ?? "", e.kept ?? "");
+      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile ?? "", e.removed ?? "", e.changed ?? "");
+      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile ?? "");
+      case "CopyTooLarge": return t("Your profiles are too large for the encrypted copy.");
+      default: return "";
+    }
+  },
+  syncUseOther: "Use the other",
+  syncRestore: "Restore",
+  syncPaired: "Paired",
+  syncShowCode: "Show this device’s code",
+  syncTypeCode: "Type or paste a code",
+  syncLink: "Code or link",
+  syncCodeLasts: "Works for 5 minutes",
+  syncCodeType: "Scan or type this on your other device",
+  syncNewCode: "New code",
+  syncStarting: "Reaching the sync server…",
+  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
+  syncConfirmWords: "Same words on the other screen?",
+  syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
+  syncJoinAction: "Join",
+  syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
+  syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
+  syncPairAction: "Pair",
+  /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out; `server`: the server's refusal, or the sync server a typed code found nobody on. */
+  pairingRefused: (reason: string, showing: boolean, server?: string) => {
+    switch (reason) {
+      case "NotACode": return t("This isn’t a nori pairing code.");
+      case "Newer": return t("Update nori to pair.");
+      case "Older": return t("Update nori on the other device.");
+      case "Expired": return showing ? t("This code expired.") : t("This code expired. Make a new one.");
+      case "AlreadyPaired": return t("Already paired.");
+      case "Gone": return t("This code no longer works.");
+      case "Tampered": return t("That didn’t match. Still waiting.");
+      case "Spent": return t("This code was already used.");
+      case "Server": return W.syncRefused[server ?? ""] ?? "";
+      case "SyncOff": return t("To pair, turn on “Use a sync server”.");
+      case "NoDevice": return tf("Not found on %1$s. Use the same server on both.", server ?? "");
+      case "WrongCode": return t("Wrong code. Try the new one.");
+      default: return "";
+    }
+  },
+  syncProfile: "Sync this profile",
+  syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", name),
+  syncProfileOffText: "Keep it on your other devices?",
+  syncProfileOffRemove: "Remove there",
+  syncProfileOffKeep: "Keep there",
+  syncAddressTitle: "Use this address on all devices?",
+  syncAddressText: "Otherwise they keep their own.",
+  syncAddressAll: "All devices",
+  syncAddressHere: "This device only",
+  syncMergeTitle: "The same account?",
+  syncMerge: "Merge",
+  syncKeepBoth: "Keep both",
 });

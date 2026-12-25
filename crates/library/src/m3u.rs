@@ -86,6 +86,12 @@ impl ImportReview {
         }
     }
 
+    /// Looking for the songs ended early: those not looked for yet are as good as not found, to be chosen by
+    /// hand or found as the playlist is synced.
+    pub fn cut_short(&mut self) {
+        self.picks.iter_mut().filter(|p| **p == ImportPick::Looking).for_each(|p| *p = ImportPick::Missing);
+    }
+
     /// Song `i` takes `song`, or is left out.
     pub fn choose(&mut self, i: usize, song: Option<Song>) {
         if let Some(pick) = self.picks.get_mut(i) {
@@ -123,6 +129,21 @@ pub fn import_seconds_left(looked: u32, total: u32, spent_ms: u64) -> Option<u32
     Some(left_ms.div_ceil(1000) as u32)
 }
 
+/// The text of a playlist file: UTF-8, or the Windows-1252 older players write their lists in.
+pub fn playlist_text(bytes: Vec<u8>) -> String {
+    /// What 0x80 to 0x9F stand for, where Windows-1252 is not Latin-1.
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    String::from_utf8(bytes).unwrap_or_else(|e| {
+        let letter = |b: &u8| match b {
+            0x80..=0x9f => HIGH[usize::from(b - 0x80)],
+            b => char::from(*b),
+        };
+        e.as_bytes().iter().map(letter).collect()
+    })
+}
+
 /// The lists in a picked file `file`: an M3U's one, or a Spotify data export's (zip or JSON). Empty
 /// when it holds none.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -130,8 +151,11 @@ pub fn playlist_file_read(file: Option<String>, bytes: Vec<u8>) -> Vec<ImportLis
     if let Some(lists) = crate::spotify::export_lists(&bytes) {
         return lists;
     }
-    let Ok(text) = String::from_utf8(bytes) else { return Vec::new() };
-    let songs = m3u_parse(text);
+    // A picture or another file holds no text.
+    if bytes.contains(&0) {
+        return Vec::new();
+    }
+    let songs = m3u_parse(playlist_text(bytes));
     if songs.is_empty() {
         return Vec::new();
     }
@@ -264,7 +288,7 @@ fn words_of(text: &str) -> String {
 }
 
 /// [`bare_title`] in lowercase words: what two names of one song share.
-fn core_title(title: &str) -> String {
+pub(crate) fn core_title(title: &str) -> String {
     words_of(&bare_title(title))
 }
 
@@ -354,6 +378,11 @@ fn fit(s: &Song, e: &M3uEntry) -> Option<Fit> {
         (false, Some(d)) if (s.duration as i64 - d as i64).abs() <= LENGTH_SLACK_S && alike(s, &e.artist) => Some(Fit::Length),
         _ => None,
     }
+}
+
+/// Whether `s` is the song entry `e` names.
+pub(crate) fn fits(s: &Song, e: &M3uEntry) -> bool {
+    fit(s, e).is_some()
 }
 
 /// Whether a title names a live recording.
@@ -513,6 +542,8 @@ mod tests {
         let export = playlist_file_read(None, br#"{"tracks":[{"artist":"Duran Duran","track":"Rio"}]}"#.to_vec());
         assert_eq!(export.iter().map(|l| (l.name.clone(), l.songs.len())).collect::<Vec<_>>(), [(None, 1)]);
         assert!(playlist_file_read(None, vec![0xff, 0xd8, 0xff, 0x00, b'\n', b'x']).is_empty(), "a picture");
+        let winamp = playlist_file_read(None, b"#EXTM3U\n#EXTINF:1,Bj\xf6rk - J\xf3ga\nBj\xf6rk\\J\xf3ga.mp3\n#EXTINF:1,X \x96 Y\nz.mp3\n".to_vec());
+        assert_eq!((winamp[0].songs[0].artist.as_str(), winamp[0].songs[0].title.as_str(), winamp[0].songs[1].title.as_str()), ("Björk", "Jóga", "X – Y"), "Windows-1252");
         assert!(playlist_file_read(None, br#"{"settings":true}"#.to_vec()).is_empty(), "some other JSON");
     }
 

@@ -1,8 +1,7 @@
 # Performance
 
 To investigate playback, start with the [engine benchmark](#measure-the-engine-on-the-host).
-For the interface, see [Desktop profiling](desktop-performance.md). For battery use on an
-iPod, see [iPod internals](ipod-internals.md#testing-and-measuring).
+For the interface, see [Desktop profiling](desktop-performance.md).
 
 ## The method
 
@@ -99,7 +98,8 @@ It also takes the case `stage`, a plugin's sound stage through wasmtime. The out
 ### Profile the shipping build
 
 `release` is not what ships. `dist` adds fat LTO, builds most code for size and the hot crates at
-opt-level 3. Check a change that depends on inlining or the optimization level with `--profile dist`.
+opt-level 3. Check a change that depends on inlining or the optimization level with `--profile dist`,
+and with `CARGO_PROFILE_DIST_LTO=thin` for the desktop and terminal apps, which ship with thin LTO.
 Release builds have no LTO, so a non-generic `pub fn` that a hot loop calls in another crate needs
 `#[inline]`.
 
@@ -116,6 +116,9 @@ Each bench is an ignored test. Run it with `--release`, `--ignored` and `--nocap
 | Time stretch, the port against the C++ | `cargo test --release -p nori-stretch --test stretch perf:: -- --ignored --nocapture` |
 | A plugin decider, one call and a shuffle of 1000 songs | `cargo test --release -p nori-plugins --test plugins decider_calls_cost -- --ignored --nocapture` |
 | A plugin's audio stream | `cargo test --release -p nori-plugins --lib sink::tests::a_minute_sent -- --ignored --nocapture` |
+| Every call of the core that grows with the library | `NORI_SCALE=1000,10000 cargo test --release -p nori-core --lib scale:: -- --ignored --nocapture` |
+| Long lists on the desktop | `cargo test --release -p nori-desktop -- long_lists --ignored --nocapture` |
+| Long lists on the web | `node web/check/scale.mjs 10000`, over a [built web client](building.md#build-and-serve-it) |
 
 These tests print a digest of their output, to compare before and after a change:
 
@@ -280,6 +283,10 @@ the patch in its `NORI.md`. Compare output digests before and after the patch.
   once per buffer and walk contiguous runs in a ring so the compiler can vectorize the
   loop without per-sample division or remainder operations.
 - Share decoded audio across consumers and analyze each song once.
+- Expect libraries, playlists and queues of ten thousand songs. A list makes only the rows
+  near sight. A change of one song, such as the next one playing, must not copy, compare or
+  send the whole list: pass places in it, share the songs (`Arc`) and send what changed.
+  The benches above show how a call or a page grows.
 - Store queryable data in SQLite columns. Reserve JSON for API responses. For natural
   sorting, persist `nori_db::natural_key` so SQLite can compare bytes directly.
   Keep migrations in `crates/db/src/upgrade.rs`.
@@ -291,8 +298,7 @@ the patch in its `NORI.md`. Compare output digests before and after the patch.
 - [The Rust Performance Book](https://nnethercote.github.io/perf-book/)
 - Ross Bencina:
   [real-time audio programming](http://www.rossbencina.com/code/real-time-audio-programming-101-time-waits-for-nothing)
-- SQLite: [WAL](https://www.sqlite.org/wal.html), [FTS5](https://www.sqlite.org/fts5.html) and
-  [memory-mapped I/O](https://www.sqlite.org/mmap.html)
+- SQLite: [WAL](https://www.sqlite.org/wal.html) and [FTS5](https://www.sqlite.org/fts5.html)
 - Android: [power](https://developer.android.com/topic/performance/power),
   [Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview),
   [Perfetto](https://perfetto.dev/docs/) and

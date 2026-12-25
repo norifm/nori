@@ -31,7 +31,7 @@ nori-look = { path = "../look" }
 nori-plugin-index = { path = "../plugin-index" }
 nori-player = { path = "../player", features = ["voice-mute"], optional = true }
 nori-tasks = { path = "../tasks" }
-parking_lot = { version = "0.12", optional = true }
+parking_lot = { version = "0.13", optional = true }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,5 +40,10 @@ sqlite-wasm-rs = "0.5"
 sqlite-wasm-vfs = "0.2"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "File", "FileReaderSync", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "Request", "RequestInit", "Response", "Url", "WorkerGlobalScope", "WorkerLocation", "console"] }
+# The browser's randomness (crypto.getRandomValues) for the core's keys (nori-sync), and for the older
+# getrandom that HPKE's AEAD crates turn on.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "File", "FileReaderSync", "Headers", "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "Request", "RequestInit", "Response", "Url", "WorkerGlobalScope", "WorkerLocation", "console", "WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }

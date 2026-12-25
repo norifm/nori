@@ -6,18 +6,32 @@
 #     bazel mod show_repo 'nori'
 ###############################################################################
 
-load("@rules_rust//cargo:defs.bzl", "cargo_toml_env_vars")
-
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 # buildifier: disable=bzl-visibility
 load("@rules_rust//crate_universe/private:selects.bzl", "selects")
 
-package(default_visibility = ["//visibility:public"])
+# buildifier: disable=bzl-visibility
+load(
+    "@rules_rust//crate_universe/private:package_metadata.bzl",
+    "license",
+    "package_metadata",
+)
 
-cargo_toml_env_vars(
-    name = "cargo_toml_env_vars",
-    src = "Cargo.toml",
+package(
+    default_package_metadata = [":package_metadata"],
+    default_visibility = ["//visibility:public"],
+)
+
+package_metadata(
+    name = "package_metadata",
+    purl = "pkg:cargo/symphonia-core@0.6.1",
+    attributes = [":license"],
+)
+
+license(
+    name = "license",
+    kind = "@rules_rust//crate_universe/private/spdx:MPL-2.0",
 )
 
 rust_library(
@@ -25,10 +39,10 @@ rust_library(
     deps = [
         "@crates__bitflags-2.13.2//:bitflags",
         "@crates__bytemuck-1.25.2//:bytemuck",
-        "@crates__lazy_static-1.5.0//:lazy_static",
-        "@crates__log-0.4.34//:log",
+        "@crates__lazy_static-1.5.1//:lazy_static",
+        "@crates__log-0.4.35//:log",
         "@crates__num-complex-0.4.6//:num_complex",
-        "@crates__smallvec-1.16.1//:smallvec",
+        "@crates__smallvec-1.16.7//:smallvec",
     ],
     compile_data = glob(
         allow_empty = True,
@@ -47,9 +61,16 @@ rust_library(
     ],
     crate_root = "src/lib.rs",
     edition = "2024",
-    rustc_env_files = [
-        ":cargo_toml_env_vars",
-    ],
+    rustc_env = {
+        "CARGO_PKG_AUTHORS": "Philip Deljanov <philip.deljanov@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "Project Symphonia shared structs, traits, and features.",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/pdeljanov/Symphonia",
+        "CARGO_PKG_LICENSE": "MPL-2.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/pdeljanov/Symphonia",
+        "CARGO_PKG_RUST_VERSION": "1.85",
+    },
     rustc_flags = [
         "--cap-lints=allow",
     ],

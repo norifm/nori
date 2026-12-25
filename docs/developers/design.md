@@ -1,7 +1,7 @@
 # Nori Seasons: the design language
 
 Use Android as the reference when you change a screen. Check the labels, controls, navigation
-and what happens when you go back. Keep those consistent on desktop, web, terminal and iPod.
+and what happens when you go back. Keep those consistent on iPhone, desktop, web and terminal.
 
 Adapt the layout to the available space. On a wide screen, you can show more columns.
 Keep the same pages and steps unless a different structure clearly improves the experience
@@ -153,6 +153,8 @@ surfaces form the season's “paper”. Derive grays from ink.
   insert and remove items when a new result arrives.
 - Use the same motion for repeated actions. For example, a cover shrinks, slides and grows
   when the listener changes songs.
+- Show one copy of a cover while it moves. When the player opens over a page with the same cover,
+  grow the page's cover into the player's. Otherwise start from the mini player's cover.
 - Show the result before closing a menu. When someone adds a favorite, let the button fill
   in before dismissing the menu.
 - Use nori's Motion setting to decide when to skip animations.

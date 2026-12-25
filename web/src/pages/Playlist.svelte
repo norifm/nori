@@ -18,6 +18,7 @@
   import type { Playlist, PlaylistAt, Song } from "../state/types";
   import { W } from "../words";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
+  import Empty from "../ui/Empty.svelte";
   import Hero from "../ui/Hero.svelte";
   import Icon from "../ui/Icon.svelte";
   import Page from "../ui/Page.svelte";
@@ -184,7 +185,7 @@
   };
 </script>
 
-<Page back sketch="Playlist" ready={!!pl} error={page.error}>
+<Page libraryPage back sketch="Playlist" ready={!!pl} error={page.error} again={page.again}>
   {#if pl}
     <Hero
       cover={pl.cover}
@@ -194,7 +195,8 @@
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
-      onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id)}
+      page={{ kind: "Playlist", id, source: at.source }}
+      onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id, at.source)}
     >
       {#snippet by()}
         {#if data?.playlist.comment}<span class="comment">{data.playlist.comment}</span>
@@ -212,8 +214,8 @@
     {#if rows?.length === 0}<p class="empty">{W.nothingMatches(filter)}</p>{/if}
     <Reads ready={!!data || !!page.error} reading="Playlist" known />
     {#if data}
-      {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} extra={edits} moved={pl.editable && ordered.of === songs && songs.length > 1 && !filter.trim() && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
-      {:else}<p class="empty"><Icon name="music-note" />{W.noSongs}</p>{/if}
+      {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} source={at.source} extra={edits} moved={pl.editable && ordered.of === songs && songs.length > 1 && !filter.trim() && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
+      {:else}<Empty icon="music-note" title={W.noSongs} />{/if}
       {#if data.filling}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
     {/if}
   {/if}

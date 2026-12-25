@@ -405,7 +405,7 @@ impl Planner {
             return None;
         }
         let db = self.db.rows(&song_id.source)?;
-        let wanted = missing(&db.lock(), std::slice::from_ref(&song_id.id)).is_ok_and(|m| !m.is_empty());
+        let wanted = missing(&db.lock(), &[&song_id.id]).is_ok_and(|m| m == [true]);
         wanted.then_some(duration)
     }
 
@@ -424,7 +424,15 @@ impl Planner {
             let me: std::sync::Weak<Planner> = Arc::downgrade(self);
             std::thread::Builder::new()
                 .name("nori-analysis".into())
-                .spawn(move || rx.into_iter().for_each(|f| if let Some(p) = me.upgrade() { p.finish(f) }))
+                .spawn(move || {
+                    for f in rx {
+                        let Some(p) = me.upgrade() else { continue };
+                        // One song that can't be finished takes none after it along.
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.finish(f))).is_err() {
+                            nori_model::alog::info("a song's analysis could not be finished");
+                        }
+                    }
+                })
                 .expect("the analysis thread starts");
             Mutex::new(tx)
         });

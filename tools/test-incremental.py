@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify that cache cleanup preserves current rustc work products."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from incremental import MAX_AGE, prune, size
+from incremental import KEEP_UNITS_FOR, MAX_AGE, STAMP, clean_worktree, prune, prune_units, size, units
 
 
 def session(profile, crate, name, used):
@@ -20,6 +21,126 @@ def session(profile, crate, name, used):
     (directory.parent / f"s-{name}-0.lock").touch()
     os.utime(directory, (used, used))
     return directory
+
+
+def unit(profile, crate, number, built, /, *, split=False, kind="lib", uses=(), **facts):
+    """A compiled unit as Cargo leaves it, in the shared folders or (since 1.100) in one of its own.
+
+    `uses` has the numbers of the units it was built with.
+    """
+    name = f"{number:016x}"
+    folder = profile / "build" / crate / name / "fingerprint" if split else profile / ".fingerprint" / f"{crate}-{name}"
+    folder.mkdir(parents=True)
+    record = folder / f"{kind}-{crate}.json"
+    deps = [[0, "dependency", False, other] for other in uses]
+    record.write_text(json.dumps({"features": "[]", "path": 1, "profile": 1, "deps": deps, **facts}))
+    record.with_suffix("").write_text(number.to_bytes(8, "little").hex())
+    os.utime(record, (built, built))
+    if split:
+        output = folder.parent / "out" / f"lib{crate}-{name}.rlib"
+    else:
+        output = profile / "deps" / f"lib{crate}-{name}.rlib"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"compiled")
+    (profile / ".cargo-lock").touch()
+    return output
+
+
+class SupersededUnits(unittest.TestCase):
+    def test_older_dependency_hashes_go_and_everything_else_stays(self):
+        now = time.time()
+        old = now - KEEP_UNITS_FOR - 60
+        for split in (False, True):
+            with self.subTest(split=split), tempfile.TemporaryDirectory() as tmp:
+                debug = Path(tmp).resolve() / "debug"
+                gone = [unit(debug, "core", n, old - n, split=split) for n in (2, 3, 4)]
+                kept = [unit(debug, "core", 1, old, split=split)]
+                # Other features, another version, the test build and a fresh unit are all still needed.
+                kept += [unit(debug, "core", 5, old - 9, split=split, features='["ffi"]'),
+                         unit(debug, "core", 6, old - 9, split=split, path=2),
+                         unit(debug, "core", 7, old - 9, split=split, kind="test-lib")]
+                kept += [unit(debug, "fresh", 10 + n, now - n, split=split) for n in range(4)]
+                script = debug / "build" / f"core-{3:016x}"
+                if not split:
+                    script.mkdir(parents=True)
+
+                prune_units(debug.parent, now=now)
+                self.assertEqual([path for path in kept if not path.is_file()], [])
+                self.assertEqual([path for path in gone if path.exists()], [])
+                self.assertFalse(script.exists())
+                self.assertEqual(len(list(units(debug))), len(kept))
+
+    def test_an_older_unit_in_use_stays(self):
+        now = time.time()
+        old = now - KEEP_UNITS_FOR - 60
+        for split in (False, True):
+            with self.subTest(split=split), tempfile.TemporaryDirectory() as tmp:
+                debug = Path(tmp).resolve() / "debug"
+                # The app and a build script each have their own "shared", built with their own "base".
+                kept = [unit(debug, "base", 1, old - 9, split=split), unit(debug, "base", 2, old, split=split),
+                        unit(debug, "shared", 3, old - 9, split=split, uses=[1]),
+                        unit(debug, "shared", 4, old, split=split, uses=[2]),
+                        unit(debug, "script", 5, old, split=split, uses=[3])]
+                gone = [unit(debug, "base", 6, old - 20, split=split),
+                        unit(debug, "script", 7, old - 20, split=split, uses=[6])]
+                prune_units(debug.parent, now=now)
+                self.assertEqual([path for path in kept if not path.is_file()], [])
+                self.assertEqual([path for path in gone if path.exists()], [])
+
+    def test_incremental_data_goes_with_its_units(self):
+        now = time.time()
+        old = now - KEEP_UNITS_FOR - 60
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp).resolve() / "debug"
+            for number, kind in enumerate(("lib", "test-lib", "lib"), 1):
+                unit(debug, "nori-core", number, old - number, kind=kind)
+            sessions = [session(debug, f"{crate}-{number}", "used", old - number).parent
+                        for crate in ("nori_core", "gone") for number in (1, 2, 3)]
+            sessions.append(session(debug, "fresh-1", "used", now).parent)
+            for folder in sessions[:-1]:
+                os.utime(folder, (old - int(folder.name[-1]),) * 2)
+            prune_units(debug.parent, now=now)
+            self.assertEqual([folder.name for folder in sessions if folder.exists()],
+                             ["nori_core-1", "nori_core-2", "fresh-1"])
+
+    def test_a_profile_in_use_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp).resolve() / "debug"
+            outputs = [unit(debug, "core", n, n) for n in range(1, 5)]
+            with (debug / ".cargo-lock").open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                prune_units(debug.parent)
+                self.assertTrue(all(path.is_file() for path in outputs))
+            prune_units(debug.parent)
+            self.assertEqual([path.is_file() for path in outputs], [False, False, False, True])
+
+    def test_a_build_cleans_idle_worktrees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "main"
+            (root / "src").mkdir(parents=True)
+            (root / "src/lib.rs").touch()
+            (root / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2021"\n')
+
+            def git(*command):
+                subprocess.run(["git", "-c", "user.name=nori", "-c", "user.email=nori@localhost", *command],
+                               cwd=root, check=True, capture_output=True)
+
+            git("init")
+            git("add", ".")
+            git("commit", "-m", "probe")
+            now = time.time()
+            outputs = {}
+            # `other` was not built through the queue: its folder may be somebody's own.
+            for name, cleaned in (("idle", now - KEEP_UNITS_FOR - 60), ("busy", now - 60), ("other", None)):
+                git("worktree", "add", str(root.parent / name))
+                target = root.parent / name / "target"
+                outputs[name] = [unit(target / "debug", "core", n, n) for n in (1, 2)]
+                if cleaned:
+                    (target / STAMP).touch()
+                    os.utime(target / STAMP, (cleaned, cleaned))
+            clean_worktree(root)
+            self.assertEqual({name: [path.is_file() for path in paths] for name, paths in outputs.items()},
+                             {"idle": [False, True], "busy": [True, True], "other": [True, True]})
 
 
 class Incremental(unittest.TestCase):
@@ -59,9 +180,10 @@ class Incremental(unittest.TestCase):
             target = root / "target"
             tools = root / "tools"
             tools.mkdir()
-            for name in ("with-resource.py", "incremental.py"):
+            for name in ("with-resource.py", "incremental.py", "sccache_roots.py"):
                 shutil.copyfile(Path(__file__).with_name(name), tools / name)
-            env = dict(os.environ, CARGO_INCREMENTAL="1", CARGO_TARGET_DIR=str(target), RUSTC_WRAPPER="")
+            # TMPDIR: a queue of its own, not a turn behind the machine's builds.
+            env = dict(os.environ, CARGO_INCREMENTAL="1", CARGO_TARGET_DIR=str(target), RUSTC_WRAPPER="", TMPDIR=str(root))
             env.pop("CARGO_BUILD_BUILD_DIR", None)
             command = [sys.executable, tools / "with-resource.py", "build", "cargo", "build", "--offline"]
             subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
@@ -82,6 +204,33 @@ class Incremental(unittest.TestCase):
             subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
             candidates = incrementals.glob("probe-*/s-*/*.o")
             self.assertTrue(any(path.parent != before.parent and path.stat().st_ino in objects for path in candidates))
+
+    def test_cargo_rebuilds_a_removed_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2021"\n'
+                                             '[features]\na = []\nb = []\n')
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("")
+            env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), RUSTC_WRAPPER="")
+            env.pop("CARGO_BUILD_BUILD_DIR", None)
+
+            def build(*flags):
+                out = subprocess.run(["cargo", "build", "--offline", *flags], cwd=root, env=env, check=True,
+                                     capture_output=True, text=True).stderr
+                return "Compiling" in out
+
+            self.assertTrue(build())
+            record = next(path for _, _, folder in units(root / "target/debug") for path in folder.glob("lib-*.json"))
+            facts = json.loads(record.read_text())
+            os.utime(record, (1, 1))
+            for number in (1, 2):
+                unit(root / "target/debug", "probe", number, 2, **{**facts, "deps": []})
+            self.assertFalse(build())
+            prune_units(root / "target")
+            self.assertFalse(record.exists())
+            self.assertTrue(build())
+            self.assertFalse(build())
 
 
 if __name__ == "__main__":

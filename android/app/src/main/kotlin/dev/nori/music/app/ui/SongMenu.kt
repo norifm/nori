@@ -33,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
@@ -155,9 +153,9 @@ fun SongMenu(
             SheetHead(actions.cover(song.coverArt, CoverSize.ROW), song.title, "", trailing = { at(dev.nori.music.ffi.library.SongMenuPlace.TITLE).forEach { titleGlyph(it) } }) {
                 SongNames(song, names) { a ->
                     when (a) {
-                        is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, source = song.source)
+                        is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, song.albumHint(), song.source)
                         // The song's own cover stands in for a lone artist's until their page has one.
-                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, Artist(a.id, a.name, song.coverArt.takeIf { song.artists.size <= 1 }, null, 0u, false, isExternal = false, source = song.source))
+                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, song.artistHint(a.id, a.name))
                         else -> Unit
                     }
                     onDismiss()
@@ -194,6 +192,19 @@ private fun SheetGlyph(
     enabled: Boolean = true, lit: Boolean = false, quiet: Boolean = false, onClick: () -> Unit,
 ) = GlyphButton(icon, description, modifier.size(SHEET_GLYPH), enabled = enabled, lit = lit, quiet = quiet, iconSize = SHEET_GLYPH_ICON, onClick = onClick)
 
+/** What this song says of its album, for the head of the album's page until that is read. */
+internal fun Song.albumHint(): dev.nori.music.ffi.model.Album? = albumId?.let { id ->
+    dev.nori.music.ffi.model.Album(
+        id = id, name = album, artist = "", artistId = null, coverArt = coverArt, songCount = 0u, duration = 0u, year = year, genre = null, starred = false,
+        isExternal = isExternal, releaseTypes = emptyList(), isCompilation = false, userRating = 0u, playCount = 0u, created = null,
+        explicitStatus = dev.nori.music.ffi.model.ExplicitStatus.UNMARKED, musicBrainzId = null, source = source,
+    )
+}
+
+/** The same of the artist [id] named [name]. The song's cover stands in for a lone artist's until the page has one. */
+internal fun Song.artistHint(id: String, name: String): Artist =
+    Artist(id, name, coverArt.takeIf { artists.size <= 1 }, null, 0u, false, isExternal = false, source = source)
+
 /**
  * The song's artists, then its album: each name in [names] in ink, opening its page through [open]; what
  * stands between them, and a name of the page the menu is on, stays quiet.
@@ -213,7 +224,8 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
             else withLink(androidx.compose.ui.text.LinkAnnotation.Clickable(piece.text, link) { open(go) }) { append(piece.text) }
         }
     }
-    if (line.isNotEmpty()) Text(line, style = style, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    // As many lines as the names take: one cut off could not be opened.
+    if (line.isNotEmpty()) Text(line, style = style)
     val album = names.firstOrNull { it is dev.nori.music.ffi.library.SongAction.GoToAlbum }
     // A link, not a clickable: a clickable's touch area would reach up over the line above.
     val albumLine = androidx.compose.ui.text.buildAnnotatedString {
@@ -491,7 +503,8 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
         SheetTitle(say.sleepTimer)
         val running = state.sleep !is dev.nori.music.ffi.queue.Sleep.Off
         // The choices are the core's (`menus::sleep_choices`); "Off" is all zeros.
-        val choices = remember(running) { dev.nori.music.ffi.library.sleepChoices(running) }
+        val elsewhere = state.playingOn != null
+        val choices = remember(running, elsewhere) { dev.nori.music.ffi.library.sleepChoices(running, elsewhere) }
         val words = remember(choices, say) { choices.map(say::sleepChoice) }
         SheetGroup {
             choices.forEachIndexed { n, c -> Item(words[n], divider = n < choices.lastIndex) { player.sleep(c.minutes.toInt(), c.endOfTrack, c.songs.toInt()); onDone() } }
@@ -587,7 +600,7 @@ private val PICKED_COVER = 40.dp
 fun TrackInfo(song: Song, actions: ActionsViewModel) {
     // Which rows there are, in what order and how each reads is nori-core's (`fmt::track_info`).
     val rows = remember(song, say) { say.trackInfo(song) }
-    val groups by androidx.compose.runtime.produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
+    val groups by produceState(emptyList<dev.nori.music.ffi.plugins.InfoGroup>(), song) { value = actions.pluginSongInfo(song) }
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     DetailsSheet(rows) {
         // Asked as the sheet opens: the plugins' lines come in under nori's own, never in place of them.
@@ -703,8 +716,8 @@ private val SHEET_GLYPH_ICON = 20.dp
 private val SHEET_GLYPH_END = SHEET_INSET - (SHEET_GLYPH - SHEET_GLYPH_ICON) / 2
 
 /**
- * A link to a song, album or playlist, set before it is made: how long it works and whether whoever opens
- * it may download. Share link has the server make it and hands it to the system's share sheet.
+ * A link to a song, album or playlist, set before it is made: how long it works, whether whoever opens
+ * it may download, and whether it opens in nori. Share link has it made and hands it to the system's share sheet.
  */
 @Composable
 fun ShareSheet(actions: ActionsViewModel) {
@@ -713,6 +726,7 @@ fun ShareSheet(actions: ActionsViewModel) {
     NoriSheet(asked, actions::closeShare) { item ->
         var lasts by remember(item) { mutableStateOf(dev.nori.music.ffi.ShareLasts.YEAR) }
         var downloads by remember(item) { mutableStateOf(false) }
+        var inNori by remember(item) { mutableStateOf(actions.shareInNori.value) }
         Column(Modifier.windowInsetsPadding(gestureBarRoom).padding(bottom = 12.dp)) {
             SheetHead(item.cover, item.title, item.line)
             HeadLine()
@@ -724,12 +738,16 @@ fun ShareSheet(actions: ActionsViewModel) {
             ) { lasts = choices[it] }
             SheetGroup {
                 GroupRow(
-                    say.shareDownloads, { downloads = !downloads }, Modifier.testTag("share-downloads"), divider = false, minHeight = SHEET_ROW,
+                    say.shareDownloads, { downloads = !downloads }, Modifier.testTag("share-downloads"), minHeight = SHEET_ROW,
                     trailing = { NoriSwitch(downloads, { downloads = it }) },
+                )
+                GroupRow(
+                    say.openInNori, { inNori = !inNori }, Modifier.testTag("share-in-nori"), divider = false, minHeight = SHEET_ROW,
+                    trailing = { NoriSwitch(inNori, { inNori = it }) },
                 )
             }
             PillButton(
-                say.shareLinkButton, Iconoir.ShareIos, { actions.share(item, lasts, downloads) },
+                say.shareLinkButton, Iconoir.ShareIos, { actions.share(item, lasts, downloads, inNori) },
                 Modifier.fillMaxWidth().padding(start = SHEET_SIDE, end = SHEET_SIDE, top = SHEET_SIDE).testTag("share-link"),
                 prominent = true, enabled = !making,
             )

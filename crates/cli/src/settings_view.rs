@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use nori_plugins::{AssetLine, AssetState, Category, ControlledDevice, Offer, OfferState, Offers, PluginCard, PluginRow, ReadmeBlock, Repo, RowKind, Value};
 
-use crate::app::{Cmd, Overlay, PluginCmd, Sel, SoundToolCmd, Target, View};
+use crate::app::{Cmd, Overlay, PluginCmd, Sel, SoundToolCmd, SyncCmd, Target, View};
 use crate::art::Day;
 
 /// A group of the page: the terminal's own, one of the core's pages, the plugins, About, or the way to the
@@ -35,9 +35,11 @@ pub enum Opened {
     View(View),
     /// A terminal-only switch (never `Switch::Setting`).
     Own(Switch),
-    /// One of the plugin pages.
+    /// One of the plugin pages, or Your devices.
     Plugins(PluginPage),
     Login,
+    /// The Pair a device sheet.
+    Pair,
 }
 
 /// What a toggle row switches: a core setting by name, or a terminal-only switch.
@@ -52,6 +54,11 @@ pub enum Switch {
     Transparent,
     /// A plugin's switch row.
     Plugin { plugin: String, row: String },
+    /// Whether the group keeps an encrypted copy on the sync server.
+    KeepCopy,
+    /// Sync this profile, for saved profile `id`; `asks`, the profile's name where turning it off asks
+    /// about the other devices (it syncs).
+    SyncProfile { id: String, asks: Option<String> },
     /// A plugin itself, on its page.
     Turn(String),
     /// Keeps a plugin at its version: no automatic updates.
@@ -96,15 +103,15 @@ macro_rules! settings_groups {
 }
 
 settings_groups! {
-    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folder")),
-    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Crossfade, Automix, queue")),
-    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, volume, output")),
-    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme, colors, size")),
+    (Gid::Core(SettingsPage::Servers), tr("Profiles"), tr("Accounts and music folders")),
+    (Gid::Core(SettingsPage::Playing), tr("Playback"), tr("Transitions, queue and autoplay")),
+    (Gid::Core(SettingsPage::Sound), tr("Sound"), tr("Equalizer, effects and output")),
+    (Gid::Core(SettingsPage::Look), tr("Appearance"), tr("Theme and layout")),
     (Gid::Own, tr("Terminal"), tr("Mouse, covers, output device")),
     (Gid::Core(SettingsPage::Lyrics), tr("Lyrics"), tr("Display and sources")),
-    (Gid::Core(SettingsPage::Library), tr("Library"), tr("Lists, search, history")),
-    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and jams")),
-    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads, space")),
+    (Gid::Core(SettingsPage::Library), tr("Library"), tr("History, lookups, playlists")),
+    (Gid::Core(SettingsPage::Devices), tr("Devices"), tr("Remote control and Jams")),
+    (Gid::Core(SettingsPage::Data), tr("Downloads and storage"), tr("Quality, downloads and space")),
     (Gid::Plugins, tr("Plugins"), tr("Installed plugins and their settings")),
     (Gid::About, tr("About"), tr("Version, licenses")),
     (Gid::Support, tr("Support nori"), tr("")),
@@ -151,6 +158,18 @@ pub enum Act {
     CheckUpdate,
     /// The Support page.
     Support,
+    /// The Pair a device sheet.
+    PairDevice,
+    /// Asks before Reset pairing.
+    ResetPairing,
+    /// Asks before unpairing the group's device `id`; `auth_key`, this one holds its server's.
+    RemoveDevice { id: String, name: String, auth_key: bool },
+    /// Installs the plugins synced profiles need.
+    InstallNeeded,
+    /// Makes two profiles one on every device.
+    Merge(nori_core::sync::MergeOffer),
+    /// The two profiles are not one.
+    KeepApart(nori_core::sync::MergeOffer),
 }
 
 pub use nori_host::session::Chore;
@@ -277,6 +296,8 @@ pub struct Storage {
 /// Non-setting facts shown on the page, loaded when Settings opens.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
+    /// Whether the server was asked for `folders` and `identities`; before, those known last stay.
+    pub asked: bool,
     /// Offline index counts: songs, albums, artists.
     pub indexed: (u32, u32, u32),
     /// A sync of the library runs, and how far it is where it can say: followed by the app.
@@ -409,6 +430,8 @@ pub struct Own {
     /// The plugin whose package is on its way for its install sheet, or whose install is: no other
     /// version is got meanwhile.
     pub getting: Option<String>,
+    /// Pairing and profile sync, as the runner last read them.
+    pub sync: crate::pairing::SyncShown,
 }
 
 impl Own {
@@ -429,11 +452,12 @@ impl Own {
     }
 }
 
-/// A page Settings opens over its groups: one under Plugins, or Home's rows under Appearance.
+/// A page Settings opens over its groups: Your devices, one under Plugins, or Home's rows under Appearance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginPage {
     /// Which rows Home shows, in what order.
     HomeRows,
+    YourDevices,
     Browser,
     Repos,
     /// A plugin's page, installed or only offered, by its id.
@@ -460,7 +484,10 @@ impl SettingsView {
     }
 
     /// The facts loaded, the folders shut as they were.
-    pub fn set_facts(&mut self, f: Facts) {
+    pub fn set_facts(&mut self, mut f: Facts) {
+        if !f.asked {
+            (f.folders, f.identities) = (std::mem::take(&mut self.facts.folders), std::mem::take(&mut self.facts.identities));
+        }
         // The folders shut, and the sync, are followed here.
         self.facts = Facts { folded: std::mem::take(&mut self.facts.folded), syncing: self.facts.syncing, sync: self.facts.sync, ..f };
         self.invalidate();
@@ -484,6 +511,7 @@ impl SettingsView {
             let alone = self.alone != Alone::No;
             self.pages = Some(match self.own.stack.last() {
                 Some((PluginPage::HomeRows, _)) => vec![Page { title: tr("Home rows").into(), summary: String::new(), sections: core_sections(SettingsPage::HomeRows, prefs, &state, &self.facts, &self.own, today) }],
+                Some((PluginPage::YourDevices, _)) => vec![Page { title: text::your_devices().into(), summary: String::new(), sections: your_devices(prefs, &self.own.sync) }],
                 Some((PluginPage::Browser, _)) => vec![Page { title: tr("Get plugins").into(), summary: String::new(), sections: browser(&self.own) }],
                 Some((PluginPage::Repos, _)) => vec![Page { title: tr("Repos").into(), summary: String::new(), sections: repos_page(&self.own) }],
                 Some((PluginPage::Plugin(id), _)) => vec![plugin_page(&self.own, id)],
@@ -661,6 +689,7 @@ impl SettingsView {
             (_, Some(Row::Flags { .. })) => h::FLAGS_ROW,
             (_, Some(Row::Server { name: Some(_), fold: Fold::Open | Fold::Shut, .. })) => h::GROUP_ROW,
             (_, Some(Row::Server { name: Some(_), .. })) => h::PROFILE_ROW,
+            (Some((PluginPage::YourDevices, _)), _) => h::YOUR_DEVICES,
             (Some((PluginPage::Browser, _)), _) => h::PLUGIN_BROWSER,
             (Some((PluginPage::Plugin(_), _)), _) => h::PLUGIN_PAGE,
             (Some((PluginPage::Device(_) | PluginPage::Sub { .. }, _)), _) => h::DEVICE_PAGE,
@@ -733,16 +762,21 @@ impl SettingsView {
 
     /// Asks before removing plugin `c`.
     fn remove_sheet(c: &PluginCard) -> Overlay {
-        Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))) }
+        Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(&c.name), lines: vec![tr("Its settings go with it.").into()], yes: tr("Remove").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall(c.id.clone()))), other: None }
     }
 
     /// d on a plugin, a repo the user added, or a profile or a group that may be changed: asks before
-    /// removing it. A group's members stay profiles of their own.
+    /// removing it. A group's members stay profiles of their own; a profile that syncs goes from every
+    /// paired device.
     pub fn remove_key(&self) -> Option<Overlay> {
-        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd) };
+        let ask = |title: &str, line: String, cmd: Cmd| Overlay::Confirm { scroll: 0, link: None, title: text::remove_asked(title), lines: vec![line], yes: tr("Remove").into(), cmd: Box::new(cmd), other: None };
         match self.selected() {
             Some(Row::Repo { url, title, removable: true, .. }) => Some(ask(title, url.clone(), Cmd::Plugin(PluginCmd::RemoveRepo(url.clone())))),
-            Some(Row::Server { id, label, name: Some(_), .. }) => Some(ask(label, tr("What nori keeps for it on this computer goes with it.").into(), Cmd::RemoveProfile(id.clone()))),
+            Some(Row::Server { id, label, name: Some(_), .. }) => {
+                let synced = self.own.sync.paired && self.own.sync.synced.contains(id);
+                let note = if synced { text::removed_everywhere() } else { tr("What nori keeps for it on this computer goes with it.") };
+                Some(ask(label, note.into(), Cmd::RemoveProfile(id.clone())))
+            }
             _ => self.plugin_here().map(Self::remove_sheet),
         }
     }
@@ -876,8 +910,13 @@ fn core_sections(page: SettingsPage, p: &StoredPrefs, s: &SettingsState, f: &Fac
                 continue;
             }
             let identities = identity_row(&r, p, f, &own.kinds);
-            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, &own.kinds).into_iter().collect()));
+            let sync = sync_row(&r, p, f, own);
+            rows.extend(flag_rows(&r, s).unwrap_or_else(|| row_of(r, p, s, f, own).into_iter().collect()));
             rows.extend(identities);
+            rows.extend(sync);
+        }
+        if sec.id == SectionId::Accounts {
+            rows.extend(own.sync.offers.iter().flat_map(|o| merge_rows(o, p, &own.kinds)));
         }
         if !rows.is_empty() {
             sections.push(section(section_title(sec.id), rows));
@@ -918,6 +957,115 @@ pub fn setup_look(p: &StoredPrefs, own: &Own, dark: bool, rules: nori_core::brow
             s
         })
         .collect()
+}
+
+/// Under a profile that may be changed here, Sync this profile; None for any other row.
+fn sync_row(r: &settings_pages::SettingsRow, p: &StoredPrefs, f: &Facts, own: &Own) -> Option<Row> {
+    let RowItem::Server { index } = r.item else { return None };
+    let sv = p.servers.get(index as usize).filter(|_| f.rules.settings.contains(&SettingsPart::ServerOptions))?;
+    let syncs = own.sync.paired && own.sync.synced.contains(&sv.id);
+    let asks = syncs.then(|| profile_label(sv, &own.kinds));
+    Some(Row::Toggle { switch: Switch::SyncProfile { id: sv.id.clone(), asks }, title: format!("  {}", text::sync_this_profile()), detail: String::new(), on: !sv.sync_off, enabled: true })
+}
+
+/// A saved profile's name as its row shows it.
+fn profile_label(sv: &nori_core::settings::SavedServer, kinds: &Kinds) -> String {
+    Some(nori_core::settings::label(&sv.name, &sv.url)).filter(|l| !l.is_empty()).unwrap_or_else(|| text::provider_of(kinds, &sv.kind).name)
+}
+
+/// Two profiles here that may be one: both named, with Merge, then Keep both.
+fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -> Vec<Row> {
+    let label = |id: &str| p.servers.iter().find(|s| s.id == id).map(|s| profile_label(s, kinds));
+    let (Some(a), Some(b)) = (label(&o.a), label(&o.b)) else { return Vec::new() };
+    vec![
+        Row::Action { title: text::merge_title().into(), detail: format!("{a} · {b}"), button: text::merge().into(), enabled: true, action: Act::Merge(o.clone()) },
+        Row::Button { title: text::keep_both().into(), action: Act::KeepApart(o.clone()) },
+    ]
+}
+
+/// Settings › Your devices: this computer and the group's others with when each was last seen, Pair a
+/// device and Reset pairing, the plugins synced profiles need with Install, then the sync server and the
+/// kept copy.
+fn your_devices(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Section> {
+    let mut devices = Vec::new();
+    if s.paired {
+        let state = text::sync_state(s.state, s.offset_s);
+        let line = [text::this_computer(), state.as_str()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+        devices.push(info(&s.name, line));
+        devices.extend(s.devices.iter().map(|d| Row::Action {
+            title: d.name.clone(),
+            detail: text::last_seen(d, s.now_ms),
+            button: text::unpair().into(),
+            enabled: p.sync,
+            action: Act::RemoveDevice { id: d.device.clone(), name: d.name.clone(), auth_key: !s.auth_key.is_empty() },
+        }));
+    } else {
+        devices.push(info(if s.not_restored { text::pairing_not_restored() } else { text::not_paired() }, String::new()));
+    }
+    devices.push(Row::Action { title: text::pair_a_device().into(), detail: String::new(), button: text::pair().into(), enabled: p.sync, action: Act::PairDevice });
+    if s.paired && !s.devices.is_empty() {
+        devices.push(Row::Action { title: text::unpair_this_device().into(), detail: String::new(), button: text::unpair().into(), enabled: true, action: Act::ResetPairing });
+    }
+    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { text::installed_from_file().into() } else { String::new() })).collect();
+    match (s.installing, s.needed.iter().any(|(_, from_file)| !from_file)) {
+        (true, _) => needed.push(info(text::installing(), String::new())),
+        (false, true) => needed.push(Row::Button { title: text::install().into(), action: Act::InstallNeeded }),
+        (false, false) => {}
+    }
+    let server = sync_rows(p, s);
+    [section(text::devices_section(), devices), section(text::plugins_needed(), needed), section(text::sync_server_section(), server)].into_iter().filter(|s| !s.rows.is_empty()).collect()
+}
+
+/// Use a sync server, and while it is on [`server_rows`]. In no group, the switch says how finding one by the
+/// auth key goes.
+fn sync_rows(p: &StoredPrefs, s: &crate::pairing::SyncShown) -> Vec<Row> {
+    let state = if p.sync && !s.paired { text::sync_state(s.state, s.offset_s) } else { String::new() };
+    let mut rows = vec![Row::Toggle { switch: Switch::Setting("sync".into()), title: text::use_sync_server().into(), detail: state, on: p.sync, enabled: true }];
+    if p.sync {
+        rows.extend(server_rows(s));
+    }
+    rows
+}
+
+/// nori's sync server or the user's own, whose address and auth key follow it, and the encrypted copy kept
+/// there. Once other devices meet on a server, there is no choice.
+fn server_rows(s: &crate::pairing::SyncShown) -> Vec<Row> {
+    let own = s.server.own.as_ref();
+    let name = if own.is_some() { text::server_own() } else { text::server_nori() };
+    let mut rows = Vec::new();
+    if s.server.fixed {
+        rows.push(info(tr("Server"), own.map_or_else(|| name.to_string(), |address| format!("{name} · {address}"))));
+        rows.push(meaning(text::server_fixed()));
+    } else {
+        let options = vec![(text::server_nori().to_string(), String::new()), (text::server_own().to_string(), OWN.to_string())];
+        rows.push(Row::Choice { target: Target::SyncServerPick, title: tr("Server").into(), options, shown: name.into(), enabled: true, chips: true });
+        if own.is_none() {
+            rows.push(meaning(text::server_nori_detail()));
+        }
+        if let Some(address) = own {
+            rows.push(Row::Text { title: text::sync_address().into(), shown: address.clone(), secret: false, target: Target::SyncServer(address.clone()) });
+        }
+    }
+    if own.is_some() {
+        let shown = if s.auth_key.is_empty() { text::auth_key_placeholder().to_string() } else { s.auth_key.clone() };
+        rows.push(Row::Text { title: text::auth_key().into(), shown, secret: false, target: Target::AuthKey { held: s.auth_key.clone(), pairing: false } });
+    }
+    rows.push(Row::Toggle { switch: Switch::KeepCopy, title: text::keep_copy().into(), detail: text::keep_copy_detail().into(), on: s.keeps_copy, enabled: true });
+    rows
+}
+
+/// What the row above means, which the keys pass over.
+fn meaning(words: &str) -> Row {
+    Row::Prose { text: words.into(), quiet: true }
+}
+
+/// The value of the server row's choice of the user's own.
+pub const OWN: &str = "own";
+
+/// The first run's pairing page: the sync server as Your devices has it. After the update that made devices
+/// pair, the page asks only which.
+pub fn setup_pair(p: &StoredPrefs, s: &crate::pairing::SyncShown, update: bool) -> Vec<Section> {
+    vec![section(text::sync_server_section(), if update { server_rows(s) } else { sync_rows(p, s) })]
 }
 
 /// The first run's online lookups: each one's own switch, as Settings draws it for the profile's `rules`.
@@ -1187,6 +1335,13 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
         Row::Toggle { switch: Switch::Turn(plugin), on, .. } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(plugin, !on))]),
         Row::Toggle { switch: Switch::Hold(plugin), on, .. } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Hold(plugin, !on))]),
         Row::Toggle { switch: Switch::AllOff, on, .. } => Opened::Cmds(all_off(on)),
+        Row::Toggle { switch: Switch::KeepCopy, on, .. } => Opened::Cmds(vec![Cmd::Sync(SyncCmd::KeepCopy(!on))]),
+        Row::Toggle { switch: Switch::SyncProfile { id, asks: Some(name) }, on: true, .. } => {
+            let (title, note) = text::stop_syncing(&name);
+            let sync_off = |elsewhere| Box::new(Cmd::Sync(SyncCmd::Profile { id: id.clone(), on: false, elsewhere }));
+            Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: text::remove_there().into(), cmd: sync_off(true), other: Some((text::keep_there().into(), sync_off(false))) })
+        }
+        Row::Toggle { switch: Switch::SyncProfile { id, .. }, on, .. } => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Profile { id, on: !on, elsewhere: false })]),
         Row::Toggle { switch, .. } => Opened::Own(switch),
         Row::Choice { target, title, options, shown, enabled: true, .. } => {
             let at = options.iter().position(|o| o.0 == shown).unwrap_or(0);
@@ -1198,7 +1353,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::Support => Opened::View(View::Support),
             Act::Downloads => Opened::View(View::Downloads),
             Act::AddServer => Opened::Login,
-            Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), error: None, busy: false }),
+            Act::JoinJam => Opened::Overlay(Overlay::Join { text: String::new(), at: 0, error: None, busy: false }),
             Act::Chore(c) => Opened::Cmds(vec![Cmd::Action(c)]),
             Act::CheckUpdate => Opened::Cmds(vec![Cmd::CheckUpdate]),
             Act::InstallPlugin => Opened::Overlay(Overlay::Input { title: tr("A .noriplugin file or a plugin folder").into(), text: String::new(), secret: false, target: Target::Install }),
@@ -1208,7 +1363,7 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
             Act::GetPlugin { offer, version } => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Get(offer, version))]),
             Act::AddRepo => Opened::Overlay(Overlay::AddRepo { text: String::new(), problem: None, busy: false }),
             Act::AllowMobileAssets(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::AllowMobileAssets(id))]),
-            Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
+            Act::AllowPipes { plugin, name, package, pipes } => Opened::Overlay(Overlay::Confirm { other: None, scroll: 0, link: None, title: text::allow_pipes(&name), lines: vec![text::pipes_reach().to_string()], yes: tr("Allow").into(), cmd: Box::new(Cmd::Plugin(PluginCmd::AllowPipes(plugin, package, pipes)))}),
             Act::AllowAnyHost { plugin, name, package } => Opened::Overlay(crate::app::any_host_sheet(&name, Cmd::Plugin(PluginCmd::AllowAnyHost(plugin, package)))),
             Act::Restart(id) => Opened::Cmds(vec![Cmd::Plugin(PluginCmd::Turn(id, true))]),
             Act::DownloadFolder(path) => Opened::Overlay(Overlay::Input {
@@ -1218,7 +1373,23 @@ pub fn open_row(row: Row, across: usize) -> Option<Opened> {
                 target: Target::DownloadLocation,
             }),
             Act::Backup { restore } => Opened::Overlay(backup_asked(restore)),
+            Act::PairDevice => Opened::Pair,
+            Act::RemoveDevice { id, name, auth_key } => Opened::Overlay(Overlay::Confirm {
+                scroll: 0,
+                link: None,
+                title: text::unpair_device(&name),
+                lines: vec![if auth_key { text::unpair_note_auth_key() } else { text::unpair_note() }.into()],
+                yes: text::unpair().into(),
+                cmd: Box::new(Cmd::Sync(SyncCmd::RemoveDevice(id))),
+                other: None,
+            }),
+            Act::ResetPairing => Opened::Cmds(vec![Cmd::Sync(SyncCmd::AskReset)]),
+            Act::InstallNeeded => Opened::Cmds(vec![Cmd::Sync(SyncCmd::InstallNeeded)]),
+            Act::Merge(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::Merge(o))]),
+            Act::KeepApart(o) => Opened::Cmds(vec![Cmd::Sync(SyncCmd::KeepApart(o))]),
         },
+        Row::Text { title, target: Target::SyncServer(address), .. } => Opened::Overlay(Overlay::Input { title, text: address.clone(), secret: false, target: Target::SyncServer(address) }),
+        Row::Text { target: Target::AuthKey { held, .. }, .. } => Opened::Overlay(Overlay::auth_key(held, false)),
         Row::Text { title, shown, target: Target::PluginSearch, .. } => Opened::Overlay(Overlay::Input { title, text: shown, secret: false, target: Target::PluginSearch }),
         Row::Text { title, secret, target, .. } => Opened::Overlay(Overlay::Input { title, text: String::new(), secret, target }),
         Row::Plugin { id, .. } | Row::Offer { id, .. } => Opened::Plugins(PluginPage::Plugin(id)),
@@ -1271,13 +1442,17 @@ pub fn step_row(row: Row, up: bool, sel: &mut Sel) -> Vec<Cmd> {
                 Switch::Turn(plugin) => vec![Cmd::Plugin(PluginCmd::Turn(plugin, up))],
                 Switch::Hold(plugin) => vec![Cmd::Plugin(PluginCmd::Hold(plugin, up))],
                 Switch::AllOff => all_off(!up),
+                Switch::KeepCopy => vec![Cmd::Sync(SyncCmd::KeepCopy(up))],
+                // Turning off a profile that syncs asks first: enter.
+                Switch::SyncProfile { asks: Some(_), .. } if !up => Vec::new(),
+                Switch::SyncProfile { id, .. } => vec![Cmd::Sync(SyncCmd::Profile { id, on: up, elsewhere: false })],
                 Switch::Mouse => vec![Cmd::Mouse(up)],
                 Switch::Images => vec![Cmd::Images(up)],
                 Switch::Transparent => vec![Cmd::Paint(!up)],
             }
         }
         Row::Slider { target, value, min, max, step, .. } => {
-            let v = (value + if up { step } else { -step }).clamp(min, max);
+            let v = (value + if up { step } else { -step }).min(max).max(min);
             target.cmd(v.to_string()).into_iter().collect()
         }
         Row::Plugin { id, on, .. } if on != up => vec![Cmd::Plugin(PluginCmd::Turn(id, up))],
@@ -1410,8 +1585,8 @@ fn info(title: &str, detail: String) -> Row {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
-        MusicFolders | ThisServer => tr("This server"),
+        Accounts => tr("Profiles"),
+        MusicFolders | ThisServer => tr("This profile"),
         Between => tr("Between songs"),
         Queue => tr("Queue"),
         Autoplay => tr("Autoplay"),
@@ -1425,16 +1600,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => "",
         HomeHidden => tr("Not shown"),
         Screen => tr("Screen"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => tr("Other devices"),
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -1454,17 +1631,20 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
             let detail = if s.uses_beat_model { tr("Uses more battery while songs are measured") } else { "" };
             return ("Automix".into(), detail.into());
         }
+        // What leaves the computer, and what casting the file skips, said where they are switched.
+        "similarListenBrainz" => return (tr("Similar music from ListenBrainz").into(), tr("Shares artist and song names").into()),
+        "castOriginal" => return (tr("Cast the original file").into(), tr("No equalizer or AutoMix. The device must reach your server").into()),
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),
         "autoFill" => tr("When the queue ends"),
-        "autoFillBasis" => tr("Chosen by"),
+        "autoFillBasis" => tr("Choose by"),
         "autoFillRemote" => tr("Include remote songs"),
-        "similarListenBrainz" => tr("Similar music from ListenBrainz"),
+        "autoFillLive" => tr("Include live songs"),
         "updateCheck" => tr("Check for updates automatically"),
         "updateBeta" => tr("Beta updates"),
         "offlineMode" => tr("Offline mode"),
         "bridgeOffline" => tr("Play downloads when offline"),
-        "playOnBluetooth" => tr("Play when Bluetooth connects"),
+        "playOnBluetooth" => tr("Resume when Bluetooth connects"),
         "headphoneSound" => tr("Headphone sound"),
         "compressor" => tr("Compressor"),
         "replayGain" => tr("Volume leveling"),
@@ -1484,9 +1664,9 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "queueOffer" => tr("Continue from other devices"),
         "thirdPartyLookups" => tr("Look things up online"),
         "updateImports" => tr("Sync imported playlists"),
-        "remoteControl" => tr("Remote control and jams"),
+        "remoteControl" => tr("Remote control and Jams"),
         "castDevices" => tr("Cast to speakers and TVs"),
-        "castOriginal" => tr("Cast the original file"),
+        "castVolumeStep" => tr("Volume key step"),
         // A computer streams on one network: its quality and its songs ahead without the phone's "on Wi-Fi".
         "wifi" => tr("Streaming quality"),
         "songsAheadWifi" => tr("Prepare songs ahead"),
@@ -1507,6 +1687,7 @@ fn option_words(name: &str, v: &str) -> String {
     let off_or = |v: &str, words: &dyn Fn(&str) -> String| if v == "0" { tr("Off").to_string() } else { words(v) };
     match (name, v) {
         ("crossfadeSec", v) => off_or(v, &|v| tr("%1$s s").replace("%1$s", v)),
+        ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", v) => season_tiles().iter().find(|t| t.2 == v).map_or(v, |t| t.0).into(),
         ("theme", "SYSTEM") => tr("System").into(),
@@ -1630,7 +1811,8 @@ fn counted(n: u32, one: &str, many: &str) -> String {
 }
 
 /// The terminal's row for one of the core's, or None for one it does not draw.
-fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: &Kinds) -> Option<Row> {
+fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, own: &Own) -> Option<Row> {
+    let kinds = &*own.kinds;
     let indent = if r.depth > 0 { "  " } else { "" };
     let enabled = r.enabled;
     Some(match r.item {
@@ -1667,6 +1849,10 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
         RowItem::Link { to: SettingsLink::Downloads } => {
             Row::Action { title: tr("Downloads").into(), detail: tr("Remove them from the Downloads page.").into(), button: tr("Show").into(), enabled: true, action: Act::Downloads }
         }
+        RowItem::Link { to: SettingsLink::YourDevices } => {
+            let sync = &own.sync;
+            Row::Link { title: text::your_devices().into(), status: text::your_devices_count(sync.paired, sync.devices.len()), action: Act::Page(PluginPage::YourDevices) }
+        }
         RowItem::Link { .. } | RowItem::CompressionMeter => return None,
         RowItem::Action { action } => {
             let (indexed_songs, albums, artists) = f.indexed;
@@ -1685,12 +1871,12 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                     enabled,
                     action: Act::DownloadFolder(p.download_folders.selected.clone()),
                 },
-                SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), Chore::DownloadLibrary),
+                SettingsAction::DownloadLibrary => chore(tr("Download the whole library"), if enabled { tr("Every song, at the download quality.") } else { tr("Update Offline search first, under Library.") }.into(), tr("Download"), Chore::DownloadLibrary),
                 SettingsAction::ClearStream => chore(tr("Streamed music"), tr("Oldest goes first. Downloads stay.").into(), tr("Clear"), Chore::ClearStream),
                 SettingsAction::ClearCovers => chore(tr("Covers"), tr("Fetched again when needed.").into(), tr("Clear"), Chore::ClearCovers),
                 SettingsAction::ClearLyrics => chore(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &numbers::bytes(f.storage.lyrics, POINT)), tr("Clear"), Chore::ClearLyrics),
                 SettingsAction::AddServer => Row::Button { title: tr("Add server").into(), action: Act::AddServer },
-                SettingsAction::JoinJam => Row::Button { title: tr("Join a jam").into(), action: Act::JoinJam },
+                SettingsAction::JoinJam => Row::Button { title: tr("Join a Jam").into(), action: Act::JoinJam },
                 SettingsAction::MakeBackup => Row::Action { title: tr("Back up").into(), detail: tr("Settings, sound profiles and plugins, server passwords included, locked with a password.").into(), button: tr("Save").into(), enabled, action: Act::Backup { restore: false } },
                 SettingsAction::RestoreBackup => Row::Action { title: tr("Restore a backup").into(), detail: tr("Its settings replace these. Your profiles stay.").into(), button: tr("Open").into(), enabled, action: Act::Backup { restore: true } },
                 SettingsAction::CheckUpdate => Row::Action { title: tr("Check for updates").into(), detail: tr("Version {version}").replace("{version}", env!("CARGO_PKG_VERSION")), button: tr("Check").into(), enabled: true, action: Act::CheckUpdate },
@@ -1757,7 +1943,12 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
                 (None, Fold::Open | Fold::Shut) => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| line.iter().map(|s| text::member_label(&line, s, kinds)).collect::<Vec<_>>().join(", ")),
                 (None, _) => Some(sv.user.clone()),
             };
-            let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
+            let no_user = match () {
+                _ if nori_core::remote::is_guest_key(&sv.api_key) => tr("Guest"),
+                _ if own.sync.libraries_elsewhere.contains(&sv.id) => tr("On another device"),
+                _ => words.no_user,
+            };
+            let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
             let mut parts: Vec<String> = Vec::new();
             parts.extend(who.filter(|w| !w.is_empty()));
             parts.push(if active { tr("in use") } else { tr("not in use") }.to_string());
@@ -1902,7 +2093,8 @@ pub fn slider_share(row: &Row) -> Option<(f32, bool)> {
 
 // ---- the equalizer ----
 
-/// Equalizer screen controls: toolbar, bands, then the rest of the chain.
+/// Equalizer screen controls, in the screen's order: the switch on the title line, the editor (its bar,
+/// the bands, the pre-amp), the sound actions, then Output.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EqRow {
     Enabled,
@@ -1911,6 +2103,10 @@ pub enum EqRow {
     /// How many graphic bands.
     Layout,
     Presets,
+    /// The saved sound profiles, to load or delete one.
+    Profiles,
+    /// The sound saved as a profile, named first.
+    SaveAs,
     AutoPreamp,
     Preamp,
     Band(usize),
@@ -1924,6 +2120,23 @@ pub enum EqRow {
     Ceiling,
 }
 
+/// Where a control sits on the equalizer screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqGroup {
+    /// The master switch, on the title line.
+    Title,
+    /// Over the curve: the two equalizers, the band count or Add band, and Reset.
+    Bar,
+    /// The bands, chosen on the curve and edited under it.
+    Bands,
+    /// Under the bands: the pre-amp they make room for.
+    Preamp,
+    /// What is done now and then: a preset, a saved profile, saving one.
+    Actions,
+    /// The output's own processing, whatever the equalizer does.
+    Output,
+}
+
 /// A parametric band's frequency step for [ and ], on the band scale (a sixth of an octave).
 const FREQ_STEP: f32 = 1.0 / 60.0;
 /// A parametric band's Q step for { and }.
@@ -1931,27 +2144,20 @@ const Q_STEP: f32 = 1.12;
 /// The band kinds there are (`EqKind`).
 const KINDS: i32 = 10;
 
-/// The controls in ← → order.
+/// The controls in ← → order, which is the order they are on screen.
 pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
     let graphic = p.eq_mode == EqMode::Graphic;
-    let mut rows = vec![EqRow::Enabled, EqRow::Mode];
-    if graphic {
-        rows.push(EqRow::Layout);
-    }
-    rows.extend([EqRow::Presets, EqRow::AutoPreamp]);
-    if p.eq_preamp_db.is_some() {
-        rows.push(EqRow::Preamp);
-    }
-    if !graphic {
-        rows.push(EqRow::AddBand);
-    }
-    rows.push(EqRow::Reset);
+    let mut rows = vec![EqRow::Enabled, EqRow::Mode, if graphic { EqRow::Layout } else { EqRow::AddBand }, EqRow::Reset];
     if graphic {
         rows.extend((0..p.eq_graphic.len()).map(EqRow::Slider));
     } else {
         rows.extend((0..p.eq_bands.len()).map(EqRow::Band));
     }
-    rows.extend([EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
+    rows.push(EqRow::AutoPreamp);
+    if p.eq_preamp_db.is_some() {
+        rows.push(EqRow::Preamp);
+    }
+    rows.extend([EqRow::Presets, EqRow::Profiles, EqRow::SaveAs, EqRow::Balance, EqRow::Mono, EqRow::Limiter]);
     if p.limiter {
         rows.push(EqRow::Ceiling);
     }
@@ -1961,28 +2167,31 @@ pub fn eq_rows(p: &StoredPrefs) -> Vec<EqRow> {
 impl EqRow {
     /// Title and value.
     pub fn words(&self, p: &StoredPrefs) -> (String, String) {
-        let on = |b: bool| (if b { "on" } else { "off" }).to_string();
         match *self {
-            EqRow::Enabled => (tr("Equalizer").into(), on(p.eq_enabled)),
-            EqRow::Mode => (tr("Kind").into(), if p.eq_mode == EqMode::Graphic { tr("graphic") } else { tr("parametric") }.into()),
-            EqRow::Layout => (tr("Bands").into(), p.eq_graphic.len().to_string()),
+            EqRow::Enabled => (tr("Equalizer").into(), text::on_off(p.eq_enabled).into()),
+            EqRow::Mode => (String::new(), if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }.into()),
+            EqRow::Layout => (String::new(), tr("{value} bands").replace("{value}", &p.eq_graphic.len().to_string())),
             EqRow::Slider(i) => {
                 let label = nori_core::dsp::graphic_bands(p.eq_graphic.len() as u32).get(i).map_or(0.0, |b| b.label_hz);
                 (numbers::iso_band(label, POINT), format!("{} dB", numbers::signed_db(p.eq_graphic.get(i).copied().unwrap_or(0.0), POINT)))
             }
             EqRow::Presets => (tr("Presets").into(), String::new()),
-            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), on(p.eq_preamp_db.is_none())),
+            EqRow::Profiles => (tr("Profiles").into(), String::new()),
+            EqRow::SaveAs => (tr("Save the sound as…").into(), String::new()),
+            // The level it plays at, automatic or not.
+            EqRow::AutoPreamp => (tr("Auto pre-amp").into(), format!("{} dB", numbers::signed_db(nori_core::dsp::effective_preamp_db(p), POINT))),
             EqRow::Preamp => (tr("Pre-amp").into(), text::preamp(p.eq_preamp_db.unwrap_or(0.0), false)),
             EqRow::Band(i) => {
                 let b = p.eq_bands.get(i).copied().unwrap_or(nori_core::settings::band_from(0, 0.0, 0.0, 1.0, 0));
                 (text::band(b.freq, nori_core::settings::band_mark(b.kind as i32, b.channel as i32)), format!("{} dB", numbers::signed_db(b.gain_db, POINT)))
             }
-            EqRow::AddBand => (tr("Add a band").into(), String::new()),
-            EqRow::Reset => (tr("Back to flat").into(), String::new()),
+            EqRow::AddBand => (tr("Add band").into(), String::new()),
+            EqRow::Reset => (tr("Reset").into(), String::new()),
             EqRow::Balance => (tr("Balance").into(), text::balance(p.balance)),
-            EqRow::Mono => (tr("Mono").into(), on(p.mono)),
-            EqRow::Limiter => (tr("Limiter").into(), on(p.limiter)),
-            EqRow::Ceiling => (tr("Limiter ceiling").into(), text::ceiling(p.limiter_threshold_db)),
+            EqRow::Mono => (tr("Mono").into(), text::on_off(p.mono).into()),
+            EqRow::Limiter => (tr("Limiter").into(), text::on_off(p.limiter).into()),
+            // One step in from the limiter it belongs to, so its name needs no "limiter".
+            EqRow::Ceiling => (tr("Ceiling").into(), text::ceiling(p.limiter_threshold_db)),
         }
     }
 
@@ -1995,9 +2204,15 @@ impl EqRow {
         }
     }
 
-    /// Whether it is in the toolbar above the bands.
-    pub fn above_bands(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Layout | EqRow::Presets | EqRow::AutoPreamp | EqRow::Preamp | EqRow::AddBand | EqRow::Reset)
+    pub fn group(&self) -> EqGroup {
+        match self {
+            EqRow::Enabled => EqGroup::Title,
+            EqRow::Mode | EqRow::Layout | EqRow::AddBand | EqRow::Reset => EqGroup::Bar,
+            EqRow::Band(_) | EqRow::Slider(_) => EqGroup::Bands,
+            EqRow::AutoPreamp | EqRow::Preamp => EqGroup::Preamp,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs => EqGroup::Actions,
+            EqRow::Balance | EqRow::Mono | EqRow::Limiter | EqRow::Ceiling => EqGroup::Output,
+        }
     }
 
     /// Its point dragged to `pos` across the curve and `db` (rounded to 0.5 dB): a graphic band only up
@@ -2052,21 +2267,17 @@ impl EqRow {
 
     /// Whether a single click activates it.
     pub fn clicks(&self) -> bool {
-        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
+        matches!(self, EqRow::Enabled | EqRow::Mode | EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AutoPreamp | EqRow::AddBand | EqRow::Reset | EqRow::Mono | EqRow::Limiter)
     }
 
-    /// Chip label.
-    pub fn chip(&self, p: &StoredPrefs) -> String {
-        let (title, value) = self.words(p);
-        match self {
-            EqRow::Enabled => (if p.eq_enabled { tr("Equalizer on") } else { tr("Equalizer off") }).into(),
-            EqRow::Presets => tr("Presets").into(),
-            EqRow::AddBand => tr("Add a band").into(),
-            EqRow::Reset => tr("Flat").into(),
-            EqRow::Mode => (if p.eq_mode == EqMode::Graphic { tr("Graphic") } else { tr("Parametric") }).into(),
-            EqRow::Layout => tr("{value} bands").replace("{value}", &(p.eq_graphic.len()).to_string()),
-            _ => format!("{} {}", title.trim(), value),
-        }
+    /// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp
+    /// set by hand.
+    pub fn resets(p: &StoredPrefs) -> bool {
+        p.eq_preamp_db.is_some()
+            || match p.eq_mode {
+                EqMode::Graphic => p.eq_graphic.iter().any(|g| *g != 0.0) || !p.eq_graphic_target.is_empty(),
+                EqMode::Parametric => !p.eq_bands.is_empty(),
+            }
     }
 
     /// ↑ or ↓ on it; None when the value would not change, so a key held at a range end sends nothing.
@@ -2104,7 +2315,7 @@ impl EqRow {
             }
             EqRow::Balance => level(EqLevel::Balance, p.balance, (p.balance + d / 10.0).clamp(r.balance.min, r.balance.max)),
             EqRow::Ceiling => level(EqLevel::Limiter, p.limiter_threshold_db, (p.limiter_threshold_db + d).clamp(r.limiter.min, r.limiter.max)),
-            EqRow::Presets | EqRow::AddBand | EqRow::Reset => None,
+            EqRow::Presets | EqRow::Profiles | EqRow::SaveAs | EqRow::AddBand | EqRow::Reset => None,
         }
     }
 
@@ -2117,7 +2328,6 @@ impl EqRow {
             EqRow::Limiter => Some(Cmd::Setting("limiter".into(), (!p.limiter).to_string())),
             EqRow::AutoPreamp => Some(Cmd::Sound(SoundToolCmd::AutoPreamp(p.eq_preamp_db.is_some()))),
             EqRow::AddBand => Some(Cmd::Sound(SoundToolCmd::AddBand(1000.0, 0.0))),
-            EqRow::Reset => Some(Cmd::Sound(SoundToolCmd::ResetBands)),
             _ => None,
         }
     }
@@ -2200,7 +2410,7 @@ mod tests {
         assert!(servers.sections.iter().all(|section| !section.rows.is_empty()));
         let account = titles(nori_core::browse::profile_rules(false));
         let guest = titles(nori_core::browse::profile_rules(true));
-        for kept in ["Accounts", "Streaming quality", "Streamed music", "Appearance"] {
+        for kept in ["Profiles", "Streaming quality", "Streamed music", "Appearance"] {
             assert!(account.iter().any(|t| t == kept) && guest.iter().any(|t| t == kept), "{kept}");
         }
         for gone in ["Quality for downloads", "Downloads"] {

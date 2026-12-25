@@ -77,6 +77,7 @@ struct ListeningJournalWidgetView: View {
                 mediumJournal(app: app)
             }
         }
+        .widgetURL(family == .systemSmall ? nil : WidgetCommand.openURL)
         .containerBackground(for: .widget) {
             app.containerBackdrop
         }

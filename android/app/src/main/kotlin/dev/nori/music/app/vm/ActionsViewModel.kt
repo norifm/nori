@@ -1,5 +1,6 @@
 package dev.nori.music.app.vm
 
+import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.Picked
 import android.app.Application
 import dev.nori.music.data.StarKind
@@ -15,6 +16,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -43,28 +47,82 @@ import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.queue.ShufflePlan
 import dev.nori.music.ffi.queue.TapPlan
 import dev.nori.music.ffi.queue.shufflePlan
+import dev.nori.music.ffi.sync.SyncEvent
 import dev.nori.music.app.ui.say
 import dev.nori.music.settings.server
 
 /** Removing a song from its original playlist position, even on a sorted page. */
 class RowEdits(val remove: () -> Unit)
 
+/** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]) at star version [stars]. */
+class Sealed(val asked: List<Song>, val songs: List<Song>, val stars: Int) {
+    /** Every seal was as its record says. */
+    val alike get() = songs === asked
+
+    /** How many songs [newer] starts with that this was asked for. */
+    fun shared(newer: List<Song>): Int {
+        var same = 0
+        while (same < asked.size && same < newer.size && asked[same] === newer[same]) same++
+        return same
+    }
+
+    /** [newer] with the seals answered here: what a list that changed shows until its own are answered. */
+    fun over(newer: List<Song>): List<Song> {
+        if (newer === asked) return songs
+        val same = shared(newer)
+        // Rows added at the end only: they show their records.
+        if (same == asked.size && alike) return newer
+        val seals = if (same == asked.size) emptyMap() else songs.associate { it.key to it.starred }
+        return newer.mapIndexed { i, s -> if (i < same) songs[i] else seals[s.key]?.takeIf { it != s.starred }?.let { s.copy(starred = it) } ?: s }
+    }
+}
+
 /** Everything that can be done to a song, album or playlist from any screen. One instance per activity. */
 class ActionsViewModel(app: Application) : NoriViewModel(app) {
+    /**
+     * What the library waits for: the device with its files, or a jam's host to let this guest in. It appears
+     * as soon as that is there, without polling.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val libraryWaits: StateFlow<LibraryWait?> = nori.opens.flatMapLatest { (_, core) ->
+        if (core.kind() != dev.nori.music.ffi.settings.ServerKind.Local && !nori.remotes.isGuest()) return@flatMapLatest flowOf(null)
+        var waited = false
+        nori.remotes.changes.map {
+            val waits = core.libraryWaits()
+            // The page can still be subscribed during a short disconnect.
+            if (waited && waits == null) nori.library.readable()
+            waited = waits != null
+            waits
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val _messages = Channel<String>(Channel.CONFLATED)
     /** One-line confirmations and failures, for a snackbar or whatever the UI uses. */
     val messages = _messages.receiveAsFlow()
     fun tell(words: String) { _messages.trySend(words) }
+
+    /** A sync notice whose button, [action], takes the side of synced profile [id] that sync set aside. */
+    class SyncOffer(val words: String, val action: String, val id: String)
+    private val _syncOffers = Channel<SyncOffer>(Channel.CONFLATED)
+    val syncOffers = _syncOffers.receiveAsFlow()
+    fun useOther(id: String) = nori.sync.post { it.useOther(id) }
     /**
      * [songs] with each seal as the core has it ([dev.nori.music.data.Library.seals]), one call for the whole
      * list off the UI thread, asked again whenever a star moves. A list shows this, not the records it was
-     * read with; [songs] itself where they agree.
+     * read with; [songs] itself where they agree. [before]: the list's last answer. While no star moved since,
+     * the songs it answered for at the start of [songs] are not asked again, so a list read in pages asks for
+     * each page once.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun sealed(songs: List<Song>): Flow<List<Song>> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(songs) else nori.library.starsVersion.mapLatest {
-        val seals = nori.library.seals(StarKind.SONG, songs.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
-        if (songs.indices.all { songs[it].starred == seals[it] }) songs
-        else songs.mapIndexed { i, s -> if (s.starred == seals[i]) s else s.copy(starred = seals[i]) }
+    fun sealed(songs: List<Song>, before: Sealed?): Flow<Sealed> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(Sealed(songs, songs, -1)) else nori.library.starsVersion.mapLatest { stars ->
+        val known = if (before?.stars == stars) before.shared(songs) else 0
+        val rest = songs.subList(known, songs.size)
+        val seals = if (rest.isEmpty()) emptyList() else nori.library.seals(StarKind.SONG, rest.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
+        val alike = (known == 0 || before?.alike == true) && rest.indices.all { rest[it].starred == seals[it] }
+        Sealed(songs, if (alike) songs else songs.mapIndexed { i, s ->
+            if (i < known) before!!.songs[i]
+            else seals[i - known].let { if (s.starred == it) s else s.copy(starred = it) }
+        }, stars)
     }.flowOn(Dispatchers.IO)
 
     /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */
@@ -87,6 +145,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch { runCatching { nori.library.syncKept(KeptCheck.SHOWN) }.onSuccess(nori.downloads::kept) }
         // Imported playlists not synced for a day follow their links, only while the app is on screen.
         viewModelScope.launch { logged("imports sync") { nori.library.syncImportsDue() } }
+    }
+
+    // What happened among this device's paired devices ("New device paired: MacBook").
+    init {
+        viewModelScope.launch {
+            nori.sync.events.collect { e ->
+                val action = say.syncUseOther(e)
+                val id = (e as? SyncEvent.Conflict)?.id ?: (e as? SyncEvent.RemovedWhileChanged)?.id
+                when {
+                    action != null && id != null -> _syncOffers.trySend(SyncOffer(say.syncEvent(e), action, id))
+                    told(e) -> _messages.trySend(say.syncEvent(e))
+                }
+            }
+        }
     }
 
     // What plugins show while they run, said as the app's own messages are.
@@ -145,7 +217,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** Item [id]'s rating as shown (this session's change over its record's [listed] value). */
-    fun itemRating(id: String, listed: UByte): Int = nori.core.itemRating(id, listed).toInt()
+    fun itemRating(id: String, listed: UByte): Int = (nori.coreNow?.itemRating(id, listed) ?: listed).toInt()
 
     /** The lines plugins add to [song]'s info; none when they could not be asked. */
     suspend fun pluginSongInfo(song: Song): List<dev.nori.music.ffi.plugins.InfoGroup> = runCatching {
@@ -205,9 +277,30 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
+    /** A Play whose songs are still being read; what is played next takes its place. */
+    private var starting: kotlinx.coroutines.Job? = null
+
+    // Also what is played from elsewhere: a station, the queue offered, a row of the queue, a widget.
+    init { viewModelScope.launch { nori.player.picks.drop(1).collect { startedNow() } } }
+
+    /** [attempt] of a Play that reads its songs first: another one, or a song tapped meanwhile, is what the user wants now. */
+    private fun starts(block: suspend () -> Unit) {
+        starting?.cancel()
+        starting = attempt(null, block)
+    }
+
+    /** Something plays now: a Play still reading its songs is not to replace it. */
+    private fun startedNow() {
+        val reading = starting ?: return
+        starting = null
+        // The one that read the songs being played ends here itself.
+        if (reading.isActive) reading.cancel()
+    }
+
     /** Plays [songs] from [index], or shuffled; a jam guest's goes to the jam (`Remote::jam_play`). */
     private fun start(songs: List<Song>, index: Int = 0, shuffle: Boolean = false, from: PageOrigin? = null) {
         if (songs.isEmpty()) { _messages.trySend(say.nothingToPlay); return }
+        startedNow()
         if (guest) nori.remotes.ask({ it.jamPlay(songs, index.toUInt(), shuffle) }) { picked(it, null) }
         else nori.player.play(songs, index, shuffle = shuffle, from = from)
     }
@@ -227,6 +320,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false, stream: Song? = null): Boolean {
         if (guest) return false.also { start(songs, index) }
         val plan = nori.session.tapPlan(picked.items.value.isNotEmpty())
+        if (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE) startedNow()
         when (plan) {
             TapPlan.SELECT -> toggleSelected(songs[index])
             TapPlan.PLAY_LIST -> if (playing) {
@@ -246,15 +340,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     // By id: the core has the artist's albums from reading the page, so they need not be handed back.
     /** Artist [artist]'s songs, from the source it comes from. */
-    fun playArtist(artist: Artist, shuffle: Boolean = false) = attempt(null) {
+    fun playArtist(artist: Artist, shuffle: Boolean = false) = starts {
         start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
     }
     fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
     fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
 
     /** An album, playlist, artist, mix or folder [CardMenu] opened on, played, shuffled, queued or downloaded whole. */
-    fun play(c: CardItem) = attempt(null) { start(songsOf(c), from = originOf(c)) }
-    fun shuffle(c: CardItem) = attempt(null) {
+    fun play(c: CardItem) = starts { start(songsOf(c), from = originOf(c)) }
+    fun shuffle(c: CardItem) = starts {
         val songs = songsOf(c)
         if (songs.isEmpty()) _messages.send(say.nothingToPlay) else shuffle(songs, from = originOf(c))
     }
@@ -286,10 +380,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** Spreads artists and albums apart (in the core) unless the user prefers a plain random order. */
     fun shuffle(songs: List<Song>, from: PageOrigin? = null) {
         if (guest) return start(songs, shuffle = true)
-        when (val plan = shufflePlan(songs)) {
-            ShufflePlan.Empty -> {}
-            ShufflePlan.PlayerShuffle -> nori.player.play(songs, shuffle = true, from = from)
-            is ShufflePlan.Order -> nori.player.playShuffledOrder(songs, plan.order, from)
+        // Every song crosses to the core and back an order: off the screen's thread.
+        starts {
+            val plan = withContext(Dispatchers.Default) { shufflePlan(songs) }
+            startedNow()
+            when (plan) {
+                ShufflePlan.Empty -> {}
+                ShufflePlan.PlayerShuffle -> nori.player.play(songs, shuffle = true, from = from)
+                is ShufflePlan.Order -> nori.player.playShuffledOrder(songs, plan.order, from)
+            }
         }
     }
 
@@ -300,7 +399,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The lists in the picked file [uri] (`m3u::playlist_file_read`), handed to [read]; said when it holds none. */
     fun readImportFile(uri: android.net.Uri, read: (List<dev.nori.music.ffi.library.ImportList>) -> Unit) = attempt(null) {
         val lists = withContext(Dispatchers.IO) {
-            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: ByteArray(0)
             dev.nori.music.ffi.library.playlistFileRead(uri.lastPathSegment, bytes)
         }
         if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)
@@ -313,8 +412,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     /** A reviewed import of [list], made the playlist [name] of what [picks] chose, following [link] if it came from one. */
-    fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>) =
-        attempt(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }
+    suspend fun saveImported(name: String, link: String?, list: dev.nori.music.ffi.library.ImportList, picks: List<dev.nori.music.ffi.library.ImportPick>): Boolean =
+        importEnds(say.playlistCreated(name)) { nori.library.createImported(name, link, list, picks) }
+
+    /** [block], after which the import under review is over; failed, it stays with every song chosen. Whether it was done. */
+    private suspend fun importEnds(done: String?, block: suspend () -> Unit): Boolean {
+        val sent = nori.imports.sends() ?: return false
+        var ended = false
+        try {
+            attempt(done) { block(); ended = true }.join()
+        } finally {
+            nori.imports.sent(sent, ended)
+        }
+        return ended
+    }
     /**
      * Imported [playlist] synced from its link: what changed is said, and the songs it could not find are
      * handed to [missed] to choose songs for.
@@ -332,8 +443,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
     /** The songs a sync of [playlist] could not find ([asked]) answered with [picks]: those chosen are added to it. */
-    fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>) =
-        attempt(say.addedToPlaylist(playlist.name).takeIf { picks.any { it is dev.nori.music.ffi.library.ImportPick.Found } }) { nori.library.answerImported(playlist, asked, picks) }
+    suspend fun answerImported(playlist: Playlist, asked: List<dev.nori.music.ffi.library.ImportAsk>, picks: List<dev.nori.music.ffi.library.ImportPick>): Boolean =
+        importEnds(say.addedToPlaylist(playlist.name).takeIf { picks.any { it is dev.nori.music.ffi.library.ImportPick.Found } }) { nori.library.answerImported(playlist, asked, picks) }
     /** [songs] added by hand. */
     fun playNext(songs: List<Song>) = add(songs, next = true, say.playingNext)
     fun enqueue(songs: List<Song>) = add(songs, next = false, say.addedToQueue)
@@ -346,16 +457,18 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     }
 
     // Each shuffle marks its queue, so its refills go on the same way whatever the autoplay setting says.
-    fun shuffleAll() = attempt(null) { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
+    fun shuffleAll() = starts { start(nori.library.shuffleAll(), from = PageOrigin(OriginKind.SHUFFLE_SONGS, "")) }
+    /** The songs list's own, of the songs its filter keeps. */
+    fun shuffleListed(starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter) = starts { nori.library.shuffleListed(starredOnly, filter).let { start(it.songs, from = it.from) } }
     /** Random albums, each whole and in its own order. */
-    fun shuffleAlbums() = attempt(null) { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
+    fun shuffleAlbums() = starts { start(nori.library.shuffleAlbums(), from = PageOrigin(OriginKind.SHUFFLE_ALBUMS, "")) }
 
     /** An endless-ish mix seeded from one song. */
     /** A radio from the song playing goes on with it: only the songs after it change. */
-    fun startRadio(song: Song) = attempt(null) { nori.library.radio(song).let { if (guest) start(it) else nori.player.keepPlaying(it, 0) } }
+    fun startRadio(song: Song) = starts { nori.library.radio(song).let { if (guest) start(it) else nori.player.keepPlaying(it, 0) } }
 
     /** An artist's instant mix, played from its start; an artist with none says so. */
-    fun startArtistRadio(artist: Artist) = attempt(null) { start(nori.library.artistRadio(artist)) }
+    fun startArtistRadio(artist: Artist) = starts { start(nori.library.artistRadio(artist)) }
 
     /**
      * octo-fiesta downloads a provider item into the library when it is starred: a song on its own, an album
@@ -387,14 +500,23 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The server is making the share sheet's link. */
     val shareMaking: StateFlow<Boolean> = _shareMaking.asStateFlow()
 
-    fun askShare(item: ShareItem) { _sharing.value = item }
+    private val _shareInNori = MutableStateFlow(true)
+    /** The share sheet's "Open in nori", as it was last left (the core's `share_in_nori`). */
+    val shareInNori: StateFlow<Boolean> = _shareInNori.asStateFlow()
+
+    fun askShare(item: ShareItem) {
+        viewModelScope.launch {
+            _shareInNori.value = nori.library.shareInNori()
+            _sharing.value = item
+        }
+    }
     fun closeShare() { _sharing.value = null }
 
     /** A link to [item] made as the sheet set it, handed to the system share sheet; the sheet closes once it is. */
-    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean) = attempt(null) {
+    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean) = attempt(null) {
         _shareMaking.value = true
         try {
-            _shares.send(nori.library.share(item.kind, item.key, lasts, downloads))
+            _shares.send(nori.library.share(item.kind, item.key, item.title, lasts, downloads, inNori))
             if (_sharing.value == item) _sharing.value = null
         } finally {
             _shareMaking.value = false
@@ -612,6 +734,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
             _messages.send(e.said ?: say.saidFailed)
         }
     }
+    /** A radio station kept on the server, or one taken off it; [done] once it was. Only an admin of the server may: a refusal is said. */
+    fun addStation(name: String, url: String, done: () -> Unit) = attempt(null) { nori.library.createRadio(name, url); done() }
+    fun deleteStation(station: dev.nori.music.ffi.model.RadioStation, done: () -> Unit) = attempt(null) { nori.library.deleteRadio(station); done() }
     fun addToNewPlaylist(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
 }
 

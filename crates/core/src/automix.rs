@@ -31,10 +31,9 @@ pub(crate) fn remove_downloaded_weights(db_path: &str) {
     if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 4_229_216) {
         return;
     }
-    let Ok(mut file) = std::fs::File::open(&path) else { return };
-    let mut sha = Sha256::new();
-    if std::io::copy(&mut file, &mut sha).is_ok() && format!("{:x}", sha.finalize()) == "e9349da04b9da4ad41c5e416c71a9471af3a416249e7addef0101b3d569df5a7" {
-        drop(file);
+    let Ok(weights) = std::fs::read(&path) else { return };
+    let sha: String = Sha256::digest(&weights).iter().map(|b| format!("{b:02x}")).collect();
+    if sha == "e9349da04b9da4ad41c5e416c71a9471af3a416249e7addef0101b3d569df5a7" {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
     }
@@ -105,10 +104,23 @@ impl Core {
     }
 }
 
+/// The `ids` marked in `marks`.
+fn picked(ids: Vec<ItemKey>, marks: Vec<bool>) -> Vec<ItemKey> {
+    ids.into_iter().zip(marks).filter_map(|(id, marked)| marked.then_some(id)).collect()
+}
+
+/// A download and what it lacks: a current analysis, or the beat model's read of one.
+pub(crate) struct Lacking {
+    pub id: ItemKey,
+    pub analysis: bool,
+    pub beats: bool,
+}
+
 impl Core {
     fn analysis_offer(&self, reason: AnalysisReason) -> Option<AnalysisOffer> {
-        let (_, analyses, beats) = self.download_lacking().ok()?;
-        let (analyses, beats_only) = (analyses.len() as u32, beats.len() as u32);
+        let lacking = self.download_lacking().ok()?;
+        let count = |of: fn(&Lacking) -> bool| lacking.iter().filter(|l| of(l)).count() as u32;
+        let (analyses, beats_only) = (count(|l| l.analysis), count(|l| l.beats));
         let secs = self.transfers().with(|t| t.read_back_s(analyses, beats_only, self.download_beats()));
         (analyses + beats_only > 0).then_some(AnalysisOffer { songs: analyses + beats_only, reason, minutes: felt_minutes(secs) })
     }
@@ -124,22 +136,42 @@ impl Core {
         }
     }
 
-    /// `ids` of each source asked of its rows by `ask`, in their order, each answer keyed again.
-    fn in_rows(&self, ids: Vec<ItemKey>, ask: impl Fn(&Connection, &[String]) -> rusqlite::Result<Vec<String>>) -> Result<Vec<ItemKey>> {
-        let sources: std::collections::BTreeSet<&Option<String>> = ids.iter().map(|k| &k.source).collect();
-        let mut found = Vec::new();
-        for source in sources {
-            let Some(db) = self.rows(source) else { continue };
-            let plain: Vec<String> = ids.iter().filter(|k| k.source == *source).map(|k| k.id.clone()).collect();
-            found.extend(ask(&db.lock(), &plain)?.into_iter().map(|id| ItemKey { source: source.clone(), id }));
+    /// Which of the analysable `ids` lack a current analysis, in their order.
+    pub(crate) fn analyses_missing(&self, ids: &[ItemKey]) -> Result<Vec<bool>> {
+        self.in_rows(ids, missing)
+    }
+
+    /// Which of the analysable `ids` have a current analysis the beat model has not looked at, in their order.
+    pub(crate) fn beats_missing(&self, ids: &[ItemKey]) -> Result<Vec<bool>> {
+        self.in_rows(ids, neural_missing)
+    }
+
+    /// `ask` answered for each of `ids` from its source's rows; false for a song that is not analysable or whose
+    /// source the profile does not have. Asked a piece at a time, so a long list never keeps others from the rows.
+    fn in_rows(&self, ids: &[ItemKey], ask: impl Fn(&Connection, &[&str]) -> rusqlite::Result<Vec<bool>>) -> Result<Vec<bool>> {
+        const PIECE: usize = 512;
+        let mut answers = vec![false; ids.len()];
+        let mut by_source: std::collections::BTreeMap<&Option<String>, Vec<usize>> = Default::default();
+        for (i, k) in ids.iter().enumerate().filter(|(_, k)| crate::queue::analysable(&k.id)) {
+            by_source.entry(&k.source).or_default().push(i);
         }
-        Ok(ids.into_iter().filter(|k| found.contains(k)).collect())
+        let mut asked = Vec::with_capacity(PIECE.min(ids.len()));
+        for (source, at) in by_source {
+            let Some(db) = self.rows(source) else { continue };
+            for piece in at.chunks(PIECE) {
+                asked.clear();
+                asked.extend(piece.iter().map(|&i| ids[i].id.as_str()));
+                let found = ask(&db.lock(), &asked)?;
+                piece.iter().zip(found).for_each(|(&i, found)| answers[i] = found);
+            }
+        }
+        Ok(answers)
     }
 
     /// The analysable songs of `song_ids` lacking a current analysis.
     pub fn analysis_missing(&self, song_ids: Vec<ItemKey>) -> Result<Vec<ItemKey>> {
-        let song_ids = song_ids.into_iter().filter(|id| crate::queue::analysable(&id.id)).collect();
-        self.in_rows(song_ids, missing)
+        let missing = self.analyses_missing(&song_ids)?;
+        Ok(picked(song_ids, missing))
     }
 
     /// Finishes `stream` (one whole song from its start) into the store; dropped unless its length matches
@@ -203,8 +235,8 @@ impl Core {
 
     /// The songs of `song_ids` with a current analysis that has an end the beat model has not checked.
     pub fn analysis_neural_missing(&self, song_ids: Vec<ItemKey>) -> Result<Vec<ItemKey>> {
-        let song_ids = song_ids.into_iter().filter(|id| crate::queue::analysable(&id.id)).collect();
-        self.in_rows(song_ids, neural_missing)
+        let missing = self.beats_missing(&song_ids)?;
+        Ok(picked(song_ids, missing))
     }
 
     /// Stores the beat model's beats and grid for `end` (adopted if confident) and marks the end checked, which a

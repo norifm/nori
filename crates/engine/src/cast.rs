@@ -207,85 +207,92 @@ mod tests {
     use nori_player::pipeline::Track;
     use std::io::Read;
 
-    /// A sink with a lead (a renderer that plays only once it holds seconds) is sent the music the engine
-    /// made at once, and no silence in place of what it has not made yet: the device would hold it.
-    #[test]
-    fn a_sinks_lead_is_sent_at_once_and_only_music() {
-        let (mut sink, mut device) = nori_plugins::testing::socket_sink();
-        sink.lead = Some(nori_plugins::Lead { start_ms: 3_000, ms: 3_000 });
+    /// `seconds` of music made and played to a renderer with a lead of `start_ms`, then `ms`: its track, the
+    /// sink, the renderer's end and when play was pressed. The pump keeps real time, so a test compares what
+    /// was sent with the time since then, which holds however long the machine leaves a thread waiting.
+    fn cast(start_ms: u32, ms: u32, seconds: usize) -> (RingTrack, Arc<Sink>, std::net::TcpStream, Instant) {
+        let (mut sink, device) = nori_plugins::testing::socket_sink();
+        device.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        sink.lead = Some(nori_plugins::Lead { start_ms, ms });
         let sink = Arc::new(sink);
         let mut track = RingTrack::new(Box::new(CastOutput::new(sink.clone())));
         track.open(Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 });
         let second: Vec<u8> = (0..88_200).flat_map(|_| 1000i16.to_le_bytes()).collect();
-        track.write(&second, 1000.0);
-        track.write(&second, 1000.0);
-        let start = std::time::Instant::now();
+        for _ in 0..seconds {
+            track.write(&second, 1000.0);
+        }
+        let start = Instant::now();
         track.play();
-        // In whole periods: the last part of one waits until it is due.
-        let mut got = vec![0u8; 2 * 44_100 / PERIOD * PERIOD * 4];
-        device.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        (track, sink, device, start)
+    }
+
+    /// The next `sound` the renderer is sent, in whole periods.
+    fn sent(device: &mut std::net::TcpStream, sound: Duration) -> Vec<u8> {
+        let mut got = vec![0u8; (sound.as_secs_f64() * 44_100.0) as usize / PERIOD * PERIOD * 4];
         device.read_exact(&mut got).unwrap();
-        assert!(start.elapsed() < std::time::Duration::from_secs(1), "2 s sent in {:?}", start.elapsed());
+        got
+    }
+
+    /// A sink with a lead (a renderer that plays only once it holds seconds) is sent the music the engine
+    /// made at once, and no silence in place of what it has not made yet: the device would hold it.
+    #[test]
+    fn a_sinks_lead_is_sent_at_once_and_only_music() {
+        let (track, sink, mut device, start) = cast(10_000, 10_000, 8);
+        let got = sent(&mut device, Duration::from_secs(8));
+        assert!(start.elapsed() < Duration::from_secs(7), "8 s sent in {:?}, as in real time", start.elapsed());
         assert!(got.chunks(2).all(|s| i16::from_le_bytes([s[0], s[1]]) != 0), "music, no silence");
-        // 2 s ahead, under the lead, with no more music: nothing until it is due.
-        device.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
-        let mut more = [0u8; 4096];
-        assert!(device.read(&mut more).is_err(), "nothing sent in place of music not made");
-        assert!(sink.ahead_us() > 1_000_000, "{} µs ahead", sink.ahead_us());
-        assert!(track.latency_us() > 1_000_000, "heard as far ahead: {} µs", track.latency_us());
+        // Under the lead, with no more music: nothing until it is due.
+        device.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        if device.read(&mut [0u8; 4096]).is_ok() {
+            assert!(start.elapsed() > Duration::from_secs(7), "sent in place of music not made, {:?} in", start.elapsed());
+        }
+        // The last of it is heard 8 s after the first.
+        let ahead = Duration::from_micros(sink.ahead_us()) + start.elapsed();
+        assert!(ahead > Duration::from_millis(7_900), "sent {ahead:?} of sound");
+        let heard = Duration::from_micros(track.latency_us() as u64) + start.elapsed();
+        assert!(heard > Duration::from_millis(7_900), "heard as far ahead: {heard:?}");
     }
 
     /// After the start's lead, the pump sends nothing while the device plays it down to the lead kept,
     /// then carries on in real time: a change is heard that much later.
     #[test]
     fn after_the_start_the_device_plays_down_to_the_lead_kept() {
-        let (mut sink, mut device) = nori_plugins::testing::socket_sink();
-        sink.lead = Some(nori_plugins::Lead { start_ms: 2_000, ms: 500 });
-        let sink = Arc::new(sink);
-        let mut track = RingTrack::new(Box::new(CastOutput::new(sink.clone())));
-        track.open(Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 });
-        let second: Vec<u8> = (0..88_200).flat_map(|_| 1000i16.to_le_bytes()).collect();
-        for _ in 0..4 {
-            track.write(&second, 1000.0);
+        let (_track, sink, mut device, start) = cast(3_000, 500, 9);
+        device.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        // Seen while there is music left to send, however slowly it is: past its end the pump has none to
+        // run ahead with.
+        let mut until = |what: &str, ready: fn(Duration) -> bool| loop {
+            let (since, ahead) = (start.elapsed(), Duration::from_micros(sink.ahead_us()));
+            if ready(ahead) {
+                break;
+            }
+            assert!(since + ahead < Duration::from_millis(8_500), "never {what}: {ahead:?} ahead, {since:?} in");
+            let _ = device.read(&mut [0; 4096]);
+        };
+        until("sent the start's lead", |ahead| ahead > Duration::from_secs(1));
+        until("played down to the lead kept", |ahead| ahead < Duration::from_millis(600));
+        // Then on, as far ahead.
+        device.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        sent(&mut device, Duration::from_millis(500));
+        device.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        loop {
+            let ahead = sink.ahead_us();
+            assert!(ahead < 600_000, "{ahead} µs ahead, past the lead kept");
+            if ahead > 400_000 {
+                break;
+            }
+            assert!(start.elapsed() < nori_testdir::STUCK, "never as far ahead as the lead kept: {ahead} µs");
+            let _ = device.read(&mut [0; 4096]);
         }
-        let start = std::time::Instant::now();
-        track.play();
-        // The period that reaches 2 s ahead is the last.
-        let mut got = vec![0u8; 2 * 44_100 * 4];
-        device.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        device.read_exact(&mut got).unwrap();
-        assert!(start.elapsed() < Duration::from_millis(500), "the start at once: {:?}", start.elapsed());
-        // The number of whole periods in the burst depends on how long the writes took.
-        device.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
-        let mut more = [0u8; 4096];
-        let mut extra = 0;
-        while let Ok(n) = device.read(&mut more) {
-            assert_ne!(n, 0, "stream ended during the drain");
-            extra += n;
-            assert!(extra < 44_100 * 4 / 2, "kept writing during the drain");
-        }
-        let draining = sink.ahead_us();
-        assert!((700_000..1_500_000).contains(&draining), "latency during the drain: {draining}");
-        device.set_read_timeout(Some(std::time::Duration::from_millis(1_500))).unwrap();
-        device.read_exact(&mut more).expect("then on, in real time");
-        let ahead = sink.ahead_us();
-        assert!((400_000..800_000).contains(&ahead), "the lead kept: {ahead} µs ahead");
     }
 
     #[test]
     fn closing_during_the_start_burst_does_not_wait_for_it_to_play_out() {
-        let (mut sink, mut device) = nori_plugins::testing::socket_sink();
-        sink.lead = Some(nori_plugins::Lead { start_ms: 3_000, ms: 500 });
-        let mut track = RingTrack::new(Box::new(CastOutput::new(Arc::new(sink))));
-        track.open(Format { rate: 44_100, channels: 2, encoding: Encoding::Pcm16 });
-        track.write(&vec![0; 3 * 44_100 * 4], 3000.0);
+        let (mut track, _sink, mut device, start) = cast(10_000, 500, 10);
         track.ends(true);
-        track.play();
-        device.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        device.read_exact(&mut vec![0; 3 * 44_100 * 4]).unwrap();
+        sent(&mut device, Duration::from_secs(10));
         assert!(!track.is_empty(), "the renderer still holds the end of the song");
-        let start = Instant::now();
         drop(track);
-        assert!(start.elapsed() < Duration::from_secs(1), "close took {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(9), "closed {:?} into 10 s", start.elapsed());
     }
 }

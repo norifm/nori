@@ -176,7 +176,16 @@ pub fn wheel_seek(position_ms: i64, steps: i32, duration_ms: i64) -> i64 {
 }
 
 pub fn wheel_volume(level: f32, steps: i32) -> f32 {
-    (level + steps as f32 * 0.05).clamp(0.0, 1.0)
+    volume_by(level, steps * VOLUME_STEP)
+}
+
+/// What a volume key or a wheel's notch changes the volume by, of 100. A cast's has a setting of its own
+/// (`castVolumeStep`).
+pub const VOLUME_STEP: i32 = 5;
+
+/// `level` moved by `percent` of 100, on a whole percent: small steps must not drift off a cast's scale.
+pub fn volume_by(level: f32, percent: i32) -> f32 {
+    ((level * 100.0).round() + percent as f32).clamp(0.0, 100.0) / 100.0
 }
 
 /// How far a remote's Left or Right moves the song while its seek bar is focused (a TV's D-pad).
@@ -249,9 +258,15 @@ impl Core {
             let here = p.len() == len as usize;
             let mut r = rows(here.then(|| p.play_order().map(|i| i as u32).collect()), len, shown, p.current().filter(|_| here));
             r.reorderable = here;
-            self.session.store(|s| r.from_songs(|i| p.ids().get(i as usize).and_then(|id| s.songs.get(id)).map(|(song, _)| song)))
+            self.session.store(|s| r.from_songs(|i| p.ids().get(i as usize).and_then(|id| s.song(id)).map(|song| &**song)))
         })
     }
+}
+
+/// [`Core::queue_rows`] of the queue read as `view` with its `songs`, which need not be looked up again.
+pub fn rows_of_view(view: &crate::playlist::PlaylistView, songs: &[std::sync::Arc<Song>], shown: i32) -> QueueRows {
+    let current = usize::try_from(view.index).ok();
+    rows(Some(view.order.clone()), view.len, shown, current).from_songs(|i| songs.get(i as usize).map(|s| &**s))
 }
 
 /// Rows for a mirrored queue of `songs`, listed in play order already (`remote::Mirror::rows`), with row
@@ -293,6 +308,7 @@ mod tests {
         assert_eq!(wheel_seek(58_000, 1, 60_000), 59_000);
         assert_eq!(wheel_volume(0.98, 1), 1.0);
         assert_eq!(wheel_volume(0.05, -2), 0.0);
+        assert_eq!((0..30).fold(0.4, |v, _| volume_by(v, 1)), 0.7, "one percent at a time, on whole percents");
         assert_eq!(remote_seek(60_000, true, 200_000), 75_000);
         assert_eq!(remote_seek(60_000, false, 200_000), 45_000);
         // Not before the start, and a second short of the end, so a step forward does not skip the song.

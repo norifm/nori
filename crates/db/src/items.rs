@@ -1,12 +1,13 @@
 //! The library index's rows: a column per field of the songs, albums and artists it keeps (each kind
 //! fills its own and leaves the rest NULL, which costs a byte), read back into the records by column.
+//! An album's dates are numbers (`ReleaseDate::number`).
 //! Nested fields are packed: replay gain as six little-endian f32 (NaN for none), lists as text joined
 //! by unit and record separators; a song's genres as a JSON array, which SQL walks (`json_each`) to
 //! find and count a genre's songs ([`has_genre`], [`EACH_GENRE`]).
 
 use std::sync::OnceLock;
 
-use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, ItemKey, Keyed, ReplayGain, Song};
+use nori_model::{Album, Artist, ArtistRef, ExplicitStatus, ItemKey, Keyed, ReleaseDate, ReplayGain, Song};
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Statement, ToSql};
 
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS items(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL
   year INTEGER, genre TEXT, content_type TEXT, bit_rate INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   explicit_status INTEGER, channel_count INTEGER, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, name TEXT, song_count INTEGER,
-  release_types TEXT, is_compilation INTEGER, artist_image_url TEXT, album_count INTEGER,
+  release_types TEXT, is_compilation INTEGER, artist_image_url TEXT, album_count INTEGER, release_date INTEGER, original_release_date INTEGER,
   title_key BLOB, album_key BLOB, artist_key BLOB, name_key BLOB,
   UNIQUE(server, kind, id));
 CREATE INDEX IF NOT EXISTS albums_name ON items(server, name_key, artist_key) WHERE kind=1;
@@ -55,6 +56,17 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT,
   named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, dl_quality TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
+";
+
+/// The songs whole in the platform's stream cache: their columns as in `items`, when each became whole, and
+/// the cache key each copy is under. The cache evicts by itself, so a row alone does not mean it is there.
+pub(crate) const STREAM_CACHED: &str = "
+CREATE TABLE IF NOT EXISTS stream_cached(server TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, ts INTEGER NOT NULL,
+  title TEXT, album TEXT, artist TEXT, album_id TEXT, artist_id TEXT, cover_art TEXT, duration INTEGER, track INTEGER, disc_number INTEGER,
+  year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
+  user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
+  path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT, PRIMARY KEY(server, id, key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS stream_cached_key ON stream_cached(key);
 ";
 
 pub const COPY_VIEW: &str = "index.copy_view";
@@ -116,15 +128,31 @@ pub fn copy_revisions(c: &rusqlite::Connection, members: &mut [CopyMember]) -> r
 }
 
 /// The statement that adds a download to the rows of its song's source, its file named by its id and
-/// that source: id ?1, queued at ?2, the source ?3 (NULL: the connection's own), then the song's columns.
+/// that source: id ?1, queued at ?2, the source ?3 (NULL: the connection's own), then the song's columns
+/// and the quality asked for.
 pub fn add_download_sql() -> String {
-    let marks = (0..Song::COLUMNS.len()).map(|k| format!("?{}", k + 4)).collect::<Vec<_>>().join(", ");
-    format!("INSERT INTO downloads(server, id, ts, named, {}) VALUES(coalesce(?3, sid()), ?1, ?2, 1, {marks})", Song::COLUMNS.join(", "))
+    let marks = (0..=Song::COLUMNS.len()).map(|k| format!("?{}", k + 4)).collect::<Vec<_>>().join(", ");
+    format!("INSERT INTO downloads(server, id, ts, named, {}, dl_quality) VALUES(coalesce(?3, sid()), ?1, ?2, 1, {marks})", Song::COLUMNS.join(", "))
 }
 
-/// [`add_download_sql`]'s parameters for `song` queued at `ts`.
-pub fn download_params(song: &Song, ts: i64) -> Vec<Value> {
+/// [`add_download_sql`]'s parameters for `song` queued at `ts` to be saved at `quality`.
+pub fn download_params(song: &Song, ts: i64, quality: Option<&str>) -> Vec<Value> {
     let mut p = vec![Value::Text(song.id.clone()), Value::Integer(ts), song.source.clone().map_or(Value::Null, Value::Text)];
+    p.extend(song.values());
+    p.push(quality.map_or(Value::Null, |q| Value::Text(q.into())));
+    p
+}
+
+/// The statement that notes a song whole in the stream cache, replacing what was noted of that copy: id ?1,
+/// its cache key ?2, when ?3, its source ?4 (NULL: the connection's own), then the song's columns.
+pub fn add_cached_sql() -> String {
+    let marks = (0..Song::COLUMNS.len()).map(|k| format!("?{}", k + 5)).collect::<Vec<_>>().join(", ");
+    format!("INSERT OR REPLACE INTO stream_cached(server, id, key, ts, {}) VALUES(coalesce(?4, sid()), ?1, ?2, ?3, {marks})", Song::COLUMNS.join(", "))
+}
+
+/// [`add_cached_sql`]'s parameters for `song`, whole under `key` since `ts`.
+pub fn cached_params(song: &Song, key: &str, ts: i64) -> Vec<Value> {
+    let mut p = vec![Value::Text(song.id.clone()), Value::Text(key.into()), Value::Integer(ts), song.source.clone().map_or(Value::Null, Value::Text)];
     p.extend(song.values());
     p
 }
@@ -142,10 +170,16 @@ item_cols! {
     /// rows it is in: NULL for the connection's own ([`crate::IN_PROFILE`]).
     SONG / LOAD_SONG = "i.id, i.title, i.album, i.artist, i.album_id, i.artist_id, i.cover_art, i.duration, i.track, i.disc_number, i.year, i.genre, i.suffix, i.content_type, i.bit_rate, i.size, i.sampling_rate, i.bit_depth, i.user_rating, i.starred, i.is_external, i.replay_gain, i.artists, i.created, i.play_count, i.played, i.path, i.explicit_status, i.channel_count, i.music_brainz_id, i.bpm, i.comment, i.grouping, i.moods, i.genres, nullif(i.server, sid())";
     /// An album's columns, in [`album`]'s order, its source last as in [`SONG`].
-    ALBUM / LOAD_ALBUM = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, nullif(i.server, sid())";
+    ALBUM / LOAD_ALBUM = "i.id, i.name, i.artist, i.artist_id, i.cover_art, i.song_count, i.duration, i.year, i.genre, i.starred, i.is_external, i.release_types, i.is_compilation, i.user_rating, i.play_count, i.created, i.explicit_status, i.music_brainz_id, i.grouping, i.moods, i.release_date, i.original_release_date, nullif(i.server, sid())";
     /// An artist's columns, in [`artist`]'s order, its source last as in [`SONG`].
     ARTIST / LOAD_ARTIST = "i.id, i.name, i.cover_art, i.artist_image_url, i.album_count, i.starred, i.is_external, nullif(i.server, sid())";
 }
+
+/// Where album row `i` goes in a list by year: `Album::year_day` in SQL.
+pub const ALBUM_YEAR_DAY: &str = "CASE i.year WHEN i.original_release_date/10000 THEN i.original_release_date WHEN i.release_date/10000 THEN i.release_date ELSE i.year*10000 END";
+
+/// When album row `i` first came out: `Album::released_day` in SQL.
+pub const ALBUM_RELEASED_DAY: &str = "CASE WHEN i.original_release_date > 0 THEN CASE WHEN i.release_date > 0 AND i.original_release_date/10000 = i.release_date/10000 AND i.original_release_date%10000 = 0 THEN i.release_date WHEN i.release_date > 0 AND i.original_release_date/100 = i.release_date/100 AND i.original_release_date%100 = 0 THEN i.release_date ELSE i.original_release_date END WHEN i.release_date > 0 THEN i.release_date ELSE i.year*10000 END";
 
 const UNIT: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
@@ -239,14 +273,13 @@ pub fn album(r: &Row, at: usize) -> rusqlite::Result<Album> {
         music_brainz_id: r.get(g(17))?,
         grouping: r.get(g(18))?,
         moods: r.get_ref(g(19))?.as_str_or_null()?.map(|t| t.split(RECORD).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
-        // Not kept: only an artist's page orders by them, and it reads the server's answer.
-        release_date: None,
-        original_release_date: None,
+        release_date: ReleaseDate::from_number(int(r, g(20))?),
+        original_release_date: ReleaseDate::from_number(int(r, g(21))?),
         source: None,
         subtitle: String::new(),
     }
     .dressed();
-    Ok(in_source(album, r.get_ref(g(20))?.as_str_or_null()?))
+    Ok(in_source(album, r.get_ref(g(22))?.as_str_or_null()?))
 }
 
 /// The artist whose [`ARTIST`] columns start at `at`.
@@ -412,12 +445,13 @@ fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
 
 /// The ids of the artists a song's `artists` column credits (its lead and its guests), as the index packs them.
 pub fn credited_ids(packed: &str) -> impl Iterator<Item = &str> {
-    packed.split(RECORD).map(|a| a.split_once(UNIT).map_or(a, |(id, _)| id)).filter(|id| !id.is_empty())
+    packed.split(RECORD).map(|a| a.rsplit_once(UNIT).map_or(a, |(id, _)| id)).filter(|id| !id.is_empty())
 }
 
 fn unpack_artists(t: &str) -> Vec<ArtistRef> {
+    // From the end: a jam's artist id names its source after the same separator.
     let artist = |a: &str| {
-        let (id, name) = a.split_once(UNIT).unwrap_or((a, ""));
+        let (id, name) = a.rsplit_once(UNIT).unwrap_or((a, ""));
         ArtistRef { id: id.into(), name: name.into() }
     };
     let Some((first, rest)) = t.split_once(RECORD) else {
@@ -444,6 +478,10 @@ fn opt_ref(s: &Option<String>) -> RefVal<'_> {
         None => RefVal::Null,
         Some(t) => RefVal::Text(t),
     }
+}
+
+fn date_ref(date: Option<ReleaseDate>) -> RefVal<'static> {
+    date.map_or(RefVal::Null, |d| RefVal::Int(d.number()))
 }
 
 /// Borrowed column value for zero-allocation comparison and statement binding.
@@ -606,7 +644,7 @@ impl Item for Album {
     const KIND: ItemKind = ItemKind::Album;
     const COLUMNS: &'static [&'static str] = &[
         "name", "artist", "artist_id", "cover_art", "song_count", "duration", "year", "genre", "starred", "is_external", "release_types", "is_compilation", "user_rating",
-        "play_count", "created", "explicit_status", "music_brainz_id", "grouping", "moods",
+        "play_count", "created", "explicit_status", "music_brainz_id", "grouping", "moods", "release_date", "original_release_date",
     ];
     const SORTED: &'static [&'static str] = &["name", "artist"];
     const SORTED_IDX: &'static [usize] = &[0, 1];
@@ -642,7 +680,9 @@ impl Item for Album {
         out[16] = opt_ref(&self.music_brainz_id);
         out[17] = opt_ref(&self.grouping);
         out[18] = join_into(&self.moods, &mut scratch.moods);
-        19
+        out[19] = date_ref(self.release_date);
+        out[20] = date_ref(self.original_release_date);
+        21
     }
 }
 

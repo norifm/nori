@@ -9,7 +9,10 @@ use crate::settings_model::{value_of, SettingSpec, SettingsState};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SettingsClient {
+    /// Android.
     Phone,
+    /// The iPhone: a phone's pages without what iOS gives no app (docs/developers/iphone.md).
+    Iphone,
     Desktop,
     Terminal,
     /// A browser: the settings its session and engine apply there.
@@ -32,14 +35,16 @@ pub enum SettingsPart {
     Playback,
     Sound,
     Lyrics,
-    /// The account's lists, playlists, search, history, scrobbling and remote control.
+    /// The account's lists, playlists, search, history and scrobbling.
     Library,
-    /// Streaming quality.
+    /// Streaming quality, the songs prepared ahead and the space for streamed music.
     Streaming,
     Downloads,
     /// The caches on this device.
     Storage,
     About,
+    /// Pairing and remote control, including for a library held on a paired device.
+    Devices,
 }
 
 /// A page of the settings, in the order the root lists them.
@@ -91,16 +96,22 @@ pub enum SectionId {
     HomeHidden,
     /// The phone's screen; the desktop app's window.
     Screen,
+    /// Burn-in protection and the dimming under it.
+    ScreenProtection,
     Motion,
     Display,
+    /// Lyrics found online.
     Sources,
     AskedOrder,
+    /// What a tap and a swipe do to a song in a list.
     Lists,
     Search,
     History,
     Online,
     Devices,
     Streaming,
+    /// Songs prepared ahead and the space for streamed music.
+    Buffering,
     Downloads,
     Storage,
     /// Making a backup and restoring one.
@@ -119,6 +130,8 @@ pub enum SettingsLink {
     HomeRows,
     LyricsSources,
     Downloads,
+    /// Your devices: this device's group, pairing and the sync server.
+    YourDevices,
 }
 
 /// What a row's button does.
@@ -227,7 +240,7 @@ pub struct PageFacts {
 /// The pages `client` has, in the order the root lists them; those the profile opens.
 pub fn pages(client: SettingsClient, parts: &[SettingsPart]) -> Vec<SettingsPage> {
     let offered = |p: SettingsPage| !matches!(p, SettingsPage::HomeRows | SettingsPage::SetupOnline) && match client {
-        SettingsClient::Phone => true,
+        SettingsClient::Phone | SettingsClient::Iphone => true,
         SettingsClient::Desktop | SettingsClient::Terminal => p != SettingsPage::LyricsSources,
         SettingsClient::Web => matches!(p, SettingsPage::Playing | SettingsPage::Sound | SettingsPage::Look | SettingsPage::Lyrics | SettingsPage::Library | SettingsPage::Devices | SettingsPage::Data | SettingsPage::About),
     };
@@ -242,7 +255,8 @@ fn page_parts(page: SettingsPage) -> &'static [SettingsPart] {
         SettingsPage::Sound => &[Sound],
         SettingsPage::Look | SettingsPage::HomeRows => &[Look],
         SettingsPage::Lyrics | SettingsPage::LyricsSources => &[Lyrics],
-        SettingsPage::Library | SettingsPage::Devices => &[Library],
+        SettingsPage::Library => &[Library],
+        SettingsPage::Devices => &[Devices],
         SettingsPage::Data => &[Streaming, Downloads, Storage],
         SettingsPage::About => &[About],
     }
@@ -293,12 +307,23 @@ impl Page<'_> {
     }
 
     fn phone(&self) -> bool {
+        matches!(self.client, SettingsClient::Phone | SettingsClient::Iphone)
+    }
+
+    /// Android alone: a chosen USB output mode, offload, the system's effects panel, playing as a Bluetooth
+    /// device connects and a download folder of the user's choice.
+    fn android(&self) -> bool {
         self.client == SettingsClient::Phone
     }
 
-    /// Phone and desktop: the clients with a window of their own.
+    /// Phones and desktop: the clients with a window of their own.
     fn windowed(&self) -> bool {
-        matches!(self.client, SettingsClient::Phone | SettingsClient::Desktop)
+        self.phone() || self.client == SettingsClient::Desktop
+    }
+
+    /// Whether a Bluetooth device connecting can start playback: iOS wakes no app for one.
+    fn plays_on_bluetooth(&self) -> bool {
+        !self.web() && self.client != SettingsClient::Iphone
     }
 
     /// A browser: no files of its own (no downloads, stream cache or measuring from disk) and no
@@ -366,6 +391,7 @@ impl Page<'_> {
             self.chips("autoFill"),
             self.setting("autoFillBasis").under().enabled(p.auto_fill.is_some()),
             self.setting("autoFillRemote").under().enabled(p.auto_fill.is_some()),
+            self.setting("autoFillLive").under().enabled(p.auto_fill.is_some()),
         ];
         if !self.f.parts.contains(&SettingsPart::Library) {
             queue.push(self.setting("similarListenBrainz"));
@@ -375,7 +401,7 @@ impl Page<'_> {
             queue.push(self.setting("bridgeOffline"));
         }
         let mut sections = vec![(SectionId::Between, between), (SectionId::Autoplay, autoplay), (SectionId::Queue, queue)];
-        if !self.web() && !self.f.parts.contains(&SettingsPart::Library) {
+        if self.plays_on_bluetooth() && !self.f.parts.contains(&SettingsPart::Devices) {
             sections.push((SectionId::Devices, vec![self.setting("playOnBluetooth")]));
         }
         sections
@@ -396,7 +422,7 @@ impl Page<'_> {
         if self.windowed() {
             eq.extend([self.setting("autoEqAuto"), self.setting("autoEqDownload")]);
         }
-        if self.phone() {
+        if self.android() {
             eq.push(row(RowItem::Link { to: SettingsLink::SystemEffects }));
         }
         let mut effects = vec![self.chips("headphoneSound"), self.chips("compressor")];
@@ -404,7 +430,7 @@ impl Page<'_> {
             effects.push(row(RowItem::CompressionMeter).under().enabled(p.compressor.is_some()));
         }
         let mut output = vec![self.setting("hiRes"), self.setting("maxRate")];
-        if self.phone() {
+        if self.android() {
             output.extend([self.setting("bitPerfect"), row(RowItem::Note { note: SettingsNote::Dac }), self.setting("offload")]);
         }
         if self.windowed() {
@@ -434,28 +460,30 @@ impl Page<'_> {
         let mut out = vec![(SectionId::Theme, theme)];
         if self.phone() {
             use crate::settings::DimIdle;
-            let mut screen = vec![
-                self.setting("hideStatusBar"),
-                self.setting("keepAwake"),
-                self.setting("burnInProtection"),
-                self.chips("dimWhenIdle").under().enabled(p.burn_in_protection),
-                self.chips("dimLevel").under().enabled(p.burn_in_protection && p.dim_when_idle != DimIdle::Never),
-            ];
+            let mut screen = vec![self.setting("hideStatusBar"), self.setting("keepAwake")];
             // Only on a car's own screen, the only place it changes anything.
             if self.f.car {
                 screen.push(self.chips("controlsSide"));
             }
-            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::Motion, vec![self.chips("motion")])]);
+            if self.client == SettingsClient::Iphone {
+                screen.push(self.setting("liveActivity"));
+            }
+            let protection = vec![
+                self.setting("burnInProtection"),
+                self.chips("dimWhenIdle").under().enabled(p.burn_in_protection),
+                self.chips("dimLevel").under().enabled(p.burn_in_protection && p.dim_when_idle != DimIdle::Never),
+            ];
+            out.extend([(SectionId::Home, home), (SectionId::Screen, screen), (SectionId::ScreenProtection, protection), (SectionId::Motion, vec![self.chips("motion")])]);
         }
         out
     }
 
     fn lyrics(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let mut display = vec![self.setting("lyricsSweep")];
+        let mut display = Vec::new();
         if self.phone() {
             display.push(self.setting("lyricsSize"));
         }
-        display.push(self.setting("lyricsTranslation"));
+        display.extend([self.setting("lyricsSweep"), self.setting("lyricsTranslation")]);
         if self.phone() {
             display.push(self.setting("lyricsKeepScreenOn"));
         }
@@ -515,7 +543,7 @@ impl Page<'_> {
     }
 
     fn devices(&self) -> Vec<(SectionId, Vec<SettingsRow>)> {
-        let mut devices = vec![self.setting("remoteControl")];
+        let mut devices = vec![row(RowItem::Link { to: SettingsLink::YourDevices }), self.setting("remoteControl")];
         if cfg!(unix) && self.client == SettingsClient::Desktop {
             devices.push(self.setting("localApi"));
         }
@@ -525,11 +553,15 @@ impl Page<'_> {
         let mut groups = vec![(SectionId::Devices, devices)];
         // Casting runs over the plugin host's LAN, which a browser doesn't have.
         if !self.web() {
-            groups.push((SectionId::Output, vec![
+            let mut output = vec![
                 self.setting("castDevices"),
                 self.setting("castOriginal").under().enabled(self.p.cast_devices),
-                self.setting("playOnBluetooth"),
-            ]));
+                self.setting("castVolumeStep").under().enabled(self.p.cast_devices),
+            ];
+            if self.plays_on_bluetooth() {
+                output.push(self.setting("playOnBluetooth"));
+            }
+            groups.push((SectionId::Output, output));
         }
         groups
     }
@@ -548,16 +580,20 @@ impl Page<'_> {
         if self.phone() {
             streaming.push(self.setting("mobile"));
         }
-        streaming.push(self.setting("songsAheadWifi"));
+        let mut buffering = vec![self.setting("songsAheadWifi")];
         if self.phone() {
-            streaming.push(self.setting("songsAheadMobile").under());
+            buffering.push(self.setting("songsAheadMobile").under());
         }
-        streaming.push(self.setting("cacheMb"));
+        buffering.push(self.setting("cacheMb"));
+        // The songs it queues are the offline index's: off while that is empty, where the clients say to fill it.
         let mut downloads = vec![self.setting("download"), self.setting("bridgeOffline"), row(RowItem::Action { action: SettingsAction::DownloadFolder }), row(RowItem::Action { action: SettingsAction::DownloadLibrary }).enabled(f.indexed_songs > 0)];
+        if self.client == SettingsClient::Iphone {
+            downloads.retain(|r| r.item != RowItem::Action { action: SettingsAction::DownloadFolder });
+        }
         if self.client == SettingsClient::Terminal {
             downloads.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
-        // What is kept and what clears it, no settings: the cache's size is streaming's.
+        // What is kept and what clears it, no settings: the cache's size is buffering's.
         let mut storage = vec![
             row(RowItem::Stored),
             unsent,
@@ -569,7 +605,7 @@ impl Page<'_> {
             storage.push(row(RowItem::Link { to: SettingsLink::Downloads }));
         }
         let backup = vec![row(RowItem::Action { action: SettingsAction::MakeBackup }), row(RowItem::Action { action: SettingsAction::RestoreBackup })];
-        vec![(SectionId::Streaming, streaming), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
+        vec![(SectionId::Streaming, streaming), (SectionId::Buffering, buffering), (SectionId::Downloads, downloads), (SectionId::Storage, storage), (SectionId::Backup, backup)]
     }
 
     /// Updates: every client a release installs, the web's always the newest and a store's its store's.
@@ -593,6 +629,7 @@ fn section_part(page: SettingsPage, id: SectionId) -> SettingsPart {
         (SettingsPage::Servers, _) => ServerOptions,
         (SettingsPage::Data, SectionId::Downloads) => Downloads,
         (SettingsPage::Data, SectionId::Storage | SectionId::Backup) => Storage,
+        // Streaming quality and Buffering: what streaming fetches and keeps.
         (SettingsPage::Data, _) => Streaming,
         _ => page_parts(page)[0],
     }
@@ -633,9 +670,9 @@ mod tests {
     use crate::settings::SavedServer;
     use crate::settings_model::{state, Output, SettingKind};
 
-    const ALL_PARTS: [SettingsPart; 11] = {
+    const ALL_PARTS: [SettingsPart; 12] = {
         use SettingsPart::*;
-        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Streaming, Downloads, Storage, About]
+        [Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Streaming, Downloads, Storage, About]
     };
 
     fn facts() -> PageFacts {
@@ -691,8 +728,9 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), on_pages.len(), "each once");
-        // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's.
-        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi"];
+        // The equalizer's own screen has these, the Plugins page its switch, and the desktop alone its window's; the
+        // Live Activity is the iPhone's.
+        let elsewhere = ["offlineMode", "eq", "eqMode", "eqPreampDb", "limiterThresholdDb", "mono", "limiter", "eqLayout", "pluginsOff", "systemTitleBar", "closeKeepsPlaying", "trayIcon", "localApi", "liveActivity"];
         for s in crate::settings_model::specs() {
             if elsewhere.contains(&s.name.as_str()) {
                 continue;
@@ -719,6 +757,51 @@ mod tests {
         assert!(!live(&StoredPrefs { lyrics_online: false, ..d.clone() }, "lyricsPreferWords"));
     }
 
+    /// Page `pg`'s sections on `client`, each with its settings' names (a link or an action as `>` and its kind).
+    fn layout(pg: SettingsPage, client: SettingsClient, f: &PageFacts) -> Vec<(SectionId, Vec<String>)> {
+        let d = StoredPrefs::default();
+        page(pg, client, &d, &state(&d, Output::default()), f)
+            .into_iter()
+            .map(|sec| {
+                let rows = sec.rows.iter().filter_map(|r| match &r.item {
+                    RowItem::Setting { spec, .. } => Some(format!("{}{}", "  ".repeat(r.depth as usize), spec.name)),
+                    RowItem::Link { to } => Some(format!(">{to:?}")),
+                    RowItem::Action { action } => Some(format!(">{action:?}")),
+                    _ => None,
+                });
+                (sec.id, rows.collect())
+            })
+            .collect()
+    }
+
+    /// Screen protection, lyrics display order, and buffering stay grouped by purpose across clients.
+    #[test]
+    fn sections_group_rows_by_purpose() {
+        use SectionId::*;
+        let s = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        let look = layout(SettingsPage::Look, SettingsClient::Phone, &facts());
+        assert_eq!(look[2..], [
+            (Screen, s(&["hideStatusBar", "keepAwake", "controlsSide"])),
+            (ScreenProtection, s(&["burnInProtection", "  dimWhenIdle", "  dimLevel"])),
+            (Motion, s(&["motion"])),
+        ]);
+
+        let lyrics = layout(SettingsPage::Lyrics, SettingsClient::Phone, &facts());
+        assert_eq!(lyrics[0], (Display, s(&["lyricsSize", "lyricsSweep", "lyricsTranslation", "lyricsKeepScreenOn"])));
+
+        let data = layout(SettingsPage::Data, SettingsClient::Phone, &facts());
+        assert_eq!(data[..2], [(Streaming, s(&["wifi", "mobile"])), (Buffering, s(&["songsAheadWifi", "  songsAheadMobile", "cacheMb"]))]);
+        for client in [SettingsClient::Desktop, SettingsClient::Terminal] {
+            let data = layout(SettingsPage::Data, client, &facts());
+            assert_eq!(data[..2], [(Streaming, s(&["wifi"])), (Buffering, s(&["songsAheadWifi", "cacheMb"]))], "{client:?}");
+        }
+        // Buffering is streaming's: a profile that streams nothing has neither.
+        let no_streaming = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| *p != SettingsPart::Streaming).collect(), ..facts() };
+        let ids: Vec<_> = layout(SettingsPage::Data, SettingsClient::Phone, &no_streaming).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [Downloads, Storage, Backup]);
+    }
+
     #[test]
     fn a_switch_grays_the_rows_under_it_and_moves_none() {
         let d = StoredPrefs::default();
@@ -729,6 +812,22 @@ mod tests {
         for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
             let [a, b] = switched.each_ref().map(|p| every_row(client, p, &facts()).into_iter().map(|r| (std::mem::discriminant(&r.item), r.shown, r.depth)).collect::<Vec<_>>());
             assert_eq!(a, b, "{client:?}: the same rows in the same places");
+        }
+    }
+
+    /// The iPhone has every row Android has but those iOS gives no app.
+    #[test]
+    fn an_iphone_offers_a_phones_rows_but_what_ios_withholds() {
+        let (p, f) = (StoredPrefs::default(), facts());
+        let phone = names(&every_row(SettingsClient::Phone, &p, &f), false);
+        let iphone = names(&every_row(SettingsClient::Iphone, &p, &f), false);
+        let gone: Vec<&String> = phone.iter().filter(|n| !iphone.contains(n)).collect();
+        assert_eq!(gone, ["bitPerfect", "offload", "playOnBluetooth"]);
+        let own: Vec<&String> = iphone.iter().filter(|n| !phone.contains(n)).collect();
+        assert_eq!(own, ["liveActivity"], "iOS's own, and nothing else Android lacks");
+        let has = |c, item: &RowItem| every_row(c, &p, &f).iter().any(|r| r.item == *item);
+        for item in [RowItem::Link { to: SettingsLink::SystemEffects }, RowItem::Action { action: SettingsAction::DownloadFolder }, RowItem::Note { note: SettingsNote::Dac }] {
+            assert!(has(SettingsClient::Phone, &item) && !has(SettingsClient::Iphone, &item), "{item:?}");
         }
     }
 
@@ -807,6 +906,17 @@ mod tests {
     }
 
     #[test]
+    fn every_client_reaches_your_devices_from_the_devices_page() {
+        let d = StoredPrefs::default();
+        let s = state(&d, Output::default());
+        for client in [SettingsClient::Phone, SettingsClient::Desktop, SettingsClient::Terminal, SettingsClient::Web] {
+            let devices = page(SettingsPage::Devices, client, &d, &s, &facts());
+            let devices = devices.iter().find(|s| s.id == SectionId::Devices).expect("Other devices");
+            assert_eq!(devices.rows[0].item, RowItem::Link { to: SettingsLink::YourDevices }, "{client:?}");
+        }
+    }
+
+    #[test]
     fn the_first_runs_online_page_holds_each_lookups_own_switch() {
         let d = StoredPrefs::default();
         let s = state(&d, Output::default());
@@ -843,7 +953,7 @@ mod tests {
             RowItem::Link { to } => Some(to),
             _ => None,
         }).collect();
-        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows], "the equalizer and the Home rows are the web's pages within Settings");
+        assert_eq!(links, [SettingsLink::Equalizer, SettingsLink::HomeRows, SettingsLink::YourDevices], "the equalizer, the Home rows and Your devices are the web's pages within Settings");
         let actions: Vec<_> = rows.iter().filter_map(|r| match r.item {
             RowItem::Action { action } => Some(action),
             _ => None,
@@ -856,8 +966,22 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_library_can_reach_its_devices_without_server_controls() {
+        let local = PageFacts { parts: vec![SettingsPart::Profiles, SettingsPart::ServerOptions, SettingsPart::Devices], ..facts() };
+        let d = StoredPrefs::default();
+        for client in [SettingsClient::Phone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
+            let pages = pages(client, &local.parts);
+            assert!(pages.contains(&SettingsPage::Devices) && !pages.contains(&SettingsPage::Library));
+            let sections = page(SettingsPage::Devices, client, &d, &state(&d, Output::default()), &local);
+            let rows = &sections[0].rows;
+            assert_eq!(rows[0].item, RowItem::Link { to: SettingsLink::YourDevices });
+            assert!(rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "remoteControl")));
+        }
+    }
+
+    #[test]
     fn a_guest_sees_only_this_devices_settings() {
-        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Downloads)).collect(), ..facts() };
+        let guest = PageFacts { parts: ALL_PARTS.into_iter().filter(|p| !matches!(p, SettingsPart::ServerOptions | SettingsPart::Library | SettingsPart::Devices | SettingsPart::Downloads)).collect(), ..facts() };
         let d = StoredPrefs { servers: vec![SavedServer { id: "a".into(), ..SavedServer::default() }], active_server_id: "a".into(), ..StoredPrefs::default() };
         let s = state(&d, Output::default());
         assert!(!pages(SettingsClient::Phone, &guest.parts).contains(&SettingsPage::Library));
@@ -865,7 +989,7 @@ mod tests {
         assert_eq!(servers.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Accounts]);
         assert!(!servers[0].rows.iter().any(|r| matches!(r.item, RowItem::Action { action: SettingsAction::AddServer })));
         let data = page(SettingsPage::Data, SettingsClient::Phone, &d, &s, &guest);
-        assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Storage, SectionId::Backup]);
+        assert_eq!(data.iter().map(|s| s.id).collect::<Vec<_>>(), [SectionId::Streaming, SectionId::Buffering, SectionId::Storage, SectionId::Backup]);
     }
 
     /// The profiles page lists the groups and the profiles in no group, a group's members under it, one step in.
@@ -886,8 +1010,8 @@ mod tests {
             let data = page(SettingsPage::Data, client, &d, &s, &facts());
             let storage = data.iter().find(|s| s.id == SectionId::Storage).unwrap();
             assert!(!storage.rows.iter().any(|r| matches!(r.item, RowItem::Setting { .. })), "{client:?}");
-            let streaming = data.iter().find(|s| s.id == SectionId::Streaming).unwrap();
-            assert!(streaming.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "cacheMb")), "{client:?}");
+            let buffering = data.iter().find(|s| s.id == SectionId::Buffering).unwrap();
+            assert!(buffering.rows.iter().any(|r| matches!(&r.item, RowItem::Setting { spec, .. } if spec.name == "cacheMb")), "{client:?}");
         }
     }
 

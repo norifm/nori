@@ -11,15 +11,14 @@ cd "$(dirname "$0")/.."
 
 g="$HOME/.gradle/caches/modules-2/files-2.1"
 jar() { find "$g/$1" -name "$2" -not -name '*sources*' | sort | tail -n 1; }
-kotlin=2.4.20
+kotlin=2.5.0
 stdlib=$(jar "org.jetbrains.kotlin/kotlin-stdlib/$kotlin" "kotlin-stdlib-$kotlin.jar")
 compiler=$(jar "org.jetbrains.kotlin/kotlin-compiler-embeddable/$kotlin" '*.jar')
-script=$(jar "org.jetbrains.kotlin/kotlin-script-runtime/$kotlin" '*.jar')
 daemon=$(jar "org.jetbrains.kotlin/kotlin-daemon-embeddable/$kotlin" '*.jar')
-reflect=$(jar org.jetbrains.kotlin/kotlin-reflect 'kotlin-reflect-2.4*.jar')
+reflect=$(jar org.jetbrains.kotlin/kotlin-reflect 'kotlin-reflect-2*.jar')
 coroutines=$(jar org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm 'kotlinx-coroutines-core-jvm-1.11*.jar')
 annotations=$(jar org.jetbrains/annotations 'annotations-13.0.jar')
-for j in "$stdlib" "$compiler" "$script" "$daemon" "$reflect" "$coroutines" "$annotations"; do
+for j in "$stdlib" "$compiler" "$daemon" "$reflect" "$coroutines" "$annotations"; do
     [[ -f $j ]] || { echo "missing a Kotlin compiler jar; build the app once so Gradle fetches them" >&2; exit 1; }
 done
 
@@ -31,7 +30,7 @@ for kt in "${gens[@]}"; do
     table="$(dirname "$kt")/$(echo "$name" | sed 's/\([a-z0-9]\)\([A-Z]\)/\1_\2/g' | tr 'A-Z' 'a-z').tsv"
     rm -rf "$out/classes"
     java -XX:+IgnoreUnrecognizedVMOptions --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow \
-        -cp "$compiler:$stdlib:$script:$reflect:$daemon:$coroutines:$annotations" \
+        -cp "$compiler:$stdlib:$reflect:$daemon:$coroutines:$annotations" \
         org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -nowarn -cp "$stdlib" \
         -d "$out/classes" "$kt"
     java -cp "$out/classes:$stdlib" "${name}Kt" > "$table"

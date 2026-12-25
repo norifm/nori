@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 
 use nori_look::theme::{Dye, Palette};
-use nori_model::Song;
+use nori_model::{Keyed, Song};
 use rusqlite::Connection;
 
-use super::{discover, listen_again, quick_picks, rewind, top};
+use super::{discover, listen_again, quick_picks, rewind, top, Known};
 
 /// The id of the favourites tile and page; every other id names one of [MIXES].
 pub const FAVOURITES_MIX: &str = "favourites";
@@ -82,11 +82,18 @@ pub fn mix_tile_colours(id: String) -> Vec<u32> {
     vec![seed, deep, with_alpha(deep, 0.0), with_alpha(deep, 0.72), with_alpha(deep, 0.94)]
 }
 
-/// A mix card's colours on Home: the season's paper dyed with the tile's deeper colour as a cover's page
-/// is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
+/// A mix card's colours on Home: for favourites, the season's own raised container plate
+/// ([`nori_look::theme::roles`]'s `container`) with the worn appearance's ink and seal accent, matching the
+/// Continue card; for every other mix, the season's paper dyed with the tile's deeper colour as a cover's
+/// page is ([`nori_look::theme::Dye`], which takes `light`, `dark` and `dark_theme`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn mix_card_colours(id: String, light: Palette, dark: Palette, dark_theme: bool) -> Palette {
-    Dye::new(deep_of(&id), light, dark, dark_theme).palette()
+    if id == FAVOURITES_MIX {
+        let season = if dark_theme { dark } else { light };
+        Palette { page: nori_look::theme::roles(season).container, ..season }
+    } else {
+        Dye::new(deep_of(&id), light, dark, dark_theme).palette()
+    }
 }
 
 fn seed_of(id: &str) -> u32 {
@@ -176,7 +183,21 @@ pub struct Drawn {
     pub songs: Vec<Song>,
     pub period: i64,
     pub generation: i64,
+    /// The songs of the draws before this one, the latest first, up to [`SHOWN`]: Discover's next draw
+    /// brings others, by key ([`nori_model::ItemKey::text`]). Empty for the other mixes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
 }
+
+impl Drawn {
+    /// The songs of this draw and those before it, by key: what the next draw comes after.
+    pub fn shown(&self) -> impl Iterator<Item = String> + '_ {
+        self.songs.iter().map(|s| s.key().text().into_owned()).chain(self.before.iter().cloned())
+    }
+}
+
+/// How many songs of Discover's earlier draws are remembered: ten draws.
+pub const SHOWN: usize = 10 * DRAW;
 
 /// One core's "For you" row: each mix's draw and the favourites handed over.
 #[derive(Default)]
@@ -200,10 +221,11 @@ impl Board {
 }
 
 /// A draw that fails reads as an empty one, which then falls back to the server's random songs.
-pub fn draw(c: &Connection, kind: Kind, seed: u64, now_ms: i64) -> Vec<Song> {
+/// `known` is for [`Kind::Discover`].
+pub fn draw(c: &Connection, kind: Kind, seed: u64, now_ms: i64, known: &Known) -> Vec<Song> {
     match kind {
         Kind::QuickPicks => quick_picks(c, DRAW, seed, now_ms),
-        Kind::Discover => discover(c, DRAW, seed, now_ms),
+        Kind::Discover => discover(c, DRAW, seed, now_ms, known),
         Kind::ListenAgain => listen_again(c, DRAW, seed, now_ms),
         Kind::Rewind => rewind(c, DRAW, seed, now_ms),
         Kind::Top => top(c, DRAW, now_ms),
@@ -256,7 +278,7 @@ mod tests {
             let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
             x.max(y) / x.min(y)
         };
-        let ids = MIXES.iter().map(|m| m.id).chain([FAVOURITES_MIX]);
+        let ids = MIXES.iter().map(|m| m.id);
         for season in [Season::Spring, Season::Autumn] {
             let (light, dark) = (palette(Some(season), 1, 1, false, false, false), palette(Some(season), 1, 1, false, true, false));
             for dark_theme in [false, true] {
@@ -270,9 +292,47 @@ mod tests {
                 }
                 pages.sort();
                 pages.dedup();
-                assert_eq!(pages.len(), MIXES.len() + 1, "each mix its own card");
+                assert_eq!(pages.len(), MIXES.len(), "each mix its own card");
             }
         }
+    }
+
+    #[test]
+    fn favourites_card_wears_season_container_plate() {
+        use nori_look::color::luminance;
+        use nori_look::dress::{self, Scheme};
+        use nori_look::theme::{palette, roles, SEASONS};
+        let contrast = |a: u32, b: u32| {
+            let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
+            x.max(y) / x.min(y)
+        };
+        let mut day_accents = Vec::new();
+        let mut night_accents = Vec::new();
+        for season in SEASONS {
+            for (dark_theme, amoled, mode) in [(false, false, "day"), (true, false, "night"), (true, true, "midnight")] {
+                let light = palette(Some(season), 1, 1, false, false, amoled);
+                let dark = palette(Some(season), 1, 1, false, true, amoled);
+                let worn = if dark_theme { dark } else { light };
+                let card = mix_card_colours(FAVOURITES_MIX.into(), light, dark, dark_theme);
+                let plate = dress::plain(&Scheme::from(roles(worn)))[dress::SURFACE_CONTAINER];
+                assert_eq!(card.page, plate, "{season:?} {mode} card matches container plate");
+                assert_eq!((card.ink, card.accent), (worn.ink, worn.accent), "{season:?} {mode} card keeps worn ink and seal accent");
+                assert_ne!(card.page, worn.page, "{season:?} {mode} card differs from page");
+                assert!(contrast(card.ink, card.page) >= 7.0, "{season:?} {mode} card ink reads");
+                assert!(contrast(card.accent, card.page) >= 3.0, "{season:?} {mode} card seal reads");
+                if !dark_theme {
+                    day_accents.push(card.accent);
+                } else if !amoled {
+                    night_accents.push(card.accent);
+                }
+            }
+        }
+        day_accents.sort();
+        day_accents.dedup();
+        night_accents.sort();
+        night_accents.dedup();
+        assert_eq!(day_accents.len(), SEASONS.len(), "each season wears its own seal accent in day");
+        assert_eq!(night_accents.len(), SEASONS.len(), "each season wears its own seal accent in night");
     }
 
 }

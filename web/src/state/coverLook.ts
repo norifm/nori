@@ -1,6 +1,7 @@
 // A cover's page, as Android's album, artist and playlist pages and its player wear one: the page decodes a
 // small copy of the cover, the core works out its colors on the season's paper and the wash (`cover_look`).
 // Midnight wears no cover colors: then there is none.
+import { held, heldPicture } from "./heldCover";
 import { ask } from "../rpc";
 import { today } from "./theme.svelte";
 
@@ -26,9 +27,11 @@ type Colors = {
 /** The look for the cover at `src`, or null when it cannot be read or the appearance wears none. */
 export async function coverLook(src: string): Promise<CoverLook | null> {
   try {
-    const answer = await fetch(src);
-    if (!answer.ok) return null;
-    const bitmap = await createImageBitmap(await answer.blob(), { resizeWidth: SIDE, resizeHeight: SIDE, resizeQuality: "medium" });
+    const blob = held(src)
+      ? await heldPicture(src)
+      : await fetch(src).then((answer) => answer.ok ? answer.blob() : null);
+    if (!blob) return null;
+    const bitmap = await createImageBitmap(blob, { resizeWidth: SIDE, resizeHeight: SIDE, resizeQuality: "medium" });
     const canvas = new OffscreenCanvas(SIDE, SIDE);
     const g = canvas.getContext("2d")!;
     g.drawImage(bitmap, 0, 0);

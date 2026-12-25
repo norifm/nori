@@ -107,6 +107,7 @@ through. Many methods have defaults, so a provider writes only what it has.
 | `reminds_to_sign_in` | Whether the client reminds the user to sign in after the session ended |
 | `stop_reminding` | Stops the reminder until the next ended session |
 | `account_picture` | The signed-in account's picture |
+| `account_id` | The signed-in account's stable id, which profile sync checks a sign-in against |
 | `identities` | Who the account may act as, such as a Google account's YouTube channels |
 | `choose_identity` | Switches the account to one of those identities |
 
@@ -151,16 +152,18 @@ ignore late responses for it.
 A full sync can cost about 100 requests for 50,000 tracks. Use `Client::sync_due` when the app
 returns to the foreground or playback fails. The host checks from `in_sight` and the engine
 error handler. Android uses `Nori.syncWhenDue`. Call `Client::sync_automatic` for these checks.
-A group can rescan files without walking every server. Offline or on a metered network, that
+A group can rescan files without walking every server, and reads only the servers whose library changed. Offline or on a metered network, that
 rescan uses the existing server indexes. An explicit refresh uses `Client::sync_library` for all members.
 
 For indexed servers, compare `library_state` against the value in `kv` from the start of the
 last full sync. Skip checks during sync and on metered networks. Check at most once an hour,
-except after a playback failure (`Session::index_doubted`). If the server is scanning,
+except after a playback failure (`Session::index_doubted`), while no full sync has finished, and
+when the user pulls to refresh (`Client::sync_asked`). If the server is scanning,
 retry later. A sync during a scan doesn't save a state snapshot.
 
 Subsonic combines `getScanStatus` with the newest album from `getAlbumList2`. Navidrome
-provides a scan timestamp. gonic provides a count and dates albums by file creation or modification
+provides a scan timestamp, which moves with every scheduled scan. When only that moved, the
+library is read again at most once a day: a retag changes neither the count nor the newest album. gonic provides a count and dates albums by file creation or modification
 time. A move on the same disk can change gonic IDs without changing either signal. Using the last
 `search3` result as an additional signal would trigger unnecessary syncs because servers don't
 guarantee stable ordering. [Local profiles](#local-files) rescan files separately.
@@ -411,7 +414,7 @@ and downloads, use `db::Profile::rows` with `db::of_key!` or `db::key_params`.
 | --- | --- |
 | FFI | Pass `source` and `id` as fields. Kotlin converts whole lists with `item_key_texts` and `item_keys_of`. |
 | Media3, cache, download IDs | Use `ItemKey::text` and `ItemKey::from_text`. Preserve the original ID for the profile's own tracks. |
-| iPod and web | Treat `key` as an opaque string. |
+| iPhone and web | Treat `key` as an opaque string. |
 | Download filenames | Call `Core::download_name`. The same file must work in the source profile and its group. |
 | Server queue, jam lyrics and transitions | Use `ItemKey::own_id` for the profile's own songs. [Favorites](#favorite-marks) also carry the source. |
 
@@ -455,15 +458,10 @@ Include the source in `wire::Entry`, `Op::Star` and `wire::LibraryMark` so
 `Remote::star_asked` accepts their request only if the queue identifies a single source for
 that ID. If two accounts share the ID, ignore the request.
 
-A group's remote control speaks as its first member with an account (`Core::remote_member`):
-that account's other devices find it by that account, reach it through that member's server,
-and see it as that member's kind. On the wire (queues, commands and likes), that member's songs
-carry no source, as the other devices' own, and theirs arrive as that member's (`Naming` in `remote.rs`). Another member's
-songs keep their source, so a command or transfer containing one fails with
-`Refusal::OtherSource`, also when the other device asks for the queue itself: a phone on the server profile controls a computer playing a group, but
-a queue holding the computer's local files stays there. Jams hosted by a group use LAN
-connections (`Core::lan_only`), because no single server has all the music; guests query the
-host's sources through the host.
+Paired devices use their sync group for remote control. A grouped profile names songs from
+its first account like that account's own songs (`Naming` in `remote.rs`). Other sources
+keep their identifiers so a transfer can report `Refusal::OtherSource`. Jams use the sync
+server for control or the LAN listener when sync is off. Guests stream separately.
 
 ### One copy of an item
 
@@ -491,7 +489,7 @@ page background behind it and keep it inside circular artwork.
 |---|---|
 | Android | `SourceCorner` in `Cover` (`ui/Components.kt`) |
 | The desktop app | the `Art` component's corner, its mark from the `SourceMarks` global |
-| The iPod app | `CoverView.showSource`, from an item's `mark` |
+| The iPhone app | `Cover` source mark, from an item's `mark` |
 | The terminal app | the source profile's letter before the name, as `‹N›` |
 
 ## What a client does
@@ -538,7 +536,7 @@ Each client supplies translated labels for the provider kinds it supports.
 | Android | `providerWords` in `android/app/src/main/kotlin/dev/nori/music/app/ui/Say.kt` |
 | The desktop app | `words::provider` in `crates/desktop/src/words.rs` |
 | The terminal app | `text::provider` in `crates/cli/src/text.rs` |
-| The iPod app | `Say.provider` in `ios/Sources/Say.swift` |
+| The iPhone app | `Say.provider` in `iphone/App/Core/Say.swift` |
 
 ## Local files
 
@@ -555,7 +553,7 @@ for files selected in a browser.
 |---|---|---|
 | Android | `MediaLibrary` (MediaStore, behind the music permission) through `DeviceMusic` | `Device` |
 | The desktop app, the terminal app | `Disk::folders`: the folders the profile names, at first this computer's Music folder (`nori_local::music_folder`) | `Folders` |
-| The iPod app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
+| The iPhone app | `Disk::device`: the app's Documents folder, filled through file sharing | `Device` |
 | The web client | `WebFiles` in `crates/web/src/files.rs`: the files of a folder the page picked, read with `FileReaderSync` | `Device` |
 
 Local profiles need no credentials, so the first setup step is `AddNow`.
@@ -626,6 +624,24 @@ Changing another track doesn't trigger a fresh lookup for this file. If you repl
 - You can control playback remotely. Queue transfers involving device files fail with
   `Refusal::DeviceFiles` in either direction.
 - Guests in a LAN jam can't listen along because the host has no stream URL for local files.
+
+## A plugin's songs in a jam
+
+A jam's guest away from the host's network gets a plugin provider's songs as the plugin's manifest
+declares (`guest_streams`, see the [plugin reference](plugin-reference.md)). `Kinds::guest_streams` reads
+the declaration of an installed plugin; the host says it to its guests in `JamMusic::plugin`.
+`GuestStreams::source` (`crates/remote/src/jam.rs`) then decides, for one guest, where each song comes
+from (`GuestSource`):
+
+| Declared | On the host's network | Away, the plugin runs on the guest | Away, it does not |
+|---|---|---|---|
+| `SameNetwork` | `Host` | `RequestsOnly` | `RequestsOnly` |
+| `HostAddress` | `Host` | `HostAddress`, then the guest's lookup | `HostAddress` |
+| `GuestLookup` | `Host` | `Lookup` | `RequestsOnly` |
+
+`Host` is through the host's LAN door, as a LAN jam's guest plays (`HostedProvider`). In a jam on the
+sync server, the host resolves each `HostAddress` song once it nears and says the address with the
+song's parts; the guest's own lookup uses its plugin's provider and resolver (`sync.md`, Jams).
 
 ## Add a provider
 

@@ -7,16 +7,20 @@ import { ask, facts, unlessElsewhere } from "../rpc";
 import { type Failure } from "../errors";
 import workletUrl from "../worklet.ts?worker&url";
 import { bound, library } from "./library.svelte";
+import { held, heldPicture } from "./heldCover";
 import { PlaybackReads } from "./playback";
 import { ui } from "./ui.svelte";
 import { W } from "../words";
-import type { Kept, LyricsNow, Now, Song, Whole } from "./types";
+import type { Kept, LibraryFilter, LyricsNow, Now, Song, Whole } from "./types";
 
 /** Where the song was at a moment of the page's clock, and how fast it runs on from there (0: it holds). */
 /** The place `ms` at `at` runs on at `pace` until `until` (page clock, ms). */
 export type Anchor = { ms: number; at: number; pace: number; until: number; length: number };
 
-/** The settings the player's own controls change. */
+/** Silence this long puts the sound card to sleep: awake, it wakes for every block, playing or not. */
+const REST_AFTER_MS = 20_000;
+/** A card that has not woken this long after it was asked to is the browser's to hold. */
+const WAKE_MS = 1500;
 
 class Player {
   now = $state.raw<Now | null>(null);
@@ -31,18 +35,39 @@ class Player {
   backingSung = $state(0);
   /** The player worker answers (the core worker answers only the library before). */
   up = $state(false);
+  /** Counts the player's workers: another starts after a crash. */
+  workers = $state(0);
+  /** Offer a manual start only when Data Saver deferred the download or automatic startup failed. */
+  onDemand = $state(false);
+
+  startSoon() {
+    this.onDemand = !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+    facts.playerEarly = !this.onDemand;
+    if (this.onDemand) return;
+    const go = () => void rpc.playerUp(true).catch((e) => {
+      this.onDemand = true;
+      console.error("Could not load the player", e);
+    });
+    if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 2000 });
+    else setTimeout(go, 200);
+  }
+
   /** The session plays here and the browser holds the sound card until the page is clicked. */
   held = $state(false);
 
   song = $derived(this.now?.song ?? null);
   playing = $derived(this.now?.playing ?? false);
-  /** The music moves now (playing, not waiting for bytes): the playing bars move only then. */
-  advancing = $derived(this.playing && !this.now?.buffering);
+  /** The music moves now (playing, not waiting for bytes), heard here or only followed: the playing bars move
+   * only then. */
+  advancing = $derived(this.now?.state === "Playing" && !this.now?.buffering);
   /** Another device plays: the controls reach it, nothing plays here. */
   elsewhere = $derived(!!this.now?.device);
 
   /** The sound card, from the first Play: its context, and its worklet once added (when `made` settles). */
   private sound?: { ctx: AudioContext; made: Promise<void>; node?: AudioWorkletNode };
+  /** The page put the sound card to sleep itself, or is waking it: the browser does not hold it. */
+  private resting = false;
+  private restAt?: ReturnType<typeof setTimeout>;
   /** Told when there is a sound card: plugins' sound stages go in it. */
   onCard: () => void = () => {};
   private reads = new PlaybackReads();
@@ -78,12 +103,21 @@ class Player {
         this.sound = { ctx, made };
       }
       const { ctx, made } = this.sound;
-      await Promise.all([made, resume && ctx.state !== "running" ? ctx.resume() : undefined]);
+      await Promise.all([made.then(() => this.playerBack()), resume && (this.resting || ctx.state !== "running") ? ctx.resume() : undefined]);
+      this.restLater();
       return true;
     } catch (e) {
       this.audioFailed(e);
       return false;
     }
+  }
+
+  /** The player worker again where the library's took its place, as it does after one that would not start. */
+  private async playerBack() {
+    if (rpc.player) return;
+    ui.say(W.loadingPlayer);
+    await rpc.playerUp();
+    if (ui.toast === W.loadingPlayer) ui.say("");
   }
 
   /** Adds the worklet to `ctx` and joins it to the player worker. */
@@ -116,7 +150,36 @@ class Player {
 
   /** The browser holds the sound card while the session plays here. */
   private heldNow() {
-    this.held = this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
+    this.held = !this.resting && this.sound?.ctx.state === "suspended" && this.now?.state === "Playing";
+  }
+
+  /** Something plays here, or may at any moment (a jam). */
+  private get sounding() {
+    const n = this.now;
+    return !!n && !n.device && (n.state === "Playing" || !!n.jam);
+  }
+
+  /** The sound card sleeps once nothing has played here for a while. */
+  private restLater() {
+    clearTimeout(this.restAt);
+    if (!this.sound || this.sounding) return;
+    this.restAt = setTimeout(() => {
+      const ctx = this.sound?.ctx;
+      if (this.sounding || ctx?.state !== "running") return;
+      this.resting = true;
+      void ctx.suspend().catch(() => (this.resting = false));
+    }, REST_AFTER_MS);
+  }
+
+  /** Wakes a sound card the page put to sleep, for music started without a click here (another device, a jam). */
+  private wake() {
+    const ctx = this.sound?.ctx;
+    if (!this.resting || !ctx) return;
+    const awake = () => {
+      this.resting = false;
+      this.heldNow();
+    };
+    void Promise.race([ctx.resume(), new Promise((done) => setTimeout(done, WAKE_MS))]).then(awake, awake);
   }
 
   /** A click anywhere lets a held sound card play. */
@@ -142,9 +205,9 @@ class Player {
     }
   }
 
-  /** Plays `songs` from `start`; `kind` and `id` name the page they are the list of. Call from a click. */
-  play(songs: Song[], start: number, shuffle = false, kind = "", id = "") {
-    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id], true);
+  /** Plays `songs` from `start`; `kind`, `id` and `source` name the page they are the list of. Call from a click. */
+  play(songs: Song[], start: number, shuffle = false, kind = "", id = "", source?: string | null) {
+    return this.command("play", [JSON.stringify(songs), start, shuffle, kind, id, source ?? undefined], true);
   }
 
   enqueue(songs: Song[], next: boolean) {
@@ -161,8 +224,8 @@ class Player {
     return this.command("artist_radio", [id, kept.source ?? null], true, W.mixEmpty);
   }
 
-  /** An album, a playlist, or everything an artist has in the library. */
-  playWhole(kind: Whole, id: string, shuffle: boolean, kept: Kept) {
+  /** An album, a playlist, everything an artist has in the library, or a genre's or decade's songs. */
+  playWhole(kind: Whole | "genre" | "decade", id: string, shuffle: boolean, kept: Kept) {
     return this.command("play_whole", [kind, id, shuffle, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
@@ -171,16 +234,17 @@ class Player {
     return this.command("queue_whole", [kind, id, next, kept.source ?? null, !!kept.mixed], true, W.nothingToPlay);
   }
 
-  /** The Library's Shuffle: random albums, each whole, or random songs. */
-  shuffleLibrary(albums: boolean) {
-    return this.command("shuffle_library", [albums], true, W.nothingToPlay);
+  /** The Library's Shuffle: random albums, each whole, or random songs of those the songs list keeps (`listed`). */
+  shuffleLibrary(listed?: { favorites: boolean; filter: LibraryFilter }) {
+    return this.command("shuffle_library", [listed ? JSON.stringify(listed) : null], true, W.nothingToPlay);
   }
 
   /** One of the session's controls (`toggle`, `next`, `seek`, ...). */
   async control(call: string, ...args: unknown[]) {
-    if (!rpc.player) return;
     const starts = (call === "toggle" && !this.playing) || call === "play_on" || call === "jump" || call === "next" || call === "previous";
-    await this.command(call, args, starts && !this.elsewhere && !this.now?.jam);
+    // Gone after a crash, the player comes back with the press that starts music.
+    if (!rpc.player && !(starts && this.sound)) return;
+    await this.command(call, args, starts && (!rpc.player || (!this.elsewhere && !this.now?.jam)));
   }
 
   /** Takes song `q` out of the queue and offers its undo for as long as the core keeps it. */
@@ -232,6 +296,8 @@ class Player {
     this.key = key;
     const [before, shown] = [this.now?.id, this.now?.system];
     this.now = n;
+    if (this.sounding) this.wake();
+    this.restLater();
     this.heldNow();
     if (n?.id !== before || n?.system !== shown) this.songChanged();
     // Music handed over from another device plays here: the sound card is made for it.
@@ -241,9 +307,24 @@ class Player {
   private songChanged() {
     const s = this.now?.system ? this.song : null;
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: s.cover ? [{ src: s.cover, sizes: "300x300" }] : [] });
+      // MediaMetadata only accepts web URLs: a cover the worker holds gets one once it is read.
+      const show = (src?: string) => (navigator.mediaSession.metadata = s && new MediaMetadata({ title: s.title, artist: s.artist, album: s.album, artwork: src ? [{ src, sizes: "300x300" }] : [] }));
+      const was = this.artwork;
+      this.artwork = undefined;
+      if (!s?.cover || !held(s.cover)) show(s?.cover && /^(https?:|blob:|data:)/i.test(s.cover) ? s.cover : undefined);
+      else {
+        show();
+        void heldPicture(s.cover).then((blob) => {
+          if (!blob || this.now?.id !== s.id || !this.now?.system) return;
+          this.artwork = URL.createObjectURL(blob);
+          show(this.artwork);
+        });
+      }
+      if (was) URL.revokeObjectURL(was);
     }
   }
+  /** The address made for the cover the system shows. */
+  private artwork?: string;
 
   /** The lyrics views in sight: the session looks lyrics up only while one is. */
   private lyricsViews = 0;
@@ -289,17 +370,37 @@ class Player {
     await this.refresh();
   }
 
+  /** The song the worker last crashed on, and when (`performance.now()`). */
+  private crashed: { song?: string | null; at: number } = { at: -Infinity };
+
+  /** No worker plays: nothing does until the next press brings one back. */
+  private gone() {
+    this.up = false;
+    this.key = "";
+    const ms = this.position();
+    if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
+    this.anchor = { ...this.anchor, ms, at: performance.now(), pace: 0 };
+  }
+
   /** Listens to the worker: the session's reports, what the sound card heard, a restart. */
   listen() {
     rpc.onPlayerUp(() => {
       this.up = true;
+      this.workers++;
       if (this.lyricsViews > 0) this.tellLyrics();
       void this.refresh().catch(unlessElsewhere);
     });
-    rpc.onRestart(() => {
+    rpc.onLost(() => this.gone());
+    rpc.onRestart((crash) => {
+      if (crash) ui.say(W.restarted);
+      // The library's worker alone came up.
+      if (!rpc.player) return this.gone();
       // The player worker crashed and started again over the saved queue: it plays on if it played.
-      const [was, song, at] = [this.now?.state === "Playing", this.now?.id, this.position()];
-      ui.say(W.restarted);
+      // A song that crashed it moments ago too stays paused, or it would crash and start again without end.
+      const [song, at, now] = [this.now?.id, this.position(), performance.now()];
+      const again = !!song && song === this.crashed.song && now - this.crashed.at < 30_000;
+      const was = this.now?.state === "Playing" && !again;
+      this.crashed = { song, at: now };
       facts.restartedAt = { song, ms: Math.round(at) };
       void (async () => {
         if (song) await ask("carry_on", song, Math.round(at), was);
@@ -348,6 +449,8 @@ class Player {
       if (document.hidden) hide();
     });
     addEventListener("pagehide", hide);
+    // A song waiting for the server is asked for at once.
+    addEventListener("online", () => rpc.player && void ask("network_back").catch(() => {}));
     addEventListener("pointerdown", () => this.unhold(), { capture: true });
     addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;

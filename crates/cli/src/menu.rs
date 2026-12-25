@@ -7,7 +7,7 @@ use nori_core::{OriginKind, PageOrigin, Song};
 
 use nori_plugins::{ItemKind, Items};
 
-use crate::app::{App, Cmd, Item, Load, Overlay, Page, Panel, PluginCmd, Sel, Target};
+use crate::app::{App, Cmd, Focus, Item, Load, Overlay, Page, Panel, PluginCmd, Sel, Target, View};
 use crate::backend::Fetch;
 
 /// A line of a menu.
@@ -38,6 +38,8 @@ pub enum MenuAct {
     Edit(PlaylistEdit),
     EditPlaylist,
     DeletePlaylist,
+    /// The radio station of the row it was opened on, off its server.
+    DeleteStation(nori_core::RadioStation),
     CopyM3u,
     /// A plugin's, on the item (second field: current scale step when `e.scale > 0`).
     Plugin(nori_plugins::MenuEntry, u8),
@@ -60,7 +62,7 @@ impl App {
     /// Opens the menu of the song playing (from the full player), or of what is selected.
     pub fn open_menu(&mut self) {
         let from_player = self.full && matches!(self.panel, Panel::Playing | Panel::Lyrics);
-        let item = if from_player { self.song.clone().map(|s| Item::Song(vec![s], 0)) } else { self.selected() };
+        let item = if from_player { self.song.clone().map(|s| Item::Song([s].into(), 0)) } else { self.selected() };
         self.item_menu(item, from_player);
     }
 
@@ -77,6 +79,7 @@ impl App {
                 let mut lines = self.song_lines(&song, from_player);
                 let folded = split_more(&mut lines);
                 if !from_player {
+                    lines.extend(self.station_at_hand(&song).map(|s| MenuLine::Act(MenuAct::DeleteStation(s))));
                     lines.extend(self.row_edits(&song, at).into_iter().map(|e| MenuLine::Act(MenuAct::Edit(e))));
                 }
                 let rating = self.ratings.get(&song.id).copied().unwrap_or(song.user_rating);
@@ -206,6 +209,10 @@ impl App {
             (MenuAct::Page(a), _) => self.page_act(a),
             (MenuAct::Edit(e), Some(s)) => self.edit_row(e, &s, at),
             (MenuAct::Edit(_), None) => {}
+            (MenuAct::DeleteStation(s), _) => {
+                let title = crate::i18n_gen::tr("Delete “%1$s”?").replace("%1$s", &s.name);
+                self.overlay = Some(Overlay::Confirm { other: None, title, lines: vec![], yes: crate::i18n_gen::tr("Delete").into(), cmd: Box::new(Cmd::StationDelete(s)), link: None, scroll: 0 });
+            }
             (a @ (MenuAct::EditPlaylist | MenuAct::DeletePlaylist), _) => {
                 let playlist = match item {
                     Item::Playlist(p) => Some(p),
@@ -219,7 +226,7 @@ impl App {
                         let title = crate::i18n_gen::tr("Delete “%1$s”?").replace("%1$s", &p.name);
                         let said = crate::i18n_gen::tr("Deleted {name}").replace("{name}", &p.name);
                         let cmd = Cmd::EditPlaylist { playlist: p, change: nori_host::session::PlaylistChange::Delete, said };
-                        self.overlay = Some(Overlay::Confirm { title, lines: vec![], yes: crate::i18n_gen::tr("Delete").into(), cmd: Box::new(cmd), link: None, scroll: 0 });
+                        self.overlay = Some(Overlay::Confirm { other: None, title, lines: vec![], yes: crate::i18n_gen::tr("Delete").into(), cmd: Box::new(cmd), link: None, scroll: 0 });
                     }
                 }
             }
@@ -254,6 +261,14 @@ impl App {
         d.songs.get(own).is_some_and(|s| s.id == song.id).then_some((&**d, own, order.is_own()))
     }
 
+    /// The station of the stations' list that `song` plays, while that list has the menu.
+    fn station_at_hand(&self, song: &Song) -> Option<nori_core::RadioStation> {
+        if self.view != View::Radio || self.focus != Focus::Main || self.page().is_some() {
+            return None;
+        }
+        self.library.stations.ready()?.iter().find(|s| nori_core::Keyed::key(&s.song()) == nori_core::Keyed::key(song)).cloned()
+    }
+
     /// What `song`'s row `at` of the account's own playlist shown offers to change.
     fn row_edits(&self, song: &Song, at: usize) -> Vec<PlaylistEdit> {
         let Some((d, own, own_order)) = self.own_row(song, at) else { return Vec::new() };
@@ -286,7 +301,7 @@ impl App {
             SongAction::SleepTimer => self.pick_sleep(),
             SongAction::StopDownload => self.cmds.push(Cmd::DownloadStop(vec![nori_core::Keyed::key(&s)])),
             SongAction::Share => {
-                let draft = crate::app::ShareDraft::new(nori_core::share::ShareKind::Song, s.source.clone(), s.id.clone(), s.title.clone(), s.artist.clone());
+                let draft = crate::app::ShareDraft::new(nori_core::share::ShareKind::Song, s.source.clone(), s.id.clone(), s.title.clone(), s.artist.clone(), self.prefs.share_in_nori);
                 self.overlay = Some(Overlay::Share(Box::new(draft)));
             }
             SongAction::AddToLibrary | SongAction::Details => {}
@@ -303,7 +318,7 @@ impl App {
     /// Asks before downloads `ids` are removed.
     pub(crate) fn ask_remove(&mut self, ids: Vec<nori_core::ItemKey>) {
         let (title, note) = crate::text::remove_downloads(ids.len());
-        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: crate::text::remove().into(), cmd: Box::new(Cmd::DownloadRemove(ids)) });
+        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note.into()], yes: crate::text::remove().into(), cmd: Box::new(Cmd::DownloadRemove(ids)), other: None });
     }
 }
 
@@ -311,7 +326,7 @@ impl App {
     /// The sleep timer's choices ("Off" first while one runs).
     fn pick_sleep(&mut self) {
         let running = self.shared.sleep() != nori_core::sleep::Sleep::Off;
-        let choices = nori_core::menus::sleep_choices(running);
+        let choices = nori_core::menus::sleep_choices(running, self.devices.active.is_some());
         let options = choices.iter().enumerate().map(|(i, c)| (crate::text::sleep_choice(c), i.to_string())).collect();
         self.overlay = Some(Overlay::Picker { title: crate::text::sleep_timer().into(), options, sel: Sel::default(), target: Target::Sleep(choices) });
     }
@@ -337,7 +352,7 @@ pub(crate) fn item_id(item: &Item) -> Option<String> {
 
 pub(crate) fn menu_items(item: Item) -> Option<Items> {
     match item {
-        Item::Song(mut songs, at) if at < songs.len() => Some(Items::Songs(vec![songs.swap_remove(at)])),
+        Item::Song(songs, at) => songs.get(at).map(|s| Items::Songs(vec![s.clone()])),
         Item::Album(a) => Some(Items::Albums(vec![a])),
         Item::Artist(a) => Some(Items::Artists(vec![a])),
         Item::Playlist(p) => Some(Items::Playlists(vec![p])),

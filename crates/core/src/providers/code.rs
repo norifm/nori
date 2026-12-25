@@ -102,7 +102,7 @@ impl Client {
     /// which ends with it; `heard` is told the code, then how it went.
     pub fn sign_in_with_code(self: Arc<Self>, heard: Arc<dyn CodeHeard>) -> Arc<CodeSignIn> {
         #[cfg(not(target_arch = "wasm32"))]
-        let tasks: Arc<dyn Tasks> = Arc::new(nori_tasks::Native::new("nori-sign-in").expect("a thread for the sign-in"));
+        let tasks: Arc<dyn Tasks> = Arc::new(nori_tasks::Native::lasting("nori-sign-in"));
         #[cfg(target_arch = "wasm32")]
         let tasks: Arc<dyn Tasks> = Arc::new(nori_tasks::Local);
         CodeSignIn::with_tasks(self, heard, tasks)
@@ -138,7 +138,7 @@ mod tests {
     use super::*;
     use crate::cache_policy::Read;
     use crate::client::{NetResult, Write};
-    use crate::providers::{Answer, Provider, ProviderInfo, SignIn};
+    use crate::providers::{Answer, Provider, ProviderInfo, SignIn, SignInCopy};
     use crate::settings::{SavedServer, ServerKind};
     use crate::stream::{Stream, StreamQuality};
     use crate::transport::Transport;
@@ -160,7 +160,7 @@ mod tests {
     #[async_trait::async_trait]
     impl Provider for Coded {
         fn info(&self) -> ProviderInfo {
-            ProviderInfo { kind: ServerKind::default(), fields: Vec::new(), sign_in: vec![SignIn::Code], identities: None }
+            ProviderInfo { kind: ServerKind::default(), fields: Vec::new(), sign_in: vec![SignIn::Code], identities: None, sign_in_copy: SignInCopy::EachDevice }
         }
         fn ready(&self, _: &SavedServer) -> bool {
             true

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::automix::Lacking;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::{Core, ItemKey, Keyed};
@@ -62,6 +63,13 @@ impl Core {
     pub fn download_progress(&self, waiting: bool, now: i64) -> Option<Progress> {
         let listed = self.download_counts().pending as i32;
         self.downloads.with(|t| t.progress(listed, waiting, now))
+    }
+
+    /// The bytes this profile's finished downloads take, as listed.
+    pub fn downloaded_bytes(&self) -> crate::Result<i64> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(concat!("SELECT coalesce(sum(size), 0) FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=1"))?;
+        Ok(st.query_row([], |r| r.get(0))?)
     }
 
     /// Every song of this profile's index, in index order.
@@ -241,8 +249,7 @@ impl Core {
 
     /// Downloaded songs lacking a current analysis or, with AutoMix on, the beat model's read, newest first.
     pub fn download_unanalysed(&self) -> crate::Result<Vec<ItemKey>> {
-        let (ids, analyses, beats) = self.download_lacking()?;
-        Ok(ids.into_iter().filter(|id| analyses.contains(id) || beats.contains(id)).collect())
+        Ok(self.download_lacking()?.into_iter().map(|l| l.id).collect())
     }
 
     /// Whether the beat model reads downloads once saved: with AutoMix on, in a build that has it.
@@ -519,34 +526,30 @@ impl Core {
         Ok(out.into_iter().map(|(_, p)| p).collect())
     }
 
-    /// The songs being or waiting to be downloaded (not failed), by id, without reading the songs.
-    pub fn download_waiting(&self) -> crate::Result<std::collections::HashSet<ItemKey>> {
-        let [active, queued, _, _] = self.download_id_sections()?;
-        Ok(active.into_iter().chain(queued).collect())
+    /// Each song's state in the downloads table, from memory.
+    pub fn download_held(&self, ids: &[ItemKey]) -> Vec<HeldState> {
+        let held = self.downloads.held();
+        ids.iter().map(|id| held.state(id)).collect()
     }
 
-    /// [`Core::download_sections`] as ids.
-    fn download_id_sections(&self) -> crate::Result<[Vec<ItemKey>; 4]> {
-        let pending = self.download_ids(false)?;
-        let recent = self.downloads.with(|t| t.saved_ids());
-        let done: Vec<ItemKey> = {
-            let held = self.downloads.held();
-            recent.into_iter().filter(|id| held.state(id) == HeldState::Done).collect()
-        };
-        Ok(self.downloads.with(|t| t.sections(&pending, &done, ItemKey::clone)))
+    /// Whether each of `ids` is being or waits to be downloaded (not failed), from memory.
+    pub fn download_waiting(&self, ids: &[ItemKey]) -> Vec<bool> {
+        let held = self.download_held(ids);
+        self.downloads.with(|t| ids.iter().zip(held).map(|(id, held)| held == HeldState::Pending && t.still_to_come(id)).collect())
     }
 
     fn download_kbps(&self) -> i32 {
         self.session.settings.in_effect(|p| p.download.bit_rate)
     }
 
-    /// The analysable downloads, newest first; those lacking a current analysis; and, with AutoMix on, those
-    /// with one that the beat model has not read. Each is looked up in its source's rows.
-    pub(crate) fn download_lacking(&self) -> crate::Result<(Vec<ItemKey>, HashSet<ItemKey>, HashSet<ItemKey>)> {
-        let ids: Vec<ItemKey> = self.download_ids(true)?.into_iter().filter(|id| crate::queue::analysable(&id.id)).collect();
-        let analyses = self.analysis_missing(ids.clone())?.into_iter().collect();
-        let beats = if self.download_beats() { self.analysis_neural_missing(ids.clone())?.into_iter().collect() } else { HashSet::new() };
-        Ok((ids, analyses, beats))
+    /// The analysable downloads lacking a current analysis or, with AutoMix on, the beat model's read of one,
+    /// newest first. Each is looked up in its source's rows.
+    pub(crate) fn download_lacking(&self) -> crate::Result<Vec<Lacking>> {
+        let ids = self.download_ids(true)?;
+        let analyses = self.analyses_missing(&ids)?;
+        let beats = if self.download_beats() { self.beats_missing(&ids)? } else { vec![false; ids.len()] };
+        let each = ids.into_iter().zip(analyses).zip(beats);
+        Ok(each.map(|((id, analysis), beats)| Lacking { id, analysis, beats }).filter(|l| l.analysis || l.beats).collect())
     }
 
     /// The server's original indexed song metadata for `id` (from `items`, not `downloads`), if present.
@@ -566,18 +569,7 @@ impl Core {
         let (kbps, fmt) = self.session.settings.in_effect(|p| (p.download.bit_rate.max(0) as u32, p.download.format.clone()));
         let stored = DownloadQuality::format_stored(kbps, &fmt);
         let quality = DownloadQuality::from_stored(&stored).unwrap_or_default();
-        let q = {
-            let mut c = self.db.lock();
-            let q = queue_rows(&mut c, rows)?;
-            if !q.fresh.is_empty() {
-                let mut st = c.prepare_cached(concat!("UPDATE downloads SET dl_quality=?3 WHERE ", crate::db::of_key!(), " AND done=0"))?;
-                for id in &q.fresh {
-                    let (source, song_id) = crate::db::key_params(id);
-                    st.execute(rusqlite::params![source, song_id, &stored])?;
-                }
-            }
-            q
-        };
+        let q = queue_rows(&mut self.db.lock(), rows, Some(&stored))?;
         let mut held = self.downloads.held();
         q.fresh.iter().for_each(|id| held.queued_with_quality(id, quality.clone()));
         drop(held);
@@ -627,11 +619,11 @@ impl Core {
         let ids: Vec<ItemKey> = {
             let c = self.db.lock();
             let ids: Vec<ItemKey> = {
-                let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=0"))?;
+                let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE +server ", crate::db::in_profile!(), " AND done=0"))?;
                 let rows = st.query_map([], |r| crate::db::key_of(r, 0))?;
                 rows.filter_map(|r| r.ok()).collect()
             };
-            c.execute(concat!("DELETE FROM downloads WHERE server ", crate::db::in_profile!(), " AND done=0"), [])?;
+            c.execute(concat!("DELETE FROM downloads WHERE +server ", crate::db::in_profile!(), " AND done=0"), [])?;
             let mut held = self.downloads.held();
             ids.iter().for_each(|id| held.removed(id));
             ids
@@ -663,18 +655,24 @@ impl Core {
 
     /// The downloads screen: pending songs by state, oldest first, and this session's finished, newest first.
     pub fn download_sections(&self) -> crate::Result<DownloadSections> {
-        let pending = self.downloads(false)?;
-        // Only this session's finished songs (few), looked up one by one.
+        use rusqlite::OptionalExtension;
+        // By key: a library on its way is long, and only the songs listed are read.
+        let pending = self.download_ids(false)?;
         let recent = self.downloads.with(|t| t.saved_ids());
-        let done: Vec<crate::Song> = {
-            let c = self.db.lock();
-            let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!(), " AND done=1"), crate::db::items::SONG))?;
-            recent.iter().filter_map(|id| st.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).ok()).collect()
+        let done: Vec<ItemKey> = {
+            let held = self.downloads.held();
+            recent.into_iter().filter(|id| held.state(id) == HeldState::Done).collect()
         };
-        let lists = self.downloads.with(|t| t.sections(&pending, &done, Keyed::key));
+        let lists = self.downloads.with(|t| t.sections(&pending, &done, ItemKey::clone));
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE ", crate::db::of_key!()), crate::db::items::SONG))?;
+        let mut decoded = crate::db::Undecodable::new("downloads");
+        // One removed since the keys were read is left out.
+        let shown = DownloadSections::shown(lists, |id| decoded.kept(st.query_row(crate::db::key_params(id), |r| crate::db::items::song(r, 0)).optional()).map(Option::flatten))?;
         // The saved songs still worked on lead the songs downloading.
-        let saved = lists[0].iter().take_while(|s| done.iter().any(|d| d.key() == s.key())).count() as u32;
-        Ok(DownloadSections::shown(lists, saved))
+        let done: HashSet<ItemKey> = done.into_iter().collect();
+        let saved = shown.active.iter().take_while(|s| done.contains(&s.key())).count() as u32;
+        Ok(DownloadSections { saved, ..shown })
     }
 
     /// Every failed download, listed on the screen or not: what Retry all queues again.
@@ -697,10 +695,14 @@ impl Core {
 
     /// [`Core::download_sections`]' counts, without reading the songs.
     pub fn download_queue_counts(&self) -> crate::Result<DownloadQueueCounts> {
-        let [active, queued, failed, _] = self.download_id_sections()?;
-        Ok(DownloadQueueCounts { waiting: (active.len() + queued.len()) as u32, failed: failed.len() as u32 })
+        let held = self.downloads.held();
+        let waiting = held.counts().pending;
+        Ok(self.downloads.with(|t| t.queue_counts(waiting, |id| held.state(id))))
     }
 }
+
+/// How long a kept playlist the list says did not change goes without its songs being read.
+const KEPT_READ_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
@@ -722,13 +724,13 @@ impl Client {
         let failed = if self.core.is_group() {
             let mut failed = None;
             for (id, member) in self.core.others() {
-                if let Err(e) = self.kept_sync_in(Some((&id, &member)), &mut change).await {
+                if let Err(e) = nori_tasks::background(self.kept_sync_in(Some((&id, &member)), &mut change)).await {
                     failed = Some(e);
                 }
             }
             failed
         } else {
-            self.kept_sync_in(None, &mut change).await.err()
+            nori_tasks::background(self.kept_sync_in(None, &mut change)).await.err()
         };
         match failed {
             None => Ok(change),
@@ -759,11 +761,20 @@ impl Client {
         }
         let Page::Playlists { v: listed } = c.read_now(Read::PlaylistList).await? else { return Ok(()) };
         for id in kept {
-            if listed.iter().any(|p| p.id == id) {
+            if let Some(p) = listed.iter().find(|p| p.id == id) {
+                // As the list says it was when its songs were read last. A day on they are read anyway: Navidrome
+                // fills a smart playlist, and says it changed, only as its songs are read.
+                let (key, version) = (format!("kept_read:{id}"), p.changed_ms.unwrap_or(0));
+                let read = c.core.kv_get(&key).and_then(|v| v.split_once(' ').and_then(|(v, at)| Some((v.parse::<i64>().ok()?, at.parse::<i64>().ok()?))));
+                let now = crate::db::now_ms();
+                if version != 0 && read.is_some_and(|(v, at)| v == version && (0..KEPT_READ_MS).contains(&(now - at))) {
+                    continue;
+                }
                 // One that fails to come is looked at again next time; what the others changed stands.
                 let Ok(songs) = c.playlist_songs_answered(id.clone()).await else { continue };
                 let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
                 change.add(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id, songs)?);
+                c.core.kv_put(&key, &format!("{version} {now}"));
             } else {
                 change.gone.extend(nori_transfers::kept::vanished(&mut c.core.db.lock(), &id)?.into_iter().map(|id| ItemKey { source: source.clone(), id }));
             }
@@ -1127,7 +1138,7 @@ mod tests {
         let s = core.download_sections().unwrap();
         let counts = core.download_queue_counts().unwrap();
         assert_eq!(counts, DownloadQueueCounts { waiting: (s.active.len() + s.queued.len()) as u32, failed: s.failed.len() as u32 });
-        assert_eq!(core.download_waiting().unwrap(), s.active.iter().chain(&s.queued).map(crate::Keyed::key).collect());
+        assert_eq!(core.download_waiting(&keys(&["a", "b", "c", "d", "e", "x"])), [true, false, true, true, false, false], "failed, saved and unknown ones wait for nothing");
         // "a" downloading, "e" saved and processed, "c" and "d" queued.
         assert_eq!(counts, DownloadQueueCounts { waiting: 4, failed: 1 });
         assert_eq!((s.saved, s.active[0].id.as_str()), (1, "e"), "the saved song leads, with nothing left to stop");

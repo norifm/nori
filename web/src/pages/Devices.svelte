@@ -1,0 +1,75 @@
+<script lang="ts">
+  // Your devices, as Android's: this browser and its group's others with when each was last seen, Pair a
+  // device, the sync server and the copy kept there, and Reset pairing, asked first. Not paired, one line
+  // says what pairing is for over Pair a device. A browser runs no plugins, so it lists none that profiles need.
+  import { ask } from "../rpc";
+  import { sync } from "../state/sync.svelte";
+  import { ui } from "../state/ui.svelte";
+  import { W } from "../words";
+  import Icon from "../ui/Icon.svelte";
+  import { kindGlyph } from "../ui/OutputButton.svelte";
+  import Page from "../ui/Page.svelte";
+  import SyncServer from "../ui/SyncServer.svelte";
+
+  void sync.read();
+  const v = $derived(sync.view);
+  const now = $derived.by(() => (void v, Date.now()));
+
+  /** Pair a device, once the server picked is one. */
+  async function pair() {
+    sync.pairing = await sync.server.keep();
+  }
+
+  /** Reset pairing, asked first. */
+  async function askReset() {
+    if (!(await ask<string | null>("sync_reset_notice"))) return;
+    if (await ui.confirm(W.syncResetTitle, W.syncResetText, W.syncResetConfirm)) await sync.act("sync_reset");
+  }
+
+  async function unpair(device: string, name: string) {
+    if (!(await ui.confirm(W.syncRemoveTitle(name), sync.view?.authKey ? W.syncRemoveNoteAuthKey : W.syncRemoveNote, W.syncResetConfirm))) return;
+    if (!(await ask<boolean>("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
+    await sync.read();
+  }
+</script>
+
+<Page title={W.yourDevices} back narrow ready={!!v}>
+  {#if v}
+    {#if !v.paired}
+      <p class="alone" id="not-paired">{W.syncNotPaired}</p>
+      <button class="pill" id="pair-device" disabled={!v.on} onclick={() => void pair()}><Icon name="plus" />{W.syncPair}</button>
+    {:else}
+      <div class="group-label">{W.syncSectionDevices}</div>
+      <div class="group" id="your-devices">
+        <div class="group-row"><Icon name="computer" /><span class="words"><span>{v.name}</span><span class="sub">{W.syncThisDevice}</span></span></div>
+        {#each v.devices as d (d.device)}
+          <div class="group-row"><Icon name={kindGlyph[d.kind] ?? "computer"} /><span class="words"><span>{d.name}</span><span class="sub">{W.syncSeen(d.lastMs, d.online, now)}</span></span>
+            <button class="text-action" disabled={!v.on} aria-label={W.syncRemoveTitle(d.name)} onclick={() => void unpair(d.device, d.name)}>{W.syncResetConfirm}</button>
+          </div>
+        {/each}
+        <button class="group-row" id="pair-device" disabled={!v.on} onclick={() => (sync.pairing = true)}><Icon name="plus" /><span class="words">{W.syncPair}</span></button>
+      </div>
+    {/if}
+    {#if v.paired && v.devices.length}
+      <div class="group reset">
+        <button class="group-row" id="reset-pairing" onclick={() => void askReset()}><Icon name="log-out" /><span class="words">{W.syncReset}</span></button>
+      </div>
+    {/if}
+    <div class="group-label">{W.syncSectionServer}</div>
+    <SyncServer />
+  {/if}
+</Page>
+
+<style>
+  .alone {
+    margin: 8px 0 0;
+    color: var(--ink2);
+  }
+  .pill {
+    width: 100%;
+    margin: 12px 0;
+  }
+  .reset {
+    margin-top: 8px;
+  }
+</style>

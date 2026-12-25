@@ -1,0 +1,667 @@
+use nori_settings::settings::SavedServer;
+
+use super::*;
+use crate::profile::tests::{browser, navidrome, phone, youtube, PLUGIN};
+use crate::profile::Plays;
+
+/// One device: its profiles and its book, on a clock the test sets.
+struct Device {
+    by: &'static str,
+    here: Here,
+    servers: Vec<SavedServer>,
+    book: Book,
+    now_ms: i64,
+    /// What the merges here said, oldest first.
+    notices: Vec<Notice>,
+}
+
+impl Device {
+    fn new(by: &'static str, servers: Vec<SavedServer>) -> Device {
+        Device { by, here: phone(), servers, book: Book::default(), now_ms: 1_000, notices: Vec::new() }
+    }
+
+    /// What this device tells the others after its user's edits.
+    fn say(&mut self) -> Changes {
+        self.book.notice(&self.servers, &self.here, self.by, self.now_ms)
+    }
+
+    fn hear(&mut self, theirs: Changes) -> bool {
+        self.say();
+        let (changed, notices) = self.book.take(theirs, &mut self.servers, &self.here, self.now_ms);
+        self.notices.extend(notices);
+        changed
+    }
+
+    /// Both devices tell each other everything, as a meeting in the group room does.
+    fn meet(&mut self, other: &mut Device) {
+        self.say();
+        other.say();
+        let (mine, theirs) = (self.book.state(), other.book.state());
+        other.hear(mine.clone());
+        let back = other.book.answer(&mine, true);
+        self.hear(theirs);
+        self.hear(back);
+        let more = self.book.answer(&other.book.state(), true);
+        other.hear(more);
+    }
+
+    fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.servers.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn get(&self, name: &str) -> &SavedServer {
+        self.servers.iter().find(|s| s.name == name).unwrap()
+    }
+
+    fn edit(&mut self, name: &str, f: impl FnOnce(&mut SavedServer)) {
+        f(self.servers.iter_mut().find(|s| s.name == name).unwrap());
+    }
+}
+
+fn named(name: &str, url: &str) -> SavedServer {
+    SavedServer { name: name.into(), ..navidrome(&format!("id-{name}"), url) }
+}
+
+#[test]
+fn a_merge_keeps_the_profile_in_use_else_the_first() {
+    let offer = MergeOffer { a: "home".into(), b: "public".into() };
+    assert_eq!(offer.kept("public"), ("public", "home"));
+    assert_eq!(offer.kept("home"), ("home", "public"));
+    assert_eq!(offer.kept("other"), ("home", "public"));
+}
+
+#[test]
+fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
+    let profiles = [ServerKind::Local, ServerKind::Group].map(|kind| SavedServer {
+        id: kind.id().into(),
+        name: kind.id().into(),
+        members: if kind == ServerKind::Group { vec![ServerKind::Local.id().into()] } else { vec![] },
+        kind, ..Default::default()
+    });
+    let mut native = Device::new("phone", profiles.to_vec());
+    // Native providers declare that sign-in can be copied. These two have none.
+    native.here.copied.extend(profiles.iter().map(|p| p.kind.id().to_owned()));
+    let mut web = Device { here: browser(), ..Device::new("web", vec![]) };
+    native.meet(&mut web);
+    let first = native.book.state();
+    assert_eq!(first.profiles.len(), 2);
+    assert_eq!(first, web.book.state(), "matching profiles must not trigger another exchange on reconnect");
+    for r in &mut native.book.records {
+        for key in ["user", "password", "apiKey"] {
+            assert!(!r.shared.profile.contains_key(key));
+            // An earlier native client stored empty fields on its side.
+            r.shared.profile.insert(key.into(), "".into());
+        }
+        // And sent whether the profile uses Wi-Fi only.
+        r.shared.profile.insert("wifiOnly".into(), false.into());
+    }
+    assert!(native.say().is_empty(), "upgrading is not a profile edit");
+    assert_eq!(native.book.state(), first);
+    native.edit(ServerKind::Local.id(), |p| p.name = "Songs".into());
+    let changes = native.say();
+    assert_eq!(changes.profiles.len(), 1);
+    assert!(web.hear(changes));
+    assert_eq!(native.book.state(), web.book.state());
+}
+
+#[test]
+fn profiles_added_on_two_devices_apart_are_both_kept() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![named("Work", "https://work.example")]));
+    a.meet(&mut b);
+    assert_eq!((a.names(), b.names()), (vec!["Home", "Work"], vec!["Home", "Work"]));
+    assert_eq!(a.get("Home").id, "id-Home", "a device's own profile keeps its id, and its local data with it");
+    assert_ne!(b.get("Home").id, "id-Home", "the other device gives it its own");
+    assert_eq!(b.get("Home").client_cert, "", "a certificate is a file on its device");
+    assert_eq!(b.get("Home").password, "pw", "a server's sign-in is copied");
+}
+
+impl Device {
+    fn sync_id(&self, name: &str) -> String {
+        self.book.sync_id(&self.get(name).id).unwrap().to_string()
+    }
+
+    fn use_other(&mut self, id: &str) -> Changes {
+        let (changes, notices) = self.book.use_other(id, &mut self.servers, &self.here, self.by);
+        self.notices.extend(notices);
+        changes
+    }
+}
+
+#[test]
+fn two_changes_over_one_version_keep_the_later_whole_and_set_the_other_aside() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    // a's clock runs far ahead: it decides nothing.
+    a.now_ms += 1_000_000;
+    a.edit("Home", |s| s.legacy_auth = true);
+    b.edit("Home", |s| (s.name, s.alt_max_bit_rate) = ("House".into(), 128));
+    let (from_a, from_b) = (a.say(), b.say());
+    a.hear(from_b);
+    b.hear(from_a);
+    let id = a.sync_id("House");
+    for d in [&a, &b] {
+        let s = d.get("House");
+        assert_eq!((s.alt_max_bit_rate, s.legacy_auth), (128, false), "{}: b's change stays, whole", d.by);
+        assert_eq!(d.notices, [Notice::Changed { id: id.clone(), name: "House".into(), kept: "b".into(), other: "a".into() }], "{}", d.by);
+    }
+    // Use the other, on b: a's change, made over b's now, lays over it everywhere.
+    let other = b.use_other(&id);
+    a.hear(other);
+    for d in [&a, &b] {
+        let s = d.get("Home");
+        assert_eq!((s.alt_max_bit_rate, s.legacy_auth, d.notices.len()), (0, true, 1), "{}", d.by);
+    }
+}
+
+#[test]
+fn a_change_made_over_the_version_held_lays_over_it_whatever_the_clocks() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    b.now_ms = -50_000;
+    a.meet(&mut b);
+    a.edit("Home", |s| s.name = "First".into());
+    let first = a.say();
+    b.hear(first);
+    b.edit("First", |s| s.name = "Second".into());
+    let second = b.say();
+    a.hear(second);
+    assert_eq!((a.names(), b.names()), (vec!["Second"], vec!["Second"]));
+    assert!(a.notices.is_empty() && b.notices.is_empty());
+}
+
+#[test]
+fn a_removal_wins_over_a_change_made_without_knowing_it_which_can_be_restored() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let id = a.sync_id("Home");
+    a.servers.clear();
+    b.edit("Home", |s| s.name = "Changed".into());
+    let (removal, change) = (a.say(), b.say());
+    a.hear(change);
+    b.hear(removal);
+    let notice = Notice::Removed { id: id.clone(), name: "Changed".into(), removed: "a".into(), changed: "b".into() };
+    for d in [&a, &b] {
+        assert!(d.servers.is_empty(), "{}", d.by);
+        assert_eq!(d.notices, std::slice::from_ref(&notice), "{}", d.by);
+    }
+    // Restore, on a: b's change comes back everywhere.
+    let restored = a.use_other(&id);
+    b.hear(restored);
+    assert_eq!((a.names(), b.names()), (vec!["Changed"], vec!["Changed"]));
+    assert_eq!((a.notices.len(), b.notices.len()), (1, 1));
+}
+
+#[test]
+fn a_removal_marker_is_dropped_after_ninety_days() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    a.servers.clear();
+    let removal = a.say();
+    b.now_ms += MARKER_MS;
+    b.hear(removal);
+    assert_eq!(b.names(), ["Home"], "a marker that old arrives too late");
+    a.now_ms += MARKER_MS;
+    a.say();
+    a.meet(&mut b);
+    assert_eq!(a.names(), ["Home"], "a device away that long brings the profile back");
+}
+
+#[test]
+fn a_move_to_another_server_drops_this_device_s_certificate() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    b.edit("Home", |s| (s.client_cert, s.client_cert_password) = ("b.p12".into(), "pw".into()));
+    b.say();
+    a.edit("Home", |s| s.name = "House".into());
+    let renamed = a.say();
+    b.hear(renamed);
+    assert_eq!(b.get("House").client_cert, "b.p12", "the same server keeps it");
+    a.edit("House", |s| s.alt_url = "https://second.example".into());
+    b.hear(a.say());
+    assert!(b.get("House").client_cert.is_empty());
+    assert_eq!(b.notices.pop(), Some(Notice::CertificateDropped { name: "House".into() }));
+    b.edit("House", |s| (s.client_cert, s.client_cert_password) = ("b.p12".into(), "pw".into()));
+    a.edit("House", |s| s.url = "https://new.example".into());
+    let moved = a.say();
+    b.hear(moved);
+    let s = b.get("House");
+    assert_eq!((s.client_cert.as_str(), s.client_cert_password.as_str()), ("", ""));
+    assert_eq!(b.notices, [Notice::CertificateDropped { name: "House".into() }]);
+}
+
+#[test]
+fn a_removed_profile_does_not_come_back() {
+    let (mut a, mut b, mut c) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]), Device::new("c", vec![]));
+    a.meet(&mut b);
+    b.meet(&mut c);
+    a.servers.clear();
+    let removed = a.say();
+    assert_eq!(removed.removed.len(), 1);
+    b.hear(removed);
+    assert!(b.servers.is_empty());
+    // c never heard it, and says it still has the profile.
+    b.meet(&mut c);
+    a.meet(&mut c);
+    assert!(a.servers.is_empty() && b.servers.is_empty() && c.servers.is_empty());
+}
+
+#[test]
+fn a_removal_made_after_a_change_or_a_profile_added_after_a_removal_stands() {
+    for change_later in [true, false] {
+        let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+        a.meet(&mut b);
+        let (removal, change);
+        if change_later {
+            a.servers.clear();
+            removal = a.say();
+            b.hear(removal.clone());
+            b.servers.push(SavedServer { name: "Back".into(), ..named("Home", "https://home.example") });
+            change = b.say();
+        } else {
+            b.edit("Home", |s| s.name = "Changed".into());
+            change = b.say();
+            a.hear(change.clone());
+            a.servers.clear();
+            removal = a.say();
+        }
+        a.hear(change);
+        b.hear(removal);
+        let expected: Vec<&str> = if change_later { vec!["Back"] } else { vec![] };
+        assert_eq!((a.names(), b.names()), (expected.clone(), expected), "changed later: {change_later}");
+    }
+}
+
+#[test]
+fn the_first_sync_is_a_union_where_one_profile_on_both_is_one() {
+    let mut a = Device::new("a", vec![named("Home", "https://music.example/"), named("Old", "https://old.example")]);
+    let mut b = Device::new("b", vec![SavedServer { id: "b-own".into(), ..named("Music", "HTTPS://music.example") }]);
+    b.now_ms = 2_000;
+    a.meet(&mut b);
+    assert_eq!((a.names(), b.names()), (vec!["Music", "Old"], vec!["Music", "Old"]), "the later named one wins");
+    assert_eq!((a.get("Music").id.as_str(), b.get("Music").id.as_str()), ("id-Home", "b-own"), "each keeps its own profile and its data");
+    let (ra, rb) = (a.book.record("id-Home").unwrap(), b.book.record("b-own").unwrap());
+    assert_eq!(ra.shared.id, rb.shared.id, "one sync identity");
+    // A third device that already had it under the other identity follows.
+    let mut c = Device::new("c", vec![named("Music", "https://music.example")]);
+    c.meet(&mut b);
+    assert_eq!(c.servers.len(), 2);
+}
+
+#[test]
+fn a_profile_nori_cannot_tell_is_offered_for_merging() {
+    let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
+    let mut b = Device::new("b", vec![named("Public", "https://music.example")]);
+    a.meet(&mut b);
+    assert_eq!(a.names(), ["Home", "Public"]);
+    let offers = a.book.offers(&a.servers);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(b.book.offers(&b.servers).len(), 1);
+    // Unrelated profiles are not offered.
+    let mut c = Device::new("c", vec![SavedServer { user: "other".into(), ..named("Elsewhere", "http://10.0.0.2") }]);
+    c.meet(&mut a);
+    assert_eq!(c.book.offers(&c.servers).len(), 1, "only the pair");
+    // Merged on b, keeping the public address: each device keeps its own profile.
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
+    assert_eq!(b.names(), ["Public"]);
+    a.hear(merged);
+    assert_eq!(a.names(), ["Elsewhere", "Public"]);
+    assert_eq!(a.get("Public").id, "id-Home", "a keeps the profile its user added");
+    // Each device goes on at the address it used, with the other as its second.
+    let at = |d: &Device| (d.get("Public").url.clone(), d.get("Public").alt_url.clone());
+    let (home, public) = ("http://192.168.1.5:4533".to_string(), "https://music.example".to_string());
+    assert_eq!(at(&a), (home.clone(), public.clone()));
+    assert_eq!(at(&b), (public.clone(), home.clone()));
+    assert_eq!(a.get("Public").client_cert, "c.p12", "the same server keeps its certificate");
+    assert_eq!(b.get("Public").client_cert, "c.p12");
+    assert!(a.say().is_empty() && b.say().is_empty(), "nothing more to say");
+    assert!(a.notices.is_empty(), "{:?}", a.notices);
+    let mut late = Device::new("late", vec![]);
+    late.meet(&mut a);
+    assert_eq!(at(&late), (public, home), "a's own address stays on a");
+    assert!(a.book.offers(&a.servers).is_empty());
+    // Kept apart, an offer goes away.
+    let (x, y) = (c.get("Home").id.clone(), c.get("Public").id.clone());
+    c.book.keep_apart(&x, &y);
+    assert!(c.book.offers(&c.servers).is_empty());
+}
+
+/// Where profile `name` of `d` is reached: its first address, then its second.
+fn at<'a>(d: &'a Device, name: &str) -> (&'a str, &'a str) {
+    let s = d.get(name);
+    (&s.url, &s.alt_url)
+}
+
+#[test]
+fn an_address_for_one_device_stays_there_while_the_rest_syncs() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    b.edit("Home", |s| (s.url, s.own_address, s.client_cert) = ("http://10.0.0.2:4533".into(), true, "b.p12".into()));
+    assert!(b.say().is_empty(), "no change for the others");
+    b.edit("Home", |s| s.password = "new".into());
+    let password = b.say();
+    a.hear(password);
+    assert_eq!((at(&a, "Home"), a.get("Home").password.as_str()), (("https://home.example", ""), "new"));
+    a.edit("Home", |s| s.name = "House".into());
+    b.hear(a.say());
+    assert_eq!(at(&b, "House"), ("http://10.0.0.2:4533", ""), "another change leaves b's address alone");
+    assert_eq!(b.get("House").client_cert, "b.p12", "and the certificate made for it");
+    // A device that was away meets both.
+    let mut c = Device::new("c", vec![named("Mine", "https://home.example")]);
+    b.meet(&mut c);
+    assert_eq!((b.servers.len(), c.servers.len()), (1, 1), "known by the address the others use");
+    assert_eq!(b.get("House").url, "http://10.0.0.2:4533");
+    // Back at the others' address: nothing to ask or to say.
+    let saved = b.get("House").clone();
+    assert!(!b.book.asks_address(&saved, &SavedServer { url: "https://home.example/".into(), ..saved.clone() }));
+    assert!(!b.book.asks_address(&saved, &SavedServer { name: "Renamed".into(), ..saved.clone() }), "no new address");
+    assert!(b.book.asks_address(&saved, &SavedServer { url: "https://new.example".into(), ..saved.clone() }));
+    assert!(b.book.asks_address(&saved, &SavedServer { alt_url: "https://new.example".into(), ..saved.clone() }));
+    b.edit("House", |s| s.sync_off = true);
+    b.say();
+    assert!(!b.book.asks_address(&saved, &SavedServer { url: "https://new.example".into(), ..saved.clone() }), "a profile that does not sync has no other devices");
+}
+
+#[test]
+fn an_address_for_all_devices_reaches_one_that_has_its_own() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let mine = |s: &mut SavedServer| (s.url, s.own_address) = ("http://10.0.0.2:4533".into(), true);
+    b.edit("Home", mine);
+    b.say();
+    a.edit("Home", |s| s.url = "https://new.example".into());
+    b.hear(a.say());
+    assert_eq!((at(&b, "Home"), b.get("Home").own_address), (("https://new.example", ""), false));
+    // Its own again: the move it took already does not take it a second time.
+    b.edit("Home", mine);
+    a.edit("Home", |s| s.name = "House".into());
+    b.hear(a.say());
+    assert_eq!(b.get("House").url, "http://10.0.0.2:4533");
+    // Given to all devices from b.
+    b.edit("House", |s| s.own_address = false);
+    let moved = b.say();
+    a.hear(moved);
+    assert_eq!(at(&a, "House"), ("http://10.0.0.2:4533", ""));
+    assert_eq!(a.notices, [Notice::CertificateDropped { name: "House".into() }], "a's certificate was for the server before");
+    assert!(b.notices.is_empty());
+}
+
+#[test]
+fn how_a_device_reaches_the_network_stays_there() {
+    let proxy = nori_settings::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: None };
+    let (mut a, mut b) = (Device::new("a", vec![SavedServer { proxy: Some(proxy.clone()), wifi_only: true, ..named("Home", "https://home.example") }]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    assert_eq!((b.get("Home").proxy.clone(), b.get("Home").wifi_only), (None, false));
+    b.edit("Home", |s| s.name = "House".into());
+    a.hear(b.say());
+    assert_eq!((a.get("House").proxy.clone(), a.get("House").wifi_only), (Some(proxy), true));
+}
+
+#[test]
+fn a_merge_heard_before_its_profile_keeps_this_device_s_address() {
+    let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
+    let mut b = Device::new("b", vec![]);
+    b.hear(a.say());
+    // Added on b after a went away: a hears of the merge first.
+    b.servers.push(named("Public", "https://music.example"));
+    b.say();
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
+    a.hear(Changes { profiles: vec![], removed: merged.removed });
+    assert_eq!(at(&a, "Home"), ("http://192.168.1.5:4533", ""));
+    assert!(a.say().is_empty());
+    a.hear(Changes { profiles: merged.profiles, removed: vec![] });
+    assert_eq!(at(&a, "Public"), ("http://192.168.1.5:4533", "https://music.example"));
+    assert_eq!(at(&b, "Public"), ("https://music.example", "http://192.168.1.5:4533"));
+    assert!(a.say().is_empty() && b.say().is_empty());
+}
+
+#[test]
+fn a_merge_passes_no_device_s_address_for_itself_on() {
+    let mut a = Device::new("a", vec![named("Home", "http://localhost:4533")]);
+    let mut b = Device::new("b", vec![named("Public", "https://music.example")]);
+    a.meet(&mut b);
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    a.hear(b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000));
+    assert_eq!(at(&a, "Public"), ("http://localhost:4533", "https://music.example"));
+    assert_eq!(at(&b, "Public"), ("https://music.example", ""));
+}
+
+#[test]
+fn merging_profiles_keeps_their_groups_playable_on_both_devices() {
+    let mut a = Device::new("a", vec![named("Home", "http://192.168.1.5:4533")]);
+    let mut b = Device::new("b", vec![named("Public", "https://music.example")]);
+    a.meet(&mut b);
+    let group = |name: &str, members| SavedServer { id: name.into(), name: name.into(), kind: ServerKind::Group, members, ..Default::default() };
+    let (keep, drop) = (b.get("Public").id.clone(), b.get("Home").id.clone());
+    b.servers.push(group("Inside", vec![drop.clone()]));
+    b.servers.push(group("Outside", vec![keep.clone()]));
+    b.servers.push(group("Both", vec![drop.clone(), keep.clone()]));
+    let groups = b.say();
+    a.hear(groups.clone());
+    let merged = b.book.merge(&keep, &drop, &mut b.servers, "b", 5_000);
+    a.hear(merged.clone());
+    let mut c = Device::new("c", vec![]);
+    c.hear(b.book.state());
+    let mut late = Device::new("late", vec![]);
+    late.hear(merged);
+    late.hear(groups);
+    for device in [&mut a, &mut b, &mut c, &mut late] {
+        for name in ["Inside", "Outside", "Both"] {
+            assert_eq!(device.get(name).members, [device.get("Public").id.clone()], "{name} on {}", device.by);
+        }
+        assert!(device.say().is_empty(), "a merge should not prompt a fresh edit on {}", device.by);
+    }
+}
+
+#[test]
+fn a_late_group_follows_two_merges_received_in_reverse() {
+    let mut a = Device::new("a", vec![
+        named("Home", "http://192.168.1.5:4533"), named("Public", "https://music.example"), named("Work", "https://other.example"),
+        SavedServer { id: "g".into(), name: "Group".into(), kind: ServerKind::Group, members: vec!["id-Home".into()], ..Default::default() },
+    ]);
+    let first = a.say();
+    let mut b = Device::new("b", vec![]);
+    let (groups, rest) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+    b.hear(Changes { profiles: rest, removed: vec![] });
+    let one = a.book.merge("id-Public", "id-Home", &mut a.servers, "a", 5000);
+    let two = a.book.merge("id-Work", "id-Public", &mut a.servers, "a", 6000);
+    b.hear(two);
+    b.hear(one);
+    b.hear(Changes { profiles: groups, removed: vec![] });
+    assert_eq!(b.get("Group").members, [b.get("Work").id.clone()]);
+    assert_eq!(b.names(), ["Group", "Work"]);
+    assert!(b.say().is_empty());
+}
+
+#[test]
+fn a_newer_nori_s_parts_of_a_profile_travel_unchanged() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let mut newer = a.book.state();
+    newer.profiles[0].profile.insert("lyricsAccount".into(), "x".into());
+    newer.profiles[0].newer.insert("mood".into(), "calm".into());
+    newer.profiles[0].stamp.n += 1;
+    b.hear(newer);
+    b.edit("Home", |s| s.name = "Renamed".into());
+    let sent = b.say();
+    assert_eq!((sent.profiles[0].profile["lyricsAccount"].as_str(), sent.profiles[0].newer["mood"].as_str()), (Some("x"), Some("calm")));
+}
+
+#[test]
+fn a_sign_in_that_is_not_copied_stays_on_its_device() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    assert_eq!(b.get("YT").api_key, "", "synced without the sign-in");
+    b.edit("YT", |s| s.api_key = "b's own".into());
+    assert!(b.say().is_empty(), "a sign-in here is no change for the others");
+    a.edit("YT", |s| s.name = "Tube".into());
+    let rename = a.say();
+    b.hear(rename);
+    assert_eq!((b.get("Tube").api_key.as_str(), a.get("Tube").api_key.as_str()), ("b's own", "cookie"));
+}
+
+#[test]
+fn a_sign_in_on_another_device_is_accepted_only_for_the_same_account() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let (check, said) = a.book.signed_in("yt", Some("UC1".into()), Some("Ann".into()), "a");
+    assert_eq!(check, SignInCheck::Accepted);
+    b.hear(said);
+    let local = b.get("YT").id.clone();
+    assert_eq!(b.book.signed_in(&local, Some("UC2".into()), Some("Bob".into()), "b").0, SignInCheck::OtherAccount { name: Some("Ann".into()) }, "named as the account's own device names it");
+    assert_eq!(b.book.signed_in(&local, Some("UC1".into()), Some("Ann".into()), "b"), (SignInCheck::Accepted, Changes::default()));
+    let (_, renamed) = b.book.signed_in(&local, Some("UC1".into()), Some("Ann B.".into()), "b");
+    a.hear(renamed);
+    assert_eq!(a.book.signed_in("yt", Some("UC3".into()), None, "a").0, SignInCheck::OtherAccount { name: Some("Ann B.".into()) }, "the account's new name travels");
+}
+
+#[test]
+fn conflicting_first_sign_ins_do_not_keep_another_accounts_credentials() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    a.servers.push(SavedServer { id: "local-group".into(), sync_off: true, kind: ServerKind::Group, members: vec!["yt".into()], ..Default::default() });
+    b.edit("YT", |s| s.api_key = "Bob's cookie".into());
+    let local = b.get("YT").id.clone();
+    a.book.signed_in("yt", Some("UC1".into()), None, "a");
+    // A concurrent edit has no account yet. It must not erase the local verification.
+    b.edit("YT", |s| s.name = "Tube".into());
+    a.hear(b.say());
+    b.book.signed_in(&local, Some("UC2".into()), None, "b");
+    a.meet(&mut b);
+    assert_eq!(b.get("Tube").api_key, "Bob's cookie");
+    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
+    assert_eq!(synced.api_key, "");
+    assert_ne!(synced.id, "yt", "the plugin session is keyed by local profile ID");
+    assert!(a.servers.iter().any(|s| s.sync_off && s.id == "yt" && s.api_key == "cookie"));
+    assert_eq!(a.servers.iter().find(|s| s.id == "local-group").unwrap().members, ["yt"]);
+    assert!(matches!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { .. }));
+}
+
+#[test]
+fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    assert_eq!(a.book.signed_in("yt", None, None, "a"), (SignInCheck::Unchecked, Changes::default()));
+    let local = b.get("YT").id.clone();
+    let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
+    assert_eq!(check, SignInCheck::Accepted, "no account was named before");
+    a.hear(said);
+    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
+    assert_ne!(synced.id, "yt", "an unverified pre-pairing session stays local");
+    assert_eq!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
+}
+
+#[test]
+fn a_plugin_a_profile_needs_is_installed_where_plugins_run() {
+    let mut a = Device::new("a", vec![youtube("yt")]);
+    let mut b = Device { here: Here { plugins: vec![], ..phone() }, ..Device::new("b", vec![]) };
+    a.say();
+    b.hear(a.book.state());
+    assert_eq!(b.book.needed(&b.here).iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [PLUGIN]);
+    assert!(b.book.needed(&phone()).is_empty(), "installed, it is needed no more");
+    let mut web = Device { here: browser(), ..Device::new("w", vec![]) };
+    web.hear(a.book.state());
+    assert!(web.book.needed(&web.here).is_empty(), "a browser runs no plugins");
+    assert_eq!(web.names(), ["YT"], "it lists the profile, as unavailable");
+}
+
+#[test]
+fn a_device_that_cannot_play_a_profile_still_gets_its_sign_in_and_takes_none_away() {
+    let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
+    let mut a = Device { here: copied, ..Device::new("a", vec![youtube("yt")]) };
+    let mut web = Device { here: browser(), ..Device::new("w", vec![]) };
+    a.meet(&mut web);
+    assert_eq!(web.get("YT").api_key, "cookie", "paired devices are trusted alike");
+    assert_eq!(web.here.plays, Plays::Servers);
+    web.edit("YT", |s| s.name = "Renamed on the web".into());
+    let rename = web.say();
+    a.hear(rename);
+    assert_eq!(a.get("Renamed on the web").api_key, "cookie");
+}
+
+#[test]
+fn sync_off_keeps_the_profile_here_and_removes_it_elsewhere_if_asked() {
+    for elsewhere in [false, true] {
+        let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+        a.meet(&mut b);
+        assert!(a.book.synced("id-Home"));
+        let said = a.book.sync_off("id-Home", elsewhere, "a", 2_000);
+        a.edit("Home", |s| s.sync_off = true);
+        b.hear(said);
+        assert_eq!(a.names(), ["Home"]);
+        assert_eq!(b.servers.len(), usize::from(!elsewhere), "elsewhere: {elsewhere}");
+        // What b says about it no longer reaches a.
+        if !elsewhere {
+            b.edit("Home", |s| s.name = "Changed".into());
+            let change = b.say();
+            a.hear(change);
+        }
+        a.meet(&mut b);
+        assert_eq!(a.names(), ["Home"]);
+        assert!(!a.book.synced("id-Home"));
+    }
+}
+
+#[test]
+fn a_jam_guest_s_profile_never_syncs() {
+    let mut a = Device::new("a", vec![SavedServer { api_key: nori_remote::guest_key("k"), ..named("Jam", "https://music.example") }]);
+    assert!(a.say().is_empty());
+}
+
+#[test]
+fn a_group_names_its_members_by_each_device_s_own_ids() {
+    let group = SavedServer { id: "id-Both".into(), name: "Both".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["id-Home".into()], ..SavedServer::default() };
+    // The group is listed before its member, and b hears it before the member too.
+    let (mut a, mut b) = (Device::new("a", vec![group, named("Home", "https://home.example")]), Device::new("b", vec![]));
+    let first = a.say();
+    let home = a.sync_id("Home");
+    assert!(first.profiles.iter().any(|p| p.profile.get("members") == Some(&serde_json::json!([home]))), "a names the member by its sync identity: {first:?}");
+    let (groups, rest): (Vec<Shared>, Vec<Shared>) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
+    b.hear(Changes { profiles: groups, removed: Vec::new() });
+    b.hear(Changes { profiles: rest, removed: Vec::new() });
+    assert_eq!(b.get("Both").members, [b.get("Home").id.clone()]);
+    assert_ne!(b.get("Home").id, "id-Home");
+    assert!(b.say().is_empty(), "the group's members as b names them are the same group");
+    // Sync of the member turned off here only: the others keep the group whole.
+    a.book.sync_off("id-Home", false, "a", 2_000);
+    a.edit("Home", |s| s.sync_off = true);
+    a.edit("Both", |s| s.name = "Both of them".into());
+    let renamed = a.say();
+    b.hear(renamed);
+    assert_eq!((b.get("Both of them").members.clone(), b.names()), (vec![b.get("Home").id.clone()], vec!["Both of them", "Home"]));
+}
+
+#[test]
+fn a_removal_goes_back_over_a_later_change_it_set_aside() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let id = a.sync_id("Home");
+    for name in ["One", "Two", "Three"] {
+        b.servers[0].name = name.into();
+        b.say();
+    }
+    a.servers.clear();
+    a.say();
+    // What b holds, as a kept copy would: its change is newer by the clock, but did not know the removal.
+    a.hear(b.book.state());
+    let back = a.book.answer(&b.book.state(), true);
+    assert!(back.removed.iter().any(|m| m.id == id), "{back:?}");
+    b.hear(back);
+    assert!(b.servers.is_empty());
+}
+
+#[test]
+fn sync_on_again_after_removing_elsewhere_brings_the_profile_back() {
+    let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let said = a.book.sync_off("id-Home", true, "a", 2_000);
+    a.edit("Home", |s| s.sync_off = true);
+    b.hear(said);
+    assert!(b.servers.is_empty());
+    a.edit("Home", |s| s.sync_off = false);
+    let again = a.say();
+    b.hear(again);
+    assert_eq!(b.names(), ["Home"]);
+}

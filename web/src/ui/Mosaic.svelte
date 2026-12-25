@@ -1,12 +1,14 @@
 <script lang="ts">
   // Covers as one square filling the box it is in, as a mix's: four as a mosaic, fewer the first alone. A mix
   // card's art, and a cover's where the item has no picture of its own (a genre's, a decade's, a playlist's).
+  import { held, heldCover } from "../state/heldCover";
+
   let { covers }: { covers: string[] } = $props();
   const shown = $derived(covers.length >= 4 ? covers.slice(0, 4) : covers.slice(0, 1));
 </script>
 
 <span class="mosaic" class:four={shown.length === 4}>
-  {#each shown as c (c)}<img src={c} alt="" loading="lazy" decoding="async" />{/each}
+  {#each shown as c (c)}{#if held(c)}<img use:heldCover={c} alt="" decoding="async" />{:else}<img src={c} alt="" loading="lazy" decoding="async" onerror={(e) => ((e.currentTarget as HTMLImageElement).style.visibility = "hidden")} />{/if}{/each}
 </span>
 
 <style>

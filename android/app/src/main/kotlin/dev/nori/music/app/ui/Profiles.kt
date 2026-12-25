@@ -139,23 +139,25 @@ fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: (
                         line.forEach { icon ->
                             Box(Modifier.weight(1f), Alignment.Center) {
                                 if (icon == null) {
+                                    val choosing = say.choosePicture
                                     Box(
                                         Modifier.size(PICKED).clip(CircleShape).border(hairlineBorder(), CircleShape)
                                             .clickable {
                                                 vm.pictureFailedShown()
                                                 choose.launchPicker(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                                             }.testTag("choose-picture")
-                                            .clearAndSetSemantics { contentDescription = say.choosePicture; role = androidx.compose.ui.semantics.Role.Button },
+                                            .clearAndSetSemantics { contentDescription = choosing; role = androidx.compose.ui.semantics.Role.Button },
                                         Alignment.Center,
                                     ) { Icon(Iconoir.MediaImagePlus, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 } else {
                                     val chosen = icon == shown.icon
+                                    val named = say.profileIconName(icon, provider, shown.picture != null)
                                     val ring = if (chosen) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else hairlineBorder()
                                     Box(Modifier.size(PICKED)) {
                                         Box(
                                             Modifier.matchParentSize().clip(CircleShape).border(ring, CircleShape)
                                                 .clickable { if (!chosen) vm.setProfileIcon(shown, icon); close() }.testTag("profile-icon-${icon.name.lowercase()}")
-                                                .clearAndSetSemantics { contentDescription = say.profileIconName(icon, provider, shown.picture != null); selected = chosen; role = androidx.compose.ui.semantics.Role.RadioButton },
+                                                .clearAndSetSemantics { contentDescription = named; selected = chosen; role = androidx.compose.ui.semantics.Role.RadioButton },
                                             Alignment.Center,
                                         ) { ProfileMark(shown, label, PICKED - 10.dp, icon = icon) }
                                         if (icon == ProfileIcon.PICTURE) RemovePicture(Modifier.align(Alignment.TopEnd).offset(10.dp, (-10).dp)) {
@@ -180,9 +182,10 @@ fun ProfileIconPicker(vm: SettingsViewModel, profile: SavedServer?, onDismiss: (
 /** The × on the picture's corner: a small raised disc, its touch target the size of a finger. */
 @Composable
 private fun RemovePicture(modifier: Modifier, onClick: () -> Unit) {
+    val removing = say.removePicture
     Box(
         modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).testTag("remove-picture")
-            .clearAndSetSemantics { contentDescription = say.removePicture; role = androidx.compose.ui.semantics.Role.Button },
+            .clearAndSetSemantics { contentDescription = removing; role = androidx.compose.ui.semantics.Role.Button },
         Alignment.Center,
     ) {
         Box(Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).border(hairlineBorder(), CircleShape), Alignment.Center) {
@@ -201,9 +204,10 @@ fun ProfileButton(vm: SettingsViewModel, onManage: () -> Unit) {
     val profile = prefs.servers.firstOrNull { it.id == prefs.activeServerId } ?: return
     var open by remember { mutableStateOf(false) }
     val label = profileLabel(vm, profile)
+    val profiles = say.profiles
     Box(
         Modifier.padding(end = 8.dp).size(40.dp).remoteRing(CircleShape).clip(CircleShape).clickable { open = true }.testTag("profile-button")
-            .clearAndSetSemantics { contentDescription = say.profiles; role = androidx.compose.ui.semantics.Role.Button },
+            .clearAndSetSemantics { contentDescription = profiles; role = androidx.compose.ui.semantics.Role.Button },
         Alignment.Center,
     ) {
         ProfileMark(profile, label, 32.dp, Modifier.border(hairlineBorder(), CircleShape))
@@ -257,12 +261,14 @@ fun ProfileLine(
     // A profile whose plugin doesn't run here is dimmed and says so.
     val waits by vm.profileWaits.collectAsStateWithLifecycle()
     val wait = waits[profile.id]
+    val elsewhere by vm.librariesElsewhere.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val who = wait?.let(say::profileUnavailable) ?: detail ?: when (profile.kind) {
         ServerKind.Group -> dev.nori.music.ffi.settings.groupLine(prefs.servers, profile)?.let { ms ->
             ms.map { dev.nori.music.ffi.settings.memberLabel(ms, it).ifBlank { providerWords(vm, it.kind).name } }.joinToString(", ").ifEmpty { say.groupEmpty }
         }.orEmpty()
-        else -> profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
+        ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile.kind).noUser
+        else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile.kind).noUser }
     }
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(

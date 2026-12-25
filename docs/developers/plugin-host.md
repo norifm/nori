@@ -1,8 +1,11 @@
 # The plugin host
 
-`nori-plugins` installs and runs WebAssembly components on Android, desktop and terminal.
+`nori-plugins` installs and runs WebAssembly components on Android, desktop, terminal and iPhone. iOS runs
+no code compiled on the device, so the iPhone builds it with the `interpreted` feature: the same
+components, in Wasmtime's Pulley interpreter.
 The client provides the active profile's network transport, settings and a platform `Client`.
-The [web host](#the-web-host) has its own implementation. iPod doesn't load plugins.
+The [web host](#the-web-host) has its own implementation. The iPhone app runs plugins in
+Wasmtime's Pulley interpreter (`nori-plugins`'s `interpreted` feature).
 
 For an installation failure, follow the [validation and recovery steps](#how-a-plugin-is-installed).
 For a runtime failure, check the [worker's execution budget](#how-a-call-runs) and
@@ -18,15 +21,16 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 
 | Part | Where | What it owns |
 |---|---|---|
-| The API | `wit/` | The `nori:plugin` package: host interfaces, extension points, the `plugin` world |
+| The API | `wit/` | The `nori:plugin` package: host interfaces, extension points, the `plugin` and `current` worlds |
 | The SDK | `crates/plugin-sdk` | The WIT as Rust, the manifest's encoding, `plugin!`, the signing example |
 | The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
 | Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
+| A device's own equalizer | `crates/devices/src/onboard_eq` | Where the equalizer runs, the fit, the steps of a save and what every client shows |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
-| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth |
-| Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, receivers, the LAN |
+| Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
+| Android glue | `android/core/src/main/kotlin/dev/nori/music/plugins/` | `PluginHost.kt`, Bluetooth, USB, receivers, the LAN |
 | Casts in the engine | `crates/engine/src/cast.rs`, `cast/deep.rs` | The cast output card, the deep sink pump |
 | The web host | `web/src/plugins/` | Plugins in a browser, as JavaScript |
 
@@ -285,7 +289,12 @@ Every address for a private hostname must qualify.
 nori's own DLNA and Chromecast casters (`crates/plugins/src/casters`) use the same host as a
 plugin under the ids `nori.dlna` and `nori.chromecast`. Each runs native code on its own thread. It
 hears the output picker only while `castDevices` is on. It hears the player only while it casts.
-The DLNA caster stands aside while the `community.dlna` plugin is on, so a renderer is offered once.
+The `community.dlna` plugin, which the DLNA caster replaced, is turned off when nori starts: while it is
+on the caster stands aside, so a renderer is offered once.
+
+A renderer may take seconds to start a song, and until it says PLAYING it may refuse a seek or stop when
+told of the next song. The DLNA caster waits for PLAYING before it sends either, and takes a STOPPED
+before that as the renderer still starting for the first seconds.
 
 Their sound mode serves `/a/wav` as LMS-uPnP serves its continuous stream: chunked, with what was
 sent kept so a renderer that reopens it at an offset reads the same bytes. Renderers built on
@@ -403,6 +412,106 @@ after `set-noise`. Render the batteries, noise controls and plugin card from `Pl
 Retry unclaimed devices and broken channels over the next 30 seconds and on foregrounding.
 Limit consecutive channel recoveries to three.
 
+## USB HID
+
+A plugin sends HID reports only to the USB models its manifest's `usb` filters name. Each client hands
+the host its platform's USB as a `UsbHid` ([`usb.rs`](../../crates/plugins/src/usb.rs)), with
+`Plugins::use_usb`:
+
+- Android uses `UsbManager` (`PluginUsb.kt`). Android keeps a permission per device. nori shows its
+  prompt after an install and from **Allow USB access** on the plugin's page, never because a plugin asked.
+- Desktop and terminal use hidapi (`crates/host/src/usb.rs`), which needs no prompt.
+
+nori doesn't watch for USB devices. It lists them when a plugin calls `connected` or `open`, and when a
+plugin's page opens on Android. With no plugin declaring a filter, the platform's USB is never asked.
+
+A wrong report can reset or hang a device, and a plugin is someone else's code. This is what the host
+enforces, whatever the plugin does:
+
+| Rule | Where |
+| --- | --- |
+| Only an attached device of a model in the manifest, on the HID interface it names | `Bus::open` |
+| Never a keyboard, mouse or security key. On Android and Linux, only a device with an audio interface. macOS and Windows don't say. | `UsbHid::open` |
+| Only reports that start as one of the filter's `reads`. The host logs and refuses any other. | `Bus::send` |
+| A report that changes the device, its filter's `writes` and `stores`, only in its step of [a save the listener confirmed](#a-devices-own-equalizer) | `Bus::send`, `Session::step` |
+| One device open at a time over every plugin, closed when the call that opened it ends | `Bus::let_go`, from `worker::attempt` |
+| At least 5 ms between reports, at most 1,024 bytes each and at most 1 s waiting for a reply | `Bus::send`, `Bus::receive` |
+| Turning off, updating or removing the plugin closes its device before the switch returns | `Plugins::stop` |
+
+A report belongs to one list only: installation fails when one could start as two of `reads`, `writes` and
+`stores`. The host can't tell what a report does. It trusts the manifest that a report listed under `reads`
+changes nothing, so review those against the device's protocol. A device can also misbehave on a harmless
+report.
+
+### Let a Linux user open a DAC
+
+Linux gives `/dev/hidraw*` to root. Add a udev rule for the DAC, with the DAC's vendor ID in place of `1209`, then plug it in again.
+
+```sh
+echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", TAG+="uaccess"' |
+  sudo tee /etc/udev/rules.d/70-nori-dac.rules
+sudo udevadm control --reload
+```
+
+The rule works once `getfacl /dev/hidraw*` lists your user for the DAC's node. The Flatpak build has no
+access to HID devices. Its only permission for them is `--device=all`, which opens every device.
+
+### Try a plugin without the device
+
+Build the desktop or terminal app with `--features fake-usb`. It then speaks to a program that simulates the
+device instead of the computer's USB, and takes the output you name for the one playing:
+
+```sh
+NORI_FAKE_USB=127.0.0.1:7070 NORI_FAKE_OUTPUT="USB: Example DAC" cargo run -p nori-cli --features fake-usb
+```
+
+`nori_plugins::testing::SocketUsb` documents the lines the program answers. The feature is off in releases.
+
+## A device's own equalizer
+
+A DAC or headphones can store an equalizer that plays whatever the source. A plugin extending `onboard-eq`
+speaks for such a device. It says which outputs it is, what it can hold and how its curve is read and stored.
+[`onboard_eq`](../../crates/devices/src/onboard_eq.rs) does the rest for every client:
+
+- `Plugins::onboard_eq` makes the one controller. The client tells it the playing output (`route`), draws the
+  `OnboardView` it hands back and passes on taps.
+- A plugin is known to speak for an output by the `equalizers` in its manifest. Its code starts once such an
+  output plays. With no such plugin, nothing shows and no device is asked.
+- While the equalizer runs on the device, `Layer::onboard_eq` leaves nori's own out of the engine's settings.
+  Other effects stay. A cast has nori's equalizer, as the device isn't playing.
+- The choice is kept per output with the plugin it was made with. It comes back with that plugin alone.
+- The device is read when it starts playing and when the equalizer opens. Nothing polls it.
+
+A save runs these steps in one session, which holds the device open:
+
+| Step | What nori does |
+| --- | --- |
+| Preview | Fits nori's curve within the device's limits, has the plugin round it (`rounded`) and shows the error. Nothing is sent. |
+| Confirm | Only the listener's confirmation starts a save. |
+| `read` | Stops if the device, its curve or its slot is another than the one previewed. |
+| `write` | Lets through the filter's `writes`, at most 64 reports. |
+| `read` | Stops unless every value and the slot read back as previewed. |
+| `store` | Lets through one report of the filter's `stores`. |
+| `read` | Says **Saved** only when the plugin reported success and the curve reads back the same. |
+
+Leaving the output, turning the plugin off or removing it ends the session before its next report. nori's own
+equalizer is back at once. A device whose `saving` says `restarts` may leave the bus as it stores. nori waits up
+to 15 s for it, plays on with its own equalizer meanwhile, and sends it nothing but reads afterwards.
+
+### What a plugin can still get wrong
+
+- **The read back is the plugin's.** nori compares what the plugin says before and after. A plugin that decodes
+  a reply wrongly in the same way both times passes the check.
+- **A listed write is a write.** A filter's `writes` can name a report that resets the device. nori limits when
+  and how many are sent, not what they do. Name the narrowest start the protocol allows.
+- **An update can add writes.** nori lists them on the plugin's page, and still asks before each save.
+- **Stored or only played.** A read can't tell the device's memory from its flash. nori takes the plugin's word
+  that the device acknowledged the store.
+- **Bluetooth isn't gated.** Over RFCOMM and GATT nori orders and checks the same steps, but it can't hold back
+  what the plugin sends.
+- **Other programs.** Another app or a button on the device can change it between two steps. The reads before and
+  after a store narrow that window without closing it.
+
 <a id="safe-mode-and-the-switch-over-every-plugin"></a>
 
 ## Diagnose a disabled plugin
@@ -482,15 +591,19 @@ requires a local file and Playlists hides Spotify import. The worker uses
 
 ## Where to change things
 
-- **A new host interface or call.** Add it to `wit/host.wit` or `wit/net.wit` and to the `plugin`
-  world, link it in `runtime::linker` and `runtime::LINKED`, and implement it on `Host`. Add it to
+- **A new host interface or call.** Add it to `wit/host.wit` or `wit/net.wit` and to the `plugin` and
+  `current` worlds. Link it in `runtime::linker` and `runtime::LINKED`, and implement it on `Host`. Add it to
   `WEB_IMPORTS` in `crates/plugin-index` if the web host answers it. Update the fingerprint in
   `tests/api.rs`. The API version stays.
-- **A changed record, function or export, or a new extension point.** This is a new API. Raise `API` in
+- **A new extension point.** Add its interface to `wit/plugin.wit` and to the end of the `current`
+  world's exports, not to `plugin`. Add it at the end of `POINTS`, whose order is the manifest's bits,
+  and of `POINTS` in nori-plugins' `tools/pack.py`. Look it up in `runtime::Exports`. The API and the
+  package version stay. The WASI stubs match imports by exact name, so a new package version would
+  stop every plugin built before.
+- **A changed record, function or export.** This is a new API. Raise `API` in
   `crates/plugin-index/src/section.rs` and in the SDK's `manifest.rs`. Raise the package version in
-  `wit/` and in the export names in the SDK's `build.rs` and the host's `stage.rs`. A new point also goes
-  at the end of `POINTS`, whose order is the manifest's bits, and of `POINTS` in nori-plugins'
-  `tools/pack.py`. Then release every plugin for the new API.
+  `wit/` and in the export names in the SDK's `build.rs` and the host's `stage.rs` and `runtime.rs`.
+  Then release every plugin for the new API.
 - **A new row kind.** Add it at the end of `RowKind` in the SDK, in `crates/plugins/src/manifest.rs`
   and in `ROW_KINDS`, then draw it in every client that runs plugins.
 - **A host call an older nori lacks.** `section::runs` accepts only the current API, so every plugin

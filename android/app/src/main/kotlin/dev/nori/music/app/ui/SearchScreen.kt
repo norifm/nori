@@ -1,11 +1,13 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +24,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -119,8 +120,13 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
                 }
                 if (browse.decades.isNotEmpty()) item(key = "decades") {
                     SectionTitle(say.decades, onMore = { nav.librarySection(dev.nori.music.ffi.settings.LibrarySection.DECADES) })
-                    LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(browse.decades, key = { it.start.toInt() }) { d -> Chip(remember(d.start, say) { say.decade(d.start.toInt()) }, selected = true, outlined = true) { nav.decade(d.start.toInt()) } }
+                    LazyRow(Modifier.remoteRestores().bleedsToEdges(), contentPadding = edgePadding(horizontal = Space.gutter)) {
+                        itemsIndexed(browse.decades, key = { _, d -> d.start.toInt() }) { index, d ->
+                            DecadeStop(
+                                remember(d.start, say) { say.decade(d.start.toInt()) },
+                                last = index == browse.decades.lastIndex,
+                            ) { nav.decade(d.start.toInt()) }
+                        }
                     }
                 }
             }
@@ -163,7 +169,9 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     }
     val list = rememberLazyListState()
     val found = rememberSealed(r.songs, actions)
-    LaunchedEffect(page.query) { list.requestScrollToItem(0) }
+    // Only for a new search: a page come back to keeps its place.
+    var shownFor by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(page.query) }
+    LaunchedEffect(page.query) { if (page.query != shownFor) { shownFor = page.query; list.requestScrollToItem(0) } }
     if (picked == SearchKind.SONGS) NearEnd(list, vm::more)
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {
@@ -388,6 +396,39 @@ internal fun GenreCard(name: String, songCount: UInt, cover: String?, onClick: (
                 Text(remember(songCount, say) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }
         }
+    }
+}
+
+/** A decade stop on Search's horizontal timeline axis: Literata year above a hairline and crossing tick. */
+@Composable
+private fun DecadeStop(name: String, last: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val axis = scheme.outlineVariant
+    val tick = if (pressed) scheme.primary else scheme.onSurface.copy(alpha = 0.45f)
+    Column(
+        Modifier
+            .remoteRing(CardShape)
+            .focusShown(press, scheme.onSurface)
+            .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .drawWithContent {
+                drawContent()
+                val lineY = size.height - 6.dp.toPx()
+                val hair = HAIRLINE.toPx()
+                drawLine(axis, androidx.compose.ui.geometry.Offset(0f, lineY), androidx.compose.ui.geometry.Offset(size.width, lineY), hair)
+                val tickW = if (pressed) 2.dp.toPx() else 1.dp.toPx()
+                val halfTick = 3.5.dp.toPx()
+                drawLine(tick, androidx.compose.ui.geometry.Offset(tickW / 2f, lineY - halfTick), androidx.compose.ui.geometry.Offset(tickW / 2f, lineY + halfTick), tickW)
+            }
+            .padding(top = 4.dp, end = if (last) 0.dp else 28.dp, bottom = 14.dp),
+    ) {
+        Text(
+            name,
+            style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+            color = if (pressed) scheme.primary else scheme.onSurface,
+            maxLines = 1,
+        )
     }
 }
 

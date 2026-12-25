@@ -1683,7 +1683,7 @@ impl ByteSource for Station {
         Err("a live stream is opened live".into())
     }
 
-    fn open_live(&self, _: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, _: &str, _: &nori_engine::Cancel) -> Result<(Body, Option<usize>), String> {
         let mut header = wav(44_100, 16, &[]);
         // Endless: the largest WAV length.
         header[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1708,6 +1708,7 @@ impl Library for Radio {
 
 #[test]
 fn stream_titles() {
+    let on = |title: &str, picture: Option<&str>| nori_engine::source::Announced { title: title.into(), picture: picture.map(String::from) };
     let queue = SharedQueue::default();
     queue.0.lock().set(vec![ItemKey::own("radio:1")], Some(0), false, 0);
     let card = Card::new();
@@ -1729,16 +1730,22 @@ fn stream_titles() {
         assert_eq!(*v, want, "sample {k}");
     }
     // Said once playback reaches it.
-    time.until(Duration::from_secs(400), || events.lock().contains(&Event::Title("Artist - Song".into())));
-    assert!(events.lock().contains(&Event::Title("Artist - Song".into())), "{:?}", events.lock());
+    time.until(Duration::from_secs(400), || events.lock().contains(&Event::Title(on("Artist - Song", None))));
+    assert!(events.lock().contains(&Event::Title(on("Artist - Song", None))), "{:?}", events.lock());
+    assert_eq!(engine.status_with(|s| s.announced.clone()), Some(on("Artist - Song", None)), "a client opened later reads it too");
     assert_eq!(engine.status().state, State::Playing, "it goes on");
     engine.stop();
 
-    // Stream title parsing.
-    assert_eq!(nori_engine::source::stream_title(b"StreamTitle='Muse - Uprising';StreamUrl='';\0\0"), Some("Muse - Uprising".into()));
-    assert_eq!(nori_engine::source::stream_title(b"StreamTitle='';\0"), None);
-    assert_eq!(nori_engine::source::stream_title(b"StreamTitle='Sigur R\xf3s - Hopp\xedpolla';"), Some("Sigur Rós - Hoppípolla".into()), "Latin-1");
-    assert_eq!(nori_engine::source::stream_title(b"StreamTitle='Guns N' Roses - Patience';"), Some("Guns N' Roses - Patience".into()));
+    // What a block announces.
+    let said = nori_engine::source::announced;
+    assert_eq!(said(b"StreamTitle='Muse - Uprising';StreamUrl='';\0\0"), Some(on("Muse - Uprising", None)));
+    assert_eq!(said(b"StreamTitle='';\0"), None);
+    assert_eq!(said(b"StreamTitle='Sigur R\xf3s - Hopp\xedpolla';"), Some(on("Sigur R\u{f3}s - Hopp\u{ed}polla", None)), "Latin-1");
+    assert_eq!(said(b"StreamTitle='Guns N' Roses - Patience';"), Some(on("Guns N' Roses - Patience", None)));
+    // As Radio Paradise and KEXP send it.
+    assert_eq!(said(b"StreamTitle='A - B';StreamUrl='http://img.example/covers/l/17588.jpg';"), Some(on("A - B", Some("http://img.example/covers/l/17588.jpg"))));
+    assert_eq!(said(b"StreamTitle='A - B';StreamUrl='B';"), Some(on("A - B", None)), "no address");
+    assert_eq!(said(b"StreamTitle='A - B';StreamUrl='https://radio.example/now';"), Some(on("A - B", None)), "a page");
 }
 
 // ---- the offline bridge ----

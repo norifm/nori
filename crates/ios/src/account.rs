@@ -35,6 +35,11 @@ pub const LOGIN_IO: i32 = 18;
 /// again.
 pub const LOGIN_KEPT: i32 = 21;
 pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
+pub const ERROR_PLAYLIST_CHANGED: i32 = 22;
+pub const ERROR_LIBRARY_UNCONFIRMED: i32 = 23;
+
+/// What this device's forms ask: an iPhone tells a metered network from others.
+const PLATFORM: Platform = Platform::Phone;
 
 fn owned(s: &str) -> CString {
     CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
@@ -62,13 +67,14 @@ fn address(raw: &str) -> String {
     }
 }
 
-pub(crate) fn opened(dir: &Path) -> Result<(std::sync::Arc<Settings>, StoredPrefs), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let settings = Settings::new();
-    let prefs = settings
-        .open(&nori_host::db_path(dir))
-        .map_err(|e| e.to_string())?;
-    Ok((settings, prefs))
+/// The app's settings (`crate::app`).
+fn settings(dir: &Path) -> Result<std::sync::Arc<Settings>, String> {
+    crate::app::app(dir).map(|app| app.settings.clone()).map_err(String::from)
+}
+
+/// A copy of the app's settings.
+fn prefs(dir: &Path) -> Result<StoredPrefs, String> {
+    settings(dir).map(|s| s.current().unwrap_or_default())
 }
 
 /// A profile's name, otherwise its user, otherwise its address; empty for none of them (the app then
@@ -83,18 +89,9 @@ pub(crate) fn label(s: &SavedServer) -> String {
 
 /// The active server's label and kind; None when none are saved.
 pub(crate) fn active(dir: &Path) -> Result<Option<(String, ServerKind)>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let server = prefs.active_server().or_else(|| prefs.servers.first());
     Ok(server.map(|s| (label(s), s.kind.clone())))
-}
-
-/// The settings to change the saved list through: the open session's when one is open, as the session
-/// writes the list back from its own copy (an account's name).
-fn live_settings(dir: &Path) -> Result<std::sync::Arc<Settings>, String> {
-    match crate::session::with_session(|s| s.core.session.settings.clone()).filter(|s| s.current().is_some()) {
-        Some(live) => Ok(live),
-        None => opened(dir).map(|(settings, _)| settings),
-    }
 }
 
 /// What `member` is called among `members`, its group's (the core's `member_label`); else as [`label`]
@@ -103,27 +100,34 @@ pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> Str
     Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| label(member))
 }
 
-/// A row's circle, 36 pt at the iPod's 2x: the size a server's account picture is asked at.
+/// A row's circle, 36 pt at 2x: the size a server's account picture is asked at.
 const MARK_PX: u32 = 72;
 
 /// The profiles page's rows, top to bottom (`profile_rows`): each group a folder, its members under it, as
-/// `{id, label, name, url, active, kind, waits, icon, letter, picture, own, drops, group}`; `name` as it was
-/// given (empty for none), `url` a group's members' names (empty when they are its name, `group_line`), a
+/// `{id, label, name, url, active, kind, waits, wait, listed, noUser, wifiOnly, alt, icon, letter, picture, own, drops, group, syncOff}`; `name` as it
+/// was given (empty for none), `url` a group's members' names (empty when they are its name, `group_line`), a
 /// member's line among its group's (`member_under`), `icon` as the settings store it, `letter` what its circle
 /// shows for the letter, `picture` the cover address its circle shows instead (`covers::profile_picture`),
 /// null for none, `own` whether it keeps a picture the user picked. `drops` what dropping it on another row
 /// does (`profile_drop`), by that row's id: `into` its group, or `group` the two. A member's `group` is the
-/// group it is under, empty for none, and its `label` what it is called there (`member_label`).
+/// group it is under, empty for none, and its `label` what it is called there (`member_label`). `syncOff`
+/// that Sync this profile is off. `members` are a group's `[label, kind]`, an empty label for one to be called after
+/// its provider, null when they are its name and for any other row. `guest` marks a joined jam's. `elsewhere` marks a local library held by another device. `wait` is what a waiting one waits for (`ProfileWait`), null for one that opens. `listed`: it stands
+/// on its own or is a group, not a group's member (`profiles_listed`). `noUser` that no one signs in to a member, whose line says so.
+/// `alt` that it has a second address.
 pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let find = |id: &str| prefs.servers.iter().find(|s| s.id == id);
     let rows = nori_core::settings::profile_rows(&prefs.servers, &[]);
+    let listed = nori_core::settings::profiles_listed(prefs.servers.clone());
+    let elsewhere = crate::sync::syncing().map(|s| s.libraries_elsewhere()).unwrap_or_default();
     Ok(rows
         .iter()
         .filter_map(|r| {
             let s = find(&r.id)?;
-            // A plugin's profile never opens here: the iPod runs none.
-            let waits = crate::kinds().waits(s.clone()).is_some();
+            // What a plugin's profile waits for, null once the plugin runs.
+            let wait = crate::kinds().waits(s.clone());
+            let mut no_user = false;
             let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
             let picture = nori_core::covers::profile_picture(dir.to_string_lossy().into(), s.clone(), MARK_PX);
             let drops: serde_json::Map<String, serde_json::Value> = rows
@@ -135,10 +139,15 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
                 .collect();
             let group = r.group.as_deref().and_then(find);
             let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
+            let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id()])).collect::<Vec<_>>());
             let (called, url) = match &members {
                 Some(members) => {
                     let under = match nori_core::settings::member_under(members.clone(), s.clone()) {
                         nori_core::settings::MemberUnder::Text { text } => text,
+                        nori_core::settings::MemberUnder::NoUser => {
+                            no_user = true;
+                            String::new()
+                        }
                         _ => String::new(),
                     };
                     (member_label(members, s), under)
@@ -147,15 +156,15 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
                 None => (label(s), s.url.clone()),
             };
             Some(serde_json::json!({ "id": s.id, "label": called, "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
-                "waits": waits, "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "hidesSources": s.hides_sources }))
+                "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
+                "group": r.group.clone().unwrap_or_default(), "user": s.user, "hidesSources": s.hides_sources, "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
         })
         .collect())
 }
 
 /// A new group called `name`, no members yet; its id.
 pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let id = nori_host::group_made(&settings, name);
     settings.writer.flush();
     Ok(id)
@@ -163,7 +172,7 @@ pub(crate) fn group_made(dir: &Path, name: &str) -> Result<String, String> {
 
 /// Group `id`'s items showing the member each comes from, or not.
 pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::sources_shown(&settings, id, on);
     settings.writer.flush();
     Ok(())
@@ -171,7 +180,7 @@ pub(crate) fn sources_shown(dir: &Path, id: &str, on: bool) -> Result<(), String
 
 /// Saved server `id`'s circle shows `icon`; an unknown id changes nothing.
 pub(crate) fn set_icon(dir: &Path, id: &str, icon: ProfileIcon) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::profile_icon_set(&settings, id, icon);
     settings.writer.flush();
     Ok(())
@@ -180,7 +189,7 @@ pub(crate) fn set_icon(dir: &Path, id: &str, icon: ProfileIcon) -> Result<(), St
 /// Saved profile `id` showing the picture in the file at `from` on its circle, made square and kept beside
 /// the settings (`nori_covers::profile_picture_file_kept`).
 pub(crate) fn picture_picked(dir: &Path, id: &str, from: &Path) -> Result<(), nori_covers::PictureError> {
-    let settings = live_settings(dir).map_err(|_| nori_covers::PictureError::NotKept)?;
+    let settings = settings(dir).map_err(|_| nori_covers::PictureError::NotKept)?;
     let name = nori_covers::profile_picture_file_kept(dir, id, from)?;
     nori_host::profile_picture_shown(&settings, id, name);
     settings.writer.flush();
@@ -190,7 +199,7 @@ pub(crate) fn picture_picked(dir: &Path, id: &str, from: &Path) -> Result<(), no
 /// Saved profiles `onto` and `id`, in no group, as a new group called `name` in `onto`'s place
 /// (`nori_host::profiles_grouped`); whether the profile open must open again.
 pub(crate) fn grouped(dir: &Path, onto: &str, id: &str, name: &str) -> Result<bool, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let remade = nori_host::profiles_grouped(&settings, onto, id, name);
     settings.writer.flush();
     Ok(remade)
@@ -214,17 +223,21 @@ fn place_row(servers: &[SavedServer], id: &str, to: &ProfilePlace) -> serde_json
 
 /// Where saved profile `id`'s Move to group offers to put it (`profile_places`), as [`place_row`]s.
 pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     Ok(nori_core::providers::profile_places(prefs.servers.clone(), id.to_string()).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
 }
 
 /// Where saved profile `id`, held on the page with folders `folded` shut, is let go with `above` of the
-/// other rows over it, `under` once under the whole list (`profile_slot`), as a [`place_row`]; None where
-/// it stays.
+/// other rows over it, `under` once under the whole list (`profile_slot`), as a [`place_row`] with `at`, how
+/// many of the other rows are over it there; None where it stays.
 pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: bool) -> Result<Option<serde_json::Value>, String> {
-    let (_, prefs) = opened(dir)?;
+    let prefs = prefs(dir)?;
     let to = nori_core::providers::profile_slot(prefs.servers.clone(), folded.to_vec(), id.to_string(), above, under);
-    Ok(to.map(|s| place_row(&prefs.servers, id, &s.to)))
+    Ok(to.map(|s| {
+        let mut row = place_row(&prefs.servers, id, &s.to);
+        row["at"] = s.at.into();
+        row
+    }))
 }
 
 /// Saved profile `id` moved into group `group` (empty for none), in front of `before` (empty for the end),
@@ -233,7 +246,7 @@ pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: b
 /// use is taken in place.
 pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[String]) -> Result<bool, String> {
     use nori_core::settings::InUseAfter;
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     let before = (!before.is_empty()).then(|| before.to_string());
     let to = match group.is_empty() {
         true => ProfilePlace::Alone { before },
@@ -251,7 +264,7 @@ pub(crate) fn place(dir: &Path, id: &str, group: &str, before: &str, agreed: &[S
 
 /// Saved server `id` renamed; blank, it is called after its provider again. An unknown id changes nothing.
 pub(crate) fn rename(dir: &Path, id: &str, name: &str) -> Result<(), String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     nori_host::profile_renamed(&settings, id, name);
     settings.writer.flush();
     Ok(())
@@ -259,7 +272,7 @@ pub(crate) fn rename(dir: &Path, id: &str, name: &str) -> Result<(), String> {
 
 /// Makes saved server `id` the active one. False when no server has that id.
 pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
-    let (settings, _) = opened(dir)?;
+    let settings = settings(dir)?;
     let picked = nori_host::profile_picked(&settings, id).is_some();
     settings.writer.flush();
     Ok(picked)
@@ -269,7 +282,7 @@ pub(crate) fn pick(dir: &Path, id: &str) -> Result<bool, String> {
 /// first one left becomes active if it was. Whether the server in use opens again: another is in use now,
 /// or the group in use lost a member (`settings::in_use_remade`).
 pub(crate) fn remove(dir: &Path, id: &str) -> Result<bool, String> {
-    let settings = live_settings(dir)?;
+    let settings = settings(dir)?;
     // Forgotten only once the removal is written.
     let Some(changed) = settings.profile_remove(id.to_string()).map_err(|e| e.to_string())? else { return Ok(false) };
     forget(dir, id, settings);
@@ -307,6 +320,8 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
         NetError::Api { code: 40, .. } => (LOGIN_PASSWORD, None),
         NetError::Api { code: 50, .. } => (LOGIN_FORBIDDEN, None),
         NetError::PlaylistReadOnly => (ERROR_PLAYLIST_READ_ONLY, None),
+        NetError::PlaylistChanged => (ERROR_PLAYLIST_CHANGED, None),
+        NetError::LibraryUnconfirmed => (ERROR_LIBRARY_UNCONFIRMED, None),
         NetError::Api { reason, .. } => (LOGIN_OTHER, Some(reason)),
         NetError::Parse { .. } => (LOGIN_NOT_SUBSONIC, None),
         NetError::Db { reason } => (LOGIN_DATABASE, Some(reason)),
@@ -332,16 +347,21 @@ pub(crate) struct Form {
     pub headers: String,
     pub legacy_auth: bool,
     pub self_signed: bool,
+    pub wifi_only: bool,
     pub client_cert: String,
     pub client_cert_password: String,
     pub proxy: String,
     pub proxy_user: String,
     pub proxy_password: String,
+    pub own_address: bool,
+    pub sync_off: bool,
+    /// The form of a profile saved already, which is renamed from its menu.
+    pub saved: bool,
 }
 
 impl Form {
     /// The app's JSON `{id, kind, url, user, password, name, alt, key, headers, legacyAuth, selfSigned,
-    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword}`, the switches booleans;
+    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress, syncOff, saved}`, the switches booleans;
     /// a missing field is empty or off, and an unknown `kind` a server's.
     fn parse(json: &str) -> Form {
         let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -352,6 +372,7 @@ impl Form {
             headers: field("headers"),
             legacy_auth: v["legacyAuth"].as_bool().unwrap_or_default(),
             self_signed: v["selfSigned"].as_bool().unwrap_or_default(),
+            wifi_only: v["wifiOnly"].as_bool().unwrap_or_default(),
             client_cert: field("clientCert"),
             client_cert_password: field("clientCertPassword"),
             url: field("url"),
@@ -363,19 +384,22 @@ impl Form {
             proxy: field("proxy"),
             proxy_user: field("proxyUser"),
             proxy_password: field("proxyPassword"),
+            own_address: v["ownAddress"].as_bool().unwrap_or_default(),
+            sync_off: v["syncOff"].as_bool().unwrap_or_default(),
+            saved: v["saved"].as_bool().unwrap_or_default(),
         }
     }
 }
 
 /// Saved profile `id` as the login JSON has it ([`Form::parse`]), for its Edit; None for one not saved.
 fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String> {
-    let prefs = live_settings(dir)?.current().unwrap_or_default();
+    let prefs = settings(dir)?.current().unwrap_or_default();
     let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return Ok(None) };
     let login = p.proxy.as_ref().and_then(|x| x.login.clone()).unwrap_or_default();
     Ok(Some(serde_json::json!({
         "id": p.id, "kind": p.kind.id(), "url": p.url, "user": p.user, "password": p.password, "name": p.name,
         "alt": p.alt_url, "key": p.api_key, "headers": nori_core::settings::server_headers_text(p.headers.clone()),
-        "legacyAuth": p.legacy_auth, "selfSigned": p.allow_self_signed, "clientCert": p.client_cert,
+        "legacyAuth": p.legacy_auth, "selfSigned": p.allow_self_signed, "wifiOnly": p.wifi_only, "clientCert": p.client_cert,
         "clientCertPassword": p.client_cert_password, "proxy": proxy_address(p.proxy.clone()),
         "proxyUser": login.user, "proxyPassword": login.password,
     })))
@@ -408,6 +432,7 @@ fn typed(form: &Form) -> Result<SavedServer, ProxyError> {
         api_key: form.key.trim().to_string(),
         legacy_auth: form.legacy_auth,
         allow_self_signed: form.self_signed,
+        wifi_only: form.wifi_only,
         client_cert: form.client_cert.clone(),
         client_cert_password: form.client_cert_password.clone(),
         proxy: proxy_from_form(form.proxy.trim().to_string(), form.proxy_user.trim().to_string(), form.proxy_password.clone())?,
@@ -416,15 +441,15 @@ fn typed(form: &Form) -> Result<SavedServer, ProxyError> {
     Ok(nori_core::settings::server_from_form(typed, form.headers.clone()))
 }
 
-/// The profile `form` asks for, of the fields its kind shows on the iPod; else the `LOGIN_*` code for why
+/// The profile `form` asks for, of the fields its kind shows on the iPhone; else the `LOGIN_*` code for why
 /// the form cannot be sent yet (a server's lacks an address, or both a user and an API key; its proxy is
 /// not one).
 fn draft(form: &Form) -> Result<SavedServer, i32> {
     let info = info(form).ok_or(LOGIN_INCOMPLETE)?;
     let typed = typed(form).map_err(|_| LOGIN_PROXY)?;
     let id = if form.id.is_empty() { nori_core::settings::new_server_id() } else { form.id.clone() };
-    let base = SavedServer { id, kind: form.kind.clone(), ..SavedServer::default() };
-    let profile = form_taken(base, &typed, &form_fields(&info, Platform::Ipod, &typed, true));
+    let base = SavedServer { id, kind: form.kind.clone(), own_address: form.own_address, sync_off: form.sync_off, ..SavedServer::default() };
+    let profile = form_taken(base, &typed, &form_fields(&info, PLATFORM, &typed, true));
     crate::kinds().server_ready(profile.clone()).then_some(profile).ok_or(LOGIN_INCOMPLETE)
 }
 
@@ -481,7 +506,7 @@ pub unsafe extern "C" fn nori_ios_form_fields(form: *const c_char) -> *mut c_cha
     nori_core::door::door(|| {
         let form = Form::parse(&text(form));
         let typed = typed(&form).unwrap_or_else(|_| SavedServer { kind: form.kind.clone(), api_key: form.key.trim().to_string(), ..SavedServer::default() });
-        let fields = info(&form).map(|i| form_fields(&i, Platform::Ipod, &typed, true)).unwrap_or_default();
+        let fields = info(&form).map(|i| form_fields(&i, PLATFORM, &typed, !form.saved)).unwrap_or_default();
         let rows: Vec<serde_json::Value> = form_sections(&fields)
             .into_iter()
             .flat_map(|s| s.fields.into_iter().map(move |f| serde_json::json!({ "what": field_key(f), "advanced": s.advanced, "group": group_key(s.group) })))
@@ -565,7 +590,7 @@ pub unsafe extern "C" fn nori_ios_welcome_free(flow: *mut WelcomeFlow) {
 }
 
 /// The welcome takes `event` (`WELCOME_*`; `kind` the kind toggled or added, as the settings store it) and
-/// answers what the app does next. The iPod offers no plugins, so nothing is ever to install.
+/// answers what the app does next.
 ///
 /// # Safety
 /// `flow` came from [`nori_ios_welcome_new`]; `kind` is NUL-terminated UTF-8, or NULL.
@@ -589,8 +614,8 @@ pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32,
     })
 }
 
-/// The welcome as JSON to free: `{picked: [kind], one}`, the kinds picked as the settings store them, and
-/// `one` the kind whose form shows now, or null.
+/// The welcome as JSON to free: `{picked: [kind], one, added: [kind]}`, the kinds picked as the settings store
+/// them, `one` the kind whose form shows now, or null, and those a profile was added for.
 ///
 /// # Safety
 /// `flow` came from [`nori_ios_welcome_new`].
@@ -600,7 +625,7 @@ pub unsafe extern "C" fn nori_ios_welcome(flow: *const WelcomeFlow) -> *mut c_ch
         // SAFETY: the caller's.
         let flow = unsafe { &*flow };
         let picked: Vec<String> = flow.picked.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect();
-        owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()) }).to_string()).into_raw()
+        owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()), "added": flow.added.iter().map(ServerKind::id).collect::<Vec<_>>() }).to_string()).into_raw()
     })
 }
 
@@ -649,7 +674,7 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
         Ok(draft) => draft,
         Err(code) => return (code, None),
     };
-    let settings = match live_settings(dir) {
+    let settings = match settings(dir) {
         Ok(v) => v,
         Err(e) => return (LOGIN_DATABASE, Some(e)),
     };
@@ -696,8 +721,8 @@ pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        // The open session's settings: a repair its core asked for may be kept there alone ([`live_settings`]).
-        match live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
+        // The app's settings, the session's too: a repair its core asked for may be kept there alone.
+        match settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
             Some(repair) => owned(&serde_json::to_string(&repair).expect("plain data")).into_raw(),
             None => std::ptr::null_mut(),
         }
@@ -712,10 +737,23 @@ pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char
 pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
     nori_core::door::door(|| {
         let dir = text(data_dir);
-        if let Some(settings) = live_settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
+        if let Some(settings) = settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()) {
             settings.repair_said();
             settings.writer.flush();
         }
+    })
+}
+
+/// 1 when saving `form` gives a synced profile an address the other devices do not have: the app asks who
+/// uses it, and sends the answer as the form's `ownAddress`, true for this iPhone only.
+///
+/// # Safety
+/// `form` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_address_asked(form: *const c_char) -> i32 {
+    nori_core::door::door_or(0, || {
+        let form = Form::parse(&text(form));
+        i32::from(draft(&form).is_ok_and(crate::sync::asks_address))
     })
 }
 
@@ -878,7 +916,7 @@ pub unsafe extern "C" fn nori_ios_profile_places(data_dir: *const c_char, id: *c
 
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids, one per line), is let
 /// go with `above` of the other rows over it, `under` (1) once under the whole list, as JSON to free:
-/// `{group, before, label, empties, emptied}` ([`slot`]). NULL where it stays, or for an unreadable path.
+/// `{group, before, label, empties, emptied, at}` ([`slot`]). NULL where it stays, or for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
@@ -923,6 +961,25 @@ pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
     })
 }
 
+/// Sync this profile on (1) or off for saved server `id`; off with `elsewhere` 1, the other devices remove it
+/// too.
+///
+/// # Safety
+/// Both are NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_profile_sync(data_dir: *const c_char, id: *const c_char, on: i32, elsewhere: i32) {
+    nori_core::door::door(|| {
+        let id = text(id);
+        if on == 0 {
+            crate::sync::sync_off(&id, elsewhere != 0);
+        }
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
+            nori_host::profile_look(&settings, &id, |p| p.sync_off = on == 0);
+            settings.writer.flush();
+        }
+    })
+}
+
 /// Forgets saved server `id`, and its rows and downloads. 1 when the server in use opens again
 /// (nori_ios_reopen): another is in use now, or the group in use lost it as a member; -1 when the removal
 /// couldn't be saved (nothing changed).
@@ -948,7 +1005,7 @@ pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *co
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
     nori_core::door::door(|| {
-        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
+        let Ok(settings) = settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
         let id = text(id);
         let accounts = settings.prefs(|p| p.servers.iter().find(|s| s.id == id).map(|s| s.scrobblers.clone()).unwrap_or_default());
         let rows: Vec<serde_json::Value> = accounts
@@ -967,7 +1024,7 @@ pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *const c_char) -> i32 {
     nori_core::door::door_or(-1, || {
-        let Ok(settings) = live_settings(Path::new(&text(data_dir))) else { return -1 };
+        let Ok(settings) = settings(Path::new(&text(data_dir))) else { return -1 };
         let (prefs, id) = (settings.current().unwrap_or_default(), text(id));
         let Some(profile) = prefs.servers.iter().find(|s| s.id == id) else { return -1 };
         let open = (prefs.active_server_id == id).then(|| crate::session::with_session(|s| s.rules().scrobbles)).flatten();
@@ -985,7 +1042,7 @@ pub unsafe extern "C" fn nori_ios_scrobble_itself(data_dir: *const c_char, id: *
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char, id: *const c_char, on: i32) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::server_scrobble_switched(&settings, &text(id), on != 0);
             settings.writer.flush();
         }
@@ -999,7 +1056,7 @@ pub unsafe extern "C" fn nori_ios_switch_scrobble_itself(data_dir: *const c_char
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char, on: i32) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::scrobbler_switched(&settings, &text(id), &text(account), on != 0);
             settings.writer.flush();
         }
@@ -1013,7 +1070,7 @@ pub unsafe extern "C" fn nori_ios_switch_scrobbler(data_dir: *const c_char, id: 
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remove_scrobbler(data_dir: *const c_char, id: *const c_char, account: *const c_char) {
     nori_core::door::door(|| {
-        if let Ok(settings) = live_settings(Path::new(&text(data_dir))) {
+        if let Ok(settings) = settings(Path::new(&text(data_dir))) {
             nori_host::scrobbler_removed(&settings, &text(id), &text(account));
             settings.writer.flush();
         }
@@ -1081,7 +1138,7 @@ pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *co
         let Some(form) = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
             return LOGIN_INCOMPLETE;
         };
-        let (Ok(settings), Some(client)) = (live_settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
+        let (Ok(settings), Some(client)) = (settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
         let (code, extra) = match block_on(client.sign_in_scrobbler(form)) {
             Ok(account) => {
                 nori_host::scrobbler_kept(&settings, &text(id), account);
@@ -1104,14 +1161,13 @@ mod tests {
 
     /// Writes `profile` as the active server and waits until the database has it.
     fn keep(dir: &Path, profile: SavedServer) -> Result<(), String> {
-        let (settings, prefs) = opened(dir)?;
-        settings.put(profile_activated(prefs, profile));
+        let settings = settings(dir)?;
+        settings.put(profile_activated(settings.current().unwrap_or_default(), profile));
         settings.writer.flush();
         Ok(())
     }
 
-    /// Changes to the saved list go to the open session's settings when one is open: these tests wait for
-    /// the tests that open one.
+    /// The process holds one session: the tests that open it take turns.
     fn no_session() -> std::sync::MutexGuard<'static, ()> {
         crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1162,7 +1218,7 @@ mod tests {
         let on = |flow, event| unsafe { nori_ios_welcome_on(flow, event, server.as_ptr()) };
         let flow = nori_ios_welcome_new();
         assert_eq!(on(flow, WELCOME_TOGGLED), WELCOME_NOTHING);
-        assert_eq!(read(flow), serde_json::json!({ "picked": ["subsonic"], "one": null }));
+        assert_eq!(read(flow), serde_json::json!({ "picked": ["subsonic"], "one": null, "added": [] }));
         on(flow, WELCOME_CONTINUE);
         assert_eq!(read(flow)["one"], "subsonic");
         on(flow, WELCOME_BACK);
@@ -1170,11 +1226,21 @@ mod tests {
         on(flow, WELCOME_CONTINUE);
         assert_eq!(on(flow, WELCOME_ADDED), WELCOME_QUESTIONS);
         unsafe { nori_ios_welcome_free(flow) };
+
+        // Two picked: the list goes on after the first is signed in, and Continue ends it.
+        let flow = nori_ios_welcome_new();
+        on(flow, WELCOME_TOGGLED);
+        let local = CString::new("local").unwrap();
+        unsafe { nori_ios_welcome_on(flow, WELCOME_TOGGLED, local.as_ptr()) };
+        on(flow, WELCOME_CONTINUE);
+        assert_eq!(on(flow, WELCOME_ADDED), WELCOME_NOTHING);
+        assert_eq!(read(flow), serde_json::json!({ "picked": ["subsonic", "local"], "one": null, "added": ["subsonic"] }));
+        assert_eq!(on(flow, WELCOME_CONTINUE), WELCOME_QUESTIONS);
+        unsafe { nori_ios_welcome_free(flow) };
     }
 
     #[test]
     fn a_picked_server_becomes_active_and_a_removed_one_hands_over() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-pick");
         keep(dir.path(), profile("one", "ada")).unwrap();
         keep(dir.path(), profile("two", "bob")).unwrap();
@@ -1202,7 +1268,6 @@ mod tests {
     /// name, else the address's host.
     #[test]
     fn a_chosen_icon_is_listed_with_its_letter() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-icon");
         keep(dir.path(), profile("one", "ada")).unwrap();
         keep(dir.path(), SavedServer { url: "https://music.example.com/x".into(), ..profile("two", "") }).unwrap();
@@ -1271,10 +1336,11 @@ mod tests {
         let rows = |d: &Path| servers(d).unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["group"].as_str().unwrap().to_string())).collect::<Vec<_>>();
         let home = vec![("one".to_string(), String::new()), (g.clone(), String::new()), ("two".to_string(), g.clone())];
         assert_eq!(rows(dir.path()), home);
+        assert_eq!(servers(dir.path()).unwrap()[1]["members"], serde_json::json!([["bob", "subsonic"]]));
         assert_eq!(places(dir.path(), "one").unwrap(), [serde_json::json!({ "group": g, "before": "", "label": "Home", "empties": null, "emptied": [] })]);
         assert_eq!(places(dir.path(), "two").unwrap(), [serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })]);
         let out = slot(dir.path(), "two", &[], 2, true).unwrap();
-        assert_eq!(out, Some(serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })), "held under the list, it leaves Home");
+        assert_eq!(out, Some(serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g], "at": 2 })), "held under the list, it leaves Home");
         place(dir.path(), "two", "", "", &[]).unwrap();
         assert_eq!(rows(dir.path()), home, "Home empties, not agreed to: nothing moves");
         place(dir.path(), "two", "", "", std::slice::from_ref(&g)).unwrap();
@@ -1283,7 +1349,6 @@ mod tests {
 
     #[test]
     fn a_renamed_server_is_listed_by_its_new_name_and_by_its_user_once_blank() {
-        let _turn = no_session();
         let dir = nori_testdir::TempDir::new("ios-rename");
         keep(dir.path(), profile("one", "ada")).unwrap();
         rename(dir.path(), "one", "  Kitchen ").unwrap();
@@ -1358,10 +1423,10 @@ mod tests {
         assert_eq!((p.legacy_auth, p.allow_self_signed, p.client_cert.as_str(), p.client_cert_password.as_str()), (true, true, "p1.p12", "pw"));
     }
 
-    /// The page shows what the core lists for the iPod, part by part: no Wi-Fi only on a device that has
-    /// only Wi-Fi, and no user or password while an API key is typed.
+    /// The page shows what the core lists for a phone, part by part: no user or password while an API key is
+    /// typed.
     #[test]
-    fn the_form_shows_what_the_ipod_honors() {
+    fn the_form_shows_what_the_iphone_honors() {
         let fields = |json: &str| -> Vec<serde_json::Value> {
             let json = owned(json);
             let raw = unsafe { nori_ios_form_fields(json.as_ptr()) };
@@ -1370,10 +1435,10 @@ mod tests {
             v.as_array().unwrap().clone()
         };
         let shown = |json: &str| -> Vec<String> { fields(json).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
-        let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "headers", "proxy"];
+        let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "wifiOnly", "headers", "proxy"];
         assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
         assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
-        let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true).map(|f| f["group"].as_str().unwrap().to_string()).collect();
+        let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();
         assert_eq!(folded, ["profile", "server", "account", "account", "security", "security", "network", "network"], "Advanced in its parts");
     }
 

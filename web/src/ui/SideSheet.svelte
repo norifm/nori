@@ -35,7 +35,7 @@
     display: flex;
     flex-direction: column;
     border-radius: 22px;
-    border: 1px solid var(--outline);
+    border: 1px solid var(--chrome);
     background: var(--page);
     overflow: hidden;
   }
@@ -66,7 +66,7 @@
     bottom: 0;
     width: var(--sidebar);
     border: none;
-    border-left: 1px solid var(--outline);
+    border-left: 1px solid var(--chrome);
     border-radius: 0;
     transform: translateX(calc(var(--sidebar) - var(--sidebar-in)));
     transition: --sidebar-in 240ms cubic-bezier(0.33, 1, 0.68, 1);

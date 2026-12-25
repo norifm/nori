@@ -31,9 +31,8 @@ pub(crate) const SERVER: i32 = 8;
 const NOTE: i32 = 9;
 const LINK: i32 = 11;
 const BUTTON: i32 = 12;
-/// The season tiles, and the four modes.
+/// The season tiles.
 const SEASONS: i32 = 13;
-const APPEARANCE_ROW: i32 = 14;
 /// What is stored, as a bar of its parts.
 const USAGE: i32 = 15;
 /// A plugin in a list: its tile and lines, then a switch or a button (`control`).
@@ -53,6 +52,15 @@ const FLAGS: i32 = 24;
 const PAGE: i32 = 25;
 /// A fact: its title over its line, a word at its end (`button`), pressed where it has a name.
 const FACT: i32 = 26;
+/// Room between two plates of one group.
+const SPACE: i32 = 29;
+/// One of a few that need a line each: its name over what it means, checked while it is the one (`on`).
+const PICK: i32 = 30;
+/// A value typed in its row: the text in `detail`, its example in `button`, and what is wrong with it in
+/// `line`. With `on` it takes the keys as it comes.
+const INPUT: i32 = 31;
+/// The page's main button, under a line (`detail`) saying what it is for.
+const MAIN: i32 = 32;
 /// A Home row shown: its switch, dragged to another place.
 pub(crate) const HOME_ROW: i32 = 28;
 
@@ -105,6 +113,8 @@ fn appearance_pick(p: &StoredPrefs) -> i32 {
 #[derive(Default, Clone)]
 pub struct Facts {
     pub indexed: (u32, u32, u32),
+    /// Whether the server was asked for `folders`; before, those known last stay.
+    pub asked: bool,
     pub stream_bytes: u64,
     pub cover_bytes: u64,
     pub lyrics_bytes: u64,
@@ -119,13 +129,46 @@ pub struct Facts {
     pub device: String,
     /// A sync of the library runs, and how far it is where it can say: followed by the app.
     pub syncing: bool,
-    pub sync: Option<nori_core::providers::local::SyncProgress>,
+    pub library_progress: Option<nori_core::providers::local::SyncProgress>,
     /// Changes waiting for the server, and dropped unsent.
     pub unsent: (u32, u32),
     /// What the open profile offers: a jam guest's settings are this computer's own.
     pub rules: nori_core::browse::ProfileRules,
     /// The groups whose folders the viewer shut on the profiles page, by id.
     pub folded: Vec<String>,
+    pub sync: SyncFacts,
+}
+
+/// Pairing and profile sync, as Your devices and the profiles show them.
+#[derive(Clone)]
+pub struct SyncFacts {
+    pub paired: bool,
+    pub state: nori_core::sync::SyncState,
+    /// The sync server, as its rows edit it.
+    pub server: crate::pairing::ServerDraft,
+    /// The group's other devices.
+    pub devices: Vec<nori_core::sync::Seen>,
+    pub keeps_copy: bool,
+    /// Profiles that may be one.
+    pub offers: Vec<nori_core::sync::MergeOffer>,
+    pub libraries_elsewhere: Vec<String>,
+    /// A backup restored here had a pairing, which it doesn't bring.
+    pub not_restored: bool,
+    /// This computer's name in the group.
+    pub name: String,
+    /// The plugins synced profiles need, by name, each with whether it was installed from a file on the
+    /// other device (no repo to install it from); and whether Install is under way.
+    pub needed: Vec<(String, bool)>,
+    pub installing: bool,
+    /// Unix ms, and the local time's offset from UTC in seconds, for when devices were seen.
+    pub now_ms: i64,
+    pub offset_s: i64,
+}
+
+impl Default for SyncFacts {
+    fn default() -> SyncFacts {
+        SyncFacts { paired: false, state: nori_core::sync::SyncState::Idle, server: Default::default(), devices: Vec::new(), keeps_copy: true, offers: Vec::new(), libraries_elsewhere: Vec::new(), not_restored: false, name: String::new(), needed: Vec::new(), installing: false, now_ms: 0, offset_s: 0 }
+    }
 }
 
 /// Row name of the output device choice (a desktop setting, not the core's).
@@ -166,6 +209,27 @@ const FOLD: &str = "fold:";
 const BACKUP: &str = "backup";
 const RESTORE: &str = "restore";
 const CHECK_UPDATE: &str = "check-update";
+const YOUR_DEVICES: &str = "your-devices";
+const PAIR_DEVICE: &str = "sync-pair";
+const RESET_PAIRING: &str = "sync-reset";
+/// nori's sync server and the user's own, one of them picked.
+const SERVER_NORI: &str = "sync-server-nori";
+const SERVER_OWN: &str = "sync-server-own";
+/// The fields of the user's own server: what is typed goes by these names once it is done, and with
+/// [`TYPING`] after them on every key.
+pub const SYNC_ADDRESS: &str = "sync-address";
+pub const SYNC_AUTH_KEY: &str = "sync-auth-key";
+pub const TYPING: &str = ":typing";
+const INSTALL_NEEDED: &str = "sync-install";
+/// Your devices' kept copy switch.
+pub const KEEP_COPY: &str = "sync-keep-copy";
+/// The ask sheet's names: Reset pairing confirmed, Sync this profile off for profile `<id>` with it removed from the other devices or kept there.
+pub const RESET_CONFIRMED: &str = "sync-reset-confirmed";
+pub const SYNC_OFF_THERE: &str = "sync-off-there:";
+pub const SYNC_OFF_HERE: &str = "sync-off-here:";
+/// Who uses the address the open form gives a synced profile.
+pub const ADDRESS_ALL: &str = "address-all";
+pub const ADDRESS_HERE: &str = "address-here";
 const BACKUP_PASSWORD: &str = "backup-password";
 const RESTORE_PASSWORD: &str = "restore-password";
 
@@ -216,11 +280,34 @@ pub enum Act {
     /// Asks for the password of the backup at `path`.
     BackupPassword { restore: bool, path: String },
     CheckUpdate,
+    /// Settings › Your devices.
+    YourDevices,
+    /// The Pair a device sheet.
+    PairDevice,
+    /// Asks before Reset pairing.
+    ResetPairing,
+    RemoveDevice(String),
+    /// Picks the user's own sync server, or nori's.
+    SyncServer { own: bool },
+    /// Installs the plugins synced profiles need.
+    InstallNeeded,
+    /// Merges the second profile into the first, on every device.
+    Merge(String, String),
+    /// The two profiles are not one.
+    KeepApart(String, String),
+}
+
+/// The two profiles a merge offer's row names: `a|b`.
+fn pair_of(text: &str) -> Option<(String, String)> {
+    text.split_once('|').map(|(a, b)| (a.to_string(), b.to_string()))
 }
 
 impl Act {
     /// Parses a row name; server rows are `server:<id>`.
     pub fn of(name: &str) -> Option<Act> {
+        if let Some(id) = name.strip_prefix("sync-remove:") {
+            return Some(Act::RemoveDevice(id.into()));
+        }
         if let Some(id) = name.strip_prefix("server:") {
             return Some(Act::Server(id.to_string()));
         }
@@ -245,6 +332,12 @@ impl Act {
         if let Some(at) = name.strip_prefix(LICENCE) {
             return at.parse().ok().map(Act::Licence);
         }
+        if let Some((a, b)) = name.strip_prefix("merge:").and_then(pair_of) {
+            return Some(Act::Merge(a, b));
+        }
+        if let Some((a, b)) = name.strip_prefix("keep-apart:").and_then(pair_of) {
+            return Some(Act::KeepApart(a, b));
+        }
         if let Some((what, path)) = name.split_once(':').filter(|(what, _)| matches!(*what, BACKUP_PASSWORD | RESTORE_PASSWORD)) {
             return Some(Act::BackupPassword { restore: what == RESTORE_PASSWORD, path: path.to_string() });
         }
@@ -262,6 +355,12 @@ impl Act {
             BACKUP => Some(Act::Backup { restore: false }),
             RESTORE => Some(Act::Backup { restore: true }),
             CHECK_UPDATE => Some(Act::CheckUpdate),
+            YOUR_DEVICES => Some(Act::YourDevices),
+            PAIR_DEVICE => Some(Act::PairDevice),
+            RESET_PAIRING => Some(Act::ResetPairing),
+            SERVER_NORI => Some(Act::SyncServer { own: false }),
+            SERVER_OWN => Some(Act::SyncServer { own: true }),
+            INSTALL_NEEDED => Some(Act::InstallNeeded),
             _ => CHORES.into_iter().find(|c| chore_name(*c) == name).map(Act::Chore),
         }
     }
@@ -398,7 +497,7 @@ fn tab_page(f: &Facts, tab: i32) -> SettingsPage {
 fn section_title(id: SectionId) -> &'static str {
     use SectionId::*;
     match id {
-        Accounts => tr("Accounts"),
+        Accounts => tr("Profiles"),
         MusicFolders => tr("This profile"),
         ThisServer => tr("This profile"),
         Between => tr("Between songs"),
@@ -413,16 +512,18 @@ fn section_title(id: SectionId) -> &'static str {
         HomeRows => tr("Hold a row to move it"),
         HomeHidden => tr("Not shown"),
         Screen => tr("Window"),
+        ScreenProtection => tr("Screen protection"),
         Motion => tr("Motion"),
         Display => tr("Display"),
-        Sources => tr("Sources"),
+        Sources => tr("Online lyrics"),
         AskedOrder => tr("Source order"),
-        Lists => tr("Songs in lists"),
+        Lists => tr("Song actions"),
         Search => tr("Search"),
         History => tr("Listening history"),
-        Online => tr("Online"),
+        Online => tr("Online services"),
         Devices => if cfg!(unix) { tr("Apps and devices") } else { tr("Other devices") },
         Streaming => tr("Streaming"),
+        Buffering => tr("Buffering"),
         Downloads => tr("Downloads"),
         Storage => tr("Storage"),
         Backup => tr("Backup"),
@@ -441,14 +542,15 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "crossfadeKeepAlbums" => (tr("Keep albums gapless"), ""),
         "skipExplicit" => (tr("Skip explicit songs"), ""),
         "autoFill" => (tr("When the queue ends"), ""),
-        "autoFillBasis" => (tr("Chosen by"), ""),
+        "autoFillBasis" => (tr("Choose by"), ""),
         "autoFillRemote" => (tr("Include remote songs"), ""),
-        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name")),
+        "autoFillLive" => (tr("Include live songs"), ""),
+        "similarListenBrainz" => (tr("Similar music from ListenBrainz"), tr("Shares artist and song names")),
         "updateCheck" => (tr("Check automatically"), tr("At most once a day, from GitHub")),
         "updateBeta" => (tr("Beta updates"), tr("Test versions of the next release. They may have bugs")),
         "offlineMode" => (tr("Offline mode"), ""),
         "bridgeOffline" => (tr("Play downloads when offline"), ""),
-        "playOnBluetooth" => (tr("Play when Bluetooth connects"), ""),
+        "playOnBluetooth" => (tr("Resume when Bluetooth connects"), ""),
         "autoEqAuto" => (tr("AutoEQ for headphones"), ""),
         "autoEqDownload" => (tr("AutoEQ list updates"), ""),
         "profilePerOutput" => (tr("Remember sound per device"), ""),
@@ -473,9 +575,10 @@ fn setting_words(name: &str, s: &SettingsState) -> (String, String) {
         "thirdPartyLookups" => (tr("Look things up online"), ""),
         "updateImports" => (tr("Sync imported playlists"), tr("Once a day, while nori is open")),
         "localApi" => (tr("Local API"), tr("Let local apps read your library and history and control playback")),
-        "remoteControl" => (tr("Remote control and jams"), ""),
-        "castDevices" => (tr("Cast to speakers and TVs"), tr("DLNA and Chromecast devices on your network")),
+        "remoteControl" => (tr("Remote control and Jams"), ""),
+        "castDevices" => (tr("Cast to speakers and TVs"), ""),
         "castOriginal" => (tr("Cast the original file"), tr("No equalizer or AutoMix. The device must reach your server")),
+        "castVolumeStep" => (tr("Volume key step"), tr("How far a volume key moves the volume while casting")),
         "wifi" => (tr("Streaming quality"), ""),
         "download" => (tr("Quality for downloads"), ""),
         "songsAheadWifi" => (tr("Prepare songs ahead"), ""),
@@ -490,6 +593,7 @@ fn option_words(name: &str, v: &str) -> String {
     match (name, v) {
         ("crossfadeSec", "0") => tr("Off").into(),
         ("crossfadeSec", v) => tr("%1$s s").replace("%1$s", v),
+        ("castVolumeStep", v) => format!("{v}%"),
         ("season", "FOLLOW") => tr("Follow the seasons").into(),
         ("season", "SPRING") => tr("Spring").into(),
         ("season", "SUMMER") => tr("Summer").into(),
@@ -584,15 +688,17 @@ fn flag_rows(r: &SettingsRow, s: &SettingsState) -> Option<Vec<Row>> {
 fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: &Kinds, plugged: &Plugged) -> Option<Row> {
     let enabled = r.enabled;
     Some(match r.item {
-        RowItem::Setting { spec, value, .. } => {
+        RowItem::Setting { spec, value, chips } => {
             let (title, detail) = setting_words(&spec.name, s);
             let nested = r.depth > 0;
             match spec.kind {
                 SettingKind::Switch => Row { nested, kind: TOGGLE, name: spec.name, title, detail, on: value == "true", enabled, ..Default::default() },
                 SettingKind::Choice => {
                     let options = spec.options.iter().map(|v| (option_words(&spec.name, v), v.clone())).collect();
-                    let kind = if spec.name == "season" { SEASONS } else { CHOICE };
-                    Row { nested, kind, name: spec.name, title, options, enabled, ..Default::default() }
+                    // A few short values all on view, as Android's chips; the page falls back to the value and
+                    // its chevron where they don't fit on one line.
+                    let kind = if spec.name == "season" { SEASONS } else if chips { SEGMENTS } else { CHOICE };
+                    Row { nested, kind, name: spec.name, title, detail, options, enabled, ..Default::default() }
                 }
                 SettingKind::Level => {
                     let v: f32 = value.parse().unwrap_or(spec.min);
@@ -648,7 +754,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 SettingsAction::SyncLibrary => {
                     let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
                     // While a scan reads files, how far it is, in the counts' place.
-                    let detail = f.sync.filter(|_| f.syncing).map_or(counts, words::sync_line);
+                    let detail = f.library_progress.filter(|_| f.syncing).map_or(counts, words::sync_line);
                     action(tr("Offline search"), detail, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
                 }
                 SettingsAction::DownloadFolder => {
@@ -659,7 +765,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                     options.push((tr("Choose folder…").into(), String::new()));
                     Row { kind: CHOICE, name: DOWNLOAD_FOLDER.into(), title: tr("Download location").into(), chosen: Some(i32::from(p.download_folders.selected.is_some())), options, enabled, ..Default::default() }
                 }
-                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), tr("Every song, at the download quality.").into(), tr("Download"), enabled, Chore::DownloadLibrary),
+                SettingsAction::DownloadLibrary => action(tr("Download the whole library"), if enabled { tr("Every song, at the download quality.") } else { tr("Update Offline search first, under Library.") }.into(), tr("Download"), enabled, Chore::DownloadLibrary),
                 SettingsAction::ClearStream => action(tr("Streamed music"), tr("{value}. Oldest goes first. Downloads stay.").replace("{value}", &bytes(f.stream_bytes)), tr("Clear"), enabled, Chore::ClearStream),
                 SettingsAction::ClearCovers => action(tr("Covers"), tr("{value}. Fetched again when needed.").replace("{value}", &bytes(f.cover_bytes)), tr("Clear"), enabled, Chore::ClearCovers),
                 SettingsAction::ClearLyrics => action(tr("Lyrics"), tr("{value} from the web. Fetched again when needed.").replace("{value}", &bytes(f.lyrics_bytes)), tr("Clear"), enabled, Chore::ClearLyrics),
@@ -679,17 +785,22 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let sv = p.servers.get(index as usize)?;
             let active = sv.id == p.active_server_id;
             let words = crate::words::provider_of(kinds, &sv.kind);
+            let no_user = match () {
+                _ if nori_core::remote::is_guest_key(&sv.api_key) => tr("Guest"),
+                _ if f.sync.libraries_elsewhere.contains(&sv.id) => tr("On another device"),
+                _ => words.no_user,
+            };
             // A member, under its group, is called as its group calls it; a shut folder's isn't drawn.
             let group = p.servers.iter().find(|g| r.depth > 0 && g.is_group() && g.members.contains(&sv.id));
             if group.is_some_and(|g| f.folded.contains(&g.id)) {
                 return None;
             }
             let members = group.map(|g| nori_core::settings::group_members(p.servers.clone(), g.clone()));
-            let (title, detail) = match &members {
+            let (title, mut detail) = match &members {
                 Some(members) => {
                     let under = match nori_core::settings::member_under(members.clone(), sv.clone()) {
                         nori_core::settings::MemberUnder::Text { text } => text,
-                        nori_core::settings::MemberUnder::NoUser => words.no_user.to_string(),
+                        nori_core::settings::MemberUnder::NoUser => no_user.to_string(),
                         nori_core::settings::MemberUnder::Nothing => String::new(),
                     };
                     (words::member_label(members, sv, kinds), under)
@@ -701,7 +812,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                         true => nori_core::settings::group_line(p.servers.clone(), sv.clone()).map(|line| words::members_line(&line, kinds)),
                         false => Some(sv.user.clone()),
                     };
-                    let who = who.map(|w| if w.is_empty() { words.no_user.to_string() } else { w });
+                    let who = who.map(|w| if w.is_empty() { no_user.to_string() } else { w });
                     let mut parts: Vec<String> = Vec::new();
                     parts.extend(who.filter(|w| !w.is_empty()));
                     if !sv.alt_url.trim().is_empty() {
@@ -711,6 +822,11 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 }
             };
             let mark = profile_mark(plugged, sv, &crate::words::profile_label(sv, kinds));
+            // A plugin's profile, synced to a computer that runs no plugins.
+            let unavailable = kinds.waits(sv.clone()) == Some(nori_core::providers::ProfileWait::NoPlugins);
+            if unavailable {
+                detail = words::unavailable().to_string();
+            }
             // A jam guest switches between the profiles; changing them is not its to do.
             let edits = f.rules.settings.contains(&nori_core::settings_pages::SettingsPart::ServerOptions);
             let menu = if edits {
@@ -736,7 +852,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             // Its place among the rows drawn, which a drag counts in.
             let rank = nori_core::settings::profile_rows(&p.servers, &f.folded).iter().position(|row| row.id == sv.id).unwrap_or_default();
             Row {
-                kind: SERVER, name: sv.id.clone(), title, detail, on: active, enabled: true, options: menu, rank: rank as i32, fold,
+                kind: SERVER, name: sv.id.clone(), title, detail, on: active, enabled: !unavailable, options: menu, rank: rank as i32, fold,
                 icon: mark.icon, letter: mark.letter.into(), glyph: mark.glyph, picture: mark.picture, ..Default::default()
             }
         }
@@ -775,6 +891,8 @@ pub enum ProfilePart {
     AddScrobbler,
     /// A group's items showing the member each comes from, switched.
     ShowSources,
+    /// Sync this profile, switched.
+    Sync,
 }
 
 impl ProfilePart {
@@ -790,6 +908,7 @@ impl ProfilePart {
             "scrobble-server" => Some(ProfilePart::ServerScrobbles),
             "scrobbler-add" => Some(ProfilePart::AddScrobbler),
             "show-sources" => Some(ProfilePart::ShowSources),
+            "profile-sync" => Some(ProfilePart::Sync),
             _ => None,
         }
     }
@@ -802,14 +921,17 @@ impl ProfilePart {
             ProfilePart::RemoveScrobbler(id) => format!("scrobbler-remove:{id}"),
             ProfilePart::AddScrobbler => "scrobbler-add".into(),
             ProfilePart::ShowSources => "show-sources".into(),
+            ProfilePart::Sync => "profile-sync".into(),
         }
     }
 }
 
 /// The rows of profile `sv`'s Edit page under its form, as Android's: its account where its provider signs
 /// in to one, then where its plays go: its own server first where it takes them (`itself`, the core's
-/// rules), each scrobbling account with its switch and a menu removing it, then adding one.
-pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+/// rules), each scrobbling account with its switch and a menu removing it, then adding one; then Sync this
+/// profile. `signed_out`: the open profile's account is signed out here, though the profile names one (it
+/// came by sync without its sign-in).
+pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, signed_out: bool, p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
     // A group's members sign in and scrobble on their own.
     if sv.is_group() {
         let sources = Row { kind: TOGGLE, name: ProfilePart::ShowSources.name(), title: tr("Show sources").into(), on: !sv.hides_sources, enabled: true, ..Default::default() };
@@ -817,7 +939,7 @@ pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, p: &StoredPre
     }
     let mut groups = Vec::new();
     if kinds.providers().into_iter().any(|i| i.kind == sv.kind && !i.sign_in.is_empty()) {
-        let signed = !sv.user.is_empty();
+        let signed = !sv.user.is_empty() && !signed_out;
         let account = Row {
             kind: ACTION,
             name: ProfilePart::Account.name(),
@@ -847,7 +969,130 @@ pub fn profile_rows(kinds: &Kinds, sv: &SavedServer, itself: bool, p: &StoredPre
     let hint = if sv.scrobblers.is_empty() && !itself { tr("Plays go to each one that’s on, whatever this profile plays from") } else { "" };
     rows.push(Row { kind: BUTTON, name: ProfilePart::AddScrobbler.name(), title: tr("Add scrobbler").into(), detail: hint.into(), enabled: true, glyph: MarkGlyph::Plus, ..Default::default() });
     groups.push((tr("Scrobbling").to_string(), rows));
+    let sync = Row { kind: TOGGLE, name: ProfilePart::Sync.name(), title: words::sync_this_profile().into(), on: !sv.sync_off, enabled: true, ..Default::default() };
+    groups.push((words::advanced().to_string(), vec![sync]));
     model(groups, p, f, today)
+}
+
+/// Two profiles here that may be one: both named, with Merge, and Keep both in its menu.
+fn merge_row(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -> Option<Row> {
+    let label = |id: &str| p.servers.iter().find(|s| s.id == id).map(|s| words::profile_label(s, kinds));
+    let (a, b) = (label(&o.a)?, label(&o.b)?);
+    let pair = format!("{}|{}", o.a, o.b);
+    Some(Row {
+        kind: ACTION,
+        name: format!("merge:{pair}"),
+        title: words::merge_title().into(),
+        detail: format!("{a} · {b}"),
+        button: words::merge().into(),
+        enabled: true,
+        options: vec![(words::keep_both().to_string(), format!("keep-apart:{pair}"))],
+        ..Default::default()
+    })
+}
+
+/// What a device of the group is, before its name.
+fn device_mark(kind: nori_core::remote::wire::DeviceKind) -> MarkGlyph {
+    use nori_core::remote::wire::DeviceKind as K;
+    match kind {
+        K::Desktop => MarkGlyph::Computer,
+        K::Phone => MarkGlyph::Phone,
+        K::Terminal => MarkGlyph::Terminal,
+        K::Guest => MarkGlyph::Guest,
+        K::Tv => MarkGlyph::Tv,
+    }
+}
+
+/// Settings › Your devices. In no group: what pairing is for over Pair a device. In one: this computer and the
+/// others with when each was last seen, Pair a device and Reset pairing, and the plugins synced profiles need
+/// with Install. Then the sync server.
+pub fn your_devices_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+    let s = &f.sync;
+    let mut devices = Vec::new();
+    if s.paired {
+        let state = words::sync_state(s.state, s.offset_s);
+        devices.push(Row { glyph: MarkGlyph::Computer, ..info(&s.name, [words::this_computer(), state.as_str()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" · ")) });
+        devices.extend(s.devices.iter().map(|d| Row {
+            kind: ACTION,
+            name: format!("sync-remove:{}", d.device),
+            title: d.name.clone(),
+            detail: words::last_seen(d, s.now_ms),
+            button: words::unpair().into(),
+            enabled: p.sync,
+            glyph: device_mark(d.kind),
+            ..Default::default()
+        }));
+        devices.push(Row { kind: BUTTON, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), enabled: p.sync, glyph: MarkGlyph::Plus, ..Default::default() });
+        if !s.devices.is_empty() {
+            devices.push(space());
+            devices.push(Row { kind: BUTTON, name: RESET_PAIRING.into(), title: words::unpair_this_device().into(), enabled: true, glyph: MarkGlyph::LogOut, ..Default::default() });
+        }
+    } else {
+        let why = if s.not_restored { words::pairing_not_restored() } else { words::not_paired() };
+        devices.push(Row { kind: MAIN, name: PAIR_DEVICE.into(), title: words::pair_a_device().into(), detail: why.into(), enabled: p.sync, ..Default::default() });
+    }
+    let mut needed: Vec<Row> = s.needed.iter().map(|(name, from_file)| info(name, if *from_file { words::installed_from_file().into() } else { String::new() })).collect();
+    if s.needed.iter().any(|(_, from_file)| !from_file) {
+        needed.push(Row { kind: BUTTON, name: INSTALL_NEEDED.into(), title: words::install().into(), enabled: !s.installing, ..Default::default() });
+    }
+    let devices_title = if s.paired { words::devices_section() } else { "" };
+    let groups = [(devices_title, devices), (words::plugins_needed(), needed), (words::sync_server_section(), sync_rows(p, s))];
+    model(groups.into_iter().filter(|(_, rows)| !rows.is_empty()).map(|(title, rows)| (title.to_string(), rows)).collect(), p, f, today)
+}
+
+fn space() -> Row {
+    Row { kind: SPACE, ..Default::default() }
+}
+
+/// Use a sync server, and while it is on [`server_rows`]. In no group, the switch says how finding one by the
+/// auth key goes.
+fn sync_rows(p: &StoredPrefs, s: &SyncFacts) -> Vec<Row> {
+    let state = if p.sync && !s.paired { words::sync_state(s.state, s.offset_s) } else { String::new() };
+    let mut rows = vec![Row { kind: TOGGLE, name: "sync".into(), title: words::use_sync_server().into(), detail: state, on: p.sync, enabled: true, ..Default::default() }];
+    if p.sync {
+        rows.push(space());
+        rows.extend(server_rows(s));
+    }
+    rows
+}
+
+/// nori's sync server or the user's own, whose address and auth key open under it, and the encrypted copy
+/// kept there. Once other devices meet on a server, it alone is shown.
+fn server_rows(s: &SyncFacts) -> Vec<Row> {
+    let d = &s.server;
+    let pick = |own: bool, detail: &str| {
+        let (name, title) = if own { (SERVER_OWN, words::server_own()) } else { (SERVER_NORI, words::server_nori()) };
+        Row { kind: PICK, name: name.into(), title: title.into(), detail: detail.into(), on: d.own == own, enabled: !d.fixed, ..Default::default() }
+    };
+    let input = |name: &str, title: &str, typed: &str, example: &str, wrong: Option<&str>| {
+        Row { kind: INPUT, name: name.into(), title: title.into(), detail: typed.into(), button: example.into(), line: wrong.unwrap_or_default().into(), enabled: true, ..Default::default() }
+    };
+    let mut rows = Vec::new();
+    if !d.fixed || !d.own {
+        rows.push(pick(false, words::server_nori_detail()));
+    }
+    if !d.fixed || d.own {
+        rows.push(pick(true, if d.fixed { &d.address } else { "" }));
+    }
+    if d.own {
+        if !d.fixed {
+            rows.push(Row { on: d.address.is_empty(), ..input(SYNC_ADDRESS, words::sync_address(), &d.address, words::SERVER_EXAMPLE, d.no_address.then_some(words::server_bad())) });
+        }
+        rows.push(input(SYNC_AUTH_KEY, words::auth_key(), &d.key, words::auth_key_placeholder(), d.no_key.then_some(words::auth_key_wrong())));
+    }
+    rows.push(if d.fixed { note(words::server_fixed()) } else { space() });
+    rows.push(Row { kind: TOGGLE, name: KEEP_COPY.into(), title: words::keep_copy().into(), detail: words::keep_copy_detail().into(), on: s.keeps_copy, enabled: true, ..Default::default() });
+    rows
+}
+
+/// The first run's pairing page: the sync server as Your devices has it.
+pub fn setup_pair_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+    model(vec![(String::new(), sync_rows(p, &f.sync))], p, f, today)
+}
+
+/// The dialog after the update that made devices pair: which sync server, and the copy there.
+pub fn upgrade_rows(p: &StoredPrefs, f: &Facts, today: Today) -> ModelRc<SettingRow> {
+    model(vec![(String::new(), server_rows(&f.sync))], p, f, today)
 }
 
 /// The ask sheet's name for removing profile `id`, once confirmed.
@@ -900,9 +1145,16 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             let s = seasons(p, today);
             let tiles = Row { options: season_names().into_iter().zip(["Spring", "Summer", "Autumn", "Winter"]).map(|(label, value)| (label.into(), value.into())).collect(), ..r };
             let follow = Row { kind: TOGGLE, name: s.switch, title: option_words("season", "FOLLOW"), on: s.following, enabled: true, ..Default::default() };
-            let appearance = Row { kind: APPEARANCE_ROW, name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
+            // The four modes as the core's chips for the theme are drawn (`SEGMENTS`).
+            let appearance = Row { kind: SEGMENTS, chosen: Some(appearance_pick(p)), name: APPEARANCE.into(), title: tr("Appearance").into(), options: [tr("System"), tr("Day"), tr("Night"), tr("Midnight")].into_iter().zip(["System", "Day", "Night", "Midnight"]).map(|(label, value)| (label.into(), value.into())).collect(), enabled: true, ..Default::default() };
             vec![tiles, follow, appearance]
         }).collect();
+        let mut rows = rows;
+        match sec.id {
+            SectionId::Devices if page == SettingsPage::Devices => rows.insert(0, Row { kind: LINK, name: YOUR_DEVICES.into(), title: words::your_devices().into(), detail: words::your_devices_count(f.sync.paired, f.sync.devices.len()), enabled: true, ..Default::default() }),
+            SectionId::Accounts => rows.extend(f.sync.offers.iter().filter_map(|o| merge_row(o, p, kinds))),
+            _ => {}
+        }
         // The season stands under a heading of its own, as on Android, above the rest of the theme.
         let (season, rows): (Vec<Row>, Vec<Row>) = match rows.iter().position(|r| r.kind == SEASONS) {
             Some(at) => {
@@ -923,20 +1175,20 @@ fn groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, page: Se
             _ => groups.push((title.into(), rows)),
         }
     }
-    // The device played through ends Sound's Output group, its note under it.
+    // The device played through opens Sound's Output group; the equalizer's output link closes it.
     if page == SettingsPage::Sound {
         let mut devices = vec![(tr("The system's own").to_string(), String::new())];
         devices.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
-        let device = [
-            Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() },
-            Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), options: devices, enabled: true, ..Default::default() },
-            note(tr("A new device is used from the next start of nori.")),
-        ];
+        let device = Row { kind: CHOICE, name: DEVICE.into(), title: tr("Play through").into(), detail: tr("Takes effect the next time nori starts").into(), options: devices, enabled: true, ..Default::default() };
+        let eq_output = Row { kind: LINK, name: "eq-output".into(), title: [tr("Balance"), tr("Mono"), tr("Limiter")].join(" · "), enabled: true, ..Default::default() };
         let output = section_title(SectionId::Output);
-        match groups.iter_mut().find(|(t, _)| t == output) {
-            Some((_, rows)) => rows.extend(device),
-            None => groups.push((output.into(), device.into())),
-        }
+        let at = groups.iter().position(|(t, _)| t == output).unwrap_or_else(|| {
+            groups.push((output.into(), Vec::new()));
+            groups.len() - 1
+        });
+        let rows = &mut groups[at].1;
+        rows.insert(0, device);
+        rows.push(eq_output);
     }
     if page == SettingsPage::About {
         return about(groups);
@@ -1044,6 +1296,15 @@ fn equalizer_shortcuts(find: &nori_core::pages::Find) -> Vec<Row> {
     }).collect()
 }
 
+/// A setting in full where its row in Settings keeps to a shorter line or none: a search finds it by these words too.
+fn search_hint(name: &str) -> &'static str {
+    match name {
+        "castDevices" => tr("DLNA and Chromecast devices on your network"),
+        "similarListenBrainz" => tr("Asks ListenBrainz for instant mixes and autoplay. Sends the artist and song name"),
+        _ => "",
+    }
+}
+
 /// Search complete sections so a dependent control always keeps its switch and context.
 pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, query: &str, today: Today) -> ModelRc<SettingRow> {
     let query = query.trim();
@@ -1058,7 +1319,8 @@ pub fn matching_groups(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
             let mut direct = rows.iter().any(|r| find.keeps(&[&r.title]));
             // Keep dependent switches with their parent. Some sections share a single editor
             // or ordering, or explain why a control is disabled, and only make sense as a unit.
-            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail]) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
+            // Your devices holds pairing and the sync server behind its one row.
+            let matches = |r: &Row| find.keeps(&[&r.title, &r.detail, search_hint(&r.name)]) || (r.name == YOUR_DEVICES && find.keeps(&[words::pair_a_device(), words::sync_server_section(), words::use_sync_server(), words::server_own(), words::sync_address(), words::auth_key(), words::keep_copy()])) || r.options.iter().any(|(label, _)| find.keeps(&[label]));
             if !find.keeps(&[category, &section]) {
                 let mut links = if page == SettingsPage::Sound && rows.iter().any(|r| r.name == EQUALIZER) {
                     equalizer_shortcuts(&find)
@@ -1123,7 +1385,7 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
     let look = groups(p, f, kinds, plugged, SettingsPage::Look, today)
         .into_iter()
         .filter_map(|(title, rows)| {
-            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.kind == APPEARANCE_ROW).collect() };
+            let rows: Vec<Row> = if title == tr("Season") { rows } else { rows.into_iter().filter(|r| r.name == APPEARANCE).collect() };
             (!rows.is_empty()).then_some((title, rows))
         })
         .collect();
@@ -1132,7 +1394,12 @@ pub fn setup_look_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plug
 
 /// The first run's online lookups: each one's own switch, as Settings draws it.
 pub fn setup_online_rows(p: &StoredPrefs, f: &Facts, kinds: &Kinds, plugged: &Plugged, today: Today) -> ModelRc<SettingRow> {
-    self::model(groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today), p, f, today)
+    let mut groups = groups(p, f, kinds, plugged, SettingsPage::SetupOnline, today);
+    // The first question it is asked keeps the whole of what ListenBrainz is for and what it is sent.
+    for row in groups.iter_mut().flat_map(|(_, rows)| rows).filter(|r| r.name == "similarListenBrainz") {
+        row.detail = search_hint(&row.name).into();
+    }
+    self::model(groups, p, f, today)
 }
 
 /// `groups` as the page draws them: each heading, then its rows with first and last marked.
@@ -1145,12 +1412,13 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
     let mut out = Vec::new();
     for (title, rows) in groups {
         let button = if rows.iter().any(|r| r.kind == RANKED) { tr("Details") } else { "" };
-        if !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
+        // A page starts with no room for a heading it doesn't have.
+        if !(title.is_empty() && out.is_empty()) && !rows.first().is_some_and(|r| r.kind == LINK && r.title == title) {
             out.push(SettingRow { kind: HEADING, title: title.to_uppercase().into(), button: button.into(), ..Default::default() });
         }
         // Rows on a plate share it; the plate's corners round where a row without one (a note, the tiles,
         // the appearance) or the group's end meets it.
-        let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE)).collect();
+        let plated: Vec<bool> = rows.iter().map(|r| !matches!(r.kind, NOTE | SEASONS | README_HEADING | README_TEXT | README_ITEM | README_CODE | SPACE | MAIN)).collect();
         let n = rows.len();
         for (i, r) in rows.into_iter().enumerate() {
             let v = match Target::of(&r.name) {
@@ -1159,8 +1427,6 @@ fn lines(groups: Vec<(String, Vec<Row>)>, p: &StoredPrefs, f: &Facts, today: Tod
             };
             let chosen = if let Some(c) = r.chosen {
                 c
-            } else if r.kind == APPEARANCE_ROW {
-                appearance_pick(p)
             } else if r.kind == SEASONS {
                 seasons(p, today).worn
             } else if r.kind == RANKED || r.kind == SERVER || r.kind == HOME_ROW {
@@ -1787,7 +2053,7 @@ pub fn profile_mark(p: &Plugged, sv: &SavedServer, label: &str) -> Mark {
 
 /// The profiles menu's lines: the groups and the profiles in no group, in their saved order, a group's
 /// line its members, the one in use marked where it stands.
-pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<crate::ProfileItem> {
+pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds, libraries_elsewhere: &[String]) -> Vec<crate::ProfileItem> {
     nori_core::settings::profiles_listed(prefs.servers.clone())
         .iter()
         .map(|sv| {
@@ -1800,6 +2066,7 @@ pub fn profile_items(p: &Plugged, prefs: &StoredPrefs, kinds: &Kinds) -> Vec<cra
                     Some(line) => words::members_line(&line, kinds),
                     None => String::new(),
                 },
+                false if libraries_elsewhere.contains(&sv.id) => tr("On another device").to_string(),
                 false if who == title => where_,
                 false => who,
             };
@@ -2360,6 +2627,9 @@ mod tests {
         let bluetooth = search(" Bluetooth ");
         assert!(bluetooth.iter().any(|r| r.name == "playOnBluetooth"));
         assert!(!bluetooth.iter().any(|r| r.name == "castOriginal"));
+        for (query, name) in [("Chromecast", "castDevices"), ("instant mixes", "similarListenBrainz")] {
+            assert!(search(query).iter().any(|r| r.name == name), "{query}: found by words its row leaves out");
+        }
         assert!(search("Midnight").iter().any(|r| r.name == APPEARANCE));
         assert_eq!(search("zzzz-nothing-here").row_count(), 0);
     }
@@ -2420,6 +2690,20 @@ mod tests {
         assert!(usage(&facts(vec![("a".into(), 3 << 20)])).breakdown.is_empty(), "one profile needs no split");
     }
 
+    /// Download the whole library is off until the offline index holds songs, and says what to do (#456).
+    #[test]
+    fn downloading_the_library_says_what_it_waits_for() {
+        let p = StoredPrefs::default();
+        let today = Today { month: 10, day: 19, southern: false };
+        let row = |songs| {
+            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (songs, 0, 0), ..Default::default() };
+            let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::DownloadLibrary)).expect("download the library");
+            (r.enabled, r.detail.to_string())
+        };
+        assert_eq!(row(0), (false, "Update Offline search first, under Library.".into()));
+        assert_eq!(row(3), (true, "Every song, at the download quality.".into()));
+    }
+
     /// Offline search says how far a sync is, a scan of the library's files or a server's songs listed, in its
     /// counts' place, while it runs.
     #[test]
@@ -2427,7 +2711,7 @@ mod tests {
         let p = StoredPrefs::default();
         let today = Today { month: 10, day: 19, southern: false };
         let row = |syncing, sync| {
-            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, sync, ..Default::default() };
+            let f = Facts { rules: nori_core::browse::profile_rules(false), indexed: (3, 2, 1), syncing, library_progress: sync, ..Default::default() };
             let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::SyncLibrary)).expect("offline search");
             (r.detail.to_string(), r.button.to_string())
         };
@@ -2452,21 +2736,23 @@ mod tests {
         let account = SavedScrobbler { id: "a".into(), kind: ScrobblerKind::ListenBrainz, on: true, user: "me".into(), ..Default::default() };
         let sv = SavedServer { id: "p".into(), scrobblers: vec![account], scrobble_off: true, ..Default::default() };
         let shown = |sv: &SavedServer, itself: bool| -> Vec<(i32, String, bool, Vec<String>, String)> {
-            profile_rows(&kinds, sv, itself, &StoredPrefs::default(), &Facts::default(), OCTOBER)
+            profile_rows(&kinds, sv, itself, false, &StoredPrefs::default(), &Facts::default(), OCTOBER)
                 .iter()
                 .map(|r| (r.kind, r.name.to_string(), r.on, r.values.iter().map(|v| v.to_string()).collect(), r.detail.to_string()))
                 .collect()
         };
         let rows = shown(&sv, true);
         let names: Vec<&str> = rows.iter().map(|r| r.1.as_str()).collect();
-        assert_eq!(names, ["", "scrobble-server", "scrobbler:a", "scrobbler-add"], "a singular profile shows no Sources group on Edit");
+        assert_eq!(names, ["", "scrobble-server", "scrobbler:a", "scrobbler-add", "", "profile-sync"], "a singular profile shows no Sources group on Edit");
         assert!(!rows[1].2, "the server's switch is off where its plays are off");
         assert_eq!(rows[2].3, ["scrobbler-remove:a"]);
         assert_eq!(rows[3].4, "", "accounts take the plays");
+        assert!(rows[5].2, "Sync this profile is on by default");
+        assert!(!shown(&SavedServer { sync_off: true, ..sv.clone() }, true)[5].2, "and off where the profile stays here");
         let alone = shown(&SavedServer { scrobblers: Vec::new(), ..sv }, false);
-        assert_eq!(alone.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["", "scrobbler-add"]);
+        assert_eq!(alone.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["", "scrobbler-add", "", "profile-sync"]);
         assert_eq!(alone[1].4, crate::words::scrobbling_hint(), "nothing takes the plays yet");
-        for part in [ProfilePart::Account, ProfilePart::ServerScrobbles, ProfilePart::Scrobbler("a".into()), ProfilePart::RemoveScrobbler("a".into()), ProfilePart::AddScrobbler] {
+        for part in [ProfilePart::Account, ProfilePart::ServerScrobbles, ProfilePart::Scrobbler("a".into()), ProfilePart::RemoveScrobbler("a".into()), ProfilePart::AddScrobbler, ProfilePart::Sync] {
             assert_eq!(ProfilePart::of(&part.name()), Some(part.clone()));
         }
     }
@@ -2482,8 +2768,8 @@ mod tests {
         let local = SavedServer { id: "l".into(), kind: ServerKind::Local, ..Default::default() };
         let home = SavedServer { kind: ServerKind::Group, members: vec!["a".into(), "l".into()], ..saved("home") };
         let prefs = StoredPrefs { servers: vec![home, saved("a"), local, saved("c")], ..Default::default() };
-        let listed = |folded: &[&str]| {
-            let facts = Facts { rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let listed = |folded: &[&str], elsewhere: Vec<String>| {
+            let facts = Facts { sync: SyncFacts { libraries_elsewhere: elsewhere, ..Default::default() }, rules: nori_core::browse::profile_rules(false), folded: folded.iter().map(|f| f.to_string()).collect(), ..Default::default() };
             groups(&prefs, &facts, &kinds, &plugged, SettingsPage::Servers, OCTOBER)
                 .into_iter()
                 .flat_map(|(_, rs)| rs)
@@ -2495,7 +2781,7 @@ mod tests {
         let row = |id: &str, title: &str, detail: &str, fold, rank, options| (id.to_string(), title.to_string(), detail.to_string(), fold, rank, options);
         let button = |name: &str, title: &str| row(name, title, "", Fold::Loose, 0, vec![]);
         assert_eq!(
-            listed(&[]),
+            listed(&[], Vec::new()),
             [
                 row("home", "home", "", Fold::Open, 0, menu("home", false)),
                 row("a", "a", "API key", Fold::Member, 1, menu("a", true)),
@@ -2504,7 +2790,8 @@ mod tests {
                 button(ADD_SERVER, "Add profile"),
             ]
         );
-        let shut = listed(&["home"]);
+        assert_eq!(listed(&[], vec!["l".into()])[2].2, "On another device");
+        let shut = listed(&["home"], Vec::new());
         assert_eq!((shut[0].2.as_str(), shut[0].3, shut[1].0.as_str(), shut[1].4), ("a, Local files", Fold::Shut, "c", 1), "shut: its members named under it");
         assert_eq!(Act::of("fold:home"), Some(Act::Fold("home".into())));
         let places = |id: &str| move_places(&plugged, &prefs, &kinds, id).into_iter().map(|o| (o.name.to_string(), o.title.to_string())).collect::<Vec<_>>();
@@ -2515,7 +2802,7 @@ mod tests {
         assert_eq!(Act::of(NEW_GROUP), Some(Act::NewGroup));
     }
 
-    /// The device played through is Sound's, last in its Output group, and nowhere on Appearance.
+    /// The device played through is Sound's, first in its Output group so the rows after it read as its own, and nowhere on Appearance.
     #[test]
     fn the_output_device_is_in_sounds_output_group() {
         let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
@@ -2523,8 +2810,30 @@ mod tests {
         let sound = page(SettingsPage::Sound);
         let (_, output) = sound.iter().find(|(t, _)| t == "Output").expect("Sound's Output group");
         let names: Vec<&str> = output.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names[names.len() - 2..], [DEVICE, ""], "the device, then its note, end the group");
+        assert_eq!(names[0], DEVICE, "the device opens the group");
+        assert!(!output[0].detail.is_empty() && output.iter().all(|r| r.kind != NOTE), "its note is the row's second line, so the group stays one card");
+        assert_eq!(names.last().copied(), Some("eq-output"), "the equalizer's output link closes it");
         assert!(page(SettingsPage::Look).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "Appearance holds no device");
+    }
+
+    /// The core's presentation reaches the page: a choice it shows as chips is drawn as chips (a longer one as
+    /// its value), and a dependent stands in under its setting, still drawn, with its value, while it can't act.
+    #[test]
+    fn chips_and_dependents_are_drawn_as_the_core_says() {
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let p = StoredPrefs { auto_fill: None, replay_gain: nori_core::settings::GainMode::Off, ..StoredPrefs::default() };
+        let rows: Vec<Row> = [SettingsPage::Playing, SettingsPage::Sound].into_iter().flat_map(|page| groups(&p, &facts, &Kinds::builtin(), &Plugged::default(), page, OCTOBER)).flat_map(|(_, rows)| rows).collect();
+        let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name} is drawn"));
+        let drawn = |name: &str| (row(name).kind, row(name).nested, row(name).enabled);
+        assert_eq!(drawn("autoMix"), (SEGMENTS, false, true));
+        assert_eq!(drawn("crossfadeSec"), (CHOICE, false, true));
+        assert_eq!(drawn("autoFill"), (SEGMENTS, false, true));
+        assert_eq!(drawn("autoFillBasis"), (CHOICE, true, false), "autoplay stopped: its basis stays, in a step, unable to act");
+        assert_eq!(drawn("autoFillRemote"), (TOGGLE, true, false));
+        assert_eq!(drawn("replayGain"), (SEGMENTS, false, true));
+        assert_eq!(drawn("loudnessLevel"), (SEGMENTS, true, false), "leveling off: its level stays, chips in a step");
+        let model = lines(vec![("Up next".into(), rows.into_iter().filter(|r| r.name == "autoFillBasis").collect())], &p, &facts, OCTOBER);
+        assert_eq!((model[1].nested, model[1].chosen), (true, 0), "the value kept while it can't act: Similar music");
     }
 
     /// With no plugin installed the tab says so in its head, with the way to get some; nothing under it.
@@ -2534,6 +2843,114 @@ mod tests {
         assert_eq!((top.title.as_str(), top.about.as_str(), top.action.as_str()), ("", words::no_plugins(), words::get_plugins()));
         assert_eq!(PluginAct::of(&top.action_name), Some(PluginAct::Browser));
         assert!(plugin_list(&Plugged::default(), false).is_empty());
+    }
+
+    fn seen(name: &str, ago_ms: i64, online: bool) -> nori_core::sync::Seen {
+        nori_core::sync::Seen { device: name.to_lowercase(), name: name.into(), kind: nori_core::remote::wire::DeviceKind::Phone, last_ms: NOW - ago_ms, online }
+    }
+
+    /// 2026-11-24 13:00 UTC.
+    const NOW: i64 = 1_795_525_200_000;
+
+    fn devices_page(p: &StoredPrefs, sync: SyncFacts) -> Vec<(i32, String, String, bool, bool)> {
+        let f = Facts { sync, ..Default::default() };
+        your_devices_rows(p, &f, OCTOBER).iter().map(|r| (r.kind, r.title.to_string(), r.detail.to_string(), r.on, r.enabled)).collect()
+    }
+
+    /// Your devices, not paired: Pair a device under what it is for; after a restore, that pairing wasn't
+    /// restored. Paired: this computer and the group's others, and Reset pairing. The sync server under them,
+    /// with the copy kept there to turn off before any pairing.
+    #[test]
+    fn your_devices_lists_the_group_or_offers_to_pair() {
+        use crate::pairing::ServerDraft;
+        let on = StoredPrefs { sync: true, ..Default::default() };
+        let titles = |rows: &[(i32, String, String, bool, bool)]| rows.iter().filter(|r| r.0 != SPACE).map(|r| r.1.clone()).collect::<Vec<_>>();
+        let row = |rows: &[(i32, String, String, bool, bool)], title: &str| rows.iter().find(|r| r.1 == title).unwrap_or_else(|| panic!("{title} is drawn")).clone();
+        let alone = devices_page(&on, SyncFacts { name: "Desk".into(), now_ms: NOW, ..Default::default() });
+        assert_eq!(titles(&alone), ["Pair a device", "SYNC SERVER", "Use a sync server", "nori’s server", "Your own server", "Keep an encrypted copy"]);
+        assert_eq!(alone[0], (MAIN, "Pair a device".into(), words::not_paired().into(), false, true));
+        assert!(row(&alone, "nori’s server").3 && !row(&alone, "Your own server").3 && row(&alone, "Keep an encrypted copy").3);
+        let restored = devices_page(&on, SyncFacts { not_restored: true, ..Default::default() });
+        assert_eq!(restored[0].2, "Pairing wasn’t restored.");
+        let own = ServerDraft { own: true, address: "https://sync.example".into(), ..Default::default() };
+        let mine = devices_page(&on, SyncFacts { server: own.clone(), ..Default::default() });
+        assert_eq!(titles(&mine)[3..], ["nori’s server", "Your own server", "Sync server address", "Auth key", "Keep an encrypted copy"]);
+        assert_eq!((row(&mine, "Sync server address").2.as_str(), row(&mine, "Your own server").3), ("https://sync.example", true));
+        let group = SyncFacts {
+            paired: true,
+            state: nori_core::sync::SyncState::Connected,
+            devices: vec![seen("Pixel 8", 0, true), seen("iPod", 3 * 3_600_000, false)],
+            server: ServerDraft { fixed: true, ..own.clone() },
+            keeps_copy: false,
+            name: "Desk".into(),
+            now_ms: NOW,
+            ..Default::default()
+        };
+        let paired = devices_page(&on, group.clone());
+        let lines: Vec<(String, String)> = paired.iter().map(|r| (r.1.clone(), r.2.clone())).collect();
+        assert_eq!(lines[1..4], [("Desk".into(), "This computer · Connected".into()), ("Pixel 8".into(), "Online".into()), ("iPod".into(), "Seen 3 hours ago".into())]);
+        assert_eq!(titles(&paired)[4..], ["Pair a device", "Unpair this device", "SYNC SERVER", "Use a sync server", "Your own server", "Auth key", words::server_fixed(), "Keep an encrypted copy"], "the devices meet there: no other is offered");
+        assert_eq!(row(&paired, "Your own server").2, "https://sync.example");
+        assert!(!row(&paired, "Keep an encrypted copy").3, "the switch says whether the group keeps one");
+        let nori = devices_page(&on, SyncFacts { server: ServerDraft { fixed: true, ..Default::default() }, ..group.clone() });
+        assert_eq!(titles(&nori)[7..], ["Use a sync server", "nori’s server", words::server_fixed(), "Keep an encrypted copy"][..]);
+        let looking = SyncFacts { server: own, state: nori_core::sync::SyncState::Stopped { refused: nori_core::sync::Refusal::AuthKey }, ..Default::default() };
+        assert_eq!(row(&devices_page(&on, looking), "Use a sync server").2, "Check the sync server’s auth key.", "in no group, the switch says what the key came to");
+        let off = devices_page(&StoredPrefs { sync: false, ..Default::default() }, SyncFacts { state: nori_core::sync::SyncState::Idle, ..group });
+        assert_eq!(off[1].2, "This computer");
+        assert!(!row(&off, "Pair a device").4, "nothing pairs with the sync server off");
+        assert_eq!(titles(&off)[6..], ["SYNC SERVER", "Use a sync server"], "nor has it an address or a copy");
+    }
+
+    /// The plugins synced profiles need are listed with one Install for them all; one installed from a
+    /// file on the other device says so, and alone has nothing to install.
+    #[test]
+    fn your_devices_lists_the_plugins_profiles_need_with_one_install() {
+        let on = StoredPrefs { sync: true, ..Default::default() };
+        let needing = |needed: Vec<(&str, bool)>, installing: bool| devices_page(&on, SyncFacts { paired: true, needed: needed.into_iter().map(|(n, f)| (n.to_string(), f)).collect(), installing, ..Default::default() });
+        let rows = needing(vec![("YouTube Music", false), ("Mine", true)], false);
+        let at = rows.iter().position(|r| r.1 == "PLUGINS YOUR PROFILES NEED").expect("the group");
+        let group: Vec<(String, String, bool)> = rows[at + 1..at + 4].iter().map(|r| (r.1.clone(), r.2.clone(), r.4)).collect();
+        assert_eq!(group, [("YouTube Music".into(), String::new(), false), ("Mine".into(), "Installed from a file on your other device".into(), false), ("Install".into(), String::new(), true)]);
+        assert!(!needing(vec![("YouTube Music", false)], true).iter().find(|r| r.1 == "Install").unwrap().4, "not twice at once");
+        assert!(!needing(vec![("Mine", true)], false).iter().any(|r| r.1 == "Install"), "nothing to fetch");
+        assert!(!needing(vec![], false).iter().any(|r| r.1 == "PLUGINS YOUR PROFILES NEED"));
+    }
+
+    /// Settings › Devices leads to Your devices, saying whether this computer is paired.
+    #[test]
+    fn the_devices_section_opens_your_devices() {
+        let f = |paired: bool| Facts { rules: nori_core::browse::profile_rules(false), sync: SyncFacts { paired, devices: vec![seen("Pixel 8", 0, true)], ..Default::default() }, ..Default::default() };
+        let link = |f: &Facts| {
+            (0..8).flat_map(|tab| groups(&StoredPrefs::default(), f, &Kinds::builtin(), &Plugged::default(), tab_page(f, tab), OCTOBER)).flat_map(|(_, rows)| rows).find(|r| r.name == YOUR_DEVICES).map(|r| (r.kind, r.title, r.detail)).unwrap()
+        };
+        assert_eq!(link(&f(false)), (LINK, "Your devices".into(), "Not paired".into()));
+        assert_eq!(link(&f(true)).2, "2 devices");
+        let alone = Facts { sync: SyncFacts { devices: Vec::new(), ..f(true).sync }, ..f(true) };
+        assert_eq!(link(&alone).2, "1 device", "after Reset pairing, a group of its own");
+        assert_eq!(Act::of(YOUR_DEVICES), Some(Act::YourDevices));
+    }
+
+    /// Two profiles that may be one show both, with Merge, and Keep both in the row's menu; a plugin's
+    /// profile on a computer that runs no plugins is grayed, Unavailable.
+    #[test]
+    fn the_profiles_offer_merges_and_gray_what_cannot_play() {
+        let sv = |id: &str, name: &str, kind: ServerKind| SavedServer { id: id.into(), name: name.into(), kind, ..Default::default() };
+        let p = StoredPrefs {
+            servers: vec![sv("a", "Home", ServerKind::Subsonic), sv("b", "Away", ServerKind::Subsonic), sv("c", "Tube", ServerKind::Plugin { id: "fm.nori.yt".into() })],
+            active_server_id: "a".into(),
+            ..Default::default()
+        };
+        let f = Facts { rules: nori_core::browse::profile_rules(false), sync: SyncFacts { offers: vec![nori_core::sync::MergeOffer { a: "a".into(), b: "b".into() }], ..Default::default() }, ..Default::default() };
+        let rows: Vec<Row> = groups(&p, &f, &Kinds::builtin(), &Plugged::default(), SettingsPage::Servers, OCTOBER).into_iter().flat_map(|(_, r)| r).collect();
+        let merge = rows.iter().find(|r| r.name.starts_with("merge:")).expect("the offer");
+        assert_eq!((merge.title.as_str(), merge.detail.as_str(), merge.button.as_str()), ("The same account?", "Home · Away", "Merge"));
+        assert_eq!(Act::of(&merge.name), Some(Act::Merge("a".into(), "b".into())));
+        assert_eq!(Act::of(&merge.options[0].1), Some(Act::KeepApart("a".into(), "b".into())));
+        assert_eq!(merge.options[0].0, "Keep both");
+        let tube = rows.iter().find(|r| r.name == "c").unwrap();
+        assert_eq!((tube.detail.as_str(), tube.enabled), ("Unavailable", false));
+        assert!(rows.iter().find(|r| r.name == "b").unwrap().enabled, "a server's profile plays");
     }
 
     #[test]
@@ -2605,7 +3022,7 @@ mod tests {
         let rows = rows(&StoredPrefs::default(), &facts, &Kinds::builtin(), &Plugged::default(), look, OCTOBER);
         let kinds: Vec<_> = rows.iter().map(|r| r.kind).collect();
         let at = kinds.iter().position(|k| *k == SEASONS).expect("a season row");
-        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, APPEARANCE_ROW], "the season under its heading, then the theme's");
+        assert_eq!(kinds[at - 1..at + 4], [HEADING, SEASONS, TOGGLE, HEADING, SEGMENTS], "the season under its heading, then the theme's");
         let tiles = rows.row_data(at).unwrap();
         assert_eq!((tiles.options.row_count(), tiles.chosen), (4, 2), "the four seasons, autumn worn while following");
         let follow = rows.row_data(at + 1).unwrap();
@@ -2660,7 +3077,7 @@ mod tests {
         let specs: Vec<String> = settings_model::specs().into_iter().map(|s| s.name).collect();
         for tab in 0..7 {
             for (_, rows) in groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), OCTOBER) {
-                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE) && r.name != DEVICE && r.name != DOWNLOAD_FOLDER) {
+                for r in rows.iter().filter(|r| matches!(r.kind, TOGGLE | CHOICE | SEGMENTS) && ![DEVICE, DOWNLOAD_FOLDER, APPEARANCE].contains(&r.name.as_str())) {
                     let name = toggled(&r.name, r.on).0;
                     assert!(specs.iter().any(|s| s == name), "{name} is not a core setting");
                     assert!(!setting_words(name, &settings_model::state(&p, settings_model::Output::default())).0.eq(name), "{name} has no words");
@@ -2684,7 +3101,7 @@ mod tests {
     use nori_plugins::{Offer, Version};
 
     fn plugin_card(id: &str, rows: Vec<PluginRow>) -> PluginCard {
-        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
+        PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: Some("Does it".into()), enabled: true, repo: Some(nori_plugins::OFFICIAL.into()), held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: false, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows }
     }
 
     fn official() -> Repo {
@@ -3039,7 +3456,7 @@ mod tests {
     fn the_profiles_menu_keeps_the_saved_order() {
         let sv = |id: &str| SavedServer { id: id.into(), name: id.to_uppercase(), url: format!("http://{id}"), ..Default::default() };
         let prefs = StoredPrefs { servers: vec![sv("a"), sv("b"), sv("c")], active_server_id: "b".into(), ..Default::default() };
-        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin());
+        let items = profile_items(&Plugged::default(), &prefs, &Kinds::builtin(), &[]);
         let lines: Vec<(String, bool)> = items.iter().map(|i| (i.title.to_string(), i.on)).collect();
         assert_eq!(lines, [("A".into(), false), ("B".into(), true), ("C".into(), false)]);
     }
@@ -3126,7 +3543,7 @@ mod tests {
     fn a_controlled_device_is_a_card_of_its_name_its_noise_chips_and_its_settings() {
         use nori_plugins::{Battery, Noise};
         use slint::Model;
-        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
+        let card = |id: &str| PluginCard { id: id.into(), version: "1.0.0".into(), name: id.into(), about: None, enabled: true, repo: None, held: false, stopped: None, points: Vec::new(), overrides: Vec::new(), net: Vec::new(), server: false, any_host: None, lan: false, pipes: Vec::new(), pipes_asked: Vec::new(), package_id: None, bluetooth: true, usb: false, usb_writes: false, permissions: Vec::new(), hooks: Vec::new(), wakes: Vec::new(), commands: Vec::new(), cache_bytes: 0, asset_bytes: 0, rows: vec![PluginRow { id: "wear".into(), kind: RowKind::Switch, label: "Wear detection".into(), options: Vec::new(), min: None, max: None, step: None, value: Some(Value::Switch(true)), hint: None, unit: None, decimals: 0, url: None, page: None, glyph: None }] };
         let d = ControlledDevice { id: "AA".into(), name: "WH-1000XM5".into(), battery: Battery { single: Some(80), ..Default::default() }, level: Some(80), noise: Some(Noise::Canceling), noise_modes: vec![Noise::Off, Noise::Canceling], noise_cycle: vec![Noise::Off, Noise::Canceling], card: card("dev.sony") };
         let on = PluginRow { id: "on".into(), label: "Touch".into(), kind: RowKind::Switch, ..row_blank() };
         let d = ControlledDevice { card: PluginCard { rows: vec![on], ..d.card.clone() }, ..d };

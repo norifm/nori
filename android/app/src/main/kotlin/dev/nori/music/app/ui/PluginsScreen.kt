@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
@@ -41,10 +40,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,7 +67,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.rememberCoroutineScope
 import dev.nori.music.ffi.plugins.Category
 import dev.nori.music.ffi.plugins.categoriesShown
 import dev.nori.music.ffi.plugins.Offer
@@ -124,7 +120,7 @@ private fun CategoryPages(offers: List<Offer>, modifier: Modifier, page: @Compos
         return
     }
     val pager = rememberPagerState { categories.size }
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     Column(modifier) {
         SectionStrip(
             categories.map(say::pluginCategory), pager.currentPage, Modifier.padding(vertical = 5.dp),
@@ -489,6 +485,14 @@ private fun BluetoothAsk(vm: PluginsViewModel, modifier: Modifier = Modifier, ro
     if (row && !allowed) GroupCard(modifier) { GroupRow(say.allowBluetooth, { ask.launch(android.Manifest.permission.BLUETOOTH_CONNECT) }, icon = Iconoir.Bluetooth, chevron = true, divider = false) }
 }
 
+/** A row on plugin [id]'s page while a USB device of its waits for Android's permission. */
+@Composable
+private fun UsbAsk(vm: PluginsViewModel, id: String, modifier: Modifier = Modifier) {
+    LifecycleStartEffect(id) { vm.lookForUsb(id); onStopOrDispose { } }
+    val waits by vm.usbWaits.collectAsStateWithLifecycle()
+    if (id in waits) GroupCard(modifier) { GroupRow(say.allowUsb, { vm.allowUsb(id) }, icon = Iconoir.Headset, chevron = true, divider = false) }
+}
+
 /** Asks whether plugin [name] may reach any website; null: not asking. */
 @Composable
 private fun AnyHostDialog(name: String?, close: () -> Unit, allow: () -> Unit) {
@@ -543,7 +547,10 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
                 Quiet(listOfNotNull(card?.stopped?.let(say::pluginStopped), card?.version ?: newest?.version, card?.kinds()?.takeIf { it.isNotEmpty() }, repo, say.pluginFromFile.takeIf { card != null && card.repo == null }).joinToString(" · "))
             }
             if (card?.stopped != null) TextAction(say.pluginRestart, { vm.turn(id, true) }, Modifier.testTag("plugin-restart"))
-            else if (card != null) NoriSwitch(card.enabled, { on -> vm.turn(id, on) }, Modifier.testTag("plugin-on").semantics { contentDescription = say.pluginOn })
+            else if (card != null) {
+                val named = say.pluginOn
+                NoriSwitch(card.enabled, { on -> vm.turn(id, on) }, Modifier.testTag("plugin-on").semantics { contentDescription = named })
+            }
             if (card != null) MoreButton(listOf(say.remove to { removing = card }))
         }
         Column(Modifier.padding(horizontal = Space.gutter, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -563,6 +570,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
         }
         if (card != null) {
             if (vm.needsBluetooth(card) && card.enabled) BluetoothAsk(vm, Modifier.padding(top = Space.section))
+            if (card.usb && card.enabled) UsbAsk(vm, id, Modifier.padding(top = Space.section))
             // An update that newly asks to reach any website waits for the user here.
             if (card.anyHost == false && card.packageId != null) {
                 var asking by remember { mutableStateOf(false) }
@@ -758,7 +766,7 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
             if (searchable) NoriSheet(open, { open = false }) {
                 var query by remember { mutableStateOf("") }
                 val shown = remember(r.options, query) { dev.nori.music.ffi.library.matchingChoices(r.options, query) }
-                val list = rememberLazyListState(initialFirstVisibleItemIndex = ((chosen ?: 0) - 3).coerceIn(0, r.options.lastIndex))
+                val list = rememberLazyListState(initialFirstVisibleItemIndex = ((chosen ?: 0) - 3).coerceAtMost(r.options.lastIndex).coerceAtLeast(0))
                 SheetTitle(r.label)
                 Column(Modifier.padding(horizontal = Space.gutter).windowInsetsPadding(gestureBarRoom), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     r.hint?.let { Quiet(it) }
@@ -796,7 +804,8 @@ private fun PluginRowView(card: PluginCard, r: PluginRow, status: String?, enabl
         RowKind.PAGE -> GroupRow(r.label, if (enabled) open else null, dim.testTag("page-${r.id}"), subtitle = r.hint, icon = icon, chevron = true, divider = divider)
         RowKind.LEVEL -> {
             val min = (r.min ?: 0.0).toFloat()
-            val max = (r.max ?: 1.0).toFloat()
+            // A plugin's own numbers: one that names its ends the wrong way round gets a slider that stands still.
+            val max = (r.max ?: 1.0).toFloat().coerceAtLeast(min)
             val step = r.step?.toFloat()?.takeIf { it > 0f }
             val value = ((r.value as? Value.Level)?.v1 ?: r.min ?: 0.0).toFloat()
             val shownValue = Fmt.fixed(value.toDouble(), r.decimals.toInt()).let { v -> r.unit?.let { say.pluginUnit(v, it) } ?: v }

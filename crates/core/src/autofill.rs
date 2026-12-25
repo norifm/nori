@@ -62,20 +62,27 @@ impl Client {
         Ok(self.first_in_source(&seed.key(), Read::ArtistById { id }).await?.albums())
     }
 
-    /// The songs of album `album`, from its source.
-    pub(crate) async fn album_songs_keyed(&self, album: &ItemKey) -> Got<Vec<Song>> {
-        Ok(self.first_in_source(album, Read::AlbumSongs { id: album.id.clone() }).await?.songs())
+    /// The songs of album `album`, from its source, as playing it there does ([`Client::album_songs_of`]).
+    /// With `remote` the source is always asked: an index that never saw a provider's songs can't say
+    /// that the server adds none to the album.
+    pub(crate) async fn album_songs_keyed(&self, album: &ItemKey, remote: bool) -> Got<Vec<Song>> {
+        if remote {
+            return Ok(self.first_in_source(album, Read::AlbumSongs { id: album.id.clone() }).await?.songs());
+        }
+        let other = self.other_source(album)?;
+        let songs = other.as_deref().unwrap_or(self).album_songs_of(album.id.clone()).await?;
+        Ok(crate::sources::songs_of_source(songs, &album.source))
     }
 
     /// Up to [`SONGS`] songs following `seeds` (the latest first) by `basis`, none `left_out`: drawn near
     /// them, or the source's by the first ranked by [`rank`].
-    async fn next_songs(&self, seeds: &[Song], basis: AutoFillBasis, ids: &[ItemKey], left_out: &HashSet<ItemKey>, remote: bool) -> Vec<Song> {
+    async fn next_songs(&self, seeds: &[Song], basis: AutoFillBasis, ids: &[ItemKey], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Vec<Song> {
         let seed = &seeds[0];
         let offered = match basis {
-            AutoFillBasis::Similar => return self.near(&similar_seeds(seeds), SONGS, left_out, &self.tail(ids), remote).await.unwrap_or_default(),
-            AutoFillBasis::Artist => self.artist_top(seed).await,
+            AutoFillBasis::Similar => return self.near(&similar_seeds(seeds), SONGS, left_out, &self.tail(ids), |s| allowed.song(s)).await.unwrap_or_default(),
+            AutoFillBasis::Artist => self.artist_top(seed, allowed).await,
             AutoFillBasis::Genre => match &seed.genre {
-                Some(g) => self.songs(Read::SongsByGenre { genre: g.clone(), count: 100, offset: 0 }).await.map(shuffled),
+                Some(g) => self.drawn_of_genre(g).await,
                 None => Ok(Vec::new()),
             },
             // From the local index: Subsonic has no songs-by-decade call.
@@ -84,20 +91,28 @@ impl Client {
                 None => Vec::new(),
             }),
         };
-        let offered: Vec<Song> = offered.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed(s, remote)).collect();
+        let offered: Vec<Song> = offered.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).collect();
         let order = self.turns(Picked::Songs, offered.iter().map(Keyed::key).collect());
         let mut by_key: HashMap<ItemKey, Song> = offered.into_iter().map(|s| (s.key(), s)).collect();
         order.into_iter().filter_map(|id| by_key.remove(&id)).take(SONGS).collect()
     }
 
+    /// Songs of genre `genre` drawn from all of it, in no order; where the server draws none, its first ones.
+    async fn drawn_of_genre(&self, genre: &str) -> Got<Vec<Song>> {
+        match self.songs(Read::RandomSongs { size: 100, genre: Some(genre.into()) }).await {
+            Ok(drawn) if !drawn.is_empty() => Ok(drawn),
+            _ => self.songs(Read::SongsByGenre { genre: genre.into(), count: 100, offset: 0 }).await.map(shuffled),
+        }
+    }
+
     /// The top songs of `seed`'s artist, else the songs of its first three albums.
-    async fn artist_top(&self, seed: &Song) -> Got<Vec<Song>> {
+    async fn artist_top(&self, seed: &Song, allowed: Allowed) -> Got<Vec<Song>> {
         let top = self.first_in_source(&seed.key(), Read::TopSongs { name: seed.artist.clone(), id: seed.artist_id.clone() }).await?.songs();
         if !top.is_empty() {
             return Ok(top);
         }
         let albums: Vec<ItemKey> = self.artist_albums(seed).await?.iter().take(3).map(Keyed::key).collect();
-        let reads = albums.iter().map(|a| self.album_songs_keyed(a));
+        let reads = albums.iter().map(|a| self.album_songs_keyed(a, allowed.remote));
         let mut all = Vec::new();
         for songs in join_all(reads).await {
             all.extend(songs?);
@@ -111,13 +126,17 @@ impl Client {
     }
 
     /// Candidate albums for `basis`, following `seeds` (the latest first).
-    async fn album_candidates(&self, seeds: &[Song], basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, remote: bool) -> Got<Vec<ItemKey>> {
+    async fn album_candidates(&self, seeds: &[Song], basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Got<Vec<ItemKey>> {
         let seed = &seeds[0];
-        let ids = |v: Vec<crate::Album>| v.into_iter().filter(|a| remote || !a.is_provider()).map(|a| a.key()).collect::<Vec<_>>();
+        let ids = |v: Vec<crate::Album>| v.into_iter().filter(|a| allowed.album(a)).map(|a| a.key()).collect::<Vec<_>>();
         Ok(match basis {
             AutoFillBasis::Artist => ids(self.artist_albums(seed).await?),
             AutoFillBasis::Genre => match &seed.genre {
-                Some(g) => shuffled(ids(self.first(Read::AlbumList { kind: crate::browse::AlbumSort::ByGenre, size: 30, offset: 0, genre: Some(g.clone()) }).await?.albums())),
+                Some(g) => {
+                    let mut seen = HashSet::new();
+                    let songs = self.drawn_of_genre(g).await?.into_iter().filter(|s| allowed.song(s));
+                    songs.filter_map(|s| Some(ItemKey { id: s.album_id?, source: s.source })).filter(|a| seen.insert(a.clone())).collect()
+                }
                 None => Vec::new(),
             },
             AutoFillBasis::Era => match era(seed) {
@@ -127,7 +146,7 @@ impl Client {
             // Albums of songs drawn near the seeds.
             AutoFillBasis::Similar => {
                 let mut seen = HashSet::new();
-                let near = self.near(&similar_seeds(seeds), ALBUM_TRIES * 4, left_out, &self.tail(queue), remote).await?;
+                let near = self.near(&similar_seeds(seeds), ALBUM_TRIES * 4, left_out, &self.tail(queue), |s| allowed.song(s)).await?;
                 near.into_iter().filter_map(|s| Some(ItemKey { id: s.album_id?, source: s.source })).filter(|a| seen.insert(a.clone())).collect()
             }
         })
@@ -135,17 +154,17 @@ impl Client {
 
     /// One whole album not already queued or played, ranked by [`rank`]: the first with at least
     /// [`ALBUM_MIN`] songs. None when every one is shorter (singles).
-    async fn next_album(&self, seeds: &[Song], basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, remote: bool) -> Refill {
+    async fn next_album(&self, seeds: &[Song], basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Refill {
         let played: HashSet<ItemKey> = self.core.session.albums(queue.to_vec()).into_iter().collect();
-        let candidates = self.album_candidates(seeds, basis, queue, left_out, remote).await.unwrap_or_default();
+        let candidates = self.album_candidates(seeds, basis, queue, left_out, allowed).await.unwrap_or_default();
         let seed_albums: HashSet<ItemKey> = seeds.iter().filter_map(|s| Some(ItemKey { source: s.source.clone(), id: s.album_id.clone()? })).collect();
         let pool: Vec<ItemKey> = candidates.into_iter().filter(|a| !seed_albums.contains(a) && !played.contains(a)).collect();
         let ranked = self.turns(Picked::Album, pool);
         // Fetched concurrently, chosen in ranked order.
         let picks: Vec<ItemKey> = ranked.into_iter().take(ALBUM_TRIES).collect();
-        let reads = join_all(picks.iter().map(|pick| self.album_songs_keyed(pick))).await;
+        let reads = join_all(picks.iter().map(|pick| self.album_songs_keyed(pick, allowed.remote))).await;
         for (pick, read) in picks.into_iter().zip(reads) {
-            let songs: Vec<Song> = read.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed(s, remote)).collect();
+            let songs: Vec<Song> = read.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).collect();
             if songs.len() >= ALBUM_MIN {
                 return Refill { songs, picked: Some(Picked::Album), album: Some(pick), ..Refill::default() };
             }
@@ -172,6 +191,17 @@ impl Client {
     fn left_out(&self, ids: &[ItemKey]) -> HashSet<ItemKey> {
         let excluded = self.core.mix_excluded_songs().unwrap_or_default();
         ids.iter().cloned().chain(excluded).collect()
+    }
+
+    /// The songs of albums tagged live, which autofill leaves out unless `allowed`; none when they are.
+    fn live_left_out(&self, allowed: Allowed) -> Vec<ItemKey> {
+        if allowed.live {
+            return Vec::new();
+        }
+        self.core.live_album_songs().unwrap_or_else(|e| {
+            crate::alog::info(&format!("autofill: live songs: {e}"));
+            Vec::new()
+        })
     }
 
     /// The seeds for `chosen`, the queue's songs a refill follows on from (the latest first): each one's
@@ -203,20 +233,24 @@ impl Client {
         same_artist.or_else(|| ids.iter().rev().filter_map(|id| self.core.session.song(id)).find(in_library))
     }
 
-    /// `count` whole random library albums not already queued.
-    async fn random_albums(&self, ids: &[ItemKey], count: usize) -> Vec<Song> {
+    /// `count` whole random library albums not already queued, those `allowed`.
+    async fn random_albums(&self, ids: &[ItemKey], count: usize, allowed: Allowed) -> Vec<Song> {
         let queued: HashSet<ItemKey> = self.core.session.albums(ids.to_vec()).into_iter().collect();
         let read = Read::AlbumList { kind: crate::browse::AlbumSort::Random, size: crate::actions::SHUFFLE_ALBUMS, offset: 0, genre: None };
-        let albums = self.read_now(read).await.map(Page::albums).unwrap_or_default().into_iter().filter(|a| !queued.contains(&a.key())).collect();
-        let fresh = self.library_albums(albums, count).await;
+        let albums = self.read_now(read).await.map(Page::albums).unwrap_or_default().into_iter().filter(|a| !queued.contains(&a.key()) && allowed.album(a)).collect();
+        let mut fresh = self.library_albums(albums, count).await;
+        fresh.retain(|s| allowed.song(s));
         self.core.session.register(fresh.clone());
         fresh
     }
 
     /// Random library songs, without those `left_out`.
-    async fn random_library_songs(&self, left_out: &HashSet<ItemKey>, remote: bool) -> Vec<Song> {
-        let offered = self.songs(Read::RandomSongs { size: 50, genre: None }).await.unwrap_or_default();
-        let fresh: Vec<Song> = offered.into_iter().filter(|s| !left_out.contains(&s.key()) && allowed(s, remote)).take(SONGS).collect();
+    async fn random_library_songs(&self, left_out: &HashSet<ItemKey>, allowed: Allowed) -> Vec<Song> {
+        let offered = match self.library_draw(50, left_out) {
+            Some(songs) => songs,
+            None => self.songs(Read::RandomSongs { size: 50, genre: None }).await.unwrap_or_default(),
+        };
+        let fresh: Vec<Song> = offered.into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).take(SONGS).collect();
         self.core.session.register(fresh.clone());
         fresh
     }
@@ -227,9 +261,26 @@ fn in_library(s: &Song) -> bool {
     !s.is_provider()
 }
 
-/// Whether autofill may queue `s`.
-fn allowed(s: &Song, remote: bool) -> bool {
-    remote || in_library(s)
+/// What autofill may queue.
+#[derive(Clone, Copy)]
+struct Allowed {
+    /// Provider songs.
+    remote: bool,
+    /// Live songs and albums.
+    live: bool,
+}
+
+impl Allowed {
+    /// What the library's shuffles go on with, whatever the settings.
+    const SHUFFLE: Allowed = Allowed { remote: false, live: true };
+
+    fn song(self, s: &Song) -> bool {
+        (self.remote || in_library(s)) && (self.live || !s.is_live())
+    }
+
+    fn album(self, a: &crate::Album) -> bool {
+        (self.remote || !a.is_provider()) && (self.live || !a.is_live())
+    }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -240,7 +291,10 @@ impl Client {
         let Some(d) = self.core.session.deciders() else { return Refill::default() };
         let last = self.core.session.autofill_seed().and_then(|id| self.core.session.song(&id));
         let Some(named) = d.queue_ended(last.as_ref()).await else { return Refill::default() };
-        let songs = self.resolved(named, &[], &HashSet::new(), self.settings().in_effect(|p| p.auto_fill_remote)).await;
+        let (remote, live) = self.settings().in_effect(|p| (p.auto_fill_remote, p.auto_fill_live));
+        let allowed = Allowed { remote, live };
+        let left_out = self.live_left_out(allowed).into_iter().collect();
+        let songs = self.resolved(named, &[], &left_out, allowed).await;
         self.core.session.register(songs.clone());
         Refill { songs, after: self.core.session.end_entry(), ..Refill::default() }
     }
@@ -267,24 +321,25 @@ impl Client {
     pub(crate) async fn autofill_as(&self, kind: Option<AutoFillKind>, basis: AutoFillBasis, remote: bool) -> Refill {
         let began = nori_time::Instant::now();
         let after = self.core.session.end_entry();
-        let fresh = Refill { after, ..self.autofill_from(kind, basis, remote).await };
-        let fresh = self.decided_fill(fresh, remote).await;
+        let allowed = Allowed { remote, live: self.settings().in_effect(|p| p.auto_fill_live) };
+        let fresh = Refill { after, ..self.autofill_from(kind, basis, allowed).await };
+        let fresh = self.decided_fill(fresh, allowed).await;
         crate::alog::info(&format!("autofill: {} songs in {} ms (kind {kind:?}, basis {basis:?})", fresh.songs.len(), began.elapsed().as_millis()));
         fresh
     }
 
-    /// `remote`: provider songs may be queued and may seed, beside their library seeds.
+    /// Provider songs, where `allowed`, may also seed, beside their library seeds.
     /// With autofill off (`kind` None) only a shuffle queue refills.
-    async fn autofill_from(&self, kind: Option<AutoFillKind>, basis: AutoFillBasis, remote: bool) -> Refill {
+    async fn autofill_from(&self, kind: Option<AutoFillKind>, basis: AutoFillBasis, allowed: Allowed) -> Refill {
         let (_, ids) = self.core.session.snapshot();
-        let left_out = self.left_out(&ids);
+        let mut left_out = self.left_out(&ids);
         // Shuffle queues continue as they began, from the library only, whatever the setting.
         match self.core.session.origin().map(|o| o.kind) {
             Some(crate::OriginKind::ShuffleSongs) => {
-                return Refill::random(self.random_library_songs(&left_out, false).await);
+                return Refill::random(self.random_library_songs(&left_out, Allowed::SHUFFLE).await);
             }
             Some(crate::OriginKind::ShuffleAlbums) => {
-                return Refill::random(self.random_albums(&ids, RANDOM_ALBUMS as usize).await);
+                return Refill::random(self.random_albums(&ids, RANDOM_ALBUMS as usize, Allowed::SHUFFLE).await);
             }
             _ => {}
         }
@@ -293,30 +348,36 @@ impl Client {
         if chosen.is_empty() {
             return Refill::default();
         }
-        let seeds = self.seeds(chosen, &ids, remote);
+        left_out.extend(self.live_left_out(allowed));
+        let seeds = self.seeds(chosen, &ids, allowed.remote);
         if !seeds.is_empty() {
-            let fresh = self.fresh_from(&seeds, kind, basis, &ids, &left_out, remote).await;
+            let fresh = self.fresh_from(&seeds, kind, basis, &ids, &left_out, allowed).await;
             if !fresh.songs.is_empty() {
                 return fresh;
             }
         }
         // Nothing follows on from the queue: songs at random, or a whole album as the setting asks.
         match kind {
-            AutoFillKind::Songs => Refill::random(self.random_library_songs(&left_out, remote).await),
-            AutoFillKind::Albums => Refill::random(self.random_albums(&ids, 1).await),
+            AutoFillKind::Songs => Refill::random(self.random_library_songs(&left_out, allowed).await),
+            AutoFillKind::Albums => Refill::random(self.random_albums(&ids, 1, allowed).await),
         }
     }
 
     /// `nori`'s refill, or the songs a plugin picks instead: those it names that resolve, aren't queued
-    /// and autofill may queue (`remote`: provider songs too).
-    async fn decided_fill(&self, nori: Refill, remote: bool) -> Refill {
+    /// and autofill may queue (`allowed`).
+    async fn decided_fill(&self, nori: Refill, allowed: Allowed) -> Refill {
         let Some(d) = self.core.session.deciders() else { return nori };
         let (_, ids) = self.core.session.snapshot();
         let tail: Vec<Song> = ids.iter().rev().take(TAIL).rev().map(|id| self.core.session.song(id).unwrap_or_else(|| Song::only_key(id.clone()))).collect();
         let picks: Vec<String> = nori.songs.iter().map(|s| s.id.clone()).collect();
         let Some(named) = d.autofill(&tail, &picks, SONGS as u32).await.filter(|n| *n != picks) else { return nori };
-        let queued: HashSet<ItemKey> = ids.iter().cloned().collect();
-        let songs = self.resolved(named, &nori.songs, &queued, remote).await;
+        let mut left_out: HashSet<ItemKey> = self.live_left_out(allowed).into_iter().collect();
+        // A shuffle's own refill may hold live songs, which a plugin may keep.
+        for s in &nori.songs {
+            left_out.remove(&s.key());
+        }
+        left_out.extend(ids);
+        let songs = self.resolved(named, &nori.songs, &left_out, allowed).await;
         if songs.is_empty() {
             return nori;
         }
@@ -324,30 +385,34 @@ impl Client {
         Refill { songs, picked: None, album: None, after: nori.after }
     }
 
-    /// The songs a plugin names by `ids`, from `known` or the profile's own source, each once, without
-    /// those `queued` and those autofill may not queue.
-    async fn resolved(&self, ids: Vec<String>, known: &[Song], queued: &HashSet<ItemKey>, remote: bool) -> Vec<Song> {
+    /// The songs a plugin names by `ids`, from `known` (nori's own picks, which may stay) or the profile's
+    /// own source, each once, without those `left_out` and those not `allowed`.
+    async fn resolved(&self, ids: Vec<String>, known: &[Song], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Vec<Song> {
         let mut out: Vec<Song> = Vec::new();
         for id in ids.into_iter().take(SONGS) {
             let known = known.iter().find(|s| s.id == id).cloned();
             let key = known.as_ref().map_or_else(|| ItemKey::own(&id), Keyed::key);
-            if queued.contains(&key) || out.iter().any(|s| s.key() == key) {
+            if left_out.contains(&key) || out.iter().any(|s| s.key() == key) {
                 continue;
             }
-            let song = match known.or_else(|| self.core.session.song(&key)) {
+            if let Some(s) = known {
+                out.push(s);
+                continue;
+            }
+            let song = match self.core.session.song(&key) {
                 Some(s) => Some(s),
                 None => self.songs(Read::SongById { id }).await.ok().and_then(|v| v.into_iter().next()),
             };
-            out.extend(song.filter(|s| allowed(s, remote)));
+            out.extend(song.filter(|s| allowed.song(s)));
         }
         out
     }
 
     /// The refill following `seeds` (the latest first), without the songs `left_out` ([`Client::left_out`]).
-    async fn fresh_from(&self, seeds: &[Song], kind: AutoFillKind, basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, remote: bool) -> Refill {
+    async fn fresh_from(&self, seeds: &[Song], kind: AutoFillKind, basis: AutoFillBasis, queue: &[ItemKey], left_out: &HashSet<ItemKey>, allowed: Allowed) -> Refill {
         let fresh = match kind {
-            AutoFillKind::Albums => self.next_album(seeds, basis, queue, left_out, remote).await,
-            AutoFillKind::Songs => Refill { songs: self.next_songs(seeds, basis, queue, left_out, remote).await, picked: Some(Picked::Songs), ..Refill::default() },
+            AutoFillKind::Albums => self.next_album(seeds, basis, queue, left_out, allowed).await,
+            AutoFillKind::Songs => Refill { songs: self.next_songs(seeds, basis, queue, left_out, allowed).await, picked: Some(Picked::Songs), ..Refill::default() },
         };
         self.core.session.register(fresh.songs.clone());
         fresh
@@ -528,6 +593,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn live_albums_are_filled_only_with_their_switch() {
+        let dir = nori_testdir::TempDir::new("autofill-live");
+        let live_off = |c: &Client| {
+            c.settings().open(&dir.join("settings.db").to_string_lossy()).unwrap();
+            c.settings().edit_by_name("autoFillLive", "false");
+            assert!(!c.settings().in_effect(|p| p.auto_fill_live));
+        };
+        let of = |id: &str, album: &str| Song { title: id.into(), artist_id: Some("lv-ar".into()), genre: Some("Rock".into()), year: 1994, ..song(id, album) };
+        let album = |id: &str, types: &[&str]| crate::Album { id: id.into(), name: id.into(), artist_id: Some("lv-ar".into()), release_types: types.iter().map(|t| t.to_string()).collect(), ..Default::default() };
+        let library = || {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            // As Navidrome gives MusicBrainz's "album; live", and albums that only sound live.
+            let albums = [album("lv-al", &["Album", "Live"]), album("st-al", &["Album"]), album("un-al", &[]), album("ol-al", &["Oliver"])];
+            // One of a studio album is live by its title alone.
+            let bonus = Song { title: "Dogs (Live at Wembley)".into(), ..of("bo-1", "st-al") };
+            let songs = [of("lv-1", "lv-al"), of("lv-2", "lv-al"), of("st-1", "st-al"), of("un-1", "un-al"), of("ol-1", "ol-al"), bonus];
+            crate::db::index(&mut c.core.db.lock(), &[], &albums, &songs).unwrap();
+            c.core.session.register(vec![of("lv-seed", "seed-al")]);
+            queued(&c, &["lv-seed"], 0);
+            no_artists(&fake);
+            let named = songs_json(&[("lv-1", "lv-al"), ("lv-2", "lv-al"), ("st-1", "st-al"), ("un-1", "un-al"), ("ol-1", "ol-al"), ("bo-1", "st-al")]).replace(r#""title":"bo-1""#, r#""title":"Dogs (Live at Wembley)""#);
+            fake.route("getSimilarSongs?", &named);
+            fake.route("getTopSongs", &named.replace("similarSongs", "topSongs"));
+            fake.route("getSongsByGenre", &named.replace("similarSongs", "songsByGenre"));
+            (c, fake)
+        };
+        let sorted = |songs: &[Song]| {
+            let mut v: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+            v.sort();
+            v
+        };
+        for basis in [AutoFillBasis::Similar, AutoFillBasis::Artist, AutoFillBasis::Genre, AutoFillBasis::Era] {
+            let (c, _fake) = library();
+            assert_eq!(sorted(&block(c.autofill_as(Some(AutoFillKind::Songs), basis, false)).songs), ["bo-1", "lv-1", "lv-2", "ol-1", "st-1", "un-1"], "on by default, {basis:?}");
+            live_off(&c);
+            assert_eq!(sorted(&block(c.autofill_as(Some(AutoFillKind::Songs), basis, false)).songs), ["ol-1", "st-1", "un-1"], "{basis:?}");
+        }
+
+        // Whole albums: the live one is not picked, nor drawn at random when nothing follows on.
+        let (c, fake) = library();
+        live_off(&c);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"lv-al","name":"L","releaseTypes":["Album","Live"]},{"id":"st-al","name":"S","releaseTypes":["Album"]}]}}}"#);
+        fake.route("id=lv-al", &album_json("lv-al", &["lv-1", "lv-2", "lv-3"]));
+        fake.route("id=st-al", &album_json("st-al", &["st-1", "st-2", "st-3"]));
+        // By artist nothing follows on here (no answer): a random album.
+        for basis in [AutoFillBasis::Similar, AutoFillBasis::Artist] {
+            let got = block(c.autofill_as(Some(AutoFillKind::Albums), basis, false)).songs;
+            assert_eq!(ids(&got), ["st-1", "st-2", "st-3"], "{basis:?}");
+        }
+        assert!(!fake.asked().iter().any(|u| u.contains("id=lv-al")), "the live album is not fetched");
+
+        // A provider's song is not indexed: its names say it.
+        let (c, fake) = library();
+        live_off(&c);
+        fake.unroute("getTopSongs");
+        fake.route("getTopSongs", r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[
+            {"id":"ext-a","title":"Dogs - Live","isExternal":true},{"id":"ext-b","title":"Dogs","album":"Live at Leeds","isExternal":true},{"id":"ext-c","title":"Live Forever","isExternal":true}]}}}"#);
+        assert_eq!(ids(&block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Artist, true)).songs), ["ext-c"]);
+
+        // A plugin's picks obey the switch too.
+        let (c, _fake) = library();
+        live_off(&c);
+        c.core.session.use_deciders(Some(std::sync::Arc::new(Naming(vec!["lv-1".into(), "st-1".into()]))));
+        assert_eq!(ids(&block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs), ["st-1"]);
+        assert_eq!(ids(&block(c.queue_ended()).songs), ["st-1"]);
+
+        // A shuffle of the library goes on as it began.
+        let (c, fake) = library();
+        live_off(&c);
+        shuffled(&c, &["lv-seed"], crate::OriginKind::ShuffleSongs);
+        fake.route("getRandomSongs", &random_json(&["lv-1", "st-1"]));
+        assert_eq!(ids(&block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs), ["lv-1", "st-1"]);
+    }
+
+    #[test]
     fn dropped_refill_not_picked() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         c.core.session.register(vec![song("dr-seed", "al0")]);
@@ -672,6 +812,33 @@ pub(crate) mod tests {
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["n1", "n2", "n3"]);
         let asked = fake.asked.lock();
         assert!(asked[0].0.contains("getAlbumList2") && asked[0].0.contains("type=random"), "{asked:?}");
+    }
+
+    /// Albums the index holds whole are filled from it. Where provider songs may come, the server is
+    /// asked: the index does not know which it would add to an album.
+    #[test]
+    fn whole_indexed_albums_fill_without_the_server() {
+        for remote in [false, true] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            c.core.session.register(vec![song("afw-seed", "mine")]);
+            let albums = ["w1", "w2", "w3"].map(|id| crate::Album { id: id.into(), name: id.into(), song_count: 3, ..Default::default() });
+            let songs: Vec<Song> = albums.iter().flat_map(|a| (1..=3).map(|n| Song { title: n.to_string(), track: n, ..song(&format!("{}-{n}", a.id), &a.id) })).collect();
+            crate::db::index(&mut c.core.db.lock(), &[], &albums, &songs).unwrap();
+            no_artists(&fake);
+            fake.route("getSimilarSongs?", &songs_json(&[("w1-1", "w1"), ("w2-1", "w2"), ("w3-1", "w3")]));
+            for id in ["w1", "w2", "w3"] {
+                fake.route(&format!("id={id}"), &album_json(id, &["s1", "s2", "s3", "ext-deezer-song-1"]));
+            }
+            queued(&c, &["afw-seed"], 0);
+            let got = block(c.autofill_as(Some(AutoFillKind::Albums), AutoFillBasis::Similar, remote));
+            let asked = fake.asked().iter().filter(|u| u.contains("getAlbum?")).count();
+            if remote {
+                assert!(asked > 0 && ids(&got.songs).contains(&"ext-deezer-song-1"), "{:?}", ids(&got.songs));
+            } else {
+                let album = got.album.unwrap().id;
+                assert_eq!((asked, ids(&got.songs)), (0, vec![&*format!("{album}-1"), &*format!("{album}-2"), &*format!("{album}-3")]));
+            }
+        }
     }
 
     #[test]

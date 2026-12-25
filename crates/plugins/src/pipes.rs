@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use wasmtime::component::Resource;
@@ -75,7 +75,7 @@ enum Place {
 
 impl Open {
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
-        self.held.lock().expect("not poisoned")
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The stops so far: a worker made from what is read after this opens nothing once its plugin stops.
@@ -116,7 +116,7 @@ impl Open {
         }
         self.settled.notify_all();
         while held.open.iter().any(|p| before(p) && matches!(p.place, Place::Ending)) {
-            held = self.settled.wait(held).expect("not poisoned");
+            held = self.settled.wait(held).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -163,6 +163,11 @@ impl Reach {
         let record = crate::package::record(&self.folder);
         let allowed = self.code.as_ref().is_some_and(|code| record.is_some_and(|r| r.opens(code, name)));
         (!allowed).then(|| error(types::ErrorKind::Refused, format!("{name:?} is not among the pipes allowed the package it runs")))
+    }
+
+    /// Whether its plugin stopped since its worker was made: such an instance opens nothing more.
+    pub(crate) fn stopped(&self) -> bool {
+        self.open.held().stopped.get(&self.id).is_some_and(|at| *at > self.made)
     }
 
     /// Whether the user let the code it runs reach any public host: the record in its folder, read now,
@@ -346,7 +351,7 @@ mod platform {
         }
 
         fn slot(&self) -> MutexGuard<'_, Slot> {
-            self.slot.lock().expect("not poisoned")
+            self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         }
     }
 
@@ -359,7 +364,7 @@ mod platform {
             if let Some(socket) = &slot.socket {
                 let _ = socket.shutdown(std::net::Shutdown::Both);
             }
-            let mut slot = self.0.idle.wait_while(slot, |s| s.busy).expect("not poisoned");
+            let mut slot = self.0.idle.wait_while(slot, |s| s.busy).unwrap_or_else(std::sync::PoisonError::into_inner);
             slot.socket = None;
         }
 
@@ -840,7 +845,7 @@ mod platform {
 
     impl Pipe {
         fn slot(&self) -> MutexGuard<'_, Slot> {
-            self.slot.lock().expect("not poisoned")
+            self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         }
     }
 
@@ -858,7 +863,7 @@ mod platform {
                 // SAFETY: cancels every I/O on this handle, which its waiter then waits out.
                 unsafe { CancelIoEx(file.as_raw_handle(), std::ptr::null()) };
             }
-            let mut slot = self.0.idle.wait_while(slot, |s| s.busy).expect("not poisoned");
+            let mut slot = self.0.idle.wait_while(slot, |s| s.busy).unwrap_or_else(std::sync::PoisonError::into_inner);
             slot.file = None;
         }
 

@@ -5,7 +5,8 @@ Reads i18n/<lang>.json and generates:
   - Android XML resources (values-<lang>/strings*.xml)
   - Desktop & Terminal static Rust lookup tables (i18n_gen.rs)
   - Web lazy locale JSON bundles (web/src/i18n/<lang>.json)
-  - iPod .lproj Localizable.strings & Localizable.stringsdict
+  - iPhone .lproj Localizable.strings, AppShortcuts.strings, InfoPlist.strings & Localizable.stringsdict
+  - iPhone .lproj: the same, with InfoPlist.strings and AppShortcuts.strings
 
 Usage:
   python3 tools/i18n.py extract    # refresh i18n/en.json from Android XML + tr()/t() calls
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -48,6 +50,13 @@ CLI_KEY_HELP_RE = re.compile(r'\bb!\(\s*\w+\s*,\s*"(?:[^"\\]|\\.)*"\s*,[^"]*?,\s
 SLINT_TR_RE = re.compile(r'\bL10n\.[tf]\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]')
 WEB_T_RE = re.compile(r'\btf?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 SWIFT_L_RE = re.compile(r'\bLF?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
+# The iPhone's words the system shows itself, looked up by their English text: widgets, shortcuts and
+# what VoiceOver reads in a widget.
+SWIFT_SYSTEM_RE = re.compile(
+    r'(?:LocalizedStringResource = |TypeDisplayRepresentation = |\b(?:IntentDescription|configurationDisplayName|accessibilityLabel)\('
+    r'|\.description\(|\b(?:shortTitle|dialog): |@Parameter\(title: )"((?:[^"\\]|\\.)+)"'
+)
+SWIFT_PHRASES_RE = re.compile(r"phrases: \[([^\]]+)\]")
 PLURAL_CALL_RE = re.compile(
     r'\b(?:tp|LP|tr_plural)\(\s*"((?:[^"\\]|\\.)*)"\s*,[^,]+,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)'
 )
@@ -205,8 +214,33 @@ def web_sources() -> list[Path]:
     return [ROOT / "web/src/words.ts"] + sorted((ROOT / "web/src").rglob("*.svelte"))
 
 
-def ios_sources() -> list[Path]:
-    return sorted((ROOT / "ios/Sources").glob("*.swift"))
+# The files whose words the system looks up.
+IPHONE_SYSTEM = ["Shared/Intents.swift", "Widgets/Widgets.swift", "App/Core/Glance.swift"]
+
+
+def iphone_sources() -> list[Path]:
+    return sorted(p for d in ("App", "Shared", "Widgets") for p in (ROOT / "iphone" / d).rglob("*.swift"))
+
+
+def iphone_phrases() -> set[str]:
+    """What is said to Siri, with the app's name as AppShortcuts.strings writes it."""
+    found = set()
+    for name in IPHONE_SYSTEM:
+        for m in SWIFT_PHRASES_RE.finditer((ROOT / "iphone" / name).read_text(encoding="utf-8")):
+            found |= {p.replace("\\(.applicationName)", "${applicationName}") for p in re.findall(r'"([^"]+)"', m.group(1))}
+    return found
+
+
+def iphone_usage() -> dict[str, str]:
+    """Why the app asks for what the system asks about, by its Info.plist key."""
+    info = plistlib.loads((ROOT / "iphone/App/Info.plist").read_bytes())
+    return {k: v for k, v in info.items() if k.endswith("UsageDescription")}
+
+
+def iphone_words() -> set[str]:
+    words = scan_code_keys(iphone_sources(), SWIFT_L_RE)
+    words |= scan_code_keys([ROOT / "iphone" / name for name in IPHONE_SYSTEM], SWIFT_SYSTEM_RE)
+    return {w for w in words if "\\(" not in w and any(c.isalpha() for c in w)}
 
 
 def load_catalog(path: Path) -> dict:
@@ -229,7 +263,7 @@ def web_word_literals() -> set[str]:
     skip = {
         "nori", "OpenSubsonic", "ListenBrainz", "Libre.fm", "Last.fm", "AutoEQ", "Automix",
         "MP3", "Opus", "DJ", "English", "Español", "Polski", "简体中文", "繁體中文", "EUR", "USD", "GBP", "PLN",
-        "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/nori/jam#…",
+        "CHF", "CZK", "SEK", "NOK", "DKK", "CAD", "AUD", "JPY", "https://…/jam#…",
         "user/repo or https://…/index.json",
     }
     in_w = text.find("export const W = localized({")
@@ -277,9 +311,9 @@ def cmd_extract() -> int:
         strings.setdefault(s, s)
     for s in web_word_literals():
         strings.setdefault(s, s)
-    for s in scan_code_keys(ios_sources(), SWIFT_L_RE):
+    for s in iphone_words() | iphone_phrases() | set(iphone_usage().values()):
         strings.setdefault(s, s)
-    for k, forms in scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + ios_sources()).items():
+    for k, forms in scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + iphone_sources()).items():
         plurals.setdefault(k, forms)
 
     # Drop empty or pure-punctuation/format-only keys that carry no translatable words.
@@ -560,7 +594,8 @@ def render_ios_stringsdict(loc: dict) -> str:
         ]
         for qty in ("one", "few", "many", "other"):
             if qty in forms:
-                val = forms[qty].replace("{n}", "%d")
+                # The value is a number here, also where Android writes it out first.
+                val = forms[qty].replace("{n}", "%d").replace("%s", "%d")
                 lines.append(f"      <key>{qty}</key>")
                 lines.append(f"      <string>{plist_escape(val)}</string>")
         lines += ["    </dict>", "  </dict>"]
@@ -576,7 +611,7 @@ def client_words() -> dict[str, set[str]]:
         "desktop": scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE),
         "terminal": cli_words(),
         "web": web_word_literals(),
-        "iPod": scan_code_keys(ios_sources(), SWIFT_L_RE),
+        "iPhone": iphone_words() | iphone_phrases() | set(iphone_usage().values()),
     }
 
 
@@ -626,11 +661,15 @@ def build_outputs() -> tuple[dict[Path, str], list[str]]:
     for lang, loc in locales.items():
         outputs[ROOT / f"web/src/i18n/{lang}.json"] = render_web_json(loc, web_keys or None)
 
-    # iPod .lproj bundles
-    ios_keys = scan_code_keys(ios_sources(), SWIFT_L_RE)
+    # iPhone .lproj bundles, in the app and its widgets
+    words, phrases, usage = iphone_words(), iphone_phrases(), iphone_usage()
+    where = lambda lang, name: ROOT / f"iphone/Resources/{lang}.lproj/{name}.strings"
     for lang, loc in locales.items():
-        outputs[ROOT / f"ios/Resources/{lang}.lproj/Localizable.strings"] = render_ios_strings(loc, ios_keys or None)
-        outputs[ROOT / f"ios/Resources/{lang}.lproj/Localizable.stringsdict"] = render_ios_stringsdict(loc)
+        said = loc.get("strings", {})
+        outputs[where(lang, "Localizable")] = render_ios_strings(loc, words)
+        outputs[where(lang, "AppShortcuts")] = render_ios_strings(loc, phrases)
+        outputs[where(lang, "InfoPlist")] = render_ios_strings({"strings": {k: said[v] for k, v in usage.items() if v in said}}, None)
+        outputs[ROOT / f"iphone/Resources/{lang}.lproj/Localizable.stringsdict"] = render_ios_stringsdict(loc)
 
     return outputs, errors
 
@@ -651,7 +690,7 @@ def cmd_generate() -> int:
 def cmd_check() -> int:
     outputs, errors = build_outputs()
     _, plurals, arrays, _ = parse_android_sources()
-    plurals = set(plurals) | set(scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + ios_sources()))
+    plurals = set(plurals) | set(scan_plural_calls(desktop_sources() + cli_sources() + web_sources() + iphone_sources()))
     words = client_words()
     for p in sorted(I18N_DIR.glob("*.json")):
         if p.stem != "en":

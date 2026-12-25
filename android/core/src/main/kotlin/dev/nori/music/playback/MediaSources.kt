@@ -41,7 +41,7 @@ import java.io.RandomAccessFile
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 
-/** The stream cache's keys and their order of use, kept in the core (crates/transfers/src/stream_cache.rs). */
+/** The stream cache's keys and their order of use, kept in the core (crates/android/src/stream_cache.rs). */
 internal object StreamCacheJni {
     init { System.loadLibrary("norimusic") }
     /** A new order, for one cache's evictor to hold for the cache's life. */
@@ -197,7 +197,7 @@ internal class DownloadCards<T : Any>(private val open: (File) -> T, private val
 class MediaSources(private val context: Context, private val clientOf: () -> Client, private val http: Http, private val settings: Settings) {
     private val client get() = clientOf()
     val database = StandaloneDatabaseProvider(context)
-    val streamEvictor = ResizableEvictor(settings.effective.value.cacheMb * 1024L * 1024L, ::added)
+    val streamEvictor = ResizableEvictor(settings.effective.value.cacheMb * 1024L * 1024L, ::streamAdded)
     val streamCache = SimpleCache(File(context.cacheDir, "stream"), streamEvictor, database)
     private val primary = File(context.getExternalFilesDir(null) ?: context.filesDir, "downloads")
     private val local = SimpleCache(primary, Arrivals(::added), database)
@@ -388,6 +388,23 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
      */
     @Volatile var onWhole: (() -> Unit)? = null
 
+    /** Told a song's key once all of it is in the stream cache, under that cache's lock: only to hand it on. */
+    @Volatile var onCached: ((String) -> Unit)? = null
+
+    /**
+     * The songs whole in the stream cache, as the core asks for them (offline mode, the offline bridge). What
+     * media3 throws is the core's to hear: a cache that can't be read is not an empty one.
+     */
+    val cachedSongs = object : dev.nori.music.ffi.StreamCache {
+        override fun whole(): List<String> = streamCache.keys.filter { isWhole(streamCache, it) }
+        override fun firstHeld(keys: List<String>): String? = keys.firstOrNull { isWhole(streamCache, it) }
+    }
+
+    private fun streamAdded(cache: Cache, key: String) {
+        added(cache, key)
+        onCached?.let { if (isWhole(cache, key)) it(key) }
+    }
+
     private fun added(cache: Cache, key: String) {
         val tell = onWhole ?: return
         if (isWhole(cache, key)) tell()
@@ -548,6 +565,7 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
         if (ContentMetadata.getContentLength(streamCache.getContentMetadata(key)) != C.LENGTH_UNSET.toLong()) return@runCatching
         val whole = saidLength(headers).takeIf { it > 0 } ?: return@runCatching
         streamCache.applyContentMetadataMutations(key, ContentMetadataMutations().also { ContentMetadataMutations.setContentLength(it, whole) })
+        streamAdded(streamCache, key)
     }
 
     /**
@@ -566,6 +584,8 @@ class MediaSources(private val context: Context, private val clientOf: () -> Cli
             else -> return@runCatching
         }
         streamCache.applyContentMetadataMutations(key, change)
+        // Its last piece may have come before its real length was known.
+        streamAdded(streamCache, key)
         dev.nori.music.NoriLog.i("stream cache: $key ends at ${if (whole >= 0) whole else "an unknown byte"}, not the $had first promised")
     }
 

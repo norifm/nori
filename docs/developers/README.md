@@ -19,13 +19,14 @@ These pages describe the code on `master`.
 
 | I want to… | Start here |
 |---|---|
+| Pair devices, sync profiles or host a jam | [Sync](sync.md) and [Jam shares](jam-share.md) |
 | Change playback, the queue or storage | [Architecture](architecture.md) |
 | Connect a client to the Rust session or add a setting | [Writing a client](writing-a-client.md) |
 | Change a screen or interaction | [Nori Seasons](design.md) |
 | Translate the app | [Translations](translations.md) |
 | Add a music source or fix search and favorites | [Providers](providers.md) |
 | Control the desktop app from a launcher or script | [Local API](local-api.md) |
-| Work on the iPod touch port | [iPod internals](ipod-internals.md) |
+| Work on the iPhone app, C ABI, or AltStore packaging | [The iPhone client](iphone.md) |
 | Diagnose CPU use or audio wakeups | [Performance](perf.md) and [Desktop profiling](desktop-performance.md) |
 | Work on payments | [Support nori](support.md) |
 

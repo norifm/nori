@@ -15,7 +15,7 @@ pub use nori_player::outputs::OutputKind;
 
 use nori_player::automix::resample::{Resampler, Tables};
 use nori_player::burst::{BUFFER_US, LOW_US};
-use nori_player::pcm::{Encoding, Format};
+use nori_player::pcm::{Encoding, Fold, Format};
 use nori_player::pipeline::{Remake, Track};
 
 /// What a device plays: float samples, interleaved.
@@ -386,7 +386,8 @@ impl Feed {
                 (Kept::Unflushed, false, b) => Kept::Before(b),
             };
         }
-        let at = r.read.load(Ordering::Acquire).max(r.discard.load(Ordering::Acquire));
+        let discard = r.discard.load(Ordering::Acquire);
+        let at = r.read.load(Ordering::Acquire).max(discard);
         let n = w.saturating_sub(at).min(limit.saturating_sub(at));
         let gen = r.ramp_gen.load(Ordering::Acquire);
         if gen != self.gen {
@@ -434,7 +435,9 @@ impl Feed {
         r.limit.store(at + n, Ordering::Release);
         r.taken.fetch_add(n, Ordering::Release);
         r.pulling.store(false, Ordering::Release);
-        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > 0 {
+        // A seek discards the old audio. As at startup, playback can run dry only
+        // after the first frames of the new stream have been written.
+        if n < want && !resting && !r.ended.load(Ordering::Relaxed) && w > discard {
             r.underruns.fetch_add(1, Ordering::Relaxed);
         }
         // At the low mark: wake the engine for the next burst, once. `waiting` is read first so `low` is the value stored before it.
@@ -540,6 +543,11 @@ impl Heard {
         self.taken.store(taken, Ordering::Relaxed);
         self.rate.store(rate, Ordering::Relaxed);
         self.seq.store(seq + 2, Ordering::Release);
+    }
+
+    /// Moves with every pull, silent ones too.
+    pub fn pulls(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
     }
 
     fn last(&self) -> Last {
@@ -680,6 +688,8 @@ pub(crate) struct RingTrack {
     card: Card,
     tables: Tables,
     converted: Vec<u8>,
+    /// A surround song's samples folded to stereo, on their way to the resampler.
+    folded: Vec<u8>,
     engine: Thread,
     /// The ring's write position at the last flush.
     base: u64,
@@ -753,8 +763,10 @@ struct Open {
     asked: OutputFormat,
     /// High quality output was on as it opened.
     float: bool,
-    /// The stream written to it, and its resampler to the device's format where they differ.
+    /// The stream written to it, and its resampler to the device's format where they differ: of two channels
+    /// at most, a surround song folded to stereo before it and stereo spread over a device of more after it.
     format: Format,
+    fold: Option<Fold>,
     resampler: Option<Resampler>,
     /// A flush not yet told to the device ([`TELL_FLUSH_US`]).
     untold: Option<Untold>,
@@ -764,6 +776,19 @@ struct Open {
 }
 
 impl Open {
+    /// Count frames taken since the flush and those still on their way to the ear.
+    fn taken_and_held(&self, base: u64, output: &dyn AudioOutput) -> (u64, u64) {
+        let before = self.ring.read_at();
+        let mut delay = output.latency_us();
+        let taken = self.ring.read_at();
+        // A pull during the reading can add a period to the delay without it being
+        // in `before`. Read the delay again once, without waiting for the callback.
+        if taken != before {
+            delay = output.latency_us();
+        }
+        (taken.saturating_sub(base), delay * self.device.rate as u64 / 1_000_000)
+    }
+
     /// Flushed, the device not told yet. A fade asked for since a flush still untold waits for this one.
     fn flushed(&mut self) {
         let ramp = self.untold.take().and_then(|u| u.ramp);
@@ -779,6 +804,7 @@ impl RingTrack {
             card: Card::Closed { ramp: None },
             tables: Tables::default(),
             converted: Vec::new(),
+            folded: Vec::new(),
             engine: std::thread::current(),
             base: 0,
             marks: VecDeque::with_capacity(64),
@@ -873,8 +899,7 @@ impl RingTrack {
         if !o.lead {
             return None;
         }
-        let taken = o.ring.read_at().saturating_sub(self.base);
-        let held = self.output.latency_us() * o.device.rate as u64 / 1_000_000;
+        let (taken, held) = o.taken_and_held(self.base, self.output.as_ref());
         if held > taken {
             return Some(held - taken);
         }
@@ -955,6 +980,19 @@ impl RingTrack {
     /// Music in the ring, µs.
     pub(crate) fn filled_us(&self) -> i64 {
         self.open_card().map_or(0, |o| (o.ring.unread() as i128 * 1_000_000 / o.device.rate as i128) as i64)
+    }
+
+    /// The guest woke a little late for a scheduled start. Skip only the expired prefix of
+    /// the primed audio before releasing the output. The frame map still includes that time.
+    pub(crate) fn trim_start(&mut self, late_us: i64) {
+        if self.playing || late_us <= 0 { return }
+        let Some(o) = self.open_card() else { return };
+        let r = &o.ring;
+        let frames = (late_us as u64 * r.rate as u64 + 500_000) / 1_000_000;
+        if frames == 0 || r.read_at() != self.base || frames >= r.filled() { return }
+        r.discard.store(self.base + frames, Ordering::Release);
+        // As in flush, the writer can now reuse the bytes before discard.
+        r.quiet();
     }
 
     pub(crate) fn latency_us(&self) -> i64 {
@@ -1111,9 +1149,7 @@ impl RingTrack {
     /// The ring frame (since the flush) the device has played to, and the frames it holds past it.
     fn heard(&self) -> (u64, u64) {
         let Some(o) = self.open_card() else { return (0, 0) };
-        // Taken read first: a pull ending between the two readings shows the place behind, never ahead.
-        let taken = o.ring.read_at().saturating_sub(self.base);
-        let held = self.output.latency_us() * o.device.rate as u64 / 1_000_000;
+        let (taken, held) = o.taken_and_held(self.base, self.output.as_ref());
         (taken.saturating_sub(held), held.min(taken))
     }
 }
@@ -1169,6 +1205,16 @@ fn put<T: Copy>(r: &Ring, at: u64, blend: Option<(u64, u64)>, samples: &[T], val
     frames
 }
 
+/// Moves the frames of `fed` channels at the start of `data` apart to `device` channels each, in place: the
+/// first carry the song, the others are silent. From the last frame back, so none is written over before it
+/// is read.
+pub fn spread<T: Copy + Default>(data: &mut [T], fed: usize, device: usize) {
+    for i in (0..data.len() / device).rev() {
+        data.copy_within(i * fed..(i + 1) * fed, i * device);
+        data[i * device + fed..(i + 1) * device].fill(T::default());
+    }
+}
+
 impl Track for RingTrack {
     fn open(&mut self, format: Format) {
         let want = self.wanted(format);
@@ -1191,7 +1237,7 @@ impl Track for RingTrack {
             });
             match opened {
                 Ok((device, ring)) => {
-                    self.card = Card::Open(Open { ring, warned_underrun: false, device, asked: want, float: self.float_on, format, resampler: None, untold: None, lead });
+                    self.card = Card::Open(Open { ring, warned_underrun: false, device, asked: want, float: self.float_on, format, fold: None, resampler: None, untold: None, lead });
                     self.base = 0;
                     if self.playing {
                         self.output.resume();
@@ -1206,9 +1252,15 @@ impl Track for RingTrack {
         let Card::Open(o) = &mut self.card else { return };
         let d = o.device;
         o.format = format;
-        o.resampler = (d.rate != format.rate || d.channels != format.channels)
-            .then(|| Resampler::new(&mut self.tables, format.rate as i32, format.channels as i32, d.rate as i32, d.channels as i32))
+        let converts = d.rate != format.rate || d.channels != format.channels;
+        o.fold = converts.then(|| Fold::new(format.channels)).flatten();
+        o.resampler = converts
+            .then(|| Resampler::new(&mut self.tables, format.rate as i32, format.channels.min(2) as i32, d.rate as i32, d.channels.min(2) as i32))
             .flatten();
+        // Written as it is, it would play at the wrong speed.
+        if converts && o.resampler.is_none() {
+            self.failed = Some(format!("a song at {} Hz can't be played on an output at {} Hz", format.rate, d.rate));
+        }
     }
 
     fn queued_bytes(&self) -> usize {
@@ -1231,11 +1283,22 @@ impl Track for RingTrack {
             (None, Encoding::Float) => (put(&r, w, self.blend, data.as_chunks::<4>().0, f32::from_le_bytes), 0),
             (Some(rs), _) => {
                 let in_frames = data.len() / f.frame_bytes();
+                let (data, encoding) = match &o.fold {
+                    Some(fold) => {
+                        fold.run(data, f.encoding, &mut self.folded);
+                        (&self.folded[..], Encoding::Float)
+                    }
+                    None => (data, f.encoding),
+                };
                 let need = ((in_frames as u64 * d.rate as u64 / f.rate as u64) as usize + 4) * ch * 4;
                 if self.converted.len() < need {
                     self.converted.resize(need, 0);
                 }
-                let Some((_, made)) = rs.process(data, f.encoding, &mut self.converted, Encoding::Float) else { return };
+                let Some((_, mut made)) = rs.process(data, encoding, &mut self.converted, Encoding::Float) else { return };
+                if ch > 2 {
+                    made = made / 2 * ch;
+                    spread(self.converted[..made].as_chunks_mut::<4>().0, 2, ch);
+                }
                 let samples = self.converted[..made].as_chunks::<4>().0;
                 if slipping {
                     (0, self.slipper.run(samples, ch, f32::from_le_bytes))
@@ -1441,6 +1504,12 @@ impl Drop for RingTrack {
     }
 }
 
+/// An empty ring's feed, for a test of an output.
+#[cfg(test)]
+pub(crate) fn testing_feed(format: OutputFormat) -> Feed {
+    Feed::new(Arc::new(Ring::new(format, std::thread::current(), 0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1464,7 +1533,7 @@ mod tests {
 
     #[test]
     fn render_finishes_while_the_engine_reads() {
-        use std::{sync::mpsc, thread, time::Duration};
+        use std::{sync::mpsc, thread};
         let (heard, _) = heard_from(0);
         let reading = heard.ring.lock();
         let finished = thread::scope(|s| {
@@ -1474,7 +1543,7 @@ mod tests {
                 heard.pulled(1_020_000, 4_410, 44_100, 4_410);
                 done.send(()).unwrap();
             });
-            let finished = rendered.recv_timeout(Duration::from_secs(1)).is_ok();
+            let finished = rendered.recv_timeout(nori_testdir::STUCK).is_ok();
             drop(reading);
             finished
         });
@@ -1547,6 +1616,49 @@ mod tests {
 
     fn pcm(v: &[i16]) -> Vec<u8> {
         v.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_late_start_skips_only_expired_frames_of_unheard_music() {
+        let (mut t, mut f, _) = by_hand();
+        t.write(&pcm(&[1, 2, 3, 4, 5, 6]), 12.0);
+        t.trim_start(6_000);
+        assert_eq!(f.available(), 6, "a short ending is never discarded");
+        t.trim_start(2_000);
+        assert_eq!(t.played_media(), 4.0, "two frame periods at twice normal speed");
+        t.play();
+        t.trim_start(1_000);
+        let mut out = [0; 4];
+        assert_eq!(f.pull_i16(&mut out), 4);
+        assert_eq!(out, [3, 4, 5, 6]);
+        assert_eq!(t.played_media(), 12.0);
+    }
+
+    #[test]
+    fn a_pull_during_a_position_read_does_not_move_the_playhead_back() {
+        // The output pulls the second 24 ms period just as the engine asks for its delay.
+        struct PullOnRead(parking_lot::Mutex<Feed>);
+        impl AudioOutput for PullOnRead {
+            fn open(&mut self, want: OutputFormat) -> Result<OutputFormat, String> { Ok(want) }
+            fn start(&mut self, _: Feed) -> Result<(), String> { unreachable!() }
+            fn pause(&mut self) {}
+            fn resume(&mut self) {}
+            fn close(&mut self) {}
+            fn latency_us(&self) -> u64 {
+                let mut feed = self.0.lock();
+                if feed.available() != 0 {
+                    assert_eq!(feed.pull_i16(&mut [0; 24]), 24);
+                }
+                24_000
+            }
+        }
+        let (mut t, mut f, _) = by_hand();
+        t.write(&pcm(&[1; 48]), 48.0);
+        t.play();
+        assert_eq!(f.pull_i16(&mut [0; 24]), 24);
+        t.output = Box::new(PullOnRead(parking_lot::Mutex::new(f)));
+        assert_eq!(t.played_media(), 24.0, "only the first period has played");
+        assert_eq!(t.played_media(), 24.0);
     }
 
     #[test]
@@ -1825,9 +1937,15 @@ mod tests {
         assert_eq!(f.pull(&mut out), 0);
         assert_eq!(t.take_warning(), None);
         assert_eq!(t.underruns(), 2);
+        t.flush();
+        assert_eq!(f.pull(&mut out), 0);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(t.underruns(), 2, "a seek is waiting for its first write");
         t.write(&pcm(&[8192; 100]), 100.0);
         assert_eq!(f.pull(&mut out), 100);
         assert!(out.iter().all(|&s| s == 0.25));
+        assert_eq!(f.pull(&mut out), 0);
+        assert_eq!(t.underruns(), 3, "a dry pull after the new music counts");
     }
 
     #[test]

@@ -309,12 +309,21 @@ impl DirtyRegion {
             self.rectangles[self.count] = b;
             self.count += 1;
         } else {
-            let best_merge = (0..self.count)
-                .map(|i| (i, self.rectangles[i].union(&b).area() - self.rectangles[i].area()))
-                .min_by(|a, b| PartialOrd::partial_cmp(&a.1, &b.1).unwrap())
-                .expect("There should always be rectangles")
-                .0;
-            self.rectangles[best_merge] = self.rectangles[best_merge].union(&b);
+            // NORI: Of these and the new one, the two that grow least join: joining the new one alone
+            // stretches a rectangle across the window once small ones close together fill the region.
+            let parts = self.rectangles;
+            let part = |i: usize| parts.get(i).copied().unwrap_or(b);
+            let growth = |&(i, j): &(usize, usize)| {
+                part(i).union(&part(j)).area() - part(i).area() - part(j).area()
+            };
+            let (i, j) = (0..parts.len())
+                .flat_map(|i| (i + 1..=parts.len()).map(move |j| (i, j)))
+                .min_by(|a, b| PartialOrd::partial_cmp(&growth(a), &growth(b)).unwrap())
+                .expect("There should always be rectangles");
+            self.rectangles[i] = part(i).union(&part(j));
+            if let Some(freed) = self.rectangles.get_mut(j) {
+                *freed = b;
+            }
         }
     }
 

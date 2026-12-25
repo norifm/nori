@@ -11,6 +11,9 @@ use crate::Session;
 pub const RADIO: i32 = 50;
 /// Songs "shuffle all" plays.
 pub const SHUFFLE_ALL: i32 = 200;
+/// The most songs drawn from a songs list to shuffle: enough that a few hundred rows in a row of a huge
+/// library don't stand out, few enough to queue.
+pub const SHUFFLE_LIST: usize = 2_000;
 /// Random albums requested by "shuffle albums"; the first library album plays.
 pub const SHUFFLE_ALBUMS: i32 = 10;
 

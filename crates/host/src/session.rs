@@ -28,27 +28,34 @@ use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
 use nori_core::automix::beats::{EndRead, MixEnd};
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
-use nori_engine::{AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store};
+use nori_engine::{Announced, AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store, Tuning};
 use nori_look::cover::CoverColours;
 
-use nori_core::remote::{Press, Reach};
+use nori_core::remote::{JamCall, Press, Reach};
 use crate::{db_path, derive, net, save, Fetch, Keeper, Level};
 use nori_remote::wire::Op;
 
 /// What a session reports from any thread.
 pub enum Said {
     Engine(Event),
+    /// The playing device's own equalizer changed ([`Handle::onboard`]): draw its section again.
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// What the lyrics view shows changed ([`Handle::lyrics_heard`]).
     Lyrics(LyricsNow),
     Search(SearchView),
     Note(Note),
     /// The reachability check made when a session opens.
     Reachable(Result<(), NetError>),
+    /// The network is back ([`Handle::network_back`]): a page that failed to load is worth asking for again.
+    NetworkBack,
     /// The other devices or the jam changed (remote control): read them again.
     Remote,
     /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
     /// Leave, and says so.
     JamEnded { host: Option<String> },
+    /// Someone new waits for this device to decide in a jam: the client says so, whatever it shows, and
+    /// offers to let them in or accept the song.
+    JamCalled(JamCall),
     /// Another device set the volume (0 to 1).
     Volume(f32),
     /// The AutoEQ curve of the device music moved to was offered or applied; the client says so, and
@@ -65,6 +72,9 @@ pub enum Said {
     /// A download big enough to ask first (`Core::download_ask`): the client asks, and answers through
     /// [`Handle::download_answered`].
     DownloadAsk(nori_core::transfers::DownloadAsk),
+    /// A download over mobile data, with its size when that alone would ask: answered as [`Said::DownloadAsk`].
+    /// Only on a device whose client says what its network is.
+    DownloadMobile(Option<nori_core::transfers::DownloadAsk>),
     /// Downloaded songs to offer an analysis: AutoMix was turned on, or an update changed the analysis
     /// ([`Handle::analysis_offer`]). The client asks, and answers yes through [`Handle::analyse_downloads`].
     AnalysisOffer(nori_core::automix::AnalysisOffer),
@@ -110,6 +120,8 @@ impl UpdateFound {
 /// Something done or failed, for the status line.
 pub enum Note {
     Queued { next: bool, songs: usize },
+    /// A jam guest's pick went to the host to decide on: the first song's title.
+    Asked(String),
     NothingToPlay,
     SongsFailed(NetError),
     NothingToPutBack,
@@ -233,11 +245,11 @@ impl ByteSource for Audio {
         self.http.open_part(url, key, from, end, cancel)
     }
 
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
         if self.offline {
             return Err("offline".into());
         }
-        self.http.open_live(url)
+        self.http.open_live(url, cancel)
     }
 
     /// The platform's HTTP fetches on its own events where nothing may block (the web).
@@ -250,6 +262,14 @@ impl ByteSource for Audio {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
         given
+    }
+
+    fn push_live(&self, tuning: Tuning) -> Option<Tuning> {
+        if self.offline {
+            Some(tuning)
+        } else {
+            self.http.push_live(tuning)
+        }
     }
 }
 
@@ -319,6 +339,8 @@ pub struct Open<'a> {
     /// The platform's mDNS for remote control (Bonjour on iOS). None: with `desktop`, the session's own
     /// (mdns-sd); without, no nearby devices.
     pub discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    /// The client's sync, whose group room reaches my devices for remote control.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
     /// Where work that waits on the network runs ([`crate::tasks`] natively).
     pub tasks: Arc<dyn Tasks>,
     /// Songs are kept as files under `data`: the stream cache and downloads. A browser keeps none.
@@ -339,6 +361,34 @@ pub enum MediaControls {}
 /// How long closing a session waits for its engine's thread, which the system's audio may hold (a device
 /// that hangs as it closes): a window waits on it as a profile is switched.
 const ENGINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Downloads removed on the caller's thread; more go on one of their own.
+const REMOVED_AT_ONCE: usize = 32;
+
+/// How long a thread that draws waits for the index to answer a search.
+#[cfg(not(target_arch = "wasm32"))]
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// The query to look up in the index next, for [`Handle::search_typed_soon`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Searching {
+    next: Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)>,
+    running: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Searching {
+    /// The next query; with none its thread ends.
+    fn take(&mut self) -> Option<(String, std::sync::mpsc::SyncSender<Option<SearchView>>)> {
+        let next = self.next.take();
+        self.running = next.is_some();
+        next
+    }
+}
+
+/// A song handed over at most this far from where it already plays here goes on, rather than jump.
+const GOES_ON_MS: i64 = 1_500;
 
 /// One open server profile. Its controls are [`Handle`]'s; closing it saves the queue and stops the
 /// engine.
@@ -384,6 +434,8 @@ pub struct Parts {
     pub bytes: Arc<dyn ByteSource>,
     level: Arc<Level>,
     search: Arc<SearchSession>,
+    #[cfg(not(target_arch = "wasm32"))]
+    searching: parking_lot::Mutex<Searching>,
     pub(crate) lyrics: crate::lyrics::Lyrics,
     pub offline: bool,
     /// The process's media controls while this session drives them.
@@ -410,8 +462,12 @@ pub struct Parts {
     /// The library's syncs running ([`Handle::syncing`]).
     syncs: std::sync::atomic::AtomicU32,
     discovery: Option<Arc<dyn nori_core::remote::Discovery>>,
+    sync: Option<Arc<nori_core::sync::Syncing>>,
     /// The AutoEQ notice said last, waiting for an answer.
     curve: parking_lot::Mutex<Option<CurveNotice>>,
+    /// Goes up with every queue started or song picked: a Play whose songs come after a later pick plays
+    /// nothing ([`Handle::play_later`]).
+    plays: std::sync::atomic::AtomicU64,
     /// The download [`Said::DownloadAsk`] asked about, waiting for an answer.
     download_asked: parking_lot::Mutex<Option<AskedDownload>>,
     /// The sound pages in sight ([`Parts::sound_page`]).
@@ -419,10 +475,10 @@ pub struct Parts {
     pub(crate) tasks: Arc<dyn Tasks>,
     pub(crate) out: Out,
     /// The plugin host the session's kinds come with, told what plays.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     pub(crate) plugins: Option<Arc<nori_plugins::Plugins>>,
     /// The output the engine last said it plays on, for the plugins.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     pub(crate) output: parking_lot::Mutex<String>,
 }
 
@@ -443,14 +499,16 @@ struct Reopening {
 
 /// Drops the jam guest profiles saved besides `open`, with their rows: a guest lasts only while it is open.
 fn forget_left_guests(settings: &nori_core::settings_store::Settings, open: &str, db: &str) {
-    let mut prefs = settings.current().unwrap_or_default();
-    let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(|s| s.id != open && nori_remote::is_guest_key(&s.api_key));
-    if left.is_empty() {
+    let gone = |s: &nori_core::settings::SavedServer| s.id != open && nori_remote::is_guest_key(&s.api_key);
+    if !settings.prefs(|p| p.servers.iter().any(gone)) {
         return;
     }
-    prefs.servers = kept;
-    settings.put(prefs);
-    for guest in left {
+    let left = settings.update(|prefs| {
+        let (left, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut prefs.servers).into_iter().partition(gone);
+        prefs.servers = kept;
+        left
+    });
+    for guest in left.unwrap_or_default() {
         forget_guest_rows(db.to_owned(), &guest.id);
     }
 }
@@ -553,7 +611,7 @@ impl Session {
         client.set_profile(net(&o.profile));
         let reopening = Reopening { member_net: o.member_net, retake: o.retake, transport, cover_net: cover_net.clone() };
         // Plugins reach the open profile: its session, its songs' URLs for a cast.
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         o.kinds.open_client(client.clone());
         let prefs = core.session.settings.current().unwrap_or_default();
         // Set by the client before the engine starts, so the first chain has the right compensation.
@@ -563,6 +621,17 @@ impl Session {
             true => Some(Store::open_for(crate::music_dir(o.data), o.queue.settings.clone()).map_err(|e| format!("the music directory: {e}"))?),
             false => None,
         };
+        if let Some(store) = &store {
+            let noted = Arc::downgrade(&core);
+            store.on_whole(Box::new(move |key| {
+                if let Some(core) = noted.upgrade() {
+                    core.stream_cached(key.into());
+                }
+            }));
+            // Lists the cache's folder: not on the thread opening the profile.
+            let (core, store) = (core.clone(), store.clone());
+            std::thread::spawn(move || core.stream_cache_opened(store));
+        }
         let bytes: Arc<dyn ByteSource> = Arc::new(Audio::new(o.http.clone(), o.offline));
         let audio = resolving(&client, bytes.clone());
         let analyses = if turns { Analyses::on_turns(client.clone()) } else { Analyses::of(client.clone()) };
@@ -589,6 +658,10 @@ impl Session {
             out(Said::Engine(e));
         });
         let engine = Arc::new(start(library, app, CoreQueue(core.session.clone()), output, config, events));
+        // A jam host renews its public playlist on an existing audio wake, even during a long song.
+        if let Some(sync) = o.sync.clone() {
+            engine.on_wake(Some(Box::new(move || sync.woke())));
+        }
         engine.set_volume(level.get());
         let covers = o.covers.map(|config| Arc::new(Loader::new(config, cover_net)));
         let remotes = Arc::new(crate::remote::Remotes::new(level.clone()));
@@ -610,10 +683,13 @@ impl Session {
             analyses,
             covers,
             covers_kept: Arc::default(),
+            plays: Default::default(),
             download_asked: parking_lot::Mutex::default(),
             bytes,
             level,
             search: SearchSession::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            searching: Default::default(),
             lyrics: Default::default(),
             offline: o.offline,
             #[cfg(feature = "desktop")]
@@ -629,13 +705,14 @@ impl Session {
             seen: true.into(),
             syncs: Default::default(),
             discovery: o.discovery,
+            sync: o.sync,
             curve: Default::default(),
             tuning: Default::default(),
             tasks: o.tasks,
             out: o.out,
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             plugins: o.kinds.plugins().cloned(),
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             output: Default::default(),
         };
         let h = Handle(Arc::new(parts));
@@ -645,11 +722,19 @@ impl Session {
             m.mpris.serve(Some(Arc::new(h.clone())));
         }
         h.restore();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         h.player_shown(true);
         h.follow_remote();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         h.follow_bluetooth();
+        #[cfg(feature = "desktop")]
+        {
+            let me = h.weak();
+            crate::netwatch::on_change(move || me.upgrade().map(|parts| Handle::of(parts).network_back()).is_some());
+        }
+        // A silent output never says what it plays on.
+        #[cfg(feature = "fake-usb")]
+        h.onboard_route("");
         h.account.keep_picture();
         h.resume_downloads();
         h.settle_rules();
@@ -719,10 +804,31 @@ impl Handle {
     fn heard(&self, e: &Event) {
         #[cfg(feature = "desktop")]
         self.mpris_heard(e);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.plugins_heard(e);
         self.followed(e);
         self.sleep_heard(e);
+        if let Event::Title(announced) = e {
+            self.aired(announced.clone());
+        }
+    }
+
+    /// Looks in the library for the cover of the song a station `announced` without a picture; found while
+    /// it is still on, the station's title is said again, for the clients to show it.
+    fn aired(&self, announced: Announced) {
+        let station = self.engine.status_with(|s| s.id.clone());
+        let Some(station) = station.filter(|_| announced.picture.is_none() && !self.offline) else {
+            return;
+        };
+        let me = self.clone();
+        self.run(async move {
+            if me.client.clone().air_cover(station, announced.title.clone()).await
+                && me.engine.status_with(|s| s.announced.as_ref() == Some(&announced)) {
+                #[cfg(feature = "desktop")]
+                me.mpris_changed();
+                (me.out)(Said::Engine(Event::Title(announced)));
+            }
+        });
     }
 
     /// Tells the media controls the song or state changed.
@@ -733,12 +839,12 @@ impl Handle {
         }
     }
 
-    /// Tells the media controls of engine event `e`: the song or state changed, or the place jumped (a
-    /// seek, a restart, a song coming in past its start).
+    /// Tells the media controls of engine event `e`: the song, what a station announces or the state changed,
+    /// or the place jumped (a seek, a restart, a song coming in past its start).
     #[cfg(feature = "desktop")]
     fn mpris_heard(&self, e: &Event) {
         let Some(m) = &self.media else { return };
-        if matches!(e, Event::Song { .. } | Event::State(_) | Event::Looped { .. } | Event::Bridge { .. }) {
+        if matches!(e, Event::Song { .. } | Event::State(_) | Event::Looped { .. } | Event::Bridge { .. } | Event::Title(_)) {
             m.mpris.changed();
         }
         let jumped = self.engine.status_with(|s| m.seen.lock().jumped(s));
@@ -860,16 +966,24 @@ impl Handle {
     /// [`Session::sync`], its start and end noted or not; followed either way ([`Said::Syncing`]).
     fn sync_saying(&self, said: bool, automatic: bool) {
         use std::sync::atomic::Ordering;
+        /// A sync counted as running until it ends, a panic included.
+        struct Counted(Handle);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.syncs.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
         self.syncs.fetch_add(1, Ordering::AcqRel);
         (self.out)(Said::Syncing);
-        let me = self.clone();
+        let counted = Counted(self.clone());
         crate::spawn("nori-sync", move || {
+            let me = counted.0.clone();
             let out = me.out.clone();
             if said {
                 out(Said::Note(Note::Indexing));
             }
             let synced = if automatic { block_on(me.client.sync_automatic(me.offline)) } else { block_on(me.client.sync_library()) };
-            me.syncs.fetch_sub(1, Ordering::AcqRel);
+            drop(counted);
             out(Said::Syncing);
             match synced {
                 Ok(total) if said => out(Said::Note(Note::Indexed(total))),
@@ -923,6 +1037,9 @@ impl Handle {
         self.engine.set_repeat(q.repeat);
         self.engine.queue_changed();
         self.engine.go_to(at.at.unwrap_or(q.index) as usize, q.position_ms as i64);
+        if at.follows {
+            self.follow();
+        }
         if !self.offline {
             let (client, hearts) = (self.client.clone(), self.hearts());
             self.run(async move { client.queue_favourites(hearts).await });
@@ -956,8 +1073,11 @@ impl Handle {
     /// paused, rather than starting again (a tap on it in a list). Any other song plays as [`Handle::play`]
     /// would. True when it went on.
     pub fn keep_playing(&self, songs: Vec<Song>, at: usize, from: Option<PageOrigin>) -> bool {
-        let playing = self.engine.status_with(|s| s.id.clone());
-        let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing && self.elsewhere().is_none();
+        let playing = match self.elsewhere().filter(|_| !self.guest) {
+            Some(e) => e.song().map(Keyed::key),
+            None => self.engine.status_with(|s| s.id.clone()),
+        };
+        let keep = playing.is_some() && songs.get(at).map(Keyed::key) == playing;
         self.play_kept(songs, at, false, from, keep);
         keep
     }
@@ -979,15 +1099,23 @@ impl Handle {
         self.keep_playing(songs, 0, origin);
     }
 
-    /// Plays an album, playlist or artist once its songs are fetched; a radio from the song playing
-    /// goes on with it.
+    /// Notes that something was picked to play, for [`Handle::play_later`]'s older picks.
+    fn picked(&self) -> u64 {
+        self.plays.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Plays an album, playlist or artist once its songs are fetched, unless something else is picked
+    /// first; a radio from the song playing goes on with it.
     pub fn play_later(&self, what: Fetch, shuffle: bool) {
         if matches!(what, Fetch::Album(..) | Fetch::DownloadedAlbum(..)) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlayRequested);
         }
         let origin = what.origin();
         let radio = matches!(what, Fetch::Radio(..) | Fetch::ArtistRadio(..));
+        let pressed = self.picked();
         self.fetched(what, move |me, songs| match songs.is_empty() {
+            // Something else was picked while these were fetched.
+            _ if me.plays.load(std::sync::atomic::Ordering::Relaxed) != pressed => {}
             false if radio => me.play_radio(songs),
             false => me.play(songs, 0, shuffle, Some(origin)),
             true => me.note(Note::NothingToPlay),
@@ -1071,6 +1199,7 @@ impl Handle {
 
     /// Plays the song at list index `index`.
     pub fn jump(&self, index: usize) {
+        self.picked();
         if !self.there(Press::Jump { index: index as u32 }) {
             self.engine.play_at(index, 0);
         }
@@ -1087,7 +1216,7 @@ impl Handle {
                 None => !matches!(press, Press::Volume { .. }),
             };
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Press::Volume { level } = press {
             if self.cast_took(level) {
                 return true;
@@ -1110,7 +1239,7 @@ impl Handle {
     pub fn in_sight(&self, seen: bool) {
         self.seen.store(seen, std::sync::atomic::Ordering::Relaxed);
         // The player shows on every page of a desktop client while it is seen.
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.player_shown(seen);
         if !seen {
             self.core.session.settings.clone().checkpoint();
@@ -1141,7 +1270,7 @@ impl Handle {
 
     /// With `playOnBluetooth` on, a Bluetooth audio device connecting plays, as a play press does; the
     /// plugin host is how the desktop hears them, and watches Bluetooth only while this is on.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     fn follow_bluetooth(&self) {
         let Some(plugins) = &self.plugins else { return };
         let on = self.core.session.settings.effective().is_some_and(|p| p.play_on_bluetooth);
@@ -1153,6 +1282,28 @@ impl Handle {
                 }
             }) as Arc<dyn Fn() + Send + Sync>
         }));
+    }
+
+    /// The network is back: a song waiting for it is asked for at once, so is an autofill that failed, and
+    /// the remote's connections are tried.
+    pub fn network_back(&self) {
+        self.engine.network_back();
+        if !self.guest && self.elsewhere().is_none() && self.core.session.network_back() {
+            self.refill();
+        }
+        if let Some(r) = self.remote() {
+            r.network_back();
+        }
+        self.network_cost_changed();
+        (self.out)(Said::NetworkBack);
+    }
+
+    /// The network may cost another than it did: what plugins wait to fetch for free is looked at.
+    pub fn network_cost_changed(&self) {
+        #[cfg(feature = "plugins")]
+        if let Some(plugins) = &self.plugins {
+            plugins.network_changed();
+        }
     }
 
     /// Makes or drops the remote as the settings say, and serves while remote control is on.
@@ -1170,7 +1321,7 @@ impl Handle {
             let discovery = self.discovery.clone();
             let player = Arc::new(crate::remote::HostPlayer(self.clone()));
             let shown = crate::remote::Shown { out: self.out.clone(), remotes: self.remotes.clone(), engine: self.engine.clone() };
-            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.tasks.clone());
+            let r = nori_core::remote::Remote::with_tasks(self.client.clone(), self.device.clone(), player, Arc::new(shown), discovery, self.sync.clone(), self.tasks.clone());
             #[cfg(feature = "desktop")]
             if let Some(m) = &mdns {
                 m.serve(&r);
@@ -1181,7 +1332,7 @@ impl Handle {
             }
             self.remotes.set(Some(r.clone()));
             self.remotes.played(&self.engine);
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "plugins")]
             self.outputs_changed();
             if !self.seen.load(std::sync::atomic::Ordering::Relaxed) {
                 r.clone().sight(nori_core::remote::Sight::Nothing);
@@ -1265,10 +1416,17 @@ impl Handle {
     }
 
     /// A page's Shuffle and Play as they stand (`pages::hero_buttons`): for the queue `page` started while it
-    /// is the one in play, `playing` or `buffering`.
+    /// is the one in play, `playing` or `buffering`, here or on the device the player shows.
     pub fn page_buttons(&self, page: &PageOrigin, playing: bool, buffering: bool) -> nori_core::pages::HeroButtons {
-        let q = &self.core.session;
-        nori_core::pages::hero_buttons(q.origin().as_ref() == Some(page), playing, buffering, true, true)
+        nori_core::pages::hero_buttons(self.page_playing().as_ref() == Some(page), playing, buffering, true, true)
+    }
+
+    /// The page the queue the player shows was started from; None if unknown.
+    pub fn page_playing(&self) -> Option<PageOrigin> {
+        match self.playback() {
+            crate::player::Playback::There(e) => e.mirror.page,
+            _ => self.core.session.origin(),
+        }
     }
 
     pub fn repeat(&self, mode: u8) {
@@ -1314,12 +1472,13 @@ impl Handle {
         self.start_downloads();
     }
 
-    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first.
+    /// Holds `songs` (playlist `playlist`'s) and asks the client, when downloading them asks first: a big
+    /// download, or any on mobile data.
     fn asks_first(&self, songs: &[Song], playlist: Option<&str>) -> bool {
         let free = self.store.as_ref().and_then(|s| crate::free_bytes(&s.download_dir()));
-        let Some(ask) = self.core.download_ask(songs.to_vec(), free) else { return false };
+        let Some(said) = download_question(self.core.download_ask(songs.to_vec(), free), self.client.metered()) else { return false };
         *self.download_asked.lock() = Some(AskedDownload { songs: songs.to_vec(), playlist: playlist.map(str::to_string) });
-        (self.out)(Said::DownloadAsk(ask));
+        (self.out)(said);
         true
     }
 
@@ -1434,6 +1593,16 @@ impl Handle {
         Ok(changed)
     }
 
+    /// A new radio station ([`nori_core::client::Client::station_create`]). Waits for it; not on a UI thread.
+    pub fn station_create(&self, name: String, stream_url: String) -> Result<(), NetError> {
+        block_on(self.client.clone().station_create(name, stream_url))
+    }
+
+    /// Deletes `station` from its source. Waits for it; not on a UI thread.
+    pub fn station_delete(&self, station: nori_core::RadioStation) -> Result<(), NetError> {
+        block_on(self.client.clone().station_delete(station))
+    }
+
     /// A new playlist named `name` of `songs`, kept where `Client::new_playlist_in` says. Waits for it;
     /// not on a UI thread.
     pub fn playlist_make(&self, name: String, songs: Vec<Song>) -> Result<(), NetError> {
@@ -1519,13 +1688,20 @@ impl Handle {
         self.core.downloaded_album(id, source)
     }
 
-    /// Where each song's download stands, the downloads and the queue read once for them all.
+    /// Where each song's download stands, told from memory: a list is drawn again each second while
+    /// downloads run.
     pub fn download_states(&self, ids: &[ItemKey]) -> Vec<nori_core::menus::SongDownload> {
         use nori_core::menus::SongDownload;
-        let done: std::collections::HashSet<ItemKey> = self.core.download_ids(true).unwrap_or_default().into_iter().collect();
-        let waiting = self.core.download_waiting().unwrap_or_default();
-        ids.iter()
-            .map(|id| if done.contains(id) { SongDownload::Done } else if waiting.contains(id) { SongDownload::Pending } else { SongDownload::None })
+        use nori_core::transfers::HeldState;
+        let held = self.core.download_held(ids);
+        self.core.download_waiting(ids)
+            .into_iter()
+            .zip(held)
+            .map(|(waits, held)| match held {
+                HeldState::Done => SongDownload::Done,
+                HeldState::Pending if waits => SongDownload::Pending,
+                HeldState::Pending | HeldState::Absent => SongDownload::None,
+            })
             .collect()
     }
 
@@ -1537,8 +1713,20 @@ impl Handle {
         nori_core::menus::download_glyphs(&self.download_states(ids), page)
     }
 
-    /// Deletes downloads from disk, and the covers no download keeps any more.
+    /// Deletes downloads from disk, and the covers no download keeps any more. More than an album or two go
+    /// on a thread of their own, [`Said::Working`] once they are gone.
     pub fn downloads_remove(&self, ids: &[ItemKey]) {
+        if ids.len() <= REMOVED_AT_ONCE {
+            return self.downloads_removed(ids);
+        }
+        let (me, ids) = (self.clone(), ids.to_vec());
+        crate::spawn("nori-remove", move || {
+            me.downloads_removed(&ids);
+            (me.out)(Said::Working);
+        });
+    }
+
+    fn downloads_removed(&self, ids: &[ItemKey]) {
         if ids.is_empty() {
             return;
         }
@@ -1549,8 +1737,8 @@ impl Handle {
                 return;
             }
         }
-        for id in ids {
-            let _ = self.core.download_remove(id.clone());
+        if let Err(e) = self.core.download_settle(ids.to_vec(), vec![false; ids.len()]) {
+            nori_core::alog::info(&format!("removing downloads: {e}"));
         }
         self.keep_download_covers();
     }
@@ -1588,7 +1776,7 @@ impl Handle {
             self.apply(effect, &prefs);
         }
         self.follow_remote();
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.follow_bluetooth();
         (self.out)(Said::Overridden);
     }
@@ -1602,7 +1790,7 @@ impl Handle {
 
     fn took(&self, change: &SettingChange) {
         self.apply(change.effect, &change.prefs);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         self.follow_bluetooth();
         if let Some(store) = self.store.as_ref().filter(|_| change.effect & CACHE_LIMIT != 0) {
             store.set_limit(change.prefs.cache_mb.max(0) as u64 * 1024 * 1024);
@@ -1655,9 +1843,8 @@ impl Handle {
     /// device arrive again.
     pub fn device_effect(&self, output: &str, effect: DeviceEffect) {
         let settings = &self.core.session.settings;
-        if let Some(prefs) = effect.apply.and_then(|s| Some(settings.current()?.with_sound(s))) {
-            let bits = settings.put(prefs.clone());
-            self.apply(bits, &prefs);
+        if let Some(change) = effect.apply.and_then(|s| settings.change(|p| p.clone().with_sound(s))) {
+            self.apply(change.effect, &change.prefs);
         }
         if effect.arrive {
             self.device_effect(output, self.core.device_arrive(output.to_string()));
@@ -1746,6 +1933,40 @@ impl Handle {
         self.search.typed_with_index(self.core.clone(), text.to_string())
     }
 
+    /// [`Handle::search_typed`] for a thread that draws: None when the index takes longer than a moment
+    /// (`INDEX_WAIT`), whose answer then comes as [`Said::Search`]; what is shown stays until then. Of
+    /// the queries typed meanwhile only the last is searched for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn search_typed_soon(&self, text: &str) -> Option<SearchView> {
+        use std::sync::mpsc::{sync_channel, SyncSender};
+        let view = self.search.typed(text.to_string());
+        if view.query.is_empty() {
+            return Some(view);
+        }
+        // Without room of its own: an answer is taken only by a caller still waiting.
+        let (tx, answer): (SyncSender<Option<SearchView>>, _) = sync_channel(0);
+        let start = {
+            let mut s = self.searching.lock();
+            s.next = Some((view.query.clone(), tx));
+            !std::mem::replace(&mut s.running, true)
+        };
+        if start {
+            let me = self.clone();
+            crate::spawn("nori-search", move || {
+                while let Some((query, asked)) = me.searching.lock().take() {
+                    let found = me.search.indexed(me.core.clone(), query, me.offline);
+                    if let Err(std::sync::mpsc::TrySendError::Full(v) | std::sync::mpsc::TrySendError::Disconnected(v)) = asked.try_send(found) {
+                        if let Some(v) = v {
+                            (me.out)(Said::Search(v));
+                        }
+                    }
+                }
+            });
+        }
+        // Nothing found in the index is an answer too: the server's is waited for.
+        answer.recv_timeout(INDEX_WAIT).ok().map(|found| found.unwrap_or(view))
+    }
+
     /// The search's query was sent or a result of it used: it becomes a recent search. A typing pause is
     /// neither.
     pub fn search_used(&self) {
@@ -1781,10 +2002,10 @@ impl Handle {
         if self.offline {
             return;
         }
-        let (search, client, out) = (self.search.clone(), self.client.clone(), self.out.clone());
+        let (search, client, out, tasks) = (self.search.clone(), self.client.clone(), self.out.clone(), self.tasks.clone());
         self.run(async move {
             let shown = out.clone();
-            if let Some(v) = search.more_each(client, kind, |v| shown(Said::Search(v))).await {
+            if let Some(v) = search.more_each(client, kind, |after| tasks.sleep(after), |v| shown(Said::Search(v))).await {
                 out(Said::Search(v));
             }
         });
@@ -1796,7 +2017,7 @@ impl Handle {
         if self.offline {
             return None;
         }
-        block_on(self.search.more_each(self.client.clone(), kind, |_| {}))
+        block_on(self.search.more_each(self.client.clone(), kind, |after| self.tasks.sleep(after), |_| {}))
     }
 
     /// The server's answer to `query` on the caller's thread, as [`Handle::search_server`] reports it;
@@ -1912,6 +2133,12 @@ impl Handle {
         there.and_then(|e| e.starred(&song.key())).unwrap_or_else(|| self.core.starred_in(song.source.clone(), Starrable::Song, &song.id, song.starred))
     }
 
+    /// [`Handle::starred`] of each of `songs`, that device's queue read once for them all.
+    pub fn starred_each(&self, songs: &[Song], there: Option<&crate::remote::Elsewhere>) -> Vec<bool> {
+        let hearts = there.map(|e| e.hearts()).unwrap_or_default();
+        songs.iter().map(|s| hearts.get(&(s.source.as_deref(), s.id.as_str())).copied().unwrap_or_else(|| self.starred(s, None))).collect()
+    }
+
     /// Whether song `key` shows starred, its record saying `listed`, as [`Handle::starred`] does with the
     /// device playing elsewhere, without copying that device's queue.
     pub fn song_starred(&self, key: &ItemKey, listed: bool) -> bool {
@@ -1919,14 +2146,26 @@ impl Handle {
     }
 
     /// Stars or unstars song `key` once: through `there` while the song is in its queue (that device
-    /// tells the server and shows it), else from here.
+    /// tells the server and shows it), else from here. A radio station is no song to star.
     pub fn star_song(&self, key: ItemKey, on: bool, there: Option<&crate::remote::Elsewhere>) {
+        if nori_core::is_radio(&key.id) {
+            return;
+        }
         if !there.is_some_and(|e| e.star(&key, on)) {
             self.star(key.source, Starrable::Song, key.id, on);
         }
     }
 
-    /// Runs a settings page's maintenance button.
+    /// [`Handle::action`] on a thread of its own, for a client's drawing thread; `then` once it is done.
+    pub fn action_later(&self, chore: Chore, then: impl FnOnce() + Send + 'static) {
+        let me = self.clone();
+        crate::spawn("nori-chore", move || {
+            me.action(chore);
+            then();
+        });
+    }
+
+    /// Runs a settings page's maintenance button. Reads or deletes much of what is on disk.
     pub fn action(&self, chore: Chore) {
         match chore {
             Chore::SyncLibrary => return self.sync(),
@@ -1945,8 +2184,8 @@ impl Handle {
             }
             Chore::ClearLyrics => self.core.lyrics_cache_clear(),
             Chore::ClearCovers => {
-                if let Some(d) = self.covers.as_ref().and_then(|l| l.disk()) {
-                    d.clear();
+                if let Some(l) = &self.covers {
+                    l.clear_disk();
                 }
             }
         }
@@ -1979,12 +2218,16 @@ impl Handle {
             Event::State(State::Ended) => self.ended(),
             Event::State(State::Paused) => self.keep(QueueMoment::Paused),
             Event::Bridge { .. } => self.bridge(),
-            Event::Output { name } => self.device_curve(name.clone()),
+            Event::Output { name } => {
+                #[cfg(feature = "plugins")]
+                self.onboard_route(name);
+                self.device_curve(name.clone());
+            }
             Event::Error { .. } => self.sync_when_due(),
             _ => {}
         }
         if matches!(e, Event::Song { .. } | Event::Looped { .. } | Event::State(_) | Event::Position { .. } | Event::Placed { .. } | Event::Mixing(_) | Event::MixOut(_)
-                | Event::Buffering(_)) {
+                | Event::Buffering(_) | Event::Following(_) | Event::Waiting(_)) {
             self.remotes.played(&self.engine);
         }
     }
@@ -2124,16 +2367,16 @@ impl Handle {
     }
 
     /// A cast started, changed or ended: the client's volume is the one its steps move.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
+    #[cfg(feature = "plugins")]
+    pub fn cast_changed(&self, cast: Option<&nori_plugins::Cast>) {
         (self.out)(Said::Volume(shown_level(cast, self.level.get())));
         self.remotes.cast_volume(cast.and_then(|c| c.volume), &self.engine);
         self.outputs_changed();
     }
 
     /// Other devices see what plugins here can cast to now.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn outputs_changed(&self) {
+    #[cfg(feature = "plugins")]
+    pub fn outputs_changed(&self) {
         let (Some(p), Some(r)) = (&self.plugins, self.remotes.get()) else { return };
         r.outputs_changed(p.cast_targets().into_iter().map(|t| nori_remote::wire::CastOutput {
             look: match t.look {
@@ -2150,17 +2393,17 @@ impl Handle {
 
     /// Another device picked `output`, which a plugin here reaches.
     pub(crate) fn cast_from_afar(&self, output: nori_remote::wire::CastOutput) {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             p.cast_to(nori_plugins::CastTarget { plugin: output.plugin, id: output.id, name: output.name, look: Default::default() });
         }
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "plugins"))]
         let _ = output;
     }
 
     /// A plugin's cast with a volume of its own takes `level` as that volume.
     fn cast_took(&self, level: f32) -> bool {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "plugins")]
         if let Some(p) = &self.plugins {
             return p.cast().is_some_and(|c| c.volume.is_some()) && p.cast_volume((level.clamp(0.0, 1.0) * 100.0).round() as u8);
         }
@@ -2199,6 +2442,12 @@ impl Handle {
     /// After a queue edit: tells the engine and schedules a save.
     fn edited(&self) {
         self.engine.queue_changed();
+        self.told_of_edit();
+    }
+
+    /// What follows a queue edit the engine was told of: the queue saved, lyrics fetched ahead, and the
+    /// remotes told.
+    fn told_of_edit(&self) {
         self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
         let client = self.client.clone();
         self.run(async move { client.lyrics_prefetch().await });
@@ -2270,10 +2519,13 @@ impl Handle {
 
     pub(crate) fn shuffle_here(&self, on: bool) {
         self.core.session.show_shuffle(on);
-        self.core.session.shuffle(on);
+        let change = self.core.session.shuffle(on);
         self.edited();
         if on {
             self.arrange();
+        }
+        if change.follows {
+            self.follow();
         }
     }
 
@@ -2287,21 +2539,31 @@ impl Handle {
     /// A queue handed over from another device: `songs` from `index` at `position_ms`, playing or not,
     /// shuffled into `order` under `shuffle`, repeating as `repeat` says.
     #[allow(clippy::too_many_arguments, reason = "the transfer's own fields, as they came")]
-    pub(crate) fn replace(&self, songs: Vec<Song>, index: usize, position_ms: i64, play: bool, order: Option<Vec<u32>>, shuffle: bool, repeat: u8) {
+    pub(crate) fn replace(&self, songs: Vec<Song>, index: usize, position_ms: i64, play: bool, order: Option<Vec<u32>>, shuffle: bool, repeat: u8, marks: Option<nori_core::QueueMarks>) {
         if songs.is_empty() {
             return;
         }
+        self.picked();
         let q = &self.core.session;
         q.register(songs.clone());
-        let change = q.handed(songs.iter().map(Keyed::key).collect(), index.min(songs.len() - 1) as u32, order, shuffle, repeat);
+        let index = index.min(songs.len() - 1);
+        // The song playing here with another list around it, as a tap on it from afar asks: it goes on.
+        let st = self.engine.status();
+        let goes_on = !shuffle && st.id == Some(songs[index].key()) && (st.state == State::Playing) == play && matches!(st.state, State::Playing | State::Paused)
+            && (st.position_now() - position_ms).abs() < GOES_ON_MS;
+        let change = q.handed(songs.iter().map(Keyed::key).collect(), index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
-        self.edited();
+        self.engine.queue_changed();
         let at = change.at.unwrap_or(0) as usize;
-        if play {
+        if goes_on {
+            // Nothing to move.
+        } else if play {
             self.engine.play_at(at, position_ms);
         } else {
             self.engine.go_to(at, position_ms);
         }
+        // The remotes hear of the queue with the song it plays: a handed queue shows playing at once.
+        self.told_of_edit();
     }
 
     /// Applies a queue edit the core made itself (the offline bridge).
@@ -2316,6 +2578,7 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
+        self.picked();
         let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
             Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
             _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
@@ -2326,13 +2589,14 @@ impl Handle {
         let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
         let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
         if self.guest {
-            if let Some(r) = self.remotes.get() {
-                r.jam_play(songs, start as u32, shuffle);
+            // A guest plays the host's library, not a station of its own.
+            if let Some(r) = self.remotes.get().filter(|_| !songs.iter().any(|s| nori_core::is_radio(&s.id))) {
+                self.asked(r.jam_play(songs, start as u32, shuffle));
             }
             return;
         }
         if let Some(e) = self.remotes.elsewhere() {
-            return e.play(songs, start, shuffle);
+            return e.play(songs, start, shuffle, from, keep);
         }
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
@@ -2383,11 +2647,18 @@ impl Handle {
         });
     }
 
+    /// Says what a guest's pick asked of the host.
+    fn asked(&self, picked: nori_core::jam_pick::Picked) {
+        if let nori_core::jam_pick::Picked::Asked { title } = picked {
+            self.note(Note::Asked(title));
+        }
+    }
+
     /// [`Handle::enqueue_here`] on the device playing: the active device while it is another one.
     fn add(&self, songs: Vec<Song>, next: bool) {
         if self.guest {
             if let Some(r) = self.remotes.get() {
-                r.jam_add(queueable(songs), next);
+                self.asked(r.jam_add(queueable(songs), next));
             }
             return;
         }
@@ -2424,6 +2695,11 @@ impl Handle {
 /// them (the server downloads whatever is requested).
 fn queueable(songs: Vec<Song>) -> Vec<Song> {
     if songs.len() == 1 { songs } else { songs.into_iter().filter(|s| !s.is_provider()).collect() }
+}
+
+/// What a download asks before it starts: `ask` when it is big, and on mobile data in any case.
+fn download_question(ask: Option<nori_core::transfers::DownloadAsk>, metered: bool) -> Option<Said> {
+    if metered { Some(Said::DownloadMobile(ask)) } else { ask.map(Said::DownloadAsk) }
 }
 
 /// Queues `songs` for download; what to say of it.
@@ -2476,7 +2752,7 @@ mod refill_tests;
 #[path = "carry_on.rs"]
 mod carry_on;
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(test, feature = "plugins"))]
 #[path = "elsewhere_tests.rs"]
 mod elsewhere_tests;
 
@@ -2499,6 +2775,7 @@ pub(crate) fn test_open<'a>(queue: Arc<nori_core::queue::Session>, data: &'a Pat
         mpris: None,
         device: nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop },
         discovery: None,
+        sync: None,
         tasks: crate::tasks(),
         keeps_music: true,
         decoders: Default::default(),
@@ -2518,7 +2795,7 @@ mod test_card;
 mod patient;
 
 /// The volume a client shows: a cast's while it says one, else this device's `level`.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "plugins")]
 fn shown_level(cast: Option<&nori_plugins::Cast>, level: f32) -> f32 {
     cast.and_then(|c| c.volume).map_or(level, |v| v as f32 / 100.0)
 }
@@ -2546,7 +2823,7 @@ mod tests {
         assert!(matches!(said(failed(), true), Some(UpdateFound::Failed(NetError::Http { status: 500 }))));
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_cast_with_a_volume_is_the_volume_shown() {
         use nori_plugins::{Cast, CastKind};
@@ -2612,7 +2889,7 @@ mod tests {
 
     /// A plugin profile opens while its plugin is busy (compiling after an update), with the rules of a
     /// plugin that says none, and takes the plugin's own once it answers; the client is told.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     #[test]
     fn a_plugin_profile_opens_without_waiting_on_its_plugin() {
         use nori_plugins::testing::FIXTURE;

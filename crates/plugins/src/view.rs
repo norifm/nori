@@ -38,6 +38,10 @@ pub struct PluginCard {
     pub any_host: Option<bool>,
     /// It reaches Bluetooth devices (the platform's Bluetooth permission).
     pub bluetooth: bool,
+    /// It speaks to USB devices ([`Plugins::usb_waiting`]).
+    pub usb: bool,
+    /// nori may save to them, once the user confirms each save.
+    pub usb_writes: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
     pub lan: bool,
     /// The pipes of other programs it may open: allowed, or on an install sheet, all it names.
@@ -212,6 +216,8 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         pipes_asked: Vec::new(),
         package_id: None,
         bluetooth: m.reaches_devices(),
+        usb: !m.usb.is_empty(),
+        usb_writes: m.saves_usb(),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),
         wakes: m.wake.clone(),

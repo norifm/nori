@@ -146,7 +146,7 @@ mod native {
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
         TrackPopupMenu, HICON, ICONINFO, IMAGE_ICON, LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_APPCOMMAND,
-        WM_COMMAND, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+        WM_COMMAND, WM_ENDSESSION, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
     };
     use windows_core::{w, HSTRING, PCWSTR};
 
@@ -656,6 +656,10 @@ mod native {
                     dispatch(&w.current, action);
                     return LRESULT(1);
                 }
+            }
+            // The user signs out or Windows shuts down, which ends the app without its event loop ending.
+            if msg == WM_ENDSESSION && wparam.0 != 0 {
+                nori_model::recovery::ended();
             }
             if msg == WM_NCDESTROY {
                 *w.tray.wish.lock().unwrap_or_else(|p| p.into_inner()) = None;

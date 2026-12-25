@@ -1,17 +1,17 @@
 //! Songs' bytes over the worker's `fetch`, streamed: each loader's fetching runs as a task on the
 //! worker's event loop, asks for the range it wants and pushes each chunk of the response body as it
-//! comes ([`Filling`]).
+//! comes ([`Filling`]), a radio station's alike ([`Tuning`]).
 
 use std::future::poll_fn;
 
 use js_sys::Uint8Array;
-use nori_engine::{Filling, Next, OpenError};
+use nori_engine::{answer_span, Filling, Next, OpenError, Tuning};
 use nori_tasks::{Local, Tasks};
 
 use crate::fetch::{within, Abort};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
+use web_sys::{Headers, ReadableStreamDefaultReader, ReadableStreamReadResult, Request, RequestInit, Response, WorkerGlobalScope};
 
 /// Runs a loader's fetching as a task of the worker's; `wake` is called whenever bytes arrived.
 pub fn push(fill: Filling, wake: impl Fn() + 'static) {
@@ -37,11 +37,14 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
         })
         .await;
         let rest = match next {
-            Next::Open(from) => match ask(fill.url(), from).await {
-                Ok((open, start, len)) => {
-                    body = Some(open);
-                    fill.opened(from, Ok((start, len)))
-                }
+            Next::Open(from) => match fill.at() {
+                Ok(url) => match ask(&url, from).await {
+                    Ok((open, start, len)) => {
+                        body = Some(open);
+                        fill.opened(from, Ok((start, len)))
+                    }
+                    Err(e) => fill.opened(from, Err(e)),
+                },
                 Err(e) => fill.opened(from, Err(e)),
             },
             Next::Read(from) => match &body {
@@ -64,38 +67,102 @@ async fn run(mut fill: Filling, wake: impl Fn()) {
     }
 }
 
-/// Asks for `url` from byte `from`: the body, where it starts and the resource's length.
-async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError> {
-    let abort = Abort::new().ok_or_else(|| OpenError::Refused("The browser could not prepare the audio request".into()))?;
-    let init = RequestInit::new();
-    abort.sign(&init);
-    let req = Request::new_with_str_and_init(url, &init).map_err(|_| OpenError::Refused("The browser could not create the audio request".into()))?;
-    if from > 0 {
-        let _ = req.headers().set("Range", &format!("bytes={from}-"));
-    }
-    let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
-    let answer: Response = within(stall(), JsFuture::from(scope.fetch_with_request(&req))).await.ok_or(OpenError::TimedOut)?
-        .map_err(|_| OpenError::Failed("The browser could not reach the audio source".into()))?.unchecked_into();
-    let range = answer.headers().get("Content-Range").ok().flatten();
-    let (start, len) = match answer.status() {
-        200 => (0, answer.headers().get("Content-Length").ok().flatten().and_then(|l| l.parse().ok())),
-        206 => content_range(range.as_deref()).ok_or_else(|| OpenError::Refused("The partial audio response has no valid Content-Range header".into()))?,
-        416 => return Err(OpenError::PastEnd { len: range.as_deref().and_then(|r| r.strip_prefix("bytes */")).and_then(|n| n.parse().ok()) }),
-        status => return Err(OpenError::Status(status)),
-    };
-    if answer.headers().get("Content-Type").ok().flatten().as_deref().is_some_and(nori_core::stream::is_stream_error_type) {
-        return Err(OpenError::stream_response());
-    }
-    let stream = answer.body().ok_or_else(|| OpenError::Refused("The audio response had no body".into()))?;
-    let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
-    Ok((Open { reader, _abort: abort }, start, len))
+/// Runs a radio station's connection as a task of the worker's, as [`push`] does a song's.
+pub fn push_live(tuning: Tuning, wake: impl Fn() + 'static) {
+    wasm_bindgen_futures::spawn_local(run_live(tuning, wake));
 }
 
-/// `bytes 100-199/5000` as its first byte and the whole length.
-fn content_range(range: Option<&str>) -> Option<(u64, Option<u64>)> {
-    let (span, len) = range?.strip_prefix("bytes ")?.split_once('/')?;
-    let start = span.split_once('-')?.0.parse().ok()?;
-    Some((start, len.parse().ok()))
+async fn run_live(mut tuning: Tuning, wake: impl Fn()) {
+    let mut body: Option<Open> = None;
+    loop {
+        let rest = match poll_fn(|cx| tuning.poll_next(cx)).await {
+            Next::Open(_) => {
+                let answer = match tuning.at() {
+                    Ok(url) => tune(&url).await,
+                    Err(e) => Err(e),
+                };
+                tuning.opened(answer.map_err(|e| e.to_string()).map(|(open, every)| {
+                    body = Some(open);
+                    every
+                }))
+            }
+            Next::Read(_) => match &body {
+                Some(open) => match read(&open.reader).await {
+                    Ok(got) => tuning.took(Ok(got.as_deref().unwrap_or_default())),
+                    Err(e) => tuning.took(Err(e)),
+                },
+                None => tuning.took(Err("The station's connection was let go".into())),
+            },
+            Next::Wait | Next::Stop => return,
+        };
+        if !tuning.open() {
+            body = None;
+        }
+        wake();
+        if let Some(d) = rest {
+            Local.sleep(d).await;
+        }
+    }
+}
+
+/// Connects to the station at `url`: its body and its `icy-metaint`. Announcements are asked for with a
+/// header of their own, which a browser lets through only to a station that allows it, and are of use only
+/// where it may read how often they come; any other station is asked as a plain page's player would, and
+/// plays without them.
+async fn tune(url: &str) -> Result<(Open, Option<usize>), OpenError> {
+    if let Ok((open, headers)) = request(url, Some(("Icy-MetaData", "1"))).await {
+        if let Some(every) = headers.get("icy-metaint").ok().flatten().and_then(|v| v.trim().parse().ok()) {
+            return Ok((open, Some(every)));
+        }
+    }
+    request(url, None).await.map(|(open, _)| (open, None))
+}
+
+/// A station's answer to one request, with `header` if any.
+async fn request(url: &str, header: Option<(&str, &str)>) -> Result<(Open, Headers), OpenError> {
+    let (answer, abort) = send(url, header).await?;
+    if !answer.ok() {
+        return Err(OpenError::Refused(format!("HTTP {}", answer.status())));
+    }
+    Ok((opened(&answer, abort)?, answer.headers()))
+}
+
+/// Asks for `url` from byte `from`: the body, where it starts and the resource's length.
+async fn ask(url: &str, from: u64) -> Result<(Open, u64, Option<u64>), OpenError> {
+    let range = (from > 0).then(|| format!("bytes={from}-"));
+    let (answer, abort) = send(url, range.as_deref().map(|r| ("Range", r))).await?;
+    let header = |name: &str| answer.headers().get(name).ok().flatten();
+    let (start, len) = answer_span(from, answer.status(), header("Content-Range").as_deref(), header("Content-Length").and_then(|l| l.parse().ok()))?;
+    if header("Content-Type").as_deref().is_some_and(nori_core::stream::is_stream_error_type) {
+        return Err(OpenError::stream_response());
+    }
+    Ok((opened(&answer, abort)?, start, len))
+}
+
+/// `url` asked for, with `header` if any: its answer, whose body is still to come.
+async fn send(url: &str, header: Option<(&str, &str)>) -> Result<(Response, Abort), OpenError> {
+    let abort = Abort::new().ok_or_else(|| {
+        OpenError::Refused("The browser could not prepare the audio request".into())
+    })?;
+    let init = RequestInit::new();
+    abort.sign(&init);
+    let req = Request::new_with_str_and_init(url, &init)
+        .map_err(|_| OpenError::Refused("The browser could not create the audio request".into()))?;
+    if let Some((name, value)) = header {
+        let _ = req.headers().set(name, value);
+    }
+    let scope: WorkerGlobalScope = js_sys::global().unchecked_into();
+    let answer = within(stall(), JsFuture::from(scope.fetch_with_request(&req))).await
+        .ok_or(OpenError::TimedOut)?
+        .map_err(|_| OpenError::Failed("The browser could not reach the audio source".into()))?;
+    Ok((answer.unchecked_into(), abort))
+}
+
+fn opened(answer: &Response, abort: Abort) -> Result<Open, OpenError> {
+    let stream = answer
+        .body()
+        .ok_or_else(|| OpenError::Refused("The audio response had no body".into()))?;
+    Ok(Open { reader: stream.get_reader().unchecked_into(), _abort: abort })
 }
 
 /// The engine's wait for a song's answer and each next byte ([`nori_engine::Waits`]).

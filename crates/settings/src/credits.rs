@@ -19,14 +19,14 @@ pub enum CreditClient {
     Web,
     Desktop,
     Terminal,
-    Ipod,
+    Iphone,
 }
 
-use CreditClient::{Android as A, Desktop as D, Ipod as I, Terminal as T, Web as W};
+use CreditClient::{Android as A, Desktop as D, Iphone as I, Terminal as T, Web as W};
 
 const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// The clients with a plugin host, backups and a camera's QR codes: all but the web and the iPod.
-const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T];
+/// The clients with a plugin host, backups and a camera's QR codes: all but the web.
+const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T, I];
 /// The clients with a window: all but the terminal, which draws in its own font.
 const WINDOWED: &[CreditClient] = &[A, W, D, I];
 
@@ -177,11 +177,31 @@ const CORE: &[Entry] = &[
         "Apache-2.0 with LLVM exception",
         APACHE,
     ),
-    entry(&[A, W, D, T], &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
-    entry(&[A, W, D, T], &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
+    entry(EVERY, &["ed25519-dalek"], "ed25519-dalek", "Checking a plugin package's signature", "Copyright (c) 2017-2019 isis agora lovecruft", "BSD-3-Clause", Some("BSD-3-Clause")),
+    entry(EVERY, &["pulldown-cmark"], "pulldown-cmark", "A plugin's readme", "Copyright 2015 Google Inc.", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["zip"], "zip", "Plugin packages and backups", "Copyright (c) 2014 Mathijs van de Nes", "MIT", MIT),
     entry(PLUGIN_HOSTS, &["nori-plugins"], "nori-dlna", "Casting to DLNA speakers and TVs", "Copyright (c) 2026 Askamov", "MIT", MIT),
-    entry(PLUGIN_HOSTS, &["argon2", "chacha20poly1305"], "argon2 and chacha20poly1305", "Sealing a backup with its password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
+    entry(
+        EVERY,
+        &["chacha20poly1305", "hkdf", "sha2"],
+        "RustCrypto: XChaCha20-Poly1305, HKDF, SHA-2",
+        "Sealing what paired devices tell each other, and backups; the words two devices compare while pairing",
+        "Copyright (c) RustCrypto Developers",
+        "MIT or Apache-2.0",
+        MIT,
+    ),
+    entry(EVERY, &["spake2"], "RustCrypto: SPAKE2", "Pairing by a short code you type", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
+    entry(PLUGIN_HOSTS, &["argon2"], "RustCrypto: Argon2", "A backup's password", "Copyright (c) RustCrypto Developers", "MIT or Apache-2.0", MIT),
+    entry(EVERY, &["hpke"], "hpke", "Sealing a group's key to a new device's one-time lock", "Copyright (c) Michael Rosenberg", "MIT or Apache-2.0", MIT),
+    entry(
+        EVERY,
+        &["x25519-dalek"],
+        "x25519-dalek",
+        "A new device's one-time lock",
+        "Copyright (c) 2017-2021 isis agora lovecruft; Copyright (c) 2019-2021 DebugSteven",
+        "BSD-3-Clause",
+        Some("BSD-3-Clause"),
+    ),
 ];
 
 /// The clients' own libraries.
@@ -206,6 +226,7 @@ const CLIENT: &[Entry] = &[
     entry(&[D, T], &["cpal"], "cpal", "Playing through the sound card", "Copyright the CPAL contributors", "Apache-2.0", APACHE),
     entry(&[D, T], &["zbus"], "zbus", "The media controls on Linux", "Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors", "MIT", MIT),
     entry(&[D, T], &["mdns-sd"], "mdns-sd", "Finding nori on the local network", "Copyright (c) 2021-2022 Han Xu", "MIT or Apache-2.0", MIT),
+    entry(&[D, T], &["hidapi"], "hidapi", "A plugin's USB devices", "Copyright (c) 2010, Alan Ott, Signal 11 Software; hidapi-rs Copyright 2017 The hidapi-rs Developers", "BSD-3-Clause, hidapi-rs MIT", Some("BSD-3-Clause")),
     entry(
         &[D, T],
         &["wry", "tao"],
@@ -365,6 +386,7 @@ const DATA: &[Entry] = &[
     entry(EVERY, &[], "KuGou", "Lyrics, often timed word by word, asked only when switched on", "kugou.com; lyrics belong to their authors", "Service", None),
     entry(EVERY, &[], "YouTube Music", "The lyrics YouTube Music shows for a song, asked only when switched on", "Google LLC; lyrics belong to their authors", "Service", None),
     entry(EVERY, &[], "iTunes Search API", "Finding a song's Apple Music id for PaxSenix, asked only when switched on", "Apple Inc.", "Service", None),
+    entry(EVERY, &[], "EFF short word list", "The three words two devices compare while pairing", "Electronic Frontier Foundation", "CC BY 3.0 US", None),
     entry(
         EVERY,
         &[],

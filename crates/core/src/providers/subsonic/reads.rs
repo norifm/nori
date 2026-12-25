@@ -16,7 +16,7 @@ pub(super) fn request(read: &Read) -> Option<Request> {
         ("getAlbumList2", p, Parser::AlbumList)
     };
     Some(match read {
-        Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => by_year(this_year(), 0, *size, *offset),
+        Read::AlbumList { kind: AlbumSort::ByYear | AlbumSort::NewReleases, size, offset, .. } => by_year(this_year(), 0, *size, *offset),
         Read::AlbumList { kind, size, offset, genre } => {
             let mut p = pairs(&[("type", kind.api().into()), ("size", size.to_string()), ("offset", offset.to_string())]);
             if let Some(g) = genre {
@@ -84,7 +84,7 @@ pub(super) fn request(read: &Read) -> Option<Request> {
         Read::NowPlaying { id: i } => ("scrobble", pairs(&[("id", i.clone()), ("submission", "false".into())]), Parser::Status),
         Read::ShareLink { id: i, expires, downloadable, .. } => ("createShare", pairs(&[("id", i.clone()), ("expires", expires.to_string()), ("downloadable", downloadable.to_string())]), Parser::Share),
         Read::PullQueue => ("getPlayQueue", vec![], Parser::Queue),
-        Read::HomeFeed => return None,
+        Read::HomeFeed | Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums => return None,
     })
 }
 

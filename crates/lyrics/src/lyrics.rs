@@ -200,8 +200,15 @@ pub fn build(mut all: Vec<Structured>) -> Lyrics {
             let words: Vec<LyricWord> = c
                 .cue
                 .iter()
-                .map(|w| {
-                    let (start, end) = (utf16_at(&c.value, w.byte_start), utf16_at(&c.value, w.byte_end.saturating_add(1)));
+                .enumerate()
+                .map(|(k, w)| {
+                    let start = utf16_at(&c.value, w.byte_start);
+                    // An end left out, or before its start, is where the next word starts.
+                    let end = match w.byte_end < w.byte_start {
+                        true => c.cue.get(k + 1).map_or(c.value.len(), |n| n.byte_start),
+                        false => w.byte_end.saturating_add(1),
+                    };
+                    let end = utf16_at(&c.value, end).max(start);
                     let end_ms = if w.end > w.start { at(w.end) } else { guessed(at(w.start), end.saturating_sub(start)) };
                     LyricWord { start_ms: at(w.start), end_ms, start, end }
                 })
@@ -348,6 +355,10 @@ mod tests {
         }
         let l = parse(r#"[{"synced":true,"line":[{"start":0,"value":"x"}],"cueLine":[{"index":0,"value":"x","cue":[{"start":0,"end":5,"byteStart":0,"byteEnd":18446744073709551615}]}]}]"#);
         assert!(l.lines[0].words[0].end >= l.lines[0].words[0].start, "a byte end past the text ends at the text");
+        // A word without its end, or with one before its start, ends where the next starts: the clients draw
+        // a word from its start to its end, and Android's text layout throws on one turned around.
+        let l = parse(r#"[{"synced":true,"line":[{"start":0,"value":"one two six"}],"cueLine":[{"index":0,"value":"one two six","cue":[{"start":0,"byteStart":0},{"start":500,"byteStart":4},{"start":900,"byteStart":8,"byteEnd":2}]}]}]"#);
+        assert_eq!(l.lines[0].words.iter().map(|w| (w.start, w.end)).collect::<Vec<_>>(), [(0, 1), (4, 8), (8, 11)]);
         let early = from_lrc("[offset:1]\n[00:00.00]Title\n[00:05.00]x");
         assert_eq!(early.lines[0].start_ms, 0, "an offset before the start is the start, not untimed");
         let shared = from_lrc("[00:01.00]line\n[00:01.00]translated\n[00:02.00]next");

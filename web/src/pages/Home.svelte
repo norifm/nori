@@ -11,7 +11,7 @@
   // brought up to date); then the rows kept in their order (the core's, from the Home rows setting), each
   // a shelf of prints (of songs, rows in columns) whose title opens the whole row. A row with nothing in it
   // is not drawn.
-  import { ask, facts, read } from "../rpc";
+  import { ask, askShowing, facts, readShowing } from "../rpc";
   import { folder } from "../state/folder.svelte";
   import { library, reading } from "../state/library.svelte";
   import { looks, today } from "../state/theme.svelte";
@@ -29,31 +29,40 @@
   import { come, go, settle } from "../ui/motion";
 
   type Row = { row: string; albums: Album[]; playlists: Playlist[]; songs: Song[] };
-  const page = reading("home", () => "home", async () => {
+  const page = reading("home", () => "home", async (_, shown: (part: Row[]) => void) => {
     const rows = JSON.parse(await ask<string>("home_rows")) as HomeRow[];
-    const shelves = await Promise.all(
-      rows.map(async (r): Promise<Row> => {
-        if (r.kind === "playlists") {
-          // In the core's order for Home (`home_playlists`): the sealed first, then the last played.
-          const p = await ask<string>("home_row_page", r.row, 0).then((x) => JSON.parse(x) as { playlists?: Playlist[] } | null, () => null);
-          return { row: r.row, albums: [], playlists: (p?.playlists ?? []).slice(0, r.take), songs: [] };
-        }
-        if (r.kind === "songs") {
-          const p = await ask<string>("home_row_page", r.row, 0).then((x) => JSON.parse(x) as { songs?: Song[] } | null, () => null);
-          return { row: r.row, albums: [], playlists: [], songs: p?.songs ?? [] };
-        }
-        const a = await read<{ albums?: Album[] }>({ kind: "albums", sort: r.sort, size: r.size, offset: 0 }).catch(() => ({ albums: [] }));
-        return { row: r.row, albums: a.albums ?? [], playlists: [], songs: [] };
+    const shelves: (Row | undefined)[] = rows.map(() => undefined);
+    let whole = false;
+    /** Each shelf as it comes, what is kept of it first. A shelf waits for those above it, or it would push
+     * itself down as they come. */
+    const came = (at: number, row: Partial<Row>) => {
+      shelves[at] = { row: rows[at].row, albums: [], playlists: [], songs: [], ...row };
+      const next = shelves.findIndex((s) => !s);
+      if (!whole && next !== 0) shown(shelves.slice(0, next < 0 ? undefined : next) as Row[]);
+    };
+    await Promise.all(
+      rows.map(async (r, at) => {
+        type Part = { albums?: Album[]; playlists?: Playlist[]; songs?: Song[] } | null;
+        // Playlists in the core's order for Home (`home_playlists`): the sealed first, then the last played.
+        const part = (p: Part) => came(at, { albums: p?.albums ?? [], playlists: (p?.playlists ?? []).slice(0, r.kind === "playlists" ? r.take : 0), songs: p?.songs ?? [] });
+        const read = r.kind === "albums"
+          ? readShowing<Part>({ kind: "albums", sort: r.sort, size: r.size, offset: 0 }, part)
+          : askShowing<Part>("home_row_page_showing", [r.row, 0], part);
+        // One that can't be read leaves what is kept of it, or has nothing.
+        await read.then(part, () => shelves[at] ?? part(null));
       }),
     );
-    facts.albums = shelves.reduce((n, s) => n + s.albums.length, 0);
-    return shelves;
+    whole = true;
+    const all = shelves as Row[];
+    facts.albums = all.reduce((n, s) => n + s.albums.length, 0);
+    return all;
   });
 
   let mixes = $state.raw<MixTile[]>([]);
   $effect(() => {
     void route.visit;
     void library.rev;
+    void looks.day;
     void looks.rev;
     let gone = false;
     const read = async (warm: boolean) => {
@@ -67,15 +76,15 @@
   });
 </script>
 
-<Page title={W.listenNow} sketch="Home" ready={!!page.data} error={page.error}>
-  {#snippet head()}{#key route.visit}<Continue />{/key}{/snippet}
+<Page libraryPage title={W.listenNow} sketch="Home" ready={!!page.data} error={page.error} again={page.again}>
   {#if folder.waits}
     <div class="group again"><button class="group-row" id="folder-again" onclick={() => void folder.allow()}><Icon name="folder" /><span class="words"><span>{W.folderAgain(folder.name)}</span></span><Icon name="nav-arrow-right" /></button></div>
   {/if}
+  {#key route.visit}<Continue />{/key}
   {#if mixes.length}
     <section class="shelf" data-row="ForYou">
       <SectionTitle title={W.forYou} />
-      <Shelf count={mixes.length} least={176}>
+      <Shelf count={mixes.length}>
         {#each mixes as m, ki (keyAt(mixes, ki, (m) => m.id))}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
       </Shelf>
     </section>
@@ -98,17 +107,18 @@
     display: grid;
     min-width: 0;
   }
-  /* First row sits closer under the page title so the heading stays anchored to its shelf. */
-  :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
+  /* First row sits closer under the page title, or the card to carry on, so the heading stays anchored to its shelf. */
+  :global(.page-head) + :global(.reads) + .shelf > :global(.section-title),
+  :global(.offer) + .shelf > :global(.section-title) {
     padding-top: 12px;
   }
-  /* The desktop's Home: the first row 22 px under the title (36 under the card to carry on). */
+  /* The desktop's Home: the first row 22 px under the title, or 40 under the card to carry on. */
   @media (min-width: 720px) {
     :global(.page-head) + :global(.reads) + .shelf > :global(.section-title) {
       padding-top: 6px;
     }
-    :global(#continue) + .shelf > :global(.section-title) {
-      padding-top: 36px;
+    :global(.offer) + .shelf > :global(.section-title) {
+      padding-top: 14px;
     }
   }
 </style>

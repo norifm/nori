@@ -15,15 +15,18 @@ CHECKS = ".github/workflows/checks.yml"
 SCOPED_ACTIONS = (".github/actions/android-toolchain/", ".github/actions/web-toolchain/", ".github/actions/release-key/")
 EVERYWHERE = (
     "Cargo.", "vendor/", "wit/", ".cargo/", ".config/", ".github/actions/", CHECKS,
-    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh",
+    "tools/affected.py", "tools/ci_checks.py", "tools/ci-mtime.py", "tools/ci-target.sh", "tools/ci-sweep.py", "tools/tested.py",
 )
-# Read by one crate's build or tests from outside it.
+# Read by a crate's build or tests from outside it.
 READ_BY = {
-    "android/core/": "nori-android",
-    "android/app/src/main/kotlin/": "nori-android",
-    "android/app/src/main/assets/": "nori-settings",
-    "android/app/src/main/res/font/": "nori-desktop",
-    "docs/brand/": "nori-desktop",
+    "android/core/": ("nori-android",),
+    "android/app/src/main/kotlin/": ("nori-android",),
+    "android/app/src/main/assets/": ("nori-settings", "nori-desktop"),
+    "android/app/src/main/res/font/": ("nori-desktop",),
+    "crates/covers/testdata/": ("nori-mpris",),
+    "docs/brand/": ("nori-desktop", "nori-cli"),
+    "i18n/": ("nori-desktop", "nori-cli"),
+    "support/worker/src/offered.json": ("nori-core",),
 }
 # Its tests look at every crate.
 ALWAYS = "nori-testdir"
@@ -66,7 +69,7 @@ def affected(paths, dirs, users):
                 tests.add(name)
             else:
                 touched.add(name)
-        touched |= {name for prefix, name in READ_BY.items() if path.startswith(prefix)}
+        touched.update(name for prefix, names in READ_BY.items() if path.startswith(prefix) for name in names)
     pending, seen = list(touched), set(touched)
     while pending:
         for user in users[pending.pop()] - seen:

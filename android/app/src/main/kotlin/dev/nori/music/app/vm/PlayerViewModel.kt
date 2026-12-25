@@ -68,20 +68,21 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
 
     /**
      * Whether the queue is the one [page] started (nori-queue `playlist_from`): its Play or Shuffle, or a
-     * row of its list, and any edit since. Asked when [PlayerState.origin] moves, not on every event.
+     * row of its list, and any edit since. Asked when [PlayerState.origin] or
+     * [PlayerState.originThere] moves, not on every event.
      */
-    fun playsFrom(page: dev.nori.music.ffi.library.PageQueue): Boolean = nori.session.playlistFrom(page)
+    fun playsFrom(page: dev.nori.music.ffi.library.PageQueue): Boolean = nori.player.playsFrom(page.origin())
 
     /** Whether previous restarts the song at [positionMs] (the player's own rule, `queue_previous_restarts`). */
     fun previousRestarts(positionMs: Long, hasPrevious: Boolean): Boolean = nori.session.queuePreviousRestarts(positionMs, hasPrevious)
 
     /**
-     * The cover of [song]'s artist as their page shows it (`read_artist`): a TV's player draws it behind
+     * The cover of [song]'s artist as their page shows it: a TV's player draws it behind
      * itself. Null without an artist, a cover, or an answer.
      */
     fun artistCoverArt(song: dev.nori.music.ffi.model.Song?): kotlinx.coroutines.flow.Flow<String?> {
         val id = song?.artistId ?: return kotlinx.coroutines.flow.flowOf(null)
-        return nori.library.artist(id, song.source).map<dev.nori.music.ffi.library.ArtistDetail, String?> { it.artist.coverArt }.catch { emit(null) }
+        return nori.library.artistCover(id, song.source).catch { emit(null) }
     }
 
     /**
@@ -99,18 +100,21 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
             }
         } ?: dev.nori.music.ffi.QueueRows(emptyList(), false, emptyList(), -1, null, 0u, 0uL)
 
-    /** A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen. */
-    data class JamStripState(val host: String?, val listening: Int, val watching: Boolean)
+    /**
+     * A jam as the player's strip says it: who hosts it ([host] null: this phone) and how many listen, which a
+     * guest [waiting] to be let in does not know yet ([known]); [call]: who waits for this phone to decide.
+     */
+    data class JamStripState(val host: String?, val listening: Int, val watching: Boolean, val waiting: Boolean, val known: Boolean, val call: dev.nori.music.ffi.JamCall?)
 
     /**
-     * The jam this phone hosts or is a guest in, for the "Jam · 2 listening" strips (the host not counted
-     * among the listeners); null without one.
+     * The jam this phone hosts or is a guest in, for the "Jam · 2 joined" strips.
+     * Count everyone who joined, even those only watching. The host started it.
      */
     val jamStrip: StateFlow<JamStripState?> = nori.remotes.jam
         .map { j ->
             j?.let { v ->
                 val host = v.members.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }
-                JamStripState(if (v.hosting) null else host?.name.orEmpty(), v.members.count { it.role != dev.nori.music.ffi.remote.Role.HOST }, !v.hosting && v.listening == dev.nori.music.ffi.Listening.WATCHING)
+                JamStripState(if (v.hosting) null else host?.name.orEmpty(), v.members.count { it.role != dev.nori.music.ffi.remote.Role.HOST }, !v.hosting && v.listening == dev.nori.music.ffi.Listening.WATCHING, v.waiting, dev.nori.music.ffi.jamListsPeople(v), dev.nori.music.ffi.jamCall(v))
             }
         }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

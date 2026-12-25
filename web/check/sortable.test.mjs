@@ -122,3 +122,65 @@ test("the bottom tab bar leaves the top of a phone playlist available for draggi
   t.mock.timers.tick(150);
   assert.deepEqual(moves, [[1, 0]]);
 });
+
+test("a row of a long list is dragged past rows drawn only as it comes to them", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const classes = () => ({ add() {}, remove() {}, contains: () => false });
+  const area = { scrollTop: 5000 };
+  // A thousand rows of 50 px, of which a few are drawn.
+  const made = (at) => ({
+    dataset: { at: String(at) }, isConnected: true, style: {}, classList: classes(),
+    getBoundingClientRect: () => ({ top: at * 50 - area.scrollTop, bottom: at * 50 + 50 - area.scrollTop, height: 50 }),
+    closest(selector) { return selector === "[data-row]" ? this : null; },
+    setPointerCapture() {},
+    hasAttribute: (name) => name === "data-row",
+  });
+  let rows = [99, 100, 101, 102].map(made);
+  const handlers = {};
+  const watching = new Set();
+  const list = {
+    classList: classes(), querySelectorAll: () => rows,
+    querySelector: (selector) => rows.find((r) => selector.includes(`"${r.dataset.at}"`)) ?? null,
+    get scrollTop() { return area.scrollTop; },
+    set scrollTop(y) { area.scrollTop = y; },
+    clientHeight: 200, scrollHeight: 50000,
+    getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }),
+    addEventListener(name, fn) { handlers[name] = fn; }, removeEventListener() {},
+  };
+  globalThis.document = { documentElement: { classList: { contains: () => false } } };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.MutationObserver = class {
+    constructor(fn) { this.fn = fn; }
+    observe() { watching.add(this); }
+    disconnect() { watching.delete(this); }
+  };
+  const redrawn = () => [...watching].forEach((w) => w.fn());
+  t.after(() => { for (const name of ["document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame"]) delete globalThis[name]; });
+  const [moves, holds] = [[], []];
+  const action = sortable(list, { whole: true, edgeScroll: true, moved: (a, b) => moves.push([a, b]), long: () => ({ first: 40, count: 960 }), hold: (at) => holds.push(at) });
+  t.after(() => action.destroy());
+  const taken = rows[1];
+  handlers.pointerdown({ pointerId: 1, target: taken, button: 0, pointerType: "mouse", clientX: 0, clientY: 25 });
+  handlers.pointermove({ pointerId: 1, clientX: 0, clientY: 80 });
+  assert.deepEqual(holds, [100], "the list keeps the row held");
+  assert.deepEqual(rows.map((r) => r.style.transform ?? ""), ["", "translateY(55px)", "translateY(-50px)", ""]);
+
+  // The list scrolls three rows on under the pointer and draws the next ones; the one held stays.
+  area.scrollTop += 150;
+  rows = [taken, rows[3], made(103), made(104), made(105)];
+  redrawn();
+  handlers.pointermove({ pointerId: 1, clientX: 0, clientY: 81 });
+  redrawn();
+  assert.equal(taken.style.transform, "translateY(206px)");
+  assert.deepEqual(rows.slice(1).map((r) => r.style.transform), ["translateY(-50px)", "translateY(-50px)", "translateY(-50px)", ""]);
+
+  handlers.pointerup({ pointerId: 1 });
+  t.mock.timers.tick(150);
+  assert.deepEqual(moves, [[100, 104]]);
+  assert.ok(taken.style.transform, "it waits in its slot for the new order");
+  taken.dataset.at = "104";
+  redrawn();
+  assert.equal(taken.style.transform, "");
+  assert.deepEqual([holds.at(-1), watching.size], [null, 0], "and is let go");
+});

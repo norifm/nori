@@ -473,14 +473,12 @@ pub fn parse(text: &str) -> Parsed<Def> {
 // ---- to SQL ----------------------------------------------------------------
 
 /// A definition on its way to SQL: the arguments bound so far and what the rules are evaluated against.
-pub struct Compiler<'a> {
+pub struct Compiler {
     pub args: Vec<Sql>,
-    pub downloaded: &'a [String],
-    pub downloaded_arg: Option<usize>,
     pub now_ms: i64,
 }
 
-impl Compiler<'_> {
+impl Compiler {
     fn arg(&mut self, v: Sql) -> String {
         self.args.push(v);
         format!("?{}", self.args.len())
@@ -567,16 +565,7 @@ impl Compiler<'_> {
             (Val::None, _) => {
                 let yes = r.op == Op::IsTrue;
                 match r.field {
-                    IsDownloaded => {
-                        let n = match self.downloaded_arg {
-                            Some(n) => n,
-                            None => {
-                                self.args.push(Sql::Text(serde_json::to_string(self.downloaded).unwrap_or_else(|_| "[]".into())));
-                                *self.downloaded_arg.insert(self.args.len())
-                            }
-                        };
-                        format!("i.id {}IN (SELECT value FROM json_each(?{n}))", if yes { "" } else { "NOT " })
-                    }
+                    IsDownloaded => format!("{}EXISTS(SELECT 1 FROM downloads d WHERE d.server=i.server AND d.id=i.id AND d.done=1)", if yes { "" } else { "NOT " }),
                     ExcludedFromMixes => format!("i.id {}IN (SELECT song_id FROM mix_excluded WHERE server=i.server)", if yes { "" } else { "NOT " }),
                     // Written exactly like the partial index on starred songs.
                     _ if yes => format!("{x}=1"),
@@ -606,8 +595,8 @@ pub fn tables(root: &Node) -> &'static str {
 
 /// The songs of the playlist at positions `offset..offset+limit`, and how many positions were walked.
 /// With `count_all` the walk does not stop at the end of the page, so the second number is the playlist's length.
-pub fn run(c: &Connection, def: &Def, downloaded: &[String], offset: usize, limit: usize, count_all: bool, now_ms: i64) -> rusqlite::Result<(Vec<Song>, usize)> {
-    let mut cp = Compiler { args: Vec::new(), downloaded, downloaded_arg: None, now_ms };
+pub fn run(c: &Connection, def: &Def, offset: usize, limit: usize, count_all: bool, now_ms: i64) -> rusqlite::Result<(Vec<Song>, usize)> {
+    let mut cp = Compiler { args: Vec::new(), now_ms };
     let cond = cp.node(&def.root);
     let from = format!("{} WHERE {} AND {cond}", tables(&def.root), mixes::songs(c)?);
     let cap = def.limit.map(|l| l as usize);

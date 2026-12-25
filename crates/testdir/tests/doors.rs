@@ -1,4 +1,4 @@
-//! Checks that every door another language calls into (Android's JNI natives, the iPod's C ABI) runs
+//! Checks that every door another language calls into (Android's JNI natives, the iPhone's C ABI) runs
 //! its body through `nori_core::door`: a panic unwinding out of one aborts the app. An Android door that
 //! answers names what it answers after a panic (`door_or`): its failure value, which Kotlin takes as one.
 

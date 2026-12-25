@@ -98,6 +98,21 @@ pub struct ReleaseDate {
     pub day: Option<u8>,
 }
 
+impl ReleaseDate {
+    /// As one number that orders as the date does, a missing part 0: 2001-06 is 20010600.
+    pub fn number(self) -> i64 {
+        let part = |p: Option<u8>| i64::from(p.unwrap_or(0).min(99));
+        i64::from(self.year) * 10_000 + part(self.month) * 100 + part(self.day)
+    }
+
+    /// The date [`ReleaseDate::number`] made `n` of; None without a year.
+    pub fn from_number(n: i64) -> Option<Self> {
+        let part = |p: i64| Some((p % 100) as u8).filter(|&p| p > 0);
+        let year = u32::try_from(n / 10_000).ok().filter(|&y| y > 0)?;
+        Some(ReleaseDate { year, month: part(n / 100), day: part(n) })
+    }
+}
+
 /// An `ItemDate`, any part of which may be missing; None without a year.
 fn item_date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ReleaseDate>, D::Error> {
     #[derive(Deserialize)]
@@ -397,6 +412,12 @@ impl Song {
         self.is_external || is_provider_id(&self.id)
     }
 
+    /// Whether its title or its album's name says it is a live recording. The album's release types,
+    /// which a song doesn't carry, may say so too ([`Album::is_live`]).
+    pub fn is_live(&self) -> bool {
+        crate::live::title_is_live(&self.title) || crate::live::album_is_live(&self.album)
+    }
+
     fn dress(&mut self) {
         self.line = crate::lines::song_line(self.explicit_status, &self.artist, None);
     }
@@ -502,9 +523,36 @@ impl Album {
         self.original_release_date.or(self.release_date)
     }
 
+    /// When its music first came out, as a [`ReleaseDate::number`]: the original release (taking a more
+    /// specific month or day from `release_date` when both are in the same year), else `release_date`,
+    /// else `year` alone (0 when undated). `nori_db::items::ALBUM_RELEASED_DAY` is the same in SQL.
+    pub fn released_day(&self) -> i64 {
+        let number = |d: Option<ReleaseDate>| d.map_or(0, ReleaseDate::number);
+        // Compared as numbers: a server may send a missing month or day as 0.
+        match (number(self.original_release_date), number(self.release_date)) {
+            (0, 0) => i64::from(self.year) * 10_000,
+            (0, this) => this,
+            (first, this) if first % 10_000 == 0 && first / 10_000 == this / 10_000 => this,
+            (first, this) if first % 100 == 0 && first / 100 == this / 100 => this,
+            (first, _) => first,
+        }
+    }
+
+    /// Where it goes in a list by year, as a [`ReleaseDate::number`]: the day it came out, by the first of
+    /// its dates in the year it shows, else that year alone. `nori_db::items::ALBUM_YEAR_DAY` is the same in SQL.
+    pub fn year_day(&self) -> i64 {
+        let of_year = [self.original_release_date, self.release_date].into_iter().flatten().find(|d| d.year == self.year);
+        of_year.unwrap_or(ReleaseDate { year: self.year, month: None, day: None }).number()
+    }
+
     /// A provider's album, not yet in the library.
     pub fn is_provider(&self) -> bool {
         self.is_external || is_provider_id(&self.id)
+    }
+
+    /// Whether it is a live album, by its release types or its name.
+    pub fn is_live(&self) -> bool {
+        self.release_types.iter().any(|t| t.eq_ignore_ascii_case("live")) || crate::live::album_is_live(&self.name)
     }
 
     fn dress(&mut self) {
@@ -656,6 +704,83 @@ pub struct RadioStation {
     pub name: String,
     pub stream_url: String,
     pub home_page_url: Option<String>,
+    /// Its logo: the server's own picture of it, or the address of the one its home page wears.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub cover_art: Option<String>,
+    /// The profile's other source it comes from, as [`Song::source`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub source: Option<String>,
+}
+
+/// What the address of a station's own tile starts with, one of [`STATION_TILES`] after it.
+pub const STATION_TILE: &str = "nori-station://";
+/// How many tiles there are for the stations without a logo, told apart by their colour.
+pub const STATION_TILES: u32 = 8;
+
+impl RadioStation {
+    /// The station as the queue plays it: a song by its name and the site it is from, its stream's address
+    /// its path. One without a logo wears a tile, always the same for its name.
+    pub fn song(&self) -> Song {
+        let cover = self.cover_art.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| {
+                let sum = self.name.trim().bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+                format!("{STATION_TILE}{}", (sum >> 16) % STATION_TILES)
+            });
+        Song { id: radio_id(&self.id), title: self.name.clone(), artist: self.site(), path: Some(self.stream_url.clone()), cover_art: Some(cover), source: self.source.clone(), ..Song::default() }.dressed()
+    }
+
+    /// The site it is from: its home page's host, or its stream's.
+    fn site(&self) -> String {
+        let of = |url: &str| {
+            let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+            let host = host.rsplit('@').next()?;
+            Some(host.strip_prefix("www.").unwrap_or(host).to_string()).filter(|h| !h.is_empty())
+        };
+        self.home_page_url.as_deref().and_then(of).or_else(|| of(&self.stream_url)).unwrap_or_default()
+    }
+}
+
+/// [`RadioStation::song`].
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn station_song(station: RadioStation) -> Song {
+    station.song()
+}
+
+/// What a station named `station` announces, as a song: its title and its artist. Stations send
+/// `Artist - Title`; some put their own name before it, and some send a program's name alone, which has no
+/// artist. None while it announces nothing but itself.
+pub fn announced_song(station: &str, announced: &str) -> Option<(String, Option<String>)> {
+    // One half of `Artist - Title` may be left out.
+    let bare = |s: &'_ str| -> String {
+        s.trim().trim_start_matches("- ").trim_end_matches(" -").trim().into()
+    };
+    let (station, said) = (station.trim(), &*bare(announced));
+    let itself = |s: &str| s.to_lowercase() == station.to_lowercase();
+    let said = match said.split_once(" - ") {
+        Some((name, rest)) if itself(name.trim()) => rest.trim(),
+        _ => said,
+    };
+    if said.is_empty() || said == "-" || itself(said) {
+        return None;
+    }
+    Some(match said.split_once(" - ") {
+        Some((artist, title)) if !artist.trim().is_empty() && !title.trim().is_empty() => {
+            (title.trim().into(), Some(artist.trim().into()))
+        }
+        _ => (said.into(), None),
+    })
+}
+
+/// `station` (a queued radio stream) as it is shown while it plays: the song it announces
+/// ([`announced_song`]) under `cover`, the station's name in the album's place, or by a program's name
+/// alone in the artist's. Its own name and logo while it announces nothing.
+pub fn on_air(station: Song, announced: Option<&str>, cover: Option<String>) -> Song {
+    let Some((title, artist)) = announced.and_then(|a| announced_song(&station.title, a)) else { return station };
+    let (artist, album) = match artist {
+        Some(artist) => (artist, station.title.clone()),
+        None => (station.title.clone(), String::new()),
+    };
+    Song { title, artist, album, cover_art: cover.or(station.cover_art.clone()), ..station }.dressed()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -717,7 +842,7 @@ impl Directory {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default)]
 pub struct ArtistInfo {
@@ -829,6 +954,22 @@ pub struct PlayQueue {
     pub auto: Vec<u32>,
 }
 
+/// What a queue handed to another device keeps besides its songs and order, as [`PlayQueue`] has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+#[serde(default)]
+pub struct QueueMarks {
+    /// The page the queue was started from; None if unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PageOrigin>,
+    /// Indexes of the songs added by hand (Play next, Add to queue).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<u32>,
+    /// Indexes of the songs the queue added itself (autofill).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub auto: Vec<u32>,
+}
+
 /// A song's download state. `Queued` is shown for a waiting song with no stored mark; the last three are
 /// post-download processing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -872,6 +1013,13 @@ pub enum OriginKind {
     ShuffleAlbums,
     /// A jam's host's queue, played along with it: the host's to fill, never refilled here.
     Jam,
+}
+
+impl OriginKind {
+    /// Whether its pages are each of one item, which a group's member has.
+    pub fn of_item(self) -> bool {
+        matches!(self, OriginKind::Album | OriginKind::Artist | OriginKind::ArtistTop | OriginKind::Playlist | OriginKind::Folder)
+    }
 }
 
 /// The page a queue was started from. A page is "playing" only when this matches it (nori-queue `playlist_from`).
@@ -1415,6 +1563,41 @@ pub enum PlaybackError {
 mod tests {
     use super::*;
 
+    /// A queued station goes by its name until it announces what is on, which then leads with the name under it.
+    #[test]
+    fn a_station_shows_what_it_announces_over_its_name() {
+        let station = RadioStation { id: "7".into(), name: "FM 4".into(), stream_url: "http://fm4.example/live".into(), source: Some("b".into()), ..Default::default() };
+        let song = station.song();
+        assert_eq!((song.id.as_str(), song.title.as_str(), song.path.as_deref(), song.source.as_deref()), ("radio:7", "FM 4", Some("http://fm4.example/live"), Some("b")));
+        assert!(is_radio(&song.id));
+        for nothing in [None, Some(""), Some("  "), Some("FM 4"), Some("fm 4 - "), Some(" - ")] {
+            assert_eq!(on_air(song.clone(), nothing, Some("art".into())), song, "{nothing:?}");
+        }
+        let on = |said: &str| {
+            let s = on_air(song.clone(), Some(said), None);
+            assert_eq!((s.key(), &s.cover_art), (song.key(), &song.cover_art));
+            [s.title, s.artist, s.album]
+        };
+        assert_eq!(on(" Muse - Uprising "), ["Uprising", "Muse", "FM 4"]);
+        assert_eq!(on("FM 4 - Muse - Uprising - Live"), ["Uprising - Live", "Muse", "FM 4"], "its own name before the song");
+        assert_eq!(on("FM 4 - Morning Show"), ["Morning Show", "FM 4", ""], "a program has no artist");
+        assert_eq!(on("Morning Show"), ["Morning Show", "FM 4", ""]);
+        assert_eq!(on_air(song.clone(), Some("Muse - Uprising"), Some("art".into())).cover_art.as_deref(), Some("art"));
+    }
+
+    /// A station without a logo wears a tile that stays its own; its row says where it is from.
+    #[test]
+    fn a_station_always_has_a_cover_and_a_site() {
+        let station = RadioStation { name: "FM 4".into(), stream_url: "http://user:pw@fm4.example:8000/live".into(), ..Default::default() };
+        let tile = station.song().cover_art.unwrap();
+        assert!(tile.strip_prefix(STATION_TILE).unwrap().parse::<u32>().unwrap() < STATION_TILES);
+        assert_eq!(station.song().cover_art.as_deref(), Some(tile.as_str()));
+        assert_eq!(RadioStation { cover_art: Some("ra-1".into()), ..station.clone() }.song().cover_art.as_deref(), Some("ra-1"));
+        assert_eq!(RadioStation { cover_art: Some(String::new()), ..station.clone() }.song().cover_art, Some(tile), "Navidrome sends an empty one for none");
+        assert_eq!(station.site(), "fm4.example:8000");
+        assert_eq!(RadioStation { home_page_url: Some("https://www.fm4.example/home".into()), ..station }.site(), "fm4.example");
+    }
+
     /// The ids servers give, octo-fiesta's providers' and every other server's own.
     #[test]
     fn provider_ids_are_octo_fiestas_and_no_other_servers() {
@@ -1489,6 +1672,14 @@ mod tests {
             let kept: Album = serde_json::from_str(&serde_json::to_string(&album).unwrap()).unwrap();
             assert_eq!(kept, album, "{wire} stored and read back");
         }
+        let album = |year, release_date, original_release_date| Album { year, release_date, original_release_date, ..Default::default() };
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(1973, Some(3), Some(1))).released_day(), 19730301, "reissue keeps original date");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, None, None)).released_day(), 20260502, "same-year original inherits month and day");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, Some(5), None)).released_day(), 20260502, "same-month original inherits day");
+        assert_eq!(album(2026, date(2026, Some(11), Some(20)), date(2026, Some(2), None)).released_day(), 20260200, "same-year reissue keeps original month");
+        assert_eq!(album(2026, date(2026, Some(5), Some(2)), date(2026, Some(0), Some(0))).released_day(), 20260502, "a month and day of 0 are missing");
+        assert_eq!(album(2026, None, None).released_day(), 20260000, "falls back to year");
+        assert_eq!(album(0, None, None).released_day(), 0, "undated is zero");
     }
 
     /// gonic sends `"releaseTypes":[""]` for an album without the tag.

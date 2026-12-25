@@ -14,16 +14,22 @@ mod lyrics;
 mod macbt;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 pub use macbt::beside_main_run_loop;
+#[cfg(feature = "desktop")]
+mod netwatch;
 pub mod pages;
 pub mod player;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "plugins")]
 mod plugged;
 pub mod remote;
 mod destination;
 pub mod session;
 pub mod support;
 mod sleep;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub mod sync;
 mod tuning;
+#[cfg(feature = "desktop")]
+mod usb;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -44,9 +50,20 @@ use nori_engine::{State, Status};
 use nori_engine::Engine;
 use nori_look::cover::CoverColours;
 
-/// Whether a store installed this build (Flatpak, Nix): its updates come from there, and nori checks for none.
+/// The file at `path`, picked to be restored or imported, no further than any such file goes: a video or a
+/// disk image picked by mistake is not read whole into memory to learn it is none.
+pub fn read_picked(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(64 << 20).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether a store installed this build (Flatpak, Nix, a distribution's package): its updates come from
+/// there, and nori checks for none. A package in `/usr/bin` looks like nori's own `.deb` once installed, so
+/// its build sets `NORI_STORE_BUILD`.
 pub fn store_build() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
+    option_env!("NORI_STORE_BUILD").is_some() || std::env::var_os("FLATPAK_ID").is_some() || std::env::current_exe().is_ok_and(|e| e.starts_with("/nix/store"))
 }
 
 /// The database shared by all profiles and the settings.
@@ -104,6 +121,8 @@ pub fn keep_log(data: &std::path::Path) -> Option<String> {
     nori_core::alog::alog_persist(logs.to_string_lossy().into_owned(), offset_min as i32);
     let journaled = nori_core::alog::start_crash_journal(logs);
     nori_core::recovery::start(data, env!("CARGO_PKG_VERSION"));
+    #[cfg(all(feature = "desktop", unix))]
+    desktop::watch::mark_ending_signals();
     #[cfg(feature = "desktop")]
     let crashed = std::num::NonZeroU32::new(desktop::watch::restarts()).map(|times| {
         let crash = nori_core::alog::last_run_crash();
@@ -209,21 +228,16 @@ pub fn jam_join(transport: Arc<dyn nori_core::transport::Transport>, settings: &
 /// profile before it. The account's profile active until now is opened again by [`jam_left`].
 pub fn jam_joined(settings: &Settings, pass: JamPass, name: &str) -> SavedServer {
     nori_core::remote::jam_joining(settings);
-    let prefs = settings.current().unwrap_or_default();
-    let guest = nori_core::remote::jam_profile(pass, prefs.active_server().cloned(), nori_core::settings::new_server_id(), name.into());
-    settings.put(nori_core::providers::profile_activated(prefs, guest.clone()));
+    let joining = settings.prefs(|p| p.active_server().cloned());
+    let guest = nori_core::remote::jam_profile(pass, joining, nori_core::settings::new_server_id(), name.into());
+    settings.change(|prefs| nori_core::providers::profile_activated(prefs.clone(), guest.clone()));
     guest
 }
 
 /// Drops the jam's guest profile; the profile to open now: the one open before the jam, else the first
 /// one saved, else none (the login).
 pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
-    let mut prefs = settings.current().unwrap_or_default();
-    let list = nori_core::remote::jam_return(settings, nori_core::settings::ServerList { servers: std::mem::take(&mut prefs.servers), active_server_id: prefs.active_server_id.clone() });
-    (prefs.servers, prefs.active_server_id) = (list.servers, list.active_server_id);
-    let back = prefs.active_server().cloned();
-    settings.put(prefs);
-    back
+    nori_core::remote::leave_guest_profile(settings)
 }
 
 /// A server named on the command line (`--url`, `--user`, `--password`).
@@ -383,9 +397,37 @@ pub fn forget_profile(data: &Path, id: &str, settings: &Settings) -> Result<(), 
     nori_core::transfers::profile_forget(&db, id).map_err(|e| format!("the database: {e}"))
 }
 
-/// Runs `f` on a named thread.
+/// [`forget_profile`] on a thread of its own, its failure logged.
+pub fn forget_profile_later(data: &Path, id: String, settings: Arc<Settings>) {
+    let data = data.to_path_buf();
+    spawn("nori-forget", move || {
+        if let Err(e) = forget_profile(&data, &id, &settings) {
+            nori_core::alog::info(&format!("forgetting a removed profile: {e}"));
+        }
+    });
+}
+
+/// Runs `f` on a named thread. A system out of threads for a moment is asked again for two seconds: what was
+/// asked for would else never end. A browser has none, and what needs one is not done there.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+    let f = Arc::new(std::sync::Mutex::new(Some(f)));
+    for _ in 0..40 {
+        let own = f.clone();
+        let run = move || {
+            let f = own.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(f) = f {
+                f();
+            }
+        };
+        if std::thread::Builder::new().name(name.into()).spawn(run).is_ok() {
+            return;
+        }
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    nori_core::alog::info(&format!("no thread for {name}"));
 }
 
 /// The client's volume, 0 to 1. The account's other devices read and set it too (remote control).
@@ -506,7 +548,7 @@ impl Fetch {
 /// parked while nothing is ready. Requests answer from nori-http's own threads.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn tasks() -> Arc<dyn Tasks> {
-    Arc::new(nori_tasks::Native::new("nori-tasks").expect("a thread for the session's tasks"))
+    Arc::new(nori_tasks::Native::lasting("nori-tasks"))
 }
 
 /// Saves the queue and playback position.

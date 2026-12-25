@@ -6,7 +6,8 @@ on:
     workflows: [Checks, Nightly, Full release, Web image]
     types: [completed]
   schedule:
-    - cron: '0 6 * * *'
+    # Often enough that a new runner image goes a few hours at most without its packages (below).
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 concurrency: caches
 permissions:
@@ -14,6 +15,22 @@ permissions:
   contents: read
   pull-requests: read
 jobs:
+  # Checks unpack these whatever their age, so a slow Ubuntu mirror delays this job only.
+  packages:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 45
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/apt
+        with:
+          packages: checks
+          parallel: true
+          refresh: true
   prune:
     timeout-minutes: 10
     runs-on: ubuntu-24.04

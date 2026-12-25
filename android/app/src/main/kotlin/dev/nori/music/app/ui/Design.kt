@@ -3,6 +3,7 @@ package dev.nori.music.app.ui
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.layout.positionInParent
@@ -37,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
@@ -61,7 +61,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
@@ -247,7 +246,7 @@ fun androidx.compose.ui.draw.CacheDrawScope.sleeveWash(
     val page = palette.background
     if (wash == null) return onDrawBehind { drawRect(page, size = Size(size.width, endY)) }
     val w = size.width.toInt().coerceAtLeast(1)
-    val bottom = sleeveBottom.coerceIn(1f, endY)
+    val bottom = sleeveBottom.coerceIn(1f, endY.coerceAtLeast(1f))
     val top = kotlin.math.floor(bottom - sleeveHeight).toInt()
     // The last row, carried down, is the right colour where it meets the sleeve and wrong everywhere
     // below it: the same stripes at the same strength all the way to the bottom edge. Apple's page
@@ -311,7 +310,7 @@ fun androidx.compose.ui.draw.CacheDrawScope.sleeveWashAcross(
     val page = palette.background
     if (wash == null) return onDrawBehind { drawRect(page) }
     val h = size.height.toInt().coerceAtLeast(1)
-    val right = sleeveRight.coerceIn(1f, endX)
+    val right = sleeveRight.coerceIn(1f, endX.coerceAtLeast(1f))
     val left = kotlin.math.floor(right - sleeveWidth).toInt()
     val look = palette.look
     val floor = if (endX - right > 1f) Brush.horizontalGradient(
@@ -1022,7 +1021,7 @@ fun SearchField(
                         .then(if (autofocus) Modifier.takesFocus(focusKey) else Modifier),
                 )
             }
-            if (value.isNotEmpty() && !compact) androidx.compose.material3.IconButton({ onValue(""); if (tv) runCatching { field.requestFocus() } }, Modifier.size(28.dp)) {
+            if (value.isNotEmpty() && !compact) androidx.compose.material3.IconButton({ onValue(""); if (tv) field.take() }, Modifier.size(28.dp)) {
                 Icon(Iconoir.Xmark, say.clear, Modifier.size(17.dp), tint = scheme.onSurfaceVariant)
             }
         }
@@ -1030,9 +1029,56 @@ fun SearchField(
 }
 
 /** Keep the mark close to the label without shrinking its touch target. */
-private fun DrawScope.selectionLine(color: Color, left: Float, width: Float) {
-    val top = minOf(size.height - 2.dp.toPx(), center.y + 10.sp.toPx())
-    drawRoundRect(color, Offset(left, top), Size(width, 2.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+internal fun DrawScope.selectionLine(color: Color, left: Float, width: Float, centerY: Float = center.y) {
+    if (width <= 0.5f) return
+    val h = 2.dp.toPx()
+    val top = minOf(size.height - h, centerY + 10.sp.toPx())
+    drawRoundRect(color, Offset(left, top), Size(width, h), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
+}
+
+/**
+ * Measures each choice's label bounds relative to its container so a single accent underline
+ * glides smoothly from the old choice to the new one, across one row or a wrapped grid.
+ */
+internal class SlidingUnderlineState {
+    private var host: androidx.compose.ui.layout.LayoutCoordinates? = null
+    private val labels = HashMap<Int, androidx.compose.ui.layout.LayoutCoordinates>()
+    val targets = androidx.compose.runtime.mutableStateMapOf<Int, androidx.compose.ui.geometry.Rect>()
+
+    private fun update(index: Int, coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        val container = host ?: return
+        if (!container.isAttached || !coords.isAttached) return
+        val topLeft = container.localPositionOf(coords, Offset.Zero)
+        val next = androidx.compose.ui.geometry.Rect(
+            topLeft.x, topLeft.y,
+            topLeft.x + coords.size.width.toFloat(),
+            topLeft.y + coords.size.height.toFloat(),
+        )
+        if (targets[index] != next) targets[index] = next
+    }
+
+    fun placeHost(coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        host = coords
+        labels.forEach { (i, c) -> update(i, c) }
+    }
+
+    fun placeLabel(index: Int, coords: androidx.compose.ui.layout.LayoutCoordinates) {
+        labels[index] = coords
+        update(index, coords)
+    }
+}
+
+@Composable
+internal fun Modifier.slidingUnderline(state: SlidingUnderlineState, active: Int): Modifier {
+    val target = state.targets[active]
+    val rect = target?.let { androidx.compose.animation.core.animateRectAsState(it, AppMotion.move(), label = "choice line") }
+    val accent = MaterialTheme.colorScheme.primary
+    return this
+        .onGloballyPositioned(state::placeHost)
+        .drawBehind {
+            val r = rect?.value ?: return@drawBehind
+            selectionLine(accent, r.left, r.width, centerY = r.center.y)
+        }
 }
 
 /** A count rolling to its new value, by [AppMotion]'s rules: with movement made direct, a fade. */
@@ -1115,24 +1161,59 @@ fun SectionStrip(
 /** How far a [Chip]'s words stand from its sides. */
 internal val CHIP_SIDE_PADDING = 14.dp
 
-/** Underline a single choice. Independent toggles and links keep their own surface. */
+/**
+ * A single choice or independent toggle, underlined in the accent while selected.
+ * When a parent draws one travelling underline across a group, pass [drawUnderline] = false
+ * and report label bounds through [onLabelPlaced].
+ */
 @Composable
-fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, sidePadding: Dp = CHIP_SIDE_PADDING, outlined: Boolean = false, onClick: () -> Unit) {
+fun Chip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    sidePadding: Dp = CHIP_SIDE_PADDING,
+    drawUnderline: Boolean = true,
+    onLabelPlaced: ((androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    // The pill is 34 dp: Material's 48 dp touch floor would add 7 dp of air above and below it.
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) { Surface(
-        onClick = onClick, shape = PillShape,
-        color = if (selected && outlined) scheme.surfaceContainer else Color.Transparent,
-        contentColor = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
-        border = if (selected && outlined) hairlineBorder() else null,
-        modifier = modifier,
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val textColor by androidx.compose.animation.animateColorAsState(
+        if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "chip ink",
+    )
+    // Independent toggles animate their own underline in and out; single-choice groups share one.
+    val underlineProgress by androidx.compose.animation.core.animateFloatAsState(
+        if (selected && drawUnderline) 1f else 0f, AppMotion.move(), label = "chip line",
+    )
+    val accent = scheme.primary
+    Box(
+        modifier
+            .remoteRing(PillShape)
+            .clip(PillShape)
+            .focusShown(press, scheme.onSurface)
+            .semantics { this.selected = selected }
+            .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .height(34.dp)
+            .padding(horizontal = sidePadding),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.height(34.dp).padding(horizontal = sidePadding), Alignment.Center) {
-            Text(label, Modifier.drawBehind {
-                if (selected && !outlined) selectionLine(scheme.primary, 0f, size.width)
-            }.padding(vertical = 3.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1)
-        }
-    } }
+        Text(
+            label,
+            Modifier
+                .then(if (onLabelPlaced != null) Modifier.onGloballyPositioned(onLabelPlaced) else Modifier)
+                .drawBehind {
+                    val p = underlineProgress
+                    if (p > 0.01f) {
+                        val w = size.width * p
+                        selectionLine(accent.copy(alpha = p), (size.width - w) / 2f, w)
+                    }
+                }
+                .padding(vertical = 3.dp),
+            color = textColor,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+        )
+    }
 }
 
 /**
@@ -1158,7 +1239,7 @@ fun NoriSlider(
     val knob = if (enabled) Color.White else Color(0xFFBDBDBD)
     val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
-    val pick: (Float, Float) -> Unit = { x, w -> onChange(range.start + (x / w).coerceIn(0f, 1f) * span) }
+    val pick: (Float, Float) -> Unit = { x, w -> if (w > 0f) onChange(range.start + (x / w).coerceIn(0f, 1f) * span) }
     // On a TV the remote stops on it and moves it with left and right, its knob ringed; nothing else could reach it.
     val tv = LocalTv.current
     var focused by remember { mutableStateOf(false) }
@@ -1198,7 +1279,7 @@ fun NoriSlider(
                     androidx.compose.ui.geometry.Size(kotlin.math.abs(to - from), h), radius,
                 )
                 val r = 14.dp.toPx()
-                val cx = to.coerceIn(r, size.width - r)
+                val cx = to.coerceIn(r, (size.width - r).coerceAtLeast(r))
                 drawCircle(Color.Black.copy(alpha = if (enabled) 0.18f else 0.08f), r + 1.dp.toPx(), androidx.compose.ui.geometry.Offset(cx, size.height / 2f + 1.5f.dp.toPx()))
                 drawCircle(knob, r, androidx.compose.ui.geometry.Offset(cx, size.height / 2f))
                 if (focused) drawCircle(
@@ -1229,7 +1310,7 @@ fun Modifier.remoteRow(links: RowLinks?, into: Boolean = true): Modifier =
 
 /** Round the controls inside a [remoteRow]. */
 fun Modifier.remoteRowControls(links: RowLinks?): Modifier = if (links == null) this else focusRequester(links.inside).focusProperties {
-    onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left && runCatching { links.row.requestFocus() }.getOrDefault(false)) cancelFocusChange() }
+    onExit = { if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left && links.row.take()) cancelFocusChange() }
 }.focusGroup()
 
 /** A row's own controls, kept together for the remote on a TV ([remoteRowControls]); elsewhere just [content]. */
@@ -1272,7 +1353,7 @@ fun Modifier.takesRemote(key: Any = Unit): Modifier {
         if (!placed || !keys) return@LaunchedEffect
         // A frame on, once a page coming in has its controls attached.
         androidx.compose.runtime.withFrameNanos { }
-        runCatching { focus.requestFocus() }
+        focus.take()
     }
     return focusRequester(focus).onPlaced { placed = true }
 }
@@ -1306,7 +1387,7 @@ fun Modifier.takesFocus(key: Any = Unit): Modifier {
     var placed by remember { mutableStateOf(false) }
     LaunchedEffect(key, placed) {
         if (!placed) return@LaunchedEffect
-        focus.requestFocus()
+        focus.take()
         // Focus alone does not raise the keyboard when it lands before the window is ready.
         keyboard?.show()
     }
@@ -1376,6 +1457,8 @@ fun NavRow(
     subtitleLead: (@Composable () -> Unit)? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    /** What it names is playing: its title in the accent, as a playing song's. */
+    lit: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     val links = if (onClick != null && action != null) rememberRowLinks() else null
@@ -1388,7 +1471,7 @@ fun NavRow(
             if (leading != null) { leading(); Spacer(Modifier.size(12.dp)) }
             if (leadingText != null) Text(leadingText, Modifier.width(LEADING_TEXT), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = if (lit) scheme.primary else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                     subtitleLead?.invoke()
                     Text(
@@ -1484,7 +1567,7 @@ class Stamp(private val scope: kotlinx.coroutines.CoroutineScope, private val ha
 
 @Composable
 fun rememberStamp(): Stamp {
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val plain = AppMotion.reduce
     return remember(scope, haptics, plain) { Stamp(scope, haptics, plain) }
@@ -1644,16 +1727,13 @@ fun LoadingDots(modifier: Modifier = Modifier, dot: androidx.compose.ui.unit.Dp 
     val look = LocalLook.current
     val plain = AppMotion.reduce
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(stage.quickLoadMs)
         appear.animateTo(1f, AppMotion.fadeIn())
     }
-    val phase = if (plain) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "dots").animateFloat(
-        0f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1300, easing = androidx.compose.animation.core.LinearEasing)),
-        label = "dots",
-    )
+    val phase = if (plain) null else rememberLoop(1300)
     androidx.compose.foundation.Canvas(modifier.size(dot * 4.4f, dot).graphicsLayer { alpha = appear.value }) {
+        if (appear.value == 0f) return@Canvas
         val r = size.height / 2f
         val gap = (size.width - size.height * 3f) / 2f
         val ink = if (color.isSpecified) color else look.color(dev.nori.music.look.CoverLook.ON)
@@ -1683,7 +1763,7 @@ val SHEEN_LEAVE_MS: Int get() = stage.fadeMs
 
 fun Modifier.loadingSheen(active: Boolean, leaving: Boolean = false): Modifier = if (!active) this else composed {
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
-    androidx.compose.runtime.LaunchedEffect(leaving) {
+    LaunchedEffect(leaving) {
         if (leaving) appear.animateTo(0f, androidx.compose.animation.core.tween(SHEEN_LEAVE_MS))
         else {
             kotlinx.coroutines.delay(stage.quickLoadMs)
@@ -1691,14 +1771,7 @@ fun Modifier.loadingSheen(active: Boolean, leaving: Boolean = false): Modifier =
         }
     }
     val plain = AppMotion.reduce
-    val sweep = if (plain) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen").animateFloat(
-        0f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(stage.sheenMs, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            initialStartOffset = androidx.compose.animation.core.StartOffset(0),
-        ),
-        label = "sheen",
-    )
+    val sweep = if (plain) null else rememberLoop(stage.sheenMs, androidx.compose.animation.core.FastOutSlowInEasing)
     val look = LocalLook.current
     drawWithCache {
         // One band, made once per size and colour and slid across by translation, not a new gradient on
@@ -1742,7 +1815,7 @@ fun PlayPauseGlyph(
     tint: androidx.compose.ui.graphics.ColorProducer? = null,
 ) {
     var busy by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(buffering) {
+    LaunchedEffect(buffering) {
         if (buffering) kotlinx.coroutines.delay(stage.spinnerAfterMs)
         busy = buffering
     }

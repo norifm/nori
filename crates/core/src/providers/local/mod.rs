@@ -3,7 +3,10 @@
 //! no account and nothing is streamed: a song plays from its file ([`Provider::file`]). Its favorites
 //! are the index's, so they follow a song that moved; playlist edits stay in the profile database.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod favorites;
 mod playlists;
+pub(crate) use playlists::edit_row;
 pub(crate) mod reads;
 mod scan;
 
@@ -14,7 +17,7 @@ use parking_lot::{Mutex, RwLock};
 
 pub use nori_local::{DevicePlaylist, Files, FoundFile, MediaSource, MusicPlace};
 
-use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, Stream};
+use super::{nowhere, Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy, Stream};
 use crate::browse::{LibrarySection, ProfileRules, SettingsPart};
 use crate::cache_policy::Read;
 use crate::client::{Client, NetResult, Starrable, Write};
@@ -94,6 +97,10 @@ pub struct SongFile {
 }
 
 impl SongFile {
+    pub(crate) fn paired(path: String, files: Arc<dyn Files>) -> Self {
+        Self { path, files }
+    }
+
     pub fn open(&self) -> io::Result<Box<dyn MediaSource>> {
         self.files.open(&self.path)
     }
@@ -153,7 +160,7 @@ fn rules() -> ProfileRules {
         indexed: true,
         rescans: true,
         sections: vec![Albums, Favourites, Artists, Songs, Playlists, Smart, History, Genres, Decades, Folders],
-        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Storage, About],
+        settings: vec![Profiles, ServerOptions, Look, Playback, Sound, Lyrics, Library, Devices, Storage, About],
         remote: true,
         measures: true,
         stars: true,
@@ -193,7 +200,7 @@ impl Provider for Local {
             MusicPlace::Folders => vec![field(FormField::Name, false), field(FormField::Folders, false)],
             MusicPlace::Device => vec![field(FormField::Name, false)],
         };
-        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Local, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     /// Nothing to fill: a profile that names no folders reads the platform's own.
@@ -256,7 +263,11 @@ impl Provider for Local {
         nori_library::merged::SourceKind::Device
     }
 
-    fn cover_address(&self, _: &Core, cover: &str, _: u32) -> String {
+    fn cover_address(&self, _core: &Core, cover: &str, _: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = super::hosted::picture_path(_core, cover) {
+            return self.own.read().cover_address(&path);
+        }
         self.own.read().cover_address(cover)
     }
 
@@ -303,6 +314,14 @@ mod tests {
 
         fn list(&self, folders: &[String]) -> Option<Vec<FoundFile>> {
             self.0.list(folders)
+        }
+
+        fn moved(&self, path: &str) -> Option<String> {
+            self.0.moved(path)
+        }
+
+        fn root(&self) -> &str {
+            self.0.root()
         }
 
         fn open(&self, path: &str) -> std::io::Result<Box<dyn nori_local::MediaSource>> {
@@ -396,8 +415,17 @@ mod tests {
         assert_eq!(choices.iter().find(|item| item.playlist.id == p.id).unwrap().holds, 1);
         assert!(block(c.write(Write::AddToPlaylist { id: p.id.clone(), song_ids: vec![up.id.clone(), "ext-missing".into()] })).is_err());
         assert_eq!(titles(&detail(&c, &p).songs), ["Up", "Down"]);
+        // A legacy reader still gets the entire playlist. A cursor may only continue
+        // through the original version, even if the offset is valid after an edit.
+        use nori_remote::wire::{CatalogSelection, HostPage, HostRead};
+        let page = |selection| block(super::super::hosted::answer_catalog(&c, HostRead::Playlist { id: p.id.clone() }, selection, 1));
+        let HostPage::Playlist { songs, next: None, .. } = page(None).unwrap() else { panic!("expected the whole list") };
+        assert_eq!(titles(&songs), ["Up", "Down"]);
+        let HostPage::Playlist { songs, next: Some(cursor), .. } = page(Some(CatalogSelection::Playlist { after: None })).unwrap() else { panic!("expected a cursor") };
+        assert_eq!(titles(&songs), ["Up"]);
         let change = |p: &crate::Playlist, change| block(c.clone().playlist_change(p.clone(), change)).unwrap();
         change(&p, PlaylistChange::Add { songs: vec![up.clone()] });
+        assert!(page(Some(CatalogSelection::Playlist { after: Some(cursor) })).is_err());
         change(&p, PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone(), up.id.clone()], from: 0, to: 1 });
         assert_eq!(titles(&detail(&c, &p).songs), ["Down", "Up", "Up"]);
         change(&p, PlaylistChange::Edit { songs: vec![down.id.clone(), up.id.clone(), up.id.clone()], index: 1, edit: crate::menus::PlaylistEdit::Remove });
@@ -423,6 +451,37 @@ mod tests {
         block(c.sync_library()).unwrap();
         assert_eq!(lists(&c).len(), 1);
         assert_eq!(std::fs::read(dir.join("lists/mix.m3u")).unwrap(), b"../Hits/01.flac\n");
+    }
+
+    #[test]
+    fn editing_visible_rows_preserves_missing_files_and_rejects_an_older_order() {
+        use crate::menus::PlaylistEdit;
+        use crate::sources::PlaylistChange;
+        let dir = TempDir::new("playlist-rows");
+        library(&dir);
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        let up = song(&c, "Up");
+        let down = song(&c, "Down");
+        let missing = song(&c, "Opening");
+        let original = vec![up.id.clone(), missing.id.clone(), down.id.clone()];
+        block(c.clone().playlist_create("Trip".into(), vec![up.clone(), missing.clone(), down.clone()])).unwrap();
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        let p = v.into_iter().find(|p| p.name == "Trip").unwrap();
+        let stored = || playlists::get(&c.core.db.lock(), &p.id).unwrap().unwrap().songs;
+        let change = |edit| block(c.clone().playlist_change(p.clone(), edit));
+
+        std::fs::remove_file(dir.join("Ann/First/01.flac")).unwrap();
+        block(c.sync_library()).unwrap();
+        let stale = change(PlaylistChange::Edit { songs: original.clone(), index: 1, edit: PlaylistEdit::Remove });
+        assert!(matches!(stale, Err(crate::transport::NetError::PlaylistChanged)));
+        assert_eq!(stored(), original);
+        let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: p.id.clone() }) else { panic!() };
+        assert_eq!(titles(&v.songs), ["Up", "Down"]);
+        change(PlaylistChange::Move { songs: vec![up.id.clone(), down.id.clone()], from: 0, to: 1 }).unwrap();
+        assert_eq!(stored(), [missing.id.clone(), down.id.clone(), up.id.clone()]);
+        change(PlaylistChange::Edit { songs: vec![down.id.clone(), up.id], index: 1, edit: PlaylistEdit::Remove }).unwrap();
+        assert_eq!(stored(), [missing.id, down.id]);
     }
 
     #[test]
@@ -455,7 +514,9 @@ mod tests {
         let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
         assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", Some(2))]);
         let Page::Found { v: found_mix } = read(&c, Read::Search { query: "mix".into(), songs: 5, albums: 5, artists: 5 }) else { panic!() };
-        assert_eq!(found_mix.playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
+        assert_eq!(found_mix.playlists, v, "summed up as the list shows it");
+        let Page::Found { v: none } = read(&c, Read::Search { query: "opening".into(), songs: 5, albums: 5, artists: 5 }) else { panic!() };
+        assert!(none.playlists.is_empty() && titles(&none.songs) == ["Opening"]);
         assert_eq!(c.core.local_search("mix".into(), 5).unwrap().playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["mix"]);
         let Page::PlaylistPage { v } = read(&c, Read::PlaylistById { id: v[0].id.clone() }) else { panic!() };
         assert_eq!(titles(&v.songs), ["Down", "Opening"]);
@@ -569,6 +630,156 @@ mod tests {
         block(c.sync_library()).unwrap();
         let back = song(&c, "Up");
         assert_eq!((back.id, back.starred), (up.id, true));
+    }
+
+    fn starred(c: &Client) -> Vec<String> {
+        let Page::StarredPage { v } = read(c, Read::StarredItems) else { panic!() };
+        v.songs.iter().map(|s| s.title.clone()).chain(v.albums.iter().map(|a| a.name.clone())).collect()
+    }
+
+    fn star(c: &Client, kind: Starrable, id: &str) {
+        block(c.write(Write::Star { kind, id: id.into(), on: true })).unwrap();
+    }
+
+    /// A drive not there leaves its mount point empty: the library is empty until it is back, and then it is
+    /// the one it was, no file read again.
+    #[test]
+    fn a_drive_that_comes_back_is_the_library_it_was() {
+        let dir = TempDir::new("local-mount");
+        let music = dir.join("music");
+        library(&music);
+        let files = Arc::new(Counted(nori_local::Disk::folders(), AtomicUsize::new(0)));
+        let c = opened(&music, files.clone());
+        block(c.sync_library()).unwrap();
+        let up = song(&c, "Up");
+        star(&c, Starrable::Song, &up.id);
+        star(&c, Starrable::Album, up.album_id.as_deref().unwrap());
+        block(c.clone().playlist_create("Trip".into(), vec![up.clone(), song(&c, "Opening")])).unwrap();
+        std::fs::rename(&music, dir.join("away")).unwrap();
+        std::fs::create_dir(&music).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 0);
+        assert_eq!(block(c.sync_library()).unwrap().songs, 0, "and again while it is away");
+        std::fs::remove_dir(&music).unwrap();
+        std::fs::rename(dir.join("away"), &music).unwrap();
+        let read_before = files.1.load(Ordering::Relaxed);
+        assert_eq!(block(c.sync_library()).unwrap().songs, 4);
+        assert_eq!(files.1.load(Ordering::Relaxed), read_before + 1, "only the file that is no music");
+        assert_eq!(song(&c, "Up").id, up.id);
+        assert_eq!(starred(&c), ["Up", "Hits"]);
+        let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
+        assert_eq!(v.iter().map(|p| (p.name.as_str(), p.song_count)).collect::<Vec<_>>(), [("mix", Some(2)), ("Trip", Some(2))]);
+    }
+
+    /// A drive that fails while it is read tells nothing of the files not read: they are read at the next
+    /// scan, and a song whose file can't be read for a moment stays.
+    #[test]
+    fn files_that_could_not_be_read_are_read_again() {
+        /// Its files under a folder fail: to open, or part way.
+        struct Failing(nori_local::Disk, parking_lot::Mutex<Option<bool>>);
+        struct Cut(Box<dyn nori_local::MediaSource>, u64);
+        impl std::io::Read for Cut {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1 += n as u64;
+                if self.1 > 100 { Err(std::io::Error::other("the device is gone")) } else { Ok(n) }
+            }
+        }
+        impl std::io::Seek for Cut {
+            fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        impl nori_local::MediaSource for Cut {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+
+            fn byte_len(&self) -> Option<u64> {
+                self.0.byte_len()
+            }
+        }
+        impl Files for Failing {
+            fn place(&self) -> MusicPlace {
+                self.0.place()
+            }
+
+            fn list(&self, folders: &[String]) -> Option<Vec<FoundFile>> {
+                self.0.list(folders)
+            }
+
+            fn open(&self, path: &str) -> std::io::Result<Box<dyn nori_local::MediaSource>> {
+                match *self.1.lock() {
+                    Some(true) if path.contains("Hits") => Err(std::io::Error::other("the device is gone")),
+                    Some(false) if path.contains("Hits") => Ok(Box::new(Cut(self.0.open(path)?, 0))),
+                    _ => self.0.open(path),
+                }
+            }
+        }
+        for opens in [true, false] {
+            let dir = TempDir::new("local-dropped");
+            library(&dir);
+            let files = Arc::new(Failing(nori_local::Disk::folders(), parking_lot::Mutex::new(Some(opens))));
+            let c = opened(&dir, files.clone());
+            let read = block(c.sync_library()).unwrap();
+            assert_eq!((read.songs, read.skipped_files), (2, 3));
+            *files.1.lock() = None;
+            assert_eq!(block(c.sync_library()).unwrap().songs, 4, "read once the drive is back");
+            let up = song(&c, "Up");
+            star(&c, Starrable::Song, &up.id);
+            put(&dir, "Hits/01.flac", &flac(660.0, &["TITLE=Up Again", "ARTIST=Cy", "ALBUM=Hits"], None));
+            *files.1.lock() = Some(opens);
+            assert_eq!(block(c.sync_library()).unwrap().songs, 4);
+            assert_eq!(starred(&c), ["Up"], "as it was kept");
+            *files.1.lock() = None;
+            block(c.sync_library()).unwrap();
+            assert_eq!((starred(&c), song(&c, "Up Again").id), (vec!["Up Again".to_string()], up.id));
+        }
+    }
+
+    /// iOS moves the app's folder at each update: no file is read again, and what is known by its folder,
+    /// an album without an album artist and a playlist changed in nori, stays what it was. So it does
+    /// coming from a version that named them by the whole path.
+    #[test]
+    fn a_moved_app_folder_keeps_everything() {
+        use crate::sources::PlaylistChange;
+        for old_ids in [true, false] {
+            let dir = TempDir::new("local-app-folder");
+            let db = dir.join("nori.db").to_string_lossy().into_owned();
+            let at = |install: &str| dir.join(install).join("Documents");
+            library(&at("A"));
+            let open = |install: &str| {
+                let files = Arc::new(Counted(nori_local::Disk::device(at(install).to_string_lossy().into()), AtomicUsize::new(0)));
+                (opened_at(&db, &at(install), files.clone()), files)
+            };
+            let lists = |c: &Client| {
+                let Page::Playlists { v } = read(c, Read::PlaylistList) else { panic!() };
+                v
+            };
+            {
+                let (c, _) = open("A");
+                block(c.sync_library()).unwrap();
+                star(&c, Starrable::Album, song(&c, "Up").album_id.as_deref().unwrap());
+                let list = lists(&c).remove(0);
+                block(c.clone().playlist_change(list.clone(), PlaylistChange::Details { name: "Road".into(), cover: None })).unwrap();
+                if old_ids {
+                    // As a version that named both by their whole paths left them.
+                    let (album, file) = (format!("folder\u{1f}{}\u{1f}hits", at("A").join("Hits").display()), at("A").join("lists/mix.m3u"));
+                    let hex = |text: &str| nori_local::playlist::id(text).trim_start_matches("local-pl-").to_string();
+                    let c = c.core.db.lock();
+                    c.execute("UPDATE local_sealed SET id=?1 WHERE kind=1", [format!("local-al-{}", hex(&album))]).unwrap();
+                    c.execute("UPDATE items SET id=?1 WHERE kind=1 AND name='Hits'", [format!("local-al-{}", hex(&album))]).unwrap();
+                    c.execute("UPDATE kv SET key='local_list/'||?1 WHERE key='local_list/'||?2", [nori_local::playlist::id(&file.to_string_lossy()), list.id]).unwrap();
+                    c.execute("DELETE FROM kv WHERE key='local_rooted'", []).unwrap();
+                }
+            }
+            std::fs::rename(dir.join("A"), dir.join("B")).unwrap();
+            let (c, files) = open("B");
+            assert_eq!(block(c.sync_library()).unwrap().songs, 4);
+            assert_eq!(files.1.load(Ordering::Relaxed), 0, "no file is read again");
+            assert_eq!(starred(&c), ["Hits"], "named by whole paths: {old_ids}");
+            assert_eq!(lists(&c).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Road"]);
+            assert_eq!(song(&c, "Up").path.as_deref(), at("B").join("Hits/01.flac").to_str());
+        }
     }
 
     /// A repaired database keeps no index: the next sync makes it again from what it kept of the files,

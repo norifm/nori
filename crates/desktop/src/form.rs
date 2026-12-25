@@ -298,7 +298,7 @@ fn folder_place(folder: &str) -> String {
 /// Reports the chosen folder or cancellation on the picker's thread.
 pub fn pick_folder(picked: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     let start = nori_core::local::music_folder();
-    std::thread::spawn(move || {
+    nori_host::spawn("nori-pick-folder", move || {
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(dir) = start {
             dialog = dialog.set_directory(dir);
@@ -479,7 +479,7 @@ mod tests {
         s.click("Advanced settings");
         assert!(s.lines().is_empty(), "folded again");
 
-        let plugin = ProviderInfo { kind: ServerKind::Plugin { id: "a.b".into() }, fields: vec![FieldSpec { what: FormField::Address, advanced: false }, FieldSpec { what: FormField::Proxy, advanced: true }], sign_in: Vec::new(), identities: None };
+        let plugin = ProviderInfo { kind: ServerKind::Plugin { id: "a.b".into() }, fields: vec![FieldSpec { what: FormField::Address, advanced: false }, FieldSpec { what: FormField::Proxy, advanced: true }], sign_in: Vec::new(), identities: None, sign_in_copy: nori_core::providers::SignInCopy::EachDevice };
         let s = Shown::new(plugin, SavedServer::default(), true, data.path());
         s.click("Advanced settings");
         assert_eq!((s.boxes(), s.lines()), (1, vec!["Proxy".to_string()]));

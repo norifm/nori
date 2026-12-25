@@ -19,10 +19,10 @@ nori-settings = { path = "../settings" }
 thiserror = "2"
 # Its hashes and key derivation (rustls's already), and the block ciphers it is sealed with.
 ring = "0.17"
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
-des = "0.8"
-rc2 = "0.8"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+des = "0.9"
+rc2 = "0.9"
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }

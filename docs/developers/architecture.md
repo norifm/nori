@@ -12,7 +12,7 @@ translates messages and integrates with the platform's audio, networking and med
   <img alt="nori's layers: the clients, nori-host, nori-core, nori-engine and the platform output" src="diagrams/layers.svg">
 </picture>
 
-Android calls the core and engine directly from Kotlin. Desktop, terminal, iPod and web
+Android calls the core and engine directly from Kotlin. Desktop, terminal, iPhone and web
 use `nori-host` to manage both.
 
 ## The parts
@@ -26,7 +26,7 @@ The crates fall into five groups. The [crate map](../../crates/README.md) lists 
 | Android | Kotlin, Compose | `android/app/` (UI), `android/core/` (service, no UI), `crates/android` |
 | The desktop app | Rust, Slint | `crates/desktop`, `crates/desktop-ui` |
 | The terminal app | Rust, ratatui | `crates/cli` |
-| The iPod app | Swift, UIKit | `ios/`, `crates/ios` |
+| The iPhone app | Swift, SwiftUI | `iphone/`, `crates/ios` |
 | Web | Svelte, TypeScript | `web/`, `crates/web` |
 
 Android splits the client into three parts.
@@ -61,8 +61,8 @@ library while retaining the source of each item.
   the device)
 - sound and look: `nori-devices` (outputs, AutoEQ), `nori-automix`, `nori-covers`, `nori-look` (colors
   from covers, themes)
-- the rest: `nori-remote` (remote control and jams), `nori-plugins` (the plugin host), `nori-backup`,
-  `nori-perf`
+- the rest: `nori-remote` (remote control and jams), `nori-sync` (pairing and profile sync, see
+  [Pairing and profile sync](sync.md)), `nori-plugins` (the plugin host), `nori-backup`, `nori-perf`
 
 `nori-tasks` says where async work runs: one thread per executor natively, the event loop in a
 browser. `nori-time` is the one clock every crate reads, and tests move it by hand.
@@ -82,7 +82,8 @@ the entries the import added. See `nori_library::imported` and `crates/core/src/
   removals. Editable imported playlists expose **Sync** through `PageAction::Update`.
 - **Automatic sync** runs on foreground entry (`in_sight(true)`) when `updateImports` is enabled
   and at least a day has passed since the last sync. `Handle::imports_update` adds matches and
-  defers unresolved entries to the next manual sync. Before applying an answer from
+  defers unresolved entries to the next manual sync. It looks for songs missed before in the offline
+  index each time, and searches the source for them once a week. Before applying an answer from
   `ImportUpdated::Done::ask`, check that the entry at that index hasn't changed.
 
 ### Radios and autofill
@@ -110,6 +111,18 @@ selects tracks using the local index.
 Use `nori-cli --script ... --data DIR --radio QUERY` to inspect recommendations for the first
 search result in an isolated copy of a library.
 
+### Internet radio stations
+
+A server's radio station plays as an ordinary queue entry (`RadioStation::song`): its ID starts with
+`radio:` and its `path` is the stream's address. Clients check `is_radio` where a live stream differs
+from a song: it shows Live instead of a seek bar and can't be starred, downloaded or scrobbled. A jam
+drops the address a guest sends, because the host would open anything its network reaches.
+
+The engine reads what the stream announces, and `Core::on_air` turns it into a title, an artist and a
+cover for every client. Covers come from the stream, then the listener's own library, then the station's
+logo, then a drawn tile. nori fetches logos from the server or the station's home page. It never sends
+what is playing to a lookup service.
+
 ### The app database
 
 Each app stores settings, profile data and the searchable library index in `nori.db`.
@@ -123,7 +136,7 @@ support prefix search and update the index in the same transaction as the item.
 
 #### Startup checks and checkpoints
 
-`Settings::open` calls `nori_db::repair::ready` before a profile opens. The fast check reads
+`Settings::open` calls `nori_db::repair::first` before a profile opens, often on the main thread. The fast check reads
 the schema and runs `PRAGMA quick_check` on `settings`, `app_kv`, `profiles`, `favorites_here`,
 `kv` and `downloads`. It also compares the file length with the page count in the header.
 A shorter file can be valid after an interrupted checkpoint if the write-ahead log (WAL)
@@ -146,8 +159,9 @@ to flush, the cost is two syncs plus the changed pages.
 
 #### Recovering a damaged database
 
-A SQLite error during normal use marks the file with `nori.db-check` for a full check at the
-next launch. Damage during profile startup can trigger immediate recovery through
+A SQLite error during normal use marks the file with `nori.db-check`. At the next launch the first
+profile's core checks every page, off the main thread and beside the open settings
+(`Settings::check_marked`), and repairs the file only when it is damaged. Damage during profile startup can trigger immediate recovery through
 `Settings::repair_now`. See `crates/db/src/repair.rs`.
 
 1. **Read recoverable rows.** `salvage.rs` reads database pages directly and overlays the latest
@@ -182,7 +196,7 @@ by name. `nori-db` tracks connections in-process. Each process also holds a shar
 database has moved or is a symlink.
 
 - If another connection is active, defer repair. A profile switching away from a damaged database
-  can use a temporary in-memory copy. A second settings connection, such as the iPod Profiles
+  can use a temporary in-memory copy. A second settings connection, such as the iPhone Profiles
   screen, opens the existing file.
 - If another process is repairing the file, retry opening for up to two seconds on a worker.
   Report a busy database on timeout. An empty fallback would make the user's profiles appear
@@ -272,7 +286,8 @@ Some crates exist only for one platform:
 - `nori-http`, `nori-output-cpal` and `nori-mpris` are the desktop's HTTP (ureq), sound card (cpal)
   and media controls, with its tray icon.
 - `nori-sign-in-window` shows a provider's sign-in page in the desktop's system web view.
-- `nori-ios` puts `nori-host` behind a C ABI for the iPod app ([iPod internals](ipod-internals.md)).
+- `nori-ios` puts `nori-host` behind a C ABI for the [iPhone app](iphone.md), with plugins,
+  backups, hosted jams and the shared settings pages.
 - `nori-web` runs the core in a browser's Dedicated Worker, over `fetch`, played through an
   AudioWorklet.
 - `nori-sink-protocol` is the frames between nori and a deep cast sink. It is `no_std`, for the sink's
@@ -358,8 +373,8 @@ nothing touches the samples and no USB output is attached.
 
 - **Share decisions in Rust.** Clients render data and translate enums. Keep display strings in
   client resources and [translation catalogs](translations.md). Android uses `ui/Say.kt`,
-  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPod
-  `ios/Sources/Say.swift` and web `web/src/words.ts`.
+  desktop `crates/desktop/src/words.rs`, terminal `crates/cli/src/text.rs`, iPhone
+  `iphone/App/Core/Say.swift` and `Words.swift`, and web `web/src/words.ts`.
 - **Keep the UI responsive.** Fetch a page at a time across bindings. Run network and blocking
   FFI calls off the UI thread. Pass direct audio buffers through JNI.
 - **Keep playback allocation-free.** The output callback must never allocate. Steady playback

@@ -101,7 +101,7 @@ internal fun ScopeScreen(
     val views = remember(summary) { summary?.let { dev.nori.music.ffi.library.songsViews(it) }.orEmpty() }
     // Without an index, or read with neither albums nor artists: its songs, as the page always showed them.
     if (!LocalRules.current.indexed || load is Load.Failed || (page != null && views.isEmpty())) {
-        LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { SongsAlone(title, it.songs, from, actions, vm, afterPlay) }
+        LoadBox(if (page != null && page.songs == null) Load.Loading else load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { SongsAlone(title, it.songs.orEmpty(), from, actions, vm, afterPlay) }
         return
     }
     // Until read: the list it was left on, reading its own items, under its name; the rest keeps its room.
@@ -126,17 +126,16 @@ internal fun ScopeScreen(
                 queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
                 onPlay = if (songs.isEmpty()) null else { { actions.play(songs, from = from) } },
                 onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
-                awaitingPlay = page == null,
+                awaitingPlay = page?.songs == null,
             ) { afterPlay(songs) }
-            val seconds = remember(songs) { songs.sumOf { it.duration.toLong() } }
-            ListHead(if (page == null) "" else say.listCaption(songs.size, seconds), {
+            ListHead(if (summary == null) "" else say.listCaption(summary.songs.toInt(), summary.seconds.toLong()), {
                 PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, songs, list.downloaded, actions)
             }, null)
             if (summary != null) SongsViewTabs(views, view, summary, vm::pickView) else HeldTabs(view)
             when (view) {
                 SongsView.ALBUMS -> Albums(scopedViewModel<AlbumsViewModel>(scope), shuffle = null)
                 SongsView.ARTISTS -> Artists(scopedViewModel<ArtistsViewModel>(scope))
-                SongsView.SONGS -> SongsScreen(actions, shuffle = null, vm = scopedViewModel<SongsViewModel>(scope))
+                SongsView.SONGS -> SongsScreen(actions, vm = scopedViewModel<SongsViewModel>(scope))
             }
         }
     }

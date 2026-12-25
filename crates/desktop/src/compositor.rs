@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod damage;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gl;
 mod placement;
 mod swipe;
@@ -47,13 +49,17 @@ const PLAYER_RADIUS: f32 = 20.0;
 const PILL_MAX_W: f32 = 1040.0;
 /// A menu's corner (`MenuShape.radius`).
 const MENU_RADIUS: f32 = 14.0;
+/// `Hint`'s corners.
+const HINT_RADIUS: f32 = 8.0;
+/// How far a `Hint` reaches past its popup on each side.
+const HINT_EDGE: f32 = 2.0;
 /// The window's side margin, and at the top left what the traffic lights take.
 const SIDE: f32 = 16.0;
 #[cfg(target_os = "macos")]
 const TRAFFIC: f32 = 92.0;
 /// The caption buttons nori draws in the top right corner (`CaptionBar`), and the gap the top pill keeps from
 /// them.
-const CAPTION_W: f32 = 128.0;
+pub(crate) const CAPTION_W: f32 = 128.0;
 const CAPTION_H: f32 = TOP_Y + TOP_H;
 #[cfg(any(test, not(target_os = "macos")))]
 const CAPTION_GAP: f32 = 12.0;
@@ -214,6 +220,10 @@ struct Shared {
     pill_light: Cell<[f32; 4]>,
     /// The window is not on screen (minimised, covered, locked): nothing is drawn until it shows again.
     occluded: Cell<bool>,
+    /// A redraw nori asked the window for is still to come.
+    asked: Cell<bool>,
+    /// The next frame draws all of the window: the system asked for one, having lost what was on screen.
+    whole: Cell<bool>,
     /// Queried each frame for the lyrics focus blur.
     focus: RefCell<Option<FocusSource>>,
     /// Queried each frame for what the app raises over the page (a dialog's pane, a card).
@@ -338,7 +348,64 @@ fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
 enum SystemClipboard {
     Arboard(arboard::Clipboard),
     #[cfg(target_os = "linux")]
-    Wayland(smithay_clipboard::Clipboard),
+    Wayland(WaylandClipboard),
+}
+
+/// The Wayland clipboard on a thread of its own: reading it waits for the app that copied, which may be
+/// hung, and that would hold the window with it.
+#[cfg(target_os = "linux")]
+struct WaylandClipboard {
+    asks: std::sync::mpsc::Sender<ClipboardAsk>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "linux")]
+enum ClipboardAsk {
+    Store(String),
+    Load(std::sync::mpsc::Sender<Result<String, String>>),
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandClipboard {
+    /// How long a paste waits for the app that copied.
+    const WAIT: Duration = Duration::from_secs(1);
+
+    fn new(clipboard: smithay_clipboard::Clipboard) -> std::io::Result<Self> {
+        let (asks, asked) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().name("nori-clipboard".into()).spawn(move || {
+            for ask in asked {
+                match ask {
+                    ClipboardAsk::Store(text) => clipboard.store(text),
+                    // An answer after the wait goes nowhere: the next paste asks again.
+                    ClipboardAsk::Load(answer) => {
+                        let _ = answer.send(clipboard.load().map_err(|e| e.to_string()));
+                    }
+                }
+            }
+        })?;
+        Ok(Self { asks, thread })
+    }
+
+    fn load(&self) -> Result<String, String> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        self.asks.send(ClipboardAsk::Load(answer)).map_err(|e| e.to_string())?;
+        answered.recv_timeout(Self::WAIT).unwrap_or_else(|e| Err(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SystemClipboard {
+    /// Ends the clipboard, before the event loop closes the connection it speaks on; false when a paste
+    /// still waits for a hung app, and with it the connection in use.
+    fn end(self) -> bool {
+        let Self::Wayland(WaylandClipboard { asks, thread }) = self else { return true };
+        drop(asks);
+        let until = Instant::now() + WaylandClipboard::WAIT;
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        thread.is_finished()
+    }
 }
 
 impl SystemClipboard {
@@ -350,17 +417,15 @@ impl SystemClipboard {
         let RawDisplayHandle::Wayland(wayland) = window.display_handle().ok()?.as_raw() else { return None };
         // SAFETY: the display is winit's connection, open while the event loop runs; `Runner::exiting` drops
         // the clipboard before the loop closes it.
-        Some(Self::Wayland(unsafe { smithay_clipboard::Clipboard::new(wayland.display.as_ptr()) }))
+        let clipboard = unsafe { smithay_clipboard::Clipboard::new(wayland.display.as_ptr()) };
+        WaylandClipboard::new(clipboard).ok().map(Self::Wayland)
     }
 
     fn set_text(&mut self, text: String) -> Result<(), String> {
         match self {
             Self::Arboard(c) => c.set_text(text).map_err(|e| e.to_string()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => {
-                c.store(text);
-                Ok(())
-            }
+            Self::Wayland(c) => c.asks.send(ClipboardAsk::Store(text)).map_err(|e| e.to_string()),
         }
     }
 
@@ -368,7 +433,7 @@ impl SystemClipboard {
         match self {
             Self::Arboard(c) => c.get_text().map_err(|e| e.to_string()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(c) => c.load().map_err(|e| e.to_string()),
+            Self::Wayland(c) => c.load(),
         }
     }
 }
@@ -419,9 +484,23 @@ struct FrameSchedule {
     /// The GPU has not finished the last frame: the next waits for it, so the main thread never blocks on the
     /// GPU and input is handled while a slow one draws.
     in_flight: bool,
+    /// Frames in a row that could not be drawn.
+    failed: u32,
 }
 
+/// How long the next frame waits after one that could not be drawn, doubled by each more in a row up to
+/// [`FAILED_WAIT_MOST`]: an animation asks for frames without end, on a lost GPU as fast as they fail.
+const FAILED_WAIT: Duration = Duration::from_millis(50);
+const FAILED_WAIT_MOST: Duration = Duration::from_secs(1);
+
 impl FrameSchedule {
+    /// The frame begun at `now` could not be drawn; whether the one before it was.
+    fn failed(&mut self, now: Instant) -> bool {
+        self.next = self.next.max(now + (FAILED_WAIT * (1 << self.failed.min(8))).min(FAILED_WAIT_MOST));
+        self.failed = self.failed.saturating_add(1);
+        self.failed == 1
+    }
+
     fn request(&mut self, now: Instant) -> bool {
         self.pending = true;
         !self.in_flight && now >= self.next
@@ -635,7 +714,7 @@ impl slint::platform::Platform for Platform {
     fn run_event_loop(&self) -> Result<(), PlatformError> {
         let event_loop = self.event_loop.borrow_mut().take().ok_or_else(|| PlatformError::from("the event loop ran already"))?;
         let placement = placement::Placement::load(&self.shared.window_file);
-        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), hover: Hover::default(), touch: None, hold: Default::default(), wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
+        let mut runner = Runner { placement, shared: self.shared.clone(), draw: None, first_frame: None, pointer: LogicalPosition::new(0.0, 0.0), hover: Hover::default(), touch: None, hold: Default::default(), wheel: WheelGesture::default(), #[cfg(not(target_os = "macos"))] swipe: swipe::Wheel::default(), swallowed: false, edge: None, modifiers: Default::default(), #[cfg(target_os = "linux")] wayland: None, #[cfg(target_os = "linux")] mapped: None, #[cfg(target_os = "macos")] swipe_monitor: None, focused: false };
         event_loop.run_app(&mut Contained(&mut runner)).map_err(|e| PlatformError::from(e.to_string()))
     }
 
@@ -691,7 +770,7 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         layers: RefCell::new(Vec::new()),
         window: RefCell::new(None),
         size: Cell::new(PhysicalSize::new(1280, 820)),
-        frames: RefCell::new(FrameSchedule { next: Instant::now(), interval: Duration::ZERO, pending: false, in_flight: false }),
+        frames: RefCell::new(FrameSchedule { next: Instant::now(), interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 }),
         proxy: event_loop.create_proxy(),
         top_shown: Cell::new(false),
         player_shown: Cell::new(false),
@@ -703,6 +782,8 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         page_colour: Cell::new([0.0; 3]),
         pill_light: Cell::new([0.0; 4]),
         occluded: Cell::new(false),
+        asked: Cell::new(false),
+        whole: Cell::new(true),
         focus: RefCell::new(None),
         raised: RefCell::new(None),
         menu: MenuBar::default(),
@@ -844,7 +925,7 @@ impl Compositor {
         let player = pill_rect(Role::Player, size, corner, sidebar);
         // A page's column lines up with the player pill, whose edges the top pill shares on its open side.
         let (wide, narrow) = (pill_rect(Role::Player, size, corner, 0.0), pill_rect(Role::Player, size, corner, panel));
-        PillLayout { top: (top.x, top.w), player: (player.x, player.w), wide: wide.w, narrow: narrow.w }
+        PillLayout { top: (top.x, top.w), player: (player.x, player.w), top_y: top.y, player_y: player.y, wide: wide.w, narrow: narrow.w }
     }
 
     /// Gives the sidebar at the window's right edge `width`, sliding to it when `smooth`: the pills centre on
@@ -1021,6 +1102,7 @@ fn redraw(s: &Shared) {
     }
     if !s.frames.borrow_mut().request(Instant::now()) { return; }
     if let Some(w) = s.window.borrow().as_ref() {
+        s.asked.set(true);
         w.request_redraw();
     }
 }
@@ -1029,6 +1111,9 @@ fn redraw(s: &Shared) {
 pub(super) struct PillLayout {
     pub top: (f32, f32),
     pub player: (f32, f32),
+    /// The pills' tops, where their hints are placed from.
+    pub top_y: f32,
+    pub player_y: f32,
     pub wide: f32,
     pub narrow: f32,
 }
@@ -1235,6 +1320,9 @@ struct Runner {
     /// Wayland window activation, wheel timestamps and touchpad holds.
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::Wayland>,
+    /// On X11, whether the window is still up.
+    #[cfg(target_os = "linux")]
+    mapped: Option<placement::Mapped>,
     #[cfg(target_os = "macos")]
     swipe_monitor: Option<swipe::Monitor>,
     /// The window has the keyboard.
@@ -1635,6 +1723,14 @@ fn wheel_event(position: LogicalPosition, dx: f32, dy: f32, phase: winit::event:
     })
 }
 
+/// Whether a synthetic key event is a key pressed before the window had the focus. X11 and Windows send a
+/// press for each key held as the focus comes, on X11 before the modifiers: Super+5, switching to nori's
+/// workspace, would come as a 5 typed alone. The modifiers pass, as Slint counts them from their presses.
+fn held_from_before(key: &WKey, state: ElementState) -> bool {
+    let modifier = matches!(key, WKey::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta));
+    state == ElementState::Pressed && !modifier
+}
+
 /// Maps a winit key to Slint's key text. On macOS, Command maps to Control and Control to Meta, as in
 /// Slint's own macOS backend.
 fn key_text(event: &winit::event::KeyEvent) -> Option<SharedString> {
@@ -1708,6 +1804,7 @@ impl ApplicationHandler<Wake> for Contained<'_> {
     }
 
     fn new_events(&mut self, el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        nori_host::desktop::watch::woke();
         contained(|| self.0.new_events(el, cause));
     }
 
@@ -1725,6 +1822,7 @@ impl ApplicationHandler<Wake> for Contained<'_> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         contained(|| self.0.about_to_wait(el));
+        nori_host::desktop::watch::waits();
     }
 }
 
@@ -1748,6 +1846,18 @@ impl Runner {
         self.placement.apply(el, attrs)
     }
 
+    /// The driver gives no window it can draw in (updated under a running system, none for this container).
+    /// It ends as a crash in its drawing step, which the watcher starts again after to draw another way, on
+    /// the CPU at last; with none left, the app ends.
+    fn undrawable(&self, el: &ActiveEventLoop, what: &'static str, error: &str) {
+        nori_core::alog::info(&format!("{what}: {error}"));
+        nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what, error });
+        if self.first_frame.is_some() {
+            nori_host::desktop::watch::end_gpu_lost();
+        }
+        el.exit();
+    }
+
     fn open_window(&mut self, el: &ActiveEventLoop) {
         let attrs = self.attributes(el)
             .with_window_icon(crate::icon::rgba().and_then(|px| winit::window::Icon::from_rgba(px, crate::icon::SIDE, crate::icon::SIDE).ok()));
@@ -1759,9 +1869,12 @@ impl Runner {
             attrs
         };
         #[cfg(target_os = "linux")]
-        let attrs = match gl::window_attributes(el, attrs) {
-            Ok(attrs) => attrs,
-            Err(e) => { nori_core::alog::info(&format!("no window visual: {e}")); el.exit(); return; }
+        let attrs = {
+            self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+            match gl::window_attributes(el, attrs) {
+                Ok(attrs) => attrs,
+                Err(e) => return self.undrawable(el, "no window visual", &e.to_string()),
+            }
         };
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1772,15 +1885,13 @@ impl Runner {
             }
         };
         nori_core::alog::crash(nori_core::alog::CrashEvent::GpuStage(nori_core::alog::GpuStage::WindowMade));
-        self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.first_frame = self.shared.gpu.step().and_then(nori_core::recovery::step);
+        }
         match Draw::new(&self.shared.gpu, window.clone(), &self.shared.proxy) {
             Ok(d) => self.draw = Some(d),
-            Err(e) => {
-                nori_core::alog::info(&format!("the window cannot be drawn: {e}"));
-                nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the window cannot be drawn", error: &e });
-                el.exit();
-                return;
-            }
+            Err(e) => return self.undrawable(el, "the window cannot be drawn", &e.to_string()),
         }
         #[cfg(target_os = "macos")]
         {
@@ -1806,6 +1917,7 @@ impl Runner {
             let refresh = window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
             if wayland.is_none() {
                 self.placement.enter_fullscreen(&window);
+                self.mapped = placement::Mapped::of(&window);
             }
             self.shared.frames.borrow_mut().interval = frame_interval(wayland.is_some(), refresh);
             *self.shared.clipboard.borrow_mut() = SystemClipboard::wayland(&window);
@@ -1940,12 +2052,24 @@ impl ApplicationHandler<Wake> for Runner {
             }
         }
         nori_host::desktop::watch::ending();
-        self.shared.clipboard.borrow_mut().take();
+        // Steps still running (a moving cover playing) end with the app: no crash of theirs.
+        nori_core::recovery::ended();
+        let clipboard = self.shared.clipboard.borrow_mut().take();
+        #[cfg(target_os = "linux")]
+        let ended = clipboard.is_none_or(SystemClipboard::end);
+        #[cfg(not(target_os = "linux"))]
+        drop(clipboard);
         #[cfg(target_os = "linux")]
         self.wayland.take();
         let f = self.shared.on_exit.borrow_mut().take();
         if let Some(f) = f {
             f();
+        }
+        // The loop closes the connection next, which that clipboard still reads: everything is kept, so it
+        // ends here instead.
+        #[cfg(target_os = "linux")]
+        if !ended {
+            std::process::exit(0);
         }
     }
 
@@ -2008,6 +2132,18 @@ impl ApplicationHandler<Wake> for Runner {
                     self.update_window_state(&w);
                 }
                 if let E::Resized(size) = event {
+                    // How Windows tells of a window minimized and restored: there is no Occluded.
+                    #[cfg(target_os = "windows")]
+                    {
+                        let minimized = size.width == 0 || size.height == 0;
+                        if minimized {
+                            self.first_frame = None;
+                        }
+                        set_occluded(&self.shared, minimized || self.shared.hidden.get());
+                        if minimized {
+                            return;
+                        }
+                    }
                     self.shared.size.set(PhysicalSize::new(size.width, size.height));
                     redraw(&self.shared);
                 }
@@ -2107,17 +2243,28 @@ impl ApplicationHandler<Wake> for Runner {
                         self.shared.navigate(key == NamedKey::BrowserForward);
                     }
                 }
+                _ if is_synthetic && held_from_before(&event.logical_key, event.state) => {}
                 _ => self.key(&event),
             },
             E::Ime(ime) => {
                 if let Some(to) = self.keys() { dispatch_ime(&to.window, ime); }
             }
             E::RedrawRequested => {
+                if !self.shared.asked.take() {
+                    self.shared.whole.set(true);
+                }
                 let now = Instant::now();
                 if !self.shared.frames.borrow_mut().begin(now, self.shared.clock.at(now)) { return; }
                 slint::platform::update_timers_and_animations();
                 if self.shared.occluded.get() {
                     self.first_frame = None;
+                    return;
+                }
+                // Minimized or on another desktop: winit tells only of its return (Occluded(false)).
+                #[cfg(target_os = "linux")]
+                if self.mapped.as_mut().is_some_and(|m| m.gone(now)) {
+                    self.first_frame = None;
+                    set_occluded(&self.shared, true);
                     return;
                 }
                 let size = self.shared.size.get();
@@ -2132,7 +2279,11 @@ impl ApplicationHandler<Wake> for Runner {
                 layout_layers(&self.shared);
                 let win = self.logical_window();
                 if let (Some(d), Some(win)) = (&mut self.draw, win) {
-                    match d.frame(&self.shared, win) {
+                    let drawn = d.frame(&self.shared, win);
+                    if drawn.is_ok() {
+                        self.shared.frames.borrow_mut().failed = 0;
+                    }
+                    match drawn {
                         Ok(true) => {
                             self.shared.awaiting_page.set(false);
                             self.first_frame = None;
@@ -2144,7 +2295,9 @@ impl ApplicationHandler<Wake> for Runner {
                         // Drawn again soon: the first frame is still coming, not hung.
                         Ok(false) => self.first_frame.iter().for_each(nori_core::recovery::Running::renew),
                         Err(e) => {
-                            nori_core::alog::info(&format!("the window was not drawn: {e}"));
+                            if self.shared.frames.borrow_mut().failed(Instant::now()) {
+                                nori_core::alog::info(&format!("the window was not drawn: {e}"));
+                            }
                             if self.first_frame.is_some() {
                                 nori_core::alog::crash(nori_core::alog::CrashEvent::GpuFailed { what: "the first frame was not drawn", error: &e });
                             }
@@ -2215,12 +2368,13 @@ fn uniforms(rect: [f32; 4], view: [f32; 4], shape: [f32; 4], face: [f32; 4], lig
     bytes
 }
 
-/// Where a window's menus are open (each fills its popup with a menu's corners).
+/// Where a window's menus and hints are open (each fills its popup).
 fn popups(window: &slint::Window) -> Vec<Raised> {
     i_slint_core::window::WindowInner::from_pub(window).active_popups().iter().filter_map(|p| {
         let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = p.location else { return None };
         let size = i_slint_core::item_tree::ItemRc::new_root(p.component.clone()).geometry().size;
-        Some(Raised { rect: [at.x, at.y, size.width, size.height], radius: MENU_RADIUS })
+        let (edge, radius) = if matches!(p.window_kind, i_slint_core::window::WindowKind::ToolTip) { (HINT_EDGE, HINT_RADIUS) } else { (0.0, MENU_RADIUS) };
+        Some(Raised { rect: [at.x - edge, at.y - edge, size.width + 2.0 * edge, size.height + 2.0 * edge], radius })
     }).collect()
 }
 
@@ -2271,6 +2425,17 @@ fn macos_window(window: &WinitWindow, shared: &Rc<Shared>) -> Option<swipe::Moni
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Super+5 back to nori's workspace on X11: the 5 still held comes as the focus does, ahead of Super.
+    #[test]
+    fn keys_held_as_the_focus_comes_are_not_typed() {
+        let five = WKey::Character("5".into());
+        assert!(held_from_before(&five, ElementState::Pressed));
+        assert!(!held_from_before(&five, ElementState::Released), "let go as the focus leaves");
+        for m in [NamedKey::Super, NamedKey::Control, NamedKey::Shift, NamedKey::Alt] {
+            assert!(!held_from_before(&WKey::Named(m), ElementState::Pressed), "{m:?} counts for the next key");
+        }
+    }
 
     #[test]
     fn the_first_window_fits_the_screen() {
@@ -2419,7 +2584,7 @@ mod tests {
     fn redraw_bursts_wait_for_the_next_frame() {
         let now = Instant::now();
         let interval = Duration::from_millis(16);
-        let mut frames = FrameSchedule { next: now, interval, pending: false, in_flight: false };
+        let mut frames = FrameSchedule { next: now, interval, pending: false, in_flight: false, failed: 0 };
         assert!(frames.begin(now, now));
         assert_eq!(frames.deadline(), None);
         for ms in [1, 4, 8, 15] {
@@ -2438,7 +2603,7 @@ mod tests {
     #[test]
     fn a_frame_waits_until_the_gpu_drew_the_last() {
         let now = Instant::now();
-        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
+        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
         assert!(frames.begin(now, now));
         frames.in_flight = true;
         assert!(!frames.request(now), "no frame while the last is drawn");
@@ -2468,11 +2633,30 @@ mod tests {
     fn one_frame_is_drawn_for_each_refresh() {
         let now = Instant::now();
         let refresh = now + Duration::from_millis(16);
-        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false };
+        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
         assert!(frames.begin(now, refresh));
         assert!(!frames.begin(now + Duration::from_millis(3), refresh), "drawn quickly, the next waits for the refresh");
         assert_eq!(frames.deadline(), Some(refresh));
         assert!(frames.begin(refresh, refresh + Duration::from_millis(16)));
+    }
+
+    #[test]
+    fn frames_that_fail_come_ever_more_rarely() {
+        let mut now = Instant::now();
+        let mut frames = FrameSchedule { next: now, interval: Duration::ZERO, pending: false, in_flight: false, failed: 0 };
+        let mut waits = Vec::new();
+        for i in 0..7 {
+            assert!(frames.begin(now, now));
+            assert_eq!(frames.failed(now), i == 0, "one line in the log for a row of them");
+            assert!(!frames.begin(now, now), "asked for at once, as an animation does");
+            let next = frames.deadline().unwrap();
+            waits.push((next - now).as_millis());
+            now = next;
+        }
+        assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000]);
+        assert!(frames.begin(now, now));
+        frames.failed = 0;
+        assert!(frames.begin(now, now), "drawn again, at the display's pace again");
     }
 
     slint::slint! {

@@ -18,12 +18,14 @@ pub struct Review {
     pub standing: Option<usize>,
     pub stand_ins: Vec<Song>,
     pub answering: Option<(Playlist, Vec<ImportAsk>)>,
+    /// Its playlist is being made, or its answer sent.
+    pub sending: bool,
     started: Instant,
 }
 
 impl Review {
     pub fn new(list: ImportList, cut: bool, link: Option<String>) -> Self {
-        Review { review: ImportReview::new(list, cut), link, standing: None, stand_ins: Vec::new(), answering: None, started: Instant::now() }
+        Review { review: ImportReview::new(list, cut), link, standing: None, stand_ins: Vec::new(), answering: None, sending: false, started: Instant::now() }
     }
 
     /// The songs a sync of `playlist` asked about, each not found, to choose songs for.
@@ -31,7 +33,7 @@ impl Review {
         let list = ImportList { name: Some(playlist.name.clone()), songs: asked.iter().map(|a| a.entry.clone()).collect() };
         let mut review = ImportReview::new(list, false);
         review.matched(0, vec![None; asked.len()]);
-        Review { review, link: None, standing: None, stand_ins: Vec::new(), answering: Some((playlist, asked)), started: Instant::now() }
+        Review { review, link: None, standing: None, stand_ins: Vec::new(), answering: Some((playlist, asked)), sending: false, started: Instant::now() }
     }
 
     pub fn title(&self) -> String {
@@ -56,7 +58,7 @@ impl Review {
     /// The share of the songs looked for while they are; None once all were.
     pub fn progress(&self) -> Option<f32> {
         let (looked, songs) = (self.review.looked(), self.review.picks.len());
-        (looked < songs).then(|| looked as f32 / songs as f32)
+        (looked < songs).then_some(looked as f32 / songs as f32)
     }
 
     pub fn rows(&self) -> Vec<ImportLine> {

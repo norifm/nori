@@ -25,11 +25,11 @@ private let hasTeam: Bool = {
 func widgetButton<Intent: WidgetAction, Label: View>(intent: Intent, @ViewBuilder label: () -> Label) -> some View {
     if hasTeam {
         Button(intent: intent, label: label)
-    } else if let bytes = try? Data(contentsOf: WidgetCommand.keyFile), bytes.count == 32,
-              let link = try? WidgetCommand.link(intent.command, key: SymmetricKey(data: bytes)) {
+    } else if let key = WidgetCommand.loadKey(),
+              let link = try? WidgetCommand.link(intent.command, key: key) {
         Link(destination: link, label: label)
     } else {
-        Link(destination: URL(string: "nori-widget://open")!, label: label)
+        Link(destination: WidgetCommand.openURL, label: label)
     }
 }
 

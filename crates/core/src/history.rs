@@ -32,8 +32,20 @@ fn answer<T: DeserializeOwned>(r: &TransportResponse) -> Option<T> {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Fetches the server account's plays submitted since the last fetch into the database, for
-    /// [`Core::stats_page`]. Asks nothing without a password.
+    /// [`Core::stats_page`]. Asks nothing without a password. A group's are its members', and there as soon
+    /// as one of them is.
     pub async fn server_history_sync(&self) -> ServerHistory {
+        if !self.core.is_group() {
+            return self.own_server_history_sync().await;
+        }
+        let members = self.core.others();
+        let each = futures_util::future::join_all(members.iter().map(|(_, c)| c.own_server_history_sync())).await;
+        [ServerHistory::Current, ServerHistory::Unreached].into_iter().find(|h| each.contains(h)).unwrap_or(ServerHistory::Unavailable)
+    }
+}
+
+impl Client {
+    async fn own_server_history_sync(&self) -> ServerHistory {
         match self.fetch_server_plays().await {
             Ok(true) => ServerHistory::Current,
             Ok(false) => ServerHistory::Unavailable,
@@ -41,9 +53,7 @@ impl Client {
             Err(_) => ServerHistory::Unavailable,
         }
     }
-}
 
-impl Client {
     /// Logs in to Navidrome's own API and keeps the plays with ids above the newest kept, walking the
     /// history newest first; ids, not play times, so plays submitted late are not missed. Kept only once
     /// all arrived, so an interrupted walk leaves no gap. False when the server has no history to give.
@@ -89,18 +99,31 @@ impl Core {
     pub fn history_recent(&self, limit: u32, after: Option<HistoryAfter>, include_skipped: bool) -> Result<(Vec<HistoryEntry>, Option<HistoryAfter>)> {
         let after = after.unwrap_or(HistoryAfter { started_ms: i64::MAX, row: i64::MAX });
         let c = self.db.lock();
+        let sources: Vec<String> = c.prepare_cached("SELECT sid() UNION SELECT server FROM temp.sources")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        // Source by source: only one source's listens stand in order in the index, where the read ends with
+        // the page. Asked together, every listen there is would be read and sorted.
         let mut st = c.prepare_cached(&format!(
-            "SELECT p.started_ms, p.heard_ms, p.completed, p.skipped, p.rowid, {} FROM plays p JOIN items i ON i.server=p.server AND i.kind=2 AND i.id=p.song_id
-             WHERE p.server {} AND p.skipped<=?1 AND (p.started_ms, p.rowid) < (?3, ?4) ORDER BY p.started_ms DESC, p.rowid DESC LIMIT ?2",
-            db::items::SONG,
-            db::IN_PROFILE
+            "SELECT p.started_ms, p.heard_ms, p.completed, p.skipped, p.rowid, {} FROM plays p CROSS JOIN items i ON i.server=p.server AND i.kind=2 AND i.id=p.song_id
+             WHERE p.server=?5 AND p.skipped<=?1 AND (p.started_ms, p.rowid) < (?3, ?4) ORDER BY p.started_ms DESC, p.rowid DESC LIMIT ?2",
+            db::items::SONG
         ))?;
-        let rows = st.query_map(params![include_skipped, limit, after.started_ms, after.row], |r| {
-            Ok((HistoryEntry { song: db::items::song(r, 5)?, started_ms: r.get(0)?, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? }, HistoryAfter { started_ms: r.get(0)?, row: r.get(4)? }))
-        })?;
-        let rows: Vec<_> = rows.collect();
+        let mut rows = Vec::new();
+        for source in &sources {
+            let read = st.query_map(params![include_skipped, limit, after.started_ms, after.row, source], |r| {
+                let at = HistoryAfter { started_ms: r.get(0)?, row: r.get(4)? };
+                let entry = || Ok(HistoryEntry { song: db::items::song(r, 5)?, started_ms: at.started_ms, heard_ms: r.get(1)?, completed: r.get(2)?, skipped: r.get(3)? });
+                Ok((at, entry()))
+            })?;
+            for row in read {
+                rows.push(row?);
+            }
+        }
+        if sources.len() > 1 {
+            rows.sort_by_key(|(at, _): &(HistoryAfter, rusqlite::Result<HistoryEntry>)| std::cmp::Reverse((at.started_ms, at.row)));
+            rows.truncate(limit as usize);
+        }
         let full = rows.len() == limit as usize;
-        let rows = db::decoded(rows, "history")?;
+        let rows = db::decoded(rows.into_iter().map(|(at, entry)| Ok((entry?, at))), "history")?;
         // After a row that doesn't decode the next page starts past the last one that does.
         let next = rows.last().filter(|_| full).map(|(_, at)| *at);
         Ok((rows.into_iter().map(|(e, _)| e).collect(), next))

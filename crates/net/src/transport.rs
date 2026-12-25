@@ -224,6 +224,15 @@ pub struct Exchange {
     pub method: Option<HttpMethod>,
     /// As in [`Transport::get`].
     pub timeout_ms: u32,
+    /// Take this many bytes of the answer at most and leave the rest unread. A request for a part of a song sets
+    /// it: a server that ignores `Range` sends the whole file. None: the whole answer, and one too long for
+    /// the platform to hold fails the request.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub most: Option<u64>,
+    /// Write a successful answer's body, however long, to this new file instead of handing it over; the
+    /// answer comes back with an empty one. A browser has no files and fails the request.
+    #[cfg_attr(feature = "ffi", uniffi(default))]
+    pub to_file: Option<String>,
 }
 
 /// The platform's HTTP client.
@@ -271,6 +280,10 @@ pub enum NetError {
     LocalScan { reason: String },
     /// The account cannot change an existing playlist.
     PlaylistReadOnly,
+    /// Another edit changed the order of the playlist since the page was read.
+    PlaylistChanged,
+    /// The device sharing a local library did not confirm an edit. It may have applied it.
+    LibraryUnconfirmed,
 }
 
 /// What a failed request to the server means for a change sent with it.
@@ -293,10 +306,20 @@ impl NetError {
             // Not signed in or not allowed (or a generic error) says nothing about the change: it waits
             // until the user signs in again.
             NetError::Api { code: 0 | 40..=44 | 50, .. } => Outcome::Later,
-            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly => Outcome::Refused,
+            NetError::Transport { kind: FailureKind::Other, .. } | NetError::Api { .. } | NetError::PlaylistReadOnly | NetError::PlaylistChanged | NetError::LibraryUnconfirmed => Outcome::Refused,
             NetError::Transport { .. } => Outcome::Offline,
             NetError::Http { status } if (400..500).contains(status) && !matches!(status, 401 | 403 | 407 | 408 | 429) => Outcome::Refused,
             NetError::Http { .. } | NetError::Parse { .. } | NetError::Db { .. } | NetError::LocalScan { .. } => Outcome::Later,
+        }
+    }
+
+    /// The server is not there to answer: out of reach, down behind its proxy (502, 503), too busy, or a
+    /// captive portal's page in its place. What the device knows of its library stands in for it then.
+    pub fn unserved(&self) -> bool {
+        match self {
+            NetError::Http { status } => *status >= 500 || matches!(status, 408 | 429),
+            NetError::Parse { .. } => true,
+            e => e.outcome() == Outcome::Offline,
         }
     }
 
@@ -314,6 +337,8 @@ impl fmt::Display for NetError {
             NetError::Http { status } => write!(f, "{}", HttpStatus(*status)),
             NetError::Api { reason, .. } => f.write_str(reason),
             NetError::PlaylistReadOnly => f.write_str("playlist write refused"),
+            NetError::PlaylistChanged => f.write_str("playlist order changed"),
+            NetError::LibraryUnconfirmed => f.write_str("paired library change not confirmed"),
             NetError::Parse { reason } => write!(f, "invalid server response: {reason}"),
             NetError::Db { reason } => write!(f, "database: {reason}"),
             NetError::LocalScan { reason } => write!(f, "local music scan: {reason}"),
@@ -357,8 +382,8 @@ pub async fn get(transport: &dyn Transport, url: String, timeout_ms: u32) -> Res
 }
 
 /// [`get`] with `form` POSTed rather than in the URL.
-pub async fn post_form(transport: &dyn Transport, url: String, form: String) -> Result<Vec<u8>, NetError> {
-    subsonic_answer(transport.send(Exchange { url, form: Some(form), ..Default::default() }).await?)
+pub async fn post_form(transport: &dyn Transport, url: String, form: String, timeout_ms: u32) -> Result<Vec<u8>, NetError> {
+    subsonic_answer(transport.send(Exchange { url, form: Some(form), timeout_ms, ..Default::default() }).await?)
 }
 
 fn subsonic_answer(r: TransportResponse) -> Result<Vec<u8>, NetError> {

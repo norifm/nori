@@ -15,6 +15,10 @@
     <string name="import_ready">“%1$s”已可查看</string>
     <string name="import_ready_found">已找到 %1$d/%2$d</string>
     <string name="import_liked_songs">喜欢的歌曲</string>
+    <string name="jam_channel">Jam</string>
+    <string name="jam_notice">你的 Jam</string>
+    <string name="jam_knocking">%1$s 想加入</string>
+    <string name="jam_asks_song">%1$s 点了“%2$s”</string>
     <plurals name="summary_failed">
         <item quantity="other">%d 首歌未能下载</item>
     </plurals>
@@ -43,7 +47,6 @@
     <string name="downloads_nothing">没有正在下载的内容</string>
     <string name="eta_seconds">剩余 %1$d 秒</string>
     <string name="eta_clock">剩余 %1$s</string>
-    <string name="radio_artist">电台</string>
     <string name="jam_sub">Jam · %1$s</string>
     <string name="dac_unnamed">USB DAC</string>
     <string name="session_add_favourite">收藏</string>
@@ -80,6 +83,8 @@
     <string name="error_database">数据库：%1$s</string>
     <string name="error_smart_playlist">无法读取此智能歌单的规则。</string>
     <string name="error_playlist_read_only">此歌单对你的账户只读。</string>
+    <string name="error_playlist_changed">歌单已更改。请重新打开歌单后再试。</string>
+    <string name="error_library_unconfirmed">存有文件的设备未确认此更改。</string>
     <string name="error_no_filters">该预设中没有滤波器</string>
     <string name="car_root">nori</string>
     <string name="car_recently_played">最近播放</string>

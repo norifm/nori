@@ -4,13 +4,15 @@
 
 mod native;
 mod reads;
+pub(crate) mod rows;
 mod server;
+mod sharing;
 pub(crate) mod wire;
 
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
-use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo};
-use crate::browse::{profile_rules, ProfileRules};
+use super::{Answer, FieldSpec, FormField, Provider, ProviderInfo, SignInCopy};
+use crate::browse::{profile_rules, AlbumSort, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{SavedServer, ServerKind};
@@ -20,6 +22,9 @@ use crate::Core;
 use crate::providers::local::SyncProgress;
 
 pub use server::login_check;
+pub(crate) use server::own_stream_url;
+pub use sharing::ShareError;
+pub(crate) use sharing::{Navidrome, Share};
 
 /// The Subsonic error for an item the server does not have.
 const NOT_FOUND: i32 = 70;
@@ -52,7 +57,7 @@ impl Provider for Subsonic {
             field(Headers, true),
         ];
         let fields = fields.into_iter().chain([super::PROXY_FIELD]).collect();
-        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None }
+        ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
     fn ready(&self, p: &SavedServer) -> bool {
@@ -98,7 +103,11 @@ impl Provider for Subsonic {
     /// The server's answer, kept raw; a server has no home feed.
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
         let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
-        Ok(Some(Answer::Raw(client.fetch(endpoint, params).await?)))
+        let raw = client.fetch(endpoint, params).await?;
+        if let (Read::RadioList, Ok(Page::Stations { v })) = (&read, reads::page(client, &read, &raw)) {
+            client.find_logos(&v).await;
+        }
+        Ok(Some(Answer::Raw(raw)))
     }
 
     /// Stock octo-fiesta forwards only the search text to SquidWTF. A tagged request
@@ -126,7 +135,20 @@ impl Provider for Subsonic {
     }
 
     fn parse(&self, client: &Client, read: &Read, raw: &[u8]) -> NetResult<Page> {
-        reads::page(client, read, raw)
+        Ok(match reads::page(client, read, raw)? {
+            Page::Stations { v } => Page::Stations { v: client.core.with_logos(v) },
+            // The server orders by the year of this release: a reissue would lead, and hold back what follows
+            // it where sources merge. What is not out yet goes last, as a page left short would end the list.
+            Page::Albums { mut v } if matches!(read, Read::AlbumList { kind: AlbumSort::NewReleases, .. }) => {
+                let today = crate::cache_policy::today_number();
+                v.sort_by_cached_key(|a| {
+                    let day = a.released_day();
+                    (day > today, std::cmp::Reverse((day, a.created.clone())))
+                });
+                Page::Albums { v }
+            }
+            page => page,
+        })
     }
 
     fn scope(&self, client: &Client, read: &Read) -> String {

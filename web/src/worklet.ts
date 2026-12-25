@@ -13,8 +13,9 @@ declare const sampleRate: number;
 declare const currentTime: number;
 declare const noriStages: Record<string, (core: (name: string) => WebAssembly.Module | undefined, imports: unknown, make: unknown) => Promise<{ soundStage: Stage["calls"]; lifecycle: { start(): void } }>>;
 
-/** Frames between reports to the worker. */
-const REPORT = 2048;
+/** Frames between reports to the worker, which tops the music up at each (it keeps a second here, `play.rs`'s
+ * `AHEAD_MS`): the worker sleeps for half a second at a time. */
+const REPORT = sampleRate / 2;
 /** Frames held before playing starts, and again after running dry: a little slack for the worker. */
 const START = 4096;
 /** The fade a pause, a resume or a flush makes so nothing clicks, per frame (15 ms). */
@@ -71,6 +72,8 @@ class Out extends AudioWorkletProcessor {
   private at = 0;
   private played = 0;
   private reported = 0;
+  /** The last block played nothing. */
+  private silent = true;
   /** Playing, as opposed to filling up to START. */
   private running = false;
   private held = true;
@@ -112,6 +115,7 @@ class Out extends AudioWorkletProcessor {
       this.at = 0;
       this.played = 0;
       this.reported = 0;
+      this.silent = true;
       this.running = false;
       this.held = true;
       this.diag = noDiagnostics();
@@ -188,7 +192,11 @@ class Out extends AudioWorkletProcessor {
     } else if (m.do === "pause") this.paused = true;
     else if (m.do === "resume") this.paused = false;
     else if (m.do === "flush") this.flushes++;
-    else if (m.do === "volume") this.volumeTo = m.level;
+    else if (m.do === "volume") {
+      // Start at the saved level, including silence. Ramp only after playback has begun.
+      if (this.played === 0) this.volume = m.level;
+      this.volumeTo = m.level;
+    }
     else {
       if (m.from !== null) this.level = m.from;
       this.levelTo = m.to;
@@ -237,6 +245,15 @@ class Out extends AudioWorkletProcessor {
       const { pcm, channels } = this.chunks[0];
       const n = Math.min(pcm.length / channels - this.at, frames - made);
       let f = 0;
+      // Nothing fades: one gain for the whole run, as almost every block has.
+      if (!closing && this.edge === 1 && this.level === this.levelTo && this.volume === this.volumeTo) {
+        const gain = this.level * this.volume;
+        for (let c = 0; c < out.length; c++) {
+          const to = out[c];
+          for (let at = this.at * channels + Math.min(c, channels - 1), i = made; i < made + n; i++, at += channels) to[i] = pcm[at] * gain;
+        }
+        f = n;
+      }
       for (; f < n; f++) {
         this.edge = closing ? Math.max(0, this.edge - EDGE_STEP) : Math.min(1, this.edge + EDGE_STEP);
         if (closing && this.edge === 0) break;
@@ -281,7 +298,11 @@ class Out extends AudioWorkletProcessor {
       d.fresh = this.measureSamples;
       this.flushes = 0;
       this.report({ dropped, flushes });
-    } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported)) this.report();
+    } else if (this.played - this.reported >= REPORT || (made < frames && this.played > this.reported) || (made > 0 && this.silent)) {
+      // Also as music starts: the worker counts on from the report until the next.
+      this.report();
+    }
+    this.silent = made === 0;
     return true;
   }
 

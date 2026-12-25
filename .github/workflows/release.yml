@@ -69,20 +69,23 @@ jobs:
   # The core for each ABI on its own runner, side by side: each is a whole-program optimized build of its own.
   android-rust:
     needs: resolve
-    runs-on: ubuntu-22.04
+    # nightly.yml's Ubuntu: a build script it cached needs the same glibc.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     env:
       RUSTC_WRAPPER: ''
-      CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+      # The slowest of the three, and the nightly keeps its dependencies fresh.
       - uses: Swatinem/rust-cache@v2
+        if: matrix.abi == 'arm64-v8a'
         with:
-          key: android-release-${{ matrix.abi }}
+          shared-key: android-arm64-v8a
+          cache-bin: false
       - uses: ./.github/actions/android-toolchain
       - run: ./gradlew :core:cargoNdkBuild -PrustTargets=${{ matrix.abi }} -PrustProfile=dist -q
       - uses: actions/upload-artifact@v7
@@ -91,9 +94,13 @@ jobs:
           overwrite: true
           path: android/core/build/rust/jniLibs/
           if-no-files-found: error
+  # Compiles and shrinks the Kotlin while android-rust builds the cores, then packages the three APKs.
   android:
-    needs: [resolve, android-rust]
+    needs: resolve
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         working-directory: source
@@ -116,16 +123,17 @@ jobs:
           properties: ${{ secrets.NORI_KEYSTORE_PROPERTIES }}
           directory: source
       - uses: ./release-tooling/.github/actions/android-toolchain
-      - uses: actions/download-artifact@v8
-        with:
-          path: jniLibs
-          pattern: jni-*
-          merge-multiple: true
       - name: Build signed APK
         env:
+          GH_TOKEN: ${{ github.token }}
           NORI_RELEASE_WORKSPACE: ${{ github.workspace }}/source
         run: |
-          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-ipod --no-test --jni-libs ../jniLibs
+          mkdir -p ../jniLibs
+          ../release-tooling/.github/actions/wait-artifacts.sh ../jniLibs '^android-rust ' jni-arm64-v8a jni-armeabi-v7a jni-x86_64 &
+          cores=$!
+          ./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease -PrustTargets=arm64-v8a -PrustJniLibs="$(cd ../jniLibs && pwd)" -q
+          wait "$cores"
+          ../release-tooling/tools/with-resource.py build ../release-tooling/tools/release.sh --build --no-hosts --no-iphone --no-test --jni-libs ../jniLibs
           mkdir -p ../android-release
           cp build/release-*/*.apk build/release-*/SHA256SUMS ../android-release/
       - uses: actions/upload-artifact@v7
@@ -138,6 +146,9 @@ jobs:
           if-no-files-found: error
   android-search:
     needs: resolve
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/android-tests.yml
     with:
       source: ${{ needs.resolve.outputs.sha }}
@@ -176,26 +187,48 @@ jobs:
           name: android-startup-api-${{ matrix.api }}
           path: build/e2e/
           if-no-files-found: ignore
-  ipod:
+  iphone:
     needs: resolve
-    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    runs-on: macos-26
     env:
-      CARGO_BUILD_JOBS: '4'
+      RUSTC_WRAPPER: ''
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve.outputs.sha }}
-      - name: Build iPod app
+          fetch-depth: 0
+      - name: Install Rust and XcodeGen
         run: |
-          tools/with-resource.py build tools/ipod.sh build
-          (cd build/ios && sha256sum -- *.ipa > SHA256SUMS-ipod)
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          brew install --quiet xcodegen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: iphone-ios
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build iPhone app and AltStore source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools/iphone.sh ipa
+          prev=()
+          if gh release download --pattern altstore.json -D "$RUNNER_TEMP" 2>/dev/null && [ -f "$RUNNER_TEMP/altstore.json" ]; then
+            prev=(--previous "$RUNNER_TEMP/altstore.json")
+          fi
+          python3 tools/altstore.py build/iphone/nori-iphone-*.ipa build/iphone/altstore.json "${prev[@]}"
+          (cd build/iphone && shasum -a 256 -- *.ipa altstore.json > SHA256SUMS-iphone)
       - uses: actions/upload-artifact@v7
         with:
-          name: ipod
+          name: iphone
           overwrite: true
           path: |
-            build/ios/*.ipa
-            build/ios/SHA256SUMS-ipod
+            build/iphone/*.ipa
+            build/iphone/altstore.json
+            build/iphone/SHA256SUMS-iphone
           if-no-files-found: error
   test:
     needs: resolve
@@ -216,7 +249,8 @@ jobs:
         run: python3 release-tooling/tools/test-release.py
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: ffmpeg libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev
+          packages: checks
+          parallel: true
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -226,10 +260,12 @@ jobs:
       - uses: ./release-tooling/.github/actions/cargo-cache
         with:
           name: workspace-test
+      - if: env.NORI_APT_PENDING == 'true'
+        run: release-tooling/.github/actions/background.sh wait apt
       - run: tools/with-resource.py build cargo test --workspace
   release:
     name: Assemble release
-    needs: [resolve, hosts, android, android-startup, android-search, ipod, test]
+    needs: [resolve, hosts, android, android-startup, android-search, iphone, test]
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -248,13 +284,13 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: release-tooling
       # tools/flatpak.py reads Cargo.lock with tomllib (Python 3.11+); 22.04's own is 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v8
         with:
           path: source/build/workflow-release
-          pattern: '{android,ipod,host-*}'
+          pattern: '{android,iphone,host-*}'
           merge-multiple: true
       - name: Verify and prepare release artifacts
         env:

@@ -21,6 +21,7 @@ use cpal::{
     BufferSize, Device, DeviceType, ErrorKind, InterfaceType, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
     SupportedStreamConfigRange,
 };
+use nori_engine::output::spread;
 use nori_engine::{AudioOutput, DeviceWatch, Feed, Heard, OutputFormat, OutputKind};
 use parking_lot::Mutex;
 
@@ -55,6 +56,8 @@ enum State {
 struct Opened {
     device: Device,
     config: StreamConfig,
+    /// The channels the engine feeds, at most the device's ([`fed_channels`]).
+    fed: usize,
     format: SampleFormat,
     #[cfg(windows)]
     diagnostics: Arc<wasapi::Diagnostics>,
@@ -224,6 +227,13 @@ fn own_config(ranges: &[SupportedStreamConfigRange], own: SupportedStreamConfig)
         .ok_or_else(|| format!("the device only takes {format:?} samples"))
 }
 
+/// The channels asked of the engine for a device opened with `device` of them: a mono or stereo song goes to
+/// a surround device or a many-channel interface as stereo, which [`spread`] puts on its first two. The
+/// engine's resampler makes no more than two, and an interface may offer nothing but eight (#453).
+fn fed_channels(want: usize, device: usize) -> usize {
+    if want <= 2 { device.min(2) } else { device }
+}
+
 /// Keep the output buffer steady while tuning the equalizer. The engine's ring goes shallow,
 /// but rebuilding the stream on entering or leaving the equalizer would interrupt playback.
 const BUFFER_MS: u32 = 100;
@@ -254,6 +264,7 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
 ) -> Result<Stream, String> {
     let config = opened.config;
     let rate = config.sample_rate;
+    let (fed, channels) = (opened.fed, config.channels as usize);
     #[cfg(windows)]
     let diagnostics = opened.diagnostics.clone();
     let stream = opened.device
@@ -264,7 +275,11 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
                     data.fill(T::default());
                     return;
                 };
-                let music = pull(&mut feed, data);
+                let frames = data.len() / channels;
+                let music = pull(&mut feed, &mut data[..frames * fed]);
+                if fed < channels {
+                    spread(data, fed, channels);
+                }
                 let t = info.timestamp();
                 let delay = t.playback.saturating_duration_since(t.callback).as_micros() as u64;
                 let now = clock_us();
@@ -289,11 +304,35 @@ fn build_stream<T: SizedSample + Default + Send + 'static>(
     Ok(stream)
 }
 
+/// Errors in a row, with no audio pulled between them, after which the stream counts as stopped: cpal's ALSA
+/// thread tries a device that keeps failing again at once, without end.
+const MOST_ERRORS: u32 = 50;
+
+/// Errors since audio was last pulled.
+#[derive(Default)]
+struct Errors {
+    pulls: u64,
+    count: u32,
+}
+
+impl Errors {
+    /// Counts one, the stream having pulled `pulls` times ([`Heard::pulls`]).
+    fn another(&mut self, pulls: u64) -> u32 {
+        self.count = if self.pulls == pulls { self.count.saturating_add(1) } else { 1 };
+        self.pulls = pulls;
+        self.count
+    }
+}
+
 /// The caller handles device changes and priority warnings. The remaining WASAPI errors
-/// stop playback. Other backends also send notices that leave the stream running.
-fn stream_failed(wasapi: bool, kind: ErrorKind, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
+/// stop playback. Other backends also send notices that leave the stream running, unless one is the
+/// `in_a_row`th with no audio between: then it is the last said, and the stream is stopped.
+fn stream_failed(wasapi: bool, kind: ErrorKind, in_a_row: u32, detail: String, failed: &Mutex<Option<String>>, wake: impl FnOnce()) {
+    if in_a_row > MOST_ERRORS {
+        return;
+    }
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("nori: the output stream failed: {detail}\n"));
-    if wasapi || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
+    if wasapi || in_a_row == MOST_ERRORS || matches!(kind, ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated) {
         *failed.lock() = Some(detail);
         wake();
     }
@@ -314,7 +353,7 @@ impl CpalOutput {
         let diagnostics = opened.diagnostics.clone();
         // Only follows the default device; a named device stays put.
         let watch = self.watch.clone().filter(|_| self.wanted.is_none());
-        let (failed, stopped) = (self.failed.clone(), feed.clone());
+        let (failed, stopped, pulls, mut errors) = (self.failed.clone(), feed.clone(), self.heard.clone(), Errors::default());
         let on_error = move |e: cpal::Error| match e.kind() {
             #[cfg(windows)]
             _ if diagnostics.priority_warning(&e) => {}
@@ -323,7 +362,7 @@ impl CpalOutput {
                     w(d);
                 }
             }
-            kind => stream_failed(cfg!(target_os = "windows"), kind, e.to_string(), &failed, || stopped.lock().wake_engine()),
+            kind => stream_failed(cfg!(target_os = "windows"), kind, errors.another(pulls.pulls()), e.to_string(), &failed, || stopped.lock().wake_engine()),
         };
         let (feed, volume, heard) = (feed.clone(), self.volume.clone(), self.heard.clone());
         match opened.format {
@@ -345,12 +384,13 @@ impl AudioOutput for CpalOutput {
         };
         let buffer_size = buffer_size(chosen.sample_rate(), periods, cfg!(target_os = "windows"));
         let config = StreamConfig { channels: chosen.channels(), sample_rate: chosen.sample_rate(), buffer_size };
-        let got = OutputFormat { rate: config.sample_rate, channels: config.channels as usize, bits: 0 };
+        let fed = fed_channels(want.channels, config.channels as usize);
+        let got = OutputFormat { rate: config.sample_rate, channels: fed, bits: 0 };
         if let (Some(w), Some(d)) = (&self.watch, describe(&device)) {
             w(d);
         }
         self.state = State::Opened(Opened {
-            device, config, format,
+            device, config, fed, format,
             #[cfg(windows)]
             diagnostics: Arc::new(wasapi::Diagnostics::new(config.sample_rate, buffer_size)),
         });
@@ -485,6 +525,25 @@ mod tests {
         assert_eq!(rate(false), Ok(44_100));
     }
 
+    /// An interface that takes only eight channels (an SSL 12) is fed stereo on its first two: the eight
+    /// filled from a stereo ring played a song four times too fast (#453).
+    #[test]
+    fn a_device_of_many_channels_plays_stereo_on_its_first_two() {
+        use cpal::SupportedBufferSize::Unknown;
+        let ranges = [44_100, 48_000].map(|rate| SupportedStreamConfigRange::new(8, rate, rate, Unknown, SampleFormat::F32));
+        let own = || Ok(SupportedStreamConfig::new(8, 48_000, Unknown, SampleFormat::F32));
+        let opened = config(&ranges, OutputFormat { rate: 44_100, channels: 2, bits: 0 }, false, own).unwrap();
+        assert_eq!((opened.channels(), opened.sample_rate()), (8, 48_000));
+        assert_eq!([(1, 8), (2, 8), (1, 2), (2, 2), (2, 1), (1, 1), (6, 8), (6, 6)].map(|(want, device)| fed_channels(want, device)), [2, 2, 2, 2, 1, 1, 8, 6]);
+        // Two frames of eight: the engine filled the first four samples.
+        let mut data = [1, 2, 3, 4, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9];
+        spread(&mut data, 2, 8);
+        assert_eq!(data, [1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0]);
+        let mut three = [1, 2, 3, 4, 5, 6, 9, 9, 9];
+        spread(&mut three, 2, 3);
+        assert_eq!(three, [1, 2, 0, 3, 4, 0, 5, 6, 0]);
+    }
+
     #[test]
     fn wasapi_keeps_a_buffer_without_a_device_period() {
         assert_eq!(buffer_size(48_000, None, true), BufferSize::Fixed(4_800));
@@ -513,8 +572,22 @@ mod tests {
             (true, ErrorKind::DeviceBusy, true),
         ] {
             let mut woke = false;
-            stream_failed(wasapi, kind, "gone".into(), &failed, || woke = true);
+            stream_failed(wasapi, kind, 1, "gone".into(), &failed, || woke = true);
             assert_eq!((failed.lock().take().is_some(), woke), (stops, stops), "{kind:?}, WASAPI: {wasapi}");
         }
+    }
+
+    /// Underruns with music between them never stop it, however many.
+    #[test]
+    fn a_stream_that_only_fails_stops() {
+        let failed = Mutex::new(None);
+        let mut errors = Errors::default();
+        let mut woken = 0;
+        let mut fails = |pulls: u64| stream_failed(false, ErrorKind::Xrun, errors.another(pulls), "underrun".into(), &failed, || woken += 1);
+        (1..200).for_each(&mut fails);
+        assert!(failed.lock().is_none());
+        (0..200).for_each(|_| fails(300));
+        assert!(failed.lock().is_some());
+        assert_eq!(woken, 1, "said once");
     }
 }

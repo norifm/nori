@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 
 use rusqlite::OptionalExtension;
 
-use crate::browse::AlbumSort;
+use crate::browse::{AlbumSort, LibrarySort};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::providers::Answer;
 
@@ -28,8 +28,11 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 /// Freshness window of most reads.
 const BROWSE: i64 = 2 * MINUTE;
-/// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it.
+/// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it
+/// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
+/// When a page that is over was kept (a random draw, a playlist changed here): never fresh, whatever its window.
+pub(crate) const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
 /// How long a saved provider page is shown before its source answers again.
@@ -38,6 +41,9 @@ const SAVED_FOR: i64 = 30 * DAY;
 const SAVED: &str = "saved:";
 /// The `kv` key of the playlists kept for the offline index, by id, with when each had last changed.
 const INDEXED_CHANGED: &str = "indexed_playlists";
+/// When they were last gone through, in Unix ms, and how often they are.
+const PLAYLISTS_AT: &str = "indexed_playlists_at";
+const PLAYLISTS_EVERY_MS: i64 = 24 * 3_600_000;
 const HOME: &str = "page:home";
 
 /// A read of the profile's source. Variants up to `FolderById`, and `HomeFeed`, are kept; the rest
@@ -62,6 +68,12 @@ pub enum Read {
     PlaylistList,
     PlaylistById { id: String },
     StarredItems,
+    /// The paired library's complete list of favorite albums, for the album grid.
+    StarredAlbums,
+    /// The favorites visible on a paired library's All page, never the full list of marks.
+    OverviewFavorites { sort: LibrarySort, reversed: bool, seed: u64 },
+    /// A paired library's artist shelf when plays on the reader cannot change the order.
+    OverviewArtists { sort: LibrarySort, reversed: bool, seed: u64 },
     GenreList,
     RadioList,
     /// With word cues and translations where the source has them.
@@ -165,6 +177,18 @@ pub(crate) fn this_year() -> i32 {
     nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000).0 as i32
 }
 
+/// Today's local civil date as a [`crate::ReleaseDate::number`] (`YYYYMMDD`).
+pub(crate) fn today_number() -> i64 {
+    let now = crate::db::now_ms();
+    let (y, m, d, _) = nori_library::smart::civil_from_ms(now + nori_library::library::local_offset_s(now / 1000) * 1000);
+    y * 10_000 + m * 100 + d
+}
+
+/// The last local midnight at `now_ms`, the local clock `offset_s` seconds ahead of UTC.
+fn local_midnight(now_ms: i64, offset_s: i64) -> i64 {
+    now_ms - (now_ms + offset_s * 1000).rem_euclid(DAY)
+}
+
 /// The key `read`'s page is kept under, before the source's scope ([`crate::providers::Provider::scope`]),
 /// and how long it is fresh; None for a read never kept. Writes and refreshes drop pages by key prefix
 /// ([`stale`], [`crate::browse::home_refresh_drops`]).
@@ -172,6 +196,8 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
     let by_year = |from: i32, to: i32, size: i32, offset: i32| format!("page:albums/byYear/{from}/{to}/{size}/{offset}");
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear, size, offset, .. } => (by_year(this_year(), 0, *size, *offset), BROWSE),
+        // Without the day: yesterday's page still shows until the server answers, offline too.
+        Read::AlbumList { kind: AlbumSort::NewReleases, size, offset, .. } => (format!("page:albums/{}/{size}/{offset}", AlbumSort::NewReleases.name()), BROWSE),
         Read::AlbumList { kind, size, offset, genre } => {
             let window = if *kind == AlbumSort::Random { UNTIL_REFRESH } else { BROWSE };
             (format!("page:albums/{}/{size}/{offset}{}", kind.api(), genre.as_ref().map(|g| format!("/{g}")).unwrap_or_default()), window)
@@ -187,6 +213,13 @@ pub(crate) fn kept_as(read: &Read) -> Option<(String, i64)> {
         Read::PlaylistList => ("page:playlists".into(), BROWSE),
         Read::PlaylistById { id } => (format!("page:playlist/{id}"), BROWSE),
         Read::StarredItems => ("page:starred".into(), BROWSE),
+        // A complete grid can apply a confirmed mark in place. Only short album
+        // shelves (page:albums/starred/) need to ask for a replacement row.
+        Read::StarredAlbums => ("page:starred/albums".into(), BROWSE),
+        // A shuffle seed changes on every opening. Never accumulate one page per seed.
+        Read::OverviewFavorites { sort: LibrarySort::Random, .. } | Read::OverviewArtists { sort: LibrarySort::Random, .. } => return None,
+        Read::OverviewArtists { sort, reversed, .. } => (format!("page:starred/artists/{}/{reversed}", sort.name()), BROWSE),
+        Read::OverviewFavorites { sort, reversed, .. } => (format!("page:starred/overview/{}/{reversed}", sort.name()), BROWSE),
         Read::GenreList => ("page:genres".into(), HOUR),
         Read::RadioList => ("page:radio".into(), HOUR),
         Read::LyricsBySong { song_id } => (format!("page:lyrics/{song_id}"), HOUR),
@@ -264,7 +297,24 @@ impl Client {
 
     /// A heart of `kind` moved, here or on another device: the pages it touches are stale, and the
     /// library list whose membership it changes settles ([`crate::Core::settle_list`]).
-    pub(crate) fn star_moved(&self, kind: Starrable) -> crate::Result<()> {
+    pub(crate) fn star_moved(&self, kind: Starrable, paired_mark: Option<(String, bool)>) -> crate::Result<()> {
+        // A paired library confirmed this exact change. Our marks already update the
+        // cached pages on display. A short shelf may need its next item.
+        if let Some((id, on)) = paired_mark {
+            let shown = self.core.stars.lock().get(kind, &id) == Some(on);
+            let known = match (kind, on) {
+                (Starrable::Playlist, _) => false,
+                (_, false) => true,
+                (Starrable::Song, true) => self.core.indexed_song(&id).is_some() || self.stored_song_of(&id).is_some(),
+                (Starrable::Album, true) => self.known_album(&id).is_some(),
+                (Starrable::Artist, true) => self.known_artist(&id).is_some(),
+            };
+            if shown && known {
+                self.core.stale_kept(if kind == Starrable::Artist { "page:starred/artists/" } else { "page:starred/overview/" });
+                if kind == Starrable::Album { self.core.stale_kept("page:albums/starred/"); }
+                return Ok(());
+            }
+        }
         for prefix in self.star_pages(kind) {
             self.core.cache_stale(prefix)?;
         }
@@ -282,6 +332,8 @@ impl Client {
             Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
             // A saved playlist is in the account's library list, as nothing else is.
             Starrable::Playlist => &["page:starred", "page:playlist/", "page:playlists"],
+            // Which albums are starred stays as it was.
+            Starrable::Song => &["page:starred", "page:album/", "page:artist/", "page:playlist/"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -299,15 +351,28 @@ impl Client {
         }
     }
 
+    /// Ends the random draws of an earlier session or an earlier local day, here and in each of the
+    /// profile's other sources, as Home is read: they show until the source answers with others. Only Home
+    /// does this, so a row's full view opened from it never draws albums the shelf does not show.
+    pub fn random_draws_renewed(&self) {
+        self.core.random_draws_renewed();
+        for (_, c) in self.core.others() {
+            c.core.random_draws_renewed();
+        }
+    }
+
     pub(crate) fn playlist_key(&self, id: &str) -> Option<String> {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
 
-    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window.
+    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window, and
+    /// on a Subsonic server one said not to be filled by rules holds the same songs at any age, a heart's
+    /// marks aside. One changed here is over ([`DRAW_OVER`]): read again even if its version stayed.
     pub(crate) async fn picker_page(&self, p: &Playlist) -> NetResult<Option<Page>> {
         let read = Read::PlaylistById { id: p.id.clone() };
         let Some(changed) = p.changed_ms else { return self.cached_or_fetched(read).await };
-        let stored = self.read_stored_within(read.clone(), DAY)?;
+        let window = if p.read_only == Some(false) && self.core.provider().subsonic_api() { UNTIL_REFRESH } else { DAY };
+        let stored = self.read_stored_within(read.clone(), window)?;
         if stored.fresh && matches!(&stored.page, Some(Page::PlaylistPage { v }) if v.playlist.changed_ms == Some(changed)) {
             return Ok(stored.page);
         }
@@ -318,8 +383,8 @@ impl Client {
 /// The page `read` makes of a source that has nothing for it.
 pub(crate) fn empty(read: &Read) -> NetResult<Page> {
     Ok(match read {
-        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } => Page::Albums { v: Vec::new() },
-        Read::ArtistIndex | Read::FolderIndex => Page::Artists { v: Vec::new() },
+        Read::AlbumList { .. } | Read::AlbumsByYear { .. } | Read::FavouriteAlbums { .. } | Read::StarredAlbums => Page::Albums { v: Vec::new() },
+        Read::ArtistIndex | Read::OverviewArtists { .. } | Read::FolderIndex => Page::Artists { v: Vec::new() },
         Read::AlbumById { .. } => Page::AlbumPage { v: AlbumDetail::new(Album::default(), Vec::new(), Vec::new()) },
         Read::ArtistById { .. } => Page::ArtistPage { v: ArtistDetail::new(Artist::default(), Vec::new(), Vec::new()) },
         Read::ArtistAbout { .. } | Read::SimilarArtists { .. } => Page::About { v: ArtistInfo::default() },
@@ -329,7 +394,7 @@ pub(crate) fn empty(read: &Read) -> NetResult<Page> {
         Read::SongById { .. } => Page::OneSong { v: None },
         Read::PlaylistList => Page::Playlists { v: Vec::new() },
         Read::PlaylistById { .. } => Page::PlaylistPage { v: PlaylistDetail::new(Playlist::default(), Vec::new()) },
-        Read::StarredItems => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
+        Read::StarredItems | Read::OverviewFavorites { .. } => Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), Vec::new()) },
         Read::GenreList => Page::Genres { v: Vec::<Genre>::new() },
         Read::RadioList => Page::Stations { v: Vec::<RadioStation>::new() },
         Read::LyricsBySong { .. } => Page::LyricsPage { v: crate::lyrics::build(Vec::new()) },
@@ -350,7 +415,7 @@ fn digest(bytes: &[u8]) -> u64 {
 }
 
 /// What tells two kept pages apart.
-fn page_digest(page: &Page) -> u64 {
+pub(crate) fn page_digest(page: &Page) -> u64 {
     digest(format!("{page:?}").as_bytes())
 }
 
@@ -394,12 +459,35 @@ fn merged(mut shown: Vec<FeedShelf>, fresh: Vec<FeedShelf>) -> Vec<FeedShelf> {
 
 /// The reads on their way to the source, by kept key ([`Client::turn`]).
 #[derive(Default)]
-pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<()>>>>);
+pub(crate) struct Asking(parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<futures_util::lock::Mutex<Asked>>>>);
+
+/// How the last read of a page's row of reads ended; those in the row waited for it.
+#[derive(Default)]
+pub(crate) enum Asked {
+    #[default]
+    Nothing,
+    /// It came, and is kept as of this revision of the kept pages.
+    Came(u64),
+    /// The source could not be reached.
+    Failed(crate::transport::NetError),
+}
 
 /// A read's turn to ask the source, and whether it waited for another read of its page.
 pub(crate) struct Turn {
-    _held: futures_util::lock::OwnedMutexGuard<()>,
+    held: futures_util::lock::OwnedMutexGuard<Asked>,
     pub(crate) waited: bool,
+}
+
+impl Turn {
+    /// How the read waited for ended.
+    pub(crate) fn heard(&self) -> &Asked {
+        if self.waited { &self.held } else { &Asked::Nothing }
+    }
+
+    /// Tells the reads waiting how this one ended.
+    pub(crate) fn tell(&mut self, asked: Asked) {
+        *self.held = asked;
+    }
 }
 
 /// A page kept in memory for the session, when it came and its digest.
@@ -408,6 +496,7 @@ pub(crate) struct Kept {
     pub(crate) page: Page,
     pub(crate) at: i64,
     digest: u64,
+    version: Option<u64>,
 }
 
 /// The songs, albums and artists `page` shows.
@@ -464,6 +553,9 @@ pub(crate) fn records(page: &mut Page) -> (Vec<&mut Song>, Vec<&mut Album>, Vec<
     (songs, albums, artists)
 }
 
+/// Set once this server listed a provider's item ([`crate::Core::adds_provider_items`]).
+const ADDS_PROVIDER_ITEMS: &str = "adds_provider_items";
+
 /// Whether `page` lists a provider item. Such answers change as provider songs get downloaded, so they
 /// are never fresh.
 fn lists_provider_items(page: &Page) -> bool {
@@ -494,10 +586,53 @@ impl Client {
             Page::Found { v } => (v.artists.as_slice(), v.albums.as_slice(), v.songs.as_slice()),
             _ => none,
         };
-        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) {
+        if (artists.iter().any(Artist::is_provider) || albums.iter().any(Album::is_provider) || songs.iter().any(Song::is_provider)) && !self.core.adds_provider_items() {
+            self.core.kv_put(ADDS_PROVIDER_ITEMS, "1");
+        }
+        // A local page was read from this very index. Writing it back can undo a
+        // change from a paired device between the SELECT and this point.
+        if !(artists.is_empty() && albums.is_empty() && songs.is_empty()) && !self.core.owns_local_files() {
             crate::db::index(&mut self.core.db.lock(), artists, albums, songs)?;
         }
         Ok(())
+    }
+
+    /// A complete paired list can also answer the grid and the All page.
+    /// Only the records shown on screen need to cross the bindings.
+    fn held_selection(&self, read: &Read) -> Option<Page> {
+        use crate::overview::{ranked, Rank, OVERVIEW_SHELF};
+        // A press may have shifted a shelf past the records present in this
+        // answer. The grid can overlay presses because it has every album.
+        if matches!(read, Read::OverviewFavorites { .. }) && *self.core.stars.lock() != Default::default() { return None }
+        let key = self.kept_key(read);
+        let held = self.core.kept.lock();
+        let full = held.get(if matches!(read, Read::OverviewArtists { .. }) { "page:artists" } else { "page:starred" })?;
+        if crate::db::now_ms() - full.at >= BROWSE || key.is_some_and(|(k, _)| held.get(&k).is_some_and(|p| p.at >= full.at)) {
+            return None;
+        }
+        if let Read::OverviewArtists { sort, reversed, seed } = read {
+            let page = full.page.clone();
+            drop(held);
+            let Page::Artists { v } = self.overlaid(&Read::ArtistIndex, page) else { return None };
+            return Some(crate::overview::artist_shelf(v, *sort, *reversed, *seed));
+        }
+        let Page::StarredPage { v } = &full.page else { return None };
+        match read {
+            Read::StarredAlbums => Some(Page::Albums { v: v.albums.clone() }),
+            Read::OverviewFavorites { sort: LibrarySort::Favorite, .. } => {
+                let songs = v.songs.iter().take(OVERVIEW_SHELF).cloned().collect();
+                let albums = v.albums.iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), albums, songs) })
+            }
+            Read::OverviewFavorites { sort, reversed, seed } => {
+                let order = ranked(v.songs.iter().collect(), *sort, *reversed, *seed, |s| Rank {
+                    name: std::borrow::Cow::Borrowed(&s.title), starred: true, ..Default::default()
+                });
+                let songs = order.into_iter().take(OVERVIEW_SHELF).cloned().collect();
+                Some(Page::StarredPage { v: Starred::new(Vec::new(), Vec::new(), songs) })
+            }
+            _ => None,
+        }
     }
 
     /// `page` as `read` shows it this session: the favourites with this session's marks laid over them.
@@ -505,16 +640,36 @@ impl Client {
     /// record has (a Home row YouTube lists without one).
     pub(crate) fn overlaid(&self, read: &Read, page: Page) -> Page {
         let mut page = match (read, page) {
+            // A shelf can lose a mark, but it says nothing about favorites outside it.
+            (Read::OverviewFavorites { .. }, Page::StarredPage { v }) => Page::StarredPage { v: self.core.stars.lock().overlay(v) },
             (_, Page::StarredPage { v }) => {
                 *self.core.listed.lock() = crate::stars::Ids::of(&v);
                 *self.core.artists_starred.lock() = v.artists.iter().filter_map(|a| Some((a.id.clone(), a.starred_at?))).collect();
                 Page::StarredPage { v: self.marked_favourites(self.core.with_favorites_here(v)) }
+            }
+            (Read::StarredAlbums, Page::Albums { v }) => {
+                self.core.listed.lock().replace_albums(&v);
+                Page::Albums { v: self.marked_albums(v) }
             }
             (Read::FavouriteAlbums { .. }, Page::Albums { v }) => Page::Albums { v: self.marked_albums(v) },
             // A plugin answers its whole library list at offset 0 (later offsets are empty), so what this
             // session starred is added there, once.
             (Read::AlbumList { offset: 0, genre: None, .. }, Page::Albums { v }) if self.lists_hold_favorites(Starrable::Album) => Page::Albums { v: self.marked_albums(v) },
             (Read::ArtistIndex, Page::Artists { v }) if self.lists_hold_favorites(Starrable::Artist) => Page::Artists { v: self.marked_artists(v) },
+            // Without the songs taken out here that the server still has, in the order made here.
+            (Read::PlaylistById { id }, Page::PlaylistPage { mut v }) if self.core.provider().subsonic_api() => {
+                if self.core.rows_edited(id, &mut v.songs, |s| &s.id) {
+                    v.playlist.song_count = Some(v.songs.len() as u32);
+                    v.playlist.duration = v.songs.iter().fold(0u32, |t, s| t.saturating_add(s.duration));
+                    let (filling, imported) = (v.filling, v.imported);
+                    v = crate::PlaylistDetail { filling, imported, ..crate::PlaylistDetail::new(v.playlist, v.songs) };
+                }
+                Page::PlaylistPage { v }
+            }
+            (Read::PlaylistSongs { id }, Page::Songs { mut v }) if self.core.provider().subsonic_api() => {
+                self.core.rows_edited(id, &mut v, |s| &s.id);
+                Page::Songs { v }
+            }
             (Read::PlaylistList, Page::Playlists { v }) if self.lists_hold_favorites(Starrable::Playlist) => Page::Playlists { v: self.marked_playlists(v) },
             (_, page) => page,
         };
@@ -549,7 +704,7 @@ impl Client {
     pub(crate) fn marked_favourites(&self, starred: Starred) -> Starred {
         let marks = self.core.stars.lock().clone();
         let starred = marks.overlay(starred);
-        let missing = marks.starred_ids(Starrable::Song).into_iter().filter(|id| !starred.songs.iter().any(|s| &s.id == *id));
+        let missing = marks.starred_beyond(Starrable::Song, starred.songs.iter().map(|s| &s.id)).into_iter();
         let mut songs: Vec<Song> =
             missing.filter_map(|id| self.stored_song_of(id).or_else(|| self.core.indexed_song(id))).map(|s| Song { starred: true, ..s }).collect();
         // Starred::new counts the library songs anew, as the overlay did.
@@ -569,7 +724,7 @@ impl Client {
 
     /// The playlists `marks` saved that `playlists` lacks and whose record is known, in front of them.
     fn with_marked_playlists(&self, marks: &crate::stars::Marks, playlists: Vec<Playlist>) -> Vec<Playlist> {
-        let missing = marks.starred_ids(Starrable::Playlist).into_iter().filter(|id| !playlists.iter().any(|p| &p.id == *id));
+        let missing = marks.starred_beyond(Starrable::Playlist, playlists.iter().map(|p| &p.id)).into_iter();
         let mut found: Vec<Playlist> = missing.filter_map(|id| self.known_playlist(id)).map(|p| Playlist { starred: Some(true), ..p }).collect();
         found.extend(playlists);
         found
@@ -597,7 +752,7 @@ impl Client {
 
     /// The albums `marks` starred that `albums` lacks and whose record is known, in front of them.
     fn with_marked_albums(&self, marks: &crate::stars::Marks, albums: Vec<Album>) -> Vec<Album> {
-        let missing = marks.starred_ids(Starrable::Album).into_iter().filter(|id| !albums.iter().any(|a| &a.id == *id));
+        let missing = marks.starred_beyond(Starrable::Album, albums.iter().map(|a| &a.id)).into_iter();
         let mut found: Vec<Album> = missing
             .filter_map(|id| self.known_album(id))
             .map(|a| Album { starred: true, ..a })
@@ -608,7 +763,7 @@ impl Client {
 
     /// The artists `marks` starred that `artists` lacks and whose record is known, in front of them.
     fn with_marked_artists(&self, marks: &crate::stars::Marks, artists: Vec<Artist>) -> Vec<Artist> {
-        let missing = marks.starred_ids(Starrable::Artist).into_iter().filter(|id| !artists.iter().any(|a| &a.id == *id));
+        let missing = marks.starred_beyond(Starrable::Artist, artists.iter().map(|a| &a.id)).into_iter();
         let mut found: Vec<Artist> = missing
             .filter_map(|id| self.known_artist(id))
             .map(|a| Artist { starred: true, ..a })
@@ -660,16 +815,29 @@ impl Client {
             match asking.get(&key).and_then(std::sync::Weak::upgrade) {
                 Some(lock) => lock,
                 None => {
-                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(()));
+                    let lock = std::sync::Arc::new(futures_util::lock::Mutex::new(Asked::Nothing));
                     asking.insert(key, std::sync::Arc::downgrade(&lock));
                     lock
                 }
             }
         };
         Some(match lock.clone().try_lock_owned() {
-            Some(held) => Turn { _held: held, waited: false },
-            None => Turn { _held: lock.lock_owned().await, waited: true },
+            Some(held) => Turn { held, waited: false },
+            None => Turn { held: lock.lock_owned().await, waited: true },
         })
+    }
+
+    /// Version and page must stay together. The old page can be evicted during a network read.
+    pub(crate) fn kept_version(&self, read: &Read) -> Option<u64> {
+        let (key, _) = self.kept_key(read)?;
+        self.core.kept.lock().get(&key)?.version
+    }
+
+    pub(crate) fn checked_page(&self, read: &Read, version: u64) -> Option<Page> {
+        let (key, _) = self.kept_key(read)?;
+        let pages = self.core.kept.lock();
+        let kept = pages.get(&key)?;
+        (kept.version == Some(version)).then(|| kept.page.clone())
     }
 
     /// The key `read`'s page is kept under, the source's scope included, and how long it is fresh.
@@ -701,13 +869,16 @@ impl Client {
         let mut failed = None;
         for list in &lists {
             let read = Read::PlaylistById { id: list.id.clone() };
-            let stored = self.read_stored(read.clone())?;
             let changed = list.changed_ms;
             let unchanged = changed.is_some() && then.get(&list.id) == Some(&changed);
-            if stored.page.is_some() && unchanged {
+            // Asked first: a sync finds nearly every playlist as it was, and reads none of their songs then. One
+            // the server fills by its rules can hold others all the same: read again once a day.
+            let good = |at: i64| list.read_only != Some(true) || crate::db::now_ms() - at < PLAYLISTS_EVERY_MS;
+            if unchanged && self.kept_at(&read)?.is_some_and(good) {
                 now.insert(list.id.clone(), changed);
                 continue;
             }
+            let stored = self.read_stored(read.clone())?;
             match self.read_fetch(read, stored.digest, None).await {
                 Ok(_) => {
                     now.insert(list.id.clone(), changed);
@@ -717,14 +888,30 @@ impl Client {
                 }
             }
         }
-        for id in then.keys().filter(|id| !lists.iter().any(|l| &l.id == *id)) {
+        let listed: std::collections::HashSet<&String> = lists.iter().map(|l| &l.id).collect();
+        for id in then.keys().filter(|id| !listed.contains(id)) {
             if let Some((key, _)) = self.kept_key(&Read::PlaylistById { id: id.clone() }) {
                 self.core.cache_drop(&key)?;
                 self.core.kept.lock().remove(&key);
             }
         }
         self.core.kv_put(INDEXED_CHANGED, &serde_json::to_string(&now).expect("plain data"));
+        // One that failed is tried again in an hour.
+        let done = if failed.is_none() { 0 } else { PLAYLISTS_EVERY_MS - 3_600_000 };
+        self.core.kv_put(PLAYLISTS_AT, &(crate::db::now_ms() - done).to_string());
         failed.map_or(Ok(()), Err)
+    }
+
+    /// [`Client::index_playlists`] where that was a day ago: playlists change while the library stays as it is,
+    /// and no sync then brings them.
+    pub(crate) async fn index_playlists_daily(&self) {
+        let at = self.core.kv_get(PLAYLISTS_AT).and_then(|t| t.parse::<i64>().ok());
+        if !self.core.index_synced() || at.is_some_and(|t| crate::db::now_ms() - t < PLAYLISTS_EVERY_MS) {
+            return;
+        }
+        if let Err(e) = self.index_playlists().await {
+            crate::alog::info(&format!("offline index: the playlists stay as kept: {e}"));
+        }
     }
 
     /// Playlist `id`'s page as kept, which [`Client::index_playlists`] keeps up to date for the offline
@@ -747,7 +934,7 @@ impl Client {
         if others.is_empty() {
             return self.read_now_own(read).await;
         }
-        self.read_now_merged(read, others, None::<fn(Page)>).await
+        self.read_now_merged(read, others, None::<(fn(Page), fn(Page))>).await
     }
 }
 
@@ -756,7 +943,7 @@ impl Client {
     /// comes, an item's page as the offline index holds it ([`Client::indexed_page`]).
     pub(crate) async fn read_now_own(&self, read: Read) -> NetResult<Page> {
         match self.read_now_parts(read.clone(), None).await {
-            Err(e) if e.outcome() == nori_net::transport::Outcome::Offline => self.indexed_page(&read)?.ok_or(e),
+            Err(e) if e.unserved() => self.indexed_page(&read)?.ok_or(e),
             answer => answer,
         }
     }
@@ -768,7 +955,7 @@ impl Client {
             None => provider.read(self, read.clone()).await?,
         };
         let page = match answer {
-            Some(Answer::Page(page)) => *page,
+            Some(Answer::Page(page) | Answer::Versioned(page, _)) => *page,
             Some(Answer::Raw(raw)) => provider.parse(self, &read, &raw)?,
             None => empty(&read)?,
         };
@@ -783,12 +970,67 @@ impl Client {
         if matches!(read, Read::HomeFeed) {
             return self.home_stored();
         }
+        if matches!(read, Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums) {
+            if let Some(page) = self.held_selection(&read) {
+                let digest = page_digest(&page);
+                return Ok(Stored { page: Some(self.overlaid(&read, page)), digest: Some(digest), fresh: true });
+            }
+        }
+        if let Some(page) = self.listed_by_index(&read)? {
+            return Ok(Stored { digest: Some(page_digest(&page)), page: Some(self.overlaid(&read, page)), fresh: true });
+        }
         self.stored(read, None)
     }
 
     /// [`Client::read_stored`] with a custom freshness window (for kept reads only).
     pub(crate) fn read_stored_within(&self, read: Read, fresh_ms: i64) -> NetResult<Stored> {
         self.stored(read, Some(fresh_ms))
+    }
+
+    /// The page kept for `read` when it was read within its window: to play from, also one that lists a
+    /// provider's items, which a screen asks for again each time it opens.
+    pub(crate) fn read_lately(&self, read: Read) -> NetResult<Option<Page>> {
+        let stored = self.read_stored(read.clone())?;
+        if stored.fresh || stored.page.is_none() {
+            return Ok(stored.page);
+        }
+        let Some((key, window)) = self.kept_key(&read) else { return Ok(None) };
+        let kept = self.core.kept.lock().get(&key).map(|k| k.at);
+        let at = match kept {
+            Some(at) => Some(at),
+            None => self.core.db.lock().prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?.query_row([&key], |r| r.get(0)).optional()?,
+        };
+        Ok(stored.page.filter(|_| at.is_some_and(|at| crate::db::now_ms() - at < window)))
+    }
+
+    /// When the page kept for `read`, in memory or on disk, was read, in Unix ms; its songs are not. None where none is.
+    fn kept_at(&self, read: &Read) -> NetResult<Option<i64>> {
+        let Some((k, _)) = self.kept_key(read) else { return Ok(None) };
+        if let Some(kept) = self.core.kept.lock().get(&k) {
+            return Ok(Some(kept.at));
+        }
+        let c = self.core.db.lock();
+        let mut st = c.prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?;
+        Ok(st.query_row([&k], |r| r.get(0)).optional()?)
+    }
+
+    /// Whether `read` lists favourites that a star on its way changes, here or in a source of the group,
+    /// with a page kept of each source: with the marks over it, that shows more than the server knows yet.
+    pub(crate) fn star_on_its_way(&self, read: &Read) -> NetResult<bool> {
+        if !matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+            return Ok(false);
+        }
+        let others = self.others_for(read);
+        let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
+        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+            return Ok(false);
+        }
+        for c in sources() {
+            if c.kept_at(read)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own
@@ -809,7 +1051,7 @@ impl Client {
                 (self.core.provider().parse(self, &read, &body).ok(), digest(&body), ts)
             }
         };
-        let fresh = page.as_ref().is_some_and(|p| !lists_provider_items(p)) && crate::db::now_ms() - at < window;
+        let fresh = page.as_ref().is_some_and(|p| !lists_provider_items(p)) && at != DRAW_OVER && crate::db::now_ms() - at < window;
         Ok(Stored { page: page.map(|p| self.overlaid(&read, p)), digest: Some(digest), fresh })
     }
 
@@ -887,11 +1129,29 @@ impl Client {
         let saved = serde_json::to_vec(&v);
         let page = Page::Feed { v };
         let kept = page_digest(&page);
-        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept });
+        self.core.kept.lock().insert(format!("{HOME}{scope}"), Kept { page: page.clone(), at: crate::db::now_ms(), digest: kept, version: None });
         if let Ok(body) = saved {
             self.core.cache_put(h.saved_key(), body)?;
         }
         Ok((changed || Some(kept) != digest).then_some(page))
+    }
+
+    /// Borrow an owned library's complete page only while selecting the requested
+    /// part. A continuation must not clone every other row or read the index again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn catalog_part<T>(&self, read: &Read, select: impl FnOnce(&Page, u64) -> T) -> NetResult<T> {
+        let (key, window) = self.kept_key(read).ok_or_else(|| crate::providers::nowhere("local index"))?;
+        let _turn = self.turn(read).await;
+        let fresh = |p: &&Kept| crate::db::now_ms() - p.at < window;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        let page = self.read_fetch(read.clone(), None, None).await?.ok_or_else(|| crate::providers::nowhere("local index"))?;
+        if let Some(kept) = self.core.kept.lock().get(&key).filter(fresh) {
+            return Ok(select(&kept.page, kept.digest));
+        }
+        // A concurrent write may have prevented this answer from being cached.
+        Ok(select(&page, page_digest(&page)))
     }
 
     /// The kept page while fresh, else the source's, kept; the stale one when it can't be reached.
@@ -914,6 +1174,9 @@ impl Client {
         }
         let Some((k, _)) = self.kept_key(&read) else { return self.read_now_own(read).await.map(Some) };
         let revision = self.core.cache_revision.load(std::sync::atomic::Ordering::Relaxed);
+        // The owner can undo a press and return exactly the last saved page.
+        // Compare this session's marks too, since the screen shows them over that page.
+        let marks = (stored_digest.is_some() && self.core.paired_files()).then(|| self.core.stars.lock().clone());
         let provider = self.core.provider();
         let folders = matches!(read, Read::FolderIndex);
         let answer = match parts {
@@ -941,17 +1204,24 @@ impl Client {
                 page
             }
             answer => {
-                let page = match answer {
-                    Some(Answer::Page(page)) => *page,
-                    _ => empty(&read)?,
+                let (page, version) = match answer {
+                    Some(Answer::Versioned(page, version)) => (*page, Some(version)),
+                    Some(Answer::Page(page)) => (*page, None),
+                    _ => (empty(&read)?, None),
                 };
-                self.index(&page, folders)?;
-                let digest = page_digest(&page);
-                if let Some(saved) = SavedPage::of(&read, &page) {
-                    self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
-                }
-                self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest }, revision);
-                (Some(digest) != stored_digest).then_some(page)
+                let digest = if let Some(known) = version.and_then(|v| self.core.confirm_kept(&k, v, revision)) {
+                    known
+                } else {
+                    self.index(&page, folders)?;
+                    let digest = page_digest(&page);
+                    if let Some(saved) = SavedPage::of(&read, &page) {
+                        self.core.save_checked(&k, Saved { digest, page: saved }, revision)?;
+                    }
+                    self.core.keep_checked(k, Kept { page: page.clone(), at: crate::db::now_ms(), digest, version }, revision);
+                    digest
+                };
+                let changed = Some(digest) != stored_digest || marks.is_some_and(|before| before != *self.core.stars.lock());
+                changed.then_some(page)
             }
         };
         Ok(page.map(|p| self.overlaid(&read, p)))
@@ -959,6 +1229,12 @@ impl Client {
 }
 
 impl crate::Core {
+    /// Whether this server lists a provider's items beside its library's (octo-fiesta): it answers an
+    /// album or an artist with more than the offline index knows.
+    pub(crate) fn adds_provider_items(&self) -> bool {
+        self.kv_get(ADDS_PROVIDER_ITEMS).is_some()
+    }
+
     /// Saves `saved` on disk for kept key `key`, unless a write since `revision` made it stale; the oldest
     /// saved pages beyond [`SAVED_PAGES`], and those older than [`SAVED_FOR`], go.
     fn save_checked(&self, key: &str, saved: Saved, revision: u64) -> crate::Result<()> {
@@ -973,12 +1249,68 @@ impl crate::Core {
         Ok(())
     }
 
+    /// A confirmed move or removal already tells the open page its new order. Only
+    /// apply it to the exact rows the user saw, preserving the original freshness window.
+    pub(crate) fn edit_kept_playlist(&self, key: &str, mut kept: Kept, row: nori_remote::wire::PlaylistRow, revision: u64) -> crate::Result<()> {
+        let Page::PlaylistPage { v } = &mut kept.page else { return Ok(()) };
+        let len = v.songs.len();
+        if v.filling || row.from as usize >= len || row.to.is_some_and(|n| n as usize >= len)
+            || nori_remote::wire::PlaylistRow::order(v.songs.iter().map(|s| s.id.as_str())) != row.order {
+            return Ok(());
+        }
+        let song = v.songs.remove(row.from as usize);
+        if let Some(to) = row.to { v.songs.insert(to as usize, song); }
+        *v = crate::providers::hosted::playlist_detail(v.playlist.clone(), std::mem::take(&mut v.songs));
+        let page = SavedPage::Playlist { playlist: v.playlist.clone(), songs: v.songs.clone() };
+        kept.digest = page_digest(&kept.page);
+        self.save_checked(key, Saved { digest: kept.digest, page }, revision)?;
+        self.keep_checked(key.into(), kept, revision);
+        Ok(())
+    }
+
+    /// Paired pages are kept in memory. An older copy on disk already counts as stale.
+    pub(crate) fn recheck_files(&self) {
+        if !self.paired_files() { return }
+        let mut pages = self.kept.lock();
+        if pages.is_empty() { return }
+        pages.values_mut().for_each(|p| p.at = 0);
+        self.cache_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Drops the provider pages saved on disk and Home's, which were the account's.
     pub(crate) fn saved_drop(&self) -> crate::Result<()> {
         self.cache_evict(SAVED.into())?;
         let mut home = self.home.lock();
         *home = None;
         self.cache_evict(HOME.into())
+    }
+
+    /// A matching version confirms the existing records. No need to index them all again.
+    fn confirm_kept(&self, key: &str, version: u64, revision: u64) -> Option<u64> {
+        let settling = self.settling(key);
+        let mut pages = self.kept.lock();
+        let kept = pages.get_mut(key).filter(|p| p.version == Some(version))?;
+        if !settling && revision == self.cache_revision.load(std::sync::atomic::Ordering::Relaxed) {
+            kept.at = crate::db::now_ms();
+        }
+        Some(kept.digest)
+    }
+
+    /// [`Client::random_draws_renewed`] for this source. A draw on its way is a new one, so unlike
+    /// [`crate::Core::cache_stale`] this leaves `cache_revision`, and the answer is kept.
+    fn random_draws_renewed(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = crate::db::now_ms();
+        if self.draws_renewed_ms.load(Relaxed) >= local_midnight(now, nori_library::library::local_offset_s(now / 1000)) {
+            return;
+        }
+        let prefix = format!("page:albums/{}/", AlbumSort::Random.api());
+        let c = self.db.lock();
+        if let Err(e) = c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", rusqlite::params![prefix, DRAW_OVER]) {
+            return crate::alog::info(&format!("the random albums stay as drawn: {e}"));
+        }
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(&prefix)).for_each(|(_, kept)| kept.at = DRAW_OVER);
+        self.draws_renewed_ms.store(now, Relaxed);
     }
 
     /// Keeps `kept` under `key` unless a write since `revision` made what it shows stale.
@@ -1003,6 +1335,28 @@ mod tests {
 
     const GENRES: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Rock","songCount":3}]}}}"#;
     const GENRES2: &str = r#"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":1}]}}}"#;
+
+    #[test]
+    fn finishing_a_local_read_cannot_undo_a_like_from_another_device() {
+        use crate::client::{Starrable, Write};
+        use crate::settings::{SavedServer, ServerKind};
+        let (c, _) = setup();
+        let dir = nori_testdir::TempDir::new("like-during-list");
+        std::fs::write(dir.join("one.flac"), nori_local::testing::flac(440., &["TITLE=One"], None)).unwrap();
+        let kinds = crate::providers::Kinds::builtin();
+        kinds.set_files(Arc::new(nori_local::Disk::folders()));
+        c.core.use_kinds(kinds);
+        c.core.configure_profile(SavedServer { id: c.core.id.clone(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() }).unwrap();
+        assert_eq!(block(c.sync_library()).unwrap().songs, 1);
+        let before = block(c.read_now(Read::Search { query: "One".into(), songs: 1, albums: 0, artists: 0 })).unwrap();
+        let Page::Found { v } = &before else { panic!("no catalog") };
+        let id = v.songs[0].id.clone();
+        block(c.write(Write::Star { kind: Starrable::Song, id: id.clone(), on: true })).unwrap();
+        // Another read had left the provider but had not yet reached Client::index.
+        c.index(&before, false).unwrap();
+        let Page::StarredPage { v } = block(c.read_now(Read::StarredItems)).unwrap() else { panic!("no favorites") };
+        assert_eq!(v.songs.iter().map(|s| &s.id).collect::<Vec<_>>(), [&id]);
+    }
 
     #[test]
     fn plugin_favorites_refresh_the_affected_library_list() {
@@ -1067,6 +1421,53 @@ mod tests {
     /// window, an hour, longer than any test runs.
     fn stored(c: &Client, read: Read) -> Stored {
         c.read_stored_within(read, DAY).unwrap()
+    }
+
+    #[test]
+    fn a_random_draws_day_is_the_local_one() {
+        // 01:30 UTC on day 10: 03:30 two hours ahead, 20:30 on day 9 five hours behind.
+        let now = 10 * DAY + 90 * MINUTE;
+        assert_eq!(local_midnight(now, 2 * 3600), 10 * DAY - 2 * HOUR);
+        assert_eq!(local_midnight(now, -5 * 3600), 9 * DAY + 5 * HOUR);
+    }
+
+    /// A write that makes every album list stale neither ends the draw shown nor revives one that is over.
+    #[test]
+    fn a_write_leaves_random_draws_as_they_are() {
+        let (c, fake) = setup();
+        let random = Read::AlbumList { kind: AlbumSort::Random, size: 20, offset: 0, genre: None };
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a","name":"A"}]}}}"#);
+        c.random_draws_renewed();
+        block(c.read_fetch(random.clone(), None, None)).unwrap();
+        c.core.cache_stale("page:albums/").unwrap();
+        c.random_draws_renewed();
+        assert!(c.read_stored(random.clone()).unwrap().fresh);
+        c.core.draws_renewed_ms.fetch_sub(DAY, std::sync::atomic::Ordering::Relaxed);
+        c.random_draws_renewed();
+        c.core.cache_stale("page:albums/").unwrap();
+        let over = c.read_stored(random).unwrap();
+        assert!(over.page.is_some() && !over.fresh);
+    }
+
+    /// A heart marks every page it may show on, most of them stale since an earlier one: those rows are not updated again.
+    #[test]
+    fn pages_already_stale_are_not_written_again() {
+        let (c, _) = setup();
+        for key in ["page:album/a", "page:album/b", "page:album/over"] {
+            c.core.cache_put(key.into(), b"{}".to_vec()).unwrap();
+        }
+        c.core.cache_over("page:album/over").unwrap();
+        let writes = || c.core.db.lock().total_changes();
+        let ts = |key: &str| c.core.db.lock().query_row("SELECT ts FROM cache WHERE key = ?1", [key], |r| r.get::<_, i64>(0)).unwrap();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
+        let before = writes();
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(writes() - before, 0, "nothing written again");
+        c.core.cache_put("page:album/b".into(), b"{}".to_vec()).unwrap();
+        assert!(ts("page:album/b") > 0);
+        c.core.cache_stale("page:album/").unwrap();
+        assert_eq!(["page:album/a", "page:album/b", "page:album/over"].map(ts), [0, 0, DRAW_OVER]);
     }
 
     #[test]
@@ -1184,6 +1585,10 @@ mod tests {
         let after = this_year();
         let asked_for = |year: i32| fake.asked()[1].ends_with(&format!("&type=byYear&fromYear={year}&toYear=0&size=50&offset=0&musicFolderId=7"));
         assert!(asked_for(before) || asked_for(after), "the year as the request was made: {}", fake.asked()[1]);
+
+        // One page of new releases is kept, not one a day: the last stands past midnight, offline too.
+        let (key, _) = kept_as(&Read::AlbumList { kind: crate::browse::AlbumSort::NewReleases, size: 20, offset: 0, genre: None }).unwrap();
+        assert_eq!(key, "page:albums/newReleases/20/0");
 
         // A page of every song, as a profile without the offline index lists them.
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s9","title":"t"}]}}}"#);

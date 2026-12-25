@@ -10,6 +10,8 @@
 //! - Workers only read what is kept and decode. A cover to fetch goes to a fetch thread of its own (up
 //!   to [`Config::fetches`] at once), then back to a worker: a server that makes each size on demand
 //!   never keeps a kept cover waiting.
+//! - A tile drawn from a large picture of this device's own (a folder's, a song's) is kept as a small
+//!   lossless copy ([`COPY_FROM_PIXELS`]), so the original is read and decoded once per drawn size.
 //! - Workers exit and free their buffers when the loader rests: after [`Config::idle`] with no work,
 //!   when hidden ([`Loader::show`]) or on low memory ([`Loader::trim`]). While hidden no worker waits.
 //!
@@ -22,6 +24,7 @@ use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -48,6 +51,7 @@ use crate::scale::Alpha;
 pub struct Config {
     /// Disk cache directory; None disables the disk cache.
     pub dir: Option<PathBuf>,
+    /// Most bytes of fetched covers on disk; copies of local ones take up to a quarter more.
     pub disk_bytes: u64,
     /// Where the covers of downloads are kept ([`Loader::keep`]); None keeps none.
     pub kept_dir: Option<PathBuf>,
@@ -100,6 +104,34 @@ pub enum Error {
     NoThread,
 }
 
+impl Error {
+    /// How long the cover is not asked for again; None for a failure that says nothing of it. Not there, or
+    /// too large, is the cover's own. A server too busy or down behind its proxy, and a page in the picture's
+    /// place (a captive portal's), pass: those are kept only from being asked for with every frame.
+    fn rests(&self) -> Option<Duration> {
+        match self {
+            Error::Status(404 | 410) | Error::Decode(decode::Error::TooLarge) => Some(FAILURE_REST),
+            Error::Status(_) | Error::Decode(decode::Error::Unknown) => Some(PASSING_REST),
+            _ => None,
+        }
+    }
+
+    /// Nothing answers where the server is: every other cover fails alike.
+    fn unreached(&self) -> bool {
+        use FailureKind::{Connect, Metered, NoRoute, ProxyNoRoute, ProxyUnreachable, UnknownHost};
+        matches!(self, Error::Transport { kind: Metered | UnknownHost | Connect | NoRoute | ProxyUnreachable | ProxyNoRoute, .. })
+    }
+
+    /// The server did not get to this one: it may be down, or slow with this cover alone.
+    fn unserved(&self) -> bool {
+        match self {
+            Error::Transport { kind, .. } => *kind != FailureKind::Other,
+            Error::Status(status) => *status >= 500 || matches!(status, 408 | 429),
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -134,6 +166,14 @@ pub trait Paint: Send + Sync + 'static {
     /// Size in bytes, for the memory cache.
     fn bytes(picture: &Self::Picture) -> usize;
 
+    /// Whether [`Paint::copy`] makes copies.
+    const COPIES: bool = false;
+
+    /// A file that paints to exactly `picture` at its size; None where there is none.
+    fn copy(&self, _picture: &Self::Picture) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Frees per-cover scratch when the loader rests. Called outside the loader lock, possibly while
     /// other covers are painted.
     fn rest(&self) {}
@@ -157,6 +197,13 @@ impl Paint for Rgba {
 
     fn bytes(picture: &Arc<Image>) -> usize {
         picture.pixels.len()
+    }
+
+    const COPIES: bool = true;
+
+    /// Straight alpha only: a premultiplied picture would be premultiplied again.
+    fn copy(&self, picture: &Arc<Image>) -> Option<Vec<u8>> {
+        (self.0 == Alpha::Straight).then(|| exact_png(picture)).flatten()
     }
 }
 
@@ -188,6 +235,8 @@ const IDLE: Duration = Duration::from_secs(20);
 
 /// How long a cover the server answered without a picture is answered from memory.
 const FAILURE_REST: Duration = Duration::from_secs(600);
+/// The rest after one that may pass by itself ([`Error::rests`]).
+const PASSING_REST: Duration = Duration::from_secs(10);
 
 /// Room for the provider covers of a few screens of lists.
 const PROVIDER_FILES_BYTES: u64 = 4 << 20;
@@ -275,17 +324,36 @@ impl<P> Jobs<P> {
     }
 }
 
+/// Pixels a local picture has at least for the tiles drawn from it to be kept as copies: a smaller one is
+/// decoded about as fast as its copy.
+const COPY_FROM_PIXELS: usize = 1_000_000;
+/// And how many times the pixels drawn.
+const COPY_FROM_TIMES: usize = 8;
+/// Longest side of a tile kept as a copy: one larger is a page's single picture, and a big file.
+const COPY_SIDE: u32 = 512;
+/// The copies' folder, in the cache's. Their limit is their own (this part of [`Config::disk_bytes`]), so a
+/// large local library never pushes out covers that would have to be fetched again.
+const COPIES_DIR: &str = "local";
+const COPIES_SHARE: u64 = 4;
+
+/// Covers unserved in a row before the server is taken to be away ([`Loader::keep_only`]).
+const UNSERVED_MOST: usize = 8;
+
 struct Inner<P: Paint> {
     net: Arc<CoverNet>,
     dir: Option<PathBuf>,
     disk_bytes: u64,
     /// Opened lazily, off the requesting thread.
     disk: OnceLock<Option<DiskCache>>,
+    /// The copies of tiles drawn from this device's own pictures ([`Inner::copy_key`]), opened as `disk` is.
+    copies: OnceLock<Option<DiskCache>>,
     kept: Option<KeptCovers>,
     memory: MemoryCache<P::Picture>,
     /// Provider covers' files, which never reach the disk: the page a list's tile opens measures the
     /// picture the tile just drew without asking the provider again.
     provider_files: Mutex<Lru<Key, Arc<[u8]>>>,
+    /// Where in the covers missing the next [`Loader::keep_only`] begins.
+    kept_from: AtomicUsize,
     /// Covers the server answered without a picture, and when; unreachable servers are not kept.
     failures: Mutex<HashMap<Key, (Instant, Error)>>,
     jobs: Mutex<Jobs<P::Picture>>,
@@ -396,9 +464,11 @@ impl<P: Paint> Loader<P> {
             dir: config.dir,
             disk_bytes: config.disk_bytes,
             disk: OnceLock::new(),
+            copies: OnceLock::new(),
             kept: config.kept_dir.map(KeptCovers::new),
             memory: MemoryCache::new(config.memory_bytes),
             provider_files: Mutex::new(Lru::default()),
+            kept_from: AtomicUsize::new(0),
             failures: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Jobs::default()),
             work: WorkSignal::new(),
@@ -545,17 +615,49 @@ impl<P: Paint> Loader<P> {
     pub fn keep_only(&self, owner: &str, urls: &[String]) {
         let Some(kept) = &self.inner.kept else { return };
         kept.keep_only(owner, &urls.iter().map(|u| self.key(u)).collect());
-        let failed: Vec<Error> = urls.iter().filter_map(|url| self.keep(kept, owner, url).err()).collect();
+        let missing: Vec<&String> = urls.iter().filter(|url| !is_provider_cover(url) && nori_core::local::cover_path(url).is_none() && !kept.contains(owner, self.key(url))).collect();
+        if missing.is_empty() {
+            return;
+        }
+        // As many at once as a screen of covers. Once the server is away the rest are left for the next pass,
+        // rather than have each wait out its connecting; a cover it can't make alone is passed over.
+        let (next, away, failing) = (AtomicUsize::new(0), AtomicBool::new(false), AtomicUsize::new(0));
+        let failed: Mutex<Vec<Error>> = Mutex::new(Vec::new());
+        // Those it stopped at are not the next pass's first again.
+        let from = self.inner.kept_from.load(Ordering::Relaxed);
+        let work = || {
+            while !away.load(Ordering::Relaxed) {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                if at >= missing.len() {
+                    return;
+                }
+                let Err(e) = self.keep(kept, owner, missing[(from + at) % missing.len()]) else {
+                    failing.store(0, Ordering::Relaxed);
+                    continue;
+                };
+                let in_a_row = if e.unserved() { failing.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                if e.unreached() || in_a_row >= UNSERVED_MOST {
+                    away.store(true, Ordering::Relaxed);
+                    self.inner.kept_from.store(from + at + 1, Ordering::Relaxed);
+                }
+                failed.lock().push(e);
+            }
+        };
+        thread::scope(|s| {
+            for _ in 1..self.inner.fetches.min(missing.len()) {
+                let _ = thread::Builder::new().name("nori-covers-keep".into()).spawn_scoped(s, work);
+            }
+            work();
+        });
+        let failed = failed.into_inner();
         if let Some(e) = failed.last() {
-            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e})", failed.len(), urls.len()));
+            let rest = if away.load(Ordering::Relaxed) { ", the rest left for later" } else { "" };
+            nori_core::alog::info(&format!("covers: {} of {} download covers not kept ({e}){rest}", failed.len(), missing.len()));
         }
     }
 
     fn keep(&self, kept: &KeptCovers, owner: &str, url: &str) -> Result<(), Error> {
         let key = self.key(url);
-        if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || kept.contains(owner, key) {
-            return Ok(());
-        }
         let mut bytes = Vec::new();
         self.read(url, &mut bytes)?;
         if decode::format(&bytes).is_none() {
@@ -607,6 +709,16 @@ impl<P: Paint> Loader<P> {
     /// The disk cache, opening it (reads the directory) if no worker has.
     pub fn disk(&self) -> Option<&DiskCache> {
         self.inner.disk()
+    }
+
+    /// Bytes the covers take on disk, those of downloads aside. Opens the caches as [`Loader::disk`] does.
+    pub fn disk_bytes(&self) -> u64 {
+        self.inner.disk().into_iter().chain(self.inner.copies()).map(DiskCache::bytes).sum()
+    }
+
+    /// Deletes every cover [`Loader::disk_bytes`] counts.
+    pub fn clear_disk(&self) {
+        self.inner.disk().into_iter().chain(self.inner.copies()).for_each(DiskCache::clear);
     }
 }
 
@@ -664,6 +776,34 @@ fn block_on<F: Future>(f: F, waker: &Waker) -> F::Output {
 struct Worker {
     decoder: Decoder,
     bytes: Vec<u8>,
+    /// What to keep a copy of the picture just decoded under, once it is delivered.
+    copy: Option<Key>,
+}
+
+/// `image` as a PNG that decodes to the same pixels, without its alpha where all of it is opaque.
+fn exact_png(image: &Image) -> Option<Vec<u8>> {
+    let pixels = image.pixels.as_chunks::<4>().0;
+    let opaque: Option<Vec<u8>> = pixels.iter().all(|p| p[3] == 255).then(|| pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect());
+    let mut out = Vec::new();
+    let mut png = png::Encoder::new(&mut out, image.width, image.height);
+    png.set_color(if opaque.is_some() { png::ColorType::Rgb } else { png::ColorType::Rgba });
+    png.set_compression(png::Compression::Fast);
+    png.write_header().ok()?.write_image_data(opaque.as_deref().unwrap_or(&image.pixels)).ok()?;
+    Some(out)
+}
+
+/// When the file was last changed in any way, which a rewrite keeping its length and time still moves.
+fn changed(meta: &std::fs::Metadata) -> (i64, i64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (0, 0)
+    }
 }
 
 /// A worker's place in the counts (of its `generation`), and whether it is on its way back to the queue
@@ -719,6 +859,39 @@ impl<P: Paint> Inner<P> {
         self.disk.get_or_init(|| self.dir.as_ref().and_then(|d| DiskCache::open(d, self.disk_bytes).ok())).as_ref()
     }
 
+    fn copies(&self) -> Option<&DiskCache> {
+        let open = || DiskCache::open(self.dir.as_ref()?.join(COPIES_DIR), self.disk_bytes / COPIES_SHARE).ok();
+        self.copies.get_or_init(|| P::COPIES.then(open).flatten()).as_ref()
+    }
+
+    /// What the tile `size` drawn from the local picture at `url` is kept under: another once the file is
+    /// changed or replaced. None for a cover that is not local, a size not kept and a file out of reach.
+    fn copy_key(&self, url: &str, size: &Sized) -> Option<Key> {
+        let path = nori_core::local::cover_path(url)?;
+        if !P::COPIES || !(1..=COPY_SIDE).contains(&size.width) || !(1..=COPY_SIDE).contains(&size.height) {
+            return None;
+        }
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?;
+        Some(Key::of_address(&format!("{path}\0{} {modified:?} {:?} {}x{}", meta.len(), changed(&meta), size.width, size.height)))
+    }
+
+    /// The tile kept under `copy`; None where there is none or it is damaged (it is then deleted).
+    fn copied(&self, copy: Key, key: &Sized, w: &mut Worker) -> Option<P::Picture> {
+        let copies = self.copies().filter(|c| c.read(copy, &mut w.bytes))?;
+        let Ok(picture) = self.paint.paint(&mut w.decoder, &w.bytes, key.width, key.height) else {
+            copies.remove(copy);
+            return None;
+        };
+        self.memory.put(*key, picture.clone(), P::bytes(&picture));
+        Some(picture)
+    }
+
+    /// Whether a tile drawn from the picture `file` is worth a copy.
+    fn worth_a_copy(file: &[u8], size: &Sized) -> bool {
+        header(file).is_ok_and(|h| h.width * h.height >= COPY_FROM_PIXELS.max(size.width as usize * size.height as usize * COPY_FROM_TIMES))
+    }
+
     /// What failures are remembered by.
     #[cfg(not(test))]
     fn now(&self) -> Instant {
@@ -747,7 +920,7 @@ impl<P: Paint> Inner<P> {
     fn failed(&self, key: Key) -> Option<Error> {
         let mut failures = self.failures.lock();
         let (at, e) = failures.get(&key)?;
-        if self.now().duration_since(*at) < FAILURE_REST {
+        if self.now().duration_since(*at) < e.rests()? {
             return Some(e.clone());
         }
         failures.remove(&key);
@@ -897,16 +1070,23 @@ impl<P: Paint> Inner<P> {
                     Err(Error::Panicked(panic_message(&*p)))
                 }
             };
+            let copy = w.copy.take().zip(result.as_ref().ok().cloned());
             self.jobs.lock().returning += 1;
             leaving.returning = true;
             self.deliver(job, result);
+            // After the picture is shown. One that can't be written is only drawn from its original again.
+            if let Some((key, picture)) = copy {
+                if let (Some(copies), Some(file)) = (self.copies(), self.paint.copy(&picture)) {
+                    let _ = copies.put(key, &file);
+                }
+            }
         }
     }
 
     /// Ends flight `job` with `result`, called back to each of its waiters; a failure the server gave is
     /// remembered.
     fn deliver(&self, job: Job, result: Result<P::Picture, Error>) {
-        if let Err(e @ (Error::Status(_) | Error::Decode(decode::Error::Unknown | decode::Error::TooLarge))) = &result {
+        if let Some(e) = result.as_ref().err().filter(|e| e.rests().is_some()) {
             self.failures.lock().insert(job.key(), (self.now(), e.clone()));
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();
@@ -1029,11 +1209,21 @@ impl<P: Paint> Inner<P> {
         self.jobs.lock().flights.remove(&Job::Disk(key));
     }
 
-    /// Reads the kept file and decodes it; a file not kept is handed to a fetch thread for a
-    /// [`Job::Picture`] (None: the flight goes on there) and is [`Error::NotKept`] for a [`Job::Kept`].
+    /// Reads the kept file (a local picture's tile from its copy) and decodes it; a file not kept is handed
+    /// to a fetch thread for a [`Job::Picture`] (None: the flight goes on there) and is
+    /// [`Error::NotKept`] for a [`Job::Kept`].
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
+        // Named before the original is read: one changed meanwhile leaves a copy that is never asked for.
+        let copy = self.copy_key(&url, key);
+        if let Some(picture) = copy.and_then(|c| self.copied(c, key, w)) {
+            return Some(Ok(picture));
+        }
         match self.bytes(key.key, &url, &mut w.bytes, None) {
-            Ok(()) => self.decode(job, key, w),
+            Ok(()) => {
+                let drawn = self.decode(job, key, w);
+                w.copy = copy.filter(|_| matches!(drawn, Some(Ok(_))) && Self::worth_a_copy(&w.bytes, key));
+                drawn
+            }
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
             Err(e) => Some(Err(e)),
         }
@@ -1077,9 +1267,17 @@ impl<P: Paint> Inner<P> {
     /// Reads the cover file into `out` from disk (provider covers: memory), or, with a waker to fetch on,
     /// fetches it and keeps it; without, a file not kept is [`Error::NotKept`].
     fn bytes(&self, key: Key, url: &str, out: &mut Vec<u8>, fetch: Option<&Waker>) -> Result<(), Error> {
-        // A cover on this device is read where it is, never kept again.
+        // A cover on this device is read where it is; its file is never kept again.
         if let Some(path) = nori_core::local::cover_path(url) {
             *out = nori_core::local::cover_bytes(path).map_err(|e| Error::Transport { kind: FailureKind::Other, detail: Some(e.to_string()) })?;
+            return Ok(());
+        }
+        if let Some(tile) = nori_core::radio::station_tile(url) {
+            // Kept as a fetched one is: the system's media controls take a file.
+            if let Some(d) = self.disk().filter(|d| !d.contains(key)) {
+                let _ = d.put(key, &tile);
+            }
+            *out = tile;
             return Ok(());
         }
         let provider = is_provider_cover(url);

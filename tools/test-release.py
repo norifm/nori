@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -165,10 +166,22 @@ class Release(unittest.TestCase):
         self.environment = dict(os.environ, ANDROID_HOME=str(self.root / "sdk"))
         self.environment.pop("NORI_RELEASE_WORKSPACE", None)
 
-    def stage(self, hosts=False):
+    def stage(self, hosts=False, iphone=False):
         return subprocess.run(["bash", str(self.root / "tools/release.sh"), "--build", "--from", str(self.output),
-                               "--no-ipod", *([] if hosts else ["--no-hosts"])],
+                               *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
+
+    def test_stage_iphone_ipa_and_altstore_source(self):
+        ipa = self.output / f"nori-iphone-{VERSION}.ipa"
+        source = self.output / "altstore.json"
+        ipa.write_bytes(b"the worker's iPhone IPA")
+        source.write_text('{"name":"nori"}\n')
+        result = self.stage(iphone=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sums = dict(line.split("  ")[::-1] for line in (self.output / "SHA256SUMS").read_text().strip().splitlines())
+        self.assertEqual(sums[ipa.name], hashlib.sha256(ipa.read_bytes()).hexdigest())
+        self.assertEqual(sums["altstore.json"], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertIn(ipa.name, (self.output / "RELEASE.txt").read_text())
 
     def test_stage_worker_artifacts_without_building(self):
         result = self.stage()
@@ -255,7 +268,7 @@ esac
         out = self.root.parent / "artifacts"
         out.mkdir(exist_ok=True)
         (out / f"nori-music-{version}-arm64-v8a.apk").write_bytes(b"fixture")
-        return self.release("--publish", "--from", str(out), "--no-ipod", "--no-hosts", "--abi", "arm64-v8a")
+        return self.release("--publish", "--from", str(out), "--no-iphone", "--no-hosts", "--abi", "arm64-v8a")
 
     def test_stable_release_pins_flatpak_in_the_archive_even_if_master_moves(self):
         version = "99.0.0"
@@ -523,6 +536,21 @@ class FlatpakPackaging(unittest.TestCase):
             self.assertIn(f"tag: v2.0.0\n    commit: {commit}", manifest.read_text())
             self.assertIn("/v2.0.0/docs/screenshots/desktop-now-playing.png", metainfo.read_text())
 
+    def test_flatpak_skia_source_follows_cargo_lock(self):
+        manifest = self.flatpak["MANIFEST"].read_text()
+        self.flatpak["check_skia_tag"](manifest, ROOT / "Cargo.lock")
+        with self.assertRaisesRegex(ValueError, "m1.2"):
+            self.flatpak["check_skia_tag"](re.sub(r"tag: m\d+\.\d+", "tag: m1.2", manifest), ROOT / "Cargo.lock")
+
+    def test_local_manifest_builds_the_checkout(self):
+        for pin in (None, "a" * 40):
+            manifest = self.flatpak["release_manifest"](self.flatpak["MANIFEST"].read_text(), "v2.0.0", pin)
+            local = self.flatpak["local_manifest"](manifest, Path("/checkout"), Path("/checkout/sources.json"))
+            self.assertNotIn("norifm/nori.git", local)
+            self.assertNotIn("v2.0.0", local)
+            self.assertIn("path: /checkout\n", local)
+            self.assertIn("- /checkout/sources.json\n", local)
+
     def test_app_id_and_generated_files_stay_in_sync(self):
         app_id = self.flatpak["APP_ID"]
         self.assertIn(f'const APP_ID: &str = "{app_id}";', (ROOT / "crates/desktop/src/main.rs").read_text())
@@ -557,6 +585,16 @@ class FdroidNotes(unittest.TestCase):
             self.assertIn("number 4\n", text)
             self.assertNotIn("number 7", text)
             self.assertNotIn("#", text)
+
+    def test_recipe_builds_the_named_release(self):
+        text = self.fdroid["recipe"](self.fdroid["RECIPE"].read_text(), "2.1.3", "a" * 40)
+        self.assertEqual(re.findall(r"versionName: (\S+)\n +versionCode: (\S+)\n +commit: (\S+)", text),
+                         [("2.1.3", f"2010399{place}", "a" * 40) for place in (1, 2, 3)])
+        self.assertTrue(text.endswith("CurrentVersion: 2.1.3\nCurrentVersionCode: 20103993\n"))
+        self.assertFalse(text.startswith("#"))
+        app = self.fdroid["RECIPE"].stem
+        self.assertIn(f'variant.applicationId.set("{app}")', (ROOT / "android/app/build.gradle.kts").read_text())
+        self.assertEqual((ROOT / "android/app/src/fdroid/res/xml/shortcuts.xml").read_text().count(f'"{app}"'), 3)
 
     def test_repo_notes_match_the_changelog(self):
         self.assertTrue(self.fdroid["sync"](ROOT / "CHANGELOG.md", self.fdroid["CHANGELOGS"], check=True))
@@ -616,7 +654,6 @@ class NixPackaging(unittest.TestCase):
         errors = self.nix["check_sources"](
             ROOT / "Cargo.lock",
             ROOT / "packaging/nix/sources.json",
-            ROOT / "packaging/flatpak/com.norifm.nori.yml",
         ) + self.nix["check_nix_files"](ROOT)
         self.assertEqual(errors, [])
 
@@ -636,10 +673,18 @@ class MacosWidgetPackaging(unittest.TestCase):
             self.assertEqual(app["widget_arch"](x64), "x86_64")
 
     def test_widget_builder_finds_bundled_fonts_and_icons(self):
+        import plistlib
         builder = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
         self.assertTrue((builder["FONTS_DIR"] / "literata.ttf").is_file())
         self.assertTrue((builder["FONTS_DIR"] / "inter.ttf").is_file())
-        self.assertTrue((builder["ROOT"] / "ios/Sources/Iconoir.swift").is_file())
+        self.assertTrue((builder["ROOT"] / "iphone/Shared/Iconoir.swift").is_file())
+        self.assertTrue(builder["HOST_SRC"].is_file())
+        self.assertTrue(builder["ICON_SRC"].is_file())
+        host_plist = plistlib.loads((builder["HOST_DIR"] / "Info.plist").read_bytes())
+        self.assertIs(host_plist.get("LSBackgroundOnly"), True)
+        self.assertEqual(host_plist.get("CFBundleIdentifier"), "dev.nori.desktop.widget-host")
+        schemes = [s for item in host_plist.get("CFBundleURLTypes", []) for s in item.get("CFBundleURLSchemes", [])]
+        self.assertIn("nori-widget", schemes)
 
 
 if __name__ == "__main__":

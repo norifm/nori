@@ -11,6 +11,37 @@ use crate::lengths::{LogicalPoint, LogicalRect, LogicalSize};
 pub enum Placement {
     /// Request a fixed position
     Fixed(LogicalRect),
+    /// A tooltip of `size` for the item at `anchor`, clear of the pointer resting on it at `pointer_y`
+    Tooltip {
+        /// The item it tells about
+        anchor: LogicalRect,
+        /// How far down the window the pointer is
+        pointer_y: crate::Coord,
+        /// Its own size
+        size: LogicalSize,
+    },
+}
+
+/// Between a tooltip and its item.
+const TOOLTIP_GAP: crate::Coord = 8 as crate::Coord;
+/// How far a cursor reaches below its tip, on the platforms' usual sizes.
+const CURSOR_REACH: crate::Coord = 26 as crate::Coord;
+
+/// Under the item and the cursor, centered on the item; over the item where the clip region has no room under it.
+fn tooltip_rect(
+    anchor: LogicalRect,
+    pointer_y: crate::Coord,
+    size: LogicalSize,
+    clip_region: &Option<LogicalRect>,
+) -> LogicalRect {
+    let x = anchor.origin.x + (anchor.size.width - size.width) / (2 as crate::Coord);
+    let below = crate::Coord::max(anchor.max_y() + TOOLTIP_GAP, pointer_y + CURSOR_REACH);
+    let above = anchor.origin.y - TOOLTIP_GAP - size.height;
+    let y = match clip_region {
+        Some(clip) if below + size.height > clip.max_y() && above >= clip.origin.y => above,
+        _ => below,
+    };
+    LogicalRect::new(LogicalPoint::new(x, y), size)
 }
 
 /// Find a placement for the `Popup`, using the provided `Placement`.
@@ -18,6 +49,10 @@ pub enum Placement {
 /// The `clip_region` typically is the window or the screen the window is on.
 pub fn place_popup(placement: Placement, clip_region: &Option<LogicalRect>) -> LogicalRect {
     match placement {
+        Placement::Tooltip { anchor, pointer_y, size } => {
+            let rect = tooltip_rect(anchor, pointer_y, size, clip_region);
+            place_popup(Placement::Fixed(rect), clip_region)
+        }
         Placement::Fixed(rect) => {
             let clip = clip_region.unwrap_or(rect);
             if clip.contains_rect(&rect) {
@@ -55,6 +90,21 @@ fn fixed_placement(input: LogicalRect, expected: LogicalRect, clip: Option<Logic
         clip.contains_rect(&result);
     }
     assert_eq!(result, expected);
+}
+
+#[test]
+fn test_place_popup_tooltip() {
+    let clip = Some(r(0, 0, 800, 600));
+    let place = |anchor, pointer_y| {
+        let size = LogicalSize::new(100., 30.);
+        place_popup(Placement::Tooltip { anchor, pointer_y, size }, &clip)
+    };
+    // Under the item, further down where the cursor would reach it.
+    assert_eq!(place(r(300, 100, 40, 40), 110.), r(270, 148, 100, 30));
+    assert_eq!(place(r(300, 100, 40, 40), 138.), r(270, 164, 100, 30));
+    // Over it at the window's end, and inside the window's sides.
+    assert_eq!(place(r(300, 550, 40, 40), 570.), r(270, 512, 100, 30));
+    assert_eq!(place(r(780, 100, 20, 20), 110.), r(700, 136, 100, 30));
 }
 
 #[test]

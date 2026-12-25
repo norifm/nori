@@ -13,7 +13,6 @@ const HEAD: usize = 32;
 /// Channels of the layers over time.
 const WIDTH: usize = 320;
 const KERNELS: [usize; 6] = [7, 11, 15, 15, 23, 31];
-const WEIGHTS: &[u8; 9_593_264] = include_bytes!("../../../models/tracker.weights");
 
 // The exporter writes the layers in the order they run.
 struct Weights(&'static [u8]);
@@ -142,7 +141,7 @@ fn gelu(values: &mut [f32]) {
     let (blocks, tail) = values.as_chunks_mut::<4>();
     assert!(tail.is_empty());
     for block in blocks {
-        let v = V::new(*block);
+        let v = V::from_array(*block);
         let x = v.abs().fast_min(const { V::splat(6.) });
         let mut p = COEFFICIENTS[10];
         for &c in COEFFICIENTS[..10].iter().rev() {
@@ -187,11 +186,11 @@ fn exp_negative(x: f32x8) -> f32x8 {
 
 fn softmax(row: &mut [f32]) {
     let (blocks, tail) = row.as_chunks_mut::<8>();
-    let top = blocks.iter().fold(f32x8::NEG_INFINITY, |a, &b| a.fast_max(f32x8::new(b))).to_array();
+    let top = blocks.iter().fold(f32x8::NEG_INFINITY, |a, &b| a.fast_max(f32x8::from_array(b))).to_array();
     let top = top.into_iter().chain(tail.iter().copied()).fold(f32::NEG_INFINITY, f32::max);
     let mut sum = f32x8::ZERO;
     for block in blocks.iter_mut() {
-        let weight = exp_negative(f32x8::new(*block) - f32x8::splat(top));
+        let weight = exp_negative(f32x8::from_array(*block) - f32x8::splat(top));
         sum += weight;
         *block = weight.to_array();
     }
@@ -208,7 +207,7 @@ fn normalize(x: &[f32], scale: &[f32]) -> Vec<f32> {
     let mut out = vec![0.; x.len()];
     for (row, dst) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
         // Add eight sums side by side, which the compiler may not do on its own.
-        let squares = row.as_chunks::<8>().0.iter().fold(f32x8::ZERO, |sum, &v| f32x8::new(v).mul_add(f32x8::new(v), sum));
+        let squares = row.as_chunks::<8>().0.iter().fold(f32x8::ZERO, |sum, &v| f32x8::from_array(v).mul_add(f32x8::from_array(v), sum));
         let factor = (width as f32).sqrt() / squares.reduce_add().sqrt().max(1e-12);
         for ((d, v), gain) in dst.iter_mut().zip(row).zip(scale) {
             *d = v * factor * gain;
@@ -439,7 +438,7 @@ impl Local {
         for row in self.open.apply(&normalize(x, &self.norm)).as_chunks::<{ 2 * WIDTH }>().0 {
             let (value, gate) = row.split_at(WIDTH);
             for (v, g) in value.as_chunks::<8>().0.iter().zip(gate.as_chunks::<8>().0) {
-                gated.extend((f32x8::new(*v) * sigmoid(f32x8::new(*g))).to_array());
+                gated.extend((f32x8::from_array(*v) * sigmoid(f32x8::from_array(*g))).to_array());
             }
         }
         let (kernel, half) = (self.kernel.expand(), self.kernel.inputs() / 2);
@@ -470,7 +469,7 @@ impl Local {
             }
         }
         for block in y.as_chunks_mut::<8>().0 {
-            let v = f32x8::new(*block);
+            let v = f32x8::from_array(*block);
             *block = (v * sigmoid(v)).to_array();
         }
         add(x, &self.close.apply(&y));
@@ -499,7 +498,7 @@ pub(super) struct Network {
 
 impl Network {
     pub(super) fn load() -> Self {
-        let mut weights = Weights(WEIGHTS);
+        let mut weights = Weights(&nori_beat_model::ENDS);
         let w = &mut weights;
         let frequencies: [f32; HEAD / 2] = std::array::from_fn(|i| 10_000f32.powf(-2. * i as f32 / HEAD as f32));
         let rotation = (0..WINDOW).flat_map(|t| frequencies.map(|f| (t as f32 * f).sin_cos())).collect();
@@ -664,7 +663,7 @@ mod tests {
 
     #[test]
     fn packed_model_matches_the_exporter() {
-        assert_eq!(format!("{:x}", Sha256::digest(WEIGHTS)), "505fea698691c54674066c71c4d4c81febc920a5bc78ccdb092fcf1bcc4889aa");
+        assert_eq!(Sha256::digest(nori_beat_model::ENDS).iter().map(|b| format!("{b:02x}")).collect::<String>(), "505fea698691c54674066c71c4d4c81febc920a5bc78ccdb092fcf1bcc4889aa");
         let network = Network::load();
         // A full window, and a short song with an odd number of frames.
         let full = [(0, [0.57001, -0.52037, -2.56287, -1.96603]), (1, [-1.38738, -1.15614, -2.56287, -1.96603]), (100, [2.86294, 1.96879, -4.09587, -2.84721]), (250, [3.23007, 0.27699, -3.64952, -2.73192]), (1499, [-0.22457, -0.94832, -3.70407, -2.53948])];

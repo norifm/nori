@@ -1,5 +1,9 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.focusRequester
 import dev.nori.music.look.CoverLook
 import androidx.compose.ui.draw.drawWithCache
@@ -39,7 +43,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +85,8 @@ fun HeroPage(
     title: String,
     /** The same cover at the sizes lists ask for: drawn at once while [coverUrl] loads. */
     coverStandIns: List<String?> = emptyList(),
+    /** What [coverUrl] is the cover of: the player's comes out of it while it is the playing song's too. */
+    coverOf: CoverOf = CoverOf(null, null),
     /**
      * The record the page is of (its id), for a page that opens on what a row knew and is then answered:
      * its colors are measured once from the first cover it has. The answer may name that cover by
@@ -135,7 +140,7 @@ fun HeroPage(
     list: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val prefs by settings.effective.collectAsStateWithLifecycle()
     // Pages wear their cover's colours except in Midnight (the core's rule).
     val tinted = LocalPapers.current.coversTint
@@ -166,6 +171,19 @@ fun HeroPage(
         // hero stands still in its half and does not move with the songs (see below).
         val wide = LocalWide.current
         val heroScroll: (Float) -> Float = if (wide) { _ -> 0f } else { h -> if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else h }
+        // The player's cover comes out of this one and goes back into it while it is the same.
+        val sheet = LocalPlayerSheet.current
+        val stands = remember { PageCover() }
+        val front = LocalPageFront.current
+        androidx.compose.runtime.SideEffect {
+            stands.of = coverOf
+            stands.front = front && coverOnTop && coverUrl != null
+            stands.scrolled = { if (stands.box.height > 0f) heroScroll(stands.box.height) / stands.box.height else 1f }
+        }
+        androidx.compose.runtime.DisposableEffect(sheet) {
+            sheet.stands(stands, true)
+            onDispose { sheet.stands(stands, false) }
+        }
         // The artwork and the wash it melts into: the cover full width, the page's own artwork, or room for the status bar.
         val overlap = if (artistPhoto) 0.dp else HERO_DEEPER
         val artwork: @Composable () -> Unit = {
@@ -173,10 +191,18 @@ fun HeroPage(
                 Modifier.fillMaxWidth().layout { measurable, constraints ->
                     val side = constraints.maxWidth
                     val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(side, side + overlap.roundToPx()))
+                    // Where the name stands over it, as the head below lays it out.
+                    stands.words = 1f - (Space.titleRise + overlap).toPx() / placeable.height
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 }
+                    // Where it rests, not where the player's move takes the page.
+                    .onGloballyPositioned { if (sheet.progress.value == 0f || sheet.progress.value == 1f) stands.box = Rect(it.positionInRoot(), it.size.toSize()) }
                     // Fade, read in the draw phase: scrolling never recomposes the hero.
-                    .graphicsLayer { alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f }
+                    .graphicsLayer {
+                        alpha = 1f - (heroScroll(size.height) / size.height).coerceIn(0f, 1f) * 0.5f // PageCover.strength
+                        // The words go with the player's cover (below), this one stays under it.
+                        translationY = -sheet.follows(stands)
+                    }
                     .then(held),
             ) {
                 // The parallax, also in the draw phase: the picture lags the page, clipped to its box.
@@ -208,9 +234,9 @@ fun HeroPage(
         val subtitled = !subtitle.isNullOrEmpty()
         val lineHeld = subtitled || subtitleAwaited
         val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (lineHeld) 1f else 0f) }
-        androidx.compose.runtime.LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
+        LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
         val subtitleWords = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
-        androidx.compose.runtime.LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
+        LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
         // The title, the artist, the buttons and the list head. Nothing is painted here: the artwork above has
         // already dissolved onto the page colour, and the page colour is what the root is painted with.
         val head: @Composable () -> Unit = {
@@ -316,7 +342,7 @@ fun HeroPage(
                 val room = pageRoom
                 val pinned = remember { PinnedHead() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalPinnedHead provides pinned) {
-                LazyColumn(Modifier.remoteRestores(), state = list) {
+                LazyColumn(Modifier.remoteRestores().graphicsLayer { translationY = sheet.follows(stands) }, state = list) {
                     // The artwork takes up less than it draws: the head below lays its status bar room, and over a
                     // picture its title block, over the artwork's last rows.
                     item(key = HERO_KEY, contentType = "hero") {
@@ -443,7 +469,7 @@ private fun AlbumCaption(captions: AlbumCaptions, modifier: Modifier) {
         } else {
             Box(tap) { LookIcon(Iconoir.InfoCircle, say.details, Modifier.size(18.dp), quiet) }
         }
-        val rows by androidx.compose.runtime.produceState<List<Pair<String, String>>?>(null, captions, open) {
+        val rows by produceState<List<Pair<String, String>>?>(null, captions, open) {
             if (open) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { captions.details?.invoke() }
         }
         NoriSheet(rows?.takeIf { open }, { open = false }) { DetailsSheet(it) }
@@ -465,11 +491,11 @@ internal fun HeroPlayback(
     actions: @Composable RowScope.() -> Unit,
 ) {
     // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
-    val player: PlayerViewModel = viewModel()
+    val player: PlayerViewModel = appViewModel()
     val playerState by player.state.collectAsStateWithLifecycle()
     // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
     // when a new queue is set (the core's origin generation), not on every change of the player's state.
-    val here = remember(queue, playerState.origin) { queue != null && player.playsFrom(queue) }
+    val here = remember(queue, playerState.origin, playerState.playingOn, playerState.originThere) { queue != null && player.playsFrom(queue) }
     // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
     val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
         CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)

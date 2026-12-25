@@ -46,6 +46,73 @@ fn read_input(tx: Sender<Msg>) {
     });
 }
 
+/// Closes nori when its terminal goes and no signal ended it (`nohup`, a shell that ignores SIGHUP).
+/// crossterm reads a terminal that is gone without end, so [`read_input`] would never say so and would keep
+/// a core busy. The thread sleeps in `poll` for as long as the terminal is there.
+#[cfg(unix)]
+fn watch_terminal(tx: Sender<Msg>) {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    // Input that is no terminal has crossterm read /dev/tty.
+    let tty = match std::io::stdin().is_terminal() {
+        true => None,
+        false => match std::fs::File::open("/dev/tty") {
+            Ok(tty) => Some(tty),
+            Err(_) => return,
+        },
+    };
+    let _ = std::thread::Builder::new().name("nori-tty".into()).spawn(move || {
+        if hung_up(tty.as_ref().map_or(0, |t| t.as_raw_fd())) {
+            let _ = tx.send(Msg::HungUp);
+        }
+    });
+}
+
+/// Waits until terminal `fd` is gone; false when it can't be waited on.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn hung_up(fd: std::os::fd::RawFd) -> bool {
+    loop {
+        // No events asked for: only those always told, a hang-up and an error, end the wait.
+        let mut waited = libc::pollfd { fd, events: 0, revents: 0 };
+        // SAFETY: one valid pollfd for the call.
+        let n = unsafe { libc::poll(&mut waited, 1, -1) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return n > 0 && waited.revents & libc::POLLNVAL == 0 && waited.revents & (libc::POLLHUP | libc::POLLERR) != 0;
+    }
+}
+
+/// Waits until terminal `fd` is gone; false when it can't be waited on (/dev/tty). Its `poll` tells of a
+/// hang-up only to one that also waits for input, which would be told of every key without end.
+#[cfg(target_vendor = "apple")]
+fn hung_up(fd: std::os::fd::RawFd) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: a new descriptor, owned here, or -1.
+    let queue = match unsafe { libc::kqueue() } {
+        -1 => return false,
+        queue => unsafe { OwnedFd::from_raw_fd(queue) },
+    };
+    // Told once of each input that comes (`EV_CLEAR`), which it passes over.
+    let mut event = libc::kevent { ident: fd as usize, filter: libc::EVFILT_READ, flags: libc::EV_ADD | libc::EV_CLEAR, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+    // SAFETY: one valid event for each call.
+    if unsafe { libc::kevent(queue.as_raw_fd(), &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        return false;
+    }
+    loop {
+        let n = unsafe { libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, std::ptr::null()) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if n < 1 || event.flags & libc::EV_ERROR != 0 {
+            return false;
+        }
+        if event.flags & libc::EV_EOF != 0 {
+            return true;
+        }
+    }
+}
+
 /// Drops terminal query replies that arrive after the query timed out (common over ssh). crossterm reads
 /// them (APC `ESC _ … ESC \`, DCS `ESC P … ESC \`, OSC `ESC ] … BEL`) as alt+_ followed by keys that
 /// would trigger bindings. A reply is dropped from its opener to its terminator, 300 ms, or 512 keys.
@@ -77,7 +144,7 @@ impl Replies {
 }
 
 /// Graphics query timeout; longer over ssh.
-fn query_ms() -> u64 {
+fn query_ms() -> i32 {
     if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
         2500
     } else {
@@ -88,18 +155,16 @@ fn query_ms() -> u64 {
 /// Queries the terminal's graphics protocol and cell size (ratatui-image). Returns whether tmux itself
 /// keeps the pictures.
 ///
-/// After a timeout the query reader still waits on stdin and would take the next key, so a
-/// device-attributes query (always answered) is sent to release it; late replies are drained.
+/// After a timeout, replies may still come: they are waited for briefly and drained, or they would be
+/// read as keys.
 ///
 /// Under tmux, tmux is queried directly when it renders sixel ([`crate::term::tmux_draws_sixel`]):
 /// it then keeps and redraws pictures itself. Otherwise pictures pass through and are resent when the
 /// pane returns ([`crate::term::tmux_focus_events`]).
 fn query_picker() -> (Picker, bool) {
-    use std::io::Write;
     let t0 = Instant::now();
     let query = || {
-        let mut o = ratatui_image::picker::cap_parser::QueryStdioOptions::default();
-        o.timeout = std::time::Duration::from_millis(query_ms());
+        let o = ratatui_image::picker::cap_parser::QueryStdioOptions { timeout_ms: query_ms(), ..Default::default() };
         Picker::from_query_stdio_with_options(o).unwrap_or_else(|_| Picker::halfblocks())
     };
     let tmux_sixel = (crate::term::in_tmux() && crate::term::tmux_draws_sixel())
@@ -107,17 +172,15 @@ fn query_picker() -> (Picker, bool) {
         .filter(|p| p.protocol_type() == ratatui_image::picker::ProtocolType::Sixel);
     let kept_by_tmux = tmux_sixel.is_some();
     let picker = tmux_sixel.unwrap_or_else(query);
-    if t0.elapsed() >= std::time::Duration::from_millis(query_ms()) {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[c");
-        let _ = out.flush();
+    // The query rounds its wait down, so it may give up just before.
+    if t0.elapsed().as_millis() as i32 >= query_ms() - 10 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     while event::poll(std::time::Duration::from_millis(30)).unwrap_or(false) {
         let _ = event::read();
     }
     let by = if kept_by_tmux { " (by tmux)" } else { "" };
-    eprintln!("nori: pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
+    crate::term::debug!("pictures drawn with {:?}{by}, cells {:?} px, in {:?}", picker.protocol_type(), picker.font_size(), t0.elapsed());
     (picker, kept_by_tmux)
 }
 
@@ -131,6 +194,9 @@ struct OpenThen {
     welcomed: Option<nori_core::settings::ServerKind>,
 }
 
+/// How long the clock runs over one frame: the whole screen then follows the session again.
+const CLOCK_ALONE: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct Runner {
     o: Options,
     root: Arc<Root>,
@@ -142,14 +208,19 @@ struct Runner {
     opening: Option<Opening<Msg, OpenThen>>,
     /// The lyrics panel was shown when last told to the session ([`Session::lyrics_view`]).
     lyrics_viewed: bool,
+    /// Join a jam is open: sync looks for jams nearby.
+    jams_looked: bool,
     /// Media controls for the process; each session drives them while open.
     mpris: Option<Arc<nori_mpris::Mpris>>,
+    openings: Arc<nori_host::desktop::Openings<Session>>,
     art: Option<Art>,
     picker: Option<Picker>,
     /// Pending cover requests; dropping a ticket cancels the fetch.
     tickets: Vec<nori_covers::loader::Ticket>,
     /// Id of the audible song last shown.
     heard: Option<nori_core::ItemKey>,
+    /// The clock written over the last frame, and when that frame was drawn.
+    clock: (crate::term::Clock, Instant),
     /// Rewrite the whole screen, pictures included, at the next draw.
     repaint: bool,
     /// A cover arrived while unfocused: repaint when focus returns.
@@ -169,6 +240,14 @@ struct Runner {
     /// The account the account sheet signs in when not the session's own: a group member's whose plugin
     /// asked for its sign-in page (`Handle::sign_in_account`).
     member: Option<nori_host::account::Account>,
+    /// Pairing and profile sync; runs nothing unless this computer is paired with sync on.
+    sync: Arc<nori_core::sync::Syncing>,
+    /// Install on Your devices is under way.
+    installing: bool,
+    /// A backup restored here had a pairing, which it doesn't bring: Your devices says so.
+    not_restored: bool,
+    /// The notice after the update, shown in Your devices this run; asked for once.
+    moved_asked: bool,
 }
 
 /// The account sheet over `profile`, as its provider has the account, opened by `offer`.
@@ -232,6 +311,8 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     }
     let (tx, rx) = channel();
     read_input(tx.clone());
+    #[cfg(unix)]
+    watch_terminal(tx.clone());
     let mut app = App::new(root.app.clone());
     app.colors = Colors::detect(|k| std::env::var(k).ok());
     app.paint = o.paint.unwrap_or_else(|| own::flag(&root.app.settings, own::PAINT, true));
@@ -247,9 +328,12 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.settings.own.device = own::text(&root.app.settings, own::DEVICE).unwrap_or_default();
     let art = picker.clone().map(Art::new);
     let mpris = o.mpris.then(|| nori_mpris::Mpris::start("").ok().map(Arc::new)).flatten();
-    let mut r = Runner { root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris, art, picker, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
+    let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
+    let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
+    let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris, art, picker, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None, o };
     // Plugins reach the web before any profile opens; a session's own transport takes over.
     app.settings.own.kinds.set_transport(r.root.http());
+    r.sync_read(&mut app);
     let notices = r.tx.clone();
     r.root.plugins().watched.hear(move |n| {
         let _ = notices.send(Msg::Note { text: n.words, error: n.problem });
@@ -285,9 +369,10 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     app.repair = r.root.app.settings.repair();
     let result = r.run(&mut app, &mut terminal, rx);
     if let Some(s) = r.session.take() {
-        eprintln!("nori: output underruns this run: {}", s.engine.status().underruns);
+        crate::term::debug!("output underruns this run: {}", s.engine.status().underruns);
         s.close();
     }
+    r.sync.shutdown();
     crate::term::leave();
     result
 }
@@ -320,15 +405,15 @@ impl Runner {
             images: app.images,
             offline: self.o.offline,
             mpris: self.mpris.clone(),
+            sync: Some(self.sync.clone()),
+            name: nori_host::device_name(),
             tx: self.tx.clone(),
         };
         let id = Session::next_id();
         self.opening = Some(Opening::new(id, OpenThen { added, view, here: None, welcomed: None }));
-        nori_host::spawn("nori-open", move || {
-            let tx = o.tx.clone();
-            // A panic opening it is logged by the hook, and leaves the first screen rather than none.
-            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Session::open(o, id)));
-            let _ = tx.send(Msg::Opened(id, Box::new(opened.unwrap_or_else(|_| Err("it stopped opening".into())))));
+        let (told, settings) = (o.tx.clone(), self.root.app.settings.clone());
+        self.openings.start(id, move || Session::open(o, id), move |s| s.close_for(settings.current().and_then(|p| p.active_server().cloned()).as_ref()), move || {
+            let _ = told.send(Msg::Opened(id));
         });
     }
 
@@ -348,6 +433,15 @@ impl Runner {
                 s.check();
                 s.update_check(false);
                 s.analysis_offer();
+                if !self.moved_asked {
+                    self.moved_asked = true;
+                    let (client, tx) = (s.account().client().clone(), self.tx.clone());
+                    nori_host::spawn("nori-moved", move || {
+                        if client.moved_notice() {
+                            let _ = tx.send(Msg::Moved);
+                        }
+                    });
+                }
                 if !app.in_sight {
                     s.in_sight(false);
                 }
@@ -356,9 +450,9 @@ impl Runner {
                 self.lyrics_viewed = false;
                 self.heard = None;
                 // Fresh screens for the new server, keeping client-wide state.
-                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.import_serial);
+                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.unpaired.take(), app.import_serial);
                 *app = App::new(app.shared.clone());
-                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.import_serial) = keep;
+                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.unpaired, app.import_serial) = keep;
                 prefs_changed(app);
                 app.rules = self.session.as_ref().map(|s| s.rules()).unwrap_or_default();
                 app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
@@ -418,6 +512,7 @@ impl Runner {
                 self.follow(app);
                 // Run what following asked for (e.g. the new song's cover) now.
                 self.carry_out(app);
+                self.clock.0.undo(terminal).map_err(|e| e.to_string())?;
                 if std::mem::take(&mut self.repaint) {
                     crate::term::debug!("the whole screen written again, pictures included");
                     if let Some(a) = &mut self.art {
@@ -427,7 +522,9 @@ impl Runner {
                 }
                 let art = self.art.as_mut();
                 let now = Instant::now();
-                terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
+                let frame = terminal.draw(|f| crate::ui::draw(f, app, art, now)).map_err(|e| e.to_string())?;
+                self.clock.0.framed(frame.buffer, app.shown.clock_at);
+                self.clock.1 = now;
                 app.drew(now);
                 nori_host::page_shown(&app.shown());
                 // Request card covers drawing found missing.
@@ -451,7 +548,15 @@ impl Runner {
                     }
                     self.account_changed(app);
                 }
-                Err(RecvTimeoutError::Timeout) => app.tick(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    match app.clock_alone(now) {
+                        Some(at) if now.duration_since(self.clock.1) < CLOCK_ALONE => {
+                            self.clock.0.tick(terminal, |f| crate::ui::draw_clock(f, app, at, now)).map_err(|e| e.to_string())?;
+                        }
+                        _ => app.tick(now),
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
@@ -650,11 +755,13 @@ impl Runner {
         let mut shown = host.device_cards(lang.into());
         shown.retain(|c| !controlled.iter().any(|d| d.card.id == c.id));
         own.off.extend(plugged.watched.as_said(&mut shown));
-        app.devices.plugins = shown;
-        app.devices.targets = host.cast_targets();
-        app.devices.finds = host.finds_outputs();
         own.controlled = controlled.clone();
-        app.devices.controlled = controlled;
+        app.update_devices(|d| {
+            d.plugins = shown;
+            d.targets = host.cast_targets();
+            d.finds = host.finds_outputs();
+            d.controlled = controlled;
+        });
         app.settings.invalidate();
         if app.settings.device_gone() | app.settings.pages_gone() {
             app.over_player_left();
@@ -713,6 +820,140 @@ impl Runner {
         }
     }
 
+    /// Where sync stands, read again for the screens.
+    fn sync_read(&mut self, app: &mut App) {
+        let (s, settings) = (&self.sync, &self.root.app.settings);
+        let paired = nori_core::sync::paired(settings);
+        let servers = settings.current().map(|p| p.servers).unwrap_or_default();
+        let own = &app.settings.own;
+        let now_ms = nori_core::db::now_ms();
+        let shown = crate::pairing::SyncShown {
+            paired,
+            state: s.state(),
+            server: s.server_in_use(),
+            auth_key: s.auth_key(),
+            pairing: s.pairing(),
+            devices: nori_core::remote::group_devices(s.devices(), nori_core::remote::RemoteMe { name: nori_host::device_name(), kind: nori_core::remote::wire::DeviceKind::Terminal }, crate::text::kind_words()),
+            keeps_copy: s.keeps_copy(),
+            offers: s.offers(),
+            libraries_elsewhere: s.libraries_elsewhere(),
+            synced: servers.into_iter().map(|p| p.id).filter(|id| s.synced(id.clone())).collect(),
+            needed: s.needed_plugins().into_iter().map(|n| (nori_plugins::plugin_display_name(n.id, own.plugins.clone(), own.offers().to_vec()), n.repo.is_none())).collect(),
+            installing: self.installing,
+            not_restored: self.not_restored && !paired,
+            nearby: s.nearby(),
+            jams: s.nearby_jams(),
+            name: nori_host::device_name(),
+            now_ms,
+            offset_s: nori_core::library::local_offset_s(now_ms / 1000),
+        };
+        app.sync_shown(shown);
+        app.unpaired = s.unpaired_by();
+    }
+
+    /// What Your devices, a profile's Sync this profile and the Pair a device sheet ask of sync.
+    fn sync_cmd(&mut self, app: &mut App, c: crate::app::SyncCmd) {
+        use crate::app::SyncCmd as C;
+        let s = self.sync.clone();
+        let settings = self.root.app.settings.clone();
+        match c {
+            C::Show => s.pair_show(nori_host::device_name()),
+            C::Take { link, nearby } => {
+                s.pair_take(link, if nearby { nori_core::sync::Came::Nearby } else { nori_core::sync::Came::Link }, nori_host::device_name());
+            }
+            C::Confirm { keep } => {
+                s.pair_confirm(keep);
+                prefs_changed(app);
+            }
+            C::Join => s.pair_join(),
+            C::Cancel => s.pair_cancel(),
+            C::Look(on) => s.pair_look(on),
+            C::AskReset => {
+                if s.reset_notice().is_none() {
+                    return;
+                }
+                let (title, lines) = crate::text::reset_pairing();
+                app.overlay = Some(crate::app::Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines, yes: crate::text::unpair().into(), cmd: Box::new(Cmd::Sync(C::Reset)), other: None });
+                return;
+            }
+            C::RemoveDevice(id) => {
+                if !s.remove_device(id) {
+                    app.say(crate::text::unpair_failed(), true);
+                }
+            }
+            C::Reset => s.reset(),
+            C::KeepCopy(on) => {
+                s.keep_copy(on);
+                prefs_changed(app);
+            }
+            C::Merge(offer) => s.merge(offer),
+            C::KeepApart(offer) => s.keep_apart(offer.a, offer.b),
+            C::UseOther(id) => s.use_other(id),
+            C::UnpairedSeen => s.unpaired_seen(),
+            C::Profile { id, on, elsewhere } => {
+                if !on {
+                    s.sync_off(id.clone(), elsewhere);
+                }
+                settings.change(|p| {
+                    let mut p = p.clone();
+                    p.servers.iter_mut().filter(|sv| sv.id == id).for_each(|sv| sv.sync_off = !on);
+                    p
+                });
+                prefs_changed(app);
+            }
+            C::Server(address) => {
+                if !s.use_server(address.clone()) {
+                    app.say(crate::text::server_bad(), true);
+                    app.overlay = Some(crate::app::Overlay::sync_address(address));
+                }
+                prefs_changed(app);
+            }
+            C::AskServer => app.overlay = Some(crate::app::Overlay::sync_address(String::new())),
+            C::OwnServer { address, key } => {
+                let typed = s.use_own_server(address.clone(), key.clone(), nori_host::device_name());
+                if !typed.address {
+                    app.say(crate::text::server_bad(), true);
+                    app.overlay = Some(crate::app::Overlay::Input { title: crate::text::sync_address().into(), text: address, secret: false, target: crate::app::Target::OwnServer });
+                } else if !typed.key {
+                    app.say(crate::text::auth_key_wrong(), true);
+                    app.overlay = Some(crate::app::Overlay::auth_key(key, true));
+                }
+                prefs_changed(app);
+            }
+            C::MovedSeen => settings.moved_notice_seen(),
+            C::AuthKey { typed, pairing } => {
+                if !s.set_auth_key(typed.clone(), nori_host::device_name()) {
+                    app.say(crate::text::auth_key_wrong(), true);
+                    app.overlay = Some(crate::app::Overlay::auth_key(typed, pairing));
+                }
+            }
+            C::InstallNeeded => {
+                if self.installing {
+                    return;
+                }
+                self.installing = true;
+                let (kinds, needed, tx) = (self.root.plugins().kinds.clone(), s.needed_plugins(), self.tx.clone());
+                nori_host::spawn("nori-sync-install", move || {
+                    nori_core::transport::block_on(kinds.install_needed(needed));
+                    let _ = tx.send(Msg::NeededInstalled);
+                });
+            }
+        }
+        self.sync_read(app);
+    }
+
+    /// A sign-in as `name`, to the profile in use, is to the account the profile syncs with: profile
+    /// sync signs another one out again (the core's `Client::synced_sign_in`), off this thread.
+    fn sign_in_checked(&self, name: String) {
+        let (Some(s), Some(profile)) = (&self.session, self.root.app.settings.current().map(|p| p.active_server_id)) else { return };
+        let (client, sync, tx) = (s.client.clone(), self.sync.clone(), self.tx.clone());
+        nori_host::spawn("nori-sign-in-check", move || {
+            if let nori_core::sync::SignInCheck::OtherAccount { name } = block_on(client.synced_sign_in(sync, profile, name)) {
+                let _ = tx.send(Msg::OtherAccount(name));
+            }
+        });
+    }
+
     /// The profile in use opened again, as signing in or out left it.
     fn reopen(&mut self, app: &mut App) {
         let Some(profile) = self.root.app.settings.current().and_then(|p| p.active_server().cloned()) else { return };
@@ -723,7 +964,12 @@ impl Runner {
         crate::term::debug!("took {}", m.brief());
         let Some(m) = current(self.session.as_ref().map(|s| s.id), &mut self.opening, m) else { return };
         let m = match m {
-            Msg::Opened(id, opened) => return self.opened(app, id, *opened),
+            Msg::Opened(id) => {
+                if let Some(opened) = self.openings.take(id) {
+                    self.opened(app, id, opened);
+                }
+                return;
+            }
             m => m,
         };
         match &m {
@@ -757,8 +1003,54 @@ impl Runner {
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
             Msg::DownloadLocationSet(_) => prefs_changed(app),
             Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
+            Msg::SyncChanged => return self.sync_read(app),
+            Msg::SyncEvent(e) => {
+                use nori_core::sync::SyncEvent as E;
+                let trouble = !matches!(e, E::NewDevice { .. } | E::DeviceLeft { .. } | E::Conflict { .. } | E::RemovedWhileChanged { .. });
+                app.sync_other = match &e {
+                    E::Conflict { id, .. } | E::RemovedWhileChanged { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
+                // Being unpaired stands over every screen until closed (`sync_read`), not as a passing note.
+                if !matches!(e, E::Unpaired { .. }) {
+                    app.say(crate::text::sync_event(e), trouble);
+                }
+                return self.sync_read(app);
+            }
+            Msg::Moved => return app.moved(),
+            Msg::NeededInstalled => {
+                self.installing = false;
+                self.plugin(app, crate::app::PluginCmd::Read);
+                return self.sync_read(app);
+            }
+            Msg::OtherAccount(name) => {
+                app.say(crate::text::other_account(name.as_deref()), true);
+                return self.reopen(app);
+            }
+            Msg::ProfilesSynced(synced) => {
+                prefs_changed(app);
+                self.sync_read(app);
+                if synced.active != nori_core::sync::ActiveProfile::Same {
+                    match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
+                        Some(p) => self.open(app, p, None, View::Settings),
+                        None => {
+                            if let Some(s) = self.session.take() {
+                                s.close_for(None);
+                            }
+                            app.session_ended();
+                        }
+                    }
+                }
+            }
             Msg::Restored(Ok(r)) => {
-                let said = crate::text::restored(r);
+                // The backup brings its sync and sync server settings, never the pairing.
+                self.sync.settings_changed();
+                self.not_restored = r.pairing_not_restored;
+                self.sync_read(app);
+                let mut said = crate::text::restored(r);
+                if r.pairing_not_restored {
+                    said = format!("{said} · {}", crate::text::pairing_not_restored());
+                }
                 match (&self.session, r.settings.prefs.active_server()) {
                     (Some(s), _) => s.backup_restored(&r.settings),
                     // Restored on the welcome: its profiles open the app.
@@ -818,11 +1110,12 @@ impl Runner {
                 return;
             }
             Msg::SignedOut => return self.reopen(app),
-            Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { .. }) => {
+            Msg::SignedIn(nori_core::providers::SignInResult::SignedIn { name }) => {
                 #[cfg(feature = "sign-in-window")]
                 {
                     self.sign_in_window = None;
                 }
+                self.sign_in_checked(name.clone());
                 app.handle(m);
                 return self.reopen(app);
             }
@@ -883,31 +1176,33 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let remote = s.remote();
         let guest = s.guest;
+        app.library_waits_changed(s.core.library_waits());
         let jams = guest || self.root.app.settings.in_effect(|p| p.remote_control);
-        let d = &mut app.devices;
-        // A guest's music is the jam's: it moves to no other device.
-        d.on = remote.is_some() && !guest;
-        d.pairing = remote.as_ref().filter(|_| d.on).and_then(|r| r.pairing_link());
-        d.paired = remote.as_ref().filter(|_| d.pairing.is_some()).map(|r| r.paired()).unwrap_or_default();
-        d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
-            JamStart::Offered | JamStart::Starting | JamStart::Hosting if !jams => JamStart::Unavailable,
-            start => start,
+        app.update_devices(|d| {
+            // A guest's music is the jam's: it moves to no other device.
+            d.on = remote.is_some() && !guest;
+            d.jam_start = remote.as_ref().filter(|_| d.on).map(|r| match r.jam_start() {
+                JamStart::Offered | JamStart::Hosting if !jams => JamStart::Unavailable,
+                start => start,
+            });
+            d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
+            d.reached = remote.as_ref().filter(|_| d.on).map(|r| r.outputs()).unwrap_or_default();
+            if let Some(r) = &remote {
+                let names = nori_core::remote::device_names(d.list.clone(), r.me(), crate::text::kind_words());
+                d.list.iter_mut().zip(names).for_each(|(x, name)| x.name = name);
+            }
+            let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
+            (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
         });
-        d.list = remote.as_ref().filter(|_| d.on).map(|r| r.devices()).unwrap_or_default();
-        d.reached = remote.as_ref().filter(|_| d.on).map(|r| r.outputs()).unwrap_or_default();
-        if let Some(r) = &remote {
-            let names = nori_core::remote::device_names(d.list.clone(), r.me(), crate::text::kind_words());
-            d.list.iter_mut().zip(names).for_each(|(x, name)| x.name = name);
-        }
-        let jam = remote.as_ref().filter(|_| jams).and_then(|r| r.jam_view().map(|v| (v, r.jam_added())));
-        (d.jam, d.added) = jam.map_or_else(Default::default, |(v, added)| (Some(v), added));
+        let d = &mut app.devices;
+        d.remote_songs_offered = d.jam.as_ref().is_some_and(|j| j.hosting) && remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered());
         let playback = s.playback();
         let e = playback.mirrored();
         d.controls = e.filter(|_| guest).and_then(|e| e.jam_controls());
         let moved = e.is_some() != self.playback.mirrored().is_some();
         let device = e.filter(|_| !guest);
         d.active = device.map(|e| (e.mirror.id.clone(), e.mirror.name.clone()));
-        d.hearts = device.map(|e| e.mirror.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
+        d.hearts = device.map(|e| e.rows.iter().map(|r| (nori_core::Keyed::key(&r.song), r.song.starred)).collect()).unwrap_or_default();
         if let Some(v) = e.and_then(|e| e.volume()) {
             app.volume = v;
         }
@@ -940,8 +1235,6 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let devices_open = app.full && app.panel == Panel::Devices;
         s.output_picker(devices_open);
-        // Something downloaded here, or offline mode on: the devices panel holds offline mode's switch.
-        // Read on every redraw (two locks, no I/O), so a download that just finished offers it.
         app.devices.show_offline = !s.guest;
         // A guest follows its jam all along.
         if let Some(r) = s.remote().filter(|_| !s.guest) {
@@ -956,13 +1249,13 @@ impl Runner {
             self.heard = id.clone();
             app.heard(now.song);
             app.lyrics_now(s.lyrics_heard(id));
-        } else if stale {
-            // The queue's records may have changed (a seal corrected).
+        } else if stale || now.song.as_ref().map(|s| &s.title) != app.song.as_ref().map(|s| &s.title) {
+            // The queue's records may have changed (a seal corrected), or a station plays its next track.
             app.heard(now.song);
         }
         if stale {
             let q = s.queue_shown(self.queue.as_ref());
-            app.queue_now(nori_core::playlist::PlaylistView { songs: q.songs.to_vec(), ..q.view.clone() });
+            app.queue_now(crate::app::Queued { view: q.view.clone(), songs: q.songs.clone() });
             app.queue_from = q.rows.from.clone();
             app.queue_next = (q.rows.next_songs, q.rows.next_seconds);
             self.queue = Some(q);
@@ -1005,6 +1298,12 @@ impl Runner {
             for c in std::mem::take(&mut app.cmds) {
                 self.carry(app, c);
             }
+        }
+        // Jams nearby are looked for only while Join a jam is open.
+        let joining = matches!(app.overlay, Some(crate::app::Overlay::Join { .. }));
+        if joining != self.jams_looked {
+            self.sync.jam_look(joining);
+            self.jams_looked = joining;
         }
         // The core warms the songs ahead's lyrics only while the panel is shown.
         let viewed = app.lyrics_shown();
@@ -1064,6 +1363,7 @@ impl Runner {
                 return self.offer_sign_in(app, offer);
             }
             Cmd::Plugin(c) => return self.plugin(app, c),
+            Cmd::Sync(c) => return self.sync_cmd(app, c),
             Cmd::Backup { restore: false, path, password } => {
                 let tx = self.tx.clone();
                 return self.root.make_backup(path.into(), password, move |r| {
@@ -1148,6 +1448,13 @@ impl Runner {
                 app.cert_imported(nori_core::cert::import_client_cert_file(self.root.data(), *profile, std::path::Path::new(&path), password));
                 return;
             }
+            Cmd::SaveProfile { draft, asked } => {
+                match !asked && self.sync.asks_address((*draft).clone()) {
+                    true => app.address_asked(*draft),
+                    false => app.log_in(*draft, nori_core::providers::AfterAdding::Remind),
+                }
+                return;
+            }
             Cmd::Login(draft) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
                 let how = if app.login.editing.is_some() { nori_core::settings::SignIn::Edited } else { nori_core::settings::SignIn::Added };
@@ -1197,15 +1504,16 @@ impl Runner {
                 if name == "castDevices" {
                     app.devices.finds = self.root.plugins().host.finds_outputs();
                 }
+                if matches!(name.as_str(), "sync" | "syncServer") {
+                    self.sync.settings_changed();
+                    self.sync_read(app);
+                }
                 // Remote control or jams may have come or gone.
                 self.remote_read(app);
                 return;
             }
             Cmd::Keep(pref) => {
-                let settings = &self.root.app.settings;
-                let mut prefs = settings.current().unwrap_or_default();
-                prefs.list_prefs.insert(pref.key, pref.value);
-                settings.put(prefs);
+                self.root.app.settings.update(|p| p.list_prefs.insert(pref.key, pref.value));
                 return prefs_changed(app);
             }
             Cmd::RenameProfile(id, name) => {
@@ -1323,7 +1631,7 @@ impl Runner {
                         app.session_ended();
                     }
                 }
-                return;
+                return self.sync_read(app);
             }
             Cmd::ChooseIdentity(index) => {
                 let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return };
@@ -1391,13 +1699,15 @@ impl Runner {
                 self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said, None);
             }
             Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
-            Cmd::ImportPlaylist { name, link, list, picks } => {
+            Cmd::ImportPlaylist { serial, name, link, list, picks } => {
                 let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
                 nori_host::spawn("nori-import-create", move || {
                     let send = |m: Msg| {
                         let _ = tx.send(Msg::From(id, Box::new(m)));
                     };
-                    match handle.playlist_import_make(name.clone(), link, list, picks) {
+                    let made = handle.playlist_import_make(name.clone(), link, list, picks);
+                    send(Msg::ImportMade(serial, made.is_ok()));
+                    match made {
                         Ok(()) => {
                             send(Msg::Note { text: crate::text::created(&name), error: false });
                             send(Msg::Reload(crate::backend::Req::Playlists));
@@ -1407,7 +1717,7 @@ impl Runner {
                 });
             }
             Cmd::SyncPlaylist(playlist) => self.on_thread(s, "nori-import-sync", move |h| Msg::Synced(playlist.clone(), h.playlist_import_update(playlist).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::ImportAnswer { playlist, asked, picks } => {
+            Cmd::ImportAnswer { serial, playlist, asked, picks } => {
                 let chosen = picks.iter().any(|p| matches!(p, nori_core::m3u::ImportPick::Found { .. }));
                 let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
                 nori_host::spawn("nori-import-answer", move || {
@@ -1415,7 +1725,9 @@ impl Runner {
                         let _ = tx.send(Msg::From(id, Box::new(m)));
                     };
                     let (text, reload) = (crate::text::added_to(&playlist.name), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
-                    match handle.playlist_import_answer(playlist, asked, picks) {
+                    let answered = handle.playlist_import_answer(playlist, asked, picks);
+                    send(Msg::ImportMade(serial, answered.is_ok()));
+                    match answered {
                         Ok(()) if chosen => {
                             send(Msg::Note { text, error: false });
                             send(Msg::Reload(reload));
@@ -1433,10 +1745,16 @@ impl Runner {
                 nori_host::spawn("nori-import-file", move || {
                     let path = std::path::PathBuf::from(path);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    let _ = tx.send(Msg::ImportFile(std::fs::read(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
+                    let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_read(name, bytes)).map_err(|e| e.to_string())));
                 });
             }
             Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
+            Cmd::StationAdd { name, url } => self.on_thread(s, "nori-station", move |h| {
+                station_changed(h.station_create(name, url))
+            }),
+            Cmd::StationDelete(station) => self.on_thread(s, "nori-station", move |h| {
+                station_changed(h.station_delete(station))
+            }),
             Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said, None),
             Cmd::RedrawMix(mix) => {
                 let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
@@ -1480,17 +1798,8 @@ impl Runner {
             }
             Cmd::TakeOffer(offer) => s.queue_offer_closed(offer, true),
             Cmd::DismissOffer(offer) => s.queue_offer_closed(offer, false),
-            Cmd::ShuffleLibrary { albums } => {
-                let (h, tx, id) = ((**s).clone(), self.tx.clone(), s.id);
-                nori_host::spawn("nori-shuffle", move || {
-                    match block_on(h.client.shuffle_library(albums)) {
-                        Ok((songs, from)) => h.play(songs, 0, false, Some(from)),
-                        Err(e) => {
-                            let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
-                        }
-                    }
-                });
-            }
+            Cmd::ShuffleAlbums => self.shuffled(s, |c| block_on(c.shuffle_library(true))),
+            Cmd::ShuffleSongs { starred, filter } => self.shuffled(s, move |c| block_on(c.shuffle_listed(starred, filter)).map(|s| (s.songs, s.from))),
             Cmd::DownloadFetch(what) => s.download_later(what),
             Cmd::DownloadRemove(ids) => {
                 s.downloads_remove(&ids);
@@ -1509,11 +1818,19 @@ impl Runner {
                 s.downloads_retry_failed();
                 s.load(crate::backend::Req::Downloads);
             }
-            Cmd::Share { kind, source, id, lasts, downloads } => {
+            Cmd::Share { kind, source, id, name, lasts, downloads, in_nori } => {
                 let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
                 nori_host::spawn("nori-share", move || {
-                    let link = block_on(client.share_link(source, kind, id, lasts, downloads)).ok();
+                    let link = block_on(client.share(source, kind, id, name, nori_core::share::ShareSet { lasts, downloadable: downloads, in_nori })).ok();
                     let _ = tx.send(Msg::From(at, Box::new(Msg::Shared(link))));
+                });
+            }
+            Cmd::OpenShared(link) => {
+                let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
+                nori_host::spawn("nori-shared", move || {
+                    if let Some(found) = block_on(client.shared_at(link)) {
+                        let _ = tx.send(Msg::From(at, Box::new(Msg::SharedAt(found))));
+                    }
                 });
             }
             Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
@@ -1526,12 +1843,6 @@ impl Runner {
             Cmd::CastOn(output) => {
                 if let Some(r) = s.remote() {
                     r.cast_on(output);
-                }
-            }
-            Cmd::Pair(link) => s.pair(link),
-            Cmd::Forget(id) => {
-                if let Some(r) = s.remote() {
-                    r.forget(id);
                 }
             }
             Cmd::JamStart => s.jam_open(),
@@ -1548,6 +1859,15 @@ impl Runner {
             Cmd::LeaveJam => s.jam_leave(),
             Cmd::JamAlong(on) => {
                 if let Some(r) = s.remote() { r.jam_along(on); }
+            }
+            Cmd::JamAskFirst(on) => {
+                if let Some(r) = s.remote() { r.jam_ask_first(on); }
+            }
+            Cmd::JamNearby(on) => {
+                if let Some(r) = s.remote() { r.jam_nearby(on); }
+            }
+            Cmd::JamAdmit(member, accept) => {
+                if let Some(r) = s.remote() { r.jam_act(Op::Admit { member, accept }); }
             }
             Cmd::JamRemoteSongs(on) => {
                 if let Some(r) = s.remote() { r.jam_remote_songs(on); }
@@ -1574,8 +1894,34 @@ impl Runner {
                 };
                 sound_edited(s, app, effect);
             }
-            Cmd::Action(c) => s.action(c),
+            Cmd::Action(c) => s.action_later(c, || {}),
             Cmd::Curve => s.curve_answer(),
+            Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
+            Cmd::SaveSoundProfile(name) => {
+                let saved = self.root.app.settings.current().is_some_and(|p| s.client.core().profile_save_sound(name.clone(), p.sound()).is_ok());
+                if saved {
+                    app.sound_profile_saved(&name, s.client.core().profiles().unwrap_or_default());
+                } else {
+                    app.sound_profile_unsaved(name);
+                }
+            }
+            Cmd::LoadSoundProfile(name) => {
+                let profile = s.client.core().profiles().unwrap_or_default().into_iter().find(|p| p.name == name);
+                let store = &self.root.app.settings;
+                match (profile.and_then(|p| nori_core::settings::sound_from_json(p.json)), store.current()) {
+                    (Some(sound), Some(prefs)) => {
+                        let effect = store.put(prefs.with_sound(sound));
+                        sound_edited(s, app, Some(effect));
+                    }
+                    _ => app.say(crate::i18n_gen::tr("Could not apply the sound curve"), true),
+                }
+            }
+            Cmd::DeleteSoundProfile(name) => {
+                if s.client.core().profile_delete(name).is_err() {
+                    app.say(crate::text::profiles_unsaved(), true);
+                }
+                app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), true);
+            }
             Cmd::OpenLink(url) => nori_host::desktop::open_in_browser(&url),
             Cmd::OpenSignInLink(url) => {
                 let tx = self.tx.clone();
@@ -1618,10 +1964,19 @@ impl Runner {
                 });
             }
             Cmd::AnalyseDownloads => s.analyse_downloads(),
-            Cmd::SoundPage(page, on) => s.sound_page(page, on),
+            Cmd::SoundPage(page, on) => {
+                // Opening the Equalizer reads the device again.
+                if on && page == nori_core::tuning::SoundPage::Equalizer {
+                    crate::onboard::run(s, crate::onboard::OnboardCmd::Read);
+                }
+                s.sound_page(page, on)
+            }
+            Cmd::OnboardEq(c) => crate::onboard::run(s, c),
             Cmd::SearchTyped(text) => {
-                let v = s.search_typed(&text);
-                app.search.view = Some(v);
+                // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
+                if let Some(v) = s.search_typed_soon(&text) {
+                    app.search.view = Some(v);
+                }
             }
             Cmd::SearchServer(q) => {
                 s.search_server(q);
@@ -1646,8 +2001,16 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } => {}
+            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::RemoveProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
+    }
+}
+
+/// The stations read again once a change to them was made, or why it was not.
+fn station_changed(r: Result<(), nori_core::transport::NetError>) -> Msg {
+    match r {
+        Ok(()) => Msg::Reload(crate::backend::Req::Stations),
+        Err(e) => Msg::Note { text: crate::text::net_error(&e), error: true }
     }
 
 }
@@ -1690,6 +2053,17 @@ impl Runner {
         let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
         nori_host::spawn(name, move || {
             let _ = tx.send(Msg::From(id, Box::new(ask(&handle))));
+        });
+    }
+
+    /// Plays what `draw` picks of the library, or says why it could not.
+    fn shuffled(&self, s: &Session, draw: impl FnOnce(&nori_core::client::Client) -> nori_core::client::NetResult<(Vec<nori_core::Song>, nori_core::PageOrigin)> + Send + 'static) {
+        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+        nori_host::spawn("nori-shuffle", move || match draw(&handle.client) {
+            Ok((songs, from)) => handle.play(songs, 0, false, Some(from)),
+            Err(e) => {
+                let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
+            }
         });
     }
 
@@ -1782,6 +2156,26 @@ impl nori_core::providers::code::CodeHeard for Heard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not told while its other end is there, typed into or not; told once that closes.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_gone_is_told() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let (mut ours, mut theirs) = (0, 0);
+        // SAFETY: openpty fills in the two descriptors, owned below; the rest is optional.
+        let (ours, theirs) = unsafe {
+            assert_eq!(libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
+            (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || tx.send(hung_up(theirs.as_raw_fd())));
+        let mut ours = std::fs::File::from(ours);
+        std::io::Write::write_all(&mut ours, b"q\n").unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_millis(200)), Err(RecvTimeoutError::Timeout), "still there");
+        drop(ours);
+        assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(true));
+    }
     use crate::tests::{draw, dump, key};
     use nori_core::settings::ServerKind;
     use ratatui::crossterm::event::KeyCode;
@@ -1806,7 +2200,9 @@ mod tests {
         root.app.settings.put(prefs.clone());
         let o = Options { data: dir.path().into(), output: Some(Output::Silent), images: Some(false), mouse: Some(false), login: None, provider: None, install_plugin: None, offline: true, mpris: false, paint: Some(false), crashed: None };
         let (tx, rx) = channel();
-        let mut r = Runner { o, root: root.clone(), tx, session: None, waiting: None, opening: None, lyrics_viewed: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
+        let told = Arc::new(crate::pairing::Told { root: root.clone(), tx: tx.clone() });
+        let sync = nori_host::sync::computer(root.app.settings.clone(), told, nori_core::sync::Reach::Computer);
+        let mut r = Runner { sync, installing: false, not_restored: false, moved_asked: false, o, root: root.clone(), tx, session: None, waiting: None, opening: None, openings: Arc::default(), lyrics_viewed: false, jams_looked: false, mpris: None, art: None, picker: None, tickets: Vec::new(), heard: None, clock: (Default::default(), Instant::now()), repaint: false, unseen_cover: false, playback: Playback::Here, queue: None, #[cfg(feature = "sign-in-window")] sign_in_window: None, code: None, codes: 0, member: None };
         let mut app = App::new(root.app.clone());
         app.settings.own.kinds = root.plugins().kinds.clone();
         r.open(&mut app, prefs.active_server().cloned().unwrap(), None, View::Home);

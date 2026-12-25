@@ -141,7 +141,7 @@ impl Client {
                 self.core.playlists_here.lock().remove(id);
             }
         }
-        self.star_moved(Starrable::Playlist)?;
+        self.star_moved(Starrable::Playlist, None)?;
         Ok(())
     }
 

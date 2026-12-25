@@ -15,7 +15,7 @@
 //! Build with `cargo build --target wasm32-wasip2 --release`; the `.wasm` is the plugin's `plugin.wasm`.
 
 wit_bindgen::generate!({
-    world: "nori:plugin/plugin",
+    world: "nori:plugin/current",
     path: "../../wit",
     pub_export_macro: true,
     export_macro_name: "__export",
@@ -31,8 +31,8 @@ use std::cell::RefCell;
 pub mod manifest;
 
 pub use exports::nori::plugin::*;
-pub use manifest::{Asset, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuAction, Permission, Place, Row, RowKind, Slot, SongLink, Wake};
-pub use nori::plugin::{assets, audio_out, bluetooth, cache, cast, discovery, home_filters, http, lan_serve, log, media, notices, parts, pipes, rows, session, settings, sign_in, sockets, store, subsonic, timers, types, wake};
+pub use manifest::{Asset, Category, DeviceFilter, Equalizer, EqualizerPort, Glyph, GuestStreams, Hook, ItemKind, Manifest, MenuAction, Permission, Place, Row, RowKind, SignInCopy, Slot, SongLink, UsbFilter, Wake};
+pub use nori::plugin::{assets, audio_out, bluetooth, cache, cast, discovery, home_filters, http, lan_serve, log, media, notices, parts, pipes, rows, session, settings, sign_in, sockets, store, subsonic, timers, types, usb_hid, wake};
 
 include!(concat!(env!("OUT_DIR"), "/points.rs"));
 

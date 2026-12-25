@@ -36,7 +36,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -45,11 +44,9 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +69,7 @@ import dev.nori.music.downloads.DownloadMove
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
 import dev.nori.music.app.vm.SettingsSection
+import dev.nori.music.app.vm.YOUR_DEVICES
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import dev.nori.music.ffi.settings.KeyAction
@@ -89,7 +87,7 @@ val LocalSpotlight = androidx.compose.runtime.compositionLocalOf { SettingSpotli
 
 /** The wash that says "this is the one you searched for", fading out once you have seen it. */
 @Composable
-private fun Modifier.spotlight(key: String?): Modifier {
+internal fun Modifier.spotlight(key: String?): Modifier {
     val spot = LocalSpotlight.current
     val on = key != null && spot.key == key
     if (!on) return this
@@ -156,9 +154,19 @@ internal fun ChipRow(
     modifier: Modifier = Modifier.padding(top = 10.dp), chipModifier: (Int) -> Modifier = { Modifier }, multiple: Boolean = false,
     onClick: (Int) -> Unit,
 ) {
+    val underline = if (!multiple) remember(labels) { SlidingUnderlineState() } else null
+    val active = if (!multiple) labels.indices.firstOrNull(lit) ?: -1 else -1
     androidx.compose.ui.layout.Layout(
-        { labels.forEachIndexed { i, l -> Chip(l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING, outlined = multiple) { onClick(i) } } },
-        modifier.fillMaxWidth(),
+        {
+            labels.forEachIndexed { i, l ->
+                Chip(
+                    l, lit(i), chipModifier(i), sidePadding = CHIP_TIGHT_PADDING,
+                    drawUnderline = multiple,
+                    onLabelPlaced = underline?.let { state -> { state.placeLabel(i, it) } },
+                ) { onClick(i) }
+            }
+        },
+        modifier.fillMaxWidth().then(if (underline != null) Modifier.slidingUnderline(underline, active) else Modifier),
     ) { measurables, constraints ->
         val gap = 8.dp.roundToPx()
         val ease = 2 * (CHIP_SIDE_PADDING - CHIP_TIGHT_PADDING).roundToPx()
@@ -166,7 +174,7 @@ internal fun ChipRow(
         val room = constraints.maxWidth - gap * (measurables.size - 1)
         val shared = shareRow(IntArray(tight.size) { tight[it] + ease }, room) ?: shareRow(tight, room)
         val columns = if (shared != null) measurables.size else gridColumns(tight, constraints.maxWidth, gap)
-        val cell = (constraints.maxWidth - gap * (columns - 1)) / columns
+        val cell = ((constraints.maxWidth - gap * (columns - 1)) / columns).coerceAtLeast(0)
         val placeables = measurables.mapIndexed { i, m -> m.measure(androidx.compose.ui.unit.Constraints.fixedWidth(shared?.get(i) ?: cell)) }
         val spots = ArrayList<androidx.compose.ui.unit.IntOffset>(placeables.size)
         var y = 0
@@ -259,7 +267,7 @@ private fun Choice(row: SettingRow.Choice, divider: Boolean, onChange: (String) 
 @Composable
 private fun DownloadLocationChoice(vm: SettingsViewModel, row: SettingRow.Choice, divider: Boolean) {
     val move by vm.downloadMove.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
     var change by remember { mutableStateOf<DownloadLocationChange?>(null) }
     val status = move
@@ -338,7 +346,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
  */
 @Composable
 private fun CompressionMeter(enabled: Boolean, divider: Boolean) {
-    val db = meterReading(viewModel<SettingsViewModel>().compressionDb)
+    val db = meterReading(appViewModel<SettingsViewModel>().compressionDb)
     val active = db > 0.05f
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = GROUP_INSET, vertical = 8.dp).alpha(if (enabled) 1f else DIMMED)) {
@@ -402,7 +410,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
             val p by vm.prefs.collectAsStateWithLifecycle()
             val facts by vm.settingsFacts.collectAsStateWithLifecycle()
             val search = remember(config, reported, p, facts) { lazy { vm.settingsSearch(res, p, facts) } }
-            val results by androidx.compose.runtime.produceState<List<SettingsHit>?>(null, search, query) {
+            val results by produceState<List<SettingsHit>?>(null, search, query) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { search.value.find(query) }
             }
             val hits = results ?: return@Column
@@ -415,6 +423,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
                             SettingsLink.HOME_ROWS -> nav.homeRows()
                             SettingsLink.LYRICS_SOURCES -> nav.settingsGroup("lyrics-sources")
                             SettingsLink.DOWNLOADS -> nav.downloads()
+                            SettingsLink.YOUR_DEVICES -> nav.settingsGroup(YOUR_DEVICES)
                             // Let the user open Android's effects panel from the matching row.
                             SettingsLink.SYSTEM_EFFECTS, null -> if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
                         }
@@ -483,6 +492,9 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
                     page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
                 }
                 "licences" -> LicencesContent { title, content -> Section(title, content) }
+                YOUR_DEVICES -> YourDevices(vm)
+                // Profiles that may be one account, over the profiles themselves.
+                "servers" -> { MergeOffers(vm); page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) } }
                 else -> page.sections.forEach { s -> SettingsSectionRows(vm, s, actions) }
             }
             Spacer(Modifier.height(Space.section + LocalChromeInset.current))
@@ -572,6 +584,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 )
             }
             "downloads" -> nav.downloads()
+            "pair-device" -> nav.go("pair-device")
             "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
             "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
             "restore" -> openBackup.launchPicker(arrayOf("*/*"))
@@ -642,7 +655,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         // The held row is lifted over its neighbours, so it needs the plate's own colour behind its words.
         val plate = MaterialTheme.colorScheme.surfaceContainer
         val raised = MaterialTheme.colorScheme.surfaceContainerHighest
-        val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+        val scope = rememberCoroutineScope()
         val mine = drag?.block?.contains(row.id) == true
         val target = drag?.onto == row.id
         val following = mine && drag?.active == true
@@ -806,6 +819,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     // A jam guest switches between the profiles; changing them is not its to do.
                     val options = dev.nori.music.ffi.settings.SettingsPart.SERVER_OPTIONS in LocalRules.current.settings
                     var removing by remember(row.id) { mutableStateOf(false) }
+                    val sync: dev.nori.music.app.vm.SyncViewModel = viewModel()
+                    val synced = row.id in sync.view.collectAsStateWithLifecycle().value.synced
                     var picking by remember(row.id) { mutableStateOf(false) }
                     var renaming by remember(row.id) { mutableStateOf(false) }
                     var moving by remember(row.id) { mutableStateOf(false) }
@@ -816,7 +831,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                     NoriDialog(removing, { removing = false }) {
                         AlertCard(
                             title = { Text(say.removeProfileTitle(row.label)) },
-                            text = { Text(say.removeProfileText) },
+                            // A profile that syncs goes from every paired device.
+                            text = { Text(if (synced) say.syncRemoveEverywhere else say.removeProfileText) },
                             confirmButton = { TextAction(say.remove, { removing = false; vm.removeServer(row.id) }, destructive = true) },
                             dismissButton = { TextAction(say.cancel, { removing = false }) },
                         )
@@ -851,7 +867,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                             androidx.compose.foundation.layout.FlowRow(
                                 Modifier.padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) { row.libraries.forEach { l -> Chip(l.label, l.on, outlined = true) { vm.set(l.name, l.tapped) } } }
+                            ) { row.libraries.forEach { l -> Chip(l.label, l.on) { vm.set(l.name, l.tapped) } } }
                         }
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET + inset)
                     }

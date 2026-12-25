@@ -1,6 +1,6 @@
 //! nori-http for tests over real sockets whose timing is not what they check: every request waits as
-//! long as a busy machine may take, and nothing answers at [`nowhere`]. Devices on [`Standing`] sign
-//! their LAN requests by one wall clock that stands still.
+//! long as a busy machine may take, and nothing answers at [`nowhere`] or on the internet. Devices on
+//! [`Standing`] sign their LAN requests by one wall clock that stands still.
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, OnceLock};
@@ -28,10 +28,13 @@ pub fn nowhere() -> SocketAddr {
     HELD.get_or_init(|| TcpListener::bind("127.0.0.1:0").unwrap()).local_addr().unwrap()
 }
 
+/// Whether `url` can be asked. A host by name is a service on the internet (ListenBrainz, for a radio), which
+/// a test never waits on: it meets a refused connection, as [`nowhere`] does.
 fn reached(url: &str) -> Result<(), TransportError> {
-    match url.starts_with(&format!("http://{}/", nowhere())) {
-        true => Err(TransportError::Failed { kind: FailureKind::Connect, detail: None }),
-        false => Ok(()),
+    let host = url.split('/').nth(2).and_then(|host| host.parse::<SocketAddr>().ok());
+    match host.is_some_and(|host| host != nowhere()) {
+        true => Ok(()),
+        false => Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some(format!("{url} is not asked in a test")) }),
     }
 }
 
@@ -73,8 +76,8 @@ impl ByteSource for Patient {
         self.0.open_part(url, key, from, end, cancel)
     }
 
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
-        self.0.open_live(url)
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        self.0.open_live(url, cancel)
     }
 }
 

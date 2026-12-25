@@ -30,8 +30,9 @@ impl rusqlite::ToSql for ItemKind {
 }
 
 /// One database for the app. Per-server rows carry the profile id in `server`; a connection filters by
-/// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read mapped,
-/// not copied in by a system call each. 8 KiB leaf pages reduce index page splits
+/// `sid()`, the id it was opened for. Profiles, AutoEQ and settings are app-wide. Pages are read
+/// into a cache, never mapped: a page the disk can't give is an error then, not a signal that ends the app, and
+/// with this cache a library of 100,000 songs is read and searched as fast. 8 KiB leaf pages reduce index page splits
 /// during imports. Existing databases retain their original page size.
 const PRAGMAS: &str = "
 PRAGMA page_size=8192;
@@ -39,13 +40,15 @@ PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA temp_store=MEMORY;
 PRAGMA busy_timeout=5000;
-PRAGMA mmap_size=268435456;
+PRAGMA mmap_size=0;
+PRAGMA cache_size=-16000;
 ";
 
 pub(crate) const SCHEMA: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2', prefix='2 3', content='', contentless_delete=1);
 CREATE TABLE IF NOT EXISTS cache(server TEXT NOT NULL, key TEXT NOT NULL, body BLOB NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS kv(server TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(server, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS queue_songs(server TEXT NOT NULL, id INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, endpoint TEXT NOT NULL, params TEXT NOT NULL, queued_ms INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS autoeq(rowid INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, form TEXT NOT NULL, target TEXT NOT NULL, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS autoeq_missing(path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -66,8 +69,8 @@ CREATE TABLE IF NOT EXISTS kept_playlists(server TEXT NOT NULL, id TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS kept_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, song TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(server, playlist, song)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS kept_songs_song ON kept_songs(server, song);
 CREATE TABLE IF NOT EXISTS kept_brought(server TEXT NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, song)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, UNIQUE(server, path));
-CREATE INDEX IF NOT EXISTS local_scan ON local_files(server, path, size, modified, fingerprint);
+CREATE TABLE IF NOT EXISTS local_files(rowid INTEGER PRIMARY KEY, server TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL, fingerprint INTEGER, added INTEGER NOT NULL, tags TEXT, gone INTEGER, UNIQUE(server, path));
+CREATE INDEX IF NOT EXISTS local_paths ON local_files(server, path, size, modified, fingerprint, gone);
 CREATE TABLE IF NOT EXISTS mixed_playlists(server TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, changed_ms INTEGER NOT NULL, PRIMARY KEY(server, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mixed_playlist_songs(server TEXT NOT NULL, playlist TEXT NOT NULL, at INTEGER NOT NULL, song TEXT NOT NULL, PRIMARY KEY(server, playlist, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_matches(server TEXT NOT NULL, song_source TEXT NOT NULL, song_id TEXT NOT NULL, file_source TEXT NOT NULL, file_id TEXT NOT NULL, PRIMARY KEY(server, song_source, song_id)) WITHOUT ROWID;
@@ -172,9 +175,10 @@ CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, json TEXT NOT NULL, o
 ";
 
 /// Per-server tables, cleared when a profile is removed.
-const SERVER_TABLES: [&str; 27] = [
-    "items", "cache", "kv", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
+const SERVER_TABLES: [&str; 29] = [
+    "items", "cache", "kv", "queue_songs", "pending", "downloads", "searches", "plays", "song_stats", "playlist_played", "server_plays", "mix_excluded", "autofill_picks", "smart_playlists", "track_analysis",
     "vocal_curve", "favorites_here", "kept_playlists", "kept_songs", "kept_brought", "scrobbles_waiting", "local_files", "mixed_playlists", "mixed_playlist_songs", "local_sealed", "imported_playlists", "copy_matches", "copy_rows",
+    "stream_cached",
 ];
 
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
@@ -212,14 +216,17 @@ pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     upgrade::downloads(&c)?;
     c.execute_batch(items::TABLE)?;
     c.execute_batch(items::DOWNLOADS)?;
+    c.execute_batch(items::STREAM_CACHED)?;
     add_metadata_columns(&c)?;
     add_download_columns(&c)?;
     // Older downloads acquire `named` above. Only pre-1.3 names can collide across profiles.
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS downloads_legacy ON downloads(id) WHERE coalesce(named, 0)=0;
          CREATE INDEX IF NOT EXISTS downloads_album ON downloads(album_id, server, ts DESC) WHERE done=1;
-         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;",
+         CREATE INDEX IF NOT EXISTS downloads_artist ON downloads(artist_id, server, ts DESC) WHERE done=1;
+         CREATE INDEX IF NOT EXISTS downloads_waiting ON downloads(server, ts DESC) WHERE done=0;",
     )?;
+    add_gone_files(&c)?;
     let new_search = !has_table(&c, "fts")?;
     c.execute_batch(SCHEMA)?;
     if new_search {
@@ -285,7 +292,17 @@ fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Adds `grouping`, `moods` and `genres` columns to `items` and `downloads` on databases created before they existed.
+/// Local files kept once they are gone, by when they went: one that comes back is the song it was.
+fn add_gone_files(c: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = c.prepare("PRAGMA table_info(local_files)")?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
+    if !have.is_empty() && !have.iter().any(|h| h == "gone") {
+        c.execute_batch("ALTER TABLE local_files ADD COLUMN gone INTEGER; DROP INDEX IF EXISTS local_scan;")?;
+    }
+    Ok(())
+}
+
+/// Adds `grouping`, `moods` and `genres` columns to `items` and `downloads`, and the albums' dates to `items`, on
+/// databases created before they existed.
 fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
     for table in ["items", "downloads"] {
         let have: Vec<String> = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get(1))?.collect::<rusqlite::Result<_>>()?;
@@ -297,6 +314,12 @@ fn add_metadata_columns(c: &Connection) -> rusqlite::Result<()> {
         }
         if !have.iter().any(|h| h == "genres") {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN genres TEXT;"))?;
+        }
+        // Empty until the albums are read again (nori-core's `Client::index_release_dates`).
+        for date in ["release_date", "original_release_date"] {
+            if table == "items" && !have.iter().any(|h| h == date) {
+                c.execute_batch(&format!("ALTER TABLE items ADD COLUMN {date} INTEGER;"))?;
+            }
         }
     }
     Ok(())
@@ -574,9 +597,33 @@ pub fn db_forget_server(db_path: String, server: String) -> nori_model::Result<(
     Ok(forget_server(&open_app(&db_path)?, &server)?)
 }
 
+/// How many of a removed profile's items go in one write, and the pause after it: a library's all at once
+/// would keep the open profile's writes waiting past their patience.
+const FORGET_BATCH: i64 = if cfg!(test) { 1 } else { 1_000 };
+#[cfg(not(target_arch = "wasm32"))]
+const FORGET_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Deletes all rows of `server`.
 pub fn forget_server(c: &Connection, server: &str) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=?1)", [server])?;
+    loop {
+        let alone = c.is_autocommit();
+        if alone {
+            c.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        let gone = c
+            .execute("DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=?1 ORDER BY rowid LIMIT ?2)", params![server, FORGET_BATCH])
+            .and_then(|_| c.execute("DELETE FROM items WHERE rowid IN (SELECT rowid FROM items WHERE server=?1 ORDER BY rowid LIMIT ?2)", params![server, FORGET_BATCH]));
+        if alone {
+            c.execute_batch(if gone.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        }
+        if gone? < FORGET_BATCH as usize {
+            break;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if alone {
+            std::thread::sleep(FORGET_PAUSE);
+        }
+    }
     for t in SERVER_TABLES {
         c.execute(&format!("DELETE FROM {t} WHERE server=?1"), [server])?;
     }
@@ -857,7 +904,8 @@ pub fn clear_library(c: &Connection) -> rusqlite::Result<()> {
     let tx = c.unchecked_transaction()?;
     tx.execute_batch(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM items WHERE server=sid()); DELETE FROM items WHERE server=sid();
-         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'mix_draws', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM cache WHERE server=sid(); DELETE FROM pending WHERE server=sid(); DELETE FROM kv WHERE server=sid() AND key IN ('queue', 'queue_place', 'mix_draws', 'discover_learned', 'index.synced_state', 'index.state_checked_ms');
+         DELETE FROM queue_songs WHERE server=sid();
          DELETE FROM server_plays WHERE server=sid(); DELETE FROM local_files WHERE server=sid(); DELETE FROM local_sealed WHERE server=sid();",
     )?;
     songs_changed(&tx, None)?;
@@ -880,6 +928,12 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
             *cover = ItemKey { source: Some(from.into()), id: std::mem::take(cover) }.text().into_owned();
         }
     };
+    let sourced_text = |song: String| {
+        serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
+            sourced(&mut v);
+            v.to_string()
+        })
+    };
     let queue: Option<String> = tx.query_row("SELECT value FROM kv WHERE server=?1 AND key='queue'", [from], |r| r.get(0)).optional()?;
     if let Some(queue) = queue {
         let mut v = serde_json::from_str::<serde_json::Value>(&queue).unwrap_or_default();
@@ -890,6 +944,15 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     }
     tx.execute("INSERT OR REPLACE INTO kv(server, key, value) SELECT ?2, key, value FROM kv WHERE server=?1 AND key='queue_place'", params![from, group])?;
     tx.execute("DELETE FROM kv WHERE server=?1 AND key IN ('queue', 'queue_place')", [from])?;
+    let queued: Vec<(i64, String)> = {
+        let mut st = tx.prepare("SELECT id, song FROM queue_songs WHERE server=?1")?;
+        let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        decoded(rows, "the queue's songs")?
+    };
+    tx.execute("DELETE FROM queue_songs WHERE server IN (?1, ?2)", [from, group])?;
+    for (id, song) in queued {
+        tx.execute("INSERT INTO queue_songs(server, id, song) VALUES(?1, ?2, ?3)", params![group, id, sourced_text(song)])?;
+    }
     tx.execute("INSERT OR REPLACE INTO kv(server, key, value) VALUES(?1, 'server', ?2)", params![group, format!("group:{group}")])?;
     tx.execute("UPDATE OR REPLACE mixed_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     let songs: Vec<(String, i64, String)> = {
@@ -899,11 +962,7 @@ pub fn rows_grouped(tx: &Connection, from: &str, group: &str) -> rusqlite::Resul
     };
     tx.execute("DELETE FROM mixed_playlist_songs WHERE server=?1", [from])?;
     for (playlist, at, song) in songs {
-        let song = serde_json::from_str::<serde_json::Value>(&song).map_or(song, |mut v| {
-            sourced(&mut v);
-            v.to_string()
-        });
-        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, song])?;
+        tx.execute("INSERT OR REPLACE INTO mixed_playlist_songs(server, playlist, at, song) VALUES(?1, ?2, ?3, ?4)", params![group, playlist, at, sourced_text(song)])?;
     }
     tx.execute("UPDATE OR REPLACE smart_playlists SET server=?2 WHERE server=?1", params![from, group])?;
     tx.execute("UPDATE scrobbles_waiting SET server=?2 WHERE server=?1", params![from, group])?;
@@ -1167,7 +1226,7 @@ mod tests {
         assert_eq!(indexed, [("a".to_string(), Some("al-1".to_string())), ("b".to_string(), theirs.clone())]);
 
         let song = home.prepare(&format!("SELECT {} FROM items i WHERE i.id='b'", items::SONG)).unwrap().query_row([], |r| items::song(r, 0)).unwrap();
-        home.execute(&items::add_download_sql(), rusqlite::params_from_iter(items::download_params(&song, 1))).unwrap();
+        home.execute(&items::add_download_sql(), rusqlite::params_from_iter(items::download_params(&song, 1, None))).unwrap();
         let kept: String = home.query_row("SELECT cover_art FROM downloads WHERE server='yt' AND id='b'", [], |r| r.get(0)).unwrap();
         assert_eq!(kept, "al-1", "the row keeps the cover's own id");
         assert_eq!(read(format!("SELECT {} FROM downloads i", items::SONG)), [("b".to_string(), theirs)]);
@@ -1250,6 +1309,8 @@ mod tests {
             created: Some("2020".into()),
             explicit_status: ExplicitStatus::Explicit,
             music_brainz_id: Some("mb".into()),
+            release_date: Some(ReleaseDate { year: 2019, month: Some(11), day: None }),
+            original_release_date: Some(ReleaseDate { year: 1998, month: Some(4), day: Some(20) }),
             ..Album::default()
         }
         .dressed()
@@ -1586,6 +1647,24 @@ mod tests {
         assert_eq!((r.songs, r.albums, r.artists), (vec![song], vec![album], vec![artist]));
         let has_json: bool = c.prepare("PRAGMA table_info(items)").unwrap().query_map([], |r| r.get::<_, String>(1)).unwrap().any(|n| n.unwrap() == "json");
         assert!(!has_json);
+    }
+
+    /// An index from before it kept the albums' dates (#502) opens as it was, and takes them as the albums are read again.
+    #[test]
+    fn an_index_without_release_dates_keeps_its_albums() {
+        let dir = nori_testdir::TempDir::new("db-undated");
+        let path = dir.join("d.db").to_string_lossy().into_owned();
+        let album = full_album();
+        {
+            let mut c = open(&path, "s").unwrap();
+            index(&mut c, &[], std::slice::from_ref(&album), &[]).unwrap();
+            c.execute_batch("ALTER TABLE items DROP COLUMN release_date; ALTER TABLE items DROP COLUMN original_release_date;").unwrap();
+        }
+        let mut c = open(&path, "s").unwrap();
+        let undated = Album { release_date: None, original_release_date: None, ..album.clone() };
+        assert_eq!(search(&c, "massive", 5).unwrap().albums, [undated]);
+        index(&mut c, &[], std::slice::from_ref(&album), &[]).unwrap();
+        assert_eq!(search(&c, "massive", 5).unwrap().albums, [album]);
     }
 
     #[test]

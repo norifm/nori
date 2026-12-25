@@ -204,6 +204,12 @@ pub fn older_api_package() -> PathBuf {
     checkout().join("crates/plugins/tests/data/test-api3.noriplugin")
 }
 
+/// API 10 fixture built at 5b63b7e00 with the release profile and opt-level "z" for wasm32-wasip2.
+/// It predates the optional account export and travel settings.
+pub fn before_account_export() -> PathBuf {
+    checkout().join("crates/plugins/tests/data/test-api10.noriplugin")
+}
+
 /// Lays out [`older_api_package`] under plugins folder `dir` as an older nori left it installed: on, from
 /// `repo`, held or not, with a key in its store. Installing refuses it here, so it is written as is.
 pub fn installed_by_an_older_nori(dir: &Path, repo: Option<&str>, held: bool) {
@@ -251,6 +257,78 @@ pub fn poison_workers(plugins: &crate::Plugins) {
         panic!("a worker's start panicked");
     })
     .join();
+}
+
+/// A platform's USB over TCP to a program that simulates a device, for trying a plugin without one. Each
+/// call is a line, answered by a line:
+///
+/// - `attached 1209:0001:3 ...`: `<id> <vendor:product:interface> <name>` when it is one of those, else `none`
+/// - `open <id>`, `send <hex>`, `close`: `ok`, else why not
+/// - `receive <ms>`: the report in hex, else `none`
+pub struct SocketUsb {
+    at: String,
+    link: std::sync::Mutex<Option<std::io::BufReader<std::net::TcpStream>>>,
+}
+
+impl SocketUsb {
+    /// The device listening at `at` (`127.0.0.1:7070`), looked for at each call while it doesn't answer.
+    pub fn new(at: String) -> SocketUsb {
+        SocketUsb { at, link: Default::default() }
+    }
+
+    fn told(&self, line: String) -> Option<String> {
+        use std::io::{BufRead, Write};
+        let mut held = self.link.lock().unwrap();
+        if held.is_none() {
+            *held = std::net::TcpStream::connect(&self.at).ok().map(std::io::BufReader::new);
+        }
+        let link = held.as_mut()?;
+        let mut answer = String::new();
+        let sent = link.get_mut().write_all(format!("{line}\n").as_bytes());
+        if sent.is_err() || link.read_line(&mut answer).unwrap_or(0) == 0 {
+            *held = None;
+            return None;
+        }
+        Some(answer.trim_end().to_string())
+    }
+
+    fn done(&self, line: String) -> Result<(), crate::UsbFailure> {
+        match self.told(line) {
+            Some(a) if a == "ok" => Ok(()),
+            Some(detail) => Err(crate::UsbFailure::Failed { detail }),
+            None => Err(crate::UsbFailure::NotFound),
+        }
+    }
+}
+
+impl crate::UsbHid for SocketUsb {
+    fn attached(&self, models: Vec<crate::UsbModel>) -> Result<Vec<crate::UsbDevice>, crate::UsbFailure> {
+        let key = |m: &crate::UsbModel| format!("{:04x}:{:04x}:{}", m.vendor, m.product, m.interface);
+        let answer = self.told(format!("attached {}", models.iter().map(key).collect::<Vec<_>>().join(" "))).unwrap_or_default();
+        let mut said = answer.splitn(3, ' ');
+        let (Some(id), Some(model), Some(name)) = (said.next(), said.next(), said.next()) else { return Ok(Vec::new()) };
+        Ok(models.iter().find(|m| key(m) == model).map(|m| crate::UsbDevice { id: id.into(), model: *m, name: name.into() }).into_iter().collect())
+    }
+    fn allowed(&self, _: String) -> Result<(), crate::UsbFailure> {
+        Ok(())
+    }
+    fn ask(&self, _: String) -> Result<(), crate::UsbFailure> {
+        Ok(())
+    }
+    fn open(&self, device: String, _: crate::UsbModel) -> Result<(), crate::UsbFailure> {
+        self.done(format!("open {device}"))
+    }
+    fn send(&self, report: Vec<u8>) -> Result<(), crate::UsbFailure> {
+        self.done(format!("send {}", report.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    }
+    fn receive(&self, timeout_ms: u32) -> Result<Vec<u8>, crate::UsbFailure> {
+        let hex = self.told(format!("receive {timeout_ms}")).ok_or(crate::UsbFailure::NotFound)?;
+        let byte = |i: usize| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok());
+        (0..hex.len()).step_by(2).map(byte).collect::<Option<Vec<_>>>().filter(|r| !r.is_empty()).ok_or(crate::UsbFailure::Timeout)
+    }
+    fn let_go(&self) {
+        let _ = self.done("close".into());
+    }
 }
 
 #[cfg(test)]

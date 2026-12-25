@@ -1,6 +1,8 @@
 //! The queue: songs in list order, play order under shuffle, hand-added marks, current song, repeat,
 //! and the offline bridge. Every change is made here first and mirrored to the platform's player.
 
+use std::sync::Arc;
+
 use crate::key::ItemKey;
 use crate::queue::{is_permutation, place, shuffle, shuffle_around, shuffle_in};
 
@@ -60,14 +62,17 @@ pub const REPEAT_ALL: u8 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Playlist {
-    ids: Vec<ItemKey>,
-    /// Each entry's sequence number: who it is across edits, whatever song it holds.
-    seqs: Vec<u64>,
+    /// Shared with the copies the player and its engine read, until one of them is edited: a long queue is
+    /// held once, and handing it over copies no song.
+    ids: Arc<Vec<ItemKey>>,
+    /// Each entry's sequence number: who it is across edits, whatever song it holds. Shared as `ids`.
+    seqs: Arc<Vec<u64>>,
     last_seq: u64,
     hand: Vec<Hand>,
     /// The play order while shuffling (list indexes, each once); `None`: list order.
     order: Option<Vec<usize>>,
     /// Shuffle shown as on: shuffling, or a list pre-shuffled before queueing (weighted shuffle).
+    /// [`Self::show_shuffle`] changes it before `order` follows, so until then the two can differ.
     lit: bool,
     cur: Option<usize>,
     /// While bridging: the song to resume when the server is back.
@@ -77,6 +82,7 @@ pub struct Playlist {
     rev: u64,
     /// Bumped only when the list's songs change.
     list_rev: u64,
+    records: u64,
     /// What the user's last removal took out, for undo, in the order taken: one song, or what a clear
     /// took. Forgotten with a new list.
     taken: Vec<Taken>,
@@ -91,29 +97,70 @@ fn move_within<T>(v: &mut [T], from: usize, to: usize, at: usize) {
     }
 }
 
+/// How many of a row of places are counted, up to any of them (a Fenwick tree): each question and change
+/// takes the logarithm of the row's length.
+struct Tally(Vec<i32>);
+
+impl Tally {
+    fn new(n: usize) -> Tally {
+        Tally(vec![0; n + 1])
+    }
+
+    fn add(&mut self, at: usize, n: i32) {
+        let mut i = at + 1;
+        while i < self.0.len() {
+            self.0[i] += n;
+            i += i.isolate_lowest_one();
+        }
+    }
+
+    /// The counted places before `at`.
+    fn before(&self, at: usize) -> usize {
+        let (mut i, mut n) = (at, 0);
+        while i > 0 {
+            n += self.0[i];
+            i &= i - 1;
+        }
+        n as usize
+    }
+
+    /// The counted place with `n` counted before it.
+    fn nth(&self, n: usize) -> usize {
+        let (mut at, mut left) = (0, n as i32);
+        let mut step = self.0.len().next_power_of_two();
+        while step > 0 {
+            if at + step < self.0.len() && self.0[at + step] <= left {
+                at += step;
+                left -= self.0[at];
+            }
+            step >>= 1;
+        }
+        at
+    }
+}
+
 impl Playlist {
-    pub const fn new() -> Self {
+    /// The queue as another thread plays it: the same but for what an undo would put back.
+    pub fn to_play(&self) -> Playlist {
         Playlist {
-            ids: Vec::new(),
-            seqs: Vec::new(),
-            last_seq: 0,
-            hand: Vec::new(),
-            order: None,
-            lit: false,
-            cur: None,
-            parked: None,
-            repeat: REPEAT_OFF,
-            rev: 0,
-            list_rev: 0,
+            ids: self.ids.clone(),
+            seqs: self.seqs.clone(),
+            hand: self.hand.clone(),
+            order: self.order.clone(),
             taken: Vec::new(),
+            ..*self
         }
     }
 
     pub fn ids(&self) -> &[ItemKey] {
         &self.ids
     }
+    /// [`Playlist::ids`], to keep: an edit copies them only while someone does.
+    pub fn shared_ids(&self) -> &Arc<Vec<ItemKey>> {
+        &self.ids
+    }
     /// The entries' sequence numbers, in list order.
-    pub fn seqs(&self) -> &[u64] {
+    pub fn seqs(&self) -> &Arc<Vec<u64>> {
         &self.seqs
     }
     /// Where the entry numbered `seq` is now.
@@ -141,7 +188,7 @@ impl Playlist {
         self.order.is_some()
     }
     pub fn lit(&self) -> bool {
-        self.lit || self.shuffling()
+        self.lit
     }
     pub fn repeat(&self) -> u8 {
         self.repeat
@@ -241,12 +288,52 @@ impl Playlist {
     pub fn clear_upcoming(&mut self) -> Vec<usize> {
         let mut after: Vec<usize> = self.upcoming().skip(1).collect();
         after.sort_unstable_by(|a, b| b.cmp(a));
-        let mut taken = Vec::with_capacity(after.len());
-        for &i in &after {
-            taken.extend(self.taken(i));
-            self.remove(i, i + 1);
+        let Some(cur) = self.cur.filter(|_| !after.is_empty()) else {
+            self.taken.clear();
+            return after;
+        };
+        // Each song's turn as it goes, those after it in the list gone already.
+        let turns: Option<Vec<usize>> = self.order.as_ref().map(|order| {
+            let mut place = vec![0; order.len()];
+            order.iter().enumerate().for_each(|(p, &i)| place[i] = p);
+            let mut gone = Tally::new(order.len());
+            after
+                .iter()
+                .map(|&i| {
+                    let turn = place[i] - gone.before(place[i]);
+                    gone.add(place[i], 1);
+                    turn
+                })
+                .collect()
+        });
+        self.taken = after.iter().enumerate().map(|(k, &at)| Taken { id: self.ids[at].clone(), at, hand: self.hand(at), turn: turns.as_ref().map(|t| t[k]) }).collect();
+        // Where each song left is now.
+        let mut stays = vec![true; self.ids.len()];
+        after.iter().for_each(|&i| stays[i] = false);
+        let mut left = 0;
+        let now: Vec<usize> = stays
+            .iter()
+            .map(|&s| {
+                left += s as usize;
+                left - s as usize
+            })
+            .collect();
+        fn only<T>(v: &mut Vec<T>, stays: &[bool]) {
+            let mut stays = stays.iter();
+            v.retain(|_| *stays.next().expect("one each"));
         }
-        self.taken = taken;
+        only(Arc::make_mut(&mut self.ids), &stays);
+        only(Arc::make_mut(&mut self.seqs), &stays);
+        only(&mut self.hand, &stays);
+        if let Some(order) = self.order.as_mut() {
+            order.retain(|&i| stays[i]);
+            order.iter_mut().for_each(|i| *i = now[*i]);
+        }
+        self.cur = Some(now[cur]);
+        // A parked song cleared: the queue resumes at the one after it, while the bridge's songs are in.
+        self.parked = self.parked.map(|h| now[h]).filter(|&h| h < self.ids.len() && self.bridging());
+        self.list_rev += 1;
+        self.rev += 1;
         after
     }
 
@@ -255,11 +342,12 @@ impl Playlist {
     pub fn set(&mut self, ids: Vec<ItemKey>, start: Option<usize>, shuffling: bool, seed: u64) -> Option<usize> {
         let n = ids.len();
         let kept = start.zip(self.cur).filter(|&(s, c)| ids.get(s).is_some_and(|id| *id == self.ids[c])).map(|(s, c)| (s, self.seqs[c]));
-        self.ids = ids;
-        self.seqs = self.fresh(n).collect();
+        self.ids = Arc::new(ids);
+        let mut seqs: Vec<u64> = self.fresh(n).collect();
         if let Some((s, seq)) = kept {
-            self.seqs[s] = seq;
+            seqs[s] = seq;
         }
+        self.seqs = Arc::new(seqs);
         self.list_rev += 1;
         self.taken.clear();
         self.hand = vec![Hand::No; n];
@@ -371,9 +459,9 @@ impl Playlist {
 
     fn splice(&mut self, at: usize, ids: Vec<ItemKey>, hand: Hand) {
         let count = ids.len();
-        self.ids.splice(at..at, ids);
+        Arc::make_mut(&mut self.ids).splice(at..at, ids);
         let seqs = self.fresh(count);
-        self.seqs.splice(at..at, seqs);
+        Arc::make_mut(&mut self.seqs).splice(at..at, seqs);
         self.list_rev += 1;
         self.hand.splice(at..at, std::iter::repeat_n(hand, count));
         for i in [self.cur.as_mut(), self.parked.as_mut()].into_iter().flatten() {
@@ -404,8 +492,8 @@ impl Playlist {
         }
         // A parked song removed: the queue resumes at the one after it.
         self.parked = self.parked.map(|h| if gone(h) { from } else { shift(h) });
-        self.ids.drain(from..to);
-        self.seqs.drain(from..to);
+        Arc::make_mut(&mut self.ids).drain(from..to);
+        Arc::make_mut(&mut self.seqs).drain(from..to);
         self.list_rev += 1;
         self.hand.drain(from..to);
         if let Some(order) = self.order.as_mut() {
@@ -444,7 +532,59 @@ impl Playlist {
     /// Puts back everything the last removal took out, last taken first; returns the list index of
     /// each as it went back.
     pub fn restore_all_taken(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.taken).iter().rev().map(|t| self.restore(t)).collect()
+        let mut back = std::mem::take(&mut self.taken);
+        back.reverse();
+        // A clear's go back in list order, each after the one before it: put in at once, as one by one takes
+        // the square of their number.
+        if self.cur.is_none() || !back.windows(2).all(|w| w[0].at < w[1].at) {
+            return back.iter().map(|t| self.restore(t)).collect();
+        }
+        let (had, count) = (self.ids.len(), back.len());
+        let at: Vec<usize> = back.iter().enumerate().map(|(k, t)| t.at.min(had + k)).collect();
+        // Their turns, each counted with those before it back and those after it not.
+        let turns: Option<Vec<usize>> = self.order.is_some().then(|| {
+            let mut free = Tally::new(had + count);
+            (0..had + count).for_each(|p| free.add(p, 1));
+            let mut turns = vec![0; count];
+            for (k, t) in back.iter().enumerate().rev() {
+                let p = free.nth(t.turn.unwrap_or(had + k).min(had + k));
+                free.add(p, -1);
+                turns[k] = p;
+            }
+            turns
+        });
+        // Where each song that stayed goes.
+        let mut now = Vec::with_capacity(had);
+        let mut ahead = 0;
+        for i in 0..had {
+            while ahead < count && at[ahead] <= i + ahead {
+                ahead += 1;
+            }
+            now.push(i + ahead);
+        }
+        fn with<T>(v: &mut Vec<T>, at: &[usize], back: impl Iterator<Item = T>) {
+            let n = v.len() + at.len();
+            let (mut stayed, mut back, mut next) = (std::mem::take(v).into_iter(), back, at.iter().peekable());
+            v.reserve(n);
+            v.extend((0..n).filter_map(|i| if next.next_if(|&&a| a == i).is_some() { back.next() } else { stayed.next() }));
+        }
+        let hands: Vec<Hand> = back.iter().map(|t| t.hand).collect();
+        with(&mut self.hand, &at, hands.into_iter());
+        with(Arc::make_mut(&mut self.ids), &at, back.into_iter().map(|t| t.id));
+        let seqs = self.fresh(count);
+        with(Arc::make_mut(&mut self.seqs), &at, seqs);
+        if let (Some(order), Some(turns)) = (self.order.as_mut(), turns) {
+            let mut whole = vec![usize::MAX; had + count];
+            turns.iter().zip(&at).for_each(|(&p, &i)| whole[p] = i);
+            let mut stayed = order.iter().map(|&i| now[i]);
+            whole.iter_mut().filter(|i| **i == usize::MAX).for_each(|i| *i = stayed.next().expect("one each"));
+            *order = whole;
+        }
+        self.cur = self.cur.map(|c| now[c]);
+        self.parked = self.parked.map(|h| now[h]);
+        self.list_rev += 1;
+        self.rev += 1;
+        at
     }
 
     /// Snapshot of the song at `at` for [`Playlist::restore`].
@@ -494,9 +634,9 @@ impl Playlist {
         }
         let mut list: Vec<usize> = (0..n).collect();
         move_within(&mut list, from, to, new_index);
-        move_within(&mut self.ids, from, to, new_index);
+        move_within(Arc::make_mut(&mut self.ids).as_mut_slice(), from, to, new_index);
         move_within(&mut self.hand, from, to, new_index);
-        move_within(&mut self.seqs, from, to, new_index);
+        move_within(Arc::make_mut(&mut self.seqs).as_mut_slice(), from, to, new_index);
         // Old index -> new index.
         let mut map = vec![0; n];
         for (new, &old) in list.iter().enumerate() {
@@ -656,6 +796,12 @@ impl Playlist {
     pub fn records_changed(&mut self) {
         self.rev += 1;
         self.list_rev += 1;
+        self.records += 1;
+    }
+
+    /// How many times [`Playlist::records_changed`]: while it stays, an entry's song is as it was read.
+    pub fn records(&self) -> u64 {
+        self.records
     }
 
     /// The player moved to `index` by itself.
@@ -710,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_handed_order_is_kept() {
-        let mut p = Playlist::new();
+        let mut p = Playlist::default();
         assert_eq!(p.set_in_order(ids(&["a", "b", "c", "d"]), 2, vec![3, 2, 0, 1], 7), Some(2));
         assert_eq!(p.play_order().collect::<Vec<_>>(), [3, 2, 0, 1]);
         assert_eq!(p.next(), Some(0));
@@ -815,6 +961,72 @@ mod tests {
             assert_eq!((p.ids(), p.play_order().collect::<Vec<_>>(), p.current()), (was.ids(), was.play_order().collect(), was.current()), "shuffling {shuffling}");
             assert!(p.restore_all_taken().is_empty(), "once");
         }
+    }
+
+    /// A clear and its undo, made in one pass, leave the queue as taking out and putting back one song at a
+    /// time does: shuffled or not, offline, and after edits in between.
+    #[test]
+    fn a_clear_is_its_songs_removed_one_by_one() {
+        let mut s = 0x9e37_79b9_u64;
+        let mut draw = |n: usize| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % n as u64) as usize
+        };
+        let same = |a: &Playlist, b: &Playlist, what: &str| {
+            let of = |p: &Playlist| (p.ids.clone(), p.hand.clone(), p.order.clone(), p.cur, p.parked, p.taken.clone());
+            assert_eq!(of(a), of(b), "{what}");
+            assert_eq!(a.seqs.len(), a.ids.len());
+        };
+        for round in 0..400 {
+            let n = 1 + draw(40);
+            let mut p = Playlist::default();
+            p.set((0..n).map(|i| ItemKey::own(i.to_string())).collect(), Some(draw(n)), round % 2 == 0, round as u64);
+            if round % 3 == 0 {
+                p.add(ids(&["x", "y"]), if round % 4 == 0 { Hand::Next } else { Hand::Last });
+            }
+            if round % 5 == 0 {
+                p.bridge(ids(&["b1", "b2", "b3"]));
+                p.moved_to(draw(p.len()));
+            }
+            let mut slow = p.clone();
+            let gone = p.clear_upcoming();
+            let taken: Vec<Taken> = gone
+                .iter()
+                .map(|&i| {
+                    let t = slow.taken(i).unwrap();
+                    slow.remove(i, i + 1);
+                    t
+                })
+                .collect();
+            slow.taken = taken;
+            same(&p, &slow, "cleared");
+            let entry = p.seqs[p.cur.unwrap()];
+            // The queue may change before the undo.
+            match round % 7 {
+                0 => [&mut p, &mut slow].into_iter().for_each(|p| _ = p.add(ids(&["later"]), Hand::Last)),
+                1 if p.len() > 1 => [&mut p, &mut slow].into_iter().for_each(|p| p.remove(0, 1)),
+                _ => {}
+            }
+            let back = p.restore_all_taken();
+            let one_by_one: Vec<usize> = std::mem::take(&mut slow.taken).iter().rev().map(|t| slow.restore(t)).collect();
+            assert_eq!(back, one_by_one);
+            same(&p, &slow, "put back");
+            assert!(round % 7 == 1 || p.seqs[p.cur.unwrap()] == entry, "the song playing keeps its entry");
+        }
+    }
+
+    #[test]
+    fn a_copy_to_play_shares_the_songs() {
+        let mut p = Playlist::default();
+        p.set(ids(&["a", "b", "c"]), Some(0), false, 0);
+        let played = p.to_play();
+        p.moved_to(1);
+        p.set_shuffle(true, 5);
+        assert!(Arc::ptr_eq(&played.ids, &p.ids) && Arc::ptr_eq(&played.seqs, &p.seqs), "until the list itself changes");
+        p.remove(2, 3);
+        assert_eq!((played.len(), p.len()), (3, 2));
     }
 
     #[test]
@@ -1007,6 +1219,7 @@ mod tests {
         p.add(ids(&["c"]), Hand::Next);
         assert!(p.lit(), "editing the queue keeps it lit");
         p.show_shuffle(false);
+        assert!(!p.lit() && p.shuffling(), "turned off before the queue changed");
         p.set_shuffle(false, 0);
         assert!(!p.lit(), "turned off");
         p.set(ids(&["a"]), Some(0), false, 0);

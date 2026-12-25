@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +54,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nori.music.app.LaunchRoute
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.app.vm.SyncViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.SetupUi
 import dev.nori.music.ffi.WelcomeDo
 import dev.nori.music.ffi.WelcomeEvent
@@ -73,14 +78,23 @@ import kotlin.math.sin
  * picked signs in on its own page; several are listed.
  */
 @Composable
-fun WelcomePages(vm: SettingsViewModel) {
+fun WelcomePages(vm: SettingsViewModel, launchRoute: MutableState<LaunchRoute?>? = null) {
+    var pairing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Before the first profile opens there is no navigation stack to handle a pairing link.
+    LaunchedEffect(launchRoute?.value) {
+        if (launchRoute != null && launchRoute.value == LaunchRoute.Page("pair-device")) {
+            launchRoute.value = null
+            pairing = true
+        }
+    }
+    WelcomePair(pairing) { pairing = false }
     val plugins: dev.nori.music.app.vm.PluginsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val flow by vm.welcome.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().keepsRemote()) {
         if (flow.page == WelcomePage.SigningIn) {
             val one = remember(flow) { dev.nori.music.ffi.welcomeOne(flow) }
             if (one != null) LoginScreen(vm, onClose = { vm.welcomeOn(WelcomeEvent.Back) }, kind = one) else WelcomeSignIns(vm, plugins, flow)
-        } else WelcomeSources(vm, plugins, flow)
+        } else WelcomeSources(vm, plugins, flow) { pairing = true }
     }
 }
 
@@ -90,11 +104,11 @@ fun WelcomePages(vm: SettingsViewModel) {
  * and goes on to the sign-ins.
  */
 @Composable
-private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow) {
+private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm.PluginsViewModel, flow: WelcomeFlow, onPair: () -> Unit) {
     val providers by vm.providers.collectAsStateWithLifecycle()
     val offers by plugins.providerOffers.collectAsStateWithLifecycle()
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
-    androidx.compose.runtime.LaunchedEffect(Unit) { plugins.loadOffers() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { plugins.loadOffers() }
     val installing = (flow.page as? WelcomePage.Installing)?.left.orEmpty()
     val sources = remember(providers, offers) { dev.nori.music.ffi.welcomeSources(providers.map { it.kind }, offers.map { it.id }) }
     val next = {
@@ -121,6 +135,9 @@ private fun WelcomeSources(vm: SettingsViewModel, plugins: dev.nori.music.app.vm
             }
             Refused(flow, offers)
             WelcomeRestore(vm)
+            Column(Modifier.padding(start = Space.gutter - 12.dp, top = 0.dp, bottom = 24.dp)) {
+                TextAction(say.syncPair, onPair, Modifier.testTag("welcome-pair"))
+            }
         }) { place ->
             PillButton(
                 if (installing.isEmpty()) say.setupContinue else say.pluginInstalling, null, next,
@@ -216,6 +233,25 @@ private fun WelcomeHead() {
     )
 }
 
+/**
+ * Pair a device on the welcome, before any profile: it brings another device's profiles, and the app opens
+ * on the one in use once sync brought them.
+ */
+@Composable
+private fun WelcomePair(pairing: Boolean, close: () -> Unit) {
+    val sync = if (pairing) viewModel<SyncViewModel>() else null
+    // Rotation disposes the dialog too. Only an explicit dismissal ends the pairing.
+    val dismiss = { sync?.closePairing(); close() }
+    NoriDialog(pairing, dismiss, DialogStyle.Page) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Box(Modifier.padding(start = 4.dp, top = 4.dp)) { GlyphButton(Iconoir.NavArrowLeft, say.setupBack, Modifier.testTag("pair-back"), onClick = dismiss) }
+                PairDevice(done = dismiss)
+            }
+        }
+    }
+}
+
 /** Under where the music is: restoring a backup brings back its profiles, which open the app. */
 @Composable
 private fun WelcomeRestore(vm: SettingsViewModel) {
@@ -226,7 +262,7 @@ private fun WelcomeRestore(vm: SettingsViewModel) {
         BackupPasswordDialog(true, { file = null }) { password -> vm.restoreBackup(uri, password); file = null }
     }
     val said = say.backup(backup, restore = true)
-    Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp, bottom = 24.dp)) {
+    Column(Modifier.padding(start = Space.gutter - 12.dp, top = 10.dp)) {
         TextAction(say.restoreBackup, { open.launchPicker(arrayOf("*/*")) }, Modifier.testTag("welcome-restore"), enabled = backup !is dev.nori.music.app.vm.BackupUi.Working)
         if (said != null) Text(
             said, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
@@ -257,7 +293,8 @@ fun SetupPages(vm: SettingsViewModel, setup: SetupUi) {
             ) { at ->
                 val step = setup.steps[at]
                 when (step) {
-                    SetupStep.LOOK -> LookStep(vm)
+                    SetupStep.LOOK -> LookStep(vm, last = at == setup.steps.lastIndex)
+                    SetupStep.PAIR -> PairStep(vm)
                     SetupStep.ONLINE -> OnlineStep(vm)
                     else -> AnswerStep(vm, step, setup.answers[step])
                 }
@@ -279,7 +316,7 @@ private fun SetupBar(setup: SetupUi, back: () -> Unit, skip: () -> Unit) {
         }
         Box(Modifier.width(96.dp), Alignment.CenterEnd) {
             // With no Back beside it, left from Skip goes nowhere rather than down to Continue.
-            if (setup.steps[setup.at] != SetupStep.LOOK) TextAction(
+            if (setup.steps[setup.at] !in setOf(SetupStep.LOOK, SetupStep.PAIR)) TextAction(
                 say.setupSkip, skip,
                 Modifier.then(if (setup.at == 0) Modifier.focusProperties { left = androidx.compose.ui.focus.FocusRequester.Cancel } else Modifier).testTag("setup-skip"),
             )
@@ -303,7 +340,7 @@ private fun AnswerStep(vm: SettingsViewModel, step: SetupStep, chosen: SetupAnsw
     val scheme = MaterialTheme.colorScheme
     val answers = remember(step) { dev.nori.music.ffi.settings.setupAnswers(step) }
     val playhead = remember { androidx.compose.animation.core.Animatable(0f) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val pick = { a: SetupAnswer ->
         vm.setupAnswer(a)
         if (!AppMotion.reduce) scope.launch {
@@ -466,6 +503,20 @@ private fun waveform(n: Int, steps: Int): List<Float> = List(n) { i ->
     if (steps > 0) (kotlin.math.ceil(v * steps) / steps).coerceAtMost(1f) else v
 }
 
+/** Ends the run, notifications asked for first: here, as the run ends, rather than over the welcome. */
+@Composable
+private fun rememberFinish(vm: SettingsViewModel): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    var then by remember { mutableStateOf({}) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.setupNext(); then() }
+    return { after ->
+        val asks = android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        then = after
+        if (asks) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) else { vm.setupNext(); after() }
+    }
+}
+
 /** The online lookups, each Settings' own switch, taken as it is flipped; Continue goes on. */
 @Composable
 private fun OnlineStep(vm: SettingsViewModel) {
@@ -485,10 +536,36 @@ private fun OnlineStep(vm: SettingsViewModel) {
 }
 
 /**
- * The look, taken as it is picked: Settings' own appearance and season rows; Start listening ends the run.
+ * The last page while this phone is in no group: Pair a device ends the run on Pair a device, Start listening
+ * ends it; the sync server over them, as Your devices has it.
  */
 @Composable
-private fun LookStep(vm: SettingsViewModel) {
+private fun PairStep(vm: SettingsViewModel) {
+    val sync: SyncViewModel = viewModel()
+    val v by sync.view.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
+    val finish = rememberFinish(vm)
+    if (!v.read) return
+    val draft = rememberServerDraft(sync, v)
+    val asks = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 160.dp)) {
+            StepTitle(SetupStep.PAIR)
+            SyncServerCard(sync, v, draft)
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            PillButton(say.syncPair, Iconoir.Plus, { asks.launch { if (draft.keep(sync, v)) finish { nav.go("pair-device") } } }, Modifier.fillMaxWidth().testTag("setup-pair"), prominent = true, enabled = v.on)
+            TextAction(say.setupStart, { finish {} }, Modifier.padding(top = 8.dp).testTag("setup-start"))
+        }
+    }
+}
+
+/**
+ * The look, taken as it is picked: Settings' own appearance and season rows; Continue, or Start listening
+ * where it is [last], which ends the run.
+ */
+@Composable
+private fun LookStep(vm: SettingsViewModel, last: Boolean) {
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val facts by vm.settingsFacts.collectAsStateWithLifecycle()
     val res = androidx.compose.ui.platform.LocalResources.current
@@ -498,21 +575,15 @@ private fun LookStep(vm: SettingsViewModel) {
             .map { s -> s.copy(rows = s.rows.filter { r -> r is SettingRow.Seasons || (r as? SettingRow.ChipChoice)?.name == "theme" || (r as? SettingRow.Choice)?.name == "theme" }) }
             .filter { it.rows.isNotEmpty() }
     }
-    // Notifications are asked for here, as the run ends, rather than over the welcome.
-    val context = LocalContext.current
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.setupNext() }
-    val start = {
-        val asks = android.os.Build.VERSION.SDK_INT >= 33 &&
-            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (asks) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) else vm.setupNext()
-    }
+    val finish = rememberFinish(vm)
+    val start = { if (last) finish {} else vm.setupNext() }
     ActionPage(content = {
         StepTitle(SetupStep.LOOK)
         // A remote starts on the first season.
         Column(Modifier.takesRemote(SetupStep.LOOK)) { sections.forEach { SettingsSectionRows(vm, it, null) } }
     }) { place ->
         PillButton(
-            say.setupStart, null, start,
+            if (last) say.setupStart else say.setupContinue, null, start,
             place.navigationBarsPadding().padding(horizontal = GROUP_MARGIN, vertical = 16.dp).testTag("setup-start"), prominent = true,
         )
     }

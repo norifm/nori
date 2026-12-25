@@ -15,6 +15,8 @@ use super::{detection, vocal};
 use crate::types::Edge;
 
 pub(crate) const TARGET_RATE: f64 = 22050.0;
+/// The longest song memory is set aside for whole.
+const LONGEST_SIZED_MS: u64 = 3 * 3_600_000;
 /// What an analysis of a song of unknown length is sized for.
 const UNKNOWN_LENGTH_MS: u64 = 8 * 60_000;
 /// Hop between onset frames, seconds (256 samples at 22.05 kHz, 86 frames/s).
@@ -315,6 +317,9 @@ impl Analyzer {
         }
 
         // Sized for the whole song plus slack so nothing reallocates while it plays.
+        // The length is the server's word, and a broken one (a length header read as 1,193 hours) would ask for
+        // more memory than there is: a song longer than this grows its curves as it goes.
+        let expected_ms = expected_ms.min(LONGEST_SIZED_MS);
         let expected_ms = if expected_ms == 0 { UNKNOWN_LENGTH_MS } else { expected_ms + expected_ms / 20 + 10_000 };
         let tune_bins = (((TUNING_LO_HZ / cbin_hz).ceil() as usize).max(2), ((CHROMA_HI_HZ / cbin_hz) as usize).min(cn / 2 - 2));
         let (plo, phi) = (pitch_map.first().map_or(0, |m| m.0 as usize), pitch_map.last().map_or(0, |m| m.0 as usize));

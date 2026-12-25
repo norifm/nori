@@ -442,6 +442,16 @@ class Say(private val r: Resources) {
     val profiles: String = r.getString(R.string.profiles)
     val saveTheseSettings: String = r.getString(R.string.save_these_settings)
     val saveAsProfile: String = r.getString(R.string.save_as_profile)
+    val noSavedProfiles: String = r.getString(R.string.no_saved_profiles)
+    val replace: String = r.getString(R.string.replace)
+    fun replaceQuestion(name: String): String = r.getString(R.string.replace_question, name)
+    /** Deleting a profile some devices are chosen for: which, and what they get instead. */
+    fun profileDeleteDevices(devices: List<String>): String = r.getString(R.string.profile_delete_devices, devices.joinToString(", "))
+    val soundProfileNotSaved: String = r.getString(R.string.sound_profile_not_saved)
+    val eqResetGraphic: String = r.getString(R.string.eq_reset_graphic)
+    val eqResetGraphicDetail: String = r.getString(R.string.eq_reset_graphic_detail)
+    val eqResetParametric: String = r.getString(R.string.eq_reset_parametric)
+    val eqResetParametricDetail: String = r.getString(R.string.eq_reset_parametric_detail)
     val importPreset: String = r.getString(R.string.import_preset)
     val importPresetHint: String = r.getString(R.string.import_preset_hint)
     val importPresetExample: String = r.getString(R.string.import_preset_example)
@@ -538,7 +548,7 @@ class Say(private val r: Resources) {
             "lyrics" -> R.string.plugins_kind_lyrics
             "automix" -> R.string.plugins_kind_automix
             "scrobbler" -> R.string.plugins_kind_scrobbler
-            "device-control" -> R.string.plugins_kind_devices
+            "device-control", "onboard-eq" -> R.string.plugins_kind_devices
             "slots" -> R.string.plugins_kind_slots
             "deciders" -> R.string.plugins_kind_deciders
             "preparation" -> R.string.plugins_kind_preparation
@@ -558,6 +568,8 @@ class Say(private val r: Resources) {
         },
         r.getString(R.string.plugins_may_pipes).takeIf { c.pipes.isNotEmpty() },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
+        r.getString(R.string.plugins_may_usb).takeIf { c.usb },
+        r.getString(R.string.plugins_may_usb_save).takeIf { c.usbWrites },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
         r.getString(R.string.plugins_may_sound).takeIf { "sound-stage" in c.points },
         c.overrides.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_change, it.joinToString(", ")) },
@@ -654,6 +666,7 @@ class Say(private val r: Resources) {
             dev.nori.music.ffi.settings.SetupStep.DATA -> R.string.setup_data
             dev.nori.music.ffi.settings.SetupStep.ONLINE -> R.string.setup_online
             dev.nori.music.ffi.settings.SetupStep.LOOK -> R.string.setup_look
+            dev.nori.music.ffi.settings.SetupStep.PAIR -> R.string.sync_pair
         },
     )
     /** A first-run answer's name and the line under it. */
@@ -698,6 +711,11 @@ class Say(private val r: Resources) {
         dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> null
     }
     val addProfile: String get() = r.getString(R.string.settings_add_server)
+    val guest: String get() = r.getString(R.string.jam_role_guest)
+    val jamWaitingToJoin: String get() = r.getString(R.string.jam_note_waiting)
+    val waitingForFiles: String get() = r.getString(R.string.profile_waiting_for_files)
+    val pairedDevices: String get() = r.getString(R.string.settings_your_devices)
+    val libraryElsewhere: String get() = r.getString(R.string.profile_kind_local_elsewhere)
     val profileIcon: String get() = r.getString(R.string.profile_icon)
     /** What [icon] is called on the picker: the letter (the [picture] in its place), the provider's ([provider]), or the face. */
     fun profileIconName(icon: dev.nori.music.ffi.settings.ProfileIcon, provider: String, picture: Boolean): String = when (icon) {
@@ -817,7 +835,8 @@ class Say(private val r: Resources) {
                     is PluginReturn.Unavailable -> r.getString(R.string.settings_backup_plugin_unavailable, p.id, outcome.reason)
                 }
             }
-            (listOf(r.getString(summary)) + plugins).joinToString(" ")
+            val pairing = if (b.result.pairingNotRestored) listOf(r.getString(R.string.settings_backup_not_paired)) else emptyList()
+            (listOf(r.getString(summary)) + plugins + pairing).joinToString(" ")
         } else null
         is BackupUi.Failed -> if (b.restore == restore) r.getString(
             when (b.error) {
@@ -1055,8 +1074,8 @@ class Say(private val r: Resources) {
 
     // ---- the player ----
 
-    /** What the player's title says with no song: the station playing, or that nothing is. */
-    fun playerIdle(radio: String?): String = radio ?: r.getString(R.string.nothing_playing)
+    /** What the player's title says with no song. */
+    val playerIdle: String get() = r.getString(R.string.nothing_playing)
     val bridging: String get() = r.getString(R.string.bridging)
     val waitingForServer: String get() = r.getString(R.string.waiting_for_server)
     val upNext: String get() = r.getString(R.string.up_next)
@@ -1258,6 +1277,7 @@ class Say(private val r: Resources) {
         AlbumSort.FREQUENT -> r.getString(R.string.sort_most_played)
         AlbumSort.STARRED -> starredFavourites
         AlbumSort.BY_YEAR -> r.getString(R.string.sort_year)
+        AlbumSort.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         AlbumSort.RANDOM -> r.getString(R.string.sort_random)
         AlbumSort.BY_GENRE -> genres
     }
@@ -1315,6 +1335,13 @@ class Say(private val r: Resources) {
         GenreSort.SONGS -> songs
         GenreSort.BY_NAME -> name
     }
+
+    /** The decades list's one order (`browse::decade_sorts`), and which way it runs. */
+    fun decadeSort(s: dev.nori.music.ffi.library.DecadeSort): String = when (s) {
+        dev.nori.music.ffi.library.DecadeSort.DECADE -> r.getString(R.string.decade_order)
+    }
+    val newestFirst: String get() = r.getString(R.string.newest_first)
+    val oldestFirst: String get() = r.getString(R.string.oldest_first)
 
     /** A pill of the library. */
     fun librarySection(s: LibrarySection): String = when (s) {
@@ -1374,6 +1401,7 @@ class Say(private val r: Resources) {
             HomeRow.TOP_SONGS -> r.getString(R.string.home_row_top_songs)
             HomeRow.RANDOM -> r.getString(R.string.home_row_random)
             HomeRow.STARRED -> r.getString(R.string.home_row_starred)
+            HomeRow.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         }
     }.toTypedArray()
 
@@ -1463,6 +1491,7 @@ class Say(private val r: Resources) {
     /** An output's name with its battery: "WH-1000XM5 · 80%". */
     fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name, level.toInt())
     val deviceSettings: String get() = r.getString(R.string.device_settings)
+    val allowUsb: String get() = r.getString(R.string.plugins_allow_usb)
     val allowBluetooth: String get() = r.getString(R.string.plugins_allow_bluetooth)
 
     /** The words under a device's name in its sheet. */
@@ -1472,29 +1501,158 @@ class Say(private val r: Resources) {
     /** The line under "Automatic": whether a known curve is used or offered. */
     fun deviceAutomatic(autoApply: Boolean): String = r.getString(if (autoApply) R.string.device_auto_uses else R.string.device_auto_offers)
 
-    /** A paired device's line: whether it answers now, or when it was last nearby. */
-    fun pairSeen(d: dev.nori.music.ffi.PairedDevice): String = when {
-        d.reach == dev.nori.music.ffi.PairedReach.ANSWERS -> r.getString(R.string.pair_nearby)
-        d.reach == dev.nori.music.ffi.PairedReach.SILENT -> r.getString(R.string.pair_cant_reach)
-        d.seenDays == 0u -> r.getString(R.string.pair_seen_today)
-        d.seenDays == 1u -> r.getString(R.string.pair_seen_yesterday)
-        else -> r.getString(R.string.pair_seen_days, d.seenDays.toInt())
+    val syncThisDevice: String get() = r.getString(R.string.sync_this_device)
+    val syncNotPaired: String get() = r.getString(R.string.sync_not_paired)
+    val syncMoved: String get() = r.getString(R.string.sync_moved)
+    val syncMovedPair: String get() = r.getString(R.string.sync_moved_pair)
+    val syncPair: String get() = r.getString(R.string.sync_pair)
+    val syncReset: String get() = r.getString(R.string.sync_reset)
+    val syncResetTitle: String get() = r.getString(R.string.sync_reset_title)
+    fun syncRemoveTitle(name: String): String = r.getString(R.string.sync_remove_title, name)
+    /** With an auth key held ([authKey]), a lost device could still get in with it. */
+    fun syncRemoveNote(authKey: Boolean): String = r.getString(if (authKey) R.string.sync_remove_note_auth_key else R.string.sync_remove_note)
+    val syncRemoveFailed: String get() = r.getString(R.string.sync_remove_failed)
+    val syncResetConfirm: String get() = r.getString(R.string.sync_reset_confirm)
+    val syncSectionDevices: String get() = r.getString(R.string.sync_section_devices)
+    val syncSectionServer: String get() = r.getString(R.string.sync_section_server)
+    val syncServerNori: String get() = r.getString(R.string.sync_server_nori)
+    val syncServerNoriDetail: String get() = r.getString(R.string.sync_server_nori_detail)
+    val syncServerMine: String get() = r.getString(R.string.sync_server_mine)
+    val syncServerFixed: String get() = r.getString(R.string.sync_server_fixed)
+    val syncServerBad: String get() = r.getString(R.string.sync_server_bad)
+    val syncServerPlaceholder: String get() = r.getString(R.string.sync_server_placeholder)
+    val syncServerOwn: String get() = r.getString(R.string.sync_server_own)
+    val syncAuthKey: String get() = r.getString(R.string.sync_auth_key)
+    val syncAuthKeyPlaceholder: String get() = r.getString(R.string.sync_auth_key_placeholder)
+    val syncAuthKeyWrong: String get() = r.getString(R.string.sync_auth_key_wrong)
+    val syncKeepCopy: String get() = r.getString(R.string.sync_keep_copy)
+    val syncKeepCopyDetail: String get() = r.getString(R.string.sync_keep_copy_detail)
+    val syncSectionInstall: String get() = r.getString(R.string.sync_section_install)
+    val syncInstallFile: String get() = r.getString(R.string.sync_install_file)
+    val syncOn: String get() = r.getString(R.string.settings_sync)
+    val syncServer: String get() = r.getString(R.string.settings_sync_server)
+    val syncPaired: String get() = r.getString(R.string.sync_paired)
+    val syncSectionCode: String get() = r.getString(R.string.sync_section_code)
+    val syncSectionTake: String get() = r.getString(R.string.sync_section_take)
+    val syncCodeLasts: String get() = r.getString(R.string.sync_code_lasts)
+    val syncCodeType: String get() = r.getString(R.string.sync_code_type)
+    val syncCodeRanOut: String get() = r.getString(R.string.sync_code_ran_out)
+    val syncNewCode: String get() = r.getString(R.string.sync_new_code)
+    val syncShowCode: String get() = r.getString(R.string.sync_show_code)
+    val syncCopyLink: String get() = r.getString(R.string.sync_copy_link)
+    val syncScan: String get() = r.getString(R.string.sync_scan)
+    val syncPaste: String get() = r.getString(R.string.sync_paste)
+    val syncLink: String get() = r.getString(R.string.sync_link)
+    val syncTypeCode: String get() = r.getString(R.string.sync_type_code)
+    val syncScanHint: String get() = r.getString(R.string.sync_scan_hint)
+    val syncCameraDenied: String get() = r.getString(R.string.sync_camera_denied)
+    val syncNoCamera: String get() = r.getString(R.string.sync_no_camera)
+    val syncSectionNearby: String get() = r.getString(R.string.sync_section_nearby)
+    val syncStarting: String get() = r.getString(R.string.sync_starting)
+    val syncConfirmWords: String get() = r.getString(R.string.sync_confirm_words)
+    fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
+    val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
+    fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)
+    val syncPairAction: String get() = r.getString(R.string.sync_pair_action)
+    val syncProfile: String get() = r.getString(R.string.sync_profile)
+    val syncProfileOffText: String get() = r.getString(R.string.sync_profile_off_text)
+    val syncProfileOffRemove: String get() = r.getString(R.string.sync_profile_off_remove)
+    val syncProfileOffKeep: String get() = r.getString(R.string.sync_profile_off_keep)
+    fun syncProfileOffTitle(name: String): String = r.getString(R.string.sync_profile_off_title, name)
+    val syncAddressTitle: String get() = r.getString(R.string.sync_address_title)
+    val syncAddressText: String get() = r.getString(R.string.sync_address_text)
+    val syncAddressAll: String get() = r.getString(R.string.sync_address_all)
+    val syncAddressHere: String get() = r.getString(R.string.sync_address_here)
+    val syncRemoveEverywhere: String get() = r.getString(R.string.sync_remove_everywhere)
+    val syncMergeTitle: String get() = r.getString(R.string.sync_merge_title)
+    val syncMerge: String get() = r.getString(R.string.sync_merge)
+    val syncKeepBoth: String get() = r.getString(R.string.sync_keep_both)
+
+    /** "Give MacBook your sign-ins for 3 profiles?" */
+    fun syncConfirmTitle(name: String, profiles: Int): String = r.getQuantityString(R.plurals.sync_confirm_title, profiles, name, profiles)
+
+    /** "MacBook will stop syncing with its 1 other device." */
+    fun syncConfirmLeaves(name: String, others: Int): String = r.getQuantityString(R.plurals.sync_confirm_leaves, others, name, others)
+
+    /** Reset pairing's confirmation: the others stop syncing with this device. */
+    val syncResetText: String get() = r.getString(R.string.sync_reset_text)
+
+    /** When another device of the group was last there: online now, or how long ago. */
+    fun syncSeen(d: dev.nori.music.ffi.sync.Seen, nowMs: Long): String =
+        when {
+            d.online -> r.getString(R.string.sync_online)
+            nowMs - d.lastMs < android.text.format.DateUtils.MINUTE_IN_MILLIS -> r.getString(R.string.sync_seen_now)
+            else -> r.getString(R.string.sync_seen, android.text.format.DateUtils.getRelativeTimeSpanString(d.lastMs, nowMs, android.text.format.DateUtils.MINUTE_IN_MILLIS).toString())
+        }
+
+    /** Where sync stands, in one line; nothing while it does not run. */
+    fun syncState(s: dev.nori.music.ffi.sync.SyncState): String = when (s) {
+        dev.nori.music.ffi.sync.SyncState.Idle -> ""
+        dev.nori.music.ffi.sync.SyncState.Connecting -> r.getString(R.string.sync_state_connecting)
+        dev.nori.music.ffi.sync.SyncState.Connected -> r.getString(R.string.sync_state_connected)
+        is dev.nori.music.ffi.sync.SyncState.Offline -> r.getString(R.string.sync_state_offline)
+        is dev.nori.music.ffi.sync.SyncState.Refused -> r.getString(R.string.sync_retry, syncRefusal(s.refused), clock(s.retryMs))
+        is dev.nori.music.ffi.sync.SyncState.Stopped -> syncRefusal(s.refused)
+        dev.nori.music.ffi.sync.SyncState.Resting -> r.getString(R.string.sync_state_resting)
     }
 
-    /** Why pairing with the device [name] (when its code says it) failed. */
-    fun pairFailed(e: Throwable, name: String?): String {
-        val who = name ?: r.getString(R.string.pair_other_device)
-        val first = name ?: r.getString(R.string.pair_other_device_start)
-        return when (e) {
-            is dev.nori.music.ffi.remote.PairException.NotACode -> r.getString(R.string.pair_failed_not_a_code)
-            is dev.nori.music.ffi.remote.PairException.Own -> r.getString(R.string.pair_failed_own)
-            is dev.nori.music.ffi.remote.PairException.Unreachable -> r.getString(R.string.pair_failed_unreachable, who)
-            is dev.nori.music.ffi.remote.PairException.TimedOut -> r.getString(R.string.pair_failed_timed_out, first)
-            is dev.nori.music.ffi.remote.PairException.Incompatible -> r.getString(R.string.pair_failed_incompatible, first)
-            is dev.nori.music.ffi.remote.PairException.Refused -> r.getString(R.string.pair_failed_refused, first)
-            else -> r.getString(R.string.pair_failed_unavailable)
-        }
+    /** Why the sync server refused, in one sentence. */
+    fun syncRefusal(why: dev.nori.music.ffi.sync.Refusal): String = r.getString(
+        when (why) {
+            dev.nori.music.ffi.sync.Refusal.LIMIT -> R.string.sync_refused_limit
+            dev.nori.music.ffi.sync.Refusal.DAILY_WALL -> R.string.sync_refused_daily
+            dev.nori.music.ffi.sync.Refusal.VERSION -> R.string.sync_refused_version
+            dev.nori.music.ffi.sync.Refusal.WRONG_SECRET -> R.string.sync_refused_secret
+            dev.nori.music.ffi.sync.Refusal.UNAVAILABLE -> R.string.sync_refused_unavailable
+            dev.nori.music.ffi.sync.Refusal.INVALID -> R.string.sync_refused_invalid
+            dev.nori.music.ffi.sync.Refusal.AUTH_KEY -> R.string.sync_refused_auth_key
+        },
+    )
+
+    /** Why pairing stopped, or what the new device goes on waiting after. */
+    fun pairingRefused(why: dev.nori.music.ffi.sync.PairingRefused): String = when (why) {
+        dev.nori.music.ffi.sync.PairingRefused.NotACode -> r.getString(R.string.sync_refused_not_a_code)
+        dev.nori.music.ffi.sync.PairingRefused.Newer -> r.getString(R.string.sync_refused_newer)
+        dev.nori.music.ffi.sync.PairingRefused.Older -> r.getString(R.string.sync_refused_older)
+        dev.nori.music.ffi.sync.PairingRefused.Expired -> r.getString(R.string.sync_refused_expired)
+        dev.nori.music.ffi.sync.PairingRefused.AlreadyPaired -> r.getString(R.string.sync_refused_already)
+        dev.nori.music.ffi.sync.PairingRefused.Gone -> r.getString(R.string.sync_refused_gone)
+        dev.nori.music.ffi.sync.PairingRefused.Tampered -> r.getString(R.string.sync_refused_tampered)
+        dev.nori.music.ffi.sync.PairingRefused.Spent -> r.getString(R.string.sync_refused_spent)
+        is dev.nori.music.ffi.sync.PairingRefused.Server -> syncRefusal(why.reason)
+        dev.nori.music.ffi.sync.PairingRefused.SyncOff -> r.getString(R.string.sync_refused_off)
+        is dev.nori.music.ffi.sync.PairingRefused.NoDevice -> r.getString(R.string.sync_refused_no_device, why.server)
+        dev.nori.music.ffi.sync.PairingRefused.WrongCode -> r.getString(R.string.sync_refused_wrong_code)
     }
+
+    /** What happened in the group, as the app's notice. */
+    fun syncEvent(e: dev.nori.music.ffi.sync.SyncEvent): String = when (e) {
+        is dev.nori.music.ffi.sync.SyncEvent.NewDevice -> r.getString(R.string.sync_new_device, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.DeviceLeft -> r.getString(R.string.sync_device_left, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.Unpaired -> r.getString(R.string.sync_unpaired, e.name)
+        dev.nori.music.ffi.sync.SyncEvent.UpdateThis -> r.getString(R.string.sync_update_this)
+        is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.Refused -> syncRefusal(e.reason)
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_conflict, e.profile, e.other, e.kept)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_removed_while_changed, e.profile, e.removed, e.changed)
+        is dev.nori.music.ffi.sync.SyncEvent.CertificateDropped -> r.getString(R.string.sync_certificate_dropped, e.profile)
+        dev.nori.music.ffi.sync.SyncEvent.CopyTooLarge -> r.getString(R.string.sync_copy_too_large)
+    }
+
+    /** What a sync notice's button does: take the other side, or restore the profile removed. */
+    fun syncUseOther(e: dev.nori.music.ffi.sync.SyncEvent): String? = when (e) {
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_use_other)
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_restore)
+        else -> null
+    }
+
+    /** A sign-in to another account than the one profile sync holds, which [name] is (null when unknown). */
+    fun syncOtherAccount(name: String?): String =
+        if (name == null) r.getString(R.string.sync_other_account_unnamed) else r.getString(R.string.sync_other_account, name)
+
+    /** A time of day in Unix ms, as the phone shows times. */
+    private fun clock(unixMs: Long): String = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT)
+        .format(java.time.Instant.ofEpochMilli(unixMs).atZone(java.time.ZoneId.systemDefault()))
 
     /** The snackbar about the device that just connected: its words and its one action. */
     fun deviceNotice(offer: Boolean, curve: String): Pair<String, String> =
@@ -1539,18 +1697,22 @@ class Say(private val r: Resources) {
     }
 
     fun jamFailure(e: Throwable, joining: Boolean): String = when (e) {
-        is JamException.UnsupportedRelay -> r.getString(R.string.jam_relay_missing)
+        is JamException.NoSyncServer -> r.getString(R.string.jam_no_sync_server)
         is JamException.InvalidInvite -> r.getString(R.string.jam_invalid_invite)
         is JamException.BrowserLan -> r.getString(R.string.jam_native_required)
-        is JamException.InvalidReply -> r.getString(R.string.jam_invalid_reply)
         is JamException.Local -> e.reason
         is JamException.Request -> Failures.describe(e.error)
         else -> r.getString(if (joining) R.string.jam_join_failed else R.string.jam_failed)
     }
 
     fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
+    fun jamCall(call: dev.nori.music.ffi.JamCall): String = dev.nori.music.remote.jamCallWords(r, call)
+    /** The button beside [jamCall]; none for a provider's song, which accepting downloads: the queue says so. */
+    fun jamCallAnswer(call: dev.nori.music.ffi.JamCall): String? = when (call) {
+        is dev.nori.music.ffi.JamCall.Knock -> r.getString(R.string.jam_let_in)
+        is dev.nori.music.ffi.JamCall.Song -> call.request?.let { r.getString(R.string.jam_accept) }
+    }
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
-    val homeOffline: String get() = r.getString(R.string.home_offline)
     val homeOfflineOff: String get() = r.getString(R.string.home_offline_off)
     val offlineMode: String get() = r.getString(R.string.settings_offline_mode)
     val searchIsTheWayIn: String get() = r.getString(R.string.search_is_the_way_in)
@@ -1667,6 +1829,10 @@ class Say(private val r: Resources) {
     )
     val shareDownloads: String get() = r.getString(R.string.share_downloads)
     val shareLinkButton: String get() = r.getString(R.string.share_link_button)
+    val openInNori: String get() = r.getString(R.string.share_in_nori)
+    /** A nori link opened to what this library does not hold; [sharedInBrowser] when its public link opened instead. */
+    fun sharedElsewhere(name: String): String = r.getString(R.string.shared_elsewhere, name)
+    fun sharedInBrowser(name: String): String = r.getString(R.string.shared_in_browser, name)
     fun removeDownloadsTitle(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_title, n, n)
     fun removeDownloadsText(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_text, n, n)
 
@@ -1798,11 +1964,21 @@ class Say(private val r: Resources) {
 
         private val revision = androidx.compose.runtime.mutableIntStateOf(0)
         @Volatile private var res: Resources? = null
+        private var locales: android.os.LocaleList? = null
         @Volatile private var made: Say? = null
 
-        /** The app's resources, once at start and again when the locale changes: the words are read anew. */
+        /**
+         * The app's resources, once at start and again when the locale changes: the words are read anew. A
+         * turned screen or a new theme brings new resources with the same words, and everything reading them
+         * stays as it is: Compose crashes when a word read in the `semantics` of a Material button moves
+         * while its row is kept for reuse off a list ("visitAncestors called on an unattached node"). For the
+         * same reason a `semantics` block is given its words, never reads `say`.
+         */
         fun use(r: Resources) {
-            if (res === r) return
+            // Kept apart: the app's own resources change in place.
+            val now = r.configuration.locales
+            if (locales == now) return
+            locales = now
             res = r
             made = null
             revision.intValue++

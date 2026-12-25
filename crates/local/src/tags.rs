@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use nori_model::ReplayGain;
+use nori_model::{ReleaseDate, ReplayGain};
 use nori_player::decode::Codec;
 use serde::{Deserialize, Serialize};
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_PCM_F32LE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8};
@@ -29,6 +29,8 @@ pub struct Tags {
     pub track: Option<u32>,
     pub disc: Option<u32>,
     pub year: Option<u32>,
+    pub release_date: Option<ReleaseDate>,
+    pub original_release_date: Option<ReleaseDate>,
     /// The first genre.
     pub genre: Option<String>,
     /// Every genre, each tag's split at `;`, the first one's case kept for each.
@@ -106,7 +108,7 @@ pub fn read(source: Box<dyn MediaSource>, extension: &str) -> Result<Read, Left>
     if !decoded(params.codec) {
         return Err(Left::NotPlayable);
     }
-    let (id, sample_rate) = (track.id, params.sample_rate.ok_or(Left::NotPlayable)?);
+    let (id, sample_rate) = (track.id, params.sample_rate.filter(|rate| *rate > 0).ok_or(Left::NotPlayable)?);
     let channels = params.channels.as_ref().map_or(0, |c| c.count() as u32);
     let bit_depth = params.bits_per_sample.or(params.bits_per_coded_sample);
     let mut fingerprint = Fnv::default();
@@ -190,8 +192,28 @@ fn take(tags: &mut Tags, revision: &MetadataRevision) {
             StandardTag::Album(s) => tags.album = text(s).or(tags.album.take()),
             StandardTag::TrackNumber(n) => tags.track = Some(*n as u32),
             StandardTag::DiscNumber(n) => tags.disc = Some(*n as u32),
-            StandardTag::RecordingYear(y) | StandardTag::ReleaseYear(y) | StandardTag::OriginalReleaseYear(y) => tags.year = tags.year.or(Some(*y as u32)),
-            StandardTag::RecordingDate(s) | StandardTag::ReleaseDate(s) => tags.year = tags.year.or_else(|| year_of(s)),
+            StandardTag::RecordingYear(y) | StandardTag::ReleaseYear(y) if *y > 0 => {
+                let y = *y as u32;
+                tags.year = tags.year.or(Some(y));
+                take_date(&mut tags.release_date, ReleaseDate { year: y, month: None, day: None });
+            }
+            StandardTag::OriginalReleaseYear(y) if *y > 0 => {
+                let y = *y as u32;
+                tags.year = tags.year.or(Some(y));
+                take_date(&mut tags.original_release_date, ReleaseDate { year: y, month: None, day: None });
+            }
+            StandardTag::RecordingDate(s) | StandardTag::ReleaseDate(s) => {
+                if let Some(d) = date_of(s) {
+                    tags.year = tags.year.or(Some(d.year));
+                    take_date(&mut tags.release_date, d);
+                }
+            }
+            // Not the year shown, which would follow the order of the tags in the file.
+            StandardTag::OriginalReleaseDate(s) => {
+                if let Some(d) = date_of(s) {
+                    take_date(&mut tags.original_release_date, d);
+                }
+            }
             StandardTag::Genre(s) => {
                 for part in s.split(';') {
                     if let Some(g) = text(part) {
@@ -261,10 +283,38 @@ fn decibels(s: &str) -> Option<f32> {
     s.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).trim().parse().ok()
 }
 
-/// The year a tagged date starts with ("1997-05-21", "1997").
-fn year_of(s: &str) -> Option<u32> {
-    let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
-    (digits.len() == 4).then(|| digits.parse().ok()).flatten()
+/// Keeps the date read first, as the year is, or `next` where it says the same date more exactly.
+fn take_date(slot: &mut Option<ReleaseDate>, next: ReleaseDate) {
+    let exacter = |cur: ReleaseDate| cur.year == next.year && (cur.month.is_none() || cur.month == next.month && cur.day.is_none());
+    if slot.is_none_or(exacter) {
+        *slot = Some(next);
+    }
+}
+
+/// Parses an ISO-like tagged date ("1997-05-21", "1997-05", "1997", "1997-05-21T12:00:00Z").
+fn date_of(s: &str) -> Option<ReleaseDate> {
+    let s = s.trim();
+    let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
+    let y = digits(s);
+    let year: u32 = (y.len() == 4).then(|| y.parse().ok()).flatten().filter(|&y| y > 0)?;
+    let rest = &s[4..];
+    let (month, day) = match rest.as_bytes().first() {
+        Some(b'-' | b'/') => {
+            let after_y = &rest[1..];
+            let m_str = digits(after_y);
+            let month = (1..=2).contains(&m_str.len()).then(|| m_str.parse::<u8>().ok()).flatten().filter(|&m| (1..=12).contains(&m));
+            let day = month.and_then(|_| {
+                let after_m = &after_y[m_str.len()..];
+                matches!(after_m.as_bytes().first(), Some(b'-' | b'/')).then(|| {
+                    let d_str = digits(&after_m[1..]);
+                    (1..=2).contains(&d_str.len()).then(|| d_str.parse::<u8>().ok()).flatten().filter(|&d| (1..=31).contains(&d))
+                })?
+            });
+            (month, day)
+        }
+        _ => (None, None),
+    };
+    Some(ReleaseDate { year, month, day })
 }
 
 #[cfg(test)]
@@ -279,11 +329,13 @@ mod tests {
 
     #[test]
     fn a_flac_file_reads_its_tags_length_and_picture() {
-        let comments = ["TITLE=Opening", "ARTIST=Ann", "ARTIST=Bo", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=3", "DISCNUMBER=2", "DATE=1997-05-21", "GENRE=Jazz; Fusion", "GENRE=jazz", "GENRE=Funk", "GROUPING=Late Night", "MOOD=Relaxed; Atmospheric", "RELEASETYPE=album;live", "COMPILATION=1", "REPLAYGAIN_TRACK_GAIN=-6.20 dB", "REPLAYGAIN_TRACK_PEAK=0.988"];
+        let comments = ["TITLE=Opening", "ARTIST=Ann", "ARTIST=Bo", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=3", "DISCNUMBER=2", "DATE=1997-05-21", "ORIGINALDATE=1982-11", "GENRE=Jazz; Fusion", "GENRE=jazz", "GENRE=Funk", "GROUPING=Late Night", "MOOD=Relaxed; Atmospheric", "RELEASETYPE=album;live", "COMPILATION=1", "REPLAYGAIN_TRACK_GAIN=-6.20 dB", "REPLAYGAIN_TRACK_PEAK=0.988"];
         let r = read_flac(flac(440.0, &comments, Some(b"\x89PNG"))).unwrap();
         let t = &r.tags;
         assert_eq!((t.title.as_deref(), t.artists.as_slice(), t.album_artist.as_deref(), t.album.as_deref()), (Some("Opening"), &["Ann".to_string(), "Bo".to_string()][..], Some("Ann"), Some("First")));
         assert_eq!((t.track, t.disc, t.year, t.genre.as_deref(), t.compilation), (Some(3), Some(2), Some(1997), Some("Jazz"), true));
+        assert_eq!(t.release_date, Some(ReleaseDate { year: 1997, month: Some(5), day: Some(21) }));
+        assert_eq!(t.original_release_date, Some(ReleaseDate { year: 1982, month: Some(11), day: None }));
         assert_eq!(t.genres, ["Jazz", "Fusion", "Funk"], "each tag split at ;, each genre once");
         assert_eq!((t.grouping.as_deref(), t.moods.as_slice(), t.release_types.as_slice()), (Some("Late Night"), &["Relaxed".to_string(), "Atmospheric".to_string()][..], &["album".to_string(), "live".to_string()][..]));
         assert_eq!(t.gain.as_ref().map(|g| (g.track_gain, g.track_peak)), Some((Some(-6.2), Some(0.988))));
@@ -330,9 +382,29 @@ mod tests {
         assert_eq!(ufid_recording(&RawTag::new("TXXX", "ab-12")), None);
     }
 
+    /// The year shown is the release's wherever the original date stands in the file, and a date of another
+    /// year never takes the place of the first.
+    #[test]
+    fn an_original_date_leaves_the_year_and_the_release_date_alone() {
+        let d = |year, month, day| Some(ReleaseDate { year, month, day });
+        for (comments, year, release, original) in [
+            (&["ORIGINALDATE=1982-11", "DATE=1997-05-21"][..], Some(1997), d(1997, Some(5), Some(21)), d(1982, Some(11), None)),
+            (&["DATE=1997", "ORIGINALYEAR=1982", "ORIGINALDATE=1982-11-03"], Some(1997), d(1997, None, None), d(1982, Some(11), Some(3))),
+            (&["DATE=1997-05-21", "YEAR=1997"], Some(1997), d(1997, Some(5), Some(21)), None),
+            (&["YEAR=1973", "DATE=2011-03-04"], Some(1973), d(1973, None, None), None),
+        ] {
+            let t = read_flac(flac(440.0, comments, None)).unwrap().tags;
+            assert_eq!((t.year, t.release_date, t.original_release_date), (year, release, original), "{comments:?}");
+        }
+    }
+
     #[test]
     fn tagged_numbers_read_as_numbers() {
+        let d = |year, month, day| Some(ReleaseDate { year, month, day });
         assert_eq!([decibels("-6.20 dB"), decibels("+1.5"), decibels("loud")], [Some(-6.2), Some(1.5), None]);
-        assert_eq!([year_of("1997-05-21"), year_of("2003"), year_of("97"), year_of("")], [Some(1997), Some(2003), None, None]);
+        assert_eq!(
+            [date_of("1997-05-21"), date_of("1997-05-21T12:00:00Z"), date_of("1997-05"), date_of("2003"), date_of("2003-13-01"), date_of("97"), date_of("")],
+            [d(1997, Some(5), Some(21)), d(1997, Some(5), Some(21)), d(1997, Some(5), None), d(2003, None, None), d(2003, None, None), None, None]
+        );
     }
 }

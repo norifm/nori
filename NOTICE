@@ -10,11 +10,11 @@ Fonts (android/app/src/main/res/font/inter.ttf and literata.ttf; every client bu
   (full text: android/app/src/main/assets/licences/OFL-1.1.txt)
 
 Icons (android/app/src/main/kotlin/dev/nori/music/app/ui/Iconoir.kt, the widget, shortcut and car drawables,
-  the desktop's crates/desktop-ui/ui/icons.slint, the web's web/src/ui/Icon.svelte, the iPod's
-  ios/Sources/Iconoir.swift)
+  the desktop's crates/desktop-ui/ui/icons.slint, the web's web/src/ui/Icon.svelte, the iPhone's
+  iphone/Shared/Iconoir.swift)
   Iconoir — Copyright (c) 2021 Luca Burgio, MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
-Beat This! (taught Nori's rhythm model, crates/player/models: its answers were training targets, its own
+Beat This! (taught Nori's rhythm model, crates/beat-model: its answers were training targets, its own
   weights are not included)
   Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria.
   Foscarin, Schlüter and Widmer, ISMIR 2024, https://github.com/CPJKU/beat_this.
@@ -47,17 +47,17 @@ Linked into the Rust core (crates/core and the crates under it; every client unl
     MIT or Apache-2.0
   rustls, ring, webpki-roots (TLS; not the web) — MIT or Apache-2.0; rustls also ISC; ring Apache-2.0 and
     ISC; webpki-roots' certificate data CDLA-Permissive-2.0
-  ureq (HTTP, crates/http; the desktop, the terminal and the iPod) — Copyright (c) 2019 Martin Algesten,
+  ureq (HTTP, crates/http; the desktop, the terminal and the iPhone) — Copyright (c) 2019 Martin Algesten,
     MIT or Apache-2.0
-  ed25519-dalek (a plugin package's signature, crates/plugin-index; not the iPod) — Copyright (c)
+  ed25519-dalek (a plugin package's signature, crates/plugin-index) — Copyright (c)
     2017-2019 isis agora lovecruft, BSD-3-Clause
-  pulldown-cmark (a plugin's readme, crates/plugin-index; not the iPod) — Copyright 2015 Google Inc., MIT
+  pulldown-cmark (a plugin's readme, crates/plugin-index) — Copyright 2015 Google Inc., MIT
   Beat detection (MIT text in android/app/src/main/assets/licences/MIT.txt)
     matrixmultiply — Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss", Copyright (c) 2021
       DutchGhost [constparse.rs], MIT or Apache-2.0
     wide — Copyright (c) 2020 Daniel "Lokathor" Gee, Zlib, Apache-2.0 or MIT
 
-The plugin host and backups (crates/plugins, crates/backup; the Android app, the desktop and the terminal)
+The plugin host and backups (crates/plugins, crates/backup; the Android app, the iPhone app, the desktop and the terminal)
   Wasmtime and Cranelift — the Bytecode Alliance and the Wasmtime Project Developers, Apache-2.0 with
     LLVM exception
   zip (plugin packages and backups) — Copyright (c) 2014 Mathijs van de Nes, MIT
@@ -87,6 +87,9 @@ The terminal client (crates/cli, nori-cli; not part of the Android app)
 The desktop and terminal clients' devices and sign-in (not part of the Android app)
   cpal, alsa (the sound card, crates/output-cpal) — Apache-2.0 (alsa also MIT)
   zbus, async-io (the media controls on Linux, crates/mpris) — zbus MIT; async-io MIT or Apache-2.0
+  hidapi (a plugin's USB devices, crates/host) — Copyright (c) 2010 Alan Ott, Signal 11 Software,
+    BSD-3-Clause (one of the licenses it is offered under; full text: android/app/src/main/assets/licences/
+    BSD-3-Clause.txt); hidapi-rs — Copyright 2017 The hidapi-rs Developers, MIT
   mdns-sd (nori found on the local network, crates/host) — Copyright (c) 2021-2022 Han Xu, MIT or Apache-2.0
   wry, tao (a provider's sign-in page, crates/sign-in-window) — Copyright (c) 2020-2023 Ngo Iok Ui &
     Tauri Programme within The Commons Conservancy; wry Apache-2.0 or MIT, tao Apache-2.0

@@ -57,7 +57,8 @@ test("only an automated check measures samples, from the first frame through the
   const check = await listen(true);
   assert.deepEqual(normal.blocks, check.blocks);
   assert.deepEqual(normal.reports, check.reports);
-  assert.deepEqual(normal.reports.map((r) => r.played), [0, 2048, 4096, 4097]);
+  // The flush, the first block and running out: the reports between come half a second apart.
+  assert.deepEqual(normal.reports.map((r) => r.played), [0, 128, 4097]);
   assert.deepEqual(normal.reports[0].flushed, { dropped: 0, flushes: 1 });
   assert.equal(normal.blocks.at(-1)[0][0], 0.25);
   assert.equal(normal.blocks.at(-1)[1][0], -0.5);
@@ -82,4 +83,50 @@ test("only an automated check measures samples, from the first frame through the
   assert.equal(normal.heard.staged, 0);
   assert.equal(normal.heard.moved, 0);
   assert.deepEqual(normal.heard.stagedPeak, [0, 0]);
+});
+
+test("the worker is told twice a second what was played, and again when the music goes on", () => {
+  let Out;
+  const scope = { sampleRate: rate, currentTime: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } };
+  runInNewContext(worklet, scope);
+  const card = new Out();
+  const reports = [];
+  const worker = { postMessage: (data) => reports.push(data.played) };
+  card.port.onmessage({ data: worker });
+  const play = (seconds) => {
+    for (let at = 0; at < seconds * rate; at += 128) card.process([], [[new Float32Array(128), new Float32Array(128)]]);
+  };
+  worker.onmessage({ data: { do: "resume" } });
+  worker.onmessage({ data: { pcm: new Float32Array(20 * rate).fill(0.5), channels: 2 } });
+  play(4.1);
+  assert.equal(reports.length, 9);
+  assert.equal(reports[0], 128);
+  worker.onmessage({ data: { do: "pause" } });
+  play(1);
+  const paused = reports.at(-1);
+  assert.equal(reports.length, 10, "where it stopped, and then nothing");
+  worker.onmessage({ data: { do: "resume" } });
+  play(0.1);
+  assert.deepEqual(reports.slice(10), [paused + 128]);
+});
+
+test("a steady block sounds as one whose fades have just ended", () => {
+  let Out;
+  runInNewContext(worklet, { sampleRate: rate, currentTime: 0, AudioWorkletProcessor: class { port = {}; }, registerProcessor: (_, processor) => { Out = processor; } });
+  const card = new Out();
+  const worker = { postMessage: () => {} };
+  card.port.onmessage({ data: worker });
+  const pcm = Float32Array.from({ length: 2 * rate }, (_, i) => Math.sin(i / 7) * (i % 2 ? 0.3 : 0.9));
+  worker.onmessage({ data: { do: "resume" } });
+  worker.onmessage({ data: { do: "volume", level: 0.5 } });
+  // Chunks that end inside a block.
+  for (let at = 0; at < pcm.length; at += 6002) worker.onmessage({ data: { pcm: pcm.slice(at, at + 6002), channels: 2 } });
+  const heard = [];
+  for (let at = 0; at + 128 <= rate; at += 128) {
+    const out = [new Float32Array(128), new Float32Array(128)];
+    card.process([], [out]);
+    for (let i = 0; i < 128; i++) heard.push(out[0][i], out[1][i]);
+  }
+  // Past the 30 ms the edge and the volume take to settle.
+  for (let i = 2 * 0.04 * rate; i < heard.length; i++) assert.equal(heard[i], Math.fround(pcm[i] * 0.5));
 });

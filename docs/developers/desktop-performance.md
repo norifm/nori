@@ -62,10 +62,12 @@ plays that album first, so you profile while music plays. [Performance](perf.md)
 
 ### What a normal profile looks like
 
-- The seek bar advances a quarter pixel at a time or when its labels change (`nori_look::motion::wait_ms`).
+- The seek bar advances half a logical pixel at a time, at least a pixel of the screen, in even steps of
+  each second (`nori_look::motion::wait_ms`).
   On a 2x display, a four-minute song takes about 9 steps a second.
   Each step repaints the bar and its playhead, about 2 % of the player.
-- The bars on the playing song use the display clock while the row is visible and playback advances.
+- The bars on the playing song step every 34 ms (`BARS_STEP`), as Android's, while the row is visible and
+  playback advances.
   The lyrics move and change color together over the duration from `LyricClock`.
 - An idle window used less than 1 ms of CPU time per second in the reference profile.
 - Expect `mdns-sd` to check network interfaces once a minute.

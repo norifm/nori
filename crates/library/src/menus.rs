@@ -2,7 +2,7 @@
 //! download entry offer; the client draws and words each action.
 
 use nori_model::model::ArtistRef;
-use nori_model::{is_provider_id, DownloadPhase, Keyed, OriginKind, PageOrigin, Playlist, Song};
+use nori_model::{is_provider_id, DownloadPhase, OriginKind, PageOrigin, Playlist, Song};
 use nori_settings::settings::SwipeAction;
 
 /// Something the song menu can do.
@@ -81,6 +81,15 @@ pub enum SongDownload {
 pub fn song_menu(song: Song, starred: bool, excluded: bool, download: SongDownload, player: bool, lyrics: bool, stars: bool, account: bool, shares: bool, playlists: bool, downloads: bool, radio: bool, guest: bool, page: Option<PageOrigin>) -> Vec<SongMenuItem> {
     let mut out = Vec::with_capacity(16);
     let mut add = |action: SongAction, more: bool, enabled: bool| out.push(SongMenuItem { place: place_of(&action), action, more, enabled });
+    // A station is no song of the library: it has a place in the queue alone.
+    if nori_model::is_radio(&song.id) && song.album_id.is_none() && song.artist_id.is_none() {
+        add(SongAction::PlayNext, false, true);
+        add(SongAction::AddToQueue, false, true);
+        if player && !guest {
+            add(SongAction::SleepTimer, true, true);
+        }
+        return out;
+    }
     if stars {
         add(SongAction::Favourite { on: !starred }, false, true);
     }
@@ -223,17 +232,20 @@ pub struct SleepChoice {
     pub songs: u32,
 }
 
-/// The sleep timer's choices, "Off" first while one is running.
+/// The sleep timer's choices, "Off" first while one is running. With the music `elsewhere`, on another device,
+/// only the times: the songs that end there are not counted here.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn sleep_choices(running: bool) -> Vec<SleepChoice> {
+pub fn sleep_choices(running: bool, elsewhere: bool) -> Vec<SleepChoice> {
     let c = |minutes, end_of_track, songs| SleepChoice { minutes, end_of_track, songs };
     let mut out = Vec::with_capacity(10);
     if running {
         out.push(c(0, false, 0));
     }
     out.extend([15, 30, 45, 60].map(|m| c(m, false, 0)));
-    out.push(c(0, true, 0));
-    out.extend([2, 3, 5, 10].map(|n| c(0, false, n)));
+    if !elsewhere {
+        out.push(c(0, true, 0));
+        out.extend([2, 3, 5, 10].map(|n| c(0, false, n)));
+    }
     out
 }
 
@@ -475,7 +487,7 @@ pub fn playlist_edit_write(id: String, song_ids: Vec<String>, index: u32, edit: 
     let to = match edit {
         PlaylistEdit::Remove => return ((index as usize) < song_ids.len()).then_some(Write::RemoveFromPlaylist { id, index: index as i32 }),
         PlaylistEdit::MoveUp => index.checked_sub(1)?,
-        PlaylistEdit::MoveDown => index + 1,
+        PlaylistEdit::MoveDown => index.checked_add(1)?,
     };
     playlist_move_write(id, song_ids, index, to)
 }
@@ -555,17 +567,17 @@ pub fn playlist_refusal(playlist: &Playlist, songs: &[Song]) -> Option<PlaylistR
 /// by its source and id. `held` is a playlist's songs, None when they could not be read: it is offered
 /// taking every song then.
 pub fn playlist_choices(playlists: Vec<(Playlist, Option<Vec<Song>>)>, songs: &[Song]) -> Vec<PlaylistChoice> {
-    let mut asked: Vec<&Song> = Vec::with_capacity(songs.len());
-    for s in songs {
-        if !asked.iter().any(|a| a.key() == s.key()) {
-            asked.push(s);
-        }
-    }
+    use std::collections::HashSet;
+    fn key(s: &Song) -> (Option<&str>, &str) { (s.source.as_deref(), &s.id) }
+    // A paired library returns matches for the whole selection at once. Compare ids
+    // without cloning either string or scanning the whole list again for each song.
+    let mut seen = HashSet::new();
+    let asked: Vec<_> = songs.iter().filter(|s| seen.insert(key(s))).collect();
     playlists
         .into_iter()
         .map(|(playlist, held)| {
-            let has = |s: &Song| held.as_ref().is_some_and(|h| h.iter().any(|x| x.key() == s.key()));
-            let adds: Vec<Song> = asked.iter().filter(|s| !has(s)).map(|s| (*s).clone()).collect();
+            let matches: HashSet<_> = held.iter().flatten().map(key).filter(|k| seen.contains(k)).collect();
+            let adds: Vec<Song> = asked.iter().filter(|s| !matches.contains(&key(s))).map(|s| (*s).clone()).collect();
             let holds = (asked.len() - adds.len()) as u32;
             let refused = playlist_refusal(&playlist, songs);
             PlaylistChoice { playlist, adds, holds, refused }
@@ -867,6 +879,14 @@ mod tests {
     }
 
     #[test]
+    fn a_station_is_only_queued() {
+        let station = nori_model::RadioStation { id: "1".into(), name: "FM 4".into(), stream_url: "http://fm4".into(), ..Default::default() }.song();
+        let of = |player| actions(&song_menu(station.clone(), false, false, SongDownload::None, player, true, true, true, true, true, true, true, false, None));
+        assert_eq!(of(false), [(SongAction::PlayNext, false), (SongAction::AddToQueue, false)]);
+        assert_eq!(of(true).last(), Some(&(SongAction::SleepTimer, true)));
+    }
+
+    #[test]
     fn every_action_has_its_place() {
         use SongMenuPlace::*;
         let s = Song { id: "1".into(), album_id: Some("al".into()), artist_id: Some("ar".into()), artist: "A".into(), ..Default::default() };
@@ -969,10 +989,11 @@ mod tests {
     #[test]
     fn sleep_offers_off_only_while_running() {
         let off = SleepChoice { minutes: 0, end_of_track: false, songs: 0 };
-        let (running, idle) = (sleep_choices(true), sleep_choices(false));
+        let (running, idle) = (sleep_choices(true, false), sleep_choices(false, false));
         assert_eq!(running[0], off);
         assert_eq!(running[1..], idle);
         assert!(!idle.contains(&off));
+        assert_eq!(sleep_choices(false, true), idle[..4], "another device's songs are not counted here");
     }
 
     #[test]
@@ -1032,6 +1053,7 @@ mod tests {
         assert!(matches!(playlist_edit_write("p".into(), ids(), 2, PlaylistEdit::Remove), Some(Write::RemoveFromPlaylist { index: 2, .. })), "the row, not the first of its song");
         assert!(playlist_edit_write("p".into(), ids(), 0, PlaylistEdit::MoveUp).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 2, PlaylistEdit::MoveDown).is_none());
+        assert!(playlist_edit_write("p".into(), ids(), u32::MAX, PlaylistEdit::MoveDown).is_none());
         assert!(playlist_edit_write("p".into(), ids(), 3, PlaylistEdit::Remove).is_none());
         assert_eq!(order(playlist_move_write("p".into(), vec!["a".into(), "b".into(), "c".into()], 0, 2)), ["b", "c", "a"], "a drag over two rows");
         assert!(playlist_move_write("p".into(), ids(), 1, 3).is_none());

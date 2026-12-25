@@ -580,10 +580,10 @@ impl Pump {
         }
     }
 
-    /// Whether a step has something to do.
+    /// Whether a step has something to do. Ramps wait for a flush the ring has yet to answer.
     fn due(&self, st: &State) -> bool {
         let sh = &self.shared;
-        matches!(st.flush, Some(Flush::Asked { .. })) || st.drop_held || st.told_playing != st.playing || !st.ramps.is_empty() || st.told_depth != Some(sh.depth_ms(st)) || (st.credit > 0 && self.feed.available() > 0)
+        matches!(st.flush, Some(Flush::Asked { .. })) || st.drop_held || st.told_playing != st.playing || (st.flush.is_none() && !st.ramps.is_empty()) || st.told_depth != Some(sh.depth_ms(st)) || (st.credit > 0 && self.feed.available() > 0)
     }
 }
 
@@ -970,5 +970,38 @@ impl OffloadOutput for CastOffload {
         o.song = Some((id.clone(), level, at_ms));
         o.header = (song.coded.coding == Coding::Flac).then(|| song.setup.as_deref().map(flac_head)).flatten();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::testing_feed;
+
+    /// A fade that waits for a flush leaves the pump asleep: told it has something to do while a step finds
+    /// nothing, its thread would never rest.
+    #[test]
+    fn a_fade_waiting_for_its_flush_lets_the_pump_sleep() {
+        let caps = nori_sink_protocol::Caps { version: nori_sink_protocol::VERSION, buffer_bytes: 1 << 20, max_rate: 0, bits: 1, decodes: 0, cover: None };
+        let deep = Deep::new(caps, None, Box::new(std::io::sink()));
+        let (out, _offload) = DeepOutput::new(deep, None, None, None, Arc::new(|| 0));
+        let (mut out, pump) = out.by_hand();
+        let format = out.open(OutputFormat { rate: 48_000, channels: 2, bits: 16 }).unwrap();
+        out.start(testing_feed(format)).unwrap();
+        let mut slot = pump.lock();
+        let pump = slot.as_mut().unwrap();
+        let mut rest = || {
+            let steps = (0..10).take_while(|_| pump.step() == Pumped::More).count();
+            assert!(steps < 10, "it comes to rest");
+            let shared = pump.shared.clone();
+            let due = pump.due(&shared.st.lock());
+            assert!(!due, "at rest with nothing to do");
+        };
+        rest();
+        // The ring's flush is found already: the one asked for now waits for the next music.
+        out.flush();
+        rest();
+        out.ramp(None, 0.5, 100);
+        rest();
     }
 }

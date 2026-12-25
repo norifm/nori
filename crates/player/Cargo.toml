@@ -12,7 +12,7 @@ name = "nori_player"
 default = ["std"]
 # Everything but the sound chain's DSP (dsp.rs and what it builds on, the settings records): decoding,
 # AutoMix, the pipeline. Off, the rest builds on `core` and `alloc` alone, for microcontrollers.
-std = ["dep:nori-time", "dep:rustfft", "dep:nori-stretch", "dep:wide", "dep:symphonia", "serde?/std"]
+std = ["dep:nori-time", "dep:nori-beat-model", "dep:rustfft", "dep:nori-stretch", "dep:wide", "dep:symphonia", "serde?/std"]
 # Vorbis, ALAC and Opus decoded here (nori-engine's default). MP3, FLAC and AAC always are: their
 # decoders come with their readers. Off where the platform decodes (the web's WebCodecs), with these as
 # a fallback build.
@@ -32,6 +32,8 @@ rustfft = { version = "6", optional = true }
 nori-stretch = { path = "../stretch", optional = true }
 # Vectors for the rate converter and the AutoMix models.
 wide = { version = "1.7.1", optional = true }
+# The weights of the AutoMix models, which keep a compiled copy of their own.
+nori-beat-model = { path = "../beat-model", optional = true }
 matrixmultiply = { version = "0.3.11", optional = true }
 # Decoding: pure Rust codecs only (no containers - the platform's extractor hands in packets).
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "pcm"], optional = true }
@@ -48,7 +50,7 @@ matrixmultiply = "0.3.11"
 # BS.1770 / EBU R128 loudness, the reference automix/loudness.rs is checked against.
 ebur128 = "0.1.10"
 # Check the embedded model against the exporter's digest.
-sha2 = "0.10"
+sha2 = "0.11"
 # tests/neural_memory.rs hands freed memory back to the system, as nori-engine's measurer does after a model run.
 libc = "0.2"
 # The pipeline tests under tests/ drive the simulated player in `sim`, which lives behind `synth`.

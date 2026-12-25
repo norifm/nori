@@ -16,15 +16,22 @@ mod keyed;
 mod keys;
 #[cfg(unix)]
 mod local_api;
+#[cfg(test)]
+mod long_lists;
 mod look;
+mod onboard;
 mod lyrics;
+#[cfg(target_os = "macos")]
+mod macos_links;
 #[cfg(target_os = "macos")]
 mod macos_widgets;
 mod menu;
 mod motion;
+mod pairing;
 mod session;
 mod settings;
 mod setup;
+mod song_rows;
 mod support;
 mod sung;
 mod words;
@@ -53,7 +60,17 @@ fn main() -> Result<(), String> {
     }
     #[cfg(all(not(feature = "test-control"), target_os = "macos"))]
     nori_host::desktop::watch::restart_on_crash();
-    finish(run)
+    finish(run).inspect_err(|e| unopened(e))
+}
+
+/// Says why nori does not open, where it was started with no terminal to read it in: opened from a menu it
+/// would just not appear.
+fn unopened(why: &str) {
+    use std::io::IsTerminal;
+    if cfg!(feature = "test-control") || std::io::stderr().is_terminal() {
+        return;
+    }
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("nori").set_description(why).show();
 }
 
 /// Runs `body`; on macOS a panic starts the process again in place, elsewhere it unwinds so the
@@ -79,7 +96,7 @@ fn run() -> Result<(), String> {
     }
     let usage = || {
         let control = if cfg!(all(feature = "test-control", unix)) { " [--control-socket PATH]" } else { "" };
-        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD] [--silent-output]{control}")
+        format!("usage: nori-desktop [--data DIR] [--url URL --user USER --password PASSWORD] [--silent-output]{control} [LINK]")
     };
     let mut data = None;
     // Plays into nothing at real time and opens no sound card: a test on the computer it runs on.
@@ -87,6 +104,9 @@ fn run() -> Result<(), String> {
     #[cfg(all(feature = "test-control", unix))]
     let mut control_socket = None;
     let (mut url, mut user, mut password) = (None, None, String::new());
+    // A pairing code or jam invitation clicked outside nori: the system starts nori with it (the `nori`
+    // scheme its package registers).
+    let mut link = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().ok_or_else(usage);
@@ -98,6 +118,14 @@ fn run() -> Result<(), String> {
             "--user" => user = Some(v()?),
             "--password" => password = v()?,
             "--silent-output" => output = Some(nori_host::desktop::Output::Silent),
+            given if app::takes_link(given) => link = Some(a),
+            // A link of a kind a newer nori takes: the app opens without it.
+            given if given.starts_with("nori:") => {}
+            // Asked for, so no error: one opens a dialog where there is no terminal (`unopened`), and a script waits on it.
+            "--help" => {
+                println!("{}", usage());
+                return Ok(());
+            }
             _ => return Err(usage()),
         }
     }
@@ -117,7 +145,7 @@ fn run() -> Result<(), String> {
     // A server given on the command line is added if new, and made active, here or in the running app.
     let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
     // A running app's window comes forward with this launch's token; this one's own takes it at its making.
-    let handed = nori_host::desktop::instance::Given { server: given.clone(), activation: std::env::var("XDG_ACTIVATION_TOKEN").ok() };
+    let handed = nori_host::desktop::instance::Given { server: given.clone(), link: link.clone(), activation: std::env::var("XDG_ACTIVATION_TOKEN").ok() };
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut claimed = nori_host::desktop::instance::claim(&data, Client::Desktop, &handed);
     // A nori that holds the folder but is hung: on Windows the user may end it, and this launch goes on.
@@ -168,8 +196,13 @@ fn run() -> Result<(), String> {
     if let Some(held) = &held {
         app::serve_launches(&_app, held, shower);
     }
+    if let Some(link) = link {
+        app::link_taker(&_app)(link);
+    }
+    #[cfg(target_os = "macos")]
+    macos_links::take(app::link_taker(&_app));
     #[cfg(all(feature = "test-control", unix))]
-    let _control = control_socket.map(|path| control::start(path, ui.as_weak())).transpose()?;
+    let _control = control_socket.map(|path| control::start(path, ui.as_weak(), _app.borrow().sync.clone())).transpose()?;
     watch::running(pinger);
     ui.run().inspect_err(|_| alog::crash(CrashEvent::EventLoopFailed)).map_err(|e| format!("the event loop: {e}"))
 }

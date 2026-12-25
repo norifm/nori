@@ -38,6 +38,9 @@ val ndkDirPath: String = System.getenv("ANDROID_NDK_HOME")
         ?.filter { it.isDirectory }?.maxByOrNull { it.name }?.absolutePath
     ?: error("NDK not found; set ANDROID_NDK_HOME")
 
+// nori ignores a result on purpose wherever a failure is not worth telling; Kotlin 2.5 warns about each.
+kotlin { compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") } }
+
 android {
     namespace = "dev.nori.music.core"
     compileSdk {
@@ -128,7 +131,7 @@ val rustEnvironment = listOf("RUSTFLAGS", "RUSTUP_TOOLCHAIN", "CC", "CXX", "CFLA
     .map { name -> providers.environmentVariable(name).orElse("").map { "$name=$it" } }
     .reduce { a, b -> a.zip(b) { x, y -> "$x\n$y" } }
     .zip(providers.environmentVariablesPrefixedBy("CARGO_")) { flags, cargo ->
-        "$flags\n${cargo.filterKeys { it !in setOf("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_TERM_COLOR") }.toSortedMap()}"
+        "$flags\n${cargo.filterKeys { it !in setOf("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_MAKEFLAGS", "CARGO_TERM_COLOR") }.toSortedMap()}"
     }
     .zip(providers.environmentVariablesPrefixedBy("CC_")) { flags, cc -> "$flags\n${cc.toSortedMap()}" }
     .zip(providers.environmentVariablesPrefixedBy("CXX_")) { flags, cxx -> "$flags\n${cxx.toSortedMap()}" }
@@ -136,7 +139,7 @@ val cargoHome = providers.environmentVariable("CARGO_HOME").orElse("${System.get
 val cargoInputs = files(cargoRoot.resolve("Cargo.toml"), cargoRoot.resolve("Cargo.lock"), cargoRoot.resolve(".cargo/config"), cargoRoot.resolve(".cargo/config.toml"), cargoRoot.resolve("rust-toolchain.toml"), cargoRoot.resolve("rust-toolchain"), cargoHome.map { "$it/config" }, cargoHome.map { "$it/config.toml" })
 // Crates nori-android transitively depends on (checked by nori-testdir's android_native_inputs test):
 // edits to desktop, cli, host, web or ios crates do not invalidate Gradle's cargoNdkBuild cache.
-val nativeCrates = listOf("android", "automix", "backup", "cert", "core", "covers", "db", "devices", "engine", "library", "local", "look", "lyrics", "model", "net", "perf", "player", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "tasks", "time", "transfers", "uniffi-jni-runtime")
+val nativeCrates = listOf("android", "automix", "backup", "beat-model", "cert", "core", "covers", "db", "devices", "engine", "library", "local", "look", "lyrics", "model", "net", "perf", "player", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "sync", "tasks", "time", "transfers", "uniffi-jni-runtime")
 val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
     nativeCrates.forEach { include("$it/**") }
     include("*/Cargo.toml")
@@ -146,7 +149,7 @@ val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
 val sharedNativeInputs = files(cargoRoot.resolve("wit"), fileTree(cargoRoot.resolve("vendor")) { exclude("i-slint-core/**", "i-slint-renderer-skia/**") })
 // Match the API crates in crates/android/build.rs. The android modules implement hand-written JNI.
 // Keep the crate root and its config for UniFFI's namespace.
-val bindingCrates = listOf("core", "model", "db", "net", "library", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "uniffi-bindgen")
+val bindingCrates = listOf("core", "model", "db", "net", "library", "settings", "lyrics", "devices", "queue", "transfers", "perf", "remote", "look", "plugins", "backup", "cert", "local", "covers", "sync", "uniffi-bindgen")
 val bindingInputs = fileTree(cargoRoot.resolve("crates")) {
     bindingCrates.forEach { include("$it/src/**", "$it/Cargo.toml", "$it/uniffi.toml", "$it/build.rs") }
     include("*/Cargo.toml", "android/src/lib.rs", "android/uniffi.toml", "android/build.rs")

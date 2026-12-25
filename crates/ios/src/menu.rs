@@ -69,7 +69,8 @@ fn details_json(s: &Song) -> Value {
     json!({
         "title": s.title, "artist": s.artist, "artists": artists, "album": s.album, "year": s.year,
         "track": s.track, "disc": s.disc_number, "seconds": s.duration, "genre": s.genre,
-        "suffix": s.suffix, "type": s.content_type, "kbps": s.bit_rate, "hz": s.sampling_rate,
+        "suffix": s.suffix, "type": s.content_type, "kbps": s.bit_rate, "hz": s.sampling_rate, "channels": s.channel_count,
+        "quality": nori_core::numbers::quality(&s.suffix, s.bit_depth, s.sampling_rate, s.bit_rate),
         "bits": s.bit_depth, "bytes": s.size, "bpm": s.bpm, "plays": s.play_count,
         "trackGain": gain.and_then(|g| g.track_gain), "albumGain": gain.and_then(|g| g.album_gain),
         "peak": gain.and_then(|g| g.track_peak), "played": s.played, "added": s.created, "path": s.path,
@@ -80,10 +81,10 @@ fn details_json(s: &Song) -> Value {
 /// `rules`: whether the profile has the account's things, and whether its menu asks a jam's host
 /// as its guest. `page`: the page it is opened on, whose own album or artist it leaves out.
 fn menu_json(song: &Song, starred: bool, excluded: bool, download: SongDownload, player: bool, rules: &ProfileRules, page: Option<PageOrigin>) -> Value {
-    let items: Vec<Value> = song_menu(song.clone(), starred, excluded, download, player, false, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
+    // Whether the words shown for the song playing can be timed.
+    let lyrics = player && crate::pages::held_lyrics(&song.key()).is_some_and(|l| !l.lines.is_empty());
+    let items: Vec<Value> = song_menu(song.clone(), starred, excluded, download, player, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
         .iter()
-        // The iPod has no sheet for the lyrics' source and timing.
-        .filter(|i| i.action != SongAction::Lyrics)
         .map(|i| item_json(i, song))
         .collect();
     json!({ "items": items, "details": details_json(song) })
@@ -202,27 +203,78 @@ pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32)
     })
 }
 
-/// A public link to song `index` of list `list` from its server, open for `lasts` ([`share`]), to free;
-/// NULL when it could not be made. Blocks.
+/// The share sheet's link to song `index` of list `list` ([`share`]), to free; NULL when it could not be
+/// made. Blocks.
 #[no_mangle]
-pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32) -> *mut c_char {
+pub extern "C" fn nori_ios_song_share(list: u64, index: i32, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     nori_core::door::door(|| {
         let Some(song) = song_at(list, index) else {
             return std::ptr::null_mut();
         };
-        share(song.source, ShareKind::Song, song.id, lasts, downloads)
+        share(song.source, ShareKind::Song, song.id, song.title, lasts, downloads, in_nori)
     })
 }
 
-/// A public link to `kind` `id` of `source`, open for `lasts` (an index into [`ShareLasts::ALL`]),
-/// `downloads` (1) letting whoever opens it download, to free; NULL when it could not be made. Blocks.
-pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, lasts: i32, downloads: i32) -> *mut c_char {
+/// The share sheet's link to `kind` `id` of `source` named `name` (`Client::share`): with `in_nori` (1)
+/// one that opens in nori, else its server's public link, open for `lasts` (an index into
+/// [`ShareLasts::ALL`]), `downloads` (1) letting whoever opens that download; to free, NULL when it could
+/// not be made. Blocks.
+pub(crate) fn share(source: Option<String>, kind: ShareKind, id: String, name: String, lasts: i32, downloads: i32, in_nori: i32) -> *mut c_char {
     let lasts = usize::try_from(lasts).ok().and_then(|i| ShareLasts::ALL.get(i).copied()).unwrap_or_default();
     let Some((client, _)) = server() else { return std::ptr::null_mut() };
-    match nori_core::transport::block_on(client.share_link(source, kind, id, lasts, downloads != 0)) {
+    let set = nori_core::share::ShareSet { lasts, downloadable: downloads != 0, in_nori: in_nori != 0 };
+    match nori_core::transport::block_on(client.share(source, kind, id, name, set)) {
         Ok(link) => CString::new(link).map_or(std::ptr::null_mut(), CString::into_raw),
-        Err(_) => std::ptr::null_mut(),
+        Err(e) => {
+            *UNSHARED.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
+            std::ptr::null_mut()
+        }
     }
+}
+
+/// Why the last link could not be made.
+static UNSHARED: std::sync::Mutex<Option<nori_core::transport::NetError>> = std::sync::Mutex::new(None);
+
+/// Why the last link could not be made, as an action's `{error, detail}` to free; NULL when nothing is known. Told once.
+#[no_mangle]
+pub extern "C" fn nori_ios_unshared() -> *mut c_char {
+    nori_core::door::door(|| match UNSHARED.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        Some(e) => action(Err::<Value, _>(e)),
+        None => std::ptr::null_mut(),
+    })
+}
+
+/// Whether the share sheet makes links that open in nori (1), as it was last left.
+#[no_mangle]
+pub extern "C" fn nori_ios_share_in_nori() -> i32 {
+    nori_core::door::door_or(1, || server().is_none_or(|(client, _)| client.share_in_nori()) as i32)
+}
+
+/// Where nori link `link` leads (`Client::shared_at`; nowhere here with no profile open), as JSON to
+/// free: `{at: "here", page, arg, title}`, the page of that kind to open on `arg`, or
+/// `{at: "elsewhere", name, public}`. NULL for a link that is none. Blocks.
+///
+/// # Safety
+/// `link` is NUL-terminated UTF-8, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_shared_at(link: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        use nori_core::share::SharedAt;
+        let link = c_text(link);
+        let at = match server() {
+            Some((client, _)) => nori_core::transport::block_on(client.shared_at(link)),
+            None => nori_core::share::shared_elsewhere(&link),
+        };
+        let said = match at {
+            Some(SharedAt::Here { source, kind, id, name }) => {
+                let page = if kind == ShareKind::Playlist { crate::pages::PAGE_PLAYLIST } else { crate::pages::PAGE_ALBUM };
+                json!({ "at": "here", "page": page, "arg": ItemRef::sent(&id, &source, false), "title": name })
+            }
+            Some(SharedAt::Elsewhere { name, public }) => json!({ "at": "elsewhere", "name": name, "public": public }),
+            None => return std::ptr::null_mut(),
+        };
+        CString::new(said.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+    })
 }
 
 /// A negative index selects the whole list.
@@ -255,6 +307,7 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
         if songs.is_empty() {
             return action(Ok(Vec::<Value>::new()));
         }
+        let asked = songs.len();
         let positions: std::collections::HashMap<_, _> = songs.iter().enumerate().rev().map(|(i, s)| (s.key(), i)).collect();
         let choices = nori_core::transport::block_on(client.playlist_choices(songs));
         action(choices.map(|choices| {
@@ -265,6 +318,9 @@ pub extern "C" fn nori_ios_playlist_choices(list: u64, index: i32) -> *mut c_cha
                 let mut row = crate::pages::playlist_json(&p);
                 let adds: Vec<_> = c.adds.iter().filter_map(|s| positions.get(&s.key())).collect();
                 row["disabled"] = json!(adds.is_empty());
+                row["holds"] = json!(c.holds);
+                row["asked"] = json!(asked);
+                row["refused"] = json!(c.refused.is_some());
                 row["choice"] = json!(json!([row["ref"], adds]).to_string());
                 if several && !p.mixed {
                     let members = prefs.active_server().map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone())).unwrap_or_default();
@@ -295,7 +351,7 @@ pub unsafe extern "C" fn nori_ios_playlist_add(list: u64, index: i32, choice: *c
     })
 }
 
-/// Makes a playlist holding the selected songs. Blocks.
+/// Makes a playlist holding the selected songs, or with list 0 an empty one. Blocks.
 ///
 /// # Safety
 /// `name` is NUL-terminated UTF-8.
@@ -304,7 +360,7 @@ pub unsafe extern "C" fn nori_ios_playlist_create(list: u64, index: i32, name: *
     nori_core::door::door(|| {
         let songs = picker_songs(list, index);
         let name = c_text(name);
-        if name.trim().is_empty() || songs.is_empty() {
+        if name.trim().is_empty() || songs.is_empty() && list != 0 {
             return std::ptr::null_mut();
         }
         made(&name, songs).map_or(std::ptr::null_mut(), |r| action(r.map(|()| true)))
@@ -317,7 +373,7 @@ pub extern "C" fn nori_ios_keep_queue() -> u64 {
     nori_core::door::door(|| {
         with_session(|s| {
             let q = s.queue_shown(None);
-            let songs = q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect();
+            let songs = q.rows.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| nori_core::Song::clone(s))).collect();
             keep_list(0, songs, None)
         }).unwrap_or_default()
     })
@@ -401,6 +457,10 @@ fn edit_bit(edit: PlaylistEdit) -> i32 {
     }
 }
 
+/// Why a picked picture was not taken, as [`nori_ios_playlist_save`] answers it, `{picture}`, in place of true (`Say.pictureError`).
+const PICTURE_TOO_LARGE: i32 = 1;
+const PICTURE_UNREADABLE: i32 = 2;
+
 /// Saves a playlist name and an optional picked image. Blocks.
 ///
 /// # Safety
@@ -414,10 +474,10 @@ pub unsafe extern "C" fn nori_ios_playlist_save(playlist: *const c_char, old: *c
             None
         } else {
             if len > nori_covers::picture::MOST_BYTES {
-                return action(Ok(false));
+                return action(Ok(json!({ "picture": PICTURE_TOO_LARGE })));
             }
             let bytes = unsafe { std::slice::from_raw_parts(image, len) };
-            let Ok(png) = nori_covers::picture::playlist_picture(bytes.to_vec()) else { return action(Ok(false)) };
+            let Ok(png) = nori_covers::picture::playlist_picture(bytes.to_vec()) else { return action(Ok(json!({ "picture": PICTURE_UNREADABLE }))) };
             Some(png)
         };
         changed(p, PlaylistChange::Details { name: c_text(name), cover })
@@ -435,13 +495,50 @@ pub unsafe extern "C" fn nori_ios_playlist_delete(playlist: *const c_char) -> *m
     })
 }
 
+/// Whether `name` and `url`, as typed, make a radio station (`browse::radio_can_add`).
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_station_ready(name: *const c_char, url: *const c_char) -> i32 {
+    nori_core::door::door(|| i32::from(nori_core::browse::radio_can_add(c_text(name), c_text(url).trim().into())))
+}
+
+/// Keeps a radio station on the server. Blocks. The action value is true when done.
+///
+/// # Safety
+/// The strings are NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_station_create(name: *const c_char, url: *const c_char) -> *mut c_char {
+    nori_core::door::door(|| {
+        let (name, url) = (c_text(name).trim().to_string(), c_text(url).trim().to_string());
+        with_session(|s| nori_host::session::Handle::clone(s)).map_or(std::ptr::null_mut(), |h| {
+            action(h.station_create(name, url).map(|()| true))
+        })
+    })
+}
+
+/// Deletes the radio station of row `index` of list `list` off its server. Blocks. The action value is true
+/// when done.
+#[no_mangle]
+pub extern "C" fn nori_ios_station_delete(list: u64, index: i32) -> *mut c_char {
+    nori_core::door::door(|| {
+        let station = usize::try_from(index).ok().and_then(|i| crate::pages::list_song(list, i)).and_then(|s| {
+                let id = s.id.strip_prefix("radio:")?.to_string();
+                Some(nori_core::RadioStation { id, source: s.source, ..Default::default() })
+            });
+        let (Some(station), Some(h)) = (station, with_session(|s| nori_host::session::Handle::clone(s))) else { return std::ptr::null_mut() };
+        action(h.station_delete(station).map(|()| true))
+    })
+}
+
 /// The sleep timer's choices as JSON to free: `[{minutes, end, songs}]`, all zeros for "Off" (first,
 /// while one runs).
 #[no_mangle]
 pub extern "C" fn nori_ios_sleep_choices() -> *mut c_char {
     nori_core::door::door(|| {
-        let running = with_session(|s| s.sleep() != nori_core::sleep::Sleep::Off).unwrap_or(false);
-        let rows: Vec<Value> = sleep_choices(running)
+        let (running, elsewhere) = with_session(|s| (s.sleep() != nori_core::sleep::Sleep::Off, s.elsewhere().is_some())).unwrap_or_default();
+        let rows: Vec<Value> = sleep_choices(running, elsewhere)
             .iter()
             .map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs }))
             .collect();

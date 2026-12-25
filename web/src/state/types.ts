@@ -31,19 +31,23 @@ export type Song = {
   starredAt?: number;
   /** A provider's, not in the library yet. */
   isExternal?: boolean;
+  /** An internet radio station: it runs on without an end, and has no page, seal or lyrics. */
+  station?: boolean;
   /** Which merged source of the profile it comes from; omitted for the profile's own. Required here, so
    * nothing made of a song can leave it out. */
   source: string | null | undefined;
 };
 /** `subtitle`: a card's line under its name, as the core words it. */
 export type Album = { id: string; name: string; artist: string; artistId?: string; year: number; cover?: string; songCount: number; duration: number; genre?: string; starred?: boolean; record?: boolean; subtitle?: string; /** A provider's, not in the library yet. */ isExternal?: boolean; /** A provider's, by its flag or its id (the core's `is_provider`). */ remote?: boolean; source: string | null | undefined };
+/** An internet radio station, and what plays it. */
+export type Station = { id: string; name: string; song: Song; source: string | null | undefined };
 /** What a card plays whole. */
 export type Whole = "album" | "playlist" | "artist" | "mix";
 /** A mix on Home's "For you" (the core's `mix_cards`): `name` the core's `MixName`, up to four covers, and
- * its card's paper and ink (`mix_card_colours`). */
-export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string };
+ * its card's paper, ink and accent (`mix_card_colours`). */
+export type MixTile = { id: string; name: string; favourites: boolean; covers: string[]; page: string; ink: string; accent: string };
 /** A mix's page (the core's `mix_page`): the songs as they play. */
-export type MixPage = { id: string; name: string; favourites: boolean; seconds: number; covers: string[]; songs: Song[] };
+export type MixPage = { id: string; name: string; favourites: boolean; /** A draw, which can be drawn again. */ refreshable: boolean; seconds: number; covers: string[]; songs: Song[] };
 export type Artist = { id: string; name: string; cover?: string; albumCount?: number | null; starred?: boolean; record?: boolean; isExternal?: boolean; /** A provider's, by its flag or its id (the core's `is_provider`). */ remote?: boolean; source: string | null | undefined };
 export type Playlist = { id: string; name: string; /** Unknown where its source does not count it. */ songCount?: number | null; duration: number; /** Sealed: saved to the account's library, or sealed in this browser where the account can't keep it; unset where it shows no seal. */ starred?: boolean; cover?: string; comment?: string; owner?: string; /** The account may change it (the core's `playlist_editable`). */ editable?: boolean; /** Owned by another account (the core's `playlist_is_shared`). */ shared?: boolean; /** A provider's, not in the library yet. */ remote?: boolean; source: string | null | undefined; mixed?: boolean };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
@@ -60,7 +64,7 @@ export type SongsView = "albums" | "artists" | "songs";
 /** A genre's or a decade's page as read (crates/web pages.rs `scope_page`): its songs, the filter it locks on
  * the Library's lists (`scope`), and what it holds in the offline index (null without one): how many albums,
  * artists and songs, and its picture. */
-export type ScopeRead = { songs: Song[]; scope: LibraryFilter; summary: { albums: number; artists: number; songs: number; covers: string[] } | null };
+export type ScopeRead = { songs: Song[]; scope: LibraryFilter; summary: { albums: number; artists: number; songs: number; seconds: number; covers: string[] } | null };
 /** As the server names it: the name is `value`. */
 /** A genre with songs, as the core lists them (`genres_listed`): a cover of its songs where it has one. */
 export type Genre = { name: string; songCount: number; cover?: string };
@@ -80,6 +84,7 @@ export type LibraryFilter = {
   mood?: string | null;
   compilation?: boolean | null;
   releaseType?: string | null;
+  find?: string;
 };
 /** Distinct metadata values present in the offline index (`browse::LibraryFacets`). */
 export type LibraryFacets = {
@@ -100,6 +105,9 @@ export type Now = {
   playing: boolean;
   index: number | null;
   id: string | null;
+  /** The page this browser's queue was started from (the core's `PageOrigin`): another page's Play may stand
+   * differently though the song stays (pagePlay.svelte.ts). */
+  page: { kind: string; id: string; source?: string } | null;
   positionMs: number;
   /** Paused while the fade is still heard: how much longer the place runs on, ms. */
   fadingMs: number;
@@ -144,8 +152,12 @@ export type Shown = { song: string; lyrics: Lyrics; origin: string; timing: Timi
 /** What the session's lyrics view shows for the song heard (`LyricsNow`): looked up, failed, found. */
 export type LyricsNow = { song: string | null; state: "looking" | "failed" | "none" } | ({ state: "shown" } & Shown);
 
+/** Who waits for this browser to decide in its jam (the core's `JamCall`): someone at the door, or a song
+ * asked for. `request`: the one accepted right from the message. */
+export type JamCall = { kind: "Knock"; member: string; name: string } | { kind: "Song"; name: string; title: string; request: number | null };
+
 export type Jam = {
-  start: "Offered" | "Starting" | "Hosting" | "Unsupported" | "Unavailable";
+  start: "Offered" | "Hosting" | "Unsupported" | "Unavailable";
   guest: boolean;
   hosting: boolean;
   link: string | null;
@@ -158,10 +170,30 @@ export type Jam = {
   remoteSongs: boolean;
   autoAccept: boolean;
   listening: string | null;
+  audio: "Muted" | "Listening" | "Paused" | "HostPaused" | null;
+  /** The network does not bring the Jam's song here: tried again until it does. */
+  musicWaits: boolean;
   asks: boolean;
+  /** What this guest can do now, as decided by the core. No controls until the host answers. */
+  controls: { playPause: boolean; skip: boolean; seek: boolean; reorder: boolean; volume: boolean } | null;
+  askFirst: boolean;
+  /** Who knocks under Ask me first, for the host and its admins. */
+  knocking: { id: string; name: string }[];
+  /** Who waits for this browser to decide, the first of them. */
+  call: JamCall | null;
+  /** This guest waits to be let in. */
+  waiting: boolean;
+  /** Who joined is known: a guest hears it once it is in. */
+  listsPeople: boolean;
+  /** The line under the jam's header (the core's `JamNote`). */
+  note: { kind: "Waiting" | "HostGone" | "Paused" | "NeedsPlugin" | "RequestsOnly" | "Unreachable"; host?: string; plugin?: string; why?: "HomeOnly" | "SharingOff" | "NoAnswer" | "SameNetworkOnly" | "NoPlugin" } | null;
+  /** The host's songs this guest can't get, by id: skipped here. */
+  unplayable: string[];
+  /** The server's address, when it works only on a home network. */
+  homeOnly: string | null;
 };
 
-export type Devices = { on: boolean; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
+export type Devices = { on: boolean; /** Why the library can't be read yet (the core's `LibraryWait`). */ libraryWaits?: "Owner" | "Host" | null; me?: string; here: boolean; active: string | null; list: { id: string; name: string; kind: string; playing: boolean; nearby: boolean; refused: string | null }[] };
 
 export type SettingRow = {
   item:
@@ -213,8 +245,9 @@ export type Equalizer = {
 export type ProfileIcon = "Letter" | "Provider" | "Sing" | "Surprise" | "Talking" | "LookUp" | "Satisfied" | "Think" | "Picture";
 /** A saved profile (the worker's `profiles`): `label` its name or its address's host, `letter` the one
  * `Letter` shows, `picture` the picture's name its circle shows (null: none), `own` the one picked for it,
- * shown or not, `on` the one open. */
-export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
+ * shown or not, `on` the one open; `unavailable` a plugin's profile, synced here, which a browser cannot play;
+ * `syncOff` when Sync this profile is off for it, `elsewhere` for files held by another device. */
+export type Profile = { id: string; kind: string; label: string; user: string; host: string; icon: ProfileIcon; letter: string; picture: string | null; own: string | null; on: boolean; unavailable: boolean; syncOff: boolean; elsewhere?: boolean; /** Of a jam joined here. */ guest?: boolean; /** A group's items show no member's mark (the core's `hides_sources`). */ hidesSources: boolean; /** The members a group's line names, each by what it is called among them (empty: by its kind); null when they are its name. */ members: { label: string; kind: string }[] | null };
 /** The groups and the profiles in no group in their order, the icons a circle can show in the picker's
  * order, whether they may be changed here (a jam guest's are its host's), and every saved profile, a
  * group's members too. */

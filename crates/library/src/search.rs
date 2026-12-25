@@ -82,6 +82,11 @@ pub fn ranked(mut r: SearchResult, query: &str) -> SearchResult {
 /// Playlists whose name matches `query` (accent- and case-insensitive, word-prefix or substring),
 /// best matches first while keeping ties in their original order.
 pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist> {
+    matching_by_name(playlists, query, |p| &p.name)
+}
+
+/// [`matching_playlists`] over anything with a playlist's `name`.
+pub fn matching_by_name<T>(playlists: Vec<T>, query: &str, name: impl Fn(&T) -> &str) -> Vec<T> {
     let mut q = QueryWords::new(query);
     if q.words.is_empty() {
         return Vec::new();
@@ -91,7 +96,7 @@ pub fn matching_playlists(playlists: Vec<Playlist>, query: &str) -> Vec<Playlist
     let mut prefixes = Vec::new();
     let mut substrings = Vec::new();
     for p in playlists {
-        match q.playlist_score(&p.name) {
+        match q.playlist_score(name(&p)) {
             3 => exact.push(p),
             2 => prefixes.push(p),
             1 => substrings.push(p),
@@ -331,6 +336,8 @@ pub struct Session {
     /// The server's answer read further, per kind of [`PAGED_KINDS`], by offset into each source's own
     /// list; None before the server answers.
     pub paged: [Option<Paged<i32>>; 2],
+    /// Further pages in a row that could not be read.
+    pub failures: u32,
 }
 
 /// The page size of `kind` (of [`PAGED_KINDS`]): what the first search asks for.
@@ -374,6 +381,7 @@ impl Session {
     /// Forgets the pages read, as the answer they extend is gone.
     pub fn unpaged(&mut self) {
         self.paged = Default::default();
+        self.failures = 0;
     }
 
     /// The next page of `kind` to ask for, as (offset, count), now on its way; None while the answer has
@@ -392,6 +400,7 @@ impl Session {
     /// first page (stock octo-fiesta) repeating it.
     pub fn more_found(&mut self, kind: SearchKind, offset: i32, page: SearchResult) {
         let size = page_size(kind);
+        self.failures = 0;
         let Answer::Server(r) = &mut self.answer else { return };
         let added = match kind {
             SearchKind::Songs => append_new(&mut r.songs, page.songs),
@@ -402,6 +411,15 @@ impl Session {
         if let Some(p) = self.paged_mut(kind) {
             p.answered(&offset, (added > 0).then_some(offset + size));
         }
+    }
+
+    /// How long a page that could not be read now stays on its way before it is told ([`Session::more_failed`]):
+    /// 1 s, then twice as long for each more in a row, up to 30 s. The end of the list is still in sight, where
+    /// the clients ask for it again as soon as they are told.
+    pub fn more_wait(&mut self) -> std::time::Duration {
+        let wait = 1 << self.failures.min(5);
+        self.failures = self.failures.saturating_add(1);
+        std::time::Duration::from_secs(wait.min(30))
     }
 
     /// The page of `kind` from `offset` could not be read: the rows read stay, and the next ask asks it

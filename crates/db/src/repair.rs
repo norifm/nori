@@ -4,8 +4,9 @@
 //! `app_kv` as a [`Repair`] until the client has said it.
 //!
 //! Damage is looked for where it costs little: the schema and the tables read as the app opens. A read
-//! that meets damage later marks the file (`<file>-check`), and the next open checks all of it. A
-//! profile's core that meets it as it opens has it repaired then ([`now`]). Either way a file is
+//! that meets damage later marks the file (`<file>-check`), and the next open checks all of it: the settings'
+//! at once ([`ready`]) or, as an app starts with its main thread waiting ([`first`]), the first profile's core
+//! beside them ([`sound`]). A profile's core that meets it as it opens has it repaired then ([`now`]). Either way a file is
 //! repaired only while no connection holds it.
 
 use std::collections::HashMap;
@@ -60,7 +61,7 @@ impl UserData {
             Self::MixExclusions => &["mix_excluded"],
             Self::Unsent => &["pending", "scrobbles_waiting"],
             Self::Downloads => &["downloads", "kept_playlists", "kept_songs", "kept_brought"],
-            Self::Queue => &["kv"],
+            Self::Queue => &["kv", "queue_songs"],
         }
     }
 }
@@ -83,11 +84,11 @@ pub const REPAIR_KEY: &str = "repair";
 const ASIDE_KEY: &str = "repair.aside";
 
 /// Tables a sync, a scan or playing fills again: the library index and its search, cached reads, song
-/// analysis, the server's play history and the AutoEQ list.
-const REFILLS: [&str; 9] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing"];
+/// analysis, the server's play history, the songs in the stream cache and the AutoEQ list.
+const REFILLS: [&str; 10] = ["items", "copy_matches", "copy_rows", "cache", "track_analysis", "vocal_curve", "server_plays", "autoeq", "autoeq_missing", "stream_cached"];
 
 /// The tables read as the app opens: damage in them would stop it opening.
-const READ_AT_OPEN: [&str; 6] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "downloads"];
+const READ_AT_OPEN: [&str; 7] = ["settings", "app_kv", "profiles", "favorites_here", "kv", "queue_songs", "downloads"];
 
 /// Whether `table`, among the `named` tables of its file, is read back. The index is, in a file from
 /// before `local_sealed` (1.2.1), for the local profiles' seals it alone keeps there ([`write`]).
@@ -186,14 +187,55 @@ pub struct Ready {
 /// connection holds it, it opens as that connection has it, and is repaired once none does. While another
 /// process repairs it, it fails for the moment (busy, the repair under way), after a short wait.
 pub fn ready(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+    opened(path, files, marked(path, files))
+}
+
+/// [`ready`] that checks only what is read as the app opens, whatever the mark says: every page of a big
+/// library takes seconds, and [`sound`] checks them elsewhere.
+pub fn first(path: &str, files: &dyn Files) -> rusqlite::Result<Ready> {
+    opened(path, files, false)
+}
+
+/// Whether a read of an earlier run met damage in the database at `path`, which was not all checked since.
+pub fn marked(path: &str, files: &dyn Files) -> bool {
+    !path.is_empty() && files.exists(&format!("{path}-check"))
+}
+
+/// Checks every page of the marked database at `path` beside the connections that have it open; true when it is
+/// sound, its mark gone then. Not for the main thread.
+pub fn sound(path: &str, files: &dyn Files) -> bool {
+    let check = || -> rusqlite::Result<Vec<String>> {
+        let c = crate::opened(path)?;
+        c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        let said = c.prepare("PRAGMA quick_check")?.query_map([], |r| r.get(0))?.collect();
+        said
+    };
+    match check() {
+        Ok(said) if said == ["ok"] => {
+            let _ = files.remove(&format!("{path}-check"));
+            true
+        }
+        Ok(said) => {
+            alog::info(&format!("db: quick_check: {}", said.join("; ")));
+            false
+        }
+        // It could not be read for another reason: looked at again at the next start.
+        Err(e) if !damaged(&e) => {
+            alog::info(&format!("db: could not check: {e}"));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn opened(path: &str, files: &dyn Files, whole: bool) -> rusqlite::Result<Ready> {
     if path.is_empty() {
         return Ok(Ready { connection: crate::open_app("")?, path: String::new() });
     }
-    let marked = files.exists(&format!("{path}-check"));
-    if let Some(ready) = unheld(path, files, marked)? {
+    if let Some(ready) = unheld(path, files, whole)? {
         return Ok(ready);
     }
-    if marked {
+    if whole {
         alog::info("db: marked damaged, and held open: repaired at the next start");
     }
     match crate::open_app(path) {
@@ -561,7 +603,7 @@ pub(crate) mod held {
     }
 
     /// Reentrant: a repair holds it while it opens its own.
-    static OPEN: ReentrantMutex<RefCell<Open>> = parking_lot::const_reentrant_mutex(RefCell::new(Open { files: Vec::new(), claimed: None }));
+    static OPEN: ReentrantMutex<RefCell<Open>> = ReentrantMutex::new(RefCell::new(Open { files: Vec::new(), claimed: None }));
 
     /// The one name of the database at `path`, whether the file is there, set aside or a link: its folder
     /// as the file system resolves it, and its own name. Its lease is beside it, `<name>-lease`.

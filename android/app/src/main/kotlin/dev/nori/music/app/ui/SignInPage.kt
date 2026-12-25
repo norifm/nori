@@ -33,7 +33,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,7 +131,7 @@ private fun CodeCard(vm: SettingsViewModel, shown: dev.nori.music.ffi.SignInShow
                 BrowserSignInLinks(code.url, "code", prominent = true)
                 PillButton(words.code.copy, Iconoir.Copy, {
                     val clip = context.getSystemService(android.content.ClipboardManager::class.java)
-                    clip?.setPrimaryClip(android.content.ClipData.newPlainText(code.code, code.code))
+                    dev.nori.music.logged("copy the code") { clip?.setPrimaryClip(android.content.ClipData.newPlainText(code.code, code.code)) }
                     // Android 13 and later show the copy themselves.
                     if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, words.code.copied, android.widget.Toast.LENGTH_SHORT).show()
                 }, Modifier.fillMaxWidth().testTag("code-copy"))
@@ -174,6 +173,9 @@ internal fun BrowserSignInLinks(url: String, tag: String, prominent: Boolean = f
 private fun SignInSheet(vm: SettingsViewModel, kind: ServerKind, start: String, words: AccountWords) {
     val ui by vm.account.collectAsStateWithLifecycle()
     var loading by remember { mutableStateOf(true) }
+    // No WebView on this device (turned off, taken out, being updated), or its page's process died: said,
+    // and tried again with a new one.
+    var broken by remember { mutableStateOf(!hasWebView()) }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.systemBarsPadding()) {
             Box(Modifier.fillMaxWidth().height(52.dp)) {
@@ -195,7 +197,11 @@ private fun SignInSheet(vm: SettingsViewModel, kind: ServerKind, start: String, 
                     Text(say.signInPage(words, failed), textAlign = TextAlign.Center, modifier = Modifier.testTag("page-failed"))
                     PillButton(say.tryAgain, null, vm::retrySignIn, prominent = true)
                 }
-                else -> WebSignIn({ url, cookies -> vm.signInDone(kind, url, cookies) }, start, remember { vm.signInProxy() }, { loading = it }, vm::signIn, Modifier.weight(1f).fillMaxWidth())
+                broken -> Centered {
+                    Text(say.word(R.string.sign_in_no_web_view), textAlign = TextAlign.Center, modifier = Modifier.testTag("page-broken"))
+                    PillButton(say.tryAgain, null, { broken = !hasWebView() }, prominent = true)
+                }
+                else -> WebSignIn({ broken = true }, { url, cookies -> vm.signInDone(kind, url, cookies) }, start, remember { vm.signInProxy() }, { loading = it }, vm::signIn, Modifier.weight(1f).fillMaxWidth())
             }
         }
     }
@@ -218,11 +224,12 @@ private fun ColumnScope.Centered(content: @Composable ColumnScope.() -> Unit) {
  * nori's copy.
  */
 @Composable
-private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, proxy: dev.nori.music.ffi.settings.SavedProxy?, loading: (Boolean) -> Unit, signedIn: (String) -> Unit, modifier: Modifier) {
+private fun WebSignIn(gone: () -> Unit, done: suspend (String, String) -> Boolean, start: String, proxy: dev.nori.music.ffi.settings.SavedProxy?, loading: (Boolean) -> Unit, signedIn: (String) -> Unit, modifier: Modifier) {
     val onLoading by rememberUpdatedState(loading)
+    val onGone by rememberUpdatedState(gone)
     val onSignedIn by rememberUpdatedState(signedIn)
     val isDone by rememberUpdatedState(done)
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     DisposableEffect(Unit) {
         onDispose {
             forgetWebSession()
@@ -237,7 +244,8 @@ private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, 
         window.destroy()
     }
     androidx.activity.compose.BackHandler(popups.isNotEmpty()) {
-        val top = popups.last()
+        // Pressed twice before the page is drawn again: the last window went with the first press.
+        val top = popups.lastOrNull() ?: return@BackHandler
         if (top.canGoBack()) top.goBack() else close(top)
     }
     AndroidView(
@@ -246,6 +254,14 @@ private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, 
             val page = WebView(context)
             val client = object : WebViewClient() {
                 var taken = false
+
+                // Android ends a WebView's process when memory is short (while a code is read in another app),
+                // and the app's with it unless this is answered. The views are let go with the page.
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    dev.nori.music.NoriLog.w("sign-in: the page's process ended, crashed: ${detail.didCrash()}")
+                    onGone()
+                    return true
+                }
 
                 // Web pages only: an intent:// or app link opens nothing. Its address is still looked at, as a
                 // sign-in may end there (an OAuth redirect to an app's own address carries its code).
@@ -282,7 +298,7 @@ private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, 
                 // hands the page its answer through `window.opener`: drawn over the page until it closes.
                 val windows = object : WebChromeClient() {
                     override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                        val popup = WebView(context).also { signInSettings(it, client, this) }
+                        val popup = runCatching { WebView(context) }.getOrNull()?.also { signInSettings(it, client, this) } ?: return false
                         addView(popup, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                         popups.add(popup)
                         (resultMsg.obj as WebView.WebViewTransport).webView = popup
@@ -302,10 +318,13 @@ private fun WebSignIn(done: suspend (String, String) -> Boolean, start: String, 
             popups.clear()
             for (i in frame.childCount - 1 downTo 0) {
                 val view = frame.getChildAt(i) as WebView
-                view.stopLoading()
-                view.clearHistory()
-                view.clearCache(true)
-                view.clearFormData()
+                // One whose process died takes nothing but its end.
+                runCatching {
+                    view.stopLoading()
+                    view.clearHistory()
+                    view.clearCache(true)
+                    view.clearFormData()
+                }
                 view.destroy()
             }
             frame.removeAllViews()
@@ -338,13 +357,18 @@ private fun proxied(proxy: dev.nori.music.ffi.settings.SavedProxy?, then: () -> 
     ProxyController.getInstance().setProxyOverride(config.build(), Runnable::run) { then() }
 }
 
+/** Whether a WebView can be made here; without its package, or while it is updated, making one throws. */
+private fun hasWebView(): Boolean = runCatching { CookieManager.getInstance() }.isSuccess
+
 /** WebViews connect directly again. */
 private fun unproxied() {
+    if (!hasWebView()) return
     if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) ProxyController.getInstance().clearProxyOverride(Runnable::run) {}
 }
 
 /** Clears the sign-in WebView's cookies and storage, then [then]. */
 private fun forgetWebSession(then: () -> Unit = {}) {
+    if (!hasWebView()) return
     WebStorage.getInstance().deleteAllData()
     val cookies = CookieManager.getInstance()
     cookies.removeAllCookies {

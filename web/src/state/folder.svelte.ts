@@ -56,15 +56,21 @@ class Folder {
     const handle = await kept(id);
     if (turn !== this.turn) return;
     [this.id, this.handle, this.name] = [id, handle, handle?.name ?? ""];
-    if (handle && (await handle.queryPermission({ mode: "read" })) === "granted") await this.read(id, turn, { name: handle.name, files: await walk(handle), handle });
-    else if (turn === this.turn) this.waits = true;
+    if (handle && (await handle.queryPermission({ mode: "read" })) === "granted") {
+      const files = await walk(handle).catch(() => undefined);
+      if (files) return this.read(id, turn, { name: handle.name, files, handle });
+      // Moved or taken away: picked anew on the next press.
+      if (turn === this.turn) this.handle = undefined;
+    }
+    if (turn === this.turn) this.waits = true;
   }
 
   /** On a press: the browser asked to allow the kept folder again, or the folder picked anew. */
   async allow() {
     const [id, turn, handle] = [this.id, this.turn, this.handle];
     const again = handle && (await handle.requestPermission({ mode: "read" })) === "granted";
-    const picked = again && handle ? { name: handle.name, files: await walk(handle), handle } : await pick();
+    const files = again && handle ? await walk(handle).catch(() => undefined) : undefined;
+    const picked = files && handle ? { name: handle.name, files, handle } : await pick();
     if (picked) await this.read(id, turn, picked);
   }
 

@@ -31,7 +31,6 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,7 +88,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
     var panel by rememberSaveable { mutableStateOf(Panel.ART) }
     val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it }
     // A radio station or live stream has no lyrics.
-    val radio = state.radio != null
+    val radio = state.radio
     LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) panel = Panel.ART }
     LaunchedEffect(sheet.panelAsked) {
         val asked = sheet.panelAsked ?: return@LaunchedEffect
@@ -128,12 +127,12 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
     // While they are gone the player itself holds the remote's focus, and gives it to play when they are back.
     val rest = remember { FocusRequester() }
     var woken by remember { mutableStateOf(false) }
-    LaunchedEffect(gone) { if (gone) runCatching { rest.requestFocus() } }
+    LaunchedEffect(gone) { if (gone) rest.take() }
     LaunchedEffect(woken) {
         if (!woken) return@LaunchedEffect
         snapshotFlow { shown > 0f }.first { it }
         withFrameNanos { }
-        runCatching { sheet.play.requestFocus() }
+        sheet.play.take()
         woken = false
     }
     // A panel put away (Back, its button, the queue's own way back) brings the controls and gives the remote to the
@@ -147,7 +146,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
         if (panel != Panel.ART || was == Panel.ART) return@LaunchedEffect
         snapshotFlow { shown > 0f }.first { it }
         withFrameNanos { }
-        runCatching { (if (was == Panel.QUEUE) queueButton else lyricsButton).requestFocus() }
+        (if (was == Panel.QUEUE) queueButton else lyricsButton).take()
     }
 
     TintedTheme(tint?.palette) {
@@ -213,7 +212,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                     }
                     // Down from the seek bar lands on play, not on whichever glyph sits under its middle.
                     // The bar keeps its line [PLAYER_GUTTER] in from its own edges, and that line ends at the others'.
-                    Box(Modifier.padding(horizontal = TV_EDGE - PLAYER_GUTTER).then(if (state.offersPlayPause) Modifier.focusProperties { down = sheet.play } else Modifier)) {
+                    Box(Modifier.padding(horizontal = TV_EDGE - PLAYER_GUTTER).then(if (state.offersPlayPause || state.guestAudio != null) Modifier.focusProperties { down = sheet.play } else Modifier)) {
                         if (radio) LookText(
                             say.playerLive, { look.color(CoverLook.ACCENT) },
                             Modifier.padding(horizontal = PLAYER_GUTTER, vertical = 12.dp),
@@ -224,11 +223,14 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                         // Out by a glyph's inset in its target, so the first and last glyphs end where the bar does.
                         Row(Modifier.fillMaxWidth().padding(start = TV_EDGE - GLYPH_INSET, end = TV_EDGE - GLYPH_INSET, top = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                             if (state.offersSkip) TvButton(Iconoir.RewindSolid, say.previous, 34.dp, ink) { vm.previous() }
-                            if (state.offersPlayPause) IconButton(vm::toggle, Modifier.remoteFocus().size(64.dp).focusRequester(sheet.play)) {
+                            val play = Modifier.remoteFocus().size(64.dp).focusRequester(sheet.play)
+                            val audio = state.guestAudio
+                            if (audio != null) JamAudioButton(audio, 52.dp, ink, play)
+                            else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                                 PlayPauseGlyph(state.playing, state.buffering, 52.dp, 22.dp, ink)
                             }
                             if (state.offersSkip) TvButton(Iconoir.ForwardSolid, say.next, 34.dp, ink) { vm.next() }
-                            song?.takeIf { LocalRules.current.stars }?.let { s ->
+                            song?.takeIf { LocalRules.current.stars && !radio }?.let { s ->
                                 val starred = seal.of(s)
                                 val tap = LocalSealTap.current
                                 TvButton(if (starred) Kanji.Sealed else Kanji.Seal, say.favourite, 28.dp, { look.color(if (starred) CoverLook.ACCENT else CoverLook.ON) }) { tap(s, !starred) }
@@ -249,7 +251,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                 exit = slideOutHorizontally(AppMotion.move()) { it } + fadeOut(AppMotion.fadeOut()),
             ) {
                 val inside = remember { FocusRequester() }
-                LaunchedEffect(Unit) { withFrameNanos { }; runCatching { inside.requestFocus() } }
+                LaunchedEffect(Unit) { withFrameNanos { }; inside.take() }
                 val shape = RoundedCornerShape(Radius.sheet)
                 Box(
                     Modifier.fillMaxHeight().width(TV_QUEUE_WIDTH).padding(TV_SHEET_OFF)
@@ -266,7 +268,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
 @Composable
 private fun NowPlayingLine(state: dev.nori.music.playback.PlayerState, coverUrl: String?) {
     val look = LocalLook.current
-    val meta = remember(state.current, state.radio) { playerTitleMeta(state.current, state.radio) }
+    val meta = remember(state.current) { playerTitleMeta(state.current) }
     Row(Modifier.fillMaxWidth().padding(start = TV_EDGE, end = TV_EDGE, bottom = 6.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
         Cover(coverUrl, 72.dp, radius = Radius.tile)
         Column(Modifier.weight(1f)) {
@@ -279,7 +281,7 @@ private fun NowPlayingLine(state: dev.nori.music.playback.PlayerState, coverUrl:
             LookText(meta.artist, { look.color(CoverLook.ON_60) }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             LookText(meta.album, { look.color(CoverLook.ON_45) }, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             // The seek bar's times say an error or a wait; a live stream has none, so it says them here.
-            val holdUp = if (state.radio != null) state.error?.let(say::playbackError) ?: if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null else null
+            val holdUp = if (state.radio) state.error?.let(say::playbackError) ?: if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null else null
             if (holdUp != null) LookText(holdUp, { look.color(CoverLook.ON_55) }, style = MaterialTheme.typography.bodySmall)
         }
     }

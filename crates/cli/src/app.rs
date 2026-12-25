@@ -4,6 +4,7 @@
 
 use crate::i18n_gen::tr;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
@@ -12,7 +13,7 @@ use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, SignInEvent, SignInFlow, SignInShown, WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
-use nori_core::providers::{AfterAdding, FirstStep};
+use nori_core::providers::{AfterAdding, FirstStep, LibraryWait};
 use nori_core::menus::{DownloadAct, PageAction, PageKind, SongDownload};
 use nori_core::mixes::board::{MixSheet, MixTile};
 use nori_core::model::HistoryEntry;
@@ -53,6 +54,8 @@ pub enum View {
     Playlists,
     Genres,
     Folders,
+    /// The radio stations.
+    Radio,
     Favorites,
     Downloads,
     History,
@@ -70,6 +73,11 @@ pub enum View {
 pub const GO: [View; 9] = [View::Home, View::Albums, View::Artists, View::Songs, View::Playlists, View::Favorites, View::Downloads, View::Equalizer, View::Settings];
 
 impl View {
+    pub fn needs_library(self, offline: bool) -> bool {
+        (self == View::Home && !offline)
+            || matches!(self, View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Favorites | View::Genres)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             View::Search => tr("Search"),
@@ -81,6 +89,7 @@ impl View {
             View::Playlists => tr("Playlists"),
             View::Genres => tr("Genres"),
             View::Folders => tr("Folders"),
+            View::Radio => tr("Radio"),
             View::Favorites => tr("Favorites"),
             View::History => tr("History"),
             View::Stats => tr("Listening"),
@@ -159,11 +168,11 @@ pub enum Cmd {
     AddToPlaylist { playlist: nori_core::Playlist, songs: Vec<Song> },
     NewPlaylist { name: String, songs: Vec<Song> },
     /// Makes a playlist called `name` of what `picks` chose for `list`, following `link` if it came from one.
-    ImportPlaylist { name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportPlaylist { serial: u32, name: String, link: Option<String>, list: nori_core::m3u::ImportList, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the imported `playlist` again from its link.
     SyncPlaylist(nori_core::Playlist),
     /// The songs a sync of `playlist` asked about, answered with `picks`.
-    ImportAnswer { playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
+    ImportAnswer { serial: u32, playlist: nori_core::Playlist, asked: Vec<nori_core::imported::ImportAsk>, picks: Vec<nori_core::m3u::ImportPick> },
     /// Reads the public Spotify playlist or album a link names, for import `serial`.
     ImportLink { serial: u32, link: String },
     /// Reads the lists of the playlist file at a path.
@@ -174,6 +183,9 @@ pub enum Cmd {
     StandIns { serial: u32, row: usize, entry: nori_core::M3uEntry, query: String },
     /// The edited name and the path of a replacement cover, if picked.
     PlaylistDetails { playlist: Playlist, name: String, picture: Option<String> },
+    /// A radio station kept on the server, or taken off it.
+    StationAdd { name: String, url: String },
+    StationDelete(nori_core::RadioStation),
     EditPlaylist { playlist: nori_core::Playlist, change: nori_host::session::PlaylistChange, said: String },
     /// Reads which of these songs are downloaded.
     ReadDownloads(Vec<nori_core::ItemKey>),
@@ -188,8 +200,10 @@ pub enum Cmd {
     DismissOffer(QueueOffer),
     /// Keeps an order of a list for the next time.
     Keep(nori_core::browse::ListPref),
-    /// Plays the library shuffled: random albums whole, or every song.
-    ShuffleLibrary { albums: bool },
+    /// Plays random albums of the library, each whole.
+    ShuffleAlbums,
+    /// Plays random songs of those the songs list keeps: favorites only (`starred`), and its filter.
+    ShuffleSongs { starred: bool, filter: LibraryFilter },
     DownloadFetch(Fetch),
     DownloadRemove(Vec<nori_core::ItemKey>),
     Star(Starrable, nori_core::ItemKey, bool),
@@ -204,6 +218,13 @@ pub enum Cmd {
     Action(Chore),
     /// The answer to the last AutoEQ note (`Session::curve_answer`).
     Curve,
+    /// Reads the saved sound profiles again (`App::sound_profiles_read`); `open`, shows them.
+    SoundProfiles { open: bool },
+    /// Saves the sound in use as profile `0`, keeping the devices one by that name was used on.
+    SaveSoundProfile(String),
+    /// Makes saved profile `0`'s sound the one in use.
+    LoadSoundProfile(String),
+    DeleteSoundProfile(String),
     /// Opens a new bug report about this crash of the run before, in the browser.
     ReportCrash(String),
     /// Checks for a newer nori now (`Session::update_check`).
@@ -225,8 +246,10 @@ pub enum Cmd {
     DownloadStopAll,
     /// Every failed download queued again.
     DownloadRetryFailed,
-    /// A share link made as the share sheet set it (`Client::share_link`).
-    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, lasts: nori_core::share::ShareLasts, downloads: bool },
+    /// A link made as the share sheet set it (`Client::share`).
+    Share { kind: nori_core::share::ShareKind, source: Option<String>, id: String, name: String, lasts: nori_core::share::ShareLasts, downloads: bool, in_nori: bool },
+    /// Finds where this nori link to a song, album or playlist leads (`Client::shared_at`).
+    OpenShared(String),
     Mouse(bool),
     Images(bool),
     Paint(bool),
@@ -234,6 +257,8 @@ pub enum Cmd {
     Device(String),
     /// A sound page came in sight (true) or left it (`Parts::sound_page`).
     SoundPage(SoundPage, bool),
+    /// The playing device's own equalizer (crate::onboard).
+    OnboardEq(crate::onboard::OnboardCmd),
     SearchTyped(String),
     SearchServer(String),
     /// The server's next page of the search's kind picked.
@@ -249,6 +274,9 @@ pub enum Cmd {
     /// The playing song cover by id, and the colors the player wears from it.
     Cover(String),
     Login(Box<SavedServer>),
+    /// A saved profile's form, before [`Cmd::Login`]: one that gives a synced profile an address the other
+    /// devices do not have first asks who uses it, unless `asked`.
+    SaveProfile { draft: Box<SavedServer>, asked: bool },
     /// The .p12 file at `path`, opened with `password`, kept as `profile`'s client certificate.
     ImportCert { profile: Box<SavedServer>, path: String, password: String },
     SwitchServer(String),
@@ -295,17 +323,66 @@ pub enum Cmd {
     StopReminding,
     /// The user closed the repair notice (`Settings::repair_said`).
     RepairSaid,
-    Pair(String),
-    /// Forgets the paired device with this id.
-    Forget(String),
     LeaveJam,
     /// A jam guest listens along (plays the host's music here, in step), or only watches.
     Listen(bool),
     JamAlong(bool),
     JamRemoteSongs(bool),
+    /// Who joins waits until the host or an admin lets them in.
+    JamAskFirst(bool),
+    /// Shows the hosted jam to people nearby, or stops.
+    JamNearby(bool),
+    /// Lets the member waiting by this id into the jam (true), or refuses it.
+    JamAdmit(String, bool),
     JamAutoAccept(bool),
     Plugin(PluginCmd),
+    /// Pairing and profile sync.
+    Sync(SyncCmd),
     Quit,
+}
+
+/// What the runner asks of sync (the core's `Syncing`); each reads where sync stands again after.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncCmd {
+    /// Shows this computer's code, to join a group.
+    Show,
+    /// Takes another device's code: pasted, or a device waiting nearby's.
+    Take { link: String, nearby: bool },
+    /// Yes to the confirmation; `keep` answers the first pairing's question.
+    Confirm { keep: bool },
+    /// Yes to joining the group of the device that took this computer's code.
+    Join,
+    /// Stops the pairing under way, or forgets how the last one ended.
+    Cancel,
+    /// A pairing sheet opened or closed: devices waiting nearby are looked for while it is open.
+    Look(bool),
+    /// Asks before Reset pairing, with what it does.
+    AskReset,
+    RemoveDevice(String),
+    Reset,
+    KeepCopy(bool),
+    Merge(nori_core::sync::MergeOffer),
+    KeepApart(nori_core::sync::MergeOffer),
+    /// Sync this profile on or off for profile `id`; off with `elsewhere`, the other devices remove it too.
+    Profile { id: String, on: bool, elsewhere: bool },
+    /// The sync server's address, as typed: one that is none is asked again. Blank for nori's.
+    Server(String),
+    /// Asks for the address of the user's own sync server, which counts once it is in.
+    AskServer,
+    /// The user's own sync server, typed from the pairing sheet, which shows a code made there; what doesn't
+    /// read is asked again.
+    OwnServer { address: String, key: String },
+    /// The auth key of that server, as typed: a mistyped one is asked again, going back to the pairing sheet
+    /// from there.
+    AuthKey { typed: String, pairing: bool },
+    /// The plugins synced profiles need, each from its repo.
+    InstallNeeded,
+    /// The side of synced profile `.0` that a conflict or a removal set aside, in place of what is here.
+    UseOther(String),
+    /// The user closed the notice that another device unpaired this computer.
+    UnpairedSeen,
+    /// The user answered the page after the update that made devices pair.
+    MovedSeen,
 }
 
 /// What the runner does with the plugins (Settings › Plugins); each reads them again after.
@@ -378,6 +455,7 @@ impl Cmd {
             Cmd::Enqueue(songs, next) => format!("enqueue {} songs next={next}", songs.len()),
             Cmd::Download(songs) => format!("download {} songs", songs.len()),
             Cmd::Login(p) => format!("log in to {}", p.url),
+            Cmd::SaveProfile { draft, .. } => format!("save the profile at {}", draft.url),
             Cmd::ImportCert { path, .. } => format!("import the client certificate {path}"),
             Cmd::Cover(art) => format!("cover {art}"),
             Cmd::LyricsRefresh => "lyrics refresh".into(),
@@ -400,6 +478,7 @@ impl Cmd {
             Cmd::SupportMonthly { stop } => format!("support monthly stop {stop}"),
             Cmd::AnalyseDownloads => "analyse downloads".into(),
             Cmd::SoundPage(page, on) => format!("sound page {page:?} {on}"),
+            Cmd::OnboardEq(c) => format!("onboard eq {c:?}"),
             Cmd::Mouse(on) => format!("mouse {on}"),
             Cmd::Images(on) => format!("images {on}"),
             Cmd::Device(d) => format!("device {d}"),
@@ -415,14 +494,19 @@ impl Cmd {
             Cmd::SignOut => "sign out".into(),
             Cmd::StopReminding => "stop the sign-in reminder".into(),
             Cmd::RepairSaid => "repair said".into(),
-            Cmd::Pair(_) => "pair a device".into(),
-            Cmd::Forget(_) => "forget a paired device".into(),
             Cmd::LeaveJam => "leave the jam".into(),
             Cmd::JamAlong(on) => format!("room listening along {on}"),
             Cmd::JamRemoteSongs(on) => format!("room remote songs {on}"),
+            Cmd::JamAskFirst(on) => format!("room ask first {on}"),
+            Cmd::JamNearby(on) => format!("room nearby {on}"),
+            Cmd::JamAdmit(m, yes) => format!("jam admit {m} accepted={yes}"),
             Cmd::JamAutoAccept(on) => format!("room auto accept {on}"),
             Cmd::Listen(on) => format!("listen along {on}"),
             Cmd::Quit => "quit".into(),
+            Cmd::Sync(SyncCmd::Take { .. }) => "sync take a code".into(),
+            Cmd::Sync(SyncCmd::AuthKey { .. }) => "sync auth key".into(),
+            Cmd::Sync(c) => format!("sync {c:?}"),
+            Cmd::RemoveProfile(_) => "remove a profile".into(),
             Cmd::Plugin(PluginCmd::Set(id, row, _)) => format!("plugin {id} row {row}"),
             Cmd::Plugin(c) => format!("plugin {c:?}"),
             _ => "an edit".into(),
@@ -524,6 +608,17 @@ impl<T> Load<T> {
         match self {
             Load::Ready(t) | Load::Replacing(t) => Some(t),
             _ => None,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(self, Load::Failed(_))
+    }
+
+    /// The read failed with `e`: said in its place, unless what was read before still stands there.
+    fn fail(&mut self, e: String) {
+        if !matches!(self, Load::Ready(_)) {
+            *self = Load::Failed(e);
         }
     }
 }
@@ -790,6 +885,8 @@ pub struct Lists {
     pub songs_sel: Sel,
     pub songs_favorites: bool,
     pub songs_filter: LibraryFilter,
+    /// What the Library's Find held when its songs were asked for (`LibraryFilter::find`).
+    pub songs_find: String,
     pub songs_facets: Option<LibraryFacets>,
 }
 
@@ -811,6 +908,7 @@ impl Default for Lists {
             songs_sel: Sel::default(),
             songs_favorites: false,
             songs_filter: LibraryFilter::default(),
+            songs_find: String::new(),
             songs_facets: None,
         }
     }
@@ -827,6 +925,11 @@ enum Took {
 }
 
 impl Lists {
+    /// What Songs is narrowed by: its Filter and Find's words, looked for in the pages not read yet too.
+    fn songs_kept(&self) -> LibraryFilter {
+        LibraryFilter { find: self.songs_find.clone(), ..self.songs_filter.clone() }
+    }
+
     /// `req` as these lists ask it: the Library's own, or locked to their page's scope.
     fn req(&self, req: Req) -> Req {
         match &self.scope {
@@ -889,7 +992,7 @@ impl Lists {
                 || match view {
                     View::Albums => self.albums.ready().is_some_and(|v| found.keeps(&[&v[k].name, &v[k].artist])),
                     View::Artists => self.artists.ready().is_some_and(|v| found.keeps(&[&v[k].name])),
-                    _ => self.songs.ready().is_some_and(|v| found.keeps_song(&v[k])),
+                    _ => self.songs.ready().is_some_and(|v| found.keeps(&[&v[k].title, &v[k].artist, &v[k].album])),
                 }
         };
         let entries = self.len(view);
@@ -919,7 +1022,7 @@ impl Lists {
             LibLine::Entry(i) => match view {
                 View::Albums => self.albums.ready()?.get(i).cloned().map(Item::Album),
                 View::Artists => self.artists.ready()?.get(i).cloned().map(Item::Artist),
-                _ => self.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.clone(), i)),
+                _ => self.songs.ready().filter(|s| i < s.len()).map(|s| Item::Song(s.as_slice().into(), i)),
             },
             LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) => None,
         }
@@ -962,7 +1065,7 @@ impl Lists {
             View::Artists => vec![Req::Artists],
             View::Songs => {
                 self.song_pages.reset();
-                let (starred, filter) = (self.songs_favorites, self.songs_filter.clone());
+                let (starred, filter) = (self.songs_favorites, self.songs_kept());
                 self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred, filter, offset }).into_iter().collect()
             }
             _ => Vec::new(),
@@ -970,14 +1073,15 @@ impl Lists {
         reqs.into_iter().map(|r| self.req(r)).collect()
     }
 
-    /// The next page of list `view` (Albums or Songs) once the selection nears its end.
-    fn more(&mut self, view: View, orders: &Orders) -> Option<Req> {
+    /// The next page of list `view` (Albums or Songs) once the selection nears the end of what `find` keeps.
+    fn more(&mut self, view: View, orders: &Orders, find: &Filter) -> Option<Req> {
+        let kept = if find.text.is_empty() { self.len(view) } else { self.lines(view, find).len() };
         let ask = match view {
-            View::Albums if self.albums_sel.at + 50 >= self.len(view) => {
+            View::Albums if self.albums_sel.at + 50 >= kept => {
                 self.album_pages.ask().map(|offset| Req::Albums { order: orders.album, favorites: self.albums_favorites, filter: self.albums_filter.clone(), offset })
             }
-            View::Songs if self.songs_sel.at + 50 >= self.len(view) => {
-                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred: self.songs_favorites, filter: self.songs_filter.clone(), offset })
+            View::Songs if self.songs_sel.at + 50 >= kept => {
+                self.song_pages.ask().map(|offset| Req::Songs { sort: orders.song.clone(), starred: self.songs_favorites, filter: self.songs_kept(), offset })
             }
             _ => None,
         };
@@ -1016,7 +1120,7 @@ impl Lists {
                 self.album_pages.failed(&offset);
                 // A later page's failure keeps what is listed; scrolling on asks for it again.
                 if offset == 0 {
-                    self.albums = Load::Failed(e);
+                    self.albums.fail(e);
                 }
                 Took::Kept
             }
@@ -1025,17 +1129,17 @@ impl Lists {
                 Took::Listed(View::Artists, Vec::new())
             }
             (Req::Artists, Err(e)) => {
-                self.artists = Load::Failed(e);
+                self.artists.fail(e);
                 Took::Kept
             }
-            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_filter) => Took::Stale,
+            (Req::Songs { ref sort, starred, ref filter, .. }, _) if (sort, starred, filter) != (&orders.song, self.songs_favorites, &self.songs_kept()) => Took::Stale,
             (Req::Songs { offset, .. }, Ok(Data::Songs(v, exhausted))) => {
                 if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
                     return Took::Stale;
                 }
                 let mut next = Vec::new();
                 if self.songs.page_in(offset, v, self.song_pages.more()) {
-                    let (sort, starred, filter) = (orders.song.clone(), self.songs_favorites, self.songs_filter.clone());
+                    let (sort, starred, filter) = (orders.song.clone(), self.songs_favorites, self.songs_kept());
                     next.extend(self.song_pages.ask().map(|offset| self.req(Req::Songs { sort, starred, filter, offset })));
                 }
                 Took::Listed(View::Songs, next)
@@ -1043,7 +1147,7 @@ impl Lists {
             (Req::Songs { offset, .. }, Err(e)) => {
                 self.song_pages.failed(&offset);
                 if offset == 0 {
-                    self.songs = Load::Failed(e);
+                    self.songs.fail(e);
                 }
                 Took::Kept
             }
@@ -1144,7 +1248,8 @@ pub fn about_links(a: &ArtistAbout) -> Vec<(&'static str, &str)> {
 /// The selected thing that item actions (open, enqueue, star...) apply to.
 #[derive(Debug, Clone)]
 pub enum Item {
-    Song(Vec<Song>, usize),
+    /// The songs of the list it is in, shared by all of the list's entries, and its place among them.
+    Song(Arc<[Song]>, usize),
     Album(Album),
     DownloadedAlbum(Album),
     DownloadedArtist(Artist),
@@ -1155,6 +1260,42 @@ pub enum Item {
     Genre(nori_core::browse::GenreTile),
     Decade(nori_core::browse::Decade),
     Folder(Artist),
+}
+
+impl Item {
+    /// Each song of a list as an entry that plays the list from it.
+    pub fn songs(songs: Vec<Song>) -> impl Iterator<Item = Item> {
+        let songs: Arc<[Song]> = songs.into();
+        (0..songs.len()).map(move |i| Item::Song(songs.clone(), i))
+    }
+
+    pub fn entry(&self) -> Entry<'_> {
+        match self {
+            Item::Song(songs, at) => Entry::Song(&songs[*at]),
+            Item::Album(a) | Item::DownloadedAlbum(a) => Entry::Album(a),
+            Item::Artist(a) | Item::DownloadedArtist(a) => Entry::Artist(a),
+            Item::Playlist(p) => Entry::Playlist(p),
+            Item::DownloadedPlaylist(p) => Entry::DownloadedPlaylist(p),
+            Item::Mix(m) => Entry::Mix(m),
+            Item::Genre(g) => Entry::Genre(g),
+            Item::Decade(d) => Entry::Decade(d),
+            Item::Folder(f) => Entry::Folder(f),
+        }
+    }
+}
+
+/// An entry as its row draws it: borrowed, as every frame draws them all.
+#[derive(Clone, Copy)]
+pub enum Entry<'a> {
+    Song(&'a Song),
+    Album(&'a Album),
+    Artist(&'a Artist),
+    Playlist(&'a Playlist),
+    DownloadedPlaylist(&'a Playlist),
+    Mix(&'a MixTile),
+    Genre(&'a nori_core::browse::GenreTile),
+    Decade(&'a nori_core::browse::Decade),
+    Folder(&'a Artist),
 }
 
 /// A shelf of the All page as this client lists it: the section its heading opens, and its first entries
@@ -1177,7 +1318,7 @@ pub(crate) fn all_shelves(shelves: Vec<nori_core::overview::LibraryShelf>) -> Ve
                 S::Artists { v } => v.into_iter().map(Item::Artist).collect(),
                 S::Songs { mut v } => {
                     v.truncate(HOME_ENTRIES);
-                    (0..v.len()).map(|i| Item::Song(v.clone(), i)).collect()
+                    Item::songs(v).collect()
                 }
                 S::Genres { v } => v.into_iter().map(Item::Genre).collect(),
                 S::Decades { v } => v.into_iter().map(Item::Decade).collect(),
@@ -1198,6 +1339,7 @@ pub fn section_view(section: LibrarySection) -> Option<View> {
         LibrarySection::Playlists => Some(View::Playlists),
         LibrarySection::Genres => Some(View::Genres),
         LibrarySection::Folders => Some(View::Folders),
+        LibrarySection::Radio => Some(View::Radio),
         _ => None,
     }
 }
@@ -1267,6 +1409,22 @@ impl Home {
         }
     }
 
+    /// A shelf's title.
+    pub fn title(&self, at: ShelfAt) -> &str {
+        match at {
+            ShelfAt::ForYou => crate::text::for_you(),
+            ShelfAt::Row(i) => self.rows().get(i).and_then(|r| r.as_ref()).map_or("", |s| &s.title),
+        }
+    }
+
+    /// Entry `n` of a shelf.
+    pub fn entry(&self, at: ShelfAt, n: usize) -> Option<Entry<'_>> {
+        match at {
+            ShelfAt::ForYou => self.mixes.get(n).map(Entry::Mix),
+            ShelfAt::Row(i) => self.rows().get(i)?.as_ref()?.items.get(n).map(Item::entry),
+        }
+    }
+
     /// How many entries a shelf has.
     pub fn count(&self, at: ShelfAt) -> usize {
         match at {
@@ -1320,6 +1478,8 @@ impl Home {
 }
 
 pub struct Library {
+    /// A library change arrived behind the player or a detail page.
+    refresh_on_return: bool,
     /// Its Albums, Artists and Songs lists.
     pub lists: Lists,
     /// The albums' order.
@@ -1333,6 +1493,8 @@ pub struct Library {
     pub genres_sel: Sel,
     pub folders: Load<Vec<Artist>>,
     pub folders_sel: Sel,
+    pub stations: Load<Vec<nori_core::RadioStation>>,
+    pub stations_sel: Sel,
     /// The artists' order (`browse::artist_sorts`).
     pub artist_sort: nori_core::browse::ArtistSort,
     /// The playlists' order (`browse::playlist_sorts`).
@@ -1368,6 +1530,7 @@ impl Library {
 impl Default for Library {
     fn default() -> Self {
         Library {
+            refresh_on_return: false,
             lists: Lists::default(),
             album_order: AlbumOrder::saved(Default::default(), false),
             find: Filter::default(),
@@ -1379,6 +1542,8 @@ impl Default for Library {
             genres_sel: Sel::default(),
             folders: Load::Idle,
             folders_sel: Sel::default(),
+            stations: Load::Idle,
+            stations_sel: Sel::default(),
             song_sort: nori_core::browse::song_sort_saved(Default::default()),
             playlists_sel: Sel::default(),
             all: Load::Idle,
@@ -1404,6 +1569,8 @@ pub enum Place {
     History,
     /// The shown list shuffled: random albums, or every song.
     Shuffle,
+    /// A radio station added, over the stations.
+    NewStation,
 }
 
 /// A line of a library section: a place, the gap after them, an artist's shelf in Artist order (by the
@@ -1594,6 +1761,8 @@ pub struct Setup {
     /// The line with the keys: an answer, then Continue; on the look, each setting row, then Start
     /// listening.
     pub line: usize,
+    /// The pairing page alone, after the update that made devices pair.
+    pub update: bool,
 }
 
 impl Setup {
@@ -1807,16 +1976,14 @@ impl MusicClock {
 /// Remote control and jams as the runner last read them from the session; empty while both are off.
 #[derive(Default)]
 pub struct Devices {
+    /// Why the open profile's library can't be read yet.
+    pub library_waits: Option<LibraryWait>,
     /// Offline mode is available outside a guest session.
     pub show_offline: bool,
     /// Remote control or jams are switched on.
     pub on: bool,
     /// Where starting a jam stands, while remote control is on; Unavailable with jams off.
     pub jam_start: Option<JamStart>,
-    /// This computer's pairing code, where its profile pairs device by device.
-    pub pairing: Option<String>,
-    /// The devices paired with this one.
-    pub paired: Vec<nori_core::remote::PairedDevice>,
     /// The account's other devices.
     pub list: Vec<RemoteDevice>,
     pub sel: Sel,
@@ -1826,6 +1993,8 @@ pub struct Devices {
     pub hearts: HashMap<nori_core::ItemKey, bool>,
     /// The jam this computer hosts, or is a guest in.
     pub jam: Option<JamView>,
+    /// The profile's server is octo-fiesta: the jam's settings offer remote songs.
+    pub remote_songs_offered: bool,
     /// Who asked for each song that came in through the jam, by song id.
     pub added: HashMap<String, String>,
     /// A jam guest's controls by its role: what its keys reach, and what the player says.
@@ -1857,12 +2026,12 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     lines.extend(turns_on.then(|| crate::text::installed_on().to_string()));
     let title = crate::text::install_version(&c.name, &c.version);
     let install = if c.any_host.is_some() { Cmd::AskAnyHost(Box::new(p)) } else { Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p))) };
-    Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::install().into(), cmd: Box::new(install) }
+    Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: crate::text::install().into(), cmd: Box::new(install) }
 }
 
 /// The sheet after [`preview_sheet`] for a plugin asking to connect to any website: `cmd` once allowed.
 pub fn any_host_sheet(name: &str, cmd: Cmd) -> Overlay {
-    Overlay::Confirm { scroll: 0, link: None, title: crate::text::allow_any_host(name), lines: vec![crate::text::any_host_reach().into()], yes: tr("Allow").into(), cmd: Box::new(cmd) }
+    Overlay::Confirm { other: None, scroll: 0, link: None, title: crate::text::allow_any_host(name), lines: vec![crate::text::any_host_reach().into()], yes: tr("Allow").into(), cmd: Box::new(cmd) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -1912,12 +2081,8 @@ pub enum DeviceRow {
     Jam,
     /// Joins someone's jam.
     Join,
-    /// The title over the paired devices.
-    PairedTitle,
-    /// Index into [`Devices::paired`].
-    Paired(usize),
-    /// Shows this computer's pairing code, and takes the other device's.
     Pair,
+    Manage,
     /// The way on to a controlled device's settings: its plugin's page.
     Settings(usize),
     /// A device a plugin controls, with its battery: index into [`Devices::controlled`].
@@ -1936,6 +2101,21 @@ impl Devices {
     pub fn destination(&self, guest: bool) -> nori_core::destination::Destination {
         let hosting = self.jam.as_ref().is_some_and(|j| j.hosting);
         nori_core::destination::destination_of(guest, self.active.as_ref().map(|(_, name)| name.clone()), self.cast.as_ref().map(Into::into), hosting)
+    }
+
+    /// A row across two reads of the open panel. Device names need not be unique.
+    fn identity(&self, row: DeviceRow) -> (std::mem::Discriminant<DeviceRow>, &str, &str) {
+        use DeviceRow::*;
+        let (source, id): (&str, &str) = match row {
+            Device(i) | Playing(i) => ("", &self.list[i].id),
+            Target(i) => (&self.targets[i].plugin, &self.targets[i].id),
+            Reached(i) => (&self.reached[i].output.plugin, &self.reached[i].output.id),
+            Controlled(i) | Settings(i) | Noise(i) => (&self.controlled[i].card.id, &self.controlled[i].id),
+            PluginName(i) => (&self.plugins[i].id, ""),
+            Plugin(i, j) | PluginHint(i, j) => (&self.plugins[i].id, &self.plugins[i].rows[j].id),
+            Here | Cast | Pair | Manage | Jam | Join | Offline => ("", ""),
+        };
+        (std::mem::discriminant(&row), source, id)
     }
 
     /// The panel's rows, the plugins' last.
@@ -1960,15 +2140,11 @@ impl Devices {
         if self.on {
             rows.extend((0..self.list.len()).flat_map(|i| [DeviceRow::Device(i), DeviceRow::Playing(i)]));
             rows.extend((0..self.reached.len()).map(DeviceRow::Reached));
+            rows.extend([DeviceRow::Pair, DeviceRow::Manage]);
             if self.jam_start == Some(JamStart::Offered) || self.jam.is_some() {
                 rows.push(DeviceRow::Jam);
             }
             rows.push(DeviceRow::Join);
-            if self.pairing.is_some() {
-                rows.push(DeviceRow::PairedTitle);
-                rows.extend((0..self.paired.len()).map(DeviceRow::Paired));
-                rows.push(DeviceRow::Pair);
-            }
         }
         for (c, card) in self.plugins.iter().enumerate() {
             rows.push(DeviceRow::PluginName(c));
@@ -1990,7 +2166,7 @@ impl Devices {
     /// or hint), in direction `down`.
     fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..) | DeviceRow::PairedTitle);
+        let picks = |at: &usize| !matches!(rows[*at], DeviceRow::Playing(_) | DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..));
         if self.sel.at >= rows.len() || picks(&self.sel.at) {
             return;
         }
@@ -2033,14 +2209,27 @@ impl Devices {
         self.jam.as_ref().map_or("", JamView::host)
     }
 
-    /// The jam as the player bar and the queue say it: "Jam · 2 listening", a guest's with its host.
+    /// The jam as the player bar and the devices say it: who waits for this device to decide, while someone
+    /// does; else [`Self::jam_strip`].
+    pub fn jam_news(&self) -> Option<String> {
+        self.jam.as_ref().and_then(JamView::call).map(|c| crate::text::jam_called(&c)).or_else(|| self.jam_strip())
+    }
+
+    /// The jam as the queue's head says it: "Jam · 2 joined", a guest's with its host.
     pub fn jam_strip(&self) -> Option<String> {
         let j = self.jam.as_ref()?;
         let n = self.listeners().len();
         if self.controls.is_some_and(|c| c.paused_here) {
             return Some(crate::text::jam_paused_here().to_string());
         }
-        Some(if j.hosting { crate::text::jam_strip(n) } else { crate::text::jam_guest_strip(self.host(), n) })
+        if self.controls.is_some_and(|c| c.waiting) {
+            return Some(crate::text::waiting_for_server().to_string());
+        }
+        Some(match () {
+            _ if j.hosting => crate::text::jam_strip(n),
+            _ if j.lists_people() => crate::text::jam_guest_strip(self.host(), n),
+            _ => crate::text::jam_outside(j.waiting),
+        })
     }
 
     /// The requests the queue lists ([`JamView::asks`]).
@@ -2052,6 +2241,11 @@ impl Devices {
     pub fn asked(&self) -> HashSet<&str> {
         let guest = self.jam.as_ref().is_some_and(|j| !j.hosting);
         self.asks().into_iter().filter(|_| guest).map(|p| p.song.id.as_str()).collect()
+    }
+
+    /// Whether this device lets guests in: the host and its admins.
+    pub fn admits(&self) -> bool {
+        self.jam.as_ref().is_some_and(|j| j.admits())
     }
 
     /// How this guest listens along; Watching while hosting or in no jam.
@@ -2070,6 +2264,10 @@ pub enum QueueRow {
     Listen,
     /// A line of why a guest who asked to listen along does not.
     AlongNote(usize),
+    /// A line of the jam's note ([`crate::text::jam_note`]).
+    JamNote(usize),
+    /// Who waits to be let in, by index into [`JamView::knocking`], for the host and its admins.
+    Knock(usize),
     /// A guest's heading over its requests.
     Asking,
     /// A request, by index into [`Devices::asks`].
@@ -2099,15 +2297,19 @@ pub enum Overlay {
     Picker { title: String, options: Vec<(String, String)>, sel: Sel, target: Target },
     /// A text field whose text goes to `target`.
     Input { title: String, text: String, secret: bool, target: Target },
-    /// A question before `cmd` is carried out: what it is about, and the word for going ahead.
-    /// `scroll`: the rows of its text scrolled past.
-    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize },
+    /// A question before `cmd` is carried out: what it is about, and the word for going ahead; `other`, a
+    /// second answer and what it carries out, taken by its first letter. `scroll`: the rows of its text
+    /// scrolled past.
+    Confirm { title: String, lines: Vec<String>, yes: String, cmd: Box<Cmd>, link: Option<String>, scroll: usize, other: Option<(String, Box<Cmd>)> },
     /// What the selection's menu offers, the song's less used actions `folded` under More until it opens.
     Menu { title: String, item: Box<Item>, lines: Vec<crate::menu::MenuLine>, folded: Vec<crate::menu::MenuLine>, sel: Sel },
     /// A new playlist's name, for `songs`.
     NewPlaylist { text: String, songs: Vec<Song> },
     /// The jam's invite: its link and QR code.
     Invite { link: String },
+    /// Pair a device, in `role`: the link typed or pasted, the nearby device picked (`at`), whether to keep
+    /// an encrypted copy at a first pairing, and the code shown last.
+    Pair { role: nori_core::sync::PairSide, text: String, at: usize, keep: bool, shown: Option<crate::pairing::ShownCode> },
     /// The share sheet: how long its link works and whether whoever opens it may download.
     Share(Box<ShareDraft>),
     /// A share link made: its QR code and the link.
@@ -2115,13 +2317,11 @@ pub enum Overlay {
     /// The thanks for a seal paid while the Support page is open, of `season`; any key ends it.
     Thanks { season: nori_look::theme::Season },
     JamSettings,
-    /// An invite link pasted to join someone's jam, and why joining failed.
-    Join { text: String, error: Option<String>, busy: bool },
+    /// An invite link pasted to join someone's jam, the jam nearby picked (`at`), and why joining failed.
+    Join { text: String, at: usize, error: Option<String>, busy: bool },
     /// A plugin repo's address typed under the warning that it isn't nori's, while it is looked for
     /// (`busy`), and why it wasn't added.
     AddRepo { text: String, problem: Option<nori_plugins::RepoProblem>, busy: bool },
-    /// This computer's pairing code, the other device's pasted under it, and why pairing failed.
-    Pair { text: String, error: Option<String>, busy: bool },
     /// The login form's proxy, as its popup has it.
     Proxy(ProxyDraft),
     /// The login form's client certificate, as its popup has it.
@@ -2178,6 +2378,17 @@ fn import_from() -> Overlay {
     Overlay::Picker { title: tr("Import playlist").into(), options, sel: Sel::default(), target: Target::ImportFrom }
 }
 
+/// The start of a saved sound profile's value in its picker, before its name.
+pub const SOUND_PROFILE: &str = "profile:";
+/// Save as's value in the sound profiles' picker.
+pub const SAVE_AS: &str = "save";
+
+/// The question before saved sound profile `p` is deleted, with the outputs that stop using it.
+fn delete_profile_sheet(p: &nori_core::SoundProfile) -> Overlay {
+    let title = crate::text::android_form(tr("Delete “%1$s”?"), &p.name);
+    Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![crate::text::profile_loss(&p.outputs)], yes: tr("Delete").into(), cmd: Box::new(Cmd::DeleteSoundProfile(p.name.clone())) }
+}
+
 /// What a picker sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -2187,6 +2398,9 @@ pub enum Target {
     MoveDownloads(Option<String>),
     /// A new group's name.
     GroupName,
+    /// A new radio station's name, asked first, then its stream's address.
+    StationName,
+    StationUrl(String),
     /// A Spotify playlist's or album's link, to import.
     PlaylistLink,
     /// Where an import comes from: "file" or "link".
@@ -2205,6 +2419,10 @@ pub enum Target {
     GroupWith { onto: String, id: String },
     Device,
     Preset,
+    /// A saved sound profile, by [`SOUND_PROFILE`] and its name, or Save as ([`SAVE_AS`]).
+    SoundProfile,
+    /// A new sound profile's name.
+    SoundProfileName,
     /// The playlist these songs go to: one of `choices` by index, or a new one (empty).
     Playlist { songs: Vec<Song>, choices: Vec<nori_core::menus::PlaylistChoice>, query: String, searching: bool },
     PlaylistAlbum(Fetch),
@@ -2257,6 +2475,17 @@ pub enum Target {
     SupportCurrency,
     /// What to do with the monthly payment: its card and receipts, stopping it or keeping it going.
     SupportMonthly,
+    /// nori's sync server or the user's own ([`crate::settings_view::OWN`]).
+    SyncServerPick,
+    /// The address of the user's own sync server, as set now (empty for none).
+    SyncServer(String),
+    /// That server's auth key, as held now (empty for none); `pairing`, asked for from the pairing sheet.
+    AuthKey { held: String, pairing: bool },
+    /// The user's own sync server from the pairing sheet: its address, then its auth key.
+    OwnServer,
+    OwnServerKey(String),
+    /// A line of the device's equalizer's picker (crate::onboard::menu).
+    OnboardEq,
     /// Metadata filter category picker for list `of`.
     FilterMenu { of: FilterOf },
     /// Metadata filter value picker for one facet of list `of`.
@@ -2269,6 +2498,18 @@ pub enum Target {
 pub struct FilterOf {
     pub albums: bool,
     pub page: bool,
+}
+
+impl Overlay {
+    /// The field for the address of the user's own sync server, holding `text`.
+    pub(crate) fn sync_address(text: String) -> Overlay {
+        Overlay::Input { title: crate::text::sync_address().into(), text: text.clone(), secret: false, target: Target::SyncServer(text) }
+    }
+
+    /// The field for the sync server's auth key; `pairing`, over the pairing sheet, which it goes back to.
+    pub(crate) fn auth_key(text: String, pairing: bool) -> Overlay {
+        Overlay::Input { title: crate::text::auth_key().into(), text: text.clone(), secret: false, target: Target::AuthKey { held: text, pairing } }
+    }
 }
 
 /// The visible entries of an `Overlay::Picker`, narrowed when a long list has a query.
@@ -2309,6 +2550,9 @@ impl Target {
             Target::DownloadLocation | Target::MoveDownloads(_) => None,
             Target::Device => Some(Cmd::Device(value)),
             Target::Preset => value.parse().ok().map(|i| Cmd::Sound(SoundToolCmd::Preset(i))),
+            Target::SoundProfile => value.strip_prefix(SOUND_PROFILE).map(|name| Cmd::LoadSoundProfile(name.to_string())),
+            // The app asks before it replaces a profile.
+            Target::SoundProfileName => None,
             Target::Playlist { choices, .. } => {
                 let c = choices.get(value.parse::<usize>().ok()?)?;
                 Some(Cmd::AddToPlaylist { playlist: c.playlist.clone(), songs: c.adds.clone() })
@@ -2346,8 +2590,11 @@ impl Target {
             }
             Target::ScrobblerKind(_) => None,
             Target::Identity => value.parse().ok().map(Cmd::ChooseIdentity),
+            Target::SyncServerPick if value == crate::settings_view::OWN => Some(Cmd::Sync(SyncCmd::AskServer)),
+            Target::SyncServerPick | Target::SyncServer(_) => Some(Cmd::Sync(SyncCmd::Server(value))),
+            Target::AuthKey { pairing, .. } => Some(Cmd::Sync(SyncCmd::AuthKey { typed: value, pairing })),
             // The Support page and library filters keep these themselves.
-            Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
+            Target::OwnServer | Target::OwnServerKey(_) | Target::SupportOther | Target::SupportCurrency | Target::SupportMonthly | Target::FilterMenu { .. } | Target::FilterValue { .. } => None,
             Target::Level(l) => value.parse().ok().map(|v| Cmd::Level(l, v)),
             Target::Plugin { plugin, row, kind, .. } => {
                 use nori_plugins::{RowKind, Value};
@@ -2365,13 +2612,13 @@ impl Target {
             Target::GroupName => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(Cmd::NewGroup),
             Target::ImportFile => Some(value.trim().to_string()).filter(|path| !path.is_empty()).map(Cmd::ImportFile),
             // The app keeps these itself.
-            Target::PlaylistAlbum(_) | Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
+            Target::StationName | Target::StationUrl(_) | Target::PlaylistAlbum(_) | Target::PlaylistLink | Target::ImportFrom | Target::ImportList(_) | Target::StandIn { .. } | Target::StandInSearch(_) | Target::ImportName => None,
             Target::GroupWith { onto, id } => Some(value.trim().to_string()).filter(|n| !n.is_empty()).map(|name| Cmd::Grouped { onto, id, name }),
             Target::RepoName(url) => Some(Cmd::Plugin(PluginCmd::RenameRepo(url, value))),
             Target::PluginSearch => Some(Cmd::Plugin(PluginCmd::Search(value))),
             Target::PluginRepo => Some(Cmd::Plugin(PluginCmd::ShowRepo(Some(value).filter(|u| !u.is_empty())))),
             Target::PluginCategory => Some(Cmd::Plugin(PluginCmd::ShowCategory(nori_plugins::Category::named(Some(&value))))),
-            Target::HomeFilter(_) | Target::PluginMenu => None,
+            Target::HomeFilter(_) | Target::PluginMenu | Target::OnboardEq => None,
             Target::Noise { device, modes } => value.parse::<usize>().ok().and_then(|i| modes.get(i).copied()).map(|n| Cmd::Plugin(PluginCmd::Noise(device, n))),
             Target::BackupFile { .. } => None,
             Target::BackupPassword { restore, path } => Some(Cmd::Backup { restore, path, password: value }),
@@ -2421,6 +2668,7 @@ pub enum ListRef {
     Playlists,
     Genres,
     Folders,
+    Radio,
     Favorites,
     History,
     Search,
@@ -2490,6 +2738,10 @@ pub enum Button {
     LoginPlugins,
     /// The welcome's Restore a backup.
     WelcomeRestore,
+    /// The welcome's and the first run's last page's Pair a device.
+    WelcomePair,
+    /// The Pair a device sheet's two roles: this computer's code, or pasting another's.
+    PairRole(nori_core::sync::PairSide),
     WelcomeContinue,
     SetupBack,
     SetupSkip,
@@ -2506,8 +2758,8 @@ pub enum Button {
     /// The listening stats' choices: whose plays, how far back (by index into their `ALL`).
     StatsSource(u8),
     StatsPeriod(u8),
-    /// Closes the repair notice.
-    CloseRepair,
+    /// Closes the standing notice.
+    CloseNotice,
     /// A genre's or a decade's page by album or as songs.
     SongsView(SongsView),
 }
@@ -2520,6 +2772,8 @@ pub struct Shown {
     pub panel_w: u16,
     /// A seek clock is on screen, so playback needs a redraw each second.
     pub clock: bool,
+    /// Where: the time played, the bar and the length.
+    pub clock_at: Option<[Rect; 3]>,
     /// A page's placeholders stand on screen (a read is on its way), and whether its read has outlasted
     /// the quick-load time, so they are drawn.
     pub sketch: Option<Rect>,
@@ -2536,7 +2790,7 @@ impl Default for Shown {
     fn default() -> Self {
         let stage = nori_core::stage::stage();
         Shown {
-            panel_w: 37, clock: true, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
+            panel_w: 37, clock: true, clock_at: None, sketch: None, sketch_due: false, position_ms: 0, reveal: None,
             sheen: Duration::from_millis(stage.sheen_ms as u64), fade: Duration::from_millis(stage.fade_ms as u64),
         }
     }
@@ -2570,6 +2824,21 @@ impl Seals {
     }
 }
 
+/// The queue as the terminal lists it: the player's own songs, shared rather than copied, and their order and
+/// place (`view`, whose `songs` are left empty).
+#[derive(Debug, Clone)]
+pub struct Queued {
+    pub view: PlaylistView,
+    pub songs: std::sync::Arc<[std::sync::Arc<Song>]>,
+}
+
+impl std::ops::Deref for Queued {
+    type Target = PlaylistView;
+    fn deref(&self) -> &PlaylistView {
+        &self.view
+    }
+}
+
 #[derive(Default)]
 pub struct App {
     /// The queue session over the settings, which the screens read.
@@ -2579,6 +2848,8 @@ pub struct App {
     pub pages: Vec<Page>,
     /// Counts the imports opened: an answer for one no longer shown is dropped.
     pub(crate) import_serial: u32,
+    /// The import whose playlist is being made.
+    import_sending: Option<u32>,
     pub focus: Focus,
     pub home: Home,
     pub library: Library,
@@ -2594,7 +2865,7 @@ pub struct App {
     /// When the placeholders on screen first stood there: they show once the read outlasts the quick-load
     /// time ([`App::drew`]).
     pub sketch_from: Option<Instant>,
-    pub queue: Option<PlaylistView>,
+    pub queue: Option<Queued>,
     /// Where what plays next comes from (`QueueRows::from`).
     pub queue_from: Option<String>,
     /// How many songs play next and how long they take, seconds (`QueueRows::next_songs`).
@@ -2611,6 +2882,10 @@ pub struct App {
     pub sync_at: Option<Instant>,
     pub settings: SettingsView,
     pub eq_sel: Sel,
+    /// The playing device's own equalizer, as the session last said it (crate::onboard).
+    pub onboard: Option<nori_core::onboard_eq::controller::OnboardView>,
+    /// The saved sound profiles, as last read.
+    pub sound_profiles: Vec<nori_core::SoundProfile>,
     pub support: crate::support::Support,
     pub login: Login,
     /// The first run's welcome: the sources picked, their plugins installing, their sign-ins.
@@ -2675,12 +2950,17 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// The synced profile whose set-aside side the last sync note offers: `O` takes it.
+    pub sync_other: Option<String>,
     /// The crash of the run before offered for a report, until `B` opens it.
     crash: Option<String>,
     /// `c` was pressed once on History: the next key clears it if it is `c` again.
     history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
     pub repair: Option<nori_core::db::repair::Repair>,
+    /// The device that unpaired this computer (`Syncing::unpaired_by`): over every screen, once the repair
+    /// notice is closed, until the user closes it or pairs again.
+    pub unpaired: Option<String>,
     pub hits: Vec<(Rect, Hit)>,
     pub cmds: Vec<Cmd>,
     pub dirty: bool,
@@ -2740,10 +3020,13 @@ impl App {
         self.cmds.push(Cmd::SetDownloadLocation { parent, move_existing });
     }
 
-    /// Takes the repair notice down; the runner marks it said.
-    fn close_repair(&mut self) {
-        self.repair = None;
-        self.cmds.push(Cmd::RepairSaid);
+    /// Takes the standing notice down, the repair's first; the runner marks it said.
+    fn close_notice(&mut self) {
+        if self.repair.take().is_some() {
+            self.cmds.push(Cmd::RepairSaid);
+        } else if self.unpaired.take().is_some() {
+            self.cmds.push(Cmd::Sync(SyncCmd::UnpairedSeen));
+        }
     }
 
     /// Takes the stored settings and those in effect, and updates what depends on them.
@@ -2810,11 +3093,19 @@ impl App {
         self.rules.account && matches!(view, View::Albums | View::Songs)
     }
 
+    /// What stands over the entries of the library's section `view`.
+    fn place_over(&self, view: View) -> Option<Place> {
+        match view {
+            View::Radio => Some(Place::NewStation),
+            _ => self.shuffles(view).then_some(Place::Shuffle),
+        }
+    }
+
     /// The lines of the library's section open: its places, then its entries; in Artist order the
     /// albums under a line for each artist.
     pub fn library_lines(&self) -> Vec<LibLine> {
         let l = &self.library;
-        let mut out: Vec<LibLine> = self.shuffles(self.view).then_some(LibLine::Place(Place::Shuffle)).into_iter().collect();
+        let mut out: Vec<LibLine> = self.place_over(self.view).map(LibLine::Place).into_iter().collect();
         // Its own lines, and whether it has any before the filter.
         let (lines, any) = match self.view {
             View::Albums | View::Artists | View::Songs => (l.lists.lines(self.view, &l.find), l.lists.len(self.view) > 0),
@@ -2831,10 +3122,11 @@ impl App {
                 }
                 (lines, at > 0)
             }
-            View::Playlists | View::Genres | View::Folders => {
+            View::Playlists | View::Genres | View::Folders | View::Radio => {
                 let entries = match self.view {
                     View::Playlists => l.playlists.ready().map_or(0, Vec::len),
                     View::Genres => l.genres.ready().map_or(0, Vec::len),
+                    View::Radio => l.stations.ready().map_or(0, Vec::len),
                     _ => l.folders.ready().map_or(0, Vec::len),
                 };
                 let find = nori_core::pages::Find::new(&l.find.text);
@@ -2844,6 +3136,7 @@ impl App {
                             View::Playlists => l.playlists.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             View::Genres => l.genres.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             View::Folders => l.folders.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
+                            View::Radio => l.stations.ready().is_some_and(|v| find.keeps(&[&v[k].name])),
                             _ => true,
                         }
                 };
@@ -2882,7 +3175,7 @@ impl App {
     /// Selects the first entry of the library's section `view` once its first page came, past its places,
     /// unless the selection is already further on.
     fn onto_entries(&mut self, view: View) {
-        let places = usize::from(self.shuffles(view));
+        let places = usize::from(self.place_over(view).is_some());
         let heading = usize::from(view == View::All || (view == View::Playlists && self.library.playlists.ready().is_some_and(|v| self.library.playlists_shared_at < v.len())));
         let first = if places > 0 { places + 1 + heading } else { heading };
         let l = &mut self.library;
@@ -2894,6 +3187,7 @@ impl App {
             View::Playlists => (&mut l.playlists_sel, l.playlists.ready().is_some_and(|v| !v.is_empty())),
             View::Genres => (&mut l.genres_sel, l.genres.ready().is_some_and(|v| !v.is_empty())),
             View::Folders => (&mut l.folders_sel, l.folders.ready().is_some_and(|v| !v.is_empty())),
+            View::Radio => (&mut l.stations_sel, l.stations.ready().is_some_and(|v| !v.is_empty())),
             _ => return,
         };
         if has && first > 0 && sel.at < first {
@@ -2917,6 +3211,7 @@ impl App {
             View::Playlists => l.playlists_sel,
             View::Genres => l.genres_sel,
             View::Folders => l.folders_sel,
+            View::Radio => l.stations_sel,
             _ => return None,
         };
         self.library_lines().get(sel.at).copied()
@@ -2958,6 +3253,7 @@ impl App {
             self.library.all = Load::Idle;
         }
         self.view = view;
+        self.library.refresh_on_return = false;
         if view != View::Settings {
             self.sync_at = None;
         }
@@ -2972,6 +3268,7 @@ impl App {
         self.dirty = true;
         // A list opens unfiltered.
         self.library.find = Filter::default();
+        self.look_for_found();
         // What the downloads weigh, beside their place.
         if self.sections().contains(&view) && self.places().contains(&Place::Downloads) {
             self.cmds.push(Cmd::Load(Req::DownloadsSize));
@@ -2979,8 +3276,44 @@ impl App {
         self.read_view(view);
     }
 
-    /// Reads what `view` shows where it has nothing read (History on each visit), its filter left as it is.
+    /// The waiting notice replaces the list, including its menu and keyboard shortcuts.
+    pub fn library_waits(&self) -> Option<LibraryWait> {
+        self.devices.library_waits.filter(|_| self.pages.is_empty() && self.view.needs_library(self.home.offline))
+    }
+
+    /// A library's first read can wait for its owner, or for a jam's host. No timer is needed.
+    pub fn library_waits_changed(&mut self, waits: Option<LibraryWait>) {
+        if self.devices.library_waits == waits {
+            return;
+        }
+        self.devices.library_waits = waits;
+        if waits.is_none() {
+            self.library_changed();
+        }
+        self.dirty = true;
+    }
+
+    /// Reads what `view` shows, its filter left as it is. A list read before shows meanwhile, its cursor
+    /// where it was; one that failed starts again.
     fn read_view(&mut self, view: View) {
+        if view.needs_library(self.home.offline) && self.devices.library_waits.is_some() {
+            return;
+        }
+        if self.view_failed(view) {
+            let l = &mut self.library;
+            match view {
+                View::Home => self.home.shelves = Load::Idle,
+                View::Playlists => l.playlists = Load::Idle,
+                View::All => l.all = Load::Idle,
+                View::Genres => l.genres = Load::Idle,
+                View::Folders => l.folders = Load::Idle,
+                View::Radio => l.stations = Load::Idle,
+                View::Favorites => l.favorites = Load::Idle,
+                view => l.lists.forget(view),
+            }
+        } else if self.view_ready(view) {
+            self.read_list(view);
+        }
         let l = &mut self.library;
         match view {
             View::Home => {
@@ -3024,6 +3357,10 @@ impl App {
             }
             View::Folders if matches!(l.folders, Load::Idle) => {
                 l.folders = Load::Loading;
+                self.read_list(view);
+            }
+            View::Radio if matches!(l.stations, Load::Idle) => {
+                l.stations = Load::Loading;
                 self.read_list(view);
             }
             View::Favorites if matches!(l.favorites, Load::Idle) => {
@@ -3093,6 +3430,7 @@ impl App {
             View::All => self.cmds.push(Cmd::Load(Req::Library { sort: l.library_sort, reversed: l.library_reversed, seed: l.all_seed })),
             View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
             View::Folders => self.cmds.push(Cmd::Load(Req::Folders)),
+            View::Radio => self.cmds.push(Cmd::Load(Req::Stations)),
             View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
         }
@@ -3180,6 +3518,7 @@ impl App {
     }
 
     pub(crate) fn import_matched(&mut self, serial: u32, from: u32, page: Result<nori_core::m3u::LinkMatches, String>) {
+        let mut failed = None;
         let Some(Page::Import { review, started, left, .. }) = self.pages.iter_mut().rev().find(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)) else { return };
         let next = match (page, review) {
             (Ok(page), Load::Ready(r)) => {
@@ -3187,13 +3526,18 @@ impl App {
                 *left = nori_core::m3u::import_seconds_left(r.looked() as u32, r.picks.len() as u32, started.elapsed().as_millis() as u64);
                 page.next.map(|next| Cmd::ImportMatch { serial, songs: r.list.songs.clone(), from: next })
             }
-            (Err(e), review) => {
-                *review = Load::Failed(e);
+            // What was found and chosen stays.
+            (Err(e), Load::Ready(r)) => {
+                r.cut_short();
+                failed = Some(e);
                 None
             }
             _ => None,
         };
         self.cmds.extend(next);
+        if let Some(e) = failed {
+            self.say(e, true);
+        }
         self.dirty = true;
     }
 
@@ -3256,20 +3600,57 @@ impl App {
     /// Once every song was looked for, the playlist the import makes asks its name, the list's to start with;
     /// the songs a sync asked about are answered with those chosen.
     fn import_create(&mut self) {
-        let Some(Page::Import { review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        let Some(Page::Import { serial, review: Load::Ready(r), to, .. }) = self.pages.last() else { return };
+        if self.import_sending == Some(*serial) {
+            return;
+        }
         if let ImportTo::Missed { playlist, asked } = to {
-            self.cmds.push(Cmd::ImportAnswer { playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
-            self.back();
+            self.import_sending = Some(*serial);
+            self.cmds.push(Cmd::ImportAnswer { serial: *serial, playlist: (**playlist).clone(), asked: asked.clone(), picks: r.picks.clone() });
         } else if r.ready() {
             self.overlay = Some(Overlay::Input { title: crate::text::new_playlist().into(), text: crate::text::import_name(&r.list), secret: false, target: Target::ImportName });
         }
     }
 
-    /// The import made a playlist named `name` of the songs chosen.
+    /// The import made a playlist named `name` of the songs chosen; its page goes once that is done
+    /// ([`App::import_made`]).
     fn import_named(&mut self, name: String) {
-        let Some(Page::Import { review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
-        self.cmds.push(Cmd::ImportPlaylist { name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
-        self.back();
+        let Some(Page::Import { serial, review: Load::Ready(r), to: ImportTo::New { link }, .. }) = self.pages.last() else { return };
+        self.import_sending = Some(*serial);
+        self.cmds.push(Cmd::ImportPlaylist { serial: *serial, name, link: link.clone(), list: r.list.clone(), picks: r.picks.clone() });
+    }
+
+    /// Import `serial` was made a playlist, or its songs added to one: its page goes. Failed (not `made`), it
+    /// stays with every song chosen.
+    fn import_made(&mut self, serial: u32, made: bool) {
+        self.import_sending = self.import_sending.filter(|s| *s != serial);
+        let Some(at) = self.pages.iter().rposition(|p| matches!(p, Page::Import { serial: s, .. } if *s == serial)).filter(|_| made) else { return };
+        // Not as Back does, which leaves the full player first.
+        let shown = at + 1 == self.pages.len();
+        self.pages.remove(at);
+        if shown {
+            self.end_sketch();
+            self.reveal_library();
+        }
+        self.dirty = true;
+    }
+
+    /// What a nori link names is shown: its album or playlist where the open profile's library has it,
+    /// else the public link it carries, in the browser.
+    fn shared_opened(&mut self, at: nori_core::share::SharedAt) {
+        use nori_core::share::{ShareKind, SharedAt};
+        match at {
+            SharedAt::Here { source, kind: ShareKind::Playlist, id, name } => {
+                let known = nori_core::Playlist { id, source, name, ..Default::default() };
+                self.open_page(Page::playlist(known, Sel::default(), &self.prefs.list_prefs));
+            }
+            SharedAt::Here { source, id, .. } => self.open_album(id, source),
+            SharedAt::Elsewhere { name, public: Some(public) } => {
+                self.cmds.push(Cmd::OpenLink(public));
+                self.say(crate::text::shared_in_browser(&name), false);
+            }
+            SharedAt::Elsewhere { name, public: None } => self.say(crate::text::shared_elsewhere(&name), false),
+        }
     }
 
     /// Album `id` of `source` (None: the profile's own).
@@ -3325,6 +3706,30 @@ impl App {
         self.pages.last_mut()
     }
 
+    /// A device arriving between Down and Enter must not turn Pair into a cast or a transfer.
+    pub fn update_devices(&mut self, update: impl FnOnce(&mut Devices)) {
+        let d = &mut self.devices;
+        if !self.full || self.panel != Panel::Devices {
+            return update(d);
+        }
+        let selected = d.rows().get(d.sel.at).map(|&row| {
+            let (kind, source, id) = d.identity(row);
+            (kind, source.to_owned(), id.to_owned())
+        });
+        update(d);
+        if let Some((kind, source, id)) = selected {
+            let rows = d.rows();
+            let at = rows.iter().position(|&r| d.identity(r) == (kind, source.as_str(), id.as_str()));
+            if let Some(at) = at {
+                d.sel.across = (at, d.sel.across());
+                d.sel.at = at;
+            } else {
+                d.sel = Sel::on(rows.iter().position(|&r| r == DeviceRow::Here).unwrap_or(0));
+                d.settle(true);
+            }
+        }
+    }
+
     /// Opens the full player on panel `p`; the same again closes it. The queue, lyrics and devices take
     /// the keys.
     pub fn set_panel(&mut self, p: Panel) {
@@ -3370,6 +3775,15 @@ impl App {
     fn close_full(&mut self) {
         self.full = false;
         self.focus = Focus::Main;
+        self.reveal_library();
+    }
+
+    /// The owner may have returned under the player or a detail page.
+    /// Read the list marked idle by library_changed only when it is visible.
+    fn reveal_library(&mut self) {
+        if self.pages.is_empty() && std::mem::take(&mut self.library.refresh_on_return) {
+            self.read_view(self.view);
+        }
     }
 
     fn toggle_full(&mut self) {
@@ -3401,6 +3815,9 @@ impl App {
         }
         self.lyrics = Words::of(now, self.now.position(Instant::now()));
         self.lyrics_wake = Some(Instant::now());
+        // Better words of the song may have fewer lines than those scrolled through.
+        let lines = self.lyrics.found().map_or(0, |l| l.pick.lyrics.lines.len());
+        self.lyrics_sel = self.lyrics_sel.filter(|_| lines > 0).map(|at| at.min(lines - 1));
     }
 
     // ---- what comes in ----
@@ -3415,6 +3832,7 @@ impl App {
 
     fn take(&mut self, msg: Msg) {
         match msg {
+            Msg::HungUp => self.quit = true,
             Msg::Key(k) => self.key(k),
             Msg::Mouse(m, at) => self.mouse_event(m, at),
             Msg::Paste(text) => self.paste(&text),
@@ -3482,9 +3900,10 @@ impl App {
                 self.cmds.extend(shown.into_iter().map(Cmd::Load));
             }
             Msg::ImportMatched(serial, from, page) => self.import_matched(serial, from, page),
+            Msg::ImportMade(serial, made) => self.import_made(serial, made),
             Msg::ImportFile(lists) => self.import_file_read(lists),
             Msg::StandIns(serial, row, found) => self.stand_ins_found(serial, row, found),
-            Msg::Cast(c) => self.devices.cast = c,
+            Msg::Cast(c) => self.update_devices(|d| d.cast = c),
             Msg::PlaylistDeleted(req) => {
                 if self.page().and_then(Page::req).as_ref() == Some(&req) {
                     self.back();
@@ -3493,6 +3912,10 @@ impl App {
             // A page or list on screen, read again.
             Msg::Reload(Req::Work) => {
                 self.cmds.push(Cmd::Load(Req::Work));
+                // Many downloads are removed on a thread of their own, which says so once it is done.
+                if self.view == View::Downloads {
+                    self.cmds.push(Cmd::Load(Req::Downloads));
+                }
                 if let Some(songs) = self.page().and_then(Page::songs).filter(|s| !s.is_empty()) {
                     self.cmds.push(Cmd::ReadDownloads(songs.iter().map(nori_core::Keyed::key).collect()));
                 }
@@ -3528,6 +3951,13 @@ impl App {
                     self.cmds.push(Cmd::Load(Req::Home));
                 }
             }
+            Msg::Reload(Req::Stations) => {
+                if self.view == View::Radio {
+                    self.read_rows(View::Radio);
+                } else {
+                    self.library.stations = Load::Idle;
+                }
+            }
             Msg::Reload(req) => {
                 if self.pages.iter().any(|p| p.req().as_ref() == Some(&req)) {
                     self.cmds.push(Cmd::Load(req));
@@ -3543,9 +3973,12 @@ impl App {
                 }
             }
             Msg::Reachable(r) => self.unreachable = r.err(),
+            Msg::NetworkBack if self.failing() && !self.lyrics_focused() => self.refresh(),
+            Msg::NetworkBack => {}
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
+            Msg::OnboardEq(view) => self.onboard = Some(view),
             // The seals are read again as the page is drawn; Favorites lists what is liked now, read again in
             // place (the list and the cursor stay while it comes), or once it is shown again.
             Msg::Starred if self.view == View::Favorites && self.library.favorites.ready().is_some() => self.cmds.push(Cmd::Load(Req::Favorites)),
@@ -3561,11 +3994,11 @@ impl App {
             }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
-                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
+                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads), other: None });
             }
             Msg::DownloadAsk(ask) => {
                 let (title, note) = crate::text::download_ask(&ask);
-                self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines: vec![note], yes: crate::text::download().into(), cmd: Box::new(Cmd::DownloadAnswered(true)) });
             }
             Msg::DownloadLocationChecked(result) => {
                 self.download_location_work = None;
@@ -3590,6 +4023,7 @@ impl App {
                     self.say(said, true);
                 }
             }
+            Msg::SharedAt(at) => self.shared_opened(at),
             Msg::Shared(link) => match (link, &mut self.overlay) {
                 (Some(link), Some(Overlay::Share(_))) => self.overlay = Some(Overlay::ShareLink { link }),
                 (None, Some(Overlay::Share(d))) => {
@@ -3605,19 +4039,6 @@ impl App {
                 self.invite();
             }
             Msg::Jam(Err(e)) => self.say(crate::text::jam_failed(&e, true), true),
-            Msg::Paired(Ok(name)) => {
-                if matches!(self.overlay, Some(Overlay::Pair { .. })) {
-                    self.overlay = None;
-                }
-                self.say(crate::text::paired_with(&name), false);
-            }
-            Msg::Paired(Err(e)) => match &mut self.overlay {
-                Some(Overlay::Pair { error, busy, .. }) => {
-                    *error = Some(e.clone());
-                    *busy = false;
-                }
-                _ => self.say(e.clone(), true),
-            },
             Msg::RepoAdded(added) => match (&mut self.overlay, added) {
                 (Some(Overlay::AddRepo { .. }), nori_plugins::RepoAdd::Added { .. }) => {
                     self.overlay = None;
@@ -3712,7 +4133,7 @@ impl App {
             Msg::PluginsChanged => self.cmds.push(Cmd::Plugin(PluginCmd::Read)),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => {}
-            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) => {}
+            Msg::From(..) | Msg::Opened(..) | Msg::SignedOut | Msg::Joined(Ok(_)) | Msg::Left(_) | Msg::Offers(_) | Msg::Readme { .. } | Msg::PluginSignIn { .. } | Msg::BackedUp(_) | Msg::Restored(_) | Msg::ProfilesSynced(_) | Msg::SyncChanged | Msg::SyncEvent(_) | Msg::NeededInstalled | Msg::Moved | Msg::OtherAccount(_) => {}
         }
     }
 
@@ -3744,13 +4165,13 @@ impl App {
                 self.say(tr("Playing on {name}").replace("{name}", &name), false);
                 self.output = name;
             }
-            Event::Title(t) => self.say(tr("On air: {title}").replace("{title}", &t), false),
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
             Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
             // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
+            // What a station announces is its song's title, read with what plays.
+            Event::Title(_) | Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus { .. } => {}
         }
     }
 
@@ -3812,7 +4233,11 @@ impl App {
                 self.home.mixes = tiles;
                 self.home.settle(true);
             }
-            (Req::Home, Err(e)) => self.home.shelves = Load::Failed(e),
+            // Its shelves come empty first: with nothing on them, the page says why.
+            (Req::Home, Err(e)) => match self.home.shelves.ready() {
+                Some(rows) if rows.iter().flatten().any(|s| !s.items.is_empty()) => {}
+                _ => self.home.shelves = Load::Failed(e),
+            },
             // The Library's Albums, Artists and Songs lists, and those of the genre's or the decade's page asking.
             (req @ (Req::Albums { .. } | Req::Artists | Req::Songs { .. } | Req::LibraryFacets { .. }), r) => {
                 let orders = self.library.orders();
@@ -3821,6 +4246,10 @@ impl App {
                     Took::Listed(view, next) => {
                         self.cmds.extend(next.into_iter().map(Cmd::Load));
                         self.onto_entries(view);
+                        // Find may keep nothing of a page: on to the next.
+                        if view == self.view && !self.library.find.text.is_empty() {
+                            self.more();
+                        }
                     }
                     Took::Kept => {}
                 }
@@ -3843,23 +4272,28 @@ impl App {
                 self.library.playlists = Load::Ready(mine);
                 self.onto_entries(View::Playlists);
             }
-            (Req::Playlists, Err(e)) => self.library.playlists = Load::Failed(e),
+            (Req::Playlists, Err(e)) => self.library.playlists.fail(e),
             (Req::Library { sort, reversed, seed }, _) if (sort, reversed, seed) != (self.library.library_sort, self.library.library_reversed, self.library.all_seed) => self.dirty = false,
             (Req::Library { .. }, Ok(Data::Library(v))) => {
                 self.library.all = Load::Ready(all_shelves(v));
                 self.onto_entries(View::All);
             }
-            (Req::Library { .. }, Err(e)) => self.library.all = Load::Failed(e),
+            (Req::Library { .. }, Err(e)) => self.library.all.fail(e),
             (Req::Genres, Ok(Data::Genres(v))) => {
                 self.library.genres = Load::Ready(v);
                 self.onto_entries(View::Genres);
             }
-            (Req::Genres, Err(e)) => self.library.genres = Load::Failed(e),
+            (Req::Genres, Err(e)) => self.library.genres.fail(e),
             (Req::Folders, Ok(Data::Folders(v))) => {
                 self.library.folders = Load::Ready(v);
                 self.onto_entries(View::Folders);
             }
-            (Req::Folders, Err(e)) => self.library.folders = Load::Failed(e),
+            (Req::Folders, Err(e)) => self.library.folders.fail(e),
+            (Req::Stations, Ok(Data::Stations(v))) => {
+                self.library.stations = Load::Ready(v);
+                self.onto_entries(View::Radio);
+            }
+            (Req::Stations, Err(e)) => self.library.stations.fail(e),
             (Req::Browse, Ok(Data::Browse(b))) => {
                 self.search.browse = Some(b);
                 self.search.settle(true);
@@ -3893,7 +4327,7 @@ impl App {
                 }
             }
             (Req::Favorites, Ok(Data::Favorites(v))) => self.library.favorites = Load::Ready(v),
-            (Req::Favorites, Err(e)) => self.library.favorites = Load::Failed(e),
+            (Req::Favorites, Err(e)) => self.library.favorites.fail(e),
             (Req::History(after), Ok(Data::History(page))) => {
                 let l = &mut self.library;
                 if !l.history_pages.answered(&after, page.next.map(Some)) {
@@ -4039,19 +4473,28 @@ impl App {
     /// When the loop must next wake on its own: the next second of playback (while a clock is drawn) and a
     /// lyrics change (both only in sight), a pending search, a note expiring, a downloads refresh (in sight). None when idle.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        let clock = (self.in_sight && self.shown.clock && self.now.runs(now)).then(|| {
+            let pos = self.now.position(now).max(0);
+            let left = 1000 - pos % 1000;
+            now + Duration::from_millis((left as f32 / self.now.speed.max(0.1)) as u64 + 5)
+        });
+        clock.into_iter().chain(self.next_change(now)).min()
+    }
+
+    /// Where the clock drawn stands, when a wake at `now` found nothing else to do: it alone moved since
+    /// the last frame. None under an overlay, which may cover it.
+    pub fn clock_alone(&self, now: Instant) -> Option<[Rect; 3]> {
+        let still = self.now.runs(now) && self.overlay.is_none() && self.drag.is_none();
+        let sketching = self.shown.sketch.is_some() || self.shown.reveal.is_some();
+        self.shown.clock_at.filter(|_| still && !sketching && self.next_change(now).is_none_or(|at| at > now))
+    }
+
+    /// When something other than the clock changes on its own.
+    fn next_change(&self, now: Instant) -> Option<Instant> {
         let mut at: Option<Instant> = None;
         let mut sooner = |t: Instant| at = Some(at.map_or(t, |a| a.min(t)));
-        if self.in_sight && self.now.runs(now) {
-            if self.shown.clock {
-                let pos = self.now.position(now).max(0);
-                let left = 1000 - pos % 1000;
-                sooner(now + Duration::from_millis((left as f32 / self.now.speed.max(0.1)) as u64 + 5));
-            }
-            if self.lyrics_shown() {
-                if let Some(t) = self.lyrics_wake {
-                    sooner(t);
-                }
-            }
+        if let Some(t) = self.lyrics_wake.filter(|_| self.in_sight && self.lyrics_shown() && self.now.runs(now)) {
+            sooner(t);
         }
         if let Some(t) = self.search.ask_at {
             sooner(t);
@@ -4146,11 +4589,10 @@ impl App {
         }
         match self.focus {
             Focus::Panel if self.panel == Panel::Queue => &[Scope::Edit, Scope::List, Scope::Global],
-            // A paired device is forgotten as a song is taken out.
-            Focus::Panel if self.panel == Panel::Devices && matches!(self.devices.rows().get(self.devices.sel.at), Some(DeviceRow::Paired(_))) => &[Scope::Edit, Scope::List, Scope::Global],
             // A plugin's row changes its value as a setting does.
             Focus::Panel if self.plugin_device_row().is_some() => &[Scope::Values, Scope::List, Scope::Global],
             Focus::Panel => &[Scope::List, Scope::Global],
+            Focus::Main if self.library_waits().is_some() => &[Scope::Global],
             Focus::Main if self.page().is_some() => &[Scope::List, Scope::Global],
             Focus::Main => match self.view {
                 View::Downloads | View::Home => &[Scope::Edit, Scope::List, Scope::Global],
@@ -4178,9 +4620,9 @@ impl App {
             self.overlay_key(k);
             return;
         }
-        // Over the screen, the repair notice takes Esc first.
-        if k.code == KeyCode::Esc && self.repair.is_some() {
-            return self.close_repair();
+        // Over the screen, the standing notice takes Esc first.
+        if k.code == KeyCode::Esc && (self.repair.is_some() || self.unpaired.is_some()) {
+            return self.close_notice();
         }
         if self.setup.is_some() {
             self.setup_key(k);
@@ -4220,7 +4662,7 @@ impl App {
             return;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::Pair { text: t, busy: false, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. }) = &mut self.overlay {
+        if let Some(Overlay::Input { text: t, .. } | Overlay::NewPlaylist { text: t, .. } | Overlay::Join { text: t, .. } | Overlay::AddRepo { text: t, busy: false, .. } | Overlay::Account { text: t, pasting: true, .. } | Overlay::Pair { role: nori_core::sync::PairSide::Take, text: t, .. }) = &mut self.overlay {
             t.push_str(&text);
         } else if let Some(Overlay::PlaylistEditor { name, picture, choosing, .. }) = &mut self.overlay {
             picture.as_mut().filter(|_| *choosing).unwrap_or(name).push_str(&text);
@@ -4235,11 +4677,15 @@ impl App {
                 }
             }
         } else if nori_core::remote::is_invite(&text) {
-            // An invite pasted anywhere offers to join its jam, a pairing code to pair, a Spotify
-            // playlist's or album's link to import it.
-            self.overlay = Some(Overlay::Join { text, error: None, busy: false });
-        } else if nori_core::remote::pairing_valid(text.clone()) {
-            self.overlay = Some(Overlay::Pair { text, error: None, busy: false });
+            // An invite pasted anywhere offers to join its jam, a pairing code to pair; a nori link to a
+            // song, album or playlist opens it.
+            self.overlay = Some(Overlay::Join { text, at: 0, error: None, busy: false });
+        } else if nori_core::share::is_share_link(&text) && self.overlay.is_none() {
+            self.cmds.push(Cmd::OpenShared(text.trim().to_string()));
+        } else if nori_core::sync::is_pairing_code(text.trim().to_string()) && self.overlay.is_none() {
+            self.pair_open();
+            self.pair_role(nori_core::sync::PairSide::Take);
+            self.pair_take(text.trim().to_string(), false);
         } else if nori_core::spotify::link(&text).is_some() {
             self.overlay = Some(link_import(text));
         } else {
@@ -4303,7 +4749,7 @@ impl App {
     /// The filter of the list in front, where it has one: a long playlist's (or one being filtered), a
     /// genre's or a decade's, or the library's.
     pub fn filter_mut(&mut self) -> Option<&mut Filter> {
-        if self.full || self.focus != Focus::Main || self.overlay.is_some() {
+        if self.full || self.focus != Focus::Main || self.overlay.is_some() || self.library_waits().is_some() {
             return None;
         }
         if !self.pages.is_empty() {
@@ -4324,6 +4770,7 @@ impl App {
             View::Playlists => l.playlists.ready().is_some(),
             View::Genres => l.genres.ready().is_some(),
             View::Folders => l.folders.ready().is_some(),
+            View::Radio => l.stations.ready().is_some_and(|v| !v.is_empty()),
             View::Favorites => l.favorites.ready().is_some(),
             _ => false,
         };
@@ -4359,7 +4806,25 @@ impl App {
                     *sel = Sel::default();
                 }
                 self.onto_entries(self.view);
+                self.look_for_found();
+                self.more();
             }
+        }
+    }
+
+    /// The Library's songs asked for by what Find holds in Songs now, where that changed; those listed stay
+    /// until they come. Another section's Find is not theirs: they are read again when Songs opens next.
+    fn look_for_found(&mut self) {
+        let words = if self.view == View::Songs && !self.library.find.text.trim().is_empty() { self.library.find.text.clone() } else { String::new() };
+        let lists = &mut self.library.lists;
+        if lists.songs_find == words {
+            return;
+        }
+        lists.songs_find = words;
+        if self.view == View::Songs {
+            self.reload_list();
+        } else {
+            lists.forget(View::Songs);
         }
     }
 
@@ -4574,7 +5039,7 @@ impl App {
         let title = crate::text::remove_asked(&named);
         let lines = vec![tr("What nori keeps for it on this computer goes with it.").into()];
         let emptied = groups.into_iter().map(|g| g.id).collect();
-        Some(Overlay::Confirm { scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
+        Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Remove").into(), cmd: Box::new(Cmd::PlaceProfile { id, to, emptied }) })
     }
 
     /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
@@ -4675,6 +5140,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') => self.welcome_line(at),
             KeyCode::Char('c') => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Char('r') if !signing => self.overlay = Some(crate::settings_view::backup_asked(true)),
+            KeyCode::Char('d') if !signing => self.pair_open(),
             KeyCode::Char('p') if !signing => self.plugins_alone(Alone::Plugins),
             KeyCode::Esc if signing => self.welcome_on(WelcomeEvent::Back),
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
@@ -4813,6 +5279,8 @@ impl App {
                 let line = self.login.focus;
                 self.login_line_pressed(line);
             }
+            // Its answer is on the way, and says what the form was for.
+            KeyCode::Esc if self.login.flow.busy() => {}
             // A saved profile's form goes back to the page it was opened from.
             KeyCode::Esc if self.login.editing.take().is_some() => {
                 self.login.flow = AddFlow::default();
@@ -4852,6 +5320,21 @@ impl App {
         }
         let base = SavedServer { id: l.typed.id.clone(), kind: info.kind.clone(), ..Default::default() };
         let draft = nori_core::providers::form_taken(base, &typed, &fields);
+        if self.login.editing.is_some() {
+            return self.cmds.push(Cmd::SaveProfile { draft: Box::new(draft), asked: false });
+        }
+        self.log_in(draft, after);
+    }
+
+    /// Who uses the address `draft` gives a profile that syncs: all devices, or this one only.
+    pub fn address_asked(&mut self, draft: SavedServer) {
+        let (title, line, all, here) = crate::text::address_asked();
+        let save = |own_address| Box::new(Cmd::SaveProfile { draft: Box::new(SavedServer { own_address, ..draft.clone() }), asked: true });
+        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: all.into(), cmd: save(false), other: Some((here.into(), save(true))) });
+    }
+
+    /// Sends profile `draft`, as the form has it, to be checked and kept.
+    pub fn log_in(&mut self, draft: SavedServer, after: AfterAdding) {
         let list = nori_core::settings::ServerList { servers: self.prefs.servers.clone(), active_server_id: self.prefs.active_server_id.clone() };
         let added = self.settings.own.kinds.adds_profile(list, draft.clone()).then_some(after);
         let ready = self.settings.own.kinds.server_ready(draft.clone());
@@ -4863,8 +5346,28 @@ impl App {
     /// The first run's questions, once the install's first profile is in; this computer streams over no
     /// mobile network.
     pub fn setup_start(&mut self) {
-        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false), at: 0, answers: Vec::new(), line: 0 });
+        let pairs = !self.settings.own.sync.paired;
+        self.setup = Some(Setup { steps: nori_core::setup::setup_steps(false, pairs), at: 0, answers: Vec::new(), line: 0, update: false });
         self.setup_to(0);
+    }
+
+    /// Once after the update that made devices pair: the first run's pairing page alone, saying why. Its keys
+    /// start on Pair a device. The first run asks by itself.
+    pub fn moved(&mut self) {
+        if self.setup.is_some() || self.view == View::Login {
+            return;
+        }
+        self.setup = Some(Setup { steps: vec![SetupStep::Pair], at: 0, answers: Vec::new(), line: 0, update: true });
+        let line = self.setup_rows().iter().map(|s| s.rows.len()).sum();
+        self.setup.iter_mut().for_each(|s| s.line = line);
+        self.dirty = true;
+    }
+
+    /// The run is over; the page after the update does not come back.
+    fn setup_end(&mut self) {
+        if self.setup.take().is_some_and(|s| s.update) {
+            self.cmds.push(Cmd::Sync(SyncCmd::MovedSeen));
+        }
     }
 
     /// The first run's page of Settings' own rows: the online lookups, or the look; none on a question.
@@ -4872,8 +5375,29 @@ impl App {
         match self.setup.as_ref().map(|s| s.step()) {
             Some(SetupStep::Look) => crate::settings_view::setup_look(&self.prefs, &self.settings.own, self.dark, self.rules.clone(), crate::art::Day::now()),
             Some(SetupStep::Online) => crate::settings_view::setup_online(&self.prefs, &self.settings.own, self.rules.clone(), crate::art::Day::now()),
+            Some(SetupStep::Pair) => crate::settings_view::setup_pair(&self.prefs, &self.settings.own.sync, self.setup.as_ref().is_some_and(|s| s.update)),
             _ => Vec::new(),
         }
+    }
+
+    /// The pills under the first run's look or pairing page: Start listening on the last page, Continue
+    /// before it; Pair a device over Start listening on the pairing page.
+    pub fn setup_ends(&self) -> Vec<(&'static str, Button)> {
+        let Some(s) = &self.setup else { return Vec::new() };
+        match s.step() {
+            SetupStep::Pair => vec![(crate::text::pair_a_device(), Button::WelcomePair), (if s.update { crate::text::later() } else { crate::text::setup_start() }, Button::SetupStart)],
+            _ if s.at + 1 < s.steps.len() => vec![(crate::text::setup_continue(), Button::SetupContinue)],
+            _ => vec![(crate::text::setup_start(), Button::SetupStart)],
+        }
+    }
+
+    /// Pair a device on the welcome or the first run's last page: the run is over, and the sheet opens.
+    fn setup_pair(&mut self) {
+        if !self.prefs.sync {
+            return self.dirty = false;
+        }
+        self.setup_end();
+        self.pair_open();
     }
 
     /// The run's page `at`, the keys on the answer given there before.
@@ -4909,9 +5433,9 @@ impl App {
         self.cmds.extend(nori_core::setup::setup_settings(answer).into_iter().map(|p| Cmd::Setting(p.name, p.value)));
     }
 
-    /// Continue: the next page, once the question shown is answered; a page with nothing to answer goes on.
+    /// Continue: the next page, once the question shown is answered; a page that asks none goes on.
     fn setup_continue(&mut self) {
-        if self.setup.as_ref().is_some_and(|s| s.step() == SetupStep::Online || s.answered(s.step()).is_some()) {
+        if self.setup.as_ref().is_some_and(|s| s.answered(s.step()).is_some() || nori_core::setup::setup_answers(s.step()).is_empty()) {
             self.setup_next();
         }
     }
@@ -4919,7 +5443,7 @@ impl App {
     fn setup_key(&mut self, k: KeyEvent) {
         let Some(s) = &mut self.setup else { return };
         let step = s.step();
-        if matches!(step, SetupStep::Online | SetupStep::Look) {
+        if matches!(step, SetupStep::Online | SetupStep::Look | SetupStep::Pair) {
             return self.rows_key(k);
         }
         let answers = nori_core::setup::setup_answers(step);
@@ -4941,21 +5465,28 @@ impl App {
     /// listening on the look); ← → and enter as Settings has them, each change taken at once.
     fn rows_key(&mut self, k: KeyEvent) {
         let rows: Vec<crate::settings_view::Row> = self.setup_rows().into_iter().flat_map(|s| s.rows).collect();
+        let ends = self.setup_ends();
         let Some(s) = &mut self.setup else { return };
-        let look = s.step() == SetupStep::Look;
         let row = rows.get(s.line).cloned();
+        let end = s.line.checked_sub(rows.len()).and_then(|i| ends.get(i)).map(|e| e.1);
+        // The keys pass over the lines explaining the row above them.
+        let note = |line: &usize| matches!(rows.get(*line), Some(crate::settings_view::Row::Prose { .. }));
         match (k.code, row) {
-            (KeyCode::Up | KeyCode::Char('k'), _) => s.line = s.line.saturating_sub(1),
-            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1).min(rows.len()),
+            (KeyCode::Up | KeyCode::Char('k'), _) => s.line = (0..s.line).rev().find(|l| !note(l)).unwrap_or(s.line),
+            (KeyCode::Down | KeyCode::Char('j'), _) => s.line = (s.line + 1..rows.len() + ends.len()).find(|l| !note(l)).unwrap_or(s.line),
             (KeyCode::Left | KeyCode::Char('h'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, false, &mut Sel::on(s.line))),
             (KeyCode::Right | KeyCode::Char('l'), Some(row)) => self.cmds.extend(crate::settings_view::step_row(row, true, &mut Sel::on(s.line))),
-            (KeyCode::Enter | KeyCode::Char(' '), None) if look => self.setup = None,
-            (KeyCode::Enter | KeyCode::Char(' '), None) | (KeyCode::Char('s'), _) if !look => self.setup_next(),
+            (KeyCode::Enter | KeyCode::Char(' '), None) => match end {
+                Some(b) => self.button(b),
+                None => self.dirty = false,
+            },
+            (KeyCode::Char('s'), _) if s.step() == SetupStep::Online => self.setup_next(),
             (KeyCode::Enter | KeyCode::Char(' '), Some(row)) => match crate::settings_view::open_row(row, 0) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),
                 _ => {}
             },
+            (KeyCode::Esc, _) if s.update => self.setup_end(),
             (KeyCode::Esc, _) => self.setup_back(),
             _ => self.dirty = false,
         }
@@ -5046,6 +5577,14 @@ impl App {
                 match k.code {
                     KeyCode::Down | KeyCode::Char('j') => sel.by(1, visible_len),
                     KeyCode::Up | KeyCode::Char('k') => sel.by(-1, visible_len),
+                    // A saved sound profile is deleted once the user says so.
+                    KeyCode::Char('d') | KeyCode::Delete if *target == Target::SoundProfile => {
+                        let name = visible.get(sel.at).and_then(|(_, value)| value.strip_prefix(SOUND_PROFILE)).map(str::to_string);
+                        match name.and_then(|name| self.sound_profiles.iter().find(|p| p.name == name).cloned()) {
+                            Some(profile) => self.overlay = Some(delete_profile_sheet(&profile)),
+                            None => self.dirty = false,
+                        }
+                    }
                     KeyCode::Enter | KeyCode::Char('l') | KeyCode::Char(' ') => {
                         // A playlist that has the songs already takes nothing.
                         let full = |value: &str| matches!(&*target, Target::Playlist { choices, .. } if value.parse::<usize>().ok().and_then(|i| choices.get(i)).is_some_and(|c| c.adds.is_empty()));
@@ -5061,6 +5600,11 @@ impl App {
                                         self.cmds.push(Cmd::Load(Req::FilteredHome(filter)));
                                     }
                                     None
+                                }
+                                Target::OnboardEq => {
+                                    let (cmd, confirm) = crate::onboard::picked(&value, self.onboard.as_ref());
+                                    self.cmds.extend(cmd);
+                                    confirm
                                 }
                                 Target::PluginMenu => {
                                     let (sheet, cmd) = self.settings.plugin_menu_picked(&value);
@@ -5091,6 +5635,7 @@ impl App {
                                 }
                                 Target::ProfileIcon(id) if value == crate::settings_view::PICTURE_CHOOSE => Some(Overlay::Input { title: tr("Picture file").into(), text: String::new(), secret: false, target: Target::PictureFile(id) }),
                                 Target::ProfilePlace(id) => self.profile_moving(id, &value),
+                                Target::SoundProfile if value == SAVE_AS => Some(self.save_as_sheet(String::new())),
                                 Target::ImportFrom if value == "file" => Some(Overlay::Input { title: tr("From a file").into(), text: String::new(), secret: false, target: Target::ImportFile }),
                                 Target::ImportFrom => Some(link_import(String::new())),
                                 Target::ImportList(mut lists) => {
@@ -5120,9 +5665,10 @@ impl App {
                 KeyCode::Left | KeyCode::Char('h') if !d.busy => d.lasts = d.lasts.saturating_sub(1),
                 KeyCode::Right | KeyCode::Char('l') if !d.busy => d.lasts = (d.lasts + 1).min(nori_core::share::ShareLasts::ALL.len() - 1),
                 KeyCode::Char(' ') | KeyCode::Char('d') if !d.busy => d.downloads = !d.downloads,
+                KeyCode::Char('n') if !d.busy => d.in_nori = !d.in_nori,
                 KeyCode::Enter if !d.busy => {
                     d.busy = true;
-                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), lasts: d.lasts(), downloads: d.downloads };
+                    let cmd = Cmd::Share { kind: d.kind, source: d.source.clone(), id: d.id.clone(), name: d.title.clone(), lasts: d.lasts(), downloads: d.downloads, in_nori: d.in_nori };
                     self.cmds.push(cmd);
                 }
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
@@ -5137,17 +5683,23 @@ impl App {
                 KeyCode::Char('l') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAlong(!j.along)); }
                 }
-                KeyCode::Char('r') => {
-                    if let Some(j) = self.devices.jam.as_ref().filter(|j| j.remote_songs_offered) { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
+                KeyCode::Char('r') if self.devices.remote_songs_offered => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamRemoteSongs(!j.remote_songs)); }
                 }
                 KeyCode::Char('a') => {
                     if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAutoAccept(!j.auto_accept)); }
+                }
+                KeyCode::Char('f') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamAskFirst(!j.ask_first)); }
+                }
+                KeyCode::Char('n') => {
+                    if let Some(j) = &self.devices.jam { self.cmds.push(Cmd::JamNearby(!j.nearby)); }
                 }
                 KeyCode::Esc | KeyCode::Char('h') => self.invite(),
                 KeyCode::Char('q') => self.overlay = None,
                 _ => {}
             },
-            Overlay::Join { busy: true, .. } | Overlay::Pair { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
+            Overlay::Join { busy: true, .. } | Overlay::AddRepo { busy: true, .. } if k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if flow.busy() && k.code != KeyCode::Esc => self.dirty = false,
             Overlay::Account { flow, .. } if matches!(flow.shown, SignInShown::Code { .. }) => match k.code {
                 KeyCode::Enter if !flow.checks_code() => self.sign_in_with_code(),
@@ -5215,26 +5767,6 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
                 _ => {}
             },
-            Overlay::Pair { text, error, busy } => match k.code {
-                KeyCode::Enter if nori_core::remote::pairing_valid(text.clone()) => {
-                    *busy = true;
-                    *error = None;
-                    self.cmds.push(Cmd::Pair(text.trim().to_string()));
-                }
-                KeyCode::Enter => *error = Some(crate::text::pair_failed(nori_core::remote::PairError::NotACode, None)),
-                KeyCode::Esc => self.overlay = None,
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-                _ => self.dirty = false,
-            },
-            Overlay::Join { text, .. } if k.code == KeyCode::Enter && nori_core::remote::pairing_valid(text.clone()) => {
-                let text = text.trim().to_string();
-                self.cmds.push(Cmd::Pair(text.clone()));
-                self.overlay = Some(Overlay::Pair { text, error: None, busy: true });
-            }
             Overlay::AddRepo { text, problem, busy } => match k.code {
                 KeyCode::Enter if !text.trim().is_empty() => {
                     *busy = true;
@@ -5249,12 +5781,27 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Join { text, error, busy } => match k.code {
+            Overlay::Join { text, at, error, busy } => match k.code {
+                KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Down => *at = (*at + 1).min(self.settings.own.sync.jams.len().saturating_sub(1)),
+                KeyCode::Enter if text.trim().is_empty() && !self.settings.own.sync.jams.is_empty() => {
+                    let jams = &self.settings.own.sync.jams;
+                    let link = jams[(*at).min(jams.len() - 1)].link.clone();
+                    *busy = true;
+                    *error = None;
+                    self.cmds.push(Cmd::JoinJam(link));
+                }
                 KeyCode::Enter if nori_core::remote::is_invite(text) => {
                     *busy = true;
                     *error = None;
                     let link = text.trim().to_string();
                     self.cmds.push(Cmd::JoinJam(link));
+                }
+                // The field takes any link nori opens: one to a song, album or playlist opens it.
+                KeyCode::Enter if nori_core::share::is_share_link(text) => {
+                    let link = text.trim().to_string();
+                    self.overlay = None;
+                    self.cmds.push(Cmd::OpenShared(link));
                 }
                 KeyCode::Enter => *error = Some(crate::text::not_an_invite().into()),
                 KeyCode::Esc => self.overlay = None,
@@ -5333,7 +5880,13 @@ impl App {
                 KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
                 _ => {}
             },
-            Overlay::Confirm { cmd, link, scroll, .. } => match k.code {
+            Overlay::Confirm { cmd, link, scroll, other, .. } => match k.code {
+                // The second answer's letter comes before the keys that scroll or take the link.
+                KeyCode::Char(c) if k.modifiers.is_empty() && other.as_ref().is_some_and(|(word, _)| crate::text::answer_key(word) == c) => {
+                    let then = other.as_ref().map(|(_, cmd)| (**cmd).clone()).expect("checked");
+                    self.cmds.push(then);
+                    self.overlay = None;
+                }
                 KeyCode::Char('o') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::OpenSignInLink)),
                 KeyCode::Char('l') if k.modifiers.is_empty() && link.is_some() => self.cmds.extend(link.clone().map(Cmd::CopyLink)),
                 KeyCode::Down | KeyCode::Char('j') => *scroll += 1,
@@ -5346,9 +5899,19 @@ impl App {
                         yes => self.cmds.push(yes),
                     }
                 }
-                KeyCode::Esc => self.overlay = None,
+                KeyCode::Esc => {
+                    let asked = (**cmd).clone();
+                    self.overlay = None;
+                    match asked {
+                        // Back to where a sound profile's question came from: its name, or the list.
+                        Cmd::SaveSoundProfile(name) => self.overlay = Some(self.save_as_sheet(name)),
+                        Cmd::DeleteSoundProfile(_) => self.sound_profiles_read(self.sound_profiles.clone(), true),
+                        _ => {}
+                    }
+                }
                 _ => self.dirty = false,
             },
+            Overlay::Pair { .. } => self.pair_key(k),
             Overlay::Input { text, target, .. } => match k.code {
                 KeyCode::Enter => {
                     let (target, typed) = (target.clone(), text.clone());
@@ -5376,17 +5939,61 @@ impl App {
                                 self.go(View::Settings);
                             }
                         }
+                        // A station takes a name and an address: what makes none of them asks again.
+                        Target::StationName => {
+                            let name = typed.trim().to_string();
+                            self.overlay = Some(if name.is_empty() {
+                                Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName }
+                            } else {
+                                Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: "https://".into(), secret: false, target: Target::StationUrl(name) }
+                            });
+                        }
+                        Target::StationUrl(name) => {
+                            let url = typed.trim().to_string();
+                            if nori_core::browse::radio_can_add(name.clone(), url.clone()) {
+                                self.cmds.push(Cmd::StationAdd { name, url });
+                            } else {
+                                self.overlay = Some(Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: typed, secret: false, target: Target::StationUrl(name) });
+                            }
+                        }
                         Target::PlaylistLink if !typed.trim().is_empty() => self.open_import(Load::Loading, Some(typed.trim().to_string())),
                         Target::StandInSearch(row) => self.stand_ins(row, typed.trim().to_string()),
                         Target::ImportName if !typed.trim().is_empty() => self.import_named(typed.trim().to_string()),
+                        Target::SoundProfileName => self.save_as_named(typed),
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
                             self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });
                         }
+                        Target::OwnServer if !typed.trim().is_empty() => {
+                            let key = self.settings.own.sync.auth_key.clone();
+                            self.overlay = Some(Overlay::Input { title: crate::text::auth_key().into(), text: key, secret: false, target: Target::OwnServerKey(typed) });
+                        }
+                        // No address: nori's own server, which has no key.
+                        Target::OwnServer => {
+                            self.cmds.push(Cmd::Sync(SyncCmd::Server(typed)));
+                            self.pair_open();
+                        }
+                        Target::OwnServerKey(address) => {
+                            self.pair_open();
+                            self.cmds.push(Cmd::Sync(SyncCmd::OwnServer { address, key: typed }));
+                        }
+                        Target::AuthKey { pairing, .. } => {
+                            self.cmds.push(Cmd::Sync(SyncCmd::AuthKey { typed, pairing }));
+                            if pairing {
+                                self.pair_open();
+                            }
+                        }
                         t => self.cmds.extend(t.cmd(typed)),
                     }
                 }
-                KeyCode::Esc => self.overlay = None,
+                KeyCode::Esc => {
+                    let back = matches!(target, Target::OwnServer | Target::OwnServerKey(_) | Target::AuthKey { pairing: true, .. });
+                    self.overlay = None;
+                    if back {
+                        self.pair_open();
+                    }
+                }
+                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
                 KeyCode::Backspace => {
                     text.pop();
                 }
@@ -5430,8 +6037,8 @@ impl App {
             Action::SeekForward => self.seek_by(5_000, now),
             Action::SeekBackLong => self.seek_by(-30_000, now),
             Action::SeekForwardLong => self.seek_by(30_000, now),
-            Action::VolumeUp => self.set_volume(self.volume + 0.05),
-            Action::VolumeDown => self.set_volume(self.volume - 0.05),
+            Action::VolumeUp => self.move_volume(1),
+            Action::VolumeDown => self.move_volume(-1),
             Action::Search => match self.filter_mut() {
                 Some(f) => f.typing = true,
                 None => {
@@ -5445,6 +6052,11 @@ impl App {
             Action::Import if self.view == View::Playlists && self.pages.is_empty() => self.overlay = Some(import_from()),
             Action::Import => self.dirty = false,
             Action::Curve => self.cmds.push(Cmd::Curve),
+            Action::UseOther => {
+                if let Some(id) = self.sync_other.take() {
+                    self.cmds.push(Cmd::Sync(SyncCmd::UseOther(id)));
+                }
+            }
             Action::ReportCrash => self.cmds.extend(self.crash.take().map(Cmd::ReportCrash)),
             Action::Mouse => {
                 self.mouse = !self.mouse;
@@ -5578,6 +6190,11 @@ impl App {
                     _ => {}
                 }
             }
+            Action::OnboardEq if self.focus == Focus::Main && self.view == View::Equalizer => {
+                if let Some(menu) = crate::onboard::menu(self.onboard.as_ref()) {
+                    self.overlay = Some(menu);
+                }
+            }
             Action::Remove if self.focus == Focus::Main && self.view == View::Equalizer => {
                 if let Some(crate::settings_view::EqRow::Band(i)) = crate::settings_view::eq_rows(&self.prefs).get(self.eq_sel.at) {
                     self.cmds.push(Cmd::Sound(SoundToolCmd::RemoveBand(*i as u32)));
@@ -5613,10 +6230,14 @@ impl App {
             }
             Action::Remove if self.queue_in_focus() => match self.queue_rows().get(self.queue_sel.at).copied() {
                 // The song playing stays: the rows a remove leaves are the core's (`stage::QueueRows::kept`).
-                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| nori_core::stage::mirrored_queue_rows(q.songs.clone(), q.index).kept.contains(&(i as u32))) => {
+                Some(QueueRow::Song(i)) if self.queue.as_ref().is_some_and(|q| q.index == i as i32) => {
                     self.dirty = false
                 }
                 Some(QueueRow::Song(i)) => self.cmds.push(Cmd::Remove(i)),
+                Some(QueueRow::Knock(k)) => match self.knocking(k) {
+                    Some(m) => self.cmds.push(Cmd::JamAdmit(m, false)),
+                    None => self.dirty = false,
+                },
                 Some(row) => match row.ask().and_then(|k| self.ask_request(k)) {
                     Some(request) => self.cmds.push(Cmd::JamDecide(request, false)),
                     None => self.dirty = false,
@@ -5624,10 +6245,6 @@ impl App {
                 None => self.dirty = false,
             },
             Action::Remove if self.home_line() == Some(HomeLine::Offer) => self.take_offer(false),
-            Action::Remove if self.focus == Focus::Panel && self.panel == Panel::Devices => match self.devices.rows().get(self.devices.sel.at).copied() {
-                Some(DeviceRow::Paired(i)) => self.forget_asked(i),
-                _ => self.dirty = false,
-            },
             Action::Remove => self.dirty = false,
             Action::Jam => match self.on_settings().then(|| self.settings.icon_menu()).flatten() {
                 Some(o) => self.overlay = Some(o),
@@ -5693,7 +6310,7 @@ impl App {
     }
 
     /// Takes the queue as it stands; once the server dropped and it went on with the downloads, says so.
-    pub fn queue_now(&mut self, q: PlaylistView) {
+    pub fn queue_now(&mut self, q: Queued) {
         if q.bridging && !self.queue.as_ref().is_some_and(|old| old.bridging) {
             self.say(crate::text::bridging(), false);
         }
@@ -5709,8 +6326,17 @@ impl App {
         self.choose_provider();
     }
 
+    /// `steps` volume keys or wheel notches: a cast's device moves by its own setting.
+    fn move_volume(&mut self, steps: i32) {
+        let casts = self.devices.cast.as_ref().is_some_and(|c| c.volume.is_some());
+        let step = if casts { self.effective.cast_volume_step } else { nori_core::stage::VOLUME_STEP };
+        self.set_volume(nori_core::stage::volume_by(self.volume, steps * step));
+    }
+
     pub fn set_volume(&mut self, v: f32) {
-        self.volume = (v * 20.0).round().clamp(0.0, 20.0) / 20.0;
+        // A cast's device takes each percent; this computer's volume goes in twentieths.
+        let marks = if self.devices.cast.is_some() { 100.0 } else { 20.0 };
+        self.volume = (v * marks).round().clamp(0.0, marks) / marks;
         self.cmds.push(Cmd::Volume(self.volume));
     }
 
@@ -5757,6 +6383,7 @@ impl App {
             self.dirty = false;
         } else {
             self.end_sketch();
+            self.reveal_library();
         }
     }
 
@@ -5785,6 +6412,7 @@ impl App {
     pub(crate) fn library_changed(&mut self) {
         // The list open is read again in place, keeping its cursor and filter; the others when next shown.
         let open = (self.pages.is_empty() && !self.full).then_some(self.view);
+        self.library.refresh_on_return = open.is_none() && self.view.needs_library(false);
         let shown = |view| open == Some(view);
         if !shown(View::Home) {
             self.home.shelves = Load::Idle;
@@ -5811,6 +6439,9 @@ impl App {
         if !shown(View::Folders) {
             l.folders = Load::Idle;
         }
+        if !shown(View::Radio) {
+            l.stations = Load::Idle;
+        }
         if !shown(View::Favorites) {
             l.favorites = Load::Idle;
         }
@@ -5820,9 +6451,64 @@ impl App {
         }
     }
 
+    /// Whether what is in view could not be read.
+    fn failing(&self) -> bool {
+        if let Some(p) = self.pages.last() {
+            return match p {
+                Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.failed(),
+                Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.failed(),
+                Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.failed(),
+                Page::Mix { detail, .. } => detail.failed(),
+                Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.failed(),
+                Page::Folder { detail, .. } => detail.failed(),
+                Page::Row { .. } | Page::Import { .. } => false,
+            };
+        }
+        self.view_failed(self.view)
+    }
+
+    /// Whether list `view` is read and shows.
+    fn view_ready(&self, view: View) -> bool {
+        let l = &self.library;
+        match view {
+            View::Home => self.home.shelves.ready().is_some(),
+            View::Albums | View::Artists | View::Songs => l.lists.read(view),
+            View::Playlists => l.playlists.ready().is_some(),
+            View::All => l.all.ready().is_some(),
+            View::Genres => l.genres.ready().is_some(),
+            View::Folders => l.folders.ready().is_some(),
+            View::Radio => l.stations.ready().is_some(),
+            View::Favorites => l.favorites.ready().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether list `view` could not be read.
+    fn view_failed(&self, view: View) -> bool {
+        let l = &self.library;
+        match view {
+            View::Home => self.home.shelves.failed(),
+            View::Albums => l.lists.albums.failed(),
+            View::Artists => l.lists.artists.failed(),
+            View::Songs => l.lists.songs.failed(),
+            View::Playlists => l.playlists.failed(),
+            View::All => l.all.failed(),
+            View::Genres => l.genres.failed(),
+            View::Folders => l.folders.failed(),
+            View::Radio => l.stations.failed(),
+            View::Favorites => l.favorites.failed(),
+            View::History => l.history.failed(),
+            View::Stats => self.stats.page.failed(),
+            _ => false,
+        }
+    }
+
     fn refresh(&mut self) {
         if self.lyrics_focused() {
             return self.cmds.push(Cmd::LyricsRefresh);
+        }
+        if self.library_waits().is_some() {
+            return;
         }
         if self.view == View::Support && self.pages.is_empty() {
             return self.cmds.push(Cmd::SupportRefresh);
@@ -5836,7 +6522,7 @@ impl App {
             return;
         }
         match self.view {
-            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Folders | View::Favorites => return self.read_list(self.view),
+            View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::All | View::Genres | View::Folders | View::Radio | View::Favorites => return self.read_list(self.view),
             View::History => return self.read_view(View::History),
             View::Settings => self.settings.facts_asked = false,
             View::Stats => self.stats.server = None,
@@ -5878,6 +6564,7 @@ impl App {
             View::All => (&mut self.library.all_sel, lines),
             View::Genres => (&mut self.library.genres_sel, lines),
             View::Folders => (&mut self.library.folders_sel, lines),
+            View::Radio => (&mut self.library.stations_sel, lines),
             View::Favorites => (&mut self.library.favorites_sel, favorites),
             View::History => (&mut self.library.history_sel, history),
             View::Stats => (&mut self.stats.sel, self.stats.room),
@@ -5943,7 +6630,7 @@ impl App {
                 View::Settings => self.settings.skip_titles(down),
                 View::Search => self.search.settle(down),
                 View::Home => self.home.settle(down),
-                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders => {
+                View::All | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Folders | View::Radio => {
                     let len = self.library_lines().len();
                     let step = if down { 1 } else { -1 };
                     while matches!(self.library_line(), Some(LibLine::Gap | LibLine::PlaylistSection(_))) {
@@ -5980,13 +6667,13 @@ impl App {
         // The Library's list a genre's or a decade's page shows, as the Library's.
         if let Some(p) = self.pages.last_mut() {
             if let Some((scoped, view)) = p.scoped_mut() {
-                self.cmds.extend(scoped.lists.more(view, &orders).map(Cmd::Load));
+                self.cmds.extend(scoped.lists.more(view, &orders, &Filter::default()).map(Cmd::Load));
             }
             return;
         }
         let l = &mut self.library;
         match self.view {
-            View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders).map(Cmd::Load)),
+            View::Albums | View::Songs => self.cmds.extend(l.lists.more(self.view, &orders, &l.find).map(Cmd::Load)),
             View::Search => self.cmds.extend(self.search.more_due().map(Cmd::SearchMore)),
             View::History => {
                 let len = l.history.ready().map_or(0, Vec::len);
@@ -6006,14 +6693,17 @@ impl App {
                 Panel::Queue => self.queue_selected_index()?,
                 Panel::Lyrics | Panel::Devices | Panel::Playing => return None,
             };
-            return q.songs.get(i).cloned().map(|s| Item::Song(vec![s], 0));
+            return q.songs.get(i).map(|s| Item::Song([Song::clone(s)].into(), 0));
+        }
+        if self.library_waits().is_some() {
+            return None;
         }
         if let Some(p) = self.page() {
             return match p {
                 // The songs as shown, from the row: the menu's edits find its own row through `places`.
                 Page::Playlist { sel, filter, places, detail, .. } => {
                     let own = *filter.songs_in(&detail.ready()?.songs, places).get(sel.at)?;
-                    Some(Item::Song(p.playlist_shown()?, places.iter().position(|&i| i as usize == own)?))
+                    Some(Item::Song(p.playlist_shown()?.into(), places.iter().position(|&i| i as usize == own)?))
                 }
                 // The row of the Library's list it shows, as the Library's.
                 Page::Genre { .. } | Page::Decade { .. } if p.scoped().is_some() => {
@@ -6021,16 +6711,16 @@ impl App {
                     let line = *scoped.lists.lines(view, &scoped.find).get(scoped.lists.sel(view).at)?;
                     scoped.lists.item(view, line)
                 }
-                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.into(), sel.at)),
                 Page::Folder { detail, sel, .. } => detail.ready().and_then(|d| {
                     if sel.at < d.folders.len() {
                         Some(Item::Folder(d.folders[sel.at].clone()))
                     } else {
                         let i = sel.at - d.folders.len();
-                        (i < d.songs.len()).then(|| Item::Song(d.songs.clone(), i))
+                        (i < d.songs.len()).then(|| Item::Song(d.songs.as_slice().into(), i))
                     }
                 }),
-                Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
+                Page::Artist { sel, .. } | Page::DownloadedArtist { sel, .. } if p.songs().is_some() => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.into(), sel.at)),
                 Page::DownloadedArtist { detail, sel, .. } => match artist_lines(detail.ready()?, None).get(sel.at)? {
                     ArtistLine::Album(i) => detail.ready()?.albums.get(*i).cloned().map(Item::DownloadedAlbum),
                     _ => None,
@@ -6049,24 +6739,25 @@ impl App {
             View::Home => self.home.item(),
             // An artist's shelf stands for the artist, as its line opens their page.
             View::Albums | View::Artists | View::Songs => l.lists.item(self.view, self.library_line()?),
-            View::All | View::Playlists | View::Genres | View::Folders => match self.library_line()? {
+            View::All | View::Playlists | View::Genres | View::Folders | View::Radio => match self.library_line()? {
                 LibLine::Entry(i) => match self.view {
                     View::All => l.all.ready()?.iter().flat_map(|s| &s.items).nth(i).cloned(),
                     View::Genres => l.genres.ready()?.get(i).cloned().map(Item::Genre),
                     View::Folders => l.folders.ready()?.get(i).cloned().map(Item::Folder),
-                    _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
+                        View::Radio => l.stations.ready()?.get(i).map(|s| Item::Song([s.song()].into(), 0)),
+                        _ => l.playlists.ready()?.get(i).cloned().map(Item::Playlist),
                 },
                 LibLine::Place(_) | LibLine::Gap | LibLine::Section(_) | LibLine::PlaylistSection(_) | LibLine::Shelf(_) => None,
             },
             View::Favorites => {
-                let kept: Vec<Song> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
+                let kept: Arc<[Song]> = self.favorite_places().into_iter().filter_map(|i| l.favorites.ready()?.get(i).cloned()).collect();
                 (l.favorites_sel.at < kept.len()).then_some(Item::Song(kept, l.favorites_sel.at))
             }
             View::History => l.history.ready().filter(|h| l.history_sel.at < h.len()).map(|h| Item::Song(h.iter().map(|e| e.song.clone()).collect(), l.history_sel.at)),
             View::Search => match self.search.rows().get(self.search.sel.at)? {
                 row if self.search.dimmed(row) => None,
                 // Search songs play alone: the list is no page's queue and may hold provider songs.
-                SearchRow::Song(s) => Some(Item::Song(vec![(*s).clone()], 0)),
+                SearchRow::Song(s) => Some(Item::Song([(*s).clone()].into(), 0)),
                 SearchRow::Album(a) => Some(Item::Album((*a).clone())),
                 SearchRow::Artist(a) => Some(Item::Artist((*a).clone())),
                 SearchRow::Playlist(p) => Some(Item::Playlist((*p).clone())),
@@ -6079,7 +6770,7 @@ impl App {
                     DownloadRow::Album(a) => Some(Item::DownloadedAlbum((*a).clone())),
                     DownloadRow::Artist(a) => Some(Item::DownloadedArtist((*a).clone())),
                     DownloadRow::Playlist(p) => Some(Item::DownloadedPlaylist((*p).clone())),
-                    DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song(songs.to_vec(), *i)),
+                    DownloadRow::Song(songs, i, _) | DownloadRow::Queued(songs, i) => Some(Item::Song((*songs).into(), *i)),
                     DownloadRow::Header(_) | DownloadRow::More(_) | DownloadRow::RetryAll => None,
                 }
             }
@@ -6096,6 +6787,12 @@ impl App {
                         Some(QueueRow::Song(i)) => Some(i),
                         Some(QueueRow::Jam | QueueRow::Listeners) => return self.invite(),
                         Some(QueueRow::Listen | QueueRow::AlongNote(_)) => return self.cmds.push(Cmd::Listen(self.devices.listening() == Listening::Watching)),
+                        Some(QueueRow::Knock(k)) => {
+                            if let Some(m) = self.knocking(k) {
+                                self.cmds.push(Cmd::JamAdmit(m, true));
+                            }
+                            return;
+                        }
                         Some(QueueRow::End) if self.guest() => return self.cmds.push(Cmd::LeaveJam),
                         Some(QueueRow::End) => return self.cmds.push(Cmd::JamEnd),
                         Some(row) => {
@@ -6184,7 +6881,7 @@ impl App {
             self.search_result_used();
         }
         match (a, item) {
-            (Action::Open, Item::Song(songs, i)) => self.tap(songs, i),
+            (Action::Open, Item::Song(songs, i)) => self.tap(&songs, i),
             (Action::Open, item @ Item::Album(_)) => self.open_known(item),
             (Action::Open, Item::DownloadedAlbum(a)) => self.open_page(Page::DownloadedAlbum { id: a.id, source: a.source, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, Item::DownloadedArtist(a)) => self.open_page(Page::DownloadedArtist { id: a.id, name: a.name, source: a.source, detail: Load::Loading, sel: Sel::default() }),
@@ -6213,6 +6910,8 @@ impl App {
             // Seals are where songs carry them, downloads the account's.
             (Action::Star, _) if !self.rules.stars => self.dirty = false,
             (Action::Download, _) if !self.rules.downloads => self.dirty = false,
+            // A radio station is no song to keep.
+            (Action::Star | Action::Download, Item::Song(ref songs, i)) if nori_core::is_radio(&songs[i].id) => self.dirty = false,
             (Action::Download, item) => match item {
                 Item::Song(songs, i) => self.cmds.push(Cmd::Download(vec![songs[i].clone()])),
                 Item::Album(al) => self.cmds.push(Cmd::DownloadFetch(Fetch::Album(al.id, al.source))),
@@ -6663,14 +7362,16 @@ impl App {
     }
 
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
-    fn tap(&mut self, songs: Vec<Song>, i: usize) {
+    fn tap(&mut self, songs: &[Song], i: usize) {
         match self.effective.tap_action {
+            // A station is tuned to, whatever a tap does to songs.
+            _ if nori_core::is_radio(&songs[i].id) => self.cmds.push(Cmd::Play { songs: vec![songs[i].clone()], start: 0, shuffle: false, from: None }),
             TapAction::PlayOne => self.cmds.push(Cmd::Play { songs: vec![songs[i].clone()], start: 0, shuffle: false, from: None }),
             TapAction::Queue => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], false)),
             TapAction::PlayNext => self.cmds.push(Cmd::Enqueue(vec![songs[i].clone()], true)),
             TapAction::PlayList => {
                 let from = self.origin_here();
-                self.cmds.push(Cmd::Play { songs, start: i, shuffle: false, from })
+                self.cmds.push(Cmd::Play { songs: songs.to_vec(), start: i, shuffle: false, from })
             }
         }
     }
@@ -6781,7 +7482,7 @@ impl App {
             Some(Item::Decade(d)) => self.cmds.push(Cmd::PlayFetch(Fetch::Decade(d.start), shuffle)),
             Some(Item::Song(songs, _)) => {
                 let from = self.origin_here();
-                self.cmds.push(Cmd::Play { songs, start: 0, shuffle, from })
+                self.cmds.push(Cmd::Play { songs: songs.to_vec(), start: 0, shuffle, from })
             }
             None => {}
         }
@@ -6790,6 +7491,9 @@ impl App {
     /// Flips an item's heart (`listed`: its record's flag): the core marks it at once and says so
     /// ([`Msg::Starred`]); a song in the queue of another device playing shows here at once.
     fn star(&mut self, kind: Starrable, key: nori_core::ItemKey, listed: bool) {
+        if nori_core::is_radio(&key.id) {
+            return;
+        }
         let on = !self.starred(kind, &key, listed);
         // A like is stamped on the playing song's seal.
         if on && kind == Starrable::Song && self.song.as_ref().is_some_and(|s| nori_core::Keyed::is(s, &key)) {
@@ -6960,7 +7664,7 @@ impl App {
 
     /// The queue's songs in play order go into a playlist picked next, where the queue offers it.
     fn keep_queue(&mut self) {
-        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).cloned()).collect()).unwrap_or_default();
+        let songs: Vec<Song> = self.queue.as_ref().map(|q| q.order.iter().filter_map(|&i| q.songs.get(i as usize).map(|s| Song::clone(s))).collect()).unwrap_or_default();
         if self.queue_offers().contains(&nori_core::menus::QueueAction::AddToPlaylist) {
             self.pick_playlist(songs);
         } else {
@@ -7000,8 +7704,12 @@ impl App {
         let mut rows = Vec::new();
         if let Some(j) = &self.devices.jam {
             rows.push(QueueRow::Jam);
-            if !self.devices.listeners().is_empty() {
+            if j.lists_people() && !self.devices.listeners().is_empty() {
                 rows.push(QueueRow::Listeners);
+            }
+            rows.extend((0..self.jam_note().len()).map(QueueRow::JamNote));
+            if self.devices.admits() {
+                rows.extend((0..j.knocking.len()).map(QueueRow::Knock));
             }
             let asks = self.devices.asks();
             if !j.hosting {
@@ -7027,6 +7735,17 @@ impl App {
     /// The note under a provider's song asked for, in the lines the queue panel has room for.
     pub fn downloads_note(&self) -> Vec<String> {
         crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The jam's note, in the lines the queue panel has room for.
+    pub fn jam_note(&self) -> Vec<String> {
+        let Some(note) = self.devices.jam.as_ref().and_then(|j| j.note()) else { return Vec::new() };
+        crate::ui::wrap(&crate::text::jam_note(&note), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+    }
+
+    /// The member waiting to be let in on queue row `k`.
+    fn knocking(&self, k: usize) -> Option<String> {
+        self.devices.jam.as_ref().filter(|_| self.devices.admits())?.knocking.get(k).map(|m| m.id.clone())
     }
 
     /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.
@@ -7092,21 +7811,8 @@ impl App {
             Some(DeviceRow::Jam) if d.jam.is_some() => self.invite(),
             Some(DeviceRow::Jam) => self.jam_start(),
             Some(DeviceRow::Join) => self.join(),
-            Some(DeviceRow::Pair) => self.overlay = Some(Overlay::Pair { text: String::new(), error: None, busy: false }),
-            // Picked as a device above while it answers; `d` forgets it.
-            Some(DeviceRow::Paired(i)) => match d.paired.get(i) {
-                Some(p) if p.reach == nori_core::remote::PairedReach::Answers => {
-                    if d.cast.is_some() {
-                        self.cmds.push(Cmd::Plugin(PluginCmd::EndCast));
-                    }
-                    self.cmds.push(Cmd::Pick(Some(p.id.clone())));
-                }
-                Some(p) => {
-                    let said = crate::text::cant_reach(&p.name);
-                    self.say(said, true);
-                }
-                None => self.dirty = false,
-            },
+            Some(DeviceRow::Pair) if self.prefs.sync => self.pair_open(),
+            Some(DeviceRow::Pair | DeviceRow::Manage) => self.open_over_player(crate::settings_view::PluginPage::YourDevices),
             Some(DeviceRow::Plugin(c, r)) => match self.devices.plugin_row(c, r).and_then(|row| crate::settings_view::open_row(row, self.devices.sel.across())) {
                 Some(Opened::Cmds(c)) => self.cmds.extend(c),
                 Some(Opened::Overlay(o)) => self.overlay = Some(o),
@@ -7124,15 +7830,8 @@ impl App {
                     self.cmds.push(Cmd::Plugin(PluginCmd::Noise(c.id.clone(), next)));
                 }
             }
-            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..) | DeviceRow::PairedTitle) | None => self.dirty = false,
+            Some(DeviceRow::Controlled(_) | DeviceRow::PluginName(_) | DeviceRow::PluginHint(..)) | None => self.dirty = false,
         }
-    }
-
-    /// Asks before forgetting paired device `i`.
-    fn forget_asked(&mut self, i: usize) {
-        let Some(d) = self.devices.paired.get(i) else { return };
-        let lines = vec![crate::text::forget_how().into()];
-        self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::forget().into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
     }
 
     /// The account sheet's code step: a new code asked for, to be shown and checked.
@@ -7173,7 +7872,7 @@ impl App {
             self.dirty = false;
         } else if nori_core::menus::stop_all_asks(unfinished) {
             let (title, note) = crate::text::stop_all(unfinished);
-            self.overlay = Some(Overlay::Confirm { scroll: 0, link: None, title: title.into(), lines: vec![note], yes: crate::text::stop_all_button().into(), cmd: Box::new(Cmd::DownloadStopAll) });
+            self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: title.into(), lines: vec![note], yes: crate::text::stop_all_button().into(), cmd: Box::new(Cmd::DownloadStopAll) });
         } else {
             self.cmds.push(Cmd::DownloadStopAll);
         }
@@ -7190,12 +7889,12 @@ impl App {
             Page::DownloadedPlaylist { id, source, mixed: false, detail, .. } => (ShareKind::Playlist, source.clone(), id.clone(), playlist(detail)),
             _ => return None,
         };
-        Some(ShareDraft::new(kind, source, id, title, line))
+        Some(ShareDraft::new(kind, source, id, title, line, self.prefs.share_in_nori))
     }
 
     /// Asks for an invite link, to join someone's jam.
     fn join(&mut self) {
-        self.overlay = Some(Overlay::Join { text: String::new(), error: None, busy: false });
+        self.overlay = Some(Overlay::Join { text: String::new(), at: 0, error: None, busy: false });
     }
 
     /// Starts a jam; the one hosted shows its invite instead, and where jams cannot start, why. A guest
@@ -7215,7 +7914,7 @@ impl App {
     /// Starts a jam around a song, album, artist, playlist or mix, which plays (a jam alone with none).
     pub(crate) fn jam_with(&mut self, item: Option<Item>) {
         let play = match item {
-            Some(Item::Song(songs, i)) => Some(Cmd::Play { songs, start: i, shuffle: false, from: self.origin_here() }),
+            Some(Item::Song(songs, i)) => Some(Cmd::Play { songs: songs.to_vec(), start: i, shuffle: false, from: self.origin_here() }),
             Some(Item::Album(a)) => Some(Cmd::PlayFetch(Fetch::Album(a.id, a.source), false)),
             Some(Item::DownloadedAlbum(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedAlbum(a.id, a.source), false)),
             Some(Item::DownloadedArtist(a)) => Some(Cmd::PlayFetch(Fetch::DownloadedArtist { id: a.id, name: a.name, source: a.source }, false)),
@@ -7267,11 +7966,133 @@ impl App {
             Some(Opened::View(v)) => self.go(v),
             Some(Opened::Own(switch)) => self.own_toggle(switch),
             Some(Opened::Plugins(page)) => self.plugin_page(page),
+            Some(Opened::Pair) => self.pair_open(),
             Some(Opened::Login) => {
                 self.login = Login::default();
                 self.choose_provider();
             }
             None => self.dirty = false,
+        }
+    }
+
+    // ---- pairing ----
+
+    /// What sync shows now, as the runner read it. The Pair a device sheet closes once the pairing is
+    /// over: the device that sent the key hears the core's one notice of the new device, the new device
+    /// says it is paired.
+    pub fn sync_shown(&mut self, shown: crate::pairing::SyncShown) {
+        if let Some(Overlay::Pair { role, shown: code, .. }) = &mut self.overlay {
+            if let nori_core::sync::PairingView::Code { link, short } = &shown.pairing {
+                *code = Some((link.clone(), short.clone()));
+            }
+            if crate::pairing::stage(*role, &shown.pairing, code.as_ref()) == crate::pairing::Stage::Done {
+                if shown.pairing == nori_core::sync::PairingView::Paired {
+                    self.say(crate::text::paired(), false);
+                }
+                self.pair_close();
+            }
+        }
+        self.settings.own.sync = shown;
+        self.settings.invalidate();
+        self.dirty = true;
+    }
+
+    /// Opens Pair a device on the side this computer takes: in no group, its code shows at once.
+    pub fn pair_open(&mut self) {
+        let role = nori_core::sync::pair_side(self.settings.own.sync.pairing.clone(), self.settings.own.sync.paired, self.prefs.servers.len() as u32);
+        self.overlay = Some(Overlay::Pair { role, text: String::new(), at: 0, keep: self.settings.own.sync.keeps_copy, shown: None });
+        self.cmds.push(Cmd::Sync(SyncCmd::Look(true)));
+        let under_way = !matches!(self.settings.own.sync.pairing, nori_core::sync::PairingView::Idle | nori_core::sync::PairingView::Refused { .. } | nori_core::sync::PairingView::Sent | nori_core::sync::PairingView::Paired);
+        if !under_way {
+            self.cmds.push(Cmd::Sync(if role == nori_core::sync::PairSide::Show { SyncCmd::Show } else { SyncCmd::Cancel }));
+        }
+    }
+
+    /// The sheet's other role: showing this computer's code starts one; pasting a code stops it. A
+    /// computer with no profiles has nothing to give, so only shows its code.
+    fn pair_role(&mut self, to: nori_core::sync::PairSide) {
+        let gives = !self.prefs.servers.is_empty();
+        let Some(Overlay::Pair { role, text, shown, .. }) = &mut self.overlay else { return };
+        if *role == to || (to == nori_core::sync::PairSide::Take && !gives) {
+            return self.dirty = false;
+        }
+        *role = to;
+        text.clear();
+        *shown = None;
+        self.cmds.push(Cmd::Sync(if to == nori_core::sync::PairSide::Show { SyncCmd::Show } else { SyncCmd::Cancel }));
+    }
+
+    /// Takes the other device's code, as typed or pasted (`nearby`: a device waiting nearby's).
+    fn pair_take(&mut self, link: String, nearby: bool) {
+        if let Some(Overlay::Pair { keep, .. }) = &mut self.overlay {
+            *keep = true;
+        }
+        if !link.trim().is_empty() {
+            self.cmds.push(Cmd::Sync(SyncCmd::Take { link: link.trim().to_string(), nearby }));
+        }
+    }
+
+    /// Closes the sheet: a pairing under way stops.
+    fn pair_close(&mut self) {
+        self.overlay = None;
+        self.cmds.push(Cmd::Sync(SyncCmd::Cancel));
+        self.cmds.push(Cmd::Sync(SyncCmd::Look(false)));
+    }
+
+    /// A key on the Pair a device sheet: on the question, enter pairs and space switches the copy; on this
+    /// computer's code, y copies its link, enter makes a new one once it stopped and, in no group, s asks for the
+    /// user's own sync server; while taking a code,
+    /// typing fills the link, ↑ ↓ pick a device waiting nearby and enter pairs; tab changes sides.
+    fn pair_key(&mut self, k: KeyEvent) {
+        use crate::pairing::{stage, Stage};
+        use nori_core::sync::PairSide as Role;
+        let Some(Overlay::Pair { role, text, at, keep, shown }) = &mut self.overlay else { return };
+        let sync = &self.settings.own.sync;
+        let now = stage(*role, &sync.pairing, shown.as_ref());
+        let control = k.modifiers.contains(KeyModifiers::CONTROL);
+        match (now, k.code) {
+            (_, KeyCode::Esc) => self.pair_close(),
+            (Stage::Confirm { .. }, KeyCode::Enter) => {
+                let keep = *keep;
+                self.cmds.push(Cmd::Sync(SyncCmd::Confirm { keep }));
+            }
+            (Stage::Confirm { asks_keep: true, .. }, KeyCode::Char(' ')) => *keep = !*keep,
+            (Stage::Join { .. }, KeyCode::Enter) => self.cmds.push(Cmd::Sync(SyncCmd::Join)),
+            (Stage::Confirm { .. } | Stage::Join { .. } | Stage::Asked(_), _) => self.dirty = false,
+            (_, KeyCode::Tab | KeyCode::BackTab) => {
+                let to = if *role == Role::Show { Role::Take } else { Role::Show };
+                self.pair_role(to);
+            }
+            (Stage::Code { link, .. }, KeyCode::Char('y')) => {
+                self.cmds.push(Cmd::CopyLink(link));
+            }
+            (Stage::Code { .. } | Stage::Stopped(_) | Stage::Waiting, KeyCode::Char('s')) if *role == Role::Show && !sync.paired => {
+                let address = self.prefs.sync_server.clone().unwrap_or_default();
+                self.overlay = Some(Overlay::Input { title: crate::text::sync_address().into(), text: address, secret: false, target: Target::OwnServer });
+            }
+            (Stage::Stopped(_), KeyCode::Enter) => {
+                *shown = None;
+                self.cmds.push(Cmd::Sync(SyncCmd::Show));
+            }
+            (Stage::Taking(_) | Stage::Waiting, _) if *role == Role::Take => match k.code {
+                KeyCode::Up => *at = at.saturating_sub(1),
+                KeyCode::Down => *at = (*at + 1).min(sync.nearby.len().saturating_sub(1)),
+                KeyCode::Enter if text.trim().is_empty() => match sync.nearby.get(*at).map(|d| d.link.clone()) {
+                    Some(link) => self.pair_take(link, true),
+                    None => self.dirty = false,
+                },
+                KeyCode::Enter => {
+                    let link = text.clone();
+                    self.pair_take(link, false);
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char('u') if control => text.clear(),
+                KeyCode::Char(c) if !control => text.push(c),
+                _ => self.dirty = false,
+            },
+            _ => self.dirty = false,
         }
     }
 
@@ -7302,7 +8123,7 @@ impl App {
     }
 
     fn plugin_page(&mut self, page: crate::settings_view::PluginPage) {
-        let plugins = page != crate::settings_view::PluginPage::HomeRows;
+        let plugins = !matches!(page, crate::settings_view::PluginPage::HomeRows | crate::settings_view::PluginPage::YourDevices);
         self.settings.enter(page, &self.prefs);
         if plugins && matches!(self.settings.own.shelf, crate::settings_view::Shelf::Unasked) {
             self.cmds.push(Cmd::Plugin(PluginCmd::Look));
@@ -7315,7 +8136,7 @@ impl App {
             Switch::Mouse => self.do_action(Action::Mouse),
             Switch::Images => self.do_action(Action::Images),
             Switch::Transparent => self.cmds.push(Cmd::Paint(!self.paint)),
-            Switch::Setting(_) | Switch::Stores(..) | Switch::Plugin { .. } | Switch::Turn(_) | Switch::Hold(_) | Switch::AllOff => {}
+            Switch::Setting(_) | Switch::Stores(..) | Switch::Plugin { .. } | Switch::Turn(_) | Switch::Hold(_) | Switch::AllOff | Switch::KeepCopy | Switch::SyncProfile { .. } => {}
         }
         self.settings.invalidate();
     }
@@ -7364,6 +8185,18 @@ impl App {
                 let options = nori_core::dsp::eq_presets().iter().enumerate().map(|(i, p)| (crate::text::preset(p.kind).to_string(), i.to_string())).collect();
                 self.overlay = Some(Overlay::Picker { title: tr("Presets").into(), options, sel: Sel::default(), target: Target::Preset });
             }
+            Some(crate::settings_view::EqRow::Profiles) => self.cmds.push(Cmd::SoundProfiles { open: true }),
+            Some(crate::settings_view::EqRow::SaveAs) => self.overlay = Some(self.save_as_sheet(String::new())),
+            // Asked first when it discards something, as desktop and web ask.
+            Some(crate::settings_view::EqRow::Reset) if crate::settings_view::EqRow::resets(&self.prefs) => {
+                let graphic = self.prefs.eq_mode == nori_core::settings::EqMode::Graphic;
+                let (title, line) = if graphic {
+                    (tr("Reset the graphic equalizer?"), tr("Every band goes back to 0 dB and Auto pre-amp turns on."))
+                } else {
+                    (tr("Reset the parametric equalizer?"), tr("Every band is removed and Auto pre-amp turns on."))
+                };
+                self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: title.into(), lines: vec![line.into()], yes: tr("Reset").into(), cmd: Box::new(Cmd::Sound(SoundToolCmd::ResetBands)) });
+            }
             Some(row) => {
                 if let Some(c) = row.open(&self.prefs) {
                     self.cmds.push(c);
@@ -7371,6 +8204,64 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// The saved sound profiles read (`open`: asked for, so shown, each with the devices it is used for).
+    /// With none saved, the list says so and offers Save as.
+    pub fn sound_profiles_read(&mut self, profiles: Vec<nori_core::SoundProfile>, open: bool) {
+        self.sound_profiles = profiles;
+        // A list open already shows the profiles as they are now; any other sheet stays.
+        let showing = matches!(&self.overlay, Some(Overlay::Picker { target: Target::SoundProfile, .. }));
+        if !(open || showing) || (self.overlay.is_some() && !showing) {
+            return;
+        }
+        let at = match &self.overlay {
+            Some(Overlay::Picker { sel, .. }) if showing => sel.at,
+            _ => 0,
+        };
+        let options: Vec<(String, String)> = if self.sound_profiles.is_empty() {
+            vec![(tr("No saved profiles").into(), String::new()), (tr("Save the sound as…").into(), SAVE_AS.into())]
+        } else {
+            self.sound_profiles.iter().map(|p| (crate::text::sound_profile_line(p), format!("{SOUND_PROFILE}{}", p.name))).collect()
+        };
+        let sel = Sel::on(if self.sound_profiles.is_empty() { 1 } else { at.min(options.len() - 1) });
+        self.overlay = Some(Overlay::Picker { title: tr("Profiles").into(), options, sel, target: Target::SoundProfile });
+    }
+
+    /// Save as's sheet, holding `name`; the profiles are read again so a name in use is asked about.
+    fn save_as_sheet(&mut self, name: String) -> Overlay {
+        self.cmds.push(Cmd::SoundProfiles { open: false });
+        Overlay::Input { title: tr("Save the sound as…").into(), text: name, secret: false, target: Target::SoundProfileName }
+    }
+
+    /// Save as given `typed`: nothing for a blank name (the sheet stays), a question before replacing a
+    /// profile of that name, otherwise saved.
+    fn save_as_named(&mut self, typed: String) {
+        let name = typed.trim().to_string();
+        if name.is_empty() {
+            self.overlay = Some(Overlay::Input { title: tr("Save the sound as…").into(), text: typed, secret: false, target: Target::SoundProfileName });
+        } else if let Some(taken) = self.sound_profiles.iter().find(|p| p.name == name) {
+            let lines = vec![crate::text::profile_replace(&taken.outputs)];
+            let title = crate::text::android_form(tr("Replace “%1$s”?"), &name);
+            self.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title, lines, yes: tr("Replace").into(), cmd: Box::new(Cmd::SaveSoundProfile(name)) });
+        } else {
+            self.cmds.push(Cmd::SaveSoundProfile(name));
+        }
+    }
+
+    /// Profile `name` saved: the list shows it, as desktop's and web's do.
+    pub fn sound_profile_saved(&mut self, name: &str, profiles: Vec<nori_core::SoundProfile>) {
+        self.sound_profiles_read(profiles, true);
+        let at = self.sound_profiles.iter().position(|p| p.name == name);
+        if let (Some(Overlay::Picker { sel, target: Target::SoundProfile, .. }), Some(at)) = (&mut self.overlay, at) {
+            *sel = Sel::on(at);
+        }
+    }
+
+    /// Saving profile `name` failed: said, and its sheet back with the name in it.
+    pub fn sound_profile_unsaved(&mut self, name: String) {
+        self.say(tr("Couldn’t save the sound profile."), true);
+        self.overlay = Some(Overlay::Input { title: tr("Save the sound as…").into(), text: name, secret: false, target: Target::SoundProfileName });
     }
 
     // ---- the mouse ----
@@ -7434,7 +8325,7 @@ impl App {
                         self.eq_step(d < 0);
                     }
                     Some(Hit::Row(l, _) | Hit::List(l)) => self.scroll(l, d),
-                    Some(Hit::Volume) => self.set_volume(nori_core::stage::wheel_volume(self.volume, -d as i32)),
+                    Some(Hit::Volume) => self.move_volume(-d as i32),
                     Some(Hit::Seek) => {
                         if let Some(song) = self.song.as_ref().filter(|s| s.duration > 0) {
                             self.sought(nori_core::stage::wheel_seek(self.now.position(at), -d as i32, song.duration as i64 * 1000), at);
@@ -7572,9 +8463,9 @@ impl App {
         };
         let r = nori_core::settings::EQ_RANGES.gain;
         self.cmds.push(Cmd::Sound(SoundToolCmd::AddBand(nori_core::dsp::band_freq_at(at), ((db * 2.0).round() / 2.0).clamp(r.min, r.max))));
-        // The new band's row: after the bands there are, where Balance is now.
+        // The new band's row: after the bands there are, where the pre-amp is now.
         let rows = crate::settings_view::eq_rows(&self.prefs);
-        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::Balance)) {
+        if let Some(at) = rows.iter().position(|r| matches!(r, crate::settings_view::EqRow::AutoPreamp)) {
             self.focus = Focus::Main;
             self.eq_sel.at = at;
         }
@@ -7586,7 +8477,11 @@ impl App {
             Place::Favorites => self.go(View::Favorites),
             Place::Downloads => self.go(View::Downloads),
             Place::History => self.go(View::History),
-            Place::Shuffle => self.cmds.push(Cmd::ShuffleLibrary { albums: self.view == View::Albums }),
+            Place::NewStation => {
+                self.overlay = Some(Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName })
+            }
+            Place::Shuffle if self.view == View::Albums => self.cmds.push(Cmd::ShuffleAlbums),
+            Place::Shuffle => self.cmds.push(Cmd::ShuffleSongs { starred: self.library.lists.songs_favorites, filter: self.library.lists.songs_kept() }),
         }
     }
 
@@ -7636,14 +8531,16 @@ impl App {
             Button::LoginGuest => self.connect(AfterAdding::Guest),
             Button::LoginPlugins => self.plugins_alone(Alone::Plugins),
             Button::WelcomeRestore => self.overlay = Some(crate::settings_view::backup_asked(true)),
+            Button::WelcomePair => self.setup_pair(),
+            Button::PairRole(role) => self.pair_role(role),
             Button::WelcomeContinue => self.welcome_on(WelcomeEvent::Continue),
             Button::SetupBack => self.setup_back(),
             Button::SetupSkip => self.setup_next(),
             Button::SetupContinue => self.setup_continue(),
-            Button::SetupStart => self.setup = None,
+            Button::SetupStart => self.setup_end(),
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
-            Button::CloseRepair => self.close_repair(),
+            Button::CloseNotice => self.close_notice(),
             Button::SongsView(v) => self.songs_view_pick(v),
         }
     }
@@ -7804,8 +8701,8 @@ const WORK_EVERY: Duration = Duration::from_secs(1);
 pub const FLASH: Duration = Duration::from_millis(230);
 
 /// The share sheet's item and choices: what it shares (its kind, source and id), named `title` over
-/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `busy` while the
-/// server makes the link.
+/// `line`; `lasts` the place of the choice in [`nori_core::share::ShareLasts::ALL`]; `in_nori` for a link
+/// that opens in nori; `busy` while the link is made.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareDraft {
     pub kind: nori_core::share::ShareKind,
@@ -7815,15 +8712,17 @@ pub struct ShareDraft {
     pub line: String,
     pub lasts: usize,
     pub downloads: bool,
+    pub in_nori: bool,
     pub busy: bool,
 }
 
 impl ShareDraft {
-    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default.
-    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String) -> ShareDraft {
+    /// A sheet on the `kind` `id` of `source`, set as the core sets a link by default; `in_nori` as the
+    /// sheet was last left (`StoredPrefs::share_in_nori`).
+    pub fn new(kind: nori_core::share::ShareKind, source: Option<String>, id: String, title: String, line: String, in_nori: bool) -> ShareDraft {
         use nori_core::share::ShareLasts;
         let lasts = ShareLasts::ALL.iter().position(|l| *l == ShareLasts::default()).unwrap_or(0);
-        ShareDraft { kind, source, id, title, line, lasts, downloads: false, busy: false }
+        ShareDraft { kind, source, id, title, line, lasts, downloads: false, in_nori, busy: false }
     }
 
     pub fn lasts(&self) -> nori_core::share::ShareLasts {

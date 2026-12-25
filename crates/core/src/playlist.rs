@@ -17,13 +17,8 @@ impl Core {
     /// The queue as it is now, in one look at the session and with no database: saved later on another
     /// thread ([`Core::queue_keep`]), it is this queue whatever the session holds by then.
     pub fn queue_now(&self) -> Arc<crate::queue::QueueTaken> {
-        let (ids, index, order, repeat, hands) = self.session.playlist(|p| {
-            let order = p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect());
-            (p.ids().to_vec(), p.current().unwrap_or(0) as u32, order, p.repeat(), (0..p.len()).map(|i| p.hand(i)).collect())
-        });
-        let songs = self.session.store(|s| ids.iter().map(|id| s.songs.get(id).filter(|_| !crate::queue::is_radio(&id.id)).map(|(song, _)| song.clone())).collect());
-        let now = crate::queue::Kept { ids, order, repeat, hands, origin: self.session.origin() };
-        Arc::new(crate::queue::QueueTaken { now, index, songs })
+        let stored = self.saved_queue.lock().as_ref().map(|s| s.at);
+        Arc::new(self.queue_taken(stored))
     }
 
     /// Saves `queue`, taken by [`Core::queue_now`], as this profile's queue for the next start, at
@@ -55,6 +50,9 @@ impl Client {
     /// queue started meanwhile, or the page could not be read.
     pub async fn queue_follow(&self) -> Option<crate::follow::Followed> {
         let follow = self.core.session.follows()?;
+        if let Some(list) = &follow.list {
+            return self.follow_list(&follow, list);
+        }
         let read = crate::cache_policy::Read::PlaylistById { id: follow.origin.id.clone() };
         let whole = match follow.origin.source.as_deref() {
             None => self.read_whole(read).await,
@@ -67,6 +65,22 @@ impl Client {
             Ok(page) => self.core.session.follow_landed(&follow, page.songs()),
             Err(_) => {
                 self.core.session.follow_dropped(&follow);
+                None
+            }
+        }
+    }
+}
+
+impl Client {
+    /// A shuffled queue of the songs list's first rows takes songs drawn from all of the list
+    /// ([`nori_queue::follow::SongList`]), so its shuffle isn't one of neighbors in the list's order.
+    fn follow_list(&self, follow: &crate::follow::Follow, list: &crate::follow::SongList) -> Option<crate::follow::Followed> {
+        let queued = self.core.session.snapshot().1.into_iter().collect();
+        match self.core.songs_drawn((&list.sort, list.reversed), list.starred_only, &list.filter, &queued, crate::actions::SHUFFLE_LIST, crate::autofill::seed_now()) {
+            Ok(songs) => self.core.session.follow_joined(follow, songs),
+            Err(e) => {
+                crate::alog::info(&format!("shuffle: the songs list could not be read: {e}"));
+                self.core.session.follow_dropped(follow);
                 None
             }
         }
@@ -233,6 +247,137 @@ pub(crate) mod tests {
         b.session.moved_to(1);
         b.playlist_save(700).unwrap();
         assert_eq!(restored(), (ids(&["b1", "b2"]), 1, 700));
+        // An edit of a queue another app's replaced meanwhile stores it whole, not the songs it brought alone.
+        a.session.register(vec![crate::Song { id: "a4".into(), ..Default::default() }]);
+        a.session.take(1, vec![ItemKey::own("a4")], vec![Hand::Next]);
+        a.playlist_save(900).unwrap();
+        assert_eq!(restored(), (ids(&["a1", "a2", "a3", "a4"]), 2, 900));
     }
 
+    /// An edit writes the songs it brought: a record changed behind the queue's back stays as it was put.
+    #[test]
+    fn an_edit_writes_only_the_songs_it_brought() {
+        let names = ["e0", "e1", "e2", "e3", "e4", "e5"];
+        let core = core(&names, 0);
+        core.session.register(names.iter().chain(&["new"]).map(|id| crate::Song { id: id.to_string(), title: "as queued".into(), ..Default::default() }).collect());
+        core.playlist_save(0).unwrap();
+        let shown = || core.read_queue().unwrap().songs.into_iter().map(|s| format!("{}{}", s.id, if s.title == "untouched" { "" } else { "*" })).collect::<Vec<_>>();
+        let touch = || core.db.lock().execute("UPDATE queue_songs SET song=json_set(song, '$.title', 'untouched')", []).unwrap();
+        assert_eq!(touch(), 6);
+        core.session.take(1, vec![ItemKey::own("new")], vec![Hand::Next]);
+        core.playlist_save(0).unwrap();
+        assert_eq!(shown(), ["e0", "new*", "e1", "e2", "e3", "e4", "e5"], "one put in");
+        assert_eq!(touch(), 7);
+        core.session.remove(3, 4);
+        core.playlist_save(0).unwrap();
+        assert_eq!((shown(), touch()), (["e0", "new", "e1", "e3", "e4", "e5"].map(String::from).to_vec(), 6), "one taken out, its record too");
+        core.session.move_range(1, 3, 6);
+        core.playlist_save(0).unwrap();
+        assert_eq!(shown(), ["e0", "e3", "e4", "e5", "new", "e1"], "two moved");
+        // A record read anew without a change is the same song's; a changed one is written.
+        core.session.register(["e3", "e4"].map(|id| crate::Song { id: id.into(), title: if id == "e3" { "as queued" } else { "renamed" }.into(), ..Default::default() }).to_vec());
+        core.session.records_changed();
+        core.session.remove(5, 6);
+        core.playlist_save(0).unwrap();
+        assert_eq!(shown(), ["e0", "e3", "e4*", "e5", "new"]);
+    }
+
+    /// So does the first save after a start, the queue put back or edited since.
+    #[test]
+    fn a_queue_put_back_is_not_written_anew() {
+        let dir = nori_testdir::TempDir::new("queue-put-back");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let start = || crate::Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        let touch = |core: &crate::Core, mark: &str| core.db.lock().execute("UPDATE queue_songs SET song=json_set(song, '$.path', ?1)", [mark]).unwrap();
+        let written = |core: &crate::Core, mark: &str| core.read_queue().unwrap().songs.into_iter().filter(|s| s.path.as_deref() != Some(mark)).map(|s| s.id).collect::<Vec<_>>();
+        let first = start();
+        let names = ["p0", "p1", "p2"].map(ItemKey::own);
+        first.session.register(names.iter().map(|k| crate::Song { id: k.id.clone(), title: "saved".into(), ..Default::default() }).collect());
+        first.session.set(names.to_vec(), Some(1), false, None);
+        first.playlist_save(0).unwrap();
+        for more in 0..2 {
+            let (mark, late) = (format!("start {more}"), format!("late{more}"));
+            let core = start();
+            let q = core.load_queue().unwrap();
+            assert_eq!(touch(&core, &mark), 3 + more);
+            core.session.set(q.songs.iter().map(crate::Keyed::key).collect(), Some(q.index), false, None);
+            core.playlist_save(10).unwrap();
+            assert_eq!(written(&core, &mark), Vec::<String>::new(), "put back as it was");
+            core.session.register(vec![crate::Song { id: late.clone(), ..Default::default() }]);
+            core.session.take(0, vec![ItemKey::own(&late)], vec![Hand::Next]);
+            core.playlist_save(20).unwrap();
+            assert_eq!(written(&core, &mark), [late]);
+        }
+    }
+
+    /// Whatever the edits, what is stored over what was is the queue, and no record is left behind.
+    #[test]
+    fn a_queue_edited_and_saved_again_and_again_reads_back_as_it_is() {
+        let ids: Vec<String> = (0..40).map(|i| format!("r{i}")).collect();
+        let core = core(&ids.iter().map(String::as_str).collect::<Vec<_>>(), 0);
+        core.session.register(ids.iter().map(|id| crate::Song { id: id.clone(), ..Default::default() }).collect());
+        let mut seed = 0x9e37_79b9u32;
+        let mut random = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % below.max(1)
+        };
+        for step in 0..400 {
+            let len = core.session.playlist(|p| p.len()) as u32;
+            let (at, many) = (random(len), 1 + random(4));
+            let mut song = || ItemKey::own(&ids[random(40) as usize]);
+            let (songs, few): (Vec<_>, Vec<_>) = ((0..step % 30).map(|_| song()).collect(), (0..many).map(|_| song()).collect());
+            match random(6) {
+                0 | 1 => drop(core.session.take(at, few, vec![Hand::Next; many as usize])),
+                2 => drop(core.session.remove(at, (at + many).min(len))),
+                3 => _ = core.session.move_range(at, (at + many).min(len), random(len)),
+                4 => drop(core.session.shuffle(random(2) == 0)),
+                _ => drop(core.session.set(songs, Some(0), false, None)),
+            }
+            core.playlist_save(step).unwrap();
+            let (songs, order, index) = core.session.playlist(|p| (p.ids().to_vec(), p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect::<Vec<_>>()), p.current().unwrap_or(0) as u32));
+            let q = core.load_queue().unwrap();
+            assert_eq!((q.songs.iter().map(crate::Keyed::key).collect::<Vec<_>>(), q.order, q.index, q.position_ms), (songs, order, index, step), "step {step}");
+            let kept: u32 = core.db.lock().query_row("SELECT count(*) FROM queue_songs", [], |r| r.get(0)).unwrap();
+            assert_eq!(kept as usize, q.songs.len(), "step {step}");
+        }
+    }
+
+    /// The queue a nori from before `queue_songs` saved, its songs in the list itself, is read, and stored
+    /// as this one does with the next save.
+    #[test]
+    fn a_queue_saved_with_its_songs_in_it_is_read() {
+        let core = core(&["o1", "o2"], 1);
+        nori_db::kv_put(&core.db.lock(), "queue", r#"{"songs":[{"id":"o1"},{"id":"o2"}],"index":0,"position":7,"queued":[1],"stamp":"x"}"#).unwrap();
+        nori_db::kv_put(&core.db.lock(), "queue_place", r#"{"index":1,"position":90,"stamp":"x"}"#).unwrap();
+        assert!(core.queue_saved().unwrap());
+        let read = || core.load_queue().map(|q| (q.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), q.index, q.position_ms, q.queued)).unwrap();
+        assert_eq!(read(), (vec!["o1".to_string(), "o2".into()], 1, 90, vec![1]));
+        core.playlist_save(95).unwrap();
+        assert_eq!(read(), (vec!["o1".to_string(), "o2".into()], 1, 95, vec![]));
+        assert!(!nori_db::kv_get(&core.db.lock(), "queue").unwrap().unwrap().contains("o1"), "no song is in the list");
+    }
+
+    /// Songs whose records are lost or no longer parse are left out and the others keep their places; a
+    /// list naming far more songs than there are is no queue. The next save stores the queue whole again.
+    #[test]
+    fn a_damaged_queue_keeps_the_songs_that_read() {
+        let core = core(&["d0", "d1", "d2", "d3", "d4"], 3);
+        core.session.register(["d0", "d1", "d2", "d3", "d4"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
+        core.playlist_save(50).unwrap();
+        let read = || core.load_queue().map(|q| (q.songs.into_iter().map(|s| s.id).collect::<Vec<_>>(), q.index)).unwrap();
+        let sql = |sql: &str| core.db.lock().execute(sql, []).unwrap();
+        sql("DELETE FROM queue_songs WHERE id=0");
+        sql("UPDATE queue_songs SET song='{\"id\":' WHERE id=2");
+        assert_eq!(read(), (vec!["d1".to_string(), "d3".into(), "d4".into()], 1), "d3 stays the song playing");
+        sql("UPDATE kv SET value=json_set(value, '$.rows', json('[[0,4000000000]]')) WHERE key='queue'");
+        assert_eq!(read(), (vec![], 0));
+        // The library cleared for another account: what was stored is gone, so nothing is stored over it.
+        nori_db::clear_library(&core.db.lock()).unwrap();
+        assert!(!core.queue_saved().unwrap());
+        core.session.remove(4, 5);
+        core.playlist_save(60).unwrap();
+        assert_eq!(read(), (["d0", "d1", "d2", "d3"].map(String::from).to_vec(), 3));
+    }
 }

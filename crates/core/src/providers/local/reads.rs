@@ -19,17 +19,17 @@ const FOLDER: &str = "dir:";
 /// What separates the folders of a path the scan kept: the platform's own.
 const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
-fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
+pub(super) fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
     let sql = format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Song as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?, "local songs")
 }
 
-fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
+pub(super) fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Album as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
 }
 
-fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
+pub(crate) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
     db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
 }
@@ -51,6 +51,11 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
                 (AlbumSort::Random, None) => albums(c, "ORDER BY random() LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::Starred, None) => albums(c, "AND starred=1 ORDER BY name_key LIMIT ?1 OFFSET ?2", params![size, offset])?,
                 (AlbumSort::ByGenre, None) => Vec::new(),
+                (AlbumSort::NewReleases, None) => albums(
+                    c,
+                    &format!("AND ({}) BETWEEN 1 AND ?3 ORDER BY ({}) DESC, coalesce(i.created, '') DESC, name_key LIMIT ?1 OFFSET ?2", items::ALBUM_RELEASED_DAY, items::ALBUM_RELEASED_DAY),
+                    params![size, offset, crate::cache_policy::today_number()],
+                )?,
                 (sort, None) => c.prepare_cached(&crate::browse::albums_sql("i.server=sid()", sort, false))?.query_map(params![offset, size], |r| items::album(r, 0)).and_then(|rows| db::decoded(rows, "local albums"))?,
             };
             Page::Albums { v }
@@ -68,8 +73,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         }
         Read::AlbumSongs { id } => Page::Songs { v: album_songs(c, &id)? },
         Read::ArtistById { id } => {
-            let Some(artist) = artists(c, "AND id=?1", [&id])?.pop() else { return Ok(None) };
-            let own = albums(c, "AND artist_id=?1 ORDER BY year, name_key", [&id])?;
+            let Some((artist, own)) = artist_albums(c, &id)? else { return Ok(None) };
             // Songs on others' albums: a compilation's, or as a guest. `artists` packs each as its id and
             // name after a record separator (30) and before a unit separator (31): match the whole id.
             let elsewhere = songs(
@@ -90,7 +94,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
             v.songs.truncate(s.max(0) as usize);
             v.albums.truncate(a.max(0) as usize);
             v.artists.truncate(r.max(0) as usize);
-            v.playlists = nori_library::search::matching_playlists(playlists(c)?, &query);
+            v.playlists = found_playlists(c, &query)?;
             Page::Found { v }
         }
         Read::SearchMore { query, kind, offset, count } => {
@@ -121,14 +125,7 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         Read::PlaylistList => Page::Playlists { v: playlists(c)? },
         Read::PlaylistById { id } | Read::PlaylistSongs { id } => {
             let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
-            let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
-            let mut listed = Vec::new();
-            let mut decoded = db::Undecodable::new("local playlist");
-            for key in &found.songs {
-                if let Some(song) = decoded.kept(st.query_row([key], |r| items::song(r, 0)).optional())?.flatten() {
-                    listed.push(song);
-                }
-            }
+            let (listed, _) = list_songs(c, &found, 0, usize::MAX)?;
             let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
             Page::PlaylistPage { v: PlaylistDetail::new(list, listed) }
         }
@@ -147,6 +144,17 @@ pub(crate) fn page(core: &Core, read: Read, folders: &[String]) -> Result<Option
         _ => return Ok(None),
     };
     Ok(Some(page))
+}
+
+/// Artist `id` and the albums of their own.
+fn artist_albums(c: &Connection, id: &str) -> rusqlite::Result<Option<(Artist, Vec<Album>)>> {
+    let Some(artist) = artists(c, "AND id=?1", [id])?.pop() else { return Ok(None) };
+    Ok(Some((artist, albums(c, "AND artist_id=?1 ORDER BY year, name_key", [id])?)))
+}
+
+/// Artist `id`'s page without their songs on others' albums, which only a look at every song finds.
+pub(crate) fn artist_releases(core: &Core, id: &str) -> Result<Option<ArtistDetail>> {
+    Ok(artist_albums(&core.db.lock(), id)?.map(|(artist, own)| ArtistDetail::new(artist, own, Vec::new())))
 }
 
 pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>> {
@@ -168,6 +176,35 @@ fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Resu
     db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
 }
 
+/// Offsets count entries in the saved list. Missing files are skipped, duplicates are kept.
+fn list_songs(c: &Connection, list: &List, offset: usize, limit: usize) -> Result<(Vec<Song>, Option<u32>)> {
+    let mut st = c.prepare_cached(&format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind=2 AND id=?1"))?;
+    let mut listed = Vec::new();
+    let mut decoded = db::Undecodable::new("local playlist");
+    for (index, key) in list.songs.iter().enumerate().skip(offset) {
+        if let Some(song) = decoded.kept(st.query_row([key], |r| items::song(r, 0)).optional())?.flatten() {
+            if listed.len() == limit { return Ok((listed, Some(index as u32))) }
+            listed.push(song);
+        }
+    }
+    Ok((listed, None))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn playlist_page(c: &Connection, id: String, after: Option<nori_remote::wire::CatalogCursor>, limit: usize)
+    -> Result<Option<(PlaylistDetail, Option<nori_remote::wire::CatalogCursor>)>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(found) = playlists::get(c, &id)? else { return Ok(None) };
+    // A rename, reorder or removal between pages must not silently splice two versions together.
+    let mut hash = DefaultHasher::new();
+    (&found.name, &found.songs).hash(&mut hash);
+    let revision = hash.finish();
+    if after.is_some_and(|p| p.revision != revision) { return Ok(None) }
+    let (listed, next) = list_songs(c, &found, after.map_or(0, |p| p.offset as usize), limit)?;
+    let list = summary(id, found, listed.iter().map(|s| (s.duration, s.cover_art.clone())));
+    Ok(Some((PlaylistDetail::new(list, listed), next.map(|offset| nori_remote::wire::CatalogCursor { revision, offset }))))
+}
+
 fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<String>)>) -> Playlist {
     let mut list = Playlist { id, name: found.name, ..Default::default() };
     let mut count = 0;
@@ -180,23 +217,80 @@ fn summary(id: String, found: List, tracks: impl Iterator<Item = (u32, Option<St
     list
 }
 
+/// The playlists whose name matches `query`, best first. Only theirs are summed up, which reads every song listed.
+fn found_playlists(c: &Connection, query: &str) -> Result<Vec<Playlist>> {
+    let found = nori_library::search::matching_by_name(playlists::all(c)?, query, |(_, list)| &list.name);
+    Ok(summarize_lists(c, found, None)?.0)
+}
+
 /// Search and the playlist picker need metadata only. Read it once per playlist in
 /// playlist order, including repeated tracks, without constructing every Song.
 pub(crate) fn playlists(c: &Connection) -> Result<Vec<Playlist>> {
-    let found = playlists::all(c)?;
+    Ok(summarize_lists(c, playlists::all(c)?, None)?.0)
+}
+
+/// For a paired reader return an opaque song-art id and a bit per selected song in each
+/// playlist. The picker needs neither all the tracks nor any path on the owner's device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PlaylistIndex {
+    pub lists: Vec<Playlist>,
+    pub held: Vec<Vec<u8>>,
+    pub next: Option<nori_remote::wire::CatalogCursor>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn playlist_index(c: &Connection, selected: &[i64], after: Option<nori_remote::wire::CatalogCursor>, limit: usize) -> Result<Option<PlaylistIndex>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut found = playlists::all(c)?;
+    let start = after.map_or(0, |p| p.offset as usize);
+    let mut next = None;
+    if after.is_some() || found.len() > limit {
+        let mut hash = DefaultHasher::new();
+        found.hash(&mut hash);
+        let revision = hash.finish();
+        if start > found.len() || after.is_some_and(|p| p.revision != revision) { return Ok(None) }
+        let end = start.saturating_add(limit);
+        if end < found.len() { next = Some(nori_remote::wire::CatalogCursor { revision, offset: end as u32 }); }
+        found.truncate(end);
+        found.drain(..start);
+    }
+    let (lists, held) = summarize_lists(c, found, Some(selected))?;
+    Ok(Some(PlaylistIndex { lists, held, next }))
+}
+
+fn summarize_lists(c: &Connection, found: Vec<(String, List)>, selected: Option<&[i64]>) -> Result<(Vec<Playlist>, Vec<Vec<u8>>)> {
     let mut out = Vec::with_capacity(found.len());
+    let mut held = Vec::new();
+    let positions: std::collections::HashMap<_, _> = selected.unwrap_or_default().iter().enumerate().map(|(i, &row)| (row, i)).collect();
     if !found.is_empty() {
         let mut st = c.prepare_cached(
-            "SELECT coalesce(i.duration,0), i.cover_art FROM json_each(?1) p CROSS JOIN items i
+            "SELECT coalesce(i.duration,0), i.cover_art, i.id FROM json_each(?1) p CROSS JOIN items i
              ON i.server=sid() AND i.kind=2 AND i.id=p.value ORDER BY p.key"
         )?;
         for (id, f) in found {
             let ids = serde_json::to_string(&f.songs).expect("song ids are strings");
-            let rows = st.query_map([ids], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut bits = vec![0u8; selected.unwrap_or_default().len().div_ceil(8)];
+            let mut have_cover = false;
+            let rows = st.query_map([ids], |r| {
+                let duration = r.get(0)?;
+                let cover = !have_cover && !matches!(r.get_ref(1)?, rusqlite::types::ValueRef::Null);
+                let art = if selected.is_some() && (cover || !positions.is_empty()) {
+                    let song = r.get_ref(2)?.as_str()?;
+                    if let Some(&i) = nori_local::group::song_row(song).and_then(|row| positions.get(&row)) {
+                        bits[i / 8] |= 1 << (i % 8);
+                    }
+                    cover.then(|| crate::providers::hosted::picture_id(ItemKind::Song, song))
+                } else if cover {
+                    r.get(1)?
+                } else { None };
+                have_cover |= cover;
+                Ok((duration, art))
+            })?;
             out.push(summary(id, f, db::decoded(rows, "local playlist")?.into_iter()));
+            if !bits.is_empty() { held.push(bits); }
         }
     }
-    Ok(out)
+    Ok((out, held))
 }
 
 /// The folder at `path`, its folders separated by `sep`, as a folder list shows it.
@@ -205,14 +299,13 @@ fn folder(path: &str, sep: char) -> Artist {
     Artist { id: format!("{FOLDER}{path}"), name: name.into(), ..Default::default() }
 }
 
+/// The library's music files: `local_paths` answers for their paths alone, no song's row read.
+const FILES: &str = "local_files WHERE server=sid() AND fingerprint IS NOT NULL AND gone IS NULL";
+
 /// The deepest folder every song is under; None without songs.
 fn common_folder(c: &Connection) -> rusqlite::Result<Option<String>> {
-    let (Some(first), Some(last)) = (
-        c.query_row("SELECT min(path) FROM items WHERE server=sid() AND kind=2", [], |r| r.get::<_, Option<String>>(0))?,
-        c.query_row("SELECT max(path) FROM items WHERE server=sid() AND kind=2", [], |r| r.get::<_, Option<String>>(0))?,
-    ) else {
-        return Ok(None);
-    };
+    let end = |order: &str| c.prepare_cached(&format!("SELECT path FROM {FILES} ORDER BY path {order} LIMIT 1"))?.query_row([], |r| r.get::<_, String>(0)).optional();
+    let (Some(first), Some(last)) = (end("ASC")?, end("DESC")?) else { return Ok(None) };
     let (a, b) = (Path::new(&first), Path::new(&last));
     let common: std::path::PathBuf = a.components().zip(b.components()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect();
     // A file's own path is no folder: one song's folder is its parent.
@@ -233,7 +326,7 @@ fn under(dir: &str, sep: char) -> (String, String) {
 /// before reading them. Also how many songs `dir` holds itself.
 fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<(Vec<Artist>, u32)> {
     let (from, to) = under(dir.trim_end_matches(sep), sep);
-    let paths: Vec<String> = db::decoded(c.prepare_cached("SELECT path FROM items WHERE server=sid() AND kind=2 AND path >= ?1 AND path < ?2")?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
+    let paths: Vec<String> = db::decoded(c.prepare_cached(&format!("SELECT path FROM {FILES} AND path >= ?1 AND path < ?2"))?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
     // Each folder in it: the folders in that one, and its own songs.
     let mut below: BTreeMap<&str, (BTreeSet<&str>, u32)> = BTreeMap::new();
     let mut own = 0;
@@ -259,7 +352,8 @@ fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory
     let (folders, _) = folders_in(c, dir, sep)?;
     let (from, to) = under(dir, sep);
     // SQLite counts a text's characters, not its bytes.
-    let mut own = songs(c, "AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0 ORDER BY disc_number, track, path", params![from, to, sep.to_string()])?;
+    let own = format!("AND id IN (SELECT 'local-'||rowid FROM {FILES} AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0)");
+    let mut own = songs(c, &own, params![from, to, sep.to_string()])?;
     own.sort_by(|a, b| (a.disc_number, a.track, &a.path).cmp(&(b.disc_number, b.track, &b.path)));
     Ok(Directory { id: format!("{FOLDER}{dir}"), name: folder(dir, sep).name, folders, songs: own })
 }
@@ -292,6 +386,17 @@ pub(super) fn path(core: &Core, id: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The rows a scan leaves of `songs`: their files, and the index.
+    fn scanned(songs: &[Song]) -> Connection {
+        let mut c = db::open("", "l").unwrap();
+        for s in songs {
+            let row = nori_local::group::song_row(&s.id).unwrap();
+            c.execute("INSERT INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?1, 'l', ?2, 1, 1, ?1, 1, '{}')", params![row, s.path]).unwrap();
+        }
+        db::index(&mut c, &[], &[], songs).unwrap();
+        c
+    }
+
     /// A folder's listing counts what each of its folders holds in the same pass over its paths: as many
     /// statements for a hundred folders as for one, where a read of each would be a hundred more.
     #[test]
@@ -299,10 +404,9 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static STATEMENTS: AtomicUsize = AtomicUsize::new(0);
         let statements = |folders: usize| {
-            let mut c = db::open("", "l").unwrap();
             let song = |n: usize, path: String| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(path), ..Song::default() };
             let songs: Vec<Song> = (0..folders).flat_map(|n| [song(2 * n, format!("/m/f{n}/a.flac")), song(2 * n + 1, format!("/m/f{n}/deep/b.flac"))]).collect();
-            db::index(&mut c, &[], &[], &songs).unwrap();
+            let c = scanned(&songs);
             STATEMENTS.store(0, Ordering::Relaxed);
             // nori-db builds rusqlite with its `trace` feature.
             c.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, Ordering::Relaxed)));
@@ -319,10 +423,9 @@ mod tests {
     #[test]
     fn a_folder_holds_its_folders_and_songs() {
         for (sep, dir) in [('/', "/music/日本"), ('\\', r"C:\Music\日本")] {
-            let mut c = db::open("", "l").unwrap();
             let at = |rest: &str| format!("{dir}{sep}{}", rest.replace('/', &sep.to_string()));
             let song = |n: u32, rest: &str| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(at(rest)), ..Song::default() };
-            db::index(&mut c, &[], &[], &[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]).unwrap();
+            let c = scanned(&[song(1, "own.flac"), song(2, "ab/deep.flac"), song(3, "ab/cd/deeper.flac")]);
             // Each folder with whether it holds folders in turn, so a tree marks only those as opening.
             let shown = |d: Directory| (d.name, d.folders.iter().map(|f| (f.name.clone(), f.holds_folders(), f.folder_items())).collect::<Vec<_>>(), d.songs.into_iter().map(|s| s.title).collect::<Vec<_>>());
             let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();

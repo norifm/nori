@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use nori_model::{Album, Artist, ArtistRef, Song};
+use nori_model::{Album, Artist, ArtistRef, ReleaseDate, Song};
 
 use crate::tags::Tags;
 use crate::Fnv;
@@ -36,6 +36,11 @@ pub struct Library {
 /// The song kept as row `row`.
 pub fn song_id(row: i64) -> String {
     format!("local-{row}")
+}
+
+/// The row of a local song, independent of the path on the device that owns it.
+pub fn song_row(id: &str) -> Option<i64> {
+    id.strip_prefix("local-")?.parse().ok()
 }
 
 fn album_id(key: &str) -> String {
@@ -143,20 +148,29 @@ fn album_name(e: &Entry) -> Cow<'_, str> {
     }
 }
 
-/// What tells `e`'s album from others: its album artist and name, else its folder and name.
-fn album_key(e: &Entry) -> String {
+/// What tells `e`'s album from others: its album artist and name, else its folder in `root` and name.
+fn album_key(e: &Entry, root: &str) -> String {
     match &e.tags.album_artist {
         Some(by) => format!("artist\u{1f}{}\u{1f}{}", by.to_lowercase(), album_name(e).to_lowercase()),
-        None => format!("folder\u{1f}{}\u{1f}{}", album_dir(&e.path).display(), album_name(e).to_lowercase()),
+        None => {
+            let dir = album_dir(&e.path);
+            format!("folder\u{1f}{}\u{1f}{}", dir.strip_prefix(root).unwrap_or(dir).display(), album_name(e).to_lowercase())
+        }
     }
 }
 
+/// The id of `e`'s album, its folder named within `root`.
+pub fn album_of(e: &Entry, root: &str) -> String {
+    album_id(&album_key(e, root))
+}
+
 /// The songs, albums and artists of `entries`, covers found among `pictures` (the scan's picture files),
-/// else in the files, else by `found` for an album's first file ([`crate::Files::album_art`]).
-pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Option<String>) -> Library {
+/// else in the files, else by `found` for an album's first file ([`crate::Files::album_art`]); `root` is
+/// the device's folder ([`crate::Files::root`]).
+pub fn group(entries: &[Entry], pictures: &[String], root: &str, found: &dyn Fn(&str) -> Option<String>) -> Library {
     let mut albums: BTreeMap<String, Vec<&Entry>> = BTreeMap::new();
     for e in entries {
-        albums.entry(album_key(e)).or_default().push(e);
+        albums.entry(album_key(e, root)).or_default().push(e);
     }
     let covers = FolderCovers::new(pictures);
     let mut lib = Library { songs: Vec::with_capacity(entries.len()), albums: Vec::with_capacity(albums.len()), artists: Vec::new() };
@@ -232,6 +246,11 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
         let genre = genres.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let grouping = groupings.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(g, _)| g.to_string());
         let year = songs.iter().filter_map(|e| e.tags.year).min().unwrap_or(0);
+        let earliest = |pick: fn(&Entry) -> Option<ReleaseDate>| {
+            songs.iter().copied().filter_map(pick).min_by_key(|d| (d.year, d.month.is_none(), d.day.is_none(), d.month, d.day))
+        };
+        let release_date = earliest(|e| e.tags.release_date);
+        let original_release_date = earliest(|e| e.tags.original_release_date);
         let mut seconds = 0;
         for e in &songs {
             let refs: Vec<ArtistRef> = e.tags.artists.iter().map(|a| credit(&mut artists, a)).collect();
@@ -261,6 +280,8 @@ pub fn group(entries: &[Entry], pictures: &[String], found: &dyn Fn(&str) -> Opt
                 song_count: songs.len() as u32,
                 duration: seconds,
                 year,
+                release_date,
+                original_release_date,
                 genre,
                 grouping,
                 moods,
@@ -380,6 +401,7 @@ mod tests {
                 entry(6, "/m/Loose/song.mp3", "Loose", &[], None, None, 1),
             ],
             &[],
+            "",
             &|_| None,
         );
         let mut got = albums(&lib);
@@ -406,13 +428,13 @@ mod tests {
 
     #[test]
     fn songs_are_their_rows_and_carry_their_album() {
-        let lib = group(&[entry(7, "/m/a/x.flac", "X", &["Ann", "Bo"], Some("A"), None, 4)], &[], &|_| None);
+        let lib = group(&[entry(7, "/m/a/x.flac", "X", &["Ann", "Bo"], Some("A"), None, 4)], &[], "", &|_| None);
         let s = &lib.songs[0];
         assert_eq!((s.id.as_str(), s.artist.as_str(), s.album.as_str(), s.track, s.suffix.as_str(), s.duration, s.bit_rate), ("local-7", "Ann, Bo", "A", 4, "flac", 60, 64));
         assert_eq!(s.album_id.as_deref(), Some(lib.albums[0].id.as_str()));
         assert_eq!(s.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Ann", "Bo"]);
         assert_eq!(s.artist_id.as_deref(), Some(s.artists[0].id.as_str()));
-        assert_eq!(group(&[entry(7, "/m/a/x.flac", "Y", &["ann"], Some("A"), None, 4)], &[], &|_| None).songs[0].artist_id, s.artist_id, "an artist is its name, case aside");
+        assert_eq!(group(&[entry(7, "/m/a/x.flac", "Y", &["ann"], Some("A"), None, 4)], &[], "", &|_| None).songs[0].artist_id, s.artist_id, "an artist is its name, case aside");
     }
 
     #[test]
@@ -420,15 +442,15 @@ mod tests {
         let mut held = entry(1, "/m/a/01.flac", "One", &["Ann"], Some("A"), None, 1);
         held.tags.picture = true;
         let plain = entry(2, "/m/a/02.flac", "Two", &["Ann"], Some("A"), None, 2);
-        let lib = group(&[held.clone(), plain.clone()], &["/m/a/Folder.JPG".into(), "/m/a/back.jpg".into(), "/m/b/cover.jpg".into()], &|_| None);
+        let lib = group(&[held.clone(), plain.clone()], &["/m/a/Folder.JPG".into(), "/m/a/back.jpg".into(), "/m/b/cover.jpg".into()], "", &|_| None);
         assert_eq!(lib.albums[0].cover_art.as_deref(), Some("/m/a/Folder.JPG"));
         assert!(lib.songs.iter().all(|s| s.cover_art.as_deref() == Some("/m/a/Folder.JPG")), "a folder's picture is every song's");
-        let lib = group(&[plain.clone(), held], &[], &|_| None);
+        let lib = group(&[plain.clone(), held], &[], "", &|_| None);
         assert_eq!(lib.albums[0].cover_art.as_deref(), Some("/m/a/01.flac"), "the picture a song holds");
         assert_eq!(lib.songs.iter().map(|s| s.cover_art.as_deref()).collect::<Vec<_>>(), [Some("/m/a/01.flac"), Some("/m/a/01.flac")]);
         assert_eq!(lib.artists[0].cover_art.as_deref(), Some("/m/a/01.flac"));
-        assert_eq!(group(std::slice::from_ref(&plain), &[], &|_| None).albums[0].cover_art, None);
-        let found = group(&[plain], &[], &|music| Some(format!("{music}.art")));
+        assert_eq!(group(std::slice::from_ref(&plain), &[], "", &|_| None).albums[0].cover_art, None);
+        let found = group(&[plain], &[], "", &|music| Some(format!("{music}.art")));
         assert_eq!((found.albums[0].cover_art.as_deref(), found.songs[0].cover_art.as_deref()), (Some("/m/a/02.flac.art"), Some("/m/a/02.flac.art")), "the platform's, where there is none");
         assert_eq!(folder_cover(Path::new("/m/c"), &["/m/c/scan.png".into()]).map(String::as_str), Some("/m/c/scan.png"), "a folder's only picture");
         assert_eq!(folder_cover(Path::new("/m/c"), &["/m/c/a.png".into(), "/m/c/b.png".into()]), None);
@@ -477,6 +499,7 @@ mod tests {
                 entry(2, "/m/dir2/CD 2/02.flac", "Two", &["Ann"], Some("Split"), Some("Ann"), 2),
             ],
             &["/m/dir1/a.jpg".into(), "/m/dir1/b.jpg".into(), "/m/dir2/folder.jpg".into()],
+            "",
             &|_| None,
         );
         assert_eq!(lib.albums[0].cover_art.as_deref(), Some("/m/dir2/folder.jpg"));
@@ -517,6 +540,7 @@ mod tests {
                 "/m/bo/own/front.png".into(),
                 "/m/comp_02_cov/folder.jpg".into(),
             ],
+            "",
             &|_| None,
         );
 
@@ -599,7 +623,7 @@ mod tests {
         }
 
         let start = std::time::Instant::now();
-        let lib = group(&entries, &pictures, &|_| None);
+        let lib = group(&entries, &pictures, "", &|_| None);
         let elapsed = start.elapsed();
         let covered_artists = lib.artists.iter().filter(|a| a.cover_art.is_some()).count();
         eprintln!(

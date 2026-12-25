@@ -14,7 +14,7 @@ might need.
 
 ## Start from nori-host
 
-Desktop, terminal and iPod all use `Session` in `crates/host/src/session.rs`.
+Desktop, terminal and iPhone all use `Session` in `crates/host/src/session.rs`.
 The web worker calls `Session::open_driven` to drive the engine from its event loop.
 Android calls the core and engine directly from Kotlin.
 
@@ -26,7 +26,7 @@ Pass the platform resources to `Session::open` in an `Open` value.
 - Register mDNS and media controls where available.
 - List supported [profile types](providers.md) in `Kinds`.
 
-Set `memory_mb` to the client’s memory budget. Desktop uses 256, iPod 96 and web 128.
+Set `memory_mb` to the client’s memory budget. Desktop uses 256, iPhone 192 and web 128.
 `nori_player::transport::load_control` reserves a quarter for buffered audio, with a
 minimum of 16 MB and a maximum of 48 MB.
 
@@ -39,6 +39,8 @@ A LAN guest can use the host's provider without installing a plugin locally.
 For the first frame of Home, read the cached data with `Client::home_kept`. Refresh sections
 individually with `Client::read_refreshed`. See `crates/host/src/pages.rs`. The player and
 system media controls share `Now`, `QueueShown` and `Playback` from `crates/host/src/player.rs`.
+
+Pass the client’s `Syncing` to `Open::sync` for paired remote control and jams. See [Sync](sync.md).
 
 The session can deliver `Said` events on any thread. Dispatch UI updates to the platform's
 UI thread. After `Said::Working`, read `progress` once per second until it returns `None`.
@@ -53,13 +55,20 @@ When switching profiles, pass the next profile to `close_for`.
 ### The desktop feature
 
 The default `desktop` feature of `nori-host` supplies the services shared by the desktop and
-terminal apps. Disable it for iPod and web.
+terminal apps. Disable it for iPhone and web.
 
 - Use `nori-output-cpal` for audio and `nori-http` for HTTP.
 - `nori-mpris` integrates with MPRIS on Linux, Now Playing on macOS and system media
   controls on Windows. The desktop feature also provides mDNS, the plugin host and
-  Bluetooth on supported platforms.
+  Bluetooth and USB on supported platforms.
 - `nori_host::desktop::Root` manages sign-in, profile removal, plugin installation and backups.
+
+### A device's own equalizer
+
+Make the controller once with `Plugins::onboard_eq` and call `OnboardEq::route` each time the output changes.
+Draw the `OnboardView` it hands your listener at the top of the equalizer. Hide nori's own editor while
+`on_device` is set. Call `refresh` as the equalizer opens. Ask the listener to confirm before `save`.
+nori's own equalizer needs nothing from the client: it leaves the engine's settings with the plugins' layer.
 
 ### Data folders and single instances
 
@@ -130,8 +139,8 @@ the client offers cookie paste and keeps the original sign-in URL available to c
 Render `form_fields(info, platform, profile, adding)` in order. It reads
 `ProviderInfo::fields` and omits fields the user doesn't need.
 
-- Hide Wi-Fi only on `Platform::Computer` and `Platform::Ipod`. Desktop and terminal treat
-  every network as unmetered. The iPod has only Wi-Fi.
+- Hide Wi-Fi only on `Platform::Computer`. Desktop and terminal treat
+  every network as unmetered.
 - Hide the user and password while an API key is present.
 - Hide the name when editing an existing profile. Use the profile menu to rename it.
 
@@ -218,7 +227,7 @@ Offer the alternative sign-in method if the window can't open. On Linux, `NoWind
 means GIO couldn't load TLS. Check `glib-networking` and `GIO_MODULE_DIR`.
 
 Use the active profile's transport even outside a session, including for jam joins
-(`Root::http` or iPod's `Client::transport`) and early plugin requests.
+(`Root::http` or iPhone's `Client::transport`) and early plugin requests.
 
 Raw plugin sockets, cast connections, the LAN server and mDNS bypass the proxy.
 HTTP requests from plugins, remote control polls, provider streams and animated covers use the
@@ -284,6 +293,9 @@ Without the host, request `Settings::checkpoint` on background entry, as Android
 
 Give `nori_engine::Store` a directory for downloads and the stream cache. The core applies
 `cache_mb` and decides which cached tracks to evict. The web client sets `keeps_music: false`.
+Offline mode and the offline bridge also play songs that are whole in the stream cache. The host does this
+for its `Store`. A client with its own cache implements `StreamCache`, passes it to
+`Core::stream_cache_opened` and calls `Core::stream_cached` for each song that becomes whole.
 
 Use `Core::download_name` for filenames. It combines the song ID with the owning profile ID,
 so groups see the same file as their members. Preserve legacy filenames from before 1.3.
@@ -293,7 +305,7 @@ Media3 cache, use `Core::download_names_unsettled` and `Core::download_names_set
 ### Media controls
 
 The media controls are `nori-mpris` on Linux, macOS and Windows, the media session on Android, and
-`MPRemoteCommandCenter` with `MPNowPlayingInfoCenter` on the iPod. Media keys go to
+`MPRemoteCommandCenter` with `MPNowPlayingInfoCenter` on iPhone. Media keys go to
 `Handle::media_key`, and a toggle or a skip goes to the core's `media_button`, where a plugin can
 decide.
 
@@ -313,7 +325,7 @@ pause, skip tracks and quit.
 Changing the language rebuilds the menu. On Linux, turning the icon off closes its session bus
 connection, which removes the icon.
 
-When another device plays, hide the local session from MPRIS, Now Playing and the iPod
+When another device plays, hide the local session from MPRIS, Now Playing and the iPhone
 lock screen (`Playback::shown_to_system`). Otherwise a Bluetooth headset connected to both
 devices may send play or pause to the wrong one.
 
@@ -335,11 +347,11 @@ Forward platform events to the shared engine and core.
 - **Going to the background.** Save the queue (`QueueMoment::Closing`).
 - **A long pause.** The engine releases the output and sends `Event::LongPause`. Playback
   reopens the output. Keep the media session and notification until the user closes them.
-  If the app is in the background, `Remote` stops polling the relay but keeps the LAN listener
+  If the app is in the background, `Remote` stops polling a LAN jam host but keeps the LAN listener
   open. Polling resumes when playback starts or the app returns to the foreground. The client
   reports those changes through `played` and `sight`.
 
-A feature only one platform can have, such as Android Auto, widgets or the iPod's lock screen, may live
+A feature only one platform can have, such as Android Auto, widgets or the iPhone's Live Activity, may live
 wholly in its client. What it shows still comes from the core.
 
 ### Covers
@@ -392,7 +404,7 @@ such as `PlaybackError`, `SongAction` and `ReleaseKind` to [translated labels](t
   `SettingChange`. `Session::setting` handles both steps on `nori-host`.
 - **Backups** — The client picks a file and prompts for a password. Save the encrypted bytes
   from `backup_make`. Apply the `SettingChange` from `backup_restore`. These APIs require the
-  core's `plugins` feature, unavailable on iPod and web.
+  core's `plugins` feature, unavailable on web.
 - **Loading** — Show a cached page immediately. Otherwise wait `Stage::quick_load_ms` before
   drawing `sketch` placeholders in `SKETCH`. With Full motion, animate `SKETCH_SHEEN` every
   `sheen_ms` and fade in the result over `fade_ms`. Reduced and E-ink modes replace static
@@ -423,13 +435,13 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | A list read a page at a time | `paged::Paged` | The same |
 | An artist page's about part, read after the page | `Read::ArtistAbout`, then `pages::ArtistAbout::of` | `PageAsk::ArtistAbout` |
 | An artist page's top songs | `library::artist_top_songs` | Android only |
-| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown` | `search_typed`, `search_server` |
+| A keystroke in search | `SearchSession`, whose `SearchView` holds a `SearchShown` | `search_typed` (`search_typed_soon` on the thread that draws), `search_server` |
 | A search sent (Enter) or a result of it used | `Core::search_remember_recent` | `Handle::search_used` |
 | What an empty search offers | `Core::genre_tiles(search_genres_shown())`, `Core::browse_decades`; a decade's songs, `Core::decade_songs` | `PageAsk::Browse`, `PageAsk::Decades`, `PageAsk::Decade` |
 | Search results | `SearchView::layout`, `kinds` and `kind`. A section with `more` opens the full list for that kind. | `search_pick` |
 | Cloud results in search | Keep the cloud icon. When `library_only` is true, gray out cloud results and disable their actions. | `search_library_only` |
 | Home's queue offer | `Client::queue_offer_kept` at once, then `Client::queue_offer`, kept by `offer::Offered` | `Handle::queue_offer_kept`, `Handle::queue_offer` |
-| Offline mode | Keep the switch below the profile actions, including when off. The terminal uses Devices. The iPod also offers a Devices shortcut while `Client::offline_mode_offered`. While `Client::offline_mode` is on, `home_kept` and `home_row_downloaded` read only the downloads, so skip the server refresh and the mixes, and show **Turn off** under Home's title | `Handle::read_home`, `PageAsk::HomeRow` |
+| Offline mode | Keep the switch below the profile actions, including when off. The terminal uses Devices. While `Client::offline_mode` is on, `home_kept` and `home_row_downloaded` read only the downloads and the songs whole in the stream cache, so skip the server refresh and the mixes, and show **Turn off** under Home's title | `Handle::read_home`, `PageAsk::HomeRow` |
 | Lyrics for the song heard | `Client::lyrics_for`, `lyrics_follow::LyricsHeard` | `Handle::lyrics_heard`, `Said::Lyrics` |
 | Adding a profile, signing in | `providers::flow`: `AddFlow`, `SignInFlow` | `Account::signed_in` |
 | The first run | `providers::flow::WelcomeFlow`, then `setup::setup_steps`, `setup_answers`, `setup_settings` and `setup_covers` | The client |
@@ -445,7 +457,7 @@ request. Retry a failed page on the next request so the list doesn't end prematu
 
 `SearchSession::ask_each` searches sources and playlists together. Show local matches on each
 keystroke, query the server after typing pauses and cancel superseded requests. Replace partial
-results with the complete result in profile order. Use the core's layout for **All** and the
+results with the complete result in profile order. Until a new query has an answer, keep showing the last one. Use the core's layout for **All** and the
 individual filters. A new query starts on **All**.
 
 Record a recent search only on submission or when the user opens or plays a result. Playing
@@ -497,10 +509,10 @@ Compare the platform implementations before choosing a backend.
 | Android | The core and `nori-engine`, from Kotlin | AudioTrack, MediaCodec, offload, bit-perfect USB | OkHttp through media3 | media3 session, Android Auto, widget | Bitmaps (`CoverPixels`) |
 | The terminal app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing | RGBA, through ratatui-image |
 | The desktop app | `nori-host` | cpal | `nori-http` | MPRIS, macOS Now Playing, Windows SMTC | RGBA, in Slint |
-| The iPod app | `nori-host`, behind a C ABI | AURemoteIO | `nori-http` | `MPRemoteCommandCenter` | RGBA, into `CGImage` |
+| The iPhone app | `nori-host`, behind a C ABI | AURemoteIO | `nori-http` | `MPRemoteCommandCenter` | RGBA, into `CGImage` |
 | The web client | `nori-host`, its engine driven by a worker | AudioWorklet, WebCodecs | `fetch` | The Media Session API | The browser, from addresses |
 
-[iPod internals](ipod-internals.md) describes the iPod app.
+[The iPhone client](iphone.md) describes the iPhone app, including plugins, widgets and its Live Activity.
 
 ### Android around the engine
 
@@ -533,7 +545,7 @@ Pass a response or page per call. Keep per-frame and per-buffer operations on th
 |---|---|
 | Rust | Depend on `nori-core` with `default-features = false`. Enable `plugins` for plugin providers. |
 | Android | Generate Kotlin bindings with UniFFI. Use direct JNI methods for per-frame, per-buffer and per-row operations. |
-| iPod | Declare the C ABI in `ios/Sources/nori_ios.h`. Use JSON for page data and a render callback for audio. |
+| iPhone | Declare the C ABI in `iphone/App/nori_ios.h` and `nori_iphone.h`. Use JSON for page data and a render callback for audio. |
 | Web | Export functions through wasm-bindgen and return JSON for page data. |
 
 ### Android bindings
@@ -580,4 +592,4 @@ use the same inputs to verify both implementations.
 
 1. When the Kotlin code changes, copy the updated functions to `crates/core/testdata/twins/CoreTwins.kt`.
 2. Run `tools/twins.sh` to generate `core_twins.tsv` on the JVM.
-3. Run `cargo test -j4 -p nori-core --test core twins::`. The Rust output must match every row.
+3. Run `cargo test -p nori-core --test core twins::`. The Rust output must match every row.

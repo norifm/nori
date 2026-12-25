@@ -27,14 +27,14 @@ runs:
           echo EOF
         } >> "$GITHUB_ENV"
     - id: compiled
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ${{ env.NORI_CARGO_CACHE_PATHS }}
         key: ${{ env.NORI_CARGO_CACHE_KEY }}
         restore-keys: ${{ steps.key.outputs.prefix }}-
     # An existing combined archive can seed the split caches on the first run.
     - if: "!steps.compiled.outputs.cache-matched-key"
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           target
@@ -53,7 +53,7 @@ runs:
     # Workspace Clippy resolves all targets. Other jobs fetch any additional crates they need.
     - if: runner.os == 'Linux'
       id: registry
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           ~/.cargo/registry/index
@@ -75,5 +75,13 @@ runs:
           bash "$TOOLS/ci-target.sh" restore
         fi
         "$python" "$TOOLS/ci-mtime.py" restore "$HOME/.cache/nori-ci-mtimes/state.json"
+        # Windows does not record reads by default, and the sweep needs them.
+        if [[ $RUNNER_OS == Windows ]]; then fsutil behavior set disablelastaccess 0 || true; fi
+        "$python" "$TOOLS/ci-sweep.py" mark
         # A fingerprint newer than this was written by this job's build.
-        echo "NORI_CARGO_CACHE_RESTORED=$(date +%s)" >> "$GITHUB_ENV"
+        touch "$RUNNER_TEMP/nori-cargo-restored"
+        # Checks the generated desktop interface on every core. Cargo does not rebuild for another wrapper.
+        # Windows cannot run a shell script as one.
+        if [[ $RUNNER_OS != Windows ]]; then
+          echo "RUSTC_WRAPPER=$(cd "$TOOLS" && pwd)/sccache.sh" >> "$GITHUB_ENV"
+        fi

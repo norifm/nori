@@ -31,7 +31,8 @@ def build(stage, artifact):
     backdrop = stage.parent / "background.png"
     background(backdrop)
     dmgbuild.build_dmg(str(artifact), "nori", settings={
-        "format": "UDZO",
+        # LZMA, which macOS 10.15 and later open: a third smaller than zlib.
+        "format": "ULMO",
         "files": [str(stage / "nori.app")],
         "symlinks": {"Applications": "/Applications"},
         "icon": str(stage / "nori.app/Contents/Resources/nori.icns"),

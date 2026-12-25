@@ -560,13 +560,24 @@ impl VocalCurve {
 
     /// None for another version or a malformed blob.
     pub fn decode(b: &[u8]) -> Option<Self> {
+        let (fps, t0) = Self::header(b)?;
+        let (level, loudness) = b[HEADER..].split_at((b.len() - HEADER) / 2);
+        Some(VocalCurve { fps, t0, level: level.to_vec(), loudness: loudness.to_vec() })
+    }
+
+    /// Whether [`VocalCurve::decode`] reads `b`, without copying it.
+    pub fn reads(b: &[u8]) -> bool {
+        Self::header(b).is_some()
+    }
+
+    /// The frame rate and start of a curve this version reads.
+    fn header(b: &[u8]) -> Option<(f32, f32)> {
         if b.len() < HEADER || b[0] != CURVE_VERSION || !(b.len() - HEADER).is_multiple_of(2) {
             return None;
         }
         let fps = f32::from_le_bytes(b[1..5].try_into().ok()?);
         let t0 = f32::from_le_bytes(b[5..9].try_into().ok()?);
-        let (level, loudness) = b[HEADER..].split_at((b.len() - HEADER) / 2);
-        (fps.is_finite() && fps > 0.0 && t0.is_finite()).then(|| VocalCurve { fps, t0, level: level.to_vec(), loudness: loudness.to_vec() })
+        (fps.is_finite() && fps > 0.0 && t0.is_finite()).then_some((fps, t0))
     }
 }
 

@@ -1,7 +1,6 @@
 package dev.nori.music.app.ui
 
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -51,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -59,6 +59,7 @@ import dev.nori.music.app.vm.AlbumsViewModel
 import dev.nori.music.app.vm.ArtistsViewModel
 import dev.nori.music.app.vm.DecadesViewModel
 import dev.nori.music.app.vm.FolderViewModel
+import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.library.FolderSort
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.app.vm.FoldersViewModel
@@ -82,13 +83,15 @@ import androidx.compose.ui.unit.Dp
 import dev.nori.music.app.vm.SongSort
 import dev.nori.music.app.vm.SongsViewModel
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import dev.nori.music.app.vm.GenresViewModel
 import dev.nori.music.app.vm.Load
 import dev.nori.music.app.vm.PlaylistsViewModel
 import dev.nori.music.app.vm.RadioViewModel
+import dev.nori.music.playback.RADIO_PREFIX
 import dev.nori.music.app.vm.StarredViewModel
+import dev.nori.music.data.key
 
 /** The gap between the library's stacked parts: the strip of sections, the bar of a list, the list. */
 private val LIST_GAP = 10.dp
@@ -109,8 +112,11 @@ private fun filterChips(f: LibraryFilter, favorites: Boolean, say: Say): List<Pa
 /** The places in [all] of the rows whose [words] [find] keeps (the core's `TextIndex`), all of them while it is empty. */
 @Composable
 private fun <T> found(all: List<T>, find: String, words: (T) -> List<String>): List<T> {
+    // Only once something is typed: a list read in pages is another list with each page, and its text would
+    // go over to the core again for every one of them.
+    if (find.isBlank()) return all
     val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map(words)) }
-    return remember(index, find) { if (find.isBlank()) all else index.view(find).rows.map { all[it.toInt()] } }
+    return remember(index, find) { index.view(find).rows.map { all[it.toInt()] } }
 }
 
 /**
@@ -227,8 +233,9 @@ internal fun OrderBar(orders: List<String>, chosen: Int, direction: SortDirectio
 @Composable
 private fun OrderPill(orders: List<String>, chosen: Int, direction: SortDirection, onOrder: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val sorted = say.sortByOrder(orders[chosen])
     Box {
-        BarPill(true, { open = true }, Modifier.semantics { contentDescription = say.sortByOrder(orders[chosen]) }) {
+        BarPill(true, { open = true }, Modifier.semantics { contentDescription = sorted }) {
             Text(orders[chosen], style = BAR_TEXT)
             when (direction) {
                 SortDirection.ASCENDING -> Icon(Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
@@ -387,12 +394,19 @@ private val BarInset = 8.dp
 @Composable
 private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        Surface(
-            onClick = onClick, shape = PillShape, modifier = modifier,
-            color = Color.Transparent,
-            contentColor = if (raised) scheme.onSurface else scheme.onSurfaceVariant,
-        ) { Row(Modifier.height(34.dp).padding(horizontal = BarInset), verticalAlignment = Alignment.CenterVertically, content = content) }
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    CompositionLocalProvider(LocalContentColor provides if (raised) scheme.onSurface else scheme.onSurfaceVariant) {
+        Row(
+            modifier
+                .remoteRing(PillShape)
+                .clip(PillShape)
+                .focusShown(press, scheme.onSurface)
+                .clickable(interactionSource = press, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+                .height(34.dp)
+                .padding(horizontal = BarInset),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
     }
 }
 
@@ -425,6 +439,16 @@ private fun AlbumBar(vm: AlbumsViewModel, shuffle: (() -> Unit)?, find: String, 
     )
 }
 
+@Composable
+internal fun LibraryWaiting(wait: LibraryWait) {
+    if (wait == LibraryWait.HOST) return EmptyNote(say.jamWaitingToJoin, icon = Iconoir.Community)
+    val nav = LocalNav.current
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        EmptyNote(say.waitingForFiles, icon = Iconoir.Computer)
+        TextAction(say.pairedDevices, { nav.settingsGroup(dev.nori.music.app.vm.YOUR_DEVICES) })
+    }
+}
+
 /** Library shortcuts sit beside the title. Only the selected tab loads its content. */
 @Composable
 fun LibraryScreen(actions: ActionsViewModel) {
@@ -433,11 +457,16 @@ fun LibraryScreen(actions: ActionsViewModel) {
     val tabs = remember(sections) { sections.filter { it.onLibraryPage() } }
     val nav = LocalNav.current
     val shown = nav.libraryTab?.takeIf { it in tabs } ?: tabs.firstOrNull()
+    val waits by actions.libraryWaits.collectAsStateWithLifecycle()
     Column {
         LargeTitle(say.library) {
             for (place in listOf(LibrarySection.FAVOURITES, LibrarySection.DOWNLOADS, LibrarySection.HISTORY)) {
                 if (place in rules.sections) GlyphButton(sectionIcon(place), say.librarySection(place), iconSize = 21.dp) { nav.librarySection(place) }
             }
+        }
+        waits?.let {
+            LibraryWaiting(it)
+            return@Column
         }
         SectionStrip(tabs.map(say::librarySection), tabs.indexOf(shown), Modifier.bleedsToEdges().padding(top = 4.dp)) {
             nav.libraryTab = tabs[it]
@@ -456,12 +485,12 @@ fun LibraryScreen(actions: ActionsViewModel) {
                         LibrarySection.ALL -> All(actions, { nav.libraryTab = it })
                         LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
                         LibrarySection.ARTISTS -> Artists()
-                        LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
+                        LibrarySection.SONGS -> SongsScreen(actions, shuffles = true)
                         LibrarySection.PLAYLISTS -> Playlists(actions)
                         LibrarySection.GENRES -> Genres()
                         LibrarySection.DECADES -> Decades()
                         LibrarySection.FOLDERS -> Folders()
-                        LibrarySection.RADIO -> Radio()
+                        LibrarySection.RADIO -> Radio(actions)
                         else -> Unit
                     }
                 }
@@ -621,18 +650,23 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
     val nav = LocalNav.current
     Column {
         LargeTitle(say.librarySection(section))
+        val waits by actions.libraryWaits.collectAsStateWithLifecycle()
+        waits?.let {
+            LibraryWaiting(it)
+            return@Column
+        }
         when (section) {
             LibrarySection.ALL -> All(actions, nav::librarySection)
             LibrarySection.ALBUMS -> Albums(viewModel()) { actions.shuffleAlbums() }
             LibrarySection.ARTISTS -> Artists()
-            LibrarySection.SONGS -> SongsScreen(actions, { actions.shuffleAll() })
+            LibrarySection.SONGS -> SongsScreen(actions, shuffles = true)
             LibrarySection.PLAYLISTS -> Playlists(actions)
             LibrarySection.SMART -> SmartList()
             LibrarySection.HISTORY -> HistoryList(actions)
             LibrarySection.FAVOURITES -> Favourites(actions)
             LibrarySection.GENRES -> Genres()
             LibrarySection.DECADES -> Decades()
-            LibrarySection.RADIO -> Radio()
+            LibrarySection.RADIO -> Radio(actions)
             LibrarySection.FOLDERS -> Folders()
             LibrarySection.DOWNLOADS -> Unit
         }
@@ -648,23 +682,26 @@ internal fun Albums(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
     val favorites by vm.favorites.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val filtered = !libraryFilterEmpty(filter)
-    var find by rememberSaveable { mutableStateOf("") }
+    val find by vm.find.collectAsStateWithLifecycle()
+    val foundFor by vm.foundFor.collectAsStateWithLifecycle()
     val shown = found(albums, find) { listOf(it.name, it.artist) }
+    val failed by vm.failed.collectAsStateWithLifecycle()
     Column {
         // With no albums the bar stays only for the filter that emptied the grid, so it can be turned off.
-        if (!none || favorites || filtered) AlbumBar(vm, shuffle, find) { find = it }
-        if (none) return@Column if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(if (favorites) Note.NO_FAVOURITE_ALBUMS else Note.NO_ALBUMS)
+        if (!none || favorites || filtered || find.isNotBlank() || foundFor.isNotBlank()) AlbumBar(vm, shuffle, find, vm::setFind)
+        if (none) return@Column if (filtered || foundFor.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(if (favorites) Note.NO_FAVOURITE_ALBUMS else Note.NO_ALBUMS)
         // Until the first page is read, the grid's places.
-        LoadBox(if (albums.isEmpty()) Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, sort, find) }
+        LoadBox(if (albums.isEmpty()) failed ?: Load.Loading else Load.Ready(Unit), sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ALBUMS) }) { AlbumGrid(vm, shown, albums.size, sort, find) }
     }
 }
 
+/** [albums]: those Find keeps of the [read] so far. */
 @Composable
-private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, sort: dev.nori.music.ffi.library.AlbumSort, find: String) {
+private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model.Album>, read: Int, sort: dev.nori.music.ffi.library.AlbumSort, find: String) {
     val nav = LocalNav.current
     Column {
         if (sort == dev.nori.music.ffi.library.AlbumSort.ARTIST_ROWS) {
-            ArtistRows(vm, find)
+            ArtistRows(vm, read, find)
             return@Column
         }
         // Ask for the covers just past the fold while the ones on screen are still arriving. The first row
@@ -672,14 +709,15 @@ private fun AlbumGrid(vm: AlbumsViewModel, albums: List<dev.nori.music.ffi.model
         // every row scrolled.
         val list = rememberLazyGridState()
         val context = androidx.compose.ui.platform.LocalContext.current
-        androidx.compose.runtime.LaunchedEffect(list, albums) {
+        LaunchedEffect(list, albums) {
             androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex }.collect { first ->
                 val from = minOf(first + 6, albums.size)
                 prefetchCovers(context, albums.subList(from, minOf(from + 12, albums.size)).map { vm.cover(it.coverArt, CoverSize.CARD) })
             }
         }
         // The next page a screenful before the end, from a snapshot observer rather than from item composition.
-        androidx.compose.runtime.LaunchedEffect(list, albums.size) {
+        // Looked at again with every page: one Find keeps nothing of leaves the end where it was.
+        LaunchedEffect(list, albums.size, read) {
             androidx.compose.runtime.snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= albums.size - 12 }.collect { if (it) vm.loadMore() }
         }
         // Two columns, counted rather than measured: an adaptive grid gave a wide phone a third column,
@@ -701,12 +739,12 @@ private val ARTIST_COVER = 112.dp
 
 /** The albums a shelf per artist: their name and how many, then their albums. */
 @Composable
-private fun ArtistRows(vm: AlbumsViewModel, find: String) {
+private fun ArtistRows(vm: AlbumsViewModel, read: Int, find: String) {
     val all by vm.rows.collectAsStateWithLifecycle()
     val rows = found(all, find) { row -> listOf(row.first().artist) + row.map { it.name } }
     val nav = LocalNav.current
     val list = rememberLazyListState()
-    LaunchedEffect(list, rows.size) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
+    LaunchedEffect(list, rows.size, read) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= rows.size - 8 }.collect { if (it) vm.loadMore() } }
     LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = Space.gutter + LocalChromeInset.current)) {
         items(rows, key = { it.first().rowKey }, contentType = { "artist" }) { row ->
             val first = row.first()
@@ -716,8 +754,8 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
                 Row(
                     Modifier.fillMaxWidth().then(
                         if (artist != null) Modifier.combinedClickable(
-                            onClick = { nav.artist(artist) },
-                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, isExternal = first.isExternal))) },
+                            onClick = { nav.artist(artist, Artist(artist, first.artist, null, null, null, false, isExternal = first.isExternal, source = first.source)) },
+                            onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(Artist(artist, first.artist, first.coverArt, null, row.size.toUInt(), false, isExternal = first.isExternal, source = first.source))) },
                         ) else Modifier,
                     )
                         .padding(horizontal = Space.gutter).padding(bottom = 12.dp),
@@ -756,7 +794,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     val nav = LocalNav.current
-    var filter by remember { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("") }
     val sorts = remember { dev.nori.music.ffi.library.artistSorts() }
     val names = remember(say) { sorts.map(say::artistSort) }
     val header: @Composable () -> Unit = {
@@ -769,9 +807,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
         )
     }
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) { header() } }) { all ->
-        // The names go over to nori-core's `TextIndex` once per list, each keystroke sends the filter.
-        val index = remember(all) { dev.nori.music.ffi.library.TextIndex(all.map { listOf(it.name) }) }
-        val artists = remember(index, filter) { index.view(filter).rows.map { all[it.toInt()] } }
+        val artists = found(all, filter) { listOf(it.name) }
         val scroll = rememberLazyListState()
         Column {
             header()
@@ -801,7 +837,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
  * list in its own order where the profile keeps none (a jam guest's).
  */
 @Composable
-fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: SongsViewModel = viewModel()) {
+fun SongsScreen(actions: ActionsViewModel, shuffles: Boolean = false, vm: SongsViewModel = viewModel()) {
     val songs by vm.songs.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
@@ -818,27 +854,31 @@ fun SongsScreen(actions: ActionsViewModel, shuffle: (() -> Unit)? = null, vm: So
     val read by vm.read.collectAsStateWithLifecycle()
     val described = indexed && (facets?.let { !libraryFacetsEmpty(it) } == true || !libraryFilterEmpty(filter))
     val chips = filterChips(filter, starred, say)
-    var find by rememberSaveable { mutableStateOf("") }
-    val filtered = chips.isNotEmpty() || find.isNotBlank()
+    val find by vm.find.collectAsStateWithLifecycle()
+    val foundFor by vm.foundFor.collectAsStateWithLifecycle()
+    // What is found starts at its top, wherever the list was.
+    LaunchedEffect(list) { snapshotFlow { foundFor }.drop(1).collect { list.scrollToItem(0) } }
     Column {
         if (indexed) ListBar(
             remember(say) { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
-            shuffle.takeIf { rules.account },
+            { actions.shuffleListed(starred, vm.narrowed()) }.takeIf { shuffles && rules.account },
             metaOffered = rules.stars || described,
             metaChips = chips,
             onMetaOpen = { filterOpen = true },
             onMetaRemove = { if (it == FilterField.FAVORITES) vm.setStarredOnly(false) else vm.setFilter(removeFilterField(filter, it)) },
-            find = find, onFind = { find = it },
+            find = find, onFind = vm::setFind,
         )
         FilterSheet(
             filterOpen, albums = false, facets = facets.takeIf { described }, filter = filter, onChange = vm::setFilter, onClear = vm::clearFilter, onDismiss = { filterOpen = false },
             favorites = starred.takeIf { rules.stars }, onFavorites = vm::setStarredOnly,
         )
         val sealed = rememberSealed(found(songs, find) { listOf(it.title, it.artist, it.album) }, actions)
-        LoadBox(if (read) Load.Ready(Unit) else Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
+        val failed by vm.failed.collectAsStateWithLifecycle()
+        LoadBox(if (read) Load.Ready(Unit) else failed ?: Load.Loading, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) {
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(list), state = list, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (sealed.isEmpty() && indexed) item(key = "none") {
-                    if (filtered) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
+                // Said once the answer to what Find holds is in, not of the songs read before it.
+                if (sealed.isEmpty() && indexed && foundFor.isBlank() == find.isBlank() && (find.isBlank() || foundFor == find)) item(key = "none") {
+                    if (chips.isNotEmpty() || find.isNotBlank()) EmptyNote(say.nothingMatchesFilter, icon = Iconoir.FilterList) else EmptyNote(Note.NO_INDEX)
                 }
                 songRows(sealed, actions, rows, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = LIBRARY_SONGS)
             }
@@ -852,27 +892,43 @@ private fun Decades(vm: DecadesViewModel = viewModel()) {
     val nav = LocalNav.current
     var oldestFirst by rememberSaveable { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
-        val decades = found(all, find) { listOf(say.decade(it.start.toInt())) }
-        val scroll = rememberLazyListState()
-        Column {
-            DirectionBar(say.filterYear, !oldestFirst, { oldestFirst = !oldestFirst }, find) { find = it }
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isEmpty()) item { EmptyNote(say.noDatedSongs, icon = Iconoir.Calendar) }
-                else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                items(if (oldestFirst) decades.asReversed() else decades, key = { it.start.toInt() }) { d ->
-                    val year = d.start.toInt()
-                    NavRow(remember(year, say) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
-                }
+    val order = dev.nori.music.ffi.library.DecadeSort.DECADE
+    BarOverList(load, {
+        DirectionBar(say.decadeSort(order), !oldestFirst, { oldestFirst = !oldestFirst }, find, if (oldestFirst) say.oldestFirst else say.newestFirst) { find = it }
+    }) { all ->
+        // The order and what Find takes (a year, a decade or the name shown) are the core's.
+        val ordered = remember(all, oldestFirst) { dev.nori.music.ffi.library.sortDecades(all, order, oldestFirst) }
+        val names = remember(ordered, say) { ordered.map { say.decade(it.start.toInt()) } }
+        val decades = remember(ordered, names, find) { dev.nori.music.ffi.library.matchingDecades(ordered, names, find) }
+        // Back at the top when the list turns around.
+        val scroll = key(oldestFirst) { rememberLazyListState() }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (all.isEmpty()) item { EmptyNote(say.noDatedSongs, icon = Iconoir.Calendar) }
+            else if (decades.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            items(decades, key = { it.start.toInt() }) { d ->
+                val year = d.start.toInt()
+                NavRow(remember(year, say) { say.decade(year) }, { nav.decade(year) }, trailing = "${d.songCount}", chevron = true)
             }
         }
     }
 }
 
+/**
+ * A list under its [bar], which is there while the list loads too: the rows start where their placeholders
+ * were, and a Find opened early stays as it is when they arrive.
+ */
 @Composable
-private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, onFind: (String) -> Unit) {
+private fun <T> BarOverList(load: Load<T>, bar: @Composable () -> Unit, list: @Composable (T) -> Unit) = Column {
+    if (load !is Load.Failed) bar()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }, content = list)
+}
+
+/** The bar of a list with one order: a tap turns it around, and [way] tells a screen reader which way it runs. */
+@Composable
+private fun DirectionBar(label: String, reversed: Boolean, reverse: () -> Unit, find: String, way: String? = null, onFind: (String) -> Unit) {
+    val sorted = say.sortByOrder(label)
     FindRow(find, onFind) {
-        BarPill(true, reverse, Modifier.semantics { contentDescription = say.sortByOrder(label) }) {
+        BarPill(true, reverse, Modifier.semantics { contentDescription = sorted; if (way != null) stateDescription = way }) {
             Text(label, style = BAR_TEXT)
             Icon(if (reversed) Iconoir.ArrowDown else Iconoir.ArrowUp, null, Modifier.padding(start = 4.dp).size(14.dp))
         }
@@ -885,16 +941,13 @@ private fun Folders(vm: FoldersViewModel = viewModel()) {
     val load by vm.roots.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { roots ->
+    BarOverList(load, { DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it } }) { roots ->
         val scroll = rememberLazyListState()
         val folders = found(roots, find) { listOf(it.name) }
-        Column {
-            DirectionBar(say.name, reversed, { vm.reversed.value = !reversed }, find) { find = it }
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
-                else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                folderRows(folders)
-            }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (roots.isEmpty()) item { EmptyNote(say.noFolders, icon = Iconoir.Folder) }
+            else if (folders.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            folderRows(folders)
         }
     }
 }
@@ -923,7 +976,7 @@ fun FolderScreen(id: String, source: String?, actions: ActionsViewModel, vm: Fol
     val from = rememberOrigin(OriginKind.FOLDER, id, source)
     val find by vm.find.collectAsStateWithLifecycle()
     LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { (d, folders, rows) ->
-        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, source, 0u, false, isExternal = false) }
+        val self = remember(d.id, d.name, source) { Artist(d.id, d.name, null, null, 0u, false, isExternal = false, source = source) }
         val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfFolder(self)) }
         val songs = rememberSealed(d.songs, actions)
         val scroll = rememberLazyListState()
@@ -989,7 +1042,7 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         ActionRow(say.importFromLink, Iconoir.Globe, { importing = false; link = ""; linking = true })
         ActionRow(say.importFromFile, Iconoir.Download, { importing = false; pickFile.launchPicker(arrayOf("*/*")) }, divider = false)
     }
-    NoriDialog(creating, { creating = false }) { NewPlaylistDialog("", { creating = false }) { vm.create(it); creating = false } }
+    NoriDialog(creating, { creating = false }) { NewPlaylistDialog("", { creating = false }) { actions.addToNewPlaylist(it, emptyList()); creating = false } }
     NoriDialog(linking, { linking = false }) {
         val start = { linking = false; nav.playlistImport(dev.nori.music.data.ImportSource.Link(link.trim())) }
         AlertCard(
@@ -1111,41 +1164,41 @@ private fun Genres(vm: GenresViewModel = viewModel()) {
     val sorts = remember { dev.nori.music.ffi.library.genreSorts() }
     val sortNames = remember(say) { sorts.map(say::genreSort) }
     var find by rememberSaveable { mutableStateOf("") }
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GENRES) }) { all ->
+    BarOverList(load, {
+        ListBar(
+            sortNames, sorts.indexOf(sort).coerceAtLeast(0),
+            dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
+            { vm.pick(sorts[it]) },
+            shuffle = null,
+            find = find, onFind = { find = it },
+        )
+    }) { all ->
         val genres = found(all, find) { listOf(it.name) }
         val scroll = key(sort, reversed) { rememberLazyListState() }
-        Column {
-            ListBar(
-                sortNames, sorts.indexOf(sort).coerceAtLeast(0),
-                dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.genreSortDirection(sort), reversed),
-                { vm.pick(sorts[it]) },
-                shuffle = null,
-                find = find, onFind = { find = it },
-            )
-            LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
-                if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
-                else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
-                items(genres, key = { it.name }) { g ->
-                    NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
-                }
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            if (all.isEmpty()) item { EmptyNote(say.noGenres, icon = Iconoir.ViewGrid) }
+            else if (genres.isEmpty()) item { EmptyNote(say.nothingMatches, icon = Iconoir.Search) }
+            items(genres, key = { it.name }) { g ->
+                NavRow(g.name, { nav.genre(g.name) }, trailing = "${g.songCount}", chevron = true)
             }
         }
     }
 }
 
 @Composable
-private fun Radio(vm: RadioViewModel = viewModel()) {
+private fun Radio(actions: ActionsViewModel, vm: RadioViewModel = viewModel()) {
     val load by vm.stations.collectAsStateWithLifecycle()
+    val playing by vm.playing.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.RadioStation?>(null) }
-    DeleteQuestion(deleting, { it.name }, { vm.delete(it.id) }, { deleting = null })
+    DeleteQuestion(deleting, { it.name }, { actions.deleteStation(it, vm::reread) }, { deleting = null })
     NoriDialog(adding, { adding = false }) {
         AlertCard(
             title = { Text(say.newStation) },
-            text = { Column { FormField(name, { name = it }, label = { Text(say.name) }, singleLine = true, autofocus = true); Spacer(Modifier.height(10.dp)); FormField(url, { url = it }, label = { Text(say.streamUrl) }, singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri), onDone = { if (dev.nori.music.ffi.library.radioCanAdd(name, url)) { vm.add(name.trim(), url.trim()); adding = false } }) } },
-            confirmButton = { TextAction(say.add, { vm.add(name.trim(), url.trim()); adding = false }, enabled = dev.nori.music.ffi.library.radioCanAdd(name, url)) },
+            text = { Column { FormField(name, { name = it }, label = { Text(say.name) }, singleLine = true, autofocus = true); Spacer(Modifier.height(10.dp)); FormField(url, { url = it }, label = { Text(say.streamUrl) }, singleLine = true, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri), onDone = { if (dev.nori.music.ffi.library.radioCanAdd(name, url)) { actions.addStation(name.trim(), url.trim(), vm::reread); adding = false } }) } },
+            confirmButton = { TextAction(say.add, { actions.addStation(name.trim(), url.trim(), vm::reread); adding = false }, enabled = dev.nori.music.ffi.library.radioCanAdd(name, url)) },
             dismissButton = { TextAction(say.cancel, { adding = false }) },
         )
     }
@@ -1154,10 +1207,19 @@ private fun Radio(vm: RadioViewModel = viewModel()) {
         LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
             item { ActionRow(say.newStation, Iconoir.Plus, { name = ""; url = ""; adding = true }) }
             if (stations.isEmpty()) item { EmptyNote(Note.NO_STATIONS) }
-            items(stations, key = { it.id }) { s ->
+            items(stations, key = { "${it.source} ${it.id}" }) { s ->
+                val song = remember(s) { dev.nori.music.ffi.model.stationSong(s) }
+                val on = playing?.takeIf { it.key == song.key }
                 NavRow(
-                    s.name, { vm.play(s) },
-                    leading = { Icon(Iconoir.AntennaSignal, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface) },
+                    s.name, { vm.play(s) }, lit = on != null,
+                    // What is on, while it plays and says so.
+                    subtitle = on?.takeIf { it.title != s.name }?.let { "${it.title} · ${it.artist}" } ?: song.artist,
+                    leading = {
+                        Box(contentAlignment = Alignment.Center) {
+                            Cover(vm.coverUrl(song.coverArt), 48.dp, mark = s.source)
+                            if (on != null) Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).background(Color.Black.copy(alpha = 0.55f)), Alignment.Center) { PlayingBars(Color.White, Modifier.size(18.dp)) }
+                        }
+                    },
                     action = { MoreButton(listOf(say.delete to { deleting = s })) },
                 )
             }
@@ -1183,7 +1245,7 @@ private fun Downloads(actions: ActionsViewModel) {
     val hasActivity = waiting > 0 || failed > 0 || activeWork
     val nav = LocalNav.current
     val library = done
-    val kinds = remember(library) { library?.let { dev.nori.music.ffi.library.downloadKinds(it) }.orEmpty() }
+    val kinds = library?.kinds.orEmpty()
     var pickedName by rememberSaveable { mutableStateOf<String?>(null) }
     val active = pickedName?.let { runCatching { dev.nori.music.ffi.library.DownloadKind.valueOf(it) }.getOrNull() }?.takeIf { it in kinds }
     // Key the scroll state by the chosen kind so returning to All starts at the top rather than

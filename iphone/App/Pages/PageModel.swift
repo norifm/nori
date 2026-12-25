@@ -1,0 +1,448 @@
+import Observation
+import SwiftUI
+
+/// A library page: its kind (`NORI_PAGE_`), what it reads and the name it opens under.
+struct PageRef: Hashable {
+    var kind: Int32
+    var arg = ""
+    var title = ""
+    /// The tile's cover, and an album's artist, shown while the page loads.
+    var cover = "", line = ""
+}
+
+/// Every place the app can push.
+enum Route: Hashable {
+    case page(PageRef)
+    /// Sections already in hand, their prints in a grid: a shelf in full. Kept by the page that made it.
+    case shelf(String, title: String)
+    case downloads, downloadQueue, history, stats
+    case settings(String)
+    /// A settings page at one of its rows, by the row's title.
+    case setting(String, String)
+    case equalizer
+    case profiles, providers, addProfile(String?), editProfile(String, String)
+    case yourDevices, pair(String)
+    case plugins, plugin(String), pluginPage(String, String), getPlugins, pluginRepos
+    case support, licences, licence(String, String)
+    case smartEditor(String)
+    /// Of a link, or of what is under review already.
+    case importReview(String)
+
+    /// A list's page: a field on it finds in it, and stands at its top.
+    var lists: Bool { if case .page = self { return true } else { return false } }
+}
+
+/// One page as read: the answers that come for it, its next pages, and the colors it wears.
+@MainActor @Observable
+final class PageModel {
+    let ref: PageRef
+    /// What `kind` reads; the album grid and Downloads change it to filter.
+    var arg: String
+    /// What follows `arg` in the asking: a folder's order.
+    var order = ""
+    private(set) var sections: [Section] = []
+    private(set) var head: [String: Any] = [:]
+    private(set) var raw: [String: Any] = [:]
+    /// The list the rows were kept as: taps and menus name their songs by it.
+    private(set) var list: UInt64 = 0
+    private(set) var answered = false
+    private(set) var failure: (title: String, detail: String)?
+    /// Could not be read. Home says nothing of it: each shelf is read by itself, and only its mixes are left.
+    var failed: Bool { failure != nil || kind == NORI_PAGE_HOME && answered && !sections.contains { $0.key != "mixes" } }
+    private(set) var more = false
+    /// The page's colors once its cover's were measured; nil wears the theme's.
+    private(set) var dyed: Look?
+    /// What the library waits for: 0 nothing, 1 another device's files, 2 the jam's host.
+    private(set) var waits: Int32 = 0
+
+    /// How much of the rows shows: they fade in where they stand once read, unless that was too quick to have waited for.
+    private(set) var arrival: Double = 1
+    /// The same of what stands over the rows, which only arrives once.
+    private(set) var landed: Double = 0
+    /// The cover the page opened with, as the tile drew it.
+    @ObservationIgnored let early: SleevePicture?
+    @ObservationIgnored private var asked = Date.distantPast
+
+    @ObservationIgnored private var token: UInt64 = 0
+    @ObservationIgnored private var measured = ""
+    @ObservationIgnored private var answers: [CheckedContinuation<Void, Never>] = []
+
+    static let headed: Set<Int32> = [NORI_PAGE_ALBUM, NORI_PAGE_DOWNLOADED_ALBUM, NORI_PAGE_ARTIST, NORI_PAGE_PLAYLIST, NORI_PAGE_MIX, NORI_PAGE_SMART, NORI_PAGE_GENRE, NORI_PAGE_DECADE, NORI_PAGE_DOWNLOADED_ARTIST, NORI_PAGE_DOWNLOADED_PLAYLIST]
+    private static let library: Set<Int32> = [NORI_PAGE_HOME, NORI_PAGE_LIBRARY, NORI_PAGE_STARRED, NORI_PAGE_ALBUMS, NORI_PAGE_ARTISTS, NORI_PAGE_PLAYLISTS, NORI_PAGE_SONGS, NORI_PAGE_GENRES, NORI_PAGE_DECADES]
+    /// Pages a like changes the rows of, not only their seals.
+    private static let followsHearts: Set<Int32> = [NORI_PAGE_STARRED, NORI_PAGE_HOME, NORI_PAGE_LIBRARY, NORI_PAGE_ARTISTS, NORI_PAGE_ALBUMS]
+
+    init(_ ref: PageRef) {
+        self.ref = ref
+        arg = ref.arg
+        early = PageModel.headed.contains(ref.kind) ? Covers.near(ref.cover).map { SleevePicture(ref.cover, $0) } : nil
+        dyed = Theme.shared.kept(ref.cover)
+        if dyed != nil { measured = ref.cover }
+        dye()
+    }
+
+    deinit {
+        let read = Set([token, listed]).subtracting([0])
+        if !read.isEmpty { Task { @MainActor in read.forEach(Nori.shared.forget) } }
+    }
+
+    var kind: Int32 { ref.kind }
+    var headed: Bool { PageModel.headed.contains(kind) }
+    /// What it is of, downloaded or not: "album", "artist", "playlist", "mix"...
+    var subject: String {
+        let k = head["k"] as? String ?? ""
+        return k.hasPrefix("downloaded") ? k.dropFirst("downloaded".count).lowercased() : k
+    }
+    var ofArtist: Bool { kind == NORI_PAGE_ARTIST || kind == NORI_PAGE_DOWNLOADED_ARTIST }
+    var ofAlbum: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
+    var numbered: Bool { ofAlbum }
+
+    func reload() {
+        guard Nori.shared.stage == .open else { return }
+        letGo()
+        // What its sources narrow Home by is theirs to answer.
+        if kind == NORI_PAGE_HOME, Setting.offline { arg = "" }
+        waits = PageModel.library.contains(kind) && !(kind == NORI_PAGE_HOME && Setting.offline) ? nori_ios_library_waits() : 0
+        guard waits == 0 else {
+            sections = []
+            finish()
+            return
+        }
+        token = Nori.shared.token()
+        offline = Setting.offline
+        if !answered { asked = Date() }
+        Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token) { [weak self] in self?.took($0) }
+    }
+
+    /// The read whose rows show: it stays until another's take their place, as a tap plays from it.
+    @ObservationIgnored private var listed: UInt64 = 0
+
+    /// Another read is about to start.
+    private func letGo() {
+        guard token != 0 else { return }
+        if token == listed { Nori.shared.mute(token) } else { Nori.shared.forget(token) }
+    }
+
+    /// The rows are of the read `token` from now on.
+    private func lists() {
+        if listed != 0, listed != token { Nori.shared.forget(listed) }
+        listed = token
+    }
+
+    /// The search field changed: what the index has for `arg` comes first, if anything.
+    func typed() {
+        guard Nori.shared.stage == .open else { return }
+        letGo()
+        token = Nori.shared.token()
+        Nori.shared.typed(arg, token: token) { [weak self] in self?.took($0) }
+    }
+
+    /// Pulled down: reads again and returns once an answer came.
+    func refresh() async {
+        if kind == NORI_PAGE_HOME, arg.isEmpty { _ = try? await Ask.homeRefresh.answer() }
+        await withCheckedContinuation { done in
+            answers.append(done)
+            reload()
+        }
+    }
+
+    /// Another part of the page is asked for: its rows take the place of these, one fading into the other, none moving.
+    func turn() {
+        parted = true
+        reload()
+    }
+
+    /// Something else is asked for in the page's place: its rows fade out, and a sketch waits for those to come.
+    func other(_ arg: String) {
+        leave()
+        self.arg = arg
+        (sections, failure, answered) = ([], nil, false)
+        reload()
+    }
+
+    /// Reads the list in another order, or for what is looked for in it: it starts at its top.
+    func again() {
+        topped = true
+        reload()
+    }
+    @ObservationIgnored private var topped = false
+    /// Counts the times the list went back to its top.
+    private(set) var tops = 0
+
+    /// Other rows of what was read stand in the list's place from now on, as after a `turn`.
+    func part(_ change: () -> Void) {
+        leave()
+        arrival = 0
+        change()
+        arrive()
+    }
+
+    /// Fades out the rows as they are, over those that come (`LeavingRows`).
+    @ObservationIgnored var leave: () -> Void = {}
+    @ObservationIgnored private var parted = false
+
+    /// A frame on, so that the rows have been laid out unseen.
+    private func arrive() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.017) { withAnimation(Theme.shared.fade) { (self.arrival, self.landed) = (1, 1) } }
+    }
+
+    func clear() {
+        if token != 0 { Nori.shared.forget(token) }
+        if listed != 0, listed != token { Nori.shared.forget(listed) }
+        (token, listed, list, more, answered) = (0, 0, 0, false, false)
+        (sections, raw, head, failure) = ([], [:], [:], nil)
+    }
+
+    /// Reads again what the change touched.
+    func changed(_ was: Changes, _ now: Changes) {
+        if was.profile != now.profile { clear() }
+        if kind == NORI_PAGE_HOME, was.opened != now.opened { arg = "" }
+        if was.opened != now.opened { return reload() }
+        if was.downloads != now.downloads {
+            // A list read on past its first page keeps its place: only its marks change.
+            guard extended, offline == Setting.offline else { return reload() }
+            remark()
+        }
+        if was.playlists != now.playlists, [NORI_PAGE_PLAYLISTS, NORI_PAGE_PLAYLIST, NORI_PAGE_LIBRARY, NORI_PAGE_SMARTS, NORI_PAGE_HOME, NORI_PAGE_HOME_ROW].contains(kind) { return reload() }
+        if was.favorites != now.favorites, !extended, PageModel.followsHearts.contains(kind) || kind == NORI_PAGE_MIX && head["n"] as? Int == 0 { return reload() }
+        if was.devices != now.devices, PageModel.library.contains(kind), waits != nori_ios_library_waits() { reload() }
+    }
+
+    func loadMore() {
+        guard more else { return }
+        more = false
+        Nori.shared.readMore(kind, arg, token: token) { [weak self] in self?.appended($0) }
+    }
+
+    /// Read on past its first page, and whether offline mode was on as it was read.
+    @ObservationIgnored private var extended = false
+    @ObservationIgnored private var offline = false
+
+    /// The songs' download marks as they are now, the rows staying where they are.
+    private func remark() {
+        let (held, page) = (list, headed ? Int32(1) : 0)
+        let count = sections.reduce(0) { n, s in s.items.reduce(n) { $1.kind == "song" ? max($0, $1.index + 1) : $0 } }
+        guard held != 0, count > 0 else { return }
+        off({
+            var marks = [UInt8](repeating: 0, count: count)
+            let n = nori_ios_list_marks(held, page, 0, Int32(count), &marks)
+            return Array(marks.prefix(Int(n)))
+        }) { (marks: [UInt8]) in
+            guard held == self.list else { return }
+            for s in self.sections.indices {
+                for i in self.sections[s].items.indices {
+                    let item = self.sections[s].items[i]
+                    if item.kind == "song", let mark = marks[safe: item.index], item.download != Int(mark) { self.sections[s].items[i].download = Int(mark) }
+                }
+            }
+        }
+    }
+
+    private func finish() {
+        answered = true
+        answers.forEach { $0.resume() }
+        answers = []
+    }
+
+    private func took(_ a: PageAnswer) {
+        defer { finish() }
+        guard a.raw["closed"] == nil else { return }
+        if let code = a.error {
+            // What shows of a list may not be all of it: its end asks again.
+            if sections.isEmpty { failure = Say.pageFailure(code, a.detail) } else { more = true }
+            return
+        }
+        failure = nil
+        extended = false
+        lists()
+        let put = {
+            self.sections = a.sections.filter { !$0.items.isEmpty }
+            self.head = a.head
+            // What narrows Home stays on offer while one of them does.
+            let offered = self.raw["filters"]
+            self.raw = a.raw
+            if self.kind == NORI_PAGE_HOME, !self.arg.isEmpty { self.raw["filters"] = offered }
+        }
+        // A newer answer moves what stayed. The first fades in where it stands, as one block; so does one of another part.
+        if parted, !sections.isEmpty {
+            parted = false
+            part(put)
+        } else if answered, !sections.isEmpty { withAnimation(Theme.shared.motion, put) } else {
+            let waited = headed || Date().timeIntervalSince(asked) * 1000 > Stage.shared.quickMs
+            parted = false
+            if waited { arrival = 0 }
+            put()
+            if waited { arrive() } else { landed = 1 }
+        }
+        more = a.raw["more"] as? Bool ?? false
+        if a.list != 0 { list = a.list }
+        if topped { (topped, tops) = (false, tops + 1) }
+        dye()
+    }
+
+    /// The next page: its first section goes on with the last one shown when it is the same.
+    private func appended(_ a: PageAnswer) {
+        guard a.error == nil else { more = true; return }
+        // The first page asked for again takes the place of all of it.
+        if a.raw["from"] as? Int == 0 { return took(a) }
+        extended = true
+        more = a.raw["more"] as? Bool ?? false
+        if a.list != 0 { list = a.list }
+        var extra = a.sections.filter { !$0.items.isEmpty }
+        if let last = sections.last, let first = extra.first, first.key == last.key, first.title == last.title {
+            // A page can answer twice (stored, then the server's): it replaces what it sent before.
+            let from = sections.count == 1 ? min(a.raw["from"] as? Int ?? last.items.count, last.items.count) : last.items.count
+            sections[sections.count - 1] = Section(key: last.key, grid: last.grid, items: Array(last.items.prefix(from)) + first.items, title: last.title, raw: last.raw)
+            extra.removeFirst()
+        }
+        sections += extra
+    }
+
+    /// A song dragged from `source` to `to` in its playlist: moved here at once, then on the server.
+    func move(from source: Int, to: Int) {
+        guard let at = sections.firstIndex(where: { $0.key == "songs" }), source != to else { return }
+        let had = sections[at], held = list
+        // The page read again meanwhile can hold fewer songs than the row was dragged over.
+        guard had.items.indices.contains(source), had.items.indices.contains(to) else { return }
+        var items = had.items
+        items.insert(items.remove(at: source), at: to)
+        sections[at] = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
+        off({ takeAction(nori_ios_playlist_move(held, Int32(source), Int32(to))) }) { (r: Result<Bool, BridgeFailure>) in
+            if case .failure(let e) = r {
+                if held == self.list, self.sections.indices.contains(at) { self.sections[at] = had }
+                Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
+            }
+            self.reload()
+        }
+    }
+
+    /// The page's cover: its head's, a mix's first.
+    var cover: String {
+        let own = head["c"] as? String ?? ""
+        return !own.isEmpty ? own : (head["covers"] as? [String])?.first ?? ref.cover
+    }
+
+    /// Wears the cover's colors, the first it had for an album, artist or playlist (`nori_ios_page_tint`).
+    func dye() {
+        let lead = cover
+        guard headed, !lead.isEmpty, dyed == nil || nori_ios_page_tint(kind, arg, measured, lead) != 0 else { return }
+        measured = lead
+        Task {
+            let found = await Theme.shared.dyed(lead)
+            guard measured == lead, found != dyed else { return }
+            withAnimation(Theme.shared.fade) { dyed = found }
+        }
+    }
+
+    /// The theme moved: the cover's colors are measured again on the new paper.
+    func redye() {
+        dyed = nil
+        measured = ""
+        dye()
+    }
+
+    // MARK: words
+
+    var name: String {
+        switch head["k"] as? String {
+        case "mix": return Say.mix(head["n"] as? Int ?? -1)
+        case "smart":
+            let named = head["t"] as? String ?? ""
+            return named.isEmpty ? Say.smart(head["n"] as? Int ?? -1) : named
+        case "decade": return Say.decade(head["y"] as? Int ?? 0)
+        default: return head["t"] as? String ?? ref.title
+        }
+    }
+
+    /// "2019 · 8 songs · 36:28"; an artist's "14 releases · 162 songs".
+    var line: String {
+        let n = head["n"] as? Int ?? 0, seconds = head["sec"] as? Int ?? 0
+        switch subject {
+        case "artist":
+            let songs = head["albumSongs"] as? Int ?? 0, own = head["ns"] as? Int ?? 0
+            let bits = [n > 0 ? Say.releases(n) : nil, songs > 0 ? Say.songs(songs) : nil].compactMap { $0 }
+            return bits.isEmpty ? (own > 0 ? Say.songs(own) : "") : bits.joined(separator: " · ")
+        case "mix", "smart":
+            let count = head["count"] as? Int ?? 0
+            return count > 0 ? Say.listCaption(count, seconds) : ""
+        default:
+            let year = head["y"] as? Int ?? 0
+            let format = head["format"] as? String ?? ""
+            return [year > 0 && head["k"] as? String != "decade" ? "\(year)" : nil, n > 0 ? Say.songs(n) : nil, seconds > 0 ? Fmt.clock(ms: seconds * 1000) : nil, format.isEmpty ? nil : format].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+
+    /// An album's line, the full one first, then what is left where it does not fit (Android's `albumCaptions`).
+    var captions: [String] {
+        guard numbered, head["sec"] != nil else { return [] }
+        let text = { (key: String) in (self.head[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        let year = (head["y"] as? Int).flatMap { $0 > 0 ? "\($0)" : nil }, count = Say.songs(head["n"] as? Int ?? 0), time = Fmt.clock(ms: (head["sec"] as? Int ?? 0) * 1000)
+        let format = text("format"), codec = text("codec"), explicit = head["explicit"] as? Bool == true ? L("explicit") : nil
+        let line = { (fields: [String?], dot: String) in fields.compactMap { $0 }.joined(separator: dot) }, thin = "\u{2009}·\u{2009}"
+        return [line([year, count, time, format, explicit], " · "), line([year, count, time, codec, explicit], thin), line([count, time, format, explicit], thin),
+                line([count, time, codec, explicit], thin), line([count, codec, explicit], thin), explicit ?? format ?? count, explicit ?? codec ?? time]
+    }
+
+    /// What is known of the album, for its details.
+    var details: [(String, String)] {
+        let rows: [(String, String)] = [
+            (L("Album"), head["t"] as? String ?? ""), (L("Artist"), head["s"] as? String ?? ""), (L("Year"), (head["y"] as? Int).flatMap { $0 > 0 ? "\($0)" : nil } ?? ""), (L("Genre"), head["g"] as? String ?? ""),
+            (L("Songs"), "\(head["n"] as? Int ?? 0)"), (L("Duration"), Fmt.clock(ms: (head["sec"] as? Int ?? 0) * 1000)), (L("Quality"), (head["formats"] as? [String] ?? []).joined(separator: "\n")),
+        ]
+        return rows.filter { !$0.1.isEmpty }
+    }
+
+    // MARK: playing
+
+    /// Play's and Shuffle's state against the queue now (`nori_ios_hero`).
+    var heroBits: Int32 {
+        let now = Nori.shared.now
+        return nori_ios_hero(kind, arg, now.playing ? 1 : 0, now.buffering ? 1 : 0)
+    }
+
+    func press(shuffle: Bool) {
+        if (heroBits >> (shuffle ? 4 : 6)) & 3 == 1 { return nori_ios_toggle() }
+        if ofArtist { nori_ios_play_collection(kind, arg, shuffle ? 1 : 0) } else { nori_ios_play_list(list, 0, shuffle ? 1 : 0) }
+        Haptics.tap()
+    }
+}
+
+/// Shelves opened in full, kept while their pages may show them.
+@MainActor enum Shelves {
+    private static var kept: [String: [Section]] = [:]
+    static func keep(_ s: Section) -> String {
+        let id = UUID().uuidString
+        kept[id] = [Section(key: s.key, grid: true, items: s.items, title: "", raw: s.raw)]
+        return id
+    }
+    static func at(_ id: String) -> [Section] { kept[id] ?? [] }
+}
+
+/// A setting's stored value and a change to it, by the name the core keeps it under.
+@MainActor enum Setting {
+    private static var read: (Int, [String: String]) = (-1, [:])
+
+    /// A setting as it is stored. A view that reads one is drawn again as settings change.
+    static func value(_ name: String) -> String? {
+        let now = Nori.shared.changes.settings
+        if read.0 != now {
+            let rows = takenJSON(nori_ios_settings()) as? [[String: Any]] ?? []
+            guard !rows.isEmpty else { return nil }
+            read = (now, Dictionary(rows.compactMap { r in (r["name"] as? String).map { ($0, r["value"] as? String ?? "") } }, uniquingKeysWith: { a, _ in a }))
+        }
+        return read.1[name]
+    }
+
+    static func set(_ name: String, _ value: String) {
+        _ = nori_ios_set(name, value)
+        Nori.shared.settingsChanged()
+    }
+
+    static var offline: Bool {
+        get { value("offlineMode") == "true" }
+        set {
+            set("offlineMode", newValue ? "true" : "false")
+            Nori.shared.downloadsChanged()
+        }
+    }
+}

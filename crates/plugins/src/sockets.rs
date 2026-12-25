@@ -188,6 +188,8 @@ pub(crate) fn lan_tls() -> Result<Arc<ClientConfig>, rustls::Error> {
     Ok(Arc::new(config))
 }
 
+/// ring, which has no post-quantum key exchange yet: nori builds it for every target, and ureq uses it too.
+#[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

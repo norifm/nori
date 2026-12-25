@@ -55,6 +55,21 @@ class CacheRetention(unittest.TestCase):
         ]
         self.assertCountEqual(stale(older + keep, now), older)
 
+    def test_gradle_keeps_the_two_newest_of_each_kind_and_job(self):
+        now = datetime.now(timezone.utc)
+
+        def entry(key, age, ref="refs/heads/master"):
+            created = (now - timedelta(minutes=age)).isoformat()
+            return dict(ref=ref, key=key, createdAt=created, lastAccessedAt=created)
+
+        def three(kind, ref="refs/heads/master"):
+            return [entry(f"{kind}{age}", age, ref) for age in (1, 2, 3)]
+
+        kinds = ("gradle-transforms-v2-", "gradle-build-cache-v2-", "gradle-home-v2|Linux-X64|debug[a]-", "gradle-home-v2|Linux-X64|android[b]-")
+        groups = [three(kind) for kind in kinds] + [three(kinds[0], "refs/heads/candidate/a")]
+        keep = [entry(f"{kind}{age}", age) for kind in ("gradle-wrapper-zips-v2-", "apt-tree-ubuntu26-X64-a-2026121") for age in (1, 2, 3)]
+        self.assertCountEqual(stale(sum(groups, []) + keep, now), [group[2] for group in groups])
+
     def test_close_reclaims_only_that_pr_including_caches_managed_by_other_actions(self):
         now = datetime.now(timezone.utc)
         branch = "refs/pull/42/merge"

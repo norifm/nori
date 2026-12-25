@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use rusqlite::params;
 
-use super::wire;
+use super::{rows, wire};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
@@ -14,12 +14,17 @@ use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, Serv
 
 /// Ping timeout for the first address before falling back to the second.
 const ADDRESS_PROBE_MS: u32 = 2_500;
+/// How much longer the first address has once the second answered.
+const ADDRESS_GRACE_MS: u32 = 400;
 
 /// Tries the server puts off before a queued write is dropped, counted [`TRY_SPACING_MS`] apart.
 const MOST_TRIES: i64 = 10;
 const TRY_SPACING_MS: i64 = 3_600_000;
 /// Age at which a queued write the server puts off is dropped: Last.fm refuses scrobbles older than this.
 const OLDEST_MS: i64 = 14 * 86_400_000;
+
+/// The queued write sent without an answer, by its row: the server may have it.
+const UNSURE: &str = "pending.unsure";
 
 /// Longer requests are POSTed as a form (OpenSubsonic's `formPost`, which Navidrome takes): proxies
 /// refuse long URLs with 414, some from 4 KB.
@@ -99,6 +104,20 @@ async fn ping(transport: &dyn Transport, server: &api::Server, timeout_ms: u32) 
     Ok(())
 }
 
+/// Whether the `first` address answers. Both are asked: away from home a dead first one is not waited for
+/// once the `second` has answered, but for a moment more, as the first is the better one where both do.
+async fn first_answers(transport: &dyn Transport, first: &api::Server, second: &api::Server) -> bool {
+    use futures_util::future::{select, Either};
+    let asked = std::pin::pin!(ping(transport, first, ADDRESS_PROBE_MS));
+    match select(asked, std::pin::pin!(ping(transport, second, ADDRESS_PROBE_MS))).await {
+        Either::Left((answer, _)) => answer.is_ok(),
+        Either::Right((Err(_), asked)) => asked.await.is_ok(),
+        Either::Right((Ok(()), asked)) => match select(asked, std::pin::pin!(ping(transport, first, ADDRESS_GRACE_MS))).await {
+            Either::Left((answer, _)) | Either::Right((answer, _)) => answer.is_ok(),
+        },
+    }
+}
+
 /// Verifies a profile before it is kept, opening nothing: pings its address, else `alt_url`. On error 41
 /// (no token auth) tries legacy auth and returns true if that worked.
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -141,6 +160,22 @@ async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url
     }
 }
 
+fn stream_params(id: String, max_bit_rate: u32, format: String) -> Vec<(String, String)> {
+    let mut p = vec![("id".to_string(), id)];
+    if max_bit_rate > 0 {
+        p.push(("maxBitRate".into(), max_bit_rate.to_string()));
+    }
+    if !format.is_empty() {
+        p.push(("format".into(), format));
+    }
+    p
+}
+
+/// Song `id`'s stream at saved `profile`'s server at most `kbps` (0: as it is), signed with its account.
+pub(crate) fn own_stream_url(profile: &crate::settings::SavedServer, id: String, kbps: u32) -> String {
+    crate::server_config(profile).server().url("stream", &stream_params(id, kbps, String::new()))
+}
+
 /// A write queued while the server was unreachable.
 pub(crate) struct PendingCall {
     pub row_id: i64,
@@ -163,7 +198,7 @@ impl Core {
         self.set_rules(browse::profile_rules(nori_remote::is_guest_key(&key)));
         let secret = match (key.is_empty(), nori_remote::is_guest_key(&key)) {
             (true, _) => Some(crate::Secret::Password(config.password)),
-            (false, false) => Some(crate::Secret::Key(key)),
+            (false, false) => Some(crate::Secret::Key),
             (false, true) => None,
         };
         *self.account.write() = secret.map(|secret| crate::Account { user: config.user, secret });
@@ -180,14 +215,7 @@ impl Core {
     /// `max_bit_rate` 0 and empty `format` mean the original file. A transcode comes without a length:
     /// with `estimateContentLength`, Navidrome cuts one that comes out larger than its estimate.
     pub(super) fn stream_url(&self, id: String, max_bit_rate: u32, format: String) -> String {
-        let mut p = vec![("id".to_string(), id)];
-        if max_bit_rate > 0 {
-            p.push(("maxBitRate".into(), max_bit_rate.to_string()));
-        }
-        if !format.is_empty() {
-            p.push(("format".into(), format));
-        }
-        self.server.read().url("stream", &p)
+        self.server.read().url("stream", &stream_params(id, max_bit_rate, format))
     }
 
     /// Points requests at another address of the same server (LAN vs WAN) without touching the index.
@@ -249,7 +277,10 @@ impl Core {
     }
 
     pub(crate) fn pending_done(&self, row_id: i64) -> Result<()> {
-        self.db.lock().execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
+        let c = self.db.lock();
+        c.execute("DELETE FROM pending WHERE server=sid() AND rowid=?1", [row_id])?;
+        // The number is used again.
+        crate::db::kv_delete(&c, UNSURE)?;
         Ok(())
     }
 }
@@ -301,7 +332,7 @@ impl Client {
     pub(crate) async fn subsonic_library_state(&self) -> NetResult<(LibraryState, Option<u32>)> {
         let Some((scan, songs)) = wire::scan_summary(&self.fetch("getScanStatus", Vec::new()).await?)? else { return Ok((LibraryState::Scanning, None)) };
         let newest = wire::newest_album(&self.fetch("getAlbumList2", pairs(&[("type", "newest".into()), ("size", "1".into())])).await?)?;
-        Ok((LibraryState::At(format!("{scan} {newest}")), u32::try_from(songs).ok().filter(|&n| n > 0)))
+        Ok((LibraryState::At { holds: format!("{songs} {newest}"), scanned: scan }, u32::try_from(songs).ok().filter(|&n| n > 0)))
     }
 
     /// `params` plus the music folders, for endpoints that take them.
@@ -312,36 +343,36 @@ impl Client {
         params
     }
 
-    async fn get(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<Vec<u8>> {
+    /// `timeout_ms` as in [`Transport::get`].
+    async fn get(&self, endpoint: &str, params: &[(String, String)], timeout_ms: u32) -> NetResult<Vec<u8>> {
         if !self.core.provider().subsonic_api() {
             return Err(crate::providers::nowhere(endpoint));
         }
         let url = self.core.server.read().url(endpoint, params);
         if url.len() <= LONGEST_URL {
-            return transport::get(&*self.transport, url, 0).await;
+            return transport::get(&*self.transport, url, timeout_ms).await;
         }
         let url = self.core.server.read().url(endpoint, &[]);
-        transport::post_form(&*self.transport, url, api::form(params)).await
+        transport::post_form(&*self.transport, url, api::form(params), timeout_ms).await
     }
 
     /// One request, retried once through the other address on an I/O failure (not a metered refusal:
     /// the other address is the same server under the same rule).
     pub(crate) async fn fetch(&self, endpoint: &str, params: Vec<(String, String)>) -> NetResult<Vec<u8>> {
-        self.send(endpoint, params, true).await
+        self.send(endpoint, params, true, 0).await
     }
 
-    /// [`Client::fetch`]; one not `repeatable` is retried only when nothing of it was sent.
-    async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool) -> NetResult<Vec<u8>> {
+    /// [`Client::fetch`] limited to `timeout_ms` ([`Transport::get`]); one not `repeatable` is retried
+    /// only when nothing of it was sent.
+    pub(super) async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32) -> NetResult<Vec<u8>> {
         let p = self.scoped(endpoint, params);
-        if self.on_second_address() && *self.second_on.lock() != (self.nets)() {
-            self.choose_address().await;
-        }
-        match self.get(endpoint, &p).await {
+        self.address_chosen().await;
+        match self.get(endpoint, &p, timeout_ms).await {
             Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {
                 if !self.choose_address().await {
                     return Err(e);
                 }
-                self.get(endpoint, &p).await
+                self.get(endpoint, &p, timeout_ms).await
             }
             r => r,
         }
@@ -354,27 +385,62 @@ impl Client {
         let repeatable = w.repeatable();
         let Some((endpoint, params)) = request(w) else { return Err(crate::providers::nowhere("place for a saved playlist")) };
         if self.core.pending_any()? {
-            let row = {
-                let _replaying = self.replaying.lock();
-                self.core.pending_add(endpoint, &params)?
-            };
-            if let Some(refused) = self.replay(Some(row)).await? {
-                return Err(refused);
-            }
+            self.queue_behind(endpoint, &params).await?;
         } else {
-            match self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable).await) {
-                Ok(()) => {}
-                Err(e) if e.nothing_sent() || (repeatable && e.outcome() != Outcome::Refused) => {
-                    self.core.pending_add(endpoint, &params)?;
+            if let Err(e) = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await) {
+                if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
+                self.core.pending_add(endpoint, &params)?;
             }
         }
         Ok(())
     }
 
+    /// What `e`, a write's failure, says of it ([`NetError::outcome`]). A refusal that does not speak Subsonic
+    /// counts only from a server that is there: a proxy whose server is down answers 404 to everything.
+    pub(super) async fn outcome_of(&self, e: &NetError) -> Outcome {
+        match (e.outcome(), e) {
+            // Too long whoever says so.
+            (Outcome::Refused, NetError::Http { status: 413 | 414 }) => Outcome::Refused,
+            (Outcome::Refused, NetError::Http { .. } | NetError::Transport { .. }) => {
+                match self.get("ping", &[], 0).await.and_then(|body| Ok(self.core.parse_status(body)?)) {
+                    Ok(_) | Err(NetError::Api { .. }) => Outcome::Refused,
+                    Err(_) => Outcome::Offline,
+                }
+            }
+            (outcome, _) => outcome,
+        }
+    }
+
+    /// Queues a change behind those waiting and sends them all; how the server refused this one, if it did.
+    pub(super) async fn queue_behind(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
+        let row = {
+            let _replaying = self.replaying.lock();
+            self.core.pending_add(endpoint, params)?
+        };
+        self.replay(Some(row)).await?.map_or(Ok(()), Err)
+    }
+
+    /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
+    /// try got no answer.
+    async fn send_queued(&self, p: &PendingCall) -> NetResult<()> {
+        if p.endpoint == rows::ROW {
+            return self.row_sent(&p.params).await;
+        }
+        let twice = rows::made_twice(&p.endpoint, &p.params);
+        if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, &p.params).await? {
+            return Ok(());
+        }
+        let sent = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params, 0).await);
+        if matches!(&sent, Err(e) if twice && !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+            self.core.kv_put(UNSURE, &p.row_id.to_string());
+        }
+        sent
+    }
+
     /// A refusal to change an existing playlist is final for that write.
-    fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
+    pub(super) fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
         let result = response.and_then(|body| self.core.parse_status(body).map(drop).map_err(NetError::from));
         match result {
             Err(NetError::Api { code: 50, .. } | NetError::Http { status: 403 })
@@ -390,7 +456,12 @@ impl Client {
     /// Pings the first address briefly and uses the second if it does not answer. Called on foreground,
     /// after failures, and on the second address once the device's networks changed. Returns whether the
     /// address changed.
+    ///
+    /// A group has no address of its own: each member's is chosen.
     pub async fn choose_address(&self) -> bool {
+        if self.core.is_group() {
+            return self.members_addressed().await;
+        }
         let (url, alt) = {
             let p = self.profile.read();
             (p.url.clone(), p.alt_url.clone())
@@ -398,10 +469,10 @@ impl Client {
         if blank(&alt) {
             return false;
         }
-        let probe = self.core.server.read().rebased(&url);
-        let nets = (self.nets)();
-        let first_answers = ping(&*self.transport, &probe, ADDRESS_PROBE_MS).await.is_ok();
-        *self.second_on.lock() = if first_answers { Vec::new() } else { nets };
+        let (first, second) = (self.core.server.read().rebased(&url), self.core.server.read().rebased(&alt));
+        let nets = (self.nets.lock())();
+        let first_answers = first_answers(&*self.transport, &first, &second).await;
+        *self.chosen_on.lock() = Some(nets);
         self.core.use_address(if first_answers { url } else { alt });
         let changed = self.second.swap(!first_answers, Ordering::Relaxed) == first_answers;
         if changed {
@@ -428,6 +499,25 @@ impl Client {
 }
 
 impl Client {
+    /// Chooses the address before the first request, and again once the device's networks changed: a home
+    /// address asked from elsewhere answers nothing until its connecting times out, 10 s later. Requests
+    /// made meanwhile wait for the one choice.
+    async fn address_chosen(&self) {
+        if blank(&self.profile.read().alt_url) || self.chosen_on.lock().as_ref() == Some(&(self.nets.lock())()) {
+            return;
+        }
+        let _one = self.choosing.lock().await;
+        if self.chosen_on.lock().as_ref() != Some(&(self.nets.lock())()) {
+            self.choose_address().await;
+        }
+    }
+
+    /// Boxed: a member's choice is the same function as the group's.
+    fn members_addressed(&self) -> futures_util::future::BoxFuture<'_, bool> {
+        let members = self.core.others();
+        Box::pin(async move { futures_util::future::join_all(members.iter().map(|(_, c)| c.choose_address())).await.contains(&true) })
+    }
+
     pub(crate) async fn flush_writes(&self) -> NetResult<()> {
         if self.core.is_group() {
             return self.members_flushed().await;
@@ -465,8 +555,8 @@ impl Client {
                 queued
             };
             for p in queued {
-                if let Err(e) = self.write_status(&p.endpoint, &p.params, self.get(&p.endpoint, &p.params).await) {
-                    match e.outcome() {
+                if let Err(e) = self.send_queued(&p).await {
+                    match self.outcome_of(&e).await {
                         Outcome::Offline => return Ok(refused),
                         Outcome::Later => {
                             let dropped = self.core.pending_put_off(p.row_id, crate::db::now_ms())?;
@@ -686,7 +776,10 @@ mod tests {
             c.core.pending_add("savePlayQueue", &[]).unwrap();
             c.core.pending_add("scrobble", &[]).unwrap();
             fake.answers.lock().push_back(Ok((status, b"<html>refused</html>".to_vec())));
-            fake.answer(OK);
+            // The server is there, asked where the endpoint is not.
+            for _ in 0..if status == 404 { 2 } else { 1 } {
+                fake.answer(OK);
+            }
             block(c.flush_pending()).unwrap();
             let left: Vec<String> = c.core.pending_list().unwrap().into_iter().map(|p| p.endpoint).collect();
             assert_eq!(left, if kept { vec!["savePlayQueue", "scrobble"] } else { vec![] }, "HTTP {status}");
@@ -697,6 +790,27 @@ mod tests {
         fake.answers.lock().push_back(Ok((414, b"<html>too long</html>".to_vec())));
         assert!(matches!(block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })), Err(NetError::Http { status: 414 })));
         assert!(c.core.pending_list().unwrap().is_empty());
+    }
+
+    /// A proxy whose server is down answers 404 to everything: nothing waiting is dropped, however long that
+    /// lasts, and a change made meanwhile waits with it.
+    #[test]
+    fn a_404_from_a_proxy_without_its_server_drops_nothing() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let down = |times: usize| (0..times).for_each(|_| fake.answers.lock().push_back(Ok((404, b"404 page not found".to_vec()))));
+        down(2);
+        block(c.write(Write::Star { kind: Starrable::Song, id: "s".into(), on: true })).unwrap();
+        c.core.pending_add("scrobble", &[]).unwrap();
+        for _ in 0..30 {
+            down(2);
+            block(c.flush_pending()).unwrap();
+        }
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 2, dropped: 0 });
+        fake.answers.lock().clear();
+        fake.answer(OK);
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 0 });
     }
 
     /// A write the server keeps putting off goes after ten tries an hour apart, or once two weeks old, so
@@ -856,6 +970,34 @@ mod tests {
         assert!(during.starts_with("https://wan.example/"), "{during}");
     }
 
+    /// The first requests of an opening page wait for one choice of address, not each for a home address
+    /// that answers nothing here until its connecting times out; at home the first address is asked at once.
+    #[test]
+    fn the_address_is_chosen_before_the_first_request() {
+        let open = || {
+            let (c, fake) = client(two_addresses());
+            *c.chosen_on.lock() = None;
+            *fake.pends.lock() = true;
+            (c, fake)
+        };
+        let (c, fake) = open();
+        fake.route("lan:4533/rest/ping", "");
+        fake.route("wan.example", OK);
+        block(futures_util::future::join(c.fetch("getGenres", vec![]), c.fetch("getArtists", vec![]))).0.unwrap();
+        let asked = fake.asked();
+        let on = |part: &str| asked.iter().filter(|u| u.contains(part)).count();
+        assert_eq!((on("lan:4533/rest/getGenres"), on("lan:4533/rest/getArtists")), (0, 0), "{asked:?}");
+        assert_eq!((on("wan.example/rest/getGenres"), on("wan.example/rest/getArtists"), on("wan.example/rest/ping")), (1, 1, 1), "one choice for both");
+
+        let (c, fake) = open();
+        fake.route("lan:4533", OK);
+        fake.route("wan.example", OK);
+        block(c.fetch("getGenres", vec![])).unwrap();
+        block(c.fetch("getGenres", vec![])).unwrap();
+        assert!(!c.on_second_address());
+        assert_eq!(fake.asked().iter().filter(|u| u.contains("lan:4533/rest/ping")).count(), 1, "chosen once on a network");
+    }
+
     thread_local! {
         static NETS: std::cell::RefCell<Vec<nori_remote::lan::Net>> = Default::default();
     }
@@ -867,8 +1009,8 @@ mod tests {
 
     #[test]
     fn the_first_address_is_tried_again_once_the_network_changes() {
-        let (mut c, fake) = client(two_addresses());
-        Arc::get_mut(&mut c).unwrap().nets = || NETS.with(|n| n.borrow().clone());
+        let (c, fake) = client(two_addresses());
+        *c.nets.lock() = || NETS.with(|n| n.borrow().clone());
         join_network([10, 0, 0, 5]);
         fake.fail(FailureKind::Timeout);
         assert!(block(c.choose_address()));
@@ -912,6 +1054,67 @@ mod tests {
         fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N","created":"2026-12-09T17:27:45Z"}}]}}}}}}"#));
     }
 
+    /// A library never synced is due on mobile data too, unless it is a large one.
+    #[test]
+    fn a_first_sync_does_not_wait_for_wifi() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"N"}]}}}"#);
+        let holds = |count: u32| {
+            fake.unroute("getScanStatus");
+            fake.route("getScanStatus", &format!(r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"count":{count}}}}}}}"#));
+        };
+        *fake.metered.lock() = true;
+        holds(80_000);
+        assert!(!block(c.sync_due()), "too much for mobile data");
+        holds(2_000);
+        assert!(block(c.sync_due()));
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_automatic(false)).unwrap();
+        assert!(!block(c.sync_due()));
+        *fake.offline.lock() = true;
+        let asked = fake.asked().len();
+        assert!(!block(c.sync_due()));
+        assert_eq!(fake.asked().len(), asked, "nothing asked offline");
+    }
+
+    /// A scan of the server that found nothing new does not have its whole library read again but once a
+    /// day, unless a song would not play; a first sync cut short is due at once.
+    #[test]
+    fn a_scan_that_finds_nothing_reads_no_library_again() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        let now = |count: u32, scan: &str, newest: &str| {
+            for part in ["getScanStatus", "getAlbumList2"] {
+                fake.unroute(part);
+            }
+            fake.route("getScanStatus", &format!(r#"{{"subsonic-response":{{"status":"ok","scanStatus":{{"scanning":false,"count":{count},"lastScan":"{scan}"}}}}}}"#));
+            fake.route("getAlbumList2", &format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{{"id":"{newest}","name":"N"}}]}}}}}}"#));
+        };
+        now(1, "monday", "al");
+        fake.fail(FailureKind::Timeout);
+        assert!(block(c.sync_library()).is_err());
+        block(c.sync_due());
+        assert!(block(c.sync_due()), "never filled: not put off for an hour");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+        let later = || crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+        let checked = c.core.db.lock().query_row("SELECT count(*) FROM kv WHERE key LIKE 'index.%'", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(checked >= 2, "the state and when it was synced");
+        now(1, "tuesday", "al");
+        later();
+        assert!(!block(c.sync_due()), "scanned again, nothing new");
+        assert!(block(c.sync_asked()), "the user asks for what is new: retagged files count");
+        now(2, "tuesday", "al");
+        later();
+        assert!(block(c.sync_due()), "a song more");
+        c.core.kv_put("index.synced_at", "1");
+        now(1, "tuesday", "al");
+        later();
+        assert!(block(c.sync_due()), "once a day all the same");
+    }
+
     #[test]
     fn a_sync_is_due_once_the_servers_library_changes() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -948,6 +1151,50 @@ mod tests {
         let asked = fake.asked().len();
         assert!(!block(c.sync_due()), "a changed library waits off a metered network");
         assert_eq!(fake.asked().len(), asked);
+    }
+
+    /// A library synced before the index kept release dates (#502) has them filled in from the albums alone,
+    /// once, though nothing changed on its server. Until then the server lists the albums by year.
+    #[test]
+    fn a_library_synced_without_release_dates_gets_them() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let album = |id: &str, month: u32| format!(r#"{{"id":"{id}","name":"{id}","year":2001,"releaseDate":{{"year":2001,"month":{month}}}}}"#);
+        let listed = |albums: &[String]| format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, albums.join(","));
+        let (march, november) = (album("march", 3), album("november", 11));
+        library_now(&fake, "march");
+        fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"album":[{march},{november}],"song":[{{"id":"s","title":"x"}}]}}}}}}"#));
+        fake.answer(EMPTY_PAGE);
+        fake.answer(&listed(std::slice::from_ref(&november)));
+        block(c.sync_library()).unwrap();
+        // As an older nori left it.
+        crate::db::kv_delete(&c.core.db.lock(), "index.synced_dates").unwrap();
+        c.core.db.lock().execute("UPDATE items SET release_date=NULL", []).unwrap();
+
+        // The albums by year, and the requests made for them.
+        let by_year = || {
+            let (mut ids, asked) = (Vec::new(), fake.asked().len());
+            let read = crate::cache_policy::Read::AlbumList { kind: browse::AlbumSort::ByYear, size: 50, offset: 0, genre: None };
+            block(c.read_each(read, |p| ids = p.albums().into_iter().map(|a| a.id).collect())).unwrap();
+            (ids.join(" "), fake.asked().len() - asked)
+        };
+        // Whether a sync is due an hour later, with `answers` after the server's unchanged state, and what was asked.
+        let due = |answers: &[&str]| {
+            crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+            library_now(&fake, "march");
+            answers.iter().for_each(|a| fake.answer(a));
+            let asked = fake.asked().len();
+            let due = block(c.sync_due());
+            // Discover's daily look at the playlists aside.
+            (due, fake.asked()[asked + 2..].iter().filter(|a| !a.contains("getPlaylists")).cloned().collect::<Vec<_>>())
+        };
+        fake.answer(&listed(&[november.clone(), march.clone()]));
+        assert_eq!(by_year(), ("november march".into(), 1), "the server's order");
+        // As an older nori kept that page.
+        c.core.db.lock().execute("UPDATE items SET release_date=NULL", []).unwrap();
+        let (synced, asked) = due(&[&listed(&[march]), &listed(&[november]), &listed(&[])]);
+        assert!(!synced && asked.len() == 3 && asked.iter().all(|a| a.contains("alphabeticalByName")), "the albums alone, a page at a time: {asked:?}");
+        assert_eq!(by_year(), ("november march".into(), 0), "the index's order");
+        assert_eq!(due(&[]), (false, Vec::new()), "once");
     }
 
     #[test]
@@ -994,7 +1241,29 @@ mod tests {
         let asked: Vec<String> = fake.asked()[2..].iter().filter(|u| !u.contains("getPlaylist")).cloned().collect();
         assert!(asked[0].ends_with("&query=&songCount=500&songOffset=0&albumCount=500&albumOffset=0&artistCount=500&artistOffset=0"), "{}", asked[0]);
         assert!(asked[1].contains("&songOffset=500&"), "{}", asked[1]);
-        assert_eq!(asked.len(), 2);
+        assert!(asked[2].contains("getAlbumList2") && asked[2].contains("&offset=1"), "whether its list ends there too: {}", asked[2]);
+        assert_eq!(asked.len(), 3);
+    }
+
+    /// The index lists the albums of the music folders it was filled from alone: with others picked the
+    /// server is asked, and the library read again.
+    #[test]
+    fn the_index_does_not_list_other_music_folders() {
+        let folders = |ids: &[&str]| NetProfile { url: "h".into(), music_folder_ids: ids.iter().map(|id| id.to_string()).collect(), ..Default::default() };
+        let (c, fake) = client(folders(&["2", "1"]));
+        library_now(&fake, "al1");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"album":[{"id":"al1","name":"B"}],"song":[{"id":"s1","title":"x","albumId":"al1"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"B"}]}}}"#);
+        block(c.sync_library()).unwrap();
+        let listed = || c.read_stored(crate::cache_policy::Read::AlbumList { kind: browse::AlbumSort::ByName, size: 50, offset: 0, genre: None }).unwrap().fresh;
+        assert!(listed());
+        c.set_profile(folders(&["1", "2"]));
+        assert!(listed(), "the same folders");
+        c.set_profile(folders(&["1"]));
+        assert!(!listed());
+        library_now(&fake, "al1");
+        assert!(block(c.sync_due()), "nothing changed on the server, but what the index is of did");
     }
 
     /// A sync says how many songs it listed of those the server said it has, page by page; of none where

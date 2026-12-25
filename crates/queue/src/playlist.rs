@@ -2,6 +2,8 @@
 //! player mirrors it from the returned [`QueueChange`] / [`QueueEdit`].
 
 use nori_automix::planner::TransitionNote;
+use std::sync::Arc;
+
 use nori_model::{ItemKey, PageOrigin, Song};
 use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
 
@@ -19,25 +21,59 @@ pub(crate) struct Queue {
     /// unchanged ones.
     window: (Vec<ItemKey>, Vec<u64>, bool),
     /// The page the queue was started from; kept through edits, replaced by each new queue.
-    origin: Option<PageOrigin>,
+    pub(crate) origin: Option<PageOrigin>,
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
-    origin_gen: u32,
+    pub(crate) origin_gen: u32,
     /// When the song an undo would put back was taken out, ms (`undo.rs`).
     pub(crate) taken_at: Option<i64>,
     /// The page the queue waits on for the rest of its songs (`follow.rs`).
     pub(crate) follows: Option<crate::follow::Follow>,
+    /// The songs list whose first rows the queue holds, until it follows it (`follow.rs`).
+    pub(crate) from_list: Option<crate::follow::SongList>,
     /// The pages shown before all their songs came, and how far.
     pub(crate) pages: crate::follow::Pages,
     /// How far the shuffled songs are arranged (`flow.rs`).
     pub(crate) flow: crate::flow::Flow,
+    /// The list last read by [`Session::view_for`].
+    sent: Option<Sent>,
+}
+
+/// A list handed out: which one, and the entries it had.
+struct Sent {
+    list_rev: u64,
+    records: u64,
+    seqs: Arc<Vec<u64>>,
+}
+
+impl Sent {
+    fn of(p: &Playlist) -> Sent {
+        Sent { list_rev: p.list_rev(), records: p.records(), seqs: p.seqs().clone() }
+    }
+
+    /// How many entries at the start and at the end of `p` are this list's, records and all.
+    fn shared_with(&self, p: &Playlist) -> (usize, usize) {
+        if self.records != p.records() {
+            return (0, 0);
+        }
+        let (old, new) = (&self.seqs[..], &p.seqs()[..]);
+        let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+        (start, end)
+    }
 }
 
 impl Queue {
-    /// A new queue of `given` songs, from page `origin`: it follows the page while the rest of its songs
+    /// A guest follows the host's queue even if a song is unavailable on this device.
+    pub(crate) fn follows_jam(&self) -> bool {
+        self.origin.as_ref().is_some_and(|o| o.kind == nori_model::OriginKind::Jam)
+    }
+
+    /// A new queue of songs `ids`, from page `origin`: it follows the page while the rest of its songs
     /// are still coming.
-    fn set_origin(&mut self, origin: Option<PageOrigin>, given: usize) {
+    fn set_origin(&mut self, origin: Option<PageOrigin>, ids: &[ItemKey]) {
         self.origin_gen = self.origin_gen.wrapping_add(1);
-        self.follows = self.pages.follow(origin.as_ref(), given, self.origin_gen);
+        self.follows = self.pages.follow(origin.as_ref(), ids.len(), self.origin_gen);
+        self.from_list = self.pages.list(origin.as_ref(), ids);
         self.origin = origin;
         self.flow = Default::default();
     }
@@ -107,8 +143,11 @@ pub enum Onto {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct PlaylistView {
-    /// Empty when the reader already holds them (its `list_rev` matched).
+    /// The songs the reader does not hold: the whole list is its first `held_start`, these, and its last
+    /// `held_end`. Empty when it holds them all (its `list_rev` matched).
     pub songs: Vec<Song>,
+    pub held_start: u32,
+    pub held_end: u32,
     /// Song count, whether sent or not.
     pub len: u32,
     /// Changes only when the listed songs change.
@@ -125,6 +164,25 @@ pub struct PlaylistView {
     pub bridging: bool,
     /// Changes whenever the list or its order does.
     pub rev: u64,
+}
+
+impl PlaylistView {
+    fn without_songs(p: &Playlist) -> PlaylistView {
+        PlaylistView {
+            songs: Vec::new(),
+            held_start: 0,
+            held_end: 0,
+            len: p.len() as u32,
+            list_rev: p.list_rev(),
+            order: p.play_order().map(|i| i as u32).collect(),
+            queued: p.by_hand().map(|i| i as u32).collect(),
+            index: p.current().map_or(-1, |c| c as i32),
+            shuffle: p.lit(),
+            repeat: p.repeat(),
+            bridging: p.bridging(),
+            rev: p.rev(),
+        }
+    }
 }
 
 /// The repeat mode for walking neighbours: repeat one walks like repeat all.
@@ -167,9 +225,22 @@ impl Session {
         seq.map(|s| self.planner.notes_for(s, mixing)).unwrap_or_default()
     }
 
+    /// Lends the queue, the page it was started from and the songs list it is to follow to `f`.
+    pub fn playing_from<R>(&self, f: impl FnOnce(&Playlist, Option<&PageOrigin>, Option<&crate::follow::SongList>) -> R) -> R {
+        let q = self.queue.lock();
+        f(&q.list, q.origin.as_ref(), q.to_follow())
+    }
+
     /// The page the queue was started from, if any; saved with the queue (`Core::playlist_save`).
     pub fn origin(&self) -> Option<PageOrigin> {
         self.queue.lock().origin.clone()
+    }
+
+    /// What a queue handed to another device keeps besides its songs and order.
+    pub fn marks(&self) -> nori_model::QueueMarks {
+        let q = self.queue.lock();
+        let marked = |by: fn(Hand) -> bool| (0..q.list.len()).filter(|&i| by(q.list.hand(i))).map(|i| i as u32).collect();
+        nori_model::QueueMarks { origin: q.origin.clone(), queued: marked(Hand::by_user), auto: marked(|h| h == Hand::Auto) }
     }
 
     /// Changes with every new queue (`PlaylistJni.origin`).
@@ -190,6 +261,7 @@ impl Session {
         if fresh || theirs {
             q.flow = crate::flow::Flow::fresh(&q.list, theirs);
         }
+        q.follow_list();
         q.change(at)
     }
 
@@ -299,26 +371,20 @@ impl Session {
 
     /// The queue view; songs are omitted when `held` equals the current `list_rev`.
     pub fn view(&self, held: u64) -> PlaylistView {
-        let (ids, mut view) = self.playlist(|p| {
-            let ids = if p.list_rev() == held { Vec::new() } else { p.ids().to_vec() };
-            let view = PlaylistView {
-                songs: Vec::new(),
-                len: p.len() as u32,
-                list_rev: p.list_rev(),
-                order: p.play_order().map(|i| i as u32).collect(),
-                queued: p.by_hand().map(|i| i as u32).collect(),
-                index: p.current().map_or(-1, |c| c as i32),
-                shuffle: p.lit(),
-                repeat: p.repeat(),
-                bridging: p.bridging(),
-                rev: p.rev(),
-            };
-            (ids, view)
-        });
-        if !ids.is_empty() {
-            view.songs = self.songs(ids);
-        }
+        let (mut view, songs) = self.view_shared(held);
+        view.songs = songs.unwrap_or_default().into_iter().map(Arc::unwrap_or_clone).collect();
         view
+    }
+
+    /// [`Session::view`] with the songs shared, beside it: None when `held` equals the current `list_rev`.
+    pub fn view_shared(&self, held: u64) -> (PlaylistView, Option<Vec<Arc<Song>>>) {
+        let (ids, view) = self.playlist(|p| {
+            let held = p.list_rev() == held;
+            let ids = (!held).then(|| p.shared_ids().clone());
+            (ids, PlaylistView { held_start: if held { p.len() as u32 } else { 0 }, ..PlaylistView::without_songs(p) })
+        });
+        let songs = ids.map(|ids| self.shared(&ids));
+        (view, songs)
     }
 
     /// Changes whenever the list or its order does.
@@ -392,7 +458,7 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set"))]
     pub fn set(&self, ids: Vec<ItemKey>, start: Option<u32>, shuffle: bool, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(origin, ids.len());
+        q.set_origin(origin, &ids);
         let at = q.list.set(ids, start.map(|s| s as usize), shuffle, seed());
         drop(q);
         self.shuffled(at, shuffle)
@@ -404,7 +470,7 @@ impl Session {
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_set_shuffled"))]
     pub fn set_shuffled(&self, ids: Vec<ItemKey>, order: Vec<u32>, start: Option<u32>, origin: Option<PageOrigin>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(origin, ids.len());
+        q.set_origin(origin, &ids);
         let fresh = start.is_none();
         let start = start.or(order.first().copied()).map_or(0, |i| i as usize);
         let at = q.list.set_in_order(ids, start, order.into_iter().map(|i| i as usize).collect(), seed());
@@ -413,16 +479,23 @@ impl Session {
     }
 
     /// A queue handed over from another device: from list index `index`, under `shuffle` in `order`
-    /// (shuffled here, from wherever that starts, when there is none), repeating as `repeat` says.
+    /// (shuffled here, from wherever that starts, when there is none), repeating as `repeat` says. `marks`:
+    /// the page it was started from there, and the songs added to it by hand or by itself.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_handed"))]
-    pub fn handed(&self, ids: Vec<ItemKey>, index: u32, order: Option<Vec<u32>>, shuffle: bool, repeat: u8) -> QueueChange {
+    pub fn handed(&self, ids: Vec<ItemKey>, index: u32, order: Option<Vec<u32>>, shuffle: bool, repeat: u8, marks: Option<nori_model::QueueMarks>) -> QueueChange {
         let mut q = self.queue.lock();
-        q.set_origin(None, ids.len());
+        let marks = marks.unwrap_or_default();
+        let hands = queue_saved_hands(ids.len() as u32, marks.queued, marks.auto);
+        q.set_origin(marks.origin, &ids);
+        // The queue is the one handed: nothing of its page joins it here.
+        q.follows = None;
+        q.from_list = None;
         let at = match (shuffle, order) {
             (true, Some(order)) => q.list.set_in_order(ids, index as usize, order.into_iter().map(|i| i as usize).collect(), seed()),
             (true, None) => q.list.set(ids, None, true, seed()),
             (false, _) => q.list.set(ids, Some(index as usize), false, seed()),
         };
+        q.list.mark(hands);
         q.list.set_repeat(repeat);
         q.change(at)
     }
@@ -514,12 +587,25 @@ impl Session {
         self.gain_around(around, bit_perfect)
     }
 
-    /// [`Session::view`] only if the queue has `len` songs: while the platform player trails the core
-    /// after a change, its index must not be paired with the core's songs (use [`Session::view_of`] then).
+    /// The queue view with the songs a page lacks that holds the list this gave it at `held`, or None unless
+    /// the queue has `len` songs: while the platform player trails the core after a change, its index must
+    /// not be paired with the core's songs (use [`Session::view_of`] then).
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_view_for"))]
     pub fn view_for(&self, held: u64, len: u32) -> Option<PlaylistView> {
-        let v = self.view(held);
-        (v.len == len).then_some(v)
+        let (mut view, ids) = {
+            let mut q = self.queue.lock();
+            let p = &q.list;
+            if p.len() != len as usize {
+                return None;
+            }
+            let (start, end) = q.sent.as_ref().filter(|s| s.list_rev == held).map_or((0, 0), |s| s.shared_with(p));
+            let view = PlaylistView { held_start: start as u32, held_end: end as u32, ..PlaylistView::without_songs(p) };
+            let ids = p.ids()[start..p.len() - end].to_vec();
+            q.sent = Some(Sent::of(p));
+            (view, ids)
+        };
+        view.songs = self.songs(ids);
+        Some(view)
     }
 
     /// A view built from the platform player's own list while it trails the core's: `ids`, `hands` and
@@ -534,7 +620,7 @@ impl Session {
         let queued = (0..len as u32).filter(|&i| hands.get(i as usize).is_some_and(|h| !matches!(h, Hand::No | Hand::Auto))).collect();
         let (shuffle, repeat, bridging) = self.playlist(|p| (p.lit(), p.repeat(), p.bridging()));
         let songs = if ids.is_empty() { Vec::new() } else { self.songs(ids) };
-        PlaylistView { songs, len: len as u32, list_rev: 0, order, queued, index: -1, shuffle, repeat, bridging, rev: u64::MAX }
+        PlaylistView { songs, held_start: 0, held_end: 0, len: len as u32, list_rev: 0, order, queued, index: -1, shuffle, repeat, bridging, rev: u64::MAX }
     }
 }
 
@@ -568,6 +654,41 @@ pub(crate) mod tests {
 
     fn page(kind: OriginKind, id: &str) -> std::sync::Arc<nori_library::pages::PageQueue> {
         nori_library::pages::PageQueue::new(PageOrigin::new(kind, id))
+    }
+
+    #[test]
+    fn a_page_is_sent_only_the_songs_it_lacks() {
+        let s = session(&["a", "b", "c", "d", "e"], 0);
+        let ids = |v: &PlaylistView| v.songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        // The page's list as each view leaves it, against the queue's.
+        let page = std::cell::RefCell::new((0, Vec::<String>::new()));
+        let look = |what: &str| {
+            let v = s.view_for(page.borrow().0, s.playlist(|p| p.len()) as u32).unwrap();
+            let (start, end) = (v.held_start as usize, v.held_end as usize);
+            let mut p = page.borrow_mut();
+            let mut list = p.1[..start].to_vec();
+            list.extend(ids(&v));
+            list.extend_from_slice(&p.1[p.1.len() - end..]);
+            *p = (v.list_rev, list);
+            assert_eq!(p.1, s.playlist(|q| q.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>()), "{what}");
+            ids(&v)
+        };
+        assert_eq!(look("the first look"), ["a", "b", "c", "d", "e"]);
+        assert!(look("nothing changed").is_empty());
+        s.take(2, vec![ItemKey::own("x"), ItemKey::own("a")], vec![Hand::Next, Hand::Next]);
+        assert_eq!(look("two songs in, one of them there already"), ["x", "a"]);
+        s.remove_at(1, 3, NOW);
+        assert!(look("two songs out").is_empty());
+        s.move_range(0, 1, 4);
+        assert_eq!(look("the first song moved to the end"), ["b", "c", "d", "e", "a"]);
+        s.shuffle(true);
+        assert!(look("shuffled").is_empty());
+        s.records_changed();
+        assert_eq!(look("a record changed").len(), 5);
+        s.set(vec![ItemKey::own("a"), ItemKey::own("c")], Some(0), false, None);
+        assert_eq!(look("a new queue with songs it had"), ["a", "c"]);
+        *page.borrow_mut() = (0, Vec::new());
+        assert_eq!(look("a page that holds none").len(), 2);
     }
 
     #[test]

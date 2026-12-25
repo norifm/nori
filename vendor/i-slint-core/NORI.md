@@ -23,5 +23,18 @@ A touchscreen press can be cancelled while a Flickable is still deciding
 between a tap and a drag. In `input.rs`, an exit discards that delayed touch
 so the row cannot become pressed after the finger is gone.
 
-When upgrading Slint, run `cargo test -j4 -p nori-desktop compositor::` on
-Linux and macOS. Remove each patch when upstream passes its tests.
+A ListView guesses the height of rows it has not made from those it has. Taken
+to the top in one step, a list with a taller row up there, such as the queue's
+with its captions, stopped short of it by the difference. In
+`model/repeater.rs`, such a step places the first row at the top edge.
+
+A repaint region holds three rectangles. In `partial_renderer.rs`, one more joins the two
+that grow least, whether or not it is one of them. Slint joined the new one alone, so the
+playing bars of a row and of the queue repainted all the page between them.
+
+A tooltip opened 8 px under the pointer's tip, where the cursor itself covered it. In
+`window/popup.rs`, it opens under its item, centered and clear of the cursor, or over the
+item at the window's end.
+
+When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
+Linux and macOS, and `cargo test -p nori-desktop playing_bars_step hovering_an_icon`. Remove each patch when upstream passes its tests.

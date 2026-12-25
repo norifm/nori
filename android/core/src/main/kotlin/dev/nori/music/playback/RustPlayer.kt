@@ -10,7 +10,6 @@ import android.media.AudioManager
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Build
-import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.media3.common.AudioAttributes
@@ -31,6 +30,16 @@ import com.google.common.util.concurrent.ListenableFuture
 import dalvik.annotation.optimization.CriticalNative
 import dalvik.annotation.optimization.FastNative
 import dev.nori.music.Nori
+import dev.nori.music.SafeHandler
+import dev.nori.music.caught
+import dev.nori.music.data.key
+import dev.nori.music.ffi.model.Song
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * nori-engine, the Rust player (crates/android/src/player.rs): the core's queue played into an AudioTrack
@@ -90,6 +99,8 @@ internal object RustPlayerJni {
     @JvmStatic @CriticalNative external fun pace(h: Long): Float
     /** Plays along with the jam whose guest [remote] is (`Remote.uniffiCloneHandle()`, taken over) while it listens along. */
     @JvmStatic @CriticalNative external fun follow(h: Long, remote: Long)
+    /** Sync's keep-alive rides on the engine's wakes ([sync] `Syncing.uniffiCloneHandle()`, taken over), or no more (0). */
+    @JvmStatic @CriticalNative external fun syncWakes(h: Long, sync: Long)
     /** A plugin's cast takes the engine's audio while it runs ([plugins] `Plugins.uniffiCloneHandle()`, taken over), with [covers]' covers (`CoverLoader.handle`). */
     @JvmStatic @CriticalNative external fun castTo(h: Long, plugins: Long, covers: Long)
     @JvmStatic @CriticalNative external fun gainReductionDb(h: Long): Float
@@ -122,8 +133,6 @@ internal object RustPlayerJni {
      * what the chip leaves in (a song's encoder delay and padding, where it does not do gapless offload).
      */
     @JvmStatic @FastNative external fun pcmWhy(h: Long): String?
-    /** A radio station queued as [id], streaming at [url]. */
-    @JvmStatic external fun radio(h: Long, id: String, url: String)
     /** What the engine holds, for the perf report: `[song loaders, their KB, those read from the disk, the beat model's KB]` into [out]. */
     @JvmStatic external fun memory(h: Long, out: LongArray)
     /** Actual file facts of the audible song when it matches ([source], [id]) and has opened: writes `[bitRate, size, samplingRate, bitDepth, channelCount]` into [nums] and returns `[suffix, contentType]`, or null. */
@@ -151,6 +160,8 @@ internal class RustBridge(private val player: EnginePlayer) {
     fun downloaded(key: String): Array<String>? = player.downloaded(key)
     /** The same over the stream cache: asked once a song has arrived whole, to play it from disk, not memory. */
     fun streamed(key: String): Array<String>? = player.streamed(key)
+    /** [streamed] for when the network fails: a copy missing only the tags at its end is played as it is. */
+    fun cached(key: String): Array<String>? = player.cached(key)
     /**
      * For the songs fetched ahead (nori-engine's one fetcher, through [open]): whether all of [key] is in the
      * stream cache, and whether the player is writing it now. Asked once per song.
@@ -243,7 +254,7 @@ class RustBody internal constructor(
  */
 @UnstableApi
 class EnginePlayer(private val context: Context, private val nori: Nori) : SimpleBasePlayer(Looper.getMainLooper()) {
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     /**
      * The engine's handle, set as the last of this is built ([init] at the end); 0 before that and once
      * released. Every door takes it as it is at the call, and the Rust side answers 0 - or a handle that is
@@ -286,8 +297,30 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     fun pauseAtEnd(on: Boolean) = RustPlayerJni.pauseAtEnd(h, on)
     /** Times the song playing started again by itself (repeat one); see [position]. */
     private var loops = 0
-    /** What the radio station playing announced (ICY), shown as the song's title as ExoPlayer shows it. */
+    /** What the radio station playing announced (ICY): its title, and on a second line the address of its picture, if any. */
     private var announced: String? = null
+    /** The radio station playing as it is shown while it announces something (the core's `on_air`); null otherwise. */
+    var onAir: Song? = null
+        private set
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + caught)
+    private var airCover: Job? = null
+
+    private fun onAnnounced(said: String?) {
+        announced = said
+        airCover?.cancel()
+        showOnAir()
+        val station = onAir?.key ?: return
+        if ('\n' in said!! || nori.settings.value.offlineMode) return
+        // Sent without a picture: the library may have the song's cover.
+        airCover = scope.launch {
+            if (runCatching { nori.client.airCover(station, said) }.getOrDefault(false)) { showOnAir(); invalidateState() }
+        }
+    }
+
+    private fun showOnAir() {
+        val item = items.getOrNull(current)?.takeIf { it.isRadio }
+        onAir = if (item == null) null else announced?.let { nori.coreNow?.onAir(item.key, it.substringBefore('\n'), it.substringAfter('\n', "").ifEmpty { null }) }
+    }
     /** The lines a plugin shows for a song (the core's `Session::now_playing`), by its id. */
     private var shownAs: Pair<String, dev.nori.music.ffi.model.Shown>? = null
 
@@ -379,6 +412,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     val pace: Float get() = RustPlayerJni.pace(h)
     /** Plays along with the jam whose guest [remote] is, while it listens along (the core says when). */
     fun follow(remote: dev.nori.music.ffi.Remote) = RustPlayerJni.follow(h, remote.uniffiCloneHandle())
+    /** Sync's keep-alive rides on the engine's wakes, or no more (null). */
+    fun syncWakes(sync: dev.nori.music.ffi.sync.Syncing?) = RustPlayerJni.syncWakes(h, sync?.uniffiCloneHandle() ?: 0L)
     /** Shows the queue and place the engine set while following a jam. */
     fun showFollowingQueue(mediaItems: List<MediaItem>, index: Int) {
         replaceItems(mediaItems)
@@ -507,11 +542,12 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         return b.build()
     }
 
-    /** The radio station playing, titled with what it announced, as ExoPlayer merges ICY into the metadata; null otherwise. */
+    /** The radio station playing, with the song it announces; null otherwise. */
     private fun announcement(): androidx.media3.common.MediaMetadata? {
-        val said = announced ?: return null
-        val item = items.getOrNull(current)?.takeIf { it.isRadio } ?: return null
-        return item.mediaMetadata.buildUpon().setTitle(said).build()
+        val shown = onAir ?: return null
+        val item = items.getOrNull(current)?.takeIf { it.key == shown.key } ?: return null
+        return item.mediaMetadata.buildUpon().setTitle(shown.title).setArtist(shown.artist).setAlbumTitle(shown.album)
+            .setArtworkUri(CarArt.cover(context, shown.coverArt, NOTIFICATION_ART)).build()
     }
 
     /** The song playing with the lines a plugin gave it; null otherwise. */
@@ -614,6 +650,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         unwatchNetwork()
         watchVolume(false)
         main.removeCallbacks(drain)
+        scope.cancel()
         val handle = h
         h = 0L
         follow()
@@ -637,7 +674,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
         val was = items.getOrNull(current)?.mediaId
         replaceItems(mediaItems)
-        stations(mediaItems)
         edited()
         val at = if (startIndex == C.INDEX_UNSET || items.isEmpty()) timeline().getFirstWindowIndex(shuffle).coerceAtLeast(0) else startIndex.coerceIn(0, items.size - 1)
         if (items.isEmpty()) { current = 0; RustPlayerJni.pause(h); return done() }
@@ -664,21 +700,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         items.addAll(at, mediaItems)
         uids.addAll(at, List(mediaItems.size) { nextUid++ })
         if (had && at <= current) current += mediaItems.size
-        stations(mediaItems)
         edited()
         return done()
-    }
-
-    /** A radio station's address is its item's own (the core's queue keeps ids only): handed to the engine as it is queued. */
-    private fun stations(added: List<MediaItem>) {
-        for (item in added) {
-            if (!item.isRadio) continue
-            val uri = item.localConfiguration?.uri ?: item.requestMetadata.mediaUri ?: continue
-            // A provider's live stream is a song: the core knows where it plays from.
-            if (uri.scheme == SONG_SCHEME) continue
-            val url = uri.toString()
-            RustPlayerJni.radio(h, item.mediaId, url)
-        }
     }
 
     override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
@@ -739,7 +762,6 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             items.add(at, item)
             uids.add(at, nextUid++)
         }
-        stations(back.map { it.second })
         edited()
         invalidateState()
     }
@@ -799,35 +821,38 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
-            val arg = e.toInt()
-            when ((e ushr 32).toInt()) {
-                EVENT_STATE -> { onState(EngineState.of(arg)); remoteChanged = true }
-                EVENT_SONG -> { onSong(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_ERROR -> {
-                    RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
-                    nori.syncWhenDue()
+            // One that throws takes none after it along: the engine signals again only once its events are all taken.
+            dev.nori.music.surviving("an engine event failed") {
+                val arg = e.toInt()
+                when ((e ushr 32).toInt()) {
+                    EVENT_STATE -> { onState(EngineState.of(arg)); remoteChanged = true }
+                    EVENT_SONG -> { onSong(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
+                    EVENT_ERROR -> {
+                        RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
+                        nori.syncWhenDue()
+                    }
+                    EVENT_STOPPED -> stoppedByItself()
+                    EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
+                    EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
+                    EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
+                    // A mix was planned, became audible or ended. Update local and remote observers.
+                    EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
+                    EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
+                    EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
+                    EVENT_WAITING -> remoteChanged = true
+                    EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
+                    EVENT_FOCUS -> onFocusHold(arg)
+                    // The engine is where a jump or seek asked: the session says that place, not its own guess.
+                    EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                    // Handed on after the batch: the bridge edits and seeks this player itself.
+                    EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
+                    // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
+                    // which would only make a string to throw away.
+                    else -> {}
                 }
-                EVENT_STOPPED -> stoppedByItself()
-                EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
-                EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_TITLE -> announced = RustPlayerJni.eventText(h)
-                // A mix was planned, became audible or ended. Update local and remote observers.
-                EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
-                EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
-                EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
-                EVENT_WAITING -> remoteChanged = true
-                EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
-                EVENT_FOCUS -> onFocusHold(arg)
-                // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
-                // Handed on after the batch: the bridge edits and seeks this player itself.
-                EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
-                // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
-                // which would only make a string to throw away.
-                else -> {}
             }
         }
-        follow()
+        dev.nori.music.surviving("following the engine failed", ::follow)
         invalidateState()
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.
@@ -926,8 +951,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         val said = arrivals.song(jumps)
         // Said before the engine made the last jump sent: the page is already where that jump goes.
         if (said == Arrivals.Song.STALE || i !in items.indices) return
-        if (i != current) announced = null
-        current = i
+        if (i != current) { current = i; onAnnounced(null) }
         if (said == Arrivals.Song.JUMPED) return
         // A song ending into the next one.
         discontinuity = Discontinuity.MOVED
@@ -1184,8 +1208,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     internal fun downloaded(key: String): Array<String>? = wholeFiles(nori.sources.downloadCache(key), key)
     internal fun streamed(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key)
-    private fun wholeFiles(cache: Cache, key: String): Array<String>? =
-        runCatching { AutoMixPrefetch.files(cache, key, tail = 0) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
+    internal fun cached(key: String): Array<String>? = wholeFiles(nori.sources.streamCache, key, MediaSources.TAIL)
+    private fun wholeFiles(cache: Cache, key: String, tail: Long = 0): Array<String>? =
+        runCatching { AutoMixPrefetch.files(cache, key, tail) }.getOrNull()?.let { it.copyOfRange(1, it.size) }
     internal fun kept(key: String): Boolean = runCatching { MediaSources.isWhole(nori.sources.streamCache, key) }.getOrDefault(true)
     internal fun busy(key: String): Boolean = nori.sources.beingWritten(key)
     internal fun disk(key: String): String = nori.sources.cacheWords(key)

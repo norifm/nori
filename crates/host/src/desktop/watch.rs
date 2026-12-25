@@ -9,6 +9,7 @@
 //! the process it started, which would be a watcher.
 
 use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,11 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
         // A watcher that cannot start the app runs it itself.
         let status = app.status().ok()?;
         if !crashed(&status) {
+            // Ended from outside (`kill`, out of memory), it put nothing back itself.
+            #[cfg(unix)]
+            if std::os::unix::process::ExitStatusExt::signal(&status).is_some() {
+                after_crash();
+            }
             return Some(status.code().unwrap_or(1));
         }
         after_crash();
@@ -52,6 +58,42 @@ pub fn watched(after_crash: &mut dyn FnMut()) -> Option<i32> {
         crashes.push(now);
         if crashes.len() >= CRASHES {
             return Some(status.code().unwrap_or(1));
+        }
+    }
+}
+
+/// Has the signals that end the app (`kill`, the session's end, the terminal closed, Ctrl+C) say so in the
+/// marks first ([`nori_core::recovery::ended`]): the step they end it in is no crash. Those the app was
+/// started to ignore, or that something handles already, are left as they are.
+#[cfg(unix)]
+pub(crate) fn mark_ending_signals() {
+    use std::sync::OnceLock;
+    static MARK: OnceLock<(libc::c_int, &'static [u8])> = OnceLock::new();
+    extern "C" fn ending(signal: libc::c_int) {
+        // SAFETY: async-signal-safe calls. The signal's own end follows as this returns.
+        unsafe {
+            if let Some((to, mark)) = MARK.get() {
+                libc::write(*to, mark.as_ptr().cast(), mark.len());
+            }
+            libc::raise(signal);
+        }
+    }
+    let Some(mark) = nori_core::recovery::ended_by_signal() else { return };
+    if MARK.set(mark).is_err() {
+        return;
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: a handler that only makes async-signal-safe calls, gone once it runs.
+        unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut now) != 0 || now.sa_sigaction != libc::SIG_DFL {
+                continue;
+            }
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ending as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_ONSTACK | libc::SA_RESETHAND;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
         }
     }
 }
@@ -326,7 +368,7 @@ pub enum Phase {
     Gpu,
     Window,
     App,
-    /// The event loop, which answers the watch's pings.
+    /// The event loop, which says when it works and when it waits.
     Running,
 }
 
@@ -345,8 +387,10 @@ impl Phase {
 
 /// How long the UI thread may go without getting back to its events before the stall is journaled.
 const STALL: Duration = Duration::from_secs(10);
-/// How often the watch pings a running app's UI thread.
-const PING: Duration = Duration::from_secs(2);
+/// How often the watch looks at an app starting, or at a UI thread it asked whether it answers.
+const LOOK: Duration = Duration::from_secs(1);
+/// How long the UI thread has to answer the watch's ping.
+const ANSWER: Duration = Duration::from_secs(2);
 /// The file a stall's threads are dumped to, in the crash journal's folder.
 #[cfg(windows)]
 const STALL_DUMP: &str = "nori-stall.dmp";
@@ -361,9 +405,10 @@ struct Stalls {
     since: Instant,
     /// Has the UI thread call [`pong`]; set once the event loop runs.
     ping: Option<Box<dyn Fn() + Send>>,
+    /// The [`TURN`] at the last look, and when the watch first saw it (or it last answered a ping).
+    turn: (u32, Instant),
     /// When the unanswered ping was sent.
     sent: Option<Instant>,
-    last_ping: Option<Instant>,
     /// The stall journaled and not yet over: its phase, and when the UI thread last answered.
     stalled: Option<(Phase, Instant)>,
 }
@@ -377,25 +422,39 @@ enum Report {
 
 impl Stalls {
     fn new(now: Instant) -> Stalls {
-        Stalls { phase: Phase::Claim, since: now, ping: None, sent: None, last_ping: None, stalled: None }
+        Stalls { phase: Phase::Claim, since: now, ping: None, turn: (0, now), sent: None, stalled: None }
     }
 
-    /// One look at `now`: pings a running UI thread when one is due, and says whether a stall began or
-    /// ended. Before the event loop runs, a phase lasting [`STALL`] is a stall; after, a ping unanswered
-    /// that long. An idle app answers its pings, so it never stalls.
-    fn look(&mut self, now: Instant) -> Option<Report> {
-        let waiting = match self.phase {
-            Phase::Running => {
-                if self.sent.is_none() && self.last_ping.is_none_or(|at| now.duration_since(at) >= PING) {
-                    if let Some(ping) = &self.ping {
-                        ping();
-                    }
-                    (self.sent, self.last_ping) = (Some(now), Some(now));
-                }
-                self.sent
+    /// One look at `now`, the event loop at `turn` ([`TURN`]): whether a stall began or ended, and when to
+    /// look again (None: once the loop works again). Before the event loop runs, a phase lasting [`STALL`]
+    /// is a stall. After, one turn of the loop lasting that long is, if a ping sent then goes unanswered too:
+    /// a dialog or a window being resized runs a loop of its own inside a turn, and answers. A loop that
+    /// waits for its next event is not asked anything: an idle app stays asleep.
+    fn look(&mut self, now: Instant, turn: u32) -> (Option<Report>, Option<Duration>) {
+        if self.phase != Phase::Running {
+            return (self.judge(Some(self.since), now), Some(LOOK));
+        }
+        let (seen, since) = self.turn;
+        if turn != seen {
+            (self.turn, self.sent) = ((turn, now), None);
+            return (self.judge(None, now), Some(STALL));
+        }
+        if !works(turn) {
+            return (self.judge(None, now), None);
+        }
+        if self.sent.is_none() && now.duration_since(since) >= STALL {
+            if let Some(ping) = &self.ping {
+                ping();
             }
-            _ => Some(self.since),
-        };
+            self.sent = Some(now);
+        }
+        let unanswered = self.sent.is_some_and(|at| now.duration_since(at) >= ANSWER);
+        let next = if self.sent.is_some() { LOOK } else { STALL };
+        (self.judge(unanswered.then_some(since), now), Some(next))
+    }
+
+    /// What there is to journal, the UI thread having gone without an answer since `waiting`.
+    fn judge(&mut self, waiting: Option<Instant>, now: Instant) -> Option<Report> {
         if let Some((phase, began)) = self.stalled {
             if waiting == Some(began) {
                 return None;
@@ -417,6 +476,34 @@ impl Stalls {
 }
 
 static STALLS: Mutex<Option<Stalls>> = Mutex::new(None);
+/// Counts the event loop's waits and wakes: odd while it works ([`works`]), even while it waits.
+static TURN: AtomicU32 = AtomicU32::new(0);
+/// The watch sleeps until the event loop works again ([`woke`]).
+static ASLEEP: AtomicBool = AtomicBool::new(false);
+static WATCH: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+fn works(turn: u32) -> bool {
+    turn % 2 == 1
+}
+
+/// The event loop woke, for an event or a timer.
+pub fn woke() {
+    if !works(TURN.load(Ordering::Relaxed)) {
+        TURN.fetch_add(1, Ordering::SeqCst);
+        if ASLEEP.load(Ordering::SeqCst) && ASLEEP.swap(false, Ordering::SeqCst) {
+            if let Some(watch) = WATCH.get() {
+                watch.unpark();
+            }
+        }
+    }
+}
+
+/// The event loop has nothing left to do and waits.
+pub fn waits() {
+    if works(TURN.load(Ordering::Relaxed)) {
+        TURN.fetch_add(1, Ordering::SeqCst);
+    }
+}
 /// The crash journal's folder, once [`watch_stalls`] runs.
 static LOGS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 /// How long the app may take to end once its window closed (its queue kept, the audio stopped, the
@@ -437,20 +524,20 @@ pub fn phase(phase: Phase) {
     }
 }
 
-/// The event loop is about to run: from here the watch sends `ping`, which has the UI thread call [`pong`]
-/// from its events.
+/// The event loop is about to run, and calls [`woke`] and [`waits`]: from here the watch sends `ping`, which
+/// has the UI thread call [`pong`] from its events, when a turn of it takes long.
 pub fn running(ping: impl Fn() + Send + 'static) {
     if let Some(s) = stalls().as_mut() {
         s.enter(Phase::Running, Instant::now());
         s.ping = Some(Box::new(ping));
-        s.sent = None;
+        (s.turn, s.sent) = ((TURN.load(Ordering::SeqCst), Instant::now()), None);
     }
 }
 
 /// The UI thread got the watch's ping.
 pub fn pong() {
     if let Some(s) = stalls().as_mut() {
-        s.sent = None;
+        (s.turn.1, s.sent) = (Instant::now(), None);
     }
 }
 
@@ -471,9 +558,24 @@ pub fn watch_stalls(logs: &std::path::Path) {
     let _ = std::thread::Builder::new().name("nori-ui-watch".into()).spawn(move || {
         #[cfg(windows)]
         let mut dumped = 0;
+        let _ = WATCH.set(std::thread::current());
+        let mut next = Some(LOOK);
         loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let Some(report) = stalls().as_mut().and_then(|s| s.look(Instant::now())) else { continue };
+            match next {
+                Some(wait) => std::thread::sleep(wait),
+                None => {
+                    // Asleep first, then the turn read: one begun in between is seen here, one begun later wakes this.
+                    ASLEEP.store(true, Ordering::SeqCst);
+                    while ASLEEP.load(Ordering::SeqCst) && !works(TURN.load(Ordering::SeqCst)) {
+                        std::thread::park();
+                    }
+                    ASLEEP.store(false, Ordering::SeqCst);
+                }
+            }
+            let turn = TURN.load(Ordering::SeqCst);
+            let report;
+            (report, next) = stalls().as_mut().map_or((None, Some(LOOK)), |s| s.look(Instant::now(), turn));
+            let Some(report) = report else { continue };
             use nori_core::alog::{crash, CrashEvent};
             match report {
                 Report::Stalled { phase, seconds } => {
@@ -604,18 +706,21 @@ mod tests {
     fn a_long_phase_is_a_stall_until_the_next() {
         let t0 = Instant::now();
         let mut s = Stalls::new(t0);
+        let look = |s: &mut Stalls, at| s.look(t0 + Duration::from_secs(at), 0).0;
         s.enter(Phase::Gpu, t0);
-        assert_eq!(s.look(t0 + Duration::from_secs(9)), None);
-        assert_eq!(s.look(t0 + STALL), Some(Report::Stalled { phase: Phase::Gpu, seconds: 10 }));
-        assert_eq!(s.look(t0 + Duration::from_secs(30)), None, "journaled once");
+        assert_eq!(look(&mut s, 9), None);
+        assert_eq!(look(&mut s, 10), Some(Report::Stalled { phase: Phase::Gpu, seconds: 10 }));
+        assert_eq!(look(&mut s, 30), None, "journaled once");
         s.enter(Phase::Window, t0 + Duration::from_secs(31));
-        assert_eq!(s.look(t0 + Duration::from_secs(31)), Some(Report::Resumed { phase: Phase::Gpu, seconds: 31 }));
-        assert_eq!(s.look(t0 + Duration::from_secs(32)), None);
+        assert_eq!(look(&mut s, 31), Some(Report::Resumed { phase: Phase::Gpu, seconds: 31 }));
+        assert_eq!(look(&mut s, 32), None);
     }
 
+    /// A running app is asked only once one turn of its loop takes long; idle or busy with many short
+    /// turns, it is left alone, and the watch of an idle one sleeps.
     #[test]
-    fn a_running_app_stalls_on_an_unanswered_ping_and_never_when_idle() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    fn a_running_app_stalls_on_a_long_turn_that_answers_no_ping() {
+        use std::sync::atomic::AtomicUsize;
         use std::sync::Arc;
         let t0 = Instant::now();
         let mut s = Stalls::new(t0);
@@ -625,21 +730,77 @@ mod tests {
         s.ping = Some(Box::new(move || {
             sent.fetch_add(1, Ordering::Relaxed);
         }));
-        // An idle app: each ping is answered before the next look.
-        for second in 0..60 {
-            assert_eq!(s.look(t0 + Duration::from_secs(second)), None);
-            s.sent = None;
-        }
-        assert_eq!(pings.load(Ordering::Relaxed), 30, "a ping each PING");
-        // A busy one: the ping sent at 60 s goes unanswered.
         let at = |second| t0 + Duration::from_secs(second);
-        assert_eq!(s.look(at(60)), None);
-        assert_eq!(s.look(at(69)), None);
-        assert_eq!(s.look(at(70)), Some(Report::Stalled { phase: Phase::Running, seconds: 10 }));
-        assert_eq!(s.look(at(75)), None);
-        assert_eq!(pings.load(Ordering::Relaxed), 31, "no ping while one waits");
-        s.sent = None;
-        assert_eq!(s.look(at(76)), Some(Report::Resumed { phase: Phase::Running, seconds: 16 }));
+        // Works all along, a new turn at every look; then waits, and the watch goes to sleep.
+        for k in 0..6 {
+            assert_eq!(s.look(at(10 * k as u64), 2 * k + 1), (None, Some(STALL)));
+        }
+        assert_eq!(s.look(at(60), 12), (None, Some(STALL)));
+        assert_eq!(s.look(at(70), 12), (None, None), "nothing since the last look: asleep");
+        assert_eq!(pings.load(Ordering::Relaxed), 0);
+        // A dialog open inside a turn: its own loop answers.
+        assert_eq!(s.look(at(100), 13), (None, Some(STALL)));
+        assert_eq!(s.look(at(110), 13), (None, Some(LOOK)));
+        assert_eq!(pings.load(Ordering::Relaxed), 1);
+        (s.turn.1, s.sent) = (at(110), None);
+        assert_eq!(s.look(at(111), 13), (None, Some(STALL)));
+        // Then it hangs.
+        assert_eq!(s.look(at(121), 13), (None, Some(LOOK)));
+        assert_eq!(s.look(at(122), 13), (None, Some(LOOK)), "a moment to answer");
+        assert_eq!(s.look(at(123), 13), (Some(Report::Stalled { phase: Phase::Running, seconds: 13 }), Some(LOOK)));
+        assert_eq!(s.look(at(140), 13), (None, Some(LOOK)));
+        assert_eq!(pings.load(Ordering::Relaxed), 2, "no ping while one waits");
+        assert_eq!(s.look(at(141), 14).0, Some(Report::Resumed { phase: Phase::Running, seconds: 31 }));
+    }
+
+    /// The loop's own marks: a wake is odd, a wait even, however often each is said.
+    #[test]
+    fn turns_count_wakes_and_waits() {
+        waits();
+        let rest = TURN.load(Ordering::SeqCst);
+        woke();
+        woke();
+        assert!(works(TURN.load(Ordering::SeqCst)));
+        waits();
+        waits();
+        assert_eq!(TURN.load(Ordering::SeqCst), rest + 2);
+    }
+
+    /// A run ended by a signal ends by it, and the next skips nothing; one that crashed in the same step
+    /// does skip it.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_ended_by_a_signal_did_not_crash() {
+        use nori_core::recovery::{self, Step};
+        use std::os::unix::process::ExitStatusExt;
+        let _turn = crate::spawning();
+        const DIR: &str = "NORI_WATCH_ENDED_DIR";
+        const BY: &str = "NORI_WATCH_ENDED_BY";
+        if let Some(dir) = std::env::var_os(DIR) {
+            recovery::start(std::path::Path::new(&dir), "1");
+            mark_ending_signals();
+            if recovery::skips(Step::OpenGl) {
+                std::process::exit(7);
+            }
+            let _running = recovery::step(Step::OpenGl);
+            let signal = std::env::var(BY).unwrap().parse().unwrap();
+            // SAFETY: a signal to this process.
+            unsafe { libc::raise(signal) };
+            unreachable!("the signal ends it");
+        }
+        let dir = nori_testdir::TempDir::new("host-watch-ended");
+        let run = |signal: libc::c_int| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "desktop::watch::tests::an_app_ended_by_a_signal_did_not_crash", "--nocapture"])
+                .env(DIR, dir.path())
+                .env(BY, signal.to_string())
+                .status()
+                .unwrap()
+        };
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGABRT] {
+            assert_eq!(run(signal).signal(), Some(signal), "it ran the step and ended by its signal");
+        }
+        assert_eq!(run(libc::SIGTERM).code(), Some(7), "skipped after the crash");
     }
 
     /// A watched app that crashes is started again, told how many times; one that ends as it should, or

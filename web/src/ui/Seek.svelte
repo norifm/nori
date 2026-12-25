@@ -7,18 +7,24 @@
 </script>
 
 <script lang="ts">
-  // The seek bar. The bar runs on by itself while the song plays (an animation the browser draws, from
-  // where the song is to its end at its pace); the times move each second while the page is seen.
-  // Nothing runs while the song holds or the page is hidden.
+  // The seek bar. While the song plays the bar moves in steps of about a pixel of the screen, by a timer: an
+  // animation would keep the browser drawing at the display's rate for a bar that stands still in most of
+  // those frames. A second of the song is an even number of steps, so the times change in a step's frame,
+  // as the core's `wait_ms` has it for the other clients. Nothing runs while the song holds or the page is
+  // hidden, or behind the full player. With no song it stands empty at 0:00; a radio station, which has no
+  // length, says that it is live in its place.
+  import { untrack } from "svelte";
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
   import { W } from "../words";
 
-  /** `inline`: the times at the ends of the bar, in a row; `mixing`: words between the times while
-   * the song mixes into the next. */
-  let { times = true, inline = false, mixing = "" }: { times?: boolean; inline?: boolean; mixing?: string } = $props();
+  /** `inline`: the times at the ends of the bar, in a row; `covered`: the full player is over it, so it
+   * stands still; `mixing`: words between the times while the song mixes into the next. */
+  let { inline = false, covered = false, mixing = "" }: { inline?: boolean; covered?: boolean; mixing?: string } = $props();
 
   let run = $state<HTMLDivElement>();
+  let width = $state(0);
   let dragging = $state(false);
   let dragMs = $state(0);
   /** The position the times show. */
@@ -30,23 +36,23 @@
   /** The bar's place for `ms`: shifted left by what is still to play. */
   const shift = (ms: number) => `translateX(${length ? (Math.min(ms, length) / length - 1) * 100 : -100}%)`;
 
+  /** How far the bar moves at a time, px: half of one, and at least a pixel of the screen's. */
+  const stepPx = () => Math.max(0.5, 1 / devicePixelRatio);
+  /** The wait before the bar and the times are next drawn, the song at `ms`; ms. */
+  const wait = (ms: number, pace: number) => {
+    const step = 1000 / Math.min(60, Math.max(1, Math.round((width * 1000) / (length || Infinity) / stepPx())));
+    return (step - (ms % step)) / pace + 1;
+  };
+
   $effect(() => {
     const a = player.anchor;
     if (!run) return;
-    for (const x of run.getAnimations()) x.cancel();
+    const bar = run;
+    if (dragging && !remote.can("seek")) dragging = false;
     if (dragging) {
-      run.style.transform = shift(dragMs);
+      bar.style.transform = shift(dragMs);
       return;
     }
-    const ms = player.position();
-    run.style.transform = shift(ms);
-    const end = Math.min(a.length, ms + Math.max(0, a.until - performance.now()) * a.pace);
-    if (a.pace > 0 && end > ms) run.animate([{ transform: shift(ms) }, { transform: shift(end) }], { duration: (end - ms) / a.pace, easing: "linear", fill: "forwards" });
-  });
-
-  $effect(() => {
-    if (!times) return;
-    const a = player.anchor;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (timer === undefined) return;
@@ -55,58 +61,62 @@
       count(-1);
     };
     const tick = () => {
-      if (timer !== undefined) {
-        timer = undefined;
-        count(-1);
-      }
+      stop();
       const ms = player.position();
-      at = ms;
-      if (a.pace > 0 && !document.hidden && ms < a.length && performance.now() < a.until) {
-        timer = setTimeout(tick, (1000 - (ms % 1000)) / a.pace + 5);
+      bar.style.transform = shift(ms);
+      // Moved within its second it would only make the same words again.
+      if (Math.floor(ms / 1000) !== Math.floor(untrack(() => at) / 1000)) at = ms;
+      if (a.pace > 0 && !covered && !document.hidden && ms < a.length && performance.now() < a.until) {
+        timer = setTimeout(tick, wait(ms, a.pace));
         count(1);
       }
     };
-    const seen = () => (stop(), tick());
     tick();
-    document.addEventListener("visibilitychange", seen);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       stop();
-      document.removeEventListener("visibilitychange", seen);
+      document.removeEventListener("visibilitychange", tick);
     };
   });
 </script>
 
+{#if player.song?.station}
+  <div class="seek live" class:inline>{W.live}</div>
+{:else}
 <div class="seek" class:inline>
-  {#if times && inline}<span class="time">{W.time(shownMs)}</span>{/if}
-  <div class="bar" use:wheel={(steps) => !dragging && length > 0 && void player.control("wheel_seek", steps)}>
-    <div class="track">
+  {#if inline}<span class="time">{W.time(shownMs)}</span>{/if}
+  <div class="bar" use:wheel={(steps) => remote.can("seek") && !dragging && length > 0 && void player.control("wheel_seek", steps)}>
+    <div class="track" bind:clientWidth={width}>
       <div class="mix" style:left="{(mix?.[0] ?? 1) * 100}%" style:right="{(1 - (mix?.[1] ?? 1)) * 100}%" style:opacity={mix ? 1 : 0}></div>
       <div class="run" bind:this={run}></div>
     </div>
-    <input
-      type="range"
-      min="0"
-      max={Math.max(1, length)}
-      step="1000"
-      value={shownMs}
-      aria-label={W.seek}
-      oninput={(e) => {
-        dragging = true;
-        dragMs = Number(e.currentTarget.value);
-      }}
-      onchange={(e) => {
-        const ms = Number(e.currentTarget.value);
-        at = ms;
-        dragging = false;
-        void player.seek(ms);
-      }}
-    />
+    {#if length > 0 && remote.can("seek")}
+      <input
+        type="range"
+        min="0"
+        max={Math.max(1, length)}
+        step="1000"
+        value={shownMs}
+        aria-label={W.seek}
+        oninput={(e) => {
+          dragging = true;
+          dragMs = Number(e.currentTarget.value);
+        }}
+        onchange={(e) => {
+          const ms = Number(e.currentTarget.value);
+          at = ms;
+          dragging = false;
+          void player.seek(ms);
+        }}
+      />
+    {/if}
   </div>
-  {#if times && inline}<span class="time">-{W.time(length - shownMs)}</span>{/if}
-  {#if times && !inline}
+  {#if inline}<span class="time">{length ? "-" : ""}{W.time(length - shownMs)}</span>{/if}
+  {#if !inline}
     <div class="times"><span>{W.time(shownMs)}</span>{#if mixing}<span class="mixing">{mixing}</span>{/if}<span>-{W.time(length - shownMs)}</span></div>
   {/if}
 </div>
+{/if}
 
 <style>
   .seek {
@@ -119,6 +129,18 @@
     align-items: center;
     gap: 9px;
     padding: 0;
+  }
+  /* As tall as the bar and its times, so nothing moves from a song to a station. */
+  .live {
+    justify-content: center;
+    min-height: 30px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .live.inline {
+    min-height: 0;
   }
   .bar {
     position: relative;

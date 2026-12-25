@@ -46,6 +46,14 @@ pub struct Manifest {
     pub pipes: Vec<PipeGrant>,
     /// A provider's songs' public addresses.
     pub song_link: Option<SongLink>,
+    /// A provider's sign-in on the person's other devices.
+    pub sign_in_copy: SignInCopy,
+    /// How a jam's guest gets a provider's songs.
+    pub guest_streams: GuestStreams,
+    /// The USB devices it speaks HID to.
+    pub usb: Vec<UsbFilter>,
+    /// The devices whose own equalizer it speaks for.
+    pub equalizers: Vec<Equalizer>,
 }
 
 /// A provider's songs' public address: one whose id starts with `ids` is `url` with the rest of its id
@@ -61,6 +69,64 @@ impl SongLink {
     pub fn of(&self, id: &str) -> Option<String> {
         let rest = id.strip_prefix(self.ids.as_str()).filter(|r| !r.is_empty())?;
         Some(self.url.replace("{id}", rest))
+    }
+}
+
+/// A USB device's HID interface a plugin speaks to, and how each report it may send there starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbFilter {
+    pub model: crate::UsbModel,
+    /// Reports that only ask.
+    pub reads: Vec<ReportStart>,
+    /// Those that change what the device plays, and those that have it store that: sent only within a save
+    /// the user confirmed.
+    pub writes: Vec<ReportStart>,
+    pub stores: Vec<ReportStart>,
+}
+
+/// A device whose own equalizer a plugin speaks for, known by its output's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Equalizer {
+    pub id: String,
+    pub name: String,
+    pub port: nori_player::outputs::OutputPort,
+    /// `*` for any run of characters, ignoring case.
+    pub outputs: Vec<String>,
+}
+
+impl Equalizer {
+    /// Whether it is what plays on `output` (its key).
+    fn plays_on(&self, output: &str) -> bool {
+        let (port, name) = nori_player::outputs::parts(output);
+        port == self.port && name.is_some_and(|n| self.outputs.iter().any(|o| glob(&o.to_lowercase(), &n.trim().to_lowercase())))
+    }
+}
+
+/// How a report starts, from its report ID on: `07 bb ?? 15`, where `??` is any byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportStart(Vec<Option<u8>>);
+
+impl ReportStart {
+    /// None unless it names the report ID and another byte: a start of one byte would let nearly any report
+    /// through.
+    fn read(text: &str) -> Option<ReportStart> {
+        let byte = |b: &str| match b {
+            "??" => Some(None),
+            b if b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()) => u8::from_str_radix(b, 16).ok().map(Some),
+            _ => None,
+        };
+        let bytes = text.split(' ').map(byte).collect::<Option<Vec<_>>>()?;
+        (bytes[0].is_some() && bytes.iter().flatten().count() >= 2).then_some(ReportStart(bytes))
+    }
+
+    /// Whether some report starts as both say.
+    fn overlaps(&self, other: &ReportStart) -> bool {
+        self.0.iter().zip(&other.0).all(|(a, b)| a.is_none() || b.is_none() || a == b)
+    }
+
+    /// Whether `report` starts so.
+    pub(crate) fn starts(&self, report: &[u8]) -> bool {
+        report.len() >= self.0.len() && self.0.iter().zip(report).all(|(p, b)| p.is_none_or(|p| p == *b))
     }
 }
 
@@ -111,6 +177,25 @@ fn app_pipe(name: &str) -> bool {
 /// Whether `pipes` let a plugin open the pipe named `name`: an app's pipe one of them takes in.
 pub(crate) fn opens(pipes: &[PipeGrant], name: &str) -> bool {
     app_pipe(name) && pipes.iter().any(|p| p.covers(name))
+}
+
+/// Whether a provider's sign-in may go to the person's other devices, as its manifest says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInCopy {
+    /// Each device signs in itself: what a plugin that says nothing gets.
+    EachDevice,
+    Copied,
+}
+
+/// How a jam's guest gets a provider's songs, as its manifest says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestStreams {
+    /// Only through the host on its network: what a plugin that says nothing gets.
+    SameNetwork,
+    /// The address the host resolved, which works on any device for hours.
+    HostAddress,
+    /// The guest's own lookup by the song's id, signed out.
+    GuestLookup,
 }
 
 /// The page of Get plugins a plugin is listed on, as its manifest says and its repo's index repeats.
@@ -343,6 +428,13 @@ impl RowSpec {
     }
 }
 
+/// A level's or meter's ends as written, 0 and 1 where left out, in order: the clients' sliders hold a
+/// value between them.
+fn range(min: Option<f64>, max: Option<f64>) -> (Option<f64>, Option<f64>) {
+    let (min, max) = (min.filter(|v| v.is_finite()), max.filter(|v| v.is_finite()));
+    if min.unwrap_or(0.0) <= max.unwrap_or(1.0) { (min, max) } else { (Some(max.unwrap_or(1.0)), Some(min.unwrap_or(0.0))) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum RowKind {
@@ -457,6 +549,16 @@ impl Manifest {
         if let Some(p) = m.pipes.iter().find(|p| !p.admitted()) {
             return Err(Refusal::Unreadable(format!("pipe {:?} is no app's that plugins may open", p.name)));
         }
+        for (k, u) in m.usb.iter().enumerate() {
+            if u.reads.is_empty() || m.usb[..k].iter().any(|o| (o.model.vendor, o.model.product) == (u.model.vendor, u.model.product)) {
+                return Err(Refusal::Unreadable(format!("USB device {:04x}:{:04x} needs one filter, saying how its reports start", u.model.vendor, u.model.product)));
+            }
+            // A report is of one kind: one that stores could pass for a read otherwise, or go before the check.
+            let apart = |a: &[ReportStart], b: &[ReportStart]| !a.iter().any(|a| b.iter().any(|b| a.overlaps(b)));
+            if u.writes.is_empty() != u.stores.is_empty() || !(apart(&u.reads, &u.writes) && apart(&u.reads, &u.stores) && apart(&u.writes, &u.stores)) {
+                return Err(Refusal::Unreadable(format!("USB device {:04x}:{:04x} needs reads, writes and stores that no report starts as two of", u.model.vendor, u.model.product)));
+            }
+        }
         Ok(m)
     }
 
@@ -471,13 +573,15 @@ impl Manifest {
             .rows
             .iter()
             .map(|r| {
+                let kind = *RowKind::ALL.get(r.kind as usize)?;
+                let (min, max) = if matches!(kind, RowKind::Level | RowKind::Meter) { range(r.min, r.max) } else { (r.min, r.max) };
                 Some(RowSpec {
                     id: r.id.clone(),
-                    kind: *RowKind::ALL.get(r.kind as usize)?,
+                    kind,
                     options: r.options.clone(),
-                    min: r.min,
-                    max: r.max,
-                    step: r.step,
+                    min,
+                    max,
+                    step: r.step.filter(|s| s.is_finite()),
                     default: r.default,
                     hint: r.hint.clone(),
                     unit: r.unit.clone(),
@@ -499,7 +603,16 @@ impl Manifest {
         let places = w.places.iter().map(|p| PLACES.get(*p as usize).copied()).collect::<Option<Vec<_>>>()?;
         let devices = w.devices.iter().map(|d| DeviceFilter { name: d.name.clone(), service: d.service.clone(), vendor: u16::try_from(d.vendor).ok() }).collect();
         let points = w.points();
-        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }) };
+        let starts = |all: &[String]| all.iter().map(|s| ReportStart::read(s)).collect::<Option<Vec<_>>>();
+        // A kind a newer SDK adds reads as the default, as does a plugin built before them.
+        const SIGN_IN_COPY: [SignInCopy; 2] = [SignInCopy::EachDevice, SignInCopy::Copied];
+        const GUEST_STREAMS: [GuestStreams; 3] = [GuestStreams::SameNetwork, GuestStreams::HostAddress, GuestStreams::GuestLookup];
+        let sign_in_copy = w.travel.and_then(|t| SIGN_IN_COPY.get(t.sign_in_copy as usize).copied()).unwrap_or(SignInCopy::EachDevice);
+        let guest_streams = w.travel.and_then(|t| GUEST_STREAMS.get(t.guest_streams as usize).copied()).unwrap_or(GuestStreams::SameNetwork);
+        let usb = w.usb.iter().map(|u| Some(UsbFilter { model: crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface }, reads: starts(&u.reads)?, writes: starts(&u.writes)?, stores: starts(&u.stores)? })).collect::<Option<Vec<_>>>()?;
+        const PORTS: [nori_player::outputs::OutputPort; 2] = [nori_player::outputs::OutputPort::Usb, nori_player::outputs::OutputPort::Bluetooth];
+        let equalizers = w.equalizers.into_iter().map(|e| Some(Equalizer { id: e.id, name: e.name, port: *PORTS.get(e.port as usize)?, outputs: e.outputs })).collect::<Option<Vec<_>>>()?;
+        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -528,6 +641,21 @@ impl Manifest {
     /// Whether Bluetooth device `d` is among those it reaches.
     pub fn reaches_device(&self, d: &crate::BtDevice) -> bool {
         self.devices.iter().any(|f| f.matches(d))
+    }
+
+    /// Its filter for USB devices of `model`, if it reaches them.
+    pub(crate) fn usb_filter(&self, model: crate::UsbModel) -> Option<&UsbFilter> {
+        self.usb.iter().find(|f| f.model == model)
+    }
+
+    /// The equalizer it speaks for on `output` (its key).
+    pub(crate) fn equalizer(&self, output: &str) -> Option<&Equalizer> {
+        self.equalizers.iter().filter(|_| self.extends("onboard-eq")).find(|e| e.plays_on(output))
+    }
+
+    /// Whether nori may save to one of its USB devices.
+    pub(crate) fn saves_usb(&self) -> bool {
+        self.usb.iter().any(|u| !u.writes.is_empty())
     }
 
     pub fn extends(&self, point: &str) -> bool {
@@ -597,6 +725,17 @@ mod tests {
         Manifest::decode(&bytes[..sdk::encoded_len(m, "1.2.3")]).unwrap()
     }
 
+    /// A slider whose ends are turned around, or whose one end passes the other's default, has them in
+    /// order: Android and the terminal hold a value between them, and stop on ends that cross.
+    #[test]
+    fn a_levels_ends_are_in_order() {
+        const ROWS: [sdk::Row; 2] = [sdk::Row::level("turned", 5.0, 1.0, 0.5, 2.0), sdk::Row::level("same", 0.0, 1.0, 0.1, 0.5)];
+        let read = written(&sdk::Manifest { rows: &ROWS, ..sdk::Manifest::new("fm.nori.level") }, 1);
+        assert_eq!(read.rows.iter().map(|r| (r.min, r.max)).collect::<Vec<_>>(), [(Some(1.0), Some(5.0)), (Some(0.0), Some(1.0))]);
+        assert_eq!((range(Some(2.0), None), range(None, Some(-1.0))), ((Some(1.0), Some(2.0)), (Some(-1.0), Some(0.0))), "against the end left out");
+        assert_eq!(range(Some(f64::NAN), Some(3.0)), (None, Some(3.0)));
+    }
+
     #[test]
     fn what_the_sdk_writes_reads_back() {
         const ROWS: [sdk::Row; 6] = [
@@ -641,13 +780,14 @@ mod tests {
     }
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's
-    /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link and menu scales follow it.
+    /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link, menu scales and the
+    /// travel, USB filters and equalizers follow it.
     #[test]
     fn the_category_is_a_byte_in_the_indexs_order() {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
-            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
+            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 4 - 2 - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");
@@ -671,20 +811,26 @@ mod tests {
         assert!(read.hears(Hook::LyricLine) && !read.hears(Hook::QueueChanged));
     }
 
+    /// The bits follow the `current` world's exports, whose first are the `plugin` world's, which every
+    /// plugin has; it imports what `plugin` does.
     #[test]
     fn the_points_are_wits_in_its_order() {
         let mut resolve = wit_parser::Resolve::default();
         let (pkg, _) = resolve.push_dir(std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../wit")).unwrap();
-        let world = resolve.select_world(&[pkg], Some("plugin")).unwrap();
-        let names: Vec<String> = resolve.worlds[world]
-            .exports
-            .values()
-            .filter_map(|i| match i {
-                wit_parser::WorldItem::Interface { id, .. } => resolve.interfaces[*id].name.clone(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(names, POINTS.to_vec());
+        let names = |world: &str, exported: bool| -> Vec<String> {
+            let world = &resolve.worlds[resolve.select_world(&[pkg], Some(world)).unwrap()];
+            let items = if exported { &world.exports } else { &world.imports };
+            items
+                .values()
+                .filter_map(|i| match i {
+                    wit_parser::WorldItem::Interface { id, .. } => resolve.interfaces[*id].name.clone(),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(names("current", true), POINTS.to_vec());
+        assert!(POINTS.starts_with(&names("plugin", true).iter().map(String::as_str).collect::<Vec<_>>()));
+        assert_eq!(names("current", false), names("plugin", false));
     }
 
     #[test]
@@ -721,34 +867,40 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales' count.
-        let (devices, session, pages, category, covers, pipes, link, scales) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2);
-        let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], ..sdk::Manifest::new("fm.nori.new") };
-        for (m, cut, has_devices, has_hooks) in [
+        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales count, travel and USB count.
+        let (devices, session, pages, category, covers, pipes, link, scales, travel, usb) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2, 2 + 2 + 2);
+        let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], sign_in_copy: sdk::SignInCopy::Copied, guest_streams: sdk::GuestStreams::HostAddress, ..sdk::Manifest::new("fm.nori.new") };
+        let said = (SignInCopy::Copied, GuestStreams::HostAddress);
+        let unsaid = (SignInCopy::EachDevice, GuestStreams::SameNetwork);
+        for (m, cut, has_devices, has_hooks, travels) in [
             // Released plugins: nothing after the places.
-            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales, false, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales + travel + usb, false, false, unsaid),
             // Built with devices, before the session's fields.
-            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales, true, false),
+            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales + travel + usb, true, false, unsaid),
             // Built before the rows' pages.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before categories.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before cover sizes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before pipes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales + travel + usb, true, true, unsaid),
             // Built before song links.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales + travel + usb, true, true, unsaid),
             // Built before menu scales.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales, true, true),
-            (full, 0, true, true),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + travel + usb, true, true, unsaid),
+            // Built before the travel.
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, travel + usb, true, true, unsaid),
+            (sdk::Manifest { ..full }, 0, true, true, said),
+            (full, usb, true, true, said),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
             let read = Manifest::decode(&bytes[..sdk::encoded_len(&m, "1.0.0") - cut]).unwrap();
             assert_eq!(read.places, vec![Place::Devices], "{}", m.id);
             assert_eq!(read.reaches_devices(), has_devices, "{}", m.id);
             assert_eq!(read.hears(Hook::SongChanged), has_hooks, "{}", m.id);
-            assert!(read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none(), "{}", m.id);
+            assert!(read.usb.is_empty() && read.equalizers.is_empty() && read.permissions.is_empty() && read.assets.is_empty() && read.cache_bytes == 0 && read.cover_sizes.is_empty() && read.pipes.is_empty() && read.song_link.is_none(), "{}", m.id);
+            assert_eq!((read.sign_in_copy, read.guest_streams), travels, "{} cut by {cut}", m.id);
         }
     }
 
@@ -761,9 +913,9 @@ mod tests {
         let len = sdk::encoded_len(&m, "1.0.0");
         let read = Manifest::decode(&bytes[..len]).unwrap();
         assert_eq!((read.cover_sizes, read.pipes), (vec![226, 544, 1200], vec![PipeGrant { name: "discord-ipc-".into(), prefix: true }]));
-        // The song link and menu scales after the pipes, both empty.
-        let (scales, link, pipes) = (2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
-        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
+        // The empty USB list, song link, menu scales and the travel after the pipes, the first two empty.
+        let (travel, scales, link, pipes) = (2, 2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
+        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - 6 - travel - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
     }
 
     /// A provider's song is shared at its link with the rest of its id; an id the link doesn't take has none.
@@ -777,6 +929,45 @@ mod tests {
         let link = read.song_link.unwrap();
         assert_eq!(link.of("yt-dQw4w9WgXcQ").as_deref(), Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
         assert_eq!((link.of("sc-t1"), link.of("yt-")), (None, None));
+    }
+
+    #[test]
+    fn usb_filters_follow_travel_and_say_how_reports_start() {
+        const KEY: sdk::UsbFilter = sdk::UsbFilter::new(0x1209, 1, 3, &["07 bb 0b", "02 ?? 15"]);
+        let read = |usb: &'static [sdk::UsbFilter]| {
+            let m = sdk::Manifest { usb, ..sdk::Manifest::new("fm.nori.usb") };
+            let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 0);
+            Manifest::of_section(&bytes[..sdk::encoded_len(&m, "1.0.0")])
+        };
+        let m = read(&[KEY]).unwrap();
+        let model = crate::UsbModel { vendor: 0x1209, product: 1, interface: 3 };
+        let f = m.usb_filter(model).unwrap();
+        assert_eq!(m.usb_filter(crate::UsbModel { product: 2, ..model }), None);
+        for (report, starts) in [(&[7, 0xbb, 0x0b, 1][..], true), (&[7, 0xbb, 0x0b], true), (&[7, 0xbb], false), (&[7, 0xaa, 0x0b], false), (&[2, 0x99, 0x15], true), (&[2, 0x99, 0x16], false), (&[], false)] {
+            assert_eq!(f.reads.iter().any(|p| p.starts(report)), starts, "{report:02x?}");
+        }
+        // One byte, or none named, lets nearly any report through; a device has one filter.
+        for reads in [&[][..], &["07"], &["07 ??"], &["?? 07 01"], &["7 01"], &["07  01"], &["07 0g"], &[""]] {
+            assert!(matches!(read(Box::leak(Box::new([sdk::UsbFilter { reads, ..KEY }]))), Err(Refusal::Unreadable(_))), "{reads:?}");
+        }
+        assert!(matches!(read(&[KEY, sdk::UsbFilter { interface: 0, ..KEY }]), Err(Refusal::Unreadable(_))));
+        const SAVED: sdk::UsbFilter = KEY.saved(&["07 aa 0a 00 ?? 15"], &["07 aa 0a 00 ?? 19"]);
+        assert!(read(&[SAVED]).unwrap().saves_usb() && !m.saves_usb());
+        // A report that stores can't pass for a write or a read, and what is written can be stored.
+        for (writes, stores) in [(&["07 aa"][..], &["07 aa 0a"][..]), (&["07 bb"], &["07 aa"]), (&["07 aa"], &["07 bb 0b 01"]), (&["07 ?? ?? 01"], &["07 aa"]), (&["07 aa"], &[]), (&[], &["07 aa"])] {
+            assert!(matches!(read(Box::leak(Box::new([KEY.saved(writes, stores)]))), Err(Refusal::Unreadable(_))), "{writes:?} {stores:?}");
+        }
+    }
+
+    #[test]
+    fn an_equalizer_is_known_by_its_outputs_port_and_name() {
+        const EQ: sdk::Equalizer = sdk::Equalizer { id: "a", name: "Test DAC", port: sdk::EqualizerPort::Usb, outputs: &["Test DAC", "TEST-*"] };
+        let m = |points| written(&sdk::Manifest { equalizers: &[EQ], ..sdk::Manifest::new("fm.nori.eq") }, points);
+        let m1 = m(1 << 13);
+        for (output, known) in [("USB: test dac", true), ("USB: Test-2 Audio", true), ("USB: Test DAC 2", false), ("Bluetooth: Test DAC", false), ("Test DAC", false), ("USB: DAC", false), ("Phone speaker", false)] {
+            assert_eq!(m1.equalizer(output).map(|e| e.id.as_str()), known.then_some("a"), "{output}");
+        }
+        assert_eq!(m(0).equalizer("USB: Test DAC"), None, "not without the extension point");
     }
 
     #[test]

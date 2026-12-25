@@ -3,8 +3,8 @@
 Install the [prerequisites](#prerequisites) for your platform. Run the commands from the
 repository root.
 
-- Build a client for [Android](#build-the-android-app), [desktop](#build-the-desktop-app),
-  [terminal](#build-the-terminal-app), [web](#build-the-web-client) or [iPod](#build-the-ipod-app).
+- Build a client for [Android](#build-the-android-app), [iPhone](#build-the-iphone-app), [desktop](#build-the-desktop-app),
+  [terminal](#build-the-terminal-app) or [web](#build-the-web-client).
 - [Build the Rust workspace](#build-and-test-the-rust-workspace) or [choose a test](testing.md).
   If you have other builds running, [queue the work](#share-the-machine-with-other-worktrees).
 - [Make a release](#make-a-release) or [check what CI builds](#ci-workflows).
@@ -14,8 +14,9 @@ repository root.
 Every build needs these tools:
 
 - Rust stable, installed with rustup.
-- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it, so
-  Cargo fails without it. To build without it, set `RUSTC_WRAPPER=` (empty), as CI does.
+- sccache: `cargo install --locked sccache`. `.cargo/config.toml` sends every compile through it where it is
+  installed (`tools/sccache.sh`). Windows can't run that script: set `RUSTC_WRAPPER=sccache` there, or leave
+  it empty to build without.
 - FFmpeg 8 or newer on the `PATH`, for the Rust tests and the local server.
 
 Each client needs more. Install only what you build:
@@ -27,7 +28,8 @@ Each client needs more. Install only what you build:
 | Desktop and terminal, Windows | The MSVC build tools (Visual Studio's C++ workload) |
 | Desktop and terminal, Linux | The packages below |
 | Web client | The tools in [Build the web client](#build-the-web-client) |
-| iPod app, Linux release packages | Docker |
+| iPhone app | macOS, Xcode and XcodeGen (`brew install xcodegen`) |
+| Linux release packages | Docker |
 
 For Android, add the targets and `cargo-ndk`:
 
@@ -50,9 +52,10 @@ Mac, `brew install cargo-nextest bazelisk` installs both.
 
 ### Parallel jobs
 
-Cargo and Bazel use every core of a developer's machine. CI caps Cargo with `CARGO_BUILD_JOBS` in each
-workflow, to fit its runners' memory. To cap a machine of your own, set `CARGO_BUILD_JOBS` in your
-environment. `gradle.properties` keeps four Gradle workers everywhere.
+Cargo and Bazel use every core of a developer's machine. A build that goes through
+[the queue](#share-the-machine-with-other-worktrees) shares them with other worktrees and ignores `-j`. To cap a
+machine of your own, set `CARGO_BUILD_JOBS` in your environment. `gradle.properties` keeps four Gradle
+workers everywhere.
 
 ## Build and test the Rust workspace
 
@@ -76,11 +79,11 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPod app | Fat LTO, one codegen unit, stripped |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
 For a fresh build where compile time matters more than runtime, try
-`CARGO_PROFILE_DEV_LTO=off cargo build -j4 -p nori-player`. This disables link-time optimization
+`CARGO_PROFILE_DEV_LTO=off cargo build -p nori-player`. This disables link-time optimization
 within each crate. Keep the same setting across edits to reuse the compiled dependencies.
 The default runs the playback tests faster.
 
@@ -140,7 +143,7 @@ These properties change what the Android build makes:
 | --- | --- | --- |
 | `-PrustTargets=arm64-v8a` | Depends on the build type | The ABIs the Rust core is built for, comma-separated |
 | `-PrustProfile=dist` | Depends on the build type | The Cargo profile of the native library |
-| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the streaming analysis and omits the [second beat pass](../../crates/player/models/README.md#check-the-second-pass) and the [singer held back in a mix](../../crates/player/models/README.md#the-singer-held-back-in-a-mix). |
+| `-PrustFeatures=` | `neural-beats` | The core's Cargo features. An empty value keeps the streaming analysis and omits the [second beat pass](../../crates/beat-model/README.md#check-the-second-pass) and the [singer held back in a mix](../../crates/beat-model/README.md#the-singer-held-back-in-a-mix). |
 | `-PrustJniLibs=<dir>` | None | Uses a core already built, one folder per ABI, and skips Cargo |
 | `-PpretendVersion=0.3.9` | None | Builds the app as an older version, to test the updater |
 
@@ -193,7 +196,7 @@ following Gradle task.
 
 ### F-Droid build
 
-F-Droid uses the release application ID (`dev.nori.music`). Its `src/fdroid` sources
+F-Droid's app has its own ID, `com.norifm.nori`, on our domain. Its `src/fdroid` sources
 replace `src/stripe` and adjust the manifest. Support payments open in a browser.
 The app omits update checks and the permission to install APKs.
 
@@ -201,15 +204,16 @@ The app omits update checks and the permission to install APKs.
 ./gradlew :app:assembleFdroid -PrustTargets=arm64-v8a
 ```
 
-F-Droid signs each APK with a different key from the GitHub release. Android blocks
-updates between the two channels. For each single-ABI build, Gradle computes
-`versionCode` as the release code times ten plus 1 for `armeabi-v7a`, 2 for `arm64-v8a`
-or 3 for `x86_64`.
+F-Droid signs each APK with a different key from the GitHub release, so neither could update
+the other. With separate IDs they install side by side, each with its own data. For each
+single-ABI build, Gradle computes `versionCode` as the release code times ten plus 1 for
+`armeabi-v7a`, 2 for `arm64-v8a` or 3 for `x86_64`.
 
-`packaging/fdroid/dev.nori.music.yml` is the recipe kept in F-Droid's
-[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/dev.nori.music.yml`. F-Droid's bot adds
-each new release tag to it there. Change it here first, then send the change to fdroiddata. Check it with
-`fdroid lint` and `fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
+`packaging/fdroid/com.norifm.nori.yml` is the recipe kept in F-Droid's
+[fdroiddata](https://gitlab.com/fdroid/fdroiddata) as `metadata/com.norifm.nori.yml`. For the first
+submission, `python3 tools/fdroid.py --recipe v1.4.0` prints it for that release. After that, F-Droid's bot adds each new release tag to it
+there. Change it here first, then send the change to fdroiddata. Check it with `fdroid lint` and
+`fdroid rewritemeta` from fdroidserver in an fdroiddata checkout.
 
 The store listing is `fastlane/metadata/android/en-US/`: the title, both descriptions, the icon and the
 screenshots, written by hand. `tools/fdroid.py` makes its `changelogs/<versionCode>.txt` from
@@ -220,9 +224,9 @@ F-Droid's policy forbids downloading executable code without the user's consent,
 type sets the `store_build` resource (`src/fdroid/res`), and plugin updates wait for the user there
 (docs/developers/plugins.md).
 
-The desktop and terminal clients find a store install on their own (`nori_host::store_build`: `FLATPAK_ID`
-set, or the binary under `/nix/store`). There they check for no updates of their own, and plugin updates
-wait for the user too.
+The desktop and terminal clients find a Flatpak or Nix install on their own (`nori_host::store_build`:
+`FLATPAK_ID` set, or the binary under `/nix/store`). Other packages set `NORI_STORE_BUILD=1` when they
+build. There the clients check for no updates of their own, and plugin updates wait for the user too.
 
 ## The perf build
 
@@ -252,7 +256,7 @@ first.
 For layout and styling edits, build a live preview and run it with a separate data folder.
 
 ```sh
-SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -j4 -p nori-desktop \
+SLINT_LIVE_PREVIEW=1 tools/with-resource.py build cargo build -p nori-desktop \
   --features slint/live-preview --config profile.dev.package.i-slint-compiler.opt-level=2
 target/debug/nori-desktop --data build/desktop-preview
 ```
@@ -305,8 +309,7 @@ panic or fault first.
 Android 11 and later use the previous process's exit reason. For a crash, native crash or
 unresponsive app, `crash_first_offer` offers the report once and includes any trace saved by the
 uncaught exception handler. On web, a replacement worker can report the panic the previous
-worker sent before aborting. The iPod app can't offer a report because iOS 12 doesn't tell it
-how the previous process ended.
+worker sent before aborting.
 
 For Windows crash reports, see
 [Troubleshooting](https://norifm.com/docs/reference/troubleshooting/#the-desktop-app-crashes-on-windows).
@@ -341,7 +344,7 @@ and clippy skip it.
 - The target: `rustup target add wasm32-unknown-unknown`.
 - wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.130`.
 - `wasm-opt` (from binaryen) and `brotli`.
-- Node 20 or newer with npm.
+- Node 22.12 or newer with npm.
 - A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
   the first it finds: Homebrew LLVM's (`brew install llvm`), the newest Android NDK's in the SDK that
   Gradle uses (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` in `local.properties`, else
@@ -435,6 +438,53 @@ Use an HTTP or HTTPS origin without a path for each URL. Without `NORI_SERVER_UR
 `/rest/ping?f=json` on its own origin. A JSON response with a `subsonic-response` key selects that
 origin, even if the request lacks credentials. If neither source supplies an address, the form asks for one.
 
+### Host sync and Jams on the web address
+
+Set `NORI_SYNC=true` to run the bundled relay on the web port. Give it a volume for encrypted
+copies and opt-out records. For a build from this checkout, run `web/build.sh`, then run
+
+```sh
+docker build -t nori-web web
+docker run --rm -p 127.0.0.1:8080:8080 -e NORI_SYNC=true \
+  -v nori-sync:/var/lib/nori-sync nori-web
+```
+
+Open `http://localhost:8080`. Under Your devices the sync server should match the page address.
+A fresh browser can pair here without a Navidrome proxy. Paired browsers and manually selected
+servers keep their settings. A device joining its first group inherits that group's server if it
+hasn't selected one.
+
+For friends outside your network, serve the site at the root of a reachable HTTPS domain and
+forward WebSocket upgrades for `/room/*`. Set `NORI_SYNC_PUBLIC_URL=https://music.example.com`
+if you also open it by a private address. Share the Jam link from the player. It opens
+`/jam` directly in a guest's browser without setup. Anyone with the full link can ask to join.
+A localhost link only works on the host computer.
+
+The relay carries encrypted messages. Listening along still needs a reachable audio source.
+When proxying Navidrome, open the player at the public address so the shared songs are reachable
+there too. With sync on, the proxy also passes the shared playlist, song and image routes without
+requiring the full Navidrome UI. Keep automatic sign-in off. The container rejects
+`NORI_DANGEROUS_AUTO_LOGIN` with sync because visitors could read those credentials.
+For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
+
+### Publish the public web player
+
+Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
+that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
+run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+`web-production` GitHub environment and restrict deployments to the `master` branch.
+To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
+Download the `web-player` artifact within a day. That run skips both publication steps.
+
+The Cloudflare build hook stages the static client and the Android app associations.
+Only `https://app.norifm.com` starts with pairing and skips music server discovery. Other origins
+keep their own setup. Check that `/jam` opens a guest queue with a real invite, that the link
+contains no key before the fragment and that an invite for another relay is rejected.
+
+The [relay](https://github.com/norifm/nori-sync) deploys separately from its `main` branch.
+Before removing a protocol version there, verify that the deployed web player can join a jam
+using the new version.
+
 ### Web setup on the first visit
 
 `web/src/ui/App.svelte` resumes the active profile first. The following options apply only when the
@@ -466,10 +516,19 @@ The container requires both credentials and at least one server URL. `NORI_DANGE
 overrides the address for automatic sign-in only. Otherwise the client uses `NORI_SERVER_URL` or
 detects the server that `NORI_NAVIDROME_URL` proxies on the page's origin.
 
-## Build the iPod app
+## Build the iPhone app
 
-Run `tools/ipod.sh build` with Docker. To install and run on a connected iPod, follow
-the [device setup instructions](ipod-internals.md#build-and-install-the-app).
+You need a Mac with Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) and
+the Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
+
+```sh
+tools/iphone.sh sim      # nori.app for a simulator
+tools/iphone.sh ipa      # build/iphone/nori-iphone-<version>.ipa
+tools/iphone.sh source   # build/iphone/altstore.json, the AltStore source for that .ipa
+```
+
+The `.ipa` carries no Apple ID. Open it in AltStore on an iPhone, and AltStore signs it with yours.
+[The iPhone client](iphone.md) covers what the app needs from that signature.
 
 ## Check the crates without `std`
 
@@ -492,22 +551,29 @@ Use this table to check which APIs firmware can depend on.
 
 ## Share the machine with other worktrees
 
-Heavy commands go through one machine-wide queue, so worktrees and agents take turns:
+Heavy commands go through one machine-wide queue, which worktrees and agents share:
 
 | Command | Runs |
 | --- | --- |
-| `tools/check.sh changed` | Tests and Clippy for the crates that changed and their dependents |
-| `tools/check.sh rust --workspace` | `cargo nextest run` with four test threads |
+| `tools/check.sh changed` | Tests, and Clippy beside them, for the crates that changed and their dependents |
+| `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
 | `tools/check.sh web` | CI's wasm clippy of both web modules |
-| `tools/check.sh ipod` | Clippy of nori-ios alone, without the desktop parts |
+| `tools/check.sh iphone` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
 
-`tools/check.sh web` and `tools/check.sh ipod` catch what a workspace build misses. Natively, nori-web is
-empty, and a workspace build turns on the desktop parts of nori-host that the iPod app leaves out.
+The first build gets all but four cores, through a job server that Cargo and rustc share. A build of another
+worktree can run beside it on those four, at a low priority, on a machine with at least ten cores and 8 GB of
+free memory. Every other build waits its turn.
+On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
+whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
+alone, so switching between the two compiles the dependencies twice.
+
+`tools/check.sh web` and `tools/check.sh iphone` catch what a workspace build misses. Natively, nori-web is
+empty, and a workspace build turns on the desktop parts of nori-host that the iPhone app leaves out.
 
 ### Worktrees and disk space
 
@@ -525,14 +591,23 @@ The worktrees share these caches:
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
 
-`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree.
+`tools/check.sh changed` keeps passing test results in `build/changed-tests.json` in each worktree, and the test
+programs that passed in `~/.cache/nori-tests/passed.json` for all of them.
 See [Testing](testing.md#which-tests-to-run) to rerun tests on the same inputs.
 
 After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCREMENTAL=0`. It
-removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Busy
-profiles wait for a later cleanup. Removing the worktree removes its incremental data with it.
-The generated Slint UI keeps about 3 GB of incremental data per profile, so a one-line `.slint` edit
-rebuilds the debug desktop app in about 35 seconds.
+removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Once
+an hour it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
+has built, and the wrapper keeps the newest, what those were built with, and anything from the past four hours.
+sccache has the libraries if an older one is needed again. Worktrees that have not built for four hours get
+the same cleanup from builds elsewhere. Busy profiles wait for a later cleanup. Removing the worktree removes
+its data with it.
+
+The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
+no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core
+instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). That takes up to 9 GB,
+so two worktrees take turns with it. To rule the flag out while chasing a compiler error, build with
+`RUSTC_WRAPPER=` (empty).
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
@@ -547,7 +622,7 @@ python3 tools/measure-dev.py --name rust-edit tools/check.sh android
 ## Native builds with Bazel (optional)
 
 Bazel is an optional backend for cached native builds and tests across worktrees. Cargo manifests and
-`Cargo.lock` stay the source of truth. APKs, the iPod app, release packages, doctests and device checks
+`Cargo.lock` stay the source of truth. APKs, the iPhone app, release packages, doctests and device checks
 keep their own tools.
 
 ```sh
@@ -628,7 +703,7 @@ publishes the tag and assets with its own token.
 
 ### Build or publish locally
 
-A local build produces signed APKs, the iPod app and the macOS and Linux desktop and terminal packages.
+A local build produces signed APKs, the iPhone app (on macOS) and the macOS and Linux desktop and terminal packages.
 Use Full release for Windows. To publish locally, check out the release app’s commit with a clean tree
 and the release signing key.
 
@@ -648,7 +723,7 @@ tools/with-resource.py build tools/release.sh --publish  # publish a draft from 
 | `--jni-libs DIR` | Builds the APK around a core already built, in `DIR/<abi>/` |
 | `--no-test` | Skips the tests |
 | `--no-hosts` | Skips the desktop and terminal packages |
-| `--no-ipod` | Skips the iPod app |
+| `--no-iphone` | Skips the iPhone app |
 | `--check-notes` | Only checks that `CHANGELOG.md` has this version's section |
 | `--docker-macos` | Builds the Mac packages in Docker, even on a Mac |
 | `--allow-untested-macos` | On Linux, accepts that the Mac packages cannot run there |
@@ -741,15 +816,19 @@ tools/release.sh --publish --from build/workflow-release --live  # publish witho
 
 The publisher checks every checksum, and requires every selected platform before it tags.
 
-### Flathub Flatpak
+### Flatpak from source
 
 Linux desktop metadata lives in `packaging/linux/` (`com.norifm.nori.desktop`, `com.norifm.nori.metainfo.xml`,
-and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The Flathub
-offline source-build manifest lives in `packaging/flatpak/`:
+and `com.norifm.nori.png`) and is shared by the `.deb`, AppImage, and Flatpak packages. The offline
+source-build manifest lives in `packaging/flatpak/`. It serves our releases and CI. The Flathub submission
+needs its own manifest, written by a person: Flathub
+[forbids AI-assisted ones](https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy).
 
 - `packaging/flatpak/com.norifm.nori.yml`: builds `nori-desktop` and `nori-cli` offline against
-  `org.gnome.Platform//51` (`org.gnome.Sdk//51` + `org.freedesktop.Sdk.Extension.rust-stable`) with
-  `skia-binaries` tarballs for `x86_64` and `aarch64` supplied through `SKIA_BINARIES_URL`, the public
+  `org.gnome.Platform//51` (`org.gnome.Sdk//51` with the `rust-stable` and `llvm22` extensions). Skia is
+  compiled too: `SKIA_SOURCE_DIR` points `skia-bindings` at the source, where it would otherwise download a
+  build. After a `skia-bindings` update, take the tag from `[package.metadata]` in its `Cargo.toml` and the
+  two libraries' commits from that tag's `DEPS`; `--lint` stops on the wrong milestone. The public
   `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` variables for the Support page, and `--system-talk-name=org.bluez`
   for Bluetooth headphone plugins.
 - `packaging/flatpak/cargo-sources.json`: generated from `Cargo.lock` for offline Cargo builds.
@@ -773,15 +852,14 @@ in `nori-flatpak-source-<version>.zip`. The archive includes `cargo-sources.json
 from that same revision. Verify it against `SHA256SUMS` and extract it for a pinned source build.
 To install the application directly, use the `.flatpak` file for your architecture.
 
-To build and verify locally with `flatpak-builder`:
+To build this checkout, rather than the tag the manifest names, and check the result:
 
 ```sh
-flatpak-builder --force-clean --user --install-deps-from=flathub --repo=build/flatpak-repo build/flatpak-dir packaging/flatpak/com.norifm.nori.yml
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo build/flatpak-repo
+tools/flatpak-source-build.sh ~/nori-flatpak   # keep the folder and the next build reuses its downloads
 ```
 
-For Flathub domain verification of `com.norifm.nori`, publish the Flathub verification token on
-`norifm.com` via DNS TXT (`_flathub.norifm.com`) or `https://norifm.com/.well-known/org.flathub.VerifiedApps.txt`.
+The **Flatpak source build** workflow runs the same script weekly and on pull requests that change the
+packaging.
 
 ### Nix flake
 
@@ -825,6 +903,34 @@ python3 tools/nix.py --check                     # verify sources.json matches C
 python3 tools/nix.py --update                    # refresh hashes after bumping uniffi-rs or skia-safe
 ```
 
+### Linux distribution packages
+
+A distribution that builds nori from source needs these beyond the
+[Flatpak recipe](../../packaging/flatpak/com.norifm.nori.yml), which shows the build and the files to install:
+
+- Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
+  `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
+- Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
+  without sccache.
+- Set `NORI_SUPPORT_URL` and `NORI_STRIPE_KEY` to the Flatpak recipe's values. Both are public, and a build
+  without them has no Support page.
+- Depend on the libraries nori loads while it runs, which a scan of the binary misses: EGL and OpenGL,
+  `libwayland-client`, `libwayland-cursor`, `libwayland-egl`, `libxkbcommon`, `libxkbcommon-x11` (without it
+  the desktop client can't start on X11), `libX11`, `libXcursor`, `libXi` and `libXrandr`. `libpulse` finds
+  the output device, and `xdg-open` opens links.
+
+There is no prebuilt Skia for musl, so on Alpine `skia-bindings` compiles it, and the `gn` it downloads
+needs glibc. Install clang, `gn`, `ninja` (samurai) and Python, and the `-dev` packages of expat, fontconfig,
+freetype, harfbuzz, ICU, libjpeg-turbo, libpng and zlib, then set:
+
+```sh
+export FORCE_SKIA_BUILD=1 SKIA_USE_SYSTEM_LIBRARIES=1 SKIA_GN_COMMAND=gn SKIA_NINJA_COMMAND=ninja
+export CLANGCC=clang CLANGCXX=clang++
+# Skia builds for x86_64-linux-musl, and Alpine names its C++ headers x86_64-alpine-linux-musl.
+v=$(gcc -dumpversion)
+export CPLUS_INCLUDE_PATH="/usr/include/c++/$v/$(uname -m)-alpine-linux-musl:/usr/include/c++/$v"
+```
+
 ## CI workflows
 
 The workflows are in `.github/workflows/`:
@@ -839,9 +945,9 @@ The workflows are in `.github/workflows/`:
 | Nightly (`nightly.yml`) | 02:00 UTC, when master moved | Replaces the `nightly` prerelease with new builds |
 | Desktop and CLI release (`host-release.yml`) | By hand, or from another workflow | The desktop and terminal packages |
 | macOS rendering checks (`macos-render.yml`) | By hand | The desktop's Metal pixel tests, on a Mac runner |
-| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) |
-| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop and CLI packages in parallel |
-| Caches (`caches.yml`) | After builds, when a PR closes, and daily | Removes superseded and unused caches |
+| Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
+| Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
+| Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 Full release can build any `source` revision for testing. With `publish` on, the source must
@@ -866,23 +972,38 @@ job takes the latest available cache for its platform and Rust version. When the
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
+Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
+each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
 Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
 code shared by test executables compress together.
 
+The `iphone` and `macos-widgets` jobs leave a record named after the contents of every file that selects them
+(`tools/ci_checks.py`). A push or pull request with the same files skips the job for a week, so a merge doesn't
+repeat what its pull request built. Master still builds the iPhone app at least daily while it changes, to keep its
+cache fresh. Start Checks by hand to run every job.
+
 The Cargo and FFmpeg caches are written on master and `candidate/*`. Other branches can read
-the caches from master. The iPod job keys its cache on the build image inputs and `Cargo.lock`.
+the caches from master.
 `caches.yml` keeps the newest cache for each job or package separately on master, candidate
-branches and each open PR. Caches expire after a week of inactivity on master and a day
-elsewhere. Gradle and npm manage their own caches. When a PR closes, cleanup verifies it
+branches and each open PR, and the newest two of each that Gradle's action saves. Caches expire
+after a week of inactivity on master and a day elsewhere. All of them share the repository's 10 GB,
+and a push to master briefly holds two of each, so keep what they hold at rest well below that:
+GitHub evicts the caches used least recently, which are the nightly's and the releases'. When a PR closes, cleanup verifies it
 is still closed and removes all caches under its merge ref, including Gradle and npm.
+
+The Linux jobs unpack one archive with every file that installing the system packages leaves behind
+(`.github/actions/apt`). `caches.yml` makes it for each runner image. Until it has, the jobs install
+the same packages from cached `.deb` files. A mirror that takes over a minute makes way for the next.
+
+A pull request's `rust` runners skip the [test programs](testing.md#which-tests-to-run) that are the same as when
+master's checks, or its own last ones, passed. Pushes to master run every test.
 
 The `desktop` job covers `nori-desktop` and `nori-desktop-ui`. The `rust` job tests affected crates
 in the rest of the workspace. Its runners split [test targets](testing.md#what-ci-runs) within
 that workspace so Cargo resolves dependencies with the same features. The runner that publishes
 the cache builds every test binary.
 
-The integration test runners share one cache of FFmpeg samples. The library runner skips FFmpeg
-and reuses Clippy's system packages. Only a full run can populate the fixture caches.
+The integration test runners share one cache of FFmpeg samples. Only a full run can populate the fixture caches.
 Each runner can save its small plugin archive on a PR. If the workspace lockfile changes,
 the same runner can reuse the archive when the Rust version, plugin inputs and plugin
 lockfile still match. The test host checks Wasmtime compatibility for each compiled copy.
@@ -894,8 +1015,9 @@ dependencies. Cargo still resolves and builds the dependencies of the selected c
 Android and web share the Navidrome library generated by `tools/dev-server.sh`. A change to
 that script invalidates the library. Only a cache miss requires FFmpeg to generate the songs.
 
-The Android job installs Rust targets alongside the SDK and Gradle. It starts the emulator while
-restoring caches, building the debug APK and running unit tests. Use a perf or release build for
+The Android check has two jobs. `core` builds the Rust library. `debug` starts the emulator, compiles the
+Kotlin and runs the unit tests, then packages the APK around the library `core` uploaded
+(`.github/actions/wait-artifacts.sh`). Full release overlaps its Kotlin and Rust the same way. Use a perf or release build for
 playback measurements.
 
 After boot, CI installs the APK. The search check keeps one accessibility connection

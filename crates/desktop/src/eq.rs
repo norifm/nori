@@ -28,7 +28,7 @@ pub fn preset_name(kind: PresetKind) -> &'static str {
     }
 }
 
-fn kind_name(k: EqKind) -> &'static str {
+pub(crate) fn kind_name(k: EqKind) -> &'static str {
     match k {
         EqKind::Peaking => tr("Peak"),
         EqKind::LowShelf | EqKind::LowShelfSlope => tr("Low shelf"),
@@ -171,12 +171,23 @@ pub fn kind_names() -> Vec<SharedString> {
     .to_vec()
 }
 
+/// Whether Reset (the core's `eq_reset_bands`) would change the equalizer in use: its bands, or a pre-amp set
+/// by hand.
+fn custom(p: &StoredPrefs) -> bool {
+    p.eq_preamp_db.is_some()
+        || match p.eq_mode {
+            EqMode::Graphic => p.eq_graphic.iter().any(|g| *g != 0.0) || !p.eq_graphic_target.is_empty(),
+            EqMode::Parametric => !p.eq_bands.is_empty(),
+        }
+}
+
 pub fn fill(ui: &AppWindow, p: &StoredPrefs) {
     let graphic = p.eq_mode == EqMode::Graphic;
     ui.set_eq_on(p.eq_enabled);
     ui.set_eq_graphic(graphic);
     ui.set_eq_count(p.eq_graphic.len() as i32);
     ui.set_eq_layouts(ModelRc::new(VecModel::from(graphic_layouts().into_iter().map(|n| n as i32).collect::<Vec<_>>())));
+    ui.set_eq_custom(custom(p));
     curve_only(ui, p);
     ui.set_eq_kinds(ModelRc::new(VecModel::from(kind_names())));
     let presets: Vec<SharedString> = eq_presets().iter().map(|x| preset_name(x.kind).into()).collect();
@@ -198,7 +209,7 @@ pub fn fill(ui: &AppWindow, p: &StoredPrefs) {
     ui.set_eq_mono(p.mono);
     ui.set_eq_limiter(p.limiter);
     ui.set_eq_ceiling(p.limiter_threshold_db);
-    ui.set_eq_ceiling_label(crate::words::android_form(tr("Ceiling %1$s dB"), &signed(p.limiter_threshold_db)).into());
+    ui.set_eq_ceiling_label(format!("{} dB", signed(p.limiter_threshold_db)).into());
     ui.set_eq_bypass(nori_core::settings::eq_bypass(p.bit_perfect, p.sound_bypass).map_or("", crate::words::eq_bypass).into());
     let r = EQ_RANGES;
     ui.set_eq_ranges(ModelRc::new(VecModel::from(vec![r.gain.min, r.gain.max, r.preamp.min, r.preamp.max, r.balance.min, r.balance.max, r.limiter.min, r.limiter.max, r.q.min, r.q.max])));
@@ -238,4 +249,15 @@ mod tests {
         assert!(middle < 35.0, "{c}");
     }
 
+    #[test]
+    fn reset_asks_only_when_it_would_change_something() {
+        let graphic = StoredPrefs { eq_mode: EqMode::Graphic, eq_graphic: vec![0.0; 10], ..StoredPrefs::default() };
+        assert!(!custom(&graphic), "flat with the automatic pre-amp");
+        assert!(custom(&StoredPrefs { eq_preamp_db: Some(-3.0), ..graphic.clone() }));
+        assert!(custom(&StoredPrefs { eq_graphic: vec![0.0, 1.5], ..graphic.clone() }));
+        assert!(custom(&StoredPrefs { eq_graphic_target: vec![0.0; 96], ..graphic.clone() }), "a headphone target goes too");
+        let bell = nori_core::settings::SoundBand { kind: EqKind::Peaking, freq: 1000.0, gain_db: 0.0, q: 1.0, channel: nori_core::settings::BandChannel::Both };
+        assert!(!custom(&StoredPrefs { eq_bands: vec![bell], ..graphic.clone() }), "the other equalizer's bands stay");
+        assert!(custom(&StoredPrefs { eq_mode: EqMode::Parametric, eq_bands: vec![bell], ..graphic }), "a flat band is still a band");
+    }
 }

@@ -15,7 +15,6 @@ pub(super) const CHUNK: usize = 40;
 // the whole layer together spills accumulators on arm64.
 const BATCH: usize = 5;
 const _: () = assert!(CHUNK.is_multiple_of(BATCH));
-const MODEL: &[u8] = include_bytes!("../../../models/nori.weights");
 
 /// Four output channels per vector. Batch normalization is folded into
 /// each kernel, with a separate signed-byte scale for each channel.
@@ -42,10 +41,10 @@ impl Reader<'_> {
     }
 
     fn filter<const G: usize>(&mut self, inputs: usize) -> Filter<G> {
-        let bias = std::array::from_fn(|_| f32x4::new(self.floats()));
-        let scale: [f32x4; G] = std::array::from_fn(|_| f32x4::new(self.floats()));
+        let bias = std::array::from_fn(|_| f32x4::from_array(self.floats()));
+        let scale: [f32x4; G] = std::array::from_fn(|_| f32x4::from_array(self.floats()));
         let weights = (0..inputs)
-            .map(|_| std::array::from_fn(|i| f32x4::new(self.coefficients()) * scale[i]))
+            .map(|_| std::array::from_fn(|i| f32x4::from_array(self.coefficients()) * scale[i]))
             .collect();
         Filter { weights, bias }
     }
@@ -73,7 +72,7 @@ impl<const GROUPS: usize> Filter<GROUPS> {
                 let rows = skip.as_chunks::<4>().0.as_chunks::<GROUPS>().0;
                 for (dst, src) in y.iter_mut().zip(rows) {
                     for (v, x) in dst.iter_mut().zip(&src[g..]) {
-                        *v += f32x4::new(*x);
+                        *v += f32x4::from_array(*x);
                     }
                 }
             }
@@ -138,7 +137,7 @@ struct Network {
 
 impl Network {
     fn load() -> Self {
-        let mut file = Reader(MODEL);
+        let mut file = Reader(&nori_beat_model::FIRST_PASS);
         let first = file.filter(3 * 4);
         let second = file.filter(3 * 4 * 4);
         let third = file.filter(3 * 4 * 8);
@@ -451,7 +450,7 @@ mod tests {
     #[test]
     fn packed_scores_match_the_exporter_across_chunk_boundaries() {
         assert_eq!(
-            format!("{:x}", Sha256::digest(MODEL)),
+            Sha256::digest(nori_beat_model::FIRST_PASS).iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "69887335c7db293cf1444b77ad002c465fd81680dd78dcc951efec2fca85ea5d"
         );
         // The independent Python reader evaluates all frames in one pass.

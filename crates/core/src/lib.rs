@@ -5,6 +5,7 @@ pub mod automix;
 pub mod transfers;
 pub mod queue;
 pub mod bridge;
+pub mod cached;
 pub mod history;
 pub mod m3u;
 pub mod mixes;
@@ -24,13 +25,17 @@ mod similar;
 pub mod car;
 pub mod playlist;
 pub mod library;
+mod discover;
 pub mod home;
 pub mod overview;
 pub mod stage;
 pub mod update;
 pub mod support;
+pub mod radio;
 pub mod remote;
 pub mod jam_pick;
+pub mod jam_share;
+pub mod moved;
 pub mod destination;
 pub mod providers;
 pub mod scrobblers;
@@ -43,7 +48,7 @@ pub mod report;
 pub mod share;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -59,6 +64,17 @@ pub(crate) const SETTLE_MS: i64 = 60_000;
 /// The library lists a heart can change the membership of ([`client::Client::lists_hold_favorites`]).
 pub(crate) const MEMBERSHIP_PAGES: [&str; 3] = ["page:artists", "page:albums/", "page:playlists"];
 
+/// The finished downloads, or the others, of the profile. `done` is written out since the index of the
+/// unfinished serves only a query that names them, and `+server` leads to it: SQLite would read every
+/// download of the profile otherwise.
+fn downloads_where(done: bool) -> &'static str {
+    if done {
+        concat!("server ", db::in_profile!(), " AND done=1")
+    } else {
+        concat!("+server ", db::in_profile!(), " AND done=0")
+    }
+}
+
 /// Whether page `key` is a library list still settling ([`Core::settle_list`]).
 fn settling(c: &rusqlite::Connection, key: &str) -> bool {
     MEMBERSHIP_PAGES.iter().filter(|p| key.starts_with(*p)).any(|p| {
@@ -71,15 +87,23 @@ pub use nori_backup as backup;
 #[cfg(feature = "cert")]
 pub use nori_cert as cert;
 pub use nori_local as local;
-pub use nori_devices::{autoeq, outputs};
+pub use nori_sync as sync;
+pub use nori_devices::{autoeq, onboard_eq, outputs};
 pub use nori_library::{merged, menus, offer, paged, pages, rows, sketch, spotify, stars};
 pub use nori_lyrics::{follow as lyrics_follow, formats, look, lrclib, lyrics, services};
 pub use nori_net::{api, transport};
+#[cfg(not(target_arch = "wasm32"))]
+pub use nori_net::whole;
 
 /// `q` without the songs `gone` names: the place goes to the next song kept in play order, from its
 /// start, and the shuffled order and the songs' marks follow the songs kept.
-fn queue_without(mut q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
-    let kept: Vec<bool> = q.songs.iter().map(|s| !gone(s)).collect();
+fn queue_without(q: PlayQueue, gone: impl Fn(&Song) -> bool) -> PlayQueue {
+    let kept = q.songs.iter().map(|s| !gone(s)).collect();
+    queue_of(q, kept)
+}
+
+/// `q` with only the songs marked in `kept`, as [`queue_without`] says.
+fn queue_of(mut q: PlayQueue, kept: Vec<bool>) -> PlayQueue {
     if kept.iter().all(|k| *k) {
         return q;
     }
@@ -148,24 +172,17 @@ pub(crate) struct Account {
 
 pub(crate) enum Secret {
     /// An API key.
-    Key(String),
+    Key,
     /// A password, which Navidrome's own API also logs in with.
     Password(String),
 }
 
 impl Account {
-    /// What the LAN's remote control proves the account with.
-    pub(crate) fn proof(&self) -> &str {
-        match &self.secret {
-            Secret::Key(s) | Secret::Password(s) => s,
-        }
-    }
-
     /// The user and password Navidrome's own API logs in with; None with an API key.
     pub(crate) fn login(&self) -> Option<(String, String)> {
         match &self.secret {
             Secret::Password(p) => Some((self.user.clone(), p.clone())),
-            Secret::Key(_) => None,
+            Secret::Key => None,
         }
     }
 }
@@ -194,6 +211,10 @@ pub struct Core {
     server: RwLock<api::Server>,
     /// The downloads table in memory and the platform's download reports (transfers.rs).
     downloads: Arc<transfers::Downloads>,
+    /// What the platform's stream cache holds whole (cached.rs).
+    cached: cached::Cached,
+    /// What the station playing announced last that the library has a cover for, and that cover (radio.rs).
+    aired: Mutex<Option<(String, String)>>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
     /// This session's star changes, overlaid on the server's favourites.
@@ -210,7 +231,15 @@ pub struct Core {
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
+    /// Star writes on their way to the source ([`Client::star_marked`]).
+    starring: AtomicU32,
     cache_revision: AtomicU64,
+    /// Scopes paired-library validators to this open database.
+    #[cfg(not(target_arch = "wasm32"))]
+    favorites_version: Mutex<Option<Box<providers::local::favorites::FavoritesVersion>>>,
+    /// When this session last let Home draw other random albums ([`Core::random_draws_renewed`]), in
+    /// milliseconds; 0 before it did.
+    draws_renewed_ms: std::sync::atomic::AtomicI64,
     /// A provider's answers this session, by cache key, with when they came ([`Client::kept_stored`]).
     kept: Mutex<std::collections::HashMap<String, cache_policy::Kept>>,
     asking: cache_policy::Asking,
@@ -238,6 +267,12 @@ pub struct Core {
     import_files: Mutex<Option<copies::ImportFiles>>,
     /// The album lists read across the sources so far, by the key of their first page (sources.rs).
     album_lists: Mutex<std::collections::HashMap<String, nori_library::merged::ListMerge<Album>>>,
+    /// nori's own playlists as last listed (mixed_playlists.rs).
+    mixed: Mutex<std::collections::HashMap<String, Playlist>>,
+    /// Playlists offered to add songs to before they could be read ([`client::Client::without_held`]).
+    unread_lists: Mutex<std::collections::HashSet<String>>,
+    /// The artists of a group found to be one, by the one a page was opened for ([`Client::read_each_artist`]).
+    artist_twins: Mutex<std::collections::HashMap<ItemKey, sources::ArtistTwins>>,
     /// The imported playlists being updated now, by whether each is nori's own and its id (imported.rs).
     imports_updating: Mutex<std::collections::HashSet<(bool, String)>>,
     /// The kinds of profile it opens ([`providers::Kinds`]).
@@ -248,30 +283,6 @@ pub struct Core {
     server_said: Mutex<ServerInfo>,
     /// The lyrics shown here for this device's playback (race.rs).
     lyrics_here: race::ShownHere,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct StoredQueue {
-    songs: Vec<Song>,
-    index: u32,
-    position: u64,
-    /// Parsed separately so an unknown origin kind loses only the origin.
-    origin: serde_json::Value,
-    order: Option<Vec<u32>>,
-    repeat: u8,
-    queued: Vec<u32>,
-    auto: Vec<u32>,
-    /// Made with each write of the songs; the place belongs to them only with the same stamp, so two
-    /// apps over one database never pair one's place with the other's songs.
-    stamp: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct StoredPlace {
-    index: u32,
-    position: u64,
-    stamp: Option<String>,
 }
 
 impl Core {
@@ -286,35 +297,6 @@ impl Core {
     /// `timeOffset` asks.
     pub fn starts_transcodes(&self) -> bool {
         self.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
-    }
-
-    /// The queue as saved; nothing saved, or a save that no longer parses, is an empty one.
-    fn stored_queue(c: &Connection) -> Result<StoredQueue> {
-        Ok(db::kv_get(c, "queue")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
-    }
-
-    /// The queue's songs, origin and place, in one transaction; returns their new stamp.
-    fn write_queue(&self, queue: PlayQueue) -> Result<String> {
-        let stamp = nori_remote::new_id();
-        let json = serde_json::json!({ "songs": queue.songs, "index": queue.index, "position": queue.position_ms, "origin": queue.origin, "order": queue.order, "repeat": queue.repeat, "queued": queue.queued, "auto": queue.auto, "stamp": stamp });
-        let c = self.db.lock();
-        let tx = c.unchecked_transaction()?;
-        db::kv_put(&tx, "queue", &json.to_string())?;
-        db::kv_put(&tx, "queue_place", &Self::place_json(queue.index, queue.position_ms, &stamp))?;
-        tx.commit()?;
-        Ok(stamp)
-    }
-
-    /// The current song's index and position in the stored queue, when its songs are still the ones
-    /// written with `stamp`; false when another app has written its own since.
-    pub(crate) fn save_place(&self, index: u32, position_ms: u64, stamp: &str) -> Result<bool> {
-        let c = self.db.lock();
-        let mut st = c.prepare_cached("UPDATE kv SET value=?1 WHERE server=sid() AND key='queue_place' AND json_extract(value, '$.stamp')=?2")?;
-        Ok(st.execute(params![Self::place_json(index, position_ms, stamp), stamp])? > 0)
-    }
-
-    fn place_json(index: u32, position_ms: u64, stamp: &str) -> String {
-        serde_json::json!({ "index": index, "position": position_ms, "stamp": stamp }).to_string()
     }
 
     /// The downloads table in memory and the progress of their work.
@@ -350,9 +332,7 @@ impl Core {
         }
         self.session.store(|s| {
             for (key, on) in changed {
-                if let Some((song, _)) = s.songs.get_mut(&key) {
-                    song.starred = on;
-                }
+                s.change(&key, |song| song.starred = on);
             }
         });
         self.session.records_changed();
@@ -384,21 +364,18 @@ impl Core {
         let c = self.db.lock();
         let _ = c.execute("UPDATE items SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
         let _ = c.execute("UPDATE downloads SET user_rating=?1 WHERE server=sid() AND id=?2", params![rating, id]);
-        self.session.store(|s| {
-            let key = ItemKey::own(id);
-            if let Some((song, _)) = s.songs.get_mut(&key) {
-                song.user_rating = rating;
-            }
-        });
+        self.session.store(|s| s.change(&ItemKey::own(id), |song| song.user_rating = rating));
     }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Core {
     /// Opens the database at `db_path` (empty: in memory) for server profile `server`, over the app's
-    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]).
+    /// queue `session`. Damage met there is repaired at once ([`settings::Settings::repair_now`]), and damage a
+    /// read of an earlier run met is looked for first ([`settings::Settings::check_marked`]).
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(db_path: String, server: String, session: Arc<nori_queue::Session>) -> Result<Arc<Self>> {
+        session.settings.check_marked(&db_path);
         let opened = match open_profile(&session.settings.database(&db_path), &server) {
             Err(e) if db::repair::damaged(&e) => {
                 alog::info(&format!("core: the database is damaged: {e}"));
@@ -414,9 +391,11 @@ impl Core {
         let db = Arc::new(Mutex::new(db));
         let core = Arc::new(Core {
             downloads: Arc::new(transfers::Downloads::load(&db, &server)?),
+            cached: Default::default(),
             id: server,
             db,
             server: RwLock::new(api::Server::default()),
+            aired: Mutex::default(),
             board: Mutex::new(board),
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),
@@ -425,7 +404,11 @@ impl Core {
             playlists_here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),
+            starring: AtomicU32::new(0),
             cache_revision: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            favorites_version: Default::default(),
+            draws_renewed_ms: Default::default(),
             kept: Mutex::default(),
             asking: Default::default(),
             home: Mutex::default(),
@@ -439,6 +422,9 @@ impl Core {
             first_songs: Mutex::default(),
             import_files: Mutex::default(),
             album_lists: Mutex::default(),
+            mixed: Mutex::default(),
+            unread_lists: Mutex::default(),
+            artist_twins: Mutex::default(),
             imports_updating: Mutex::default(),
             kinds: RwLock::new(providers::Kinds::builtin()),
             saved_queue: Mutex::new(None),
@@ -495,28 +481,50 @@ impl Core {
     pub fn save_queue(&self, queue: PlayQueue) -> Result<()> {
         let mut saved = self.saved_queue.lock();
         *saved = None;
-        self.write_queue(queue).map(drop)
+        let songs: Vec<Arc<Song>> = queue.songs.into_iter().map(Arc::new).collect();
+        let list = queue::QueueList {
+            index: queue.index,
+            position: queue.position_ms,
+            origin: queue.origin.as_ref(),
+            order: queue.order,
+            repeat: queue.repeat,
+            queued: queue.queued,
+            auto: queue.auto,
+            ..Default::default()
+        };
+        self.write_queue(list, &songs, None).map(drop)
     }
 
     /// Whether the saved queue has songs: what a play button can resume while the app is not running.
     pub fn queue_saved(&self) -> Result<bool> {
-        Ok(!Self::stored_queue(&self.db.lock())?.songs.is_empty())
+        /// The songs passed over, not read.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Songs {
+            songs: Vec<serde::de::IgnoredAny>,
+            rows: Vec<serde::de::IgnoredAny>,
+        }
+        let stored = db::kv_get(&self.db.lock(), "queue")?;
+        Ok(stored.and_then(|j| serde_json::from_str::<Songs>(&j).ok()).is_some_and(|q| !q.songs.is_empty() || !q.rows.is_empty()))
     }
 
     pub fn load_queue(&self) -> Result<PlayQueue> {
-        let (mut q, place) = {
-            let c = self.db.lock();
-            (Self::stored_queue(&c)?, db::kv_get(&c, "queue_place")?.and_then(|j| serde_json::from_str::<StoredPlace>(&j).ok()))
-        };
-        if let Some(p) = place.filter(|p| p.stamp == q.stamp) {
-            (q.index, q.position) = (p.index, p.position);
-        }
+        let q = self.read_queue()?;
+        let (stored, len) = (q.stored(), q.songs.len());
         let index = q.index.min(q.songs.len().saturating_sub(1) as u32);
         let origin = serde_json::from_value::<Option<crate::PageOrigin>>(q.origin).ok().flatten();
+        let list = serde_json::from_value::<Option<queue::ListAsked>>(q.list).ok().flatten();
         let saved = PlayQueue { songs: q.songs, index, position_ms: q.position, origin, order: q.order, repeat: q.repeat, queued: q.queued, auto: q.auto };
-        // A group's member removed since: its songs can no longer play.
-        let q = queue_without(saved, |s| s.source.as_deref().is_some_and(|id| !self.still_has(id)));
+        // A song whose row did not read has no id. A group's member removed since: its songs can no longer play.
+        let q = queue_without(saved, |s| s.id.is_empty() || s.source.as_deref().is_some_and(|id| !self.still_has(id)));
         self.session.register(q.songs.clone());
+        // Set again, the queue follows its songs list as before it was saved.
+        if let Some(list) = list.and_then(|l| l.of_queue(&q.songs)) {
+            self.session.songs_listed(list);
+        }
+        if let Some((stamp, rows)) = stored.filter(|_| q.songs.len() == len) {
+            self.queue_loaded(stamp, rows, &q.songs);
+        }
         Ok(q)
     }
 
@@ -530,16 +538,17 @@ impl Core {
     /// The ids of [`Self::downloads`], same order.
     pub fn download_ids(&self, done: bool) -> Result<Vec<ItemKey>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"))?;
-        let rows = st.query_map([done], |r| db::key_of(r, 0))?;
+        let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id FROM downloads WHERE {} ORDER BY ts DESC", downloads_where(done)))?;
+        let rows = st.query_map([], |r| db::key_of(r, 0))?;
         Ok(rows.filter_map(|id| id.ok()).collect())
     }
 
+    /// The finished downloads, or the others, newest first.
     pub fn downloads(&self, done: bool) -> Result<Vec<Song>> {
         let c = self.db.lock();
-        let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", db::in_profile!(), " AND done=?1 ORDER BY ts DESC"), db::items::SONG))?;
+        let mut st = c.prepare_cached(&format!("SELECT {} FROM downloads i WHERE {} ORDER BY ts DESC", db::items::SONG, downloads_where(done)))?;
         // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
-        let songs = db::decoded(st.query_map([done], |r| db::items::song(r, 0))?, "downloads")?;
+        let songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "downloads")?;
         Ok(songs)
     }
 
@@ -751,17 +760,38 @@ impl Core {
     }
 
     /// Kept answers whose key starts with `prefix` are stale: still shown (offline too) until the
-    /// source answers anew.
+    /// source answers anew. A random draw goes by its own rule: one still shown stays so. A page that is
+    /// over ([`cache_policy::DRAW_OVER`]) stays over.
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
-        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
-        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = 0);
+        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' AND ts > 0", [prefix])?;
+        self.stale_kept(prefix);
+        Ok(())
+    }
+
+    /// Kept answers whose key starts with `prefix` are over, a random draw's and a Home's too: asked again
+    /// at the next read, and shown until then.
+    pub(crate) fn cache_over(&self, prefix: &str) -> Result<()> {
+        let c = self.db.lock();
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", rusqlite::params![prefix, cache_policy::DRAW_OVER])?;
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = cache_policy::DRAW_OVER);
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Invalidate just this playlist. Keep the edit time for sources without their own.
+    /// Paired pages live only in memory. A confirmed press needs no database write here.
+    pub(crate) fn stale_kept(&self, prefix: &str) {
+        self.kept.lock().iter_mut().filter(|(k, _)| k.starts_with(prefix)).for_each(|(_, kept)| kept.at = kept.at.min(0));
+        self.cache_revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Invalidate just this playlist, for the "Add to playlist" picker too ([`client::Client::picker_page`]), which a
+    /// heart does not. Keep the edit time for sources without their own.
     pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
+        self.playlist_updated(key, deleted, None)
+    }
+
+    pub(crate) fn playlist_updated(&self, key: &str, deleted: bool, row: Option<nori_remote::wire::PlaylistRow>) -> Result<()> {
         let c = self.db.lock();
         let edit = format!("edited:{key}");
         if deleted {
@@ -769,11 +799,17 @@ impl Core {
         } else {
             db::kv_put(&c, &edit, &db::now_ms().to_string())?;
         }
-        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
-        if let Some(kept) = self.kept.lock().get_mut(key) {
-            kept.at = 0;
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key=?1", params![key, cache_policy::DRAW_OVER])?;
+        let mut pages = self.kept.lock();
+        let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if let Some(row) = row {
+            let Some(kept) = pages.remove(key) else { return Ok(()) };
+            drop(pages);
+            drop(c);
+            self.edit_kept_playlist(key, kept, row, revision)?;
+        } else if let Some(kept) = pages.get_mut(key) {
+            kept.at = cache_policy::DRAW_OVER;
         }
-        self.cache_revision.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -844,6 +880,7 @@ impl Core {
 /// Profile `server`'s connection to the database at `path`, and its mix board.
 fn open_profile(path: &str, server: &str) -> rusqlite::Result<(Connection, mixes::board::Board)> {
     let c = db::open(path, server)?;
+    browse::add_find(&c)?;
     let board = db::kv_get(&c, mixes::board::STORED)?.map_or_else(Default::default, |s| mixes::board::Board::from_stored(&s));
     Ok((c, board))
 }
@@ -856,6 +893,8 @@ impl Core {
     }
 }
 
+#[cfg(test)]
+mod scale;
 #[cfg(test)]
 mod song_page_tests;
 #[cfg(test)]

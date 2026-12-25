@@ -4,6 +4,7 @@
   // answers as rows: a pick is taken at once and plays across the preview, Continue moves on. The online
   // lookups are Settings' own switches (the core's `SetupOnline` page) and the look is Settings' own, each
   // taken as it is picked; Start listening ends the run.
+  // An unpaired browser offers pairing on the last page.
   import { Tween } from "svelte/motion";
   import { cubicOut } from "svelte/easing";
   import { ask } from "../rpc";
@@ -11,12 +12,21 @@
   import { W } from "../words";
   import Icon from "./Icon.svelte";
   import Look from "./Look.svelte";
+  import SyncServer from "./SyncServer.svelte";
+  import { sync } from "../state/sync.svelte";
   import { arrive, still } from "./motion";
 
   type Step = { step: string; answers: string[] };
   let { steps, end }: { steps: Step[]; end: () => void } = $props();
+  /** Pair a device ends the run on it, once the server picked is one. */
+  async function pair() {
+    if (!(await sync.server.keep())) return;
+    sync.pairing = true;
+    end();
+  }
 
   let at = $state(0);
+  void sync.read();
   /** Which way the last move went: 1 forward, -1 back. */
   let way = $state(1);
   /** The answers given so far, by step, so going back shows them. */
@@ -126,6 +136,8 @@
             </button>
           {/each}
         </div>
+      {:else if shown.step === "Pair"}
+        <SyncServer />
       {:else if shown.step === "Online"}
         {#each online as sec (sec.id)}
           <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
@@ -134,7 +146,8 @@
               {#if r.item.kind === "setting"}
                 {@const it = r.item}
                 <label class="group-row" class:off={!r.enabled} data-setting={it.name}>
-                  <span class="words">{W.settingNames[it.name] ?? it.name}</span>
+                  {#if W.settingLines[it.name]}<span class="words"><span>{W.settingNames[it.name] ?? it.name}</span><span class="sub">{W.settingLines[it.name]}</span></span>
+                  {:else}<span class="words">{W.settingNames[it.name] ?? it.name}</span>{/if}
                   <input type="checkbox" class="switch" aria-label={W.settingNames[it.name] ?? it.name} checked={it.value === "true"} disabled={!r.enabled} onchange={(e) => void flip(it.name, e.currentTarget.checked)} />
                 </label>
               {/if}
@@ -147,8 +160,11 @@
     </div>
   {/key}
   <div class="start">
-    {#if last}<button class="pill" id="setup-start" onclick={end}>{W.setupStart}</button>
-    {:else}<button class="pill" id="setup-continue" disabled={shown.answers.length > 0 && !chosen} onclick={() => go(1)}>{W.continueOn}</button>{/if}
+    {#if shown.step === "Pair"}
+      <button class="pill" id="setup-pair" disabled={!sync.view?.on} onclick={() => void pair()}>{W.syncPair}</button>
+      <button class="text-action" id="setup-start" onclick={end}>{W.setupStart}</button>
+    {:else if last}<button class="pill" id="setup-start" onclick={end}>{W.setupStart}</button>
+    {:else}<button class="pill" id="setup-continue" disabled={!chosen && shown.answers.length > 0} onclick={() => go(1)}>{W.continueOn}</button>{/if}
   </div>
 </div>
 
@@ -280,6 +296,12 @@
     max-width: 560px;
     margin: 0 auto;
     padding: 12px var(--gutter) 16px;
+  }
+  .start {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
   }
   .start .pill {
     width: 100%;

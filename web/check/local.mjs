@@ -103,7 +103,11 @@ await until(async () => JSON.parse(await window.ask("read", JSON.stringify({ kin
 const albums = (await read({ kind: "albums", sort: "alphabeticalByName", size: 50, offset: 0 })).albums ?? [];
 report.albums = albums.map((a) => `${a.name} by ${a.artist}`);
 expect(albums.map((a) => a.name).join() === "Far Side,First,Hits", "the albums are read");
-const covers = await page.evaluate(async (list) => Promise.all(list.map(async (a) => (a.cover?.startsWith("blob:") ? (await (await fetch(a.cover)).blob()).size : 0))), albums);
+const covers = await page.evaluate(async (list) => Promise.all(list.map(async (a) => {
+  if (a.cover?.startsWith("blob:")) return (await (await fetch(a.cover)).blob()).size;
+  // One inside a music file is read by the worker as it comes into sight.
+  return a.cover?.startsWith("nori-file:") ? ((await window.ask("held_cover", a.cover))?.length ?? 0) : 0;
+})), albums);
 report.coverBytes = covers;
 expect(covers[1] > 100 && covers[2] > 100, "each album's cover shows: the folder's picture and the file's");
 const first = await read({ kind: "album", id: albums[1]?.id });

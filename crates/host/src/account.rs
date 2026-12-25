@@ -28,6 +28,18 @@ impl Account {
         Account(Arc::new(Parts { client, settings, profile, pictured }))
     }
 
+    /// `profile`'s account apart from any session open, with a core and client of its own over the
+    /// profile's own connections (`http`), so editing it opens nothing else; `pictured` hears its picture
+    /// change. `app` is the settings' session over the database under `data`.
+    pub fn apart(app: Arc<nori_core::queue::Session>, kinds: Arc<nori_core::providers::Kinds>, http: Arc<dyn nori_core::transport::Transport>, data: &std::path::Path, profile: &SavedServer, pictured: Box<dyn Fn() + Send + Sync>) -> Result<Account, String> {
+        let core = nori_core::Core::new(crate::db_path(data), nori_core::settings::server_db_id(&profile.id), app.clone()).map_err(|e| format!("the database: {e}"))?;
+        core.use_kinds(kinds);
+        core.configure_profile(profile.clone()).map_err(|e| format!("the server: {e}"))?;
+        let client = Client::new(core, http.clone(), nori_core::covers::CoverNet::over(http));
+        client.set_profile(crate::net(profile));
+        Ok(Account::new(client, app.settings.clone(), profile.id.clone(), pictured))
+    }
+
     pub fn client(&self) -> &Arc<Client> {
         &self.0.client
     }
@@ -84,13 +96,6 @@ impl Account {
 
     /// Changes the saved profile with `change`, kept when it says it changed something.
     fn keep(&self, change: impl FnOnce(&mut SavedServer) -> bool) -> bool {
-        let settings = &self.0.settings;
-        let Some(mut prefs) = settings.current() else { return false };
-        let Some(s) = prefs.servers.iter_mut().find(|s| s.id == self.0.profile) else { return false };
-        let changed = change(s);
-        if changed {
-            settings.put(prefs);
-        }
-        changed
+        self.0.settings.update(|prefs| prefs.servers.iter_mut().find(|s| s.id == self.0.profile).is_some_and(change)).unwrap_or(false)
     }
 }

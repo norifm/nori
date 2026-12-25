@@ -9,6 +9,9 @@
   import { drawn, library } from "../state/library.svelte";
   import { itemMenu } from "../state/menus";
   import { player } from "../state/player.svelte";
+  import { remote } from "../state/remote.svelte";
+  import { W } from "../words";
+  import Icon from "./Icon.svelte";
   import { route } from "../state/route.svelte";
   import { sources } from "../state/sources.svelte";
   import { worn } from "../state/theme.svelte";
@@ -27,6 +30,8 @@
   import PlaylistEditor from "./PlaylistEditor.svelte";
   import PlaylistPicker from "./PlaylistPicker.svelte";
   import Home from "../pages/Home.svelte";
+
+  let { noticeHeight }: { noticeHeight: number } = $props();
 
   type Loaded = Promise<{ default: Component<any> }>;
   const pages: Record<string, () => Loaded> = {
@@ -47,6 +52,7 @@
     decade: () => import("../pages/Decade.svelte"),
     folders: () => import("../pages/Folders.svelte"),
     folder: () => import("../pages/Folder.svelte"),
+    radio: () => import("../pages/Radio.svelte"),
     songs: () => import("../pages/Songs.svelte"),
     history: () => import("../pages/History.svelte"),
     stats: () => import("../pages/Stats.svelte"),
@@ -56,6 +62,7 @@
     equalizer: () => import("../pages/Equalizer.svelte"),
     "home-rows": () => import("../pages/HomeRows.svelte"),
     support: () => import("../pages/Support.svelte"),
+    devices: () => import("../pages/Devices.svelte"),
   };
   const nowPlaying = () => import("./NowPlaying.svelte");
   const keysSheet = () => import("./KeysSheet.svelte");
@@ -81,6 +88,8 @@
   });
 
   const playing = $derived(!!player.song);
+  // A phone has no player to open while the host's queue is empty. The guest still needs a way out.
+  const waiting = $derived(!playing && remote.jam?.guest);
   /** The side sheet is the sidebar at the window's edge, the page narrowing for it, rather than floating over it. */
   const docked = $derived(ui.wide && ui.docks && !!ui.side && !ui.full);
   let main = $state<HTMLElement>();
@@ -95,7 +104,7 @@
     ui.side = null;
   };
   /** The page's props, by its address. */
-  const props = $derived.by(() => {
+  const pageProps = $derived.by(() => {
     const a = route.arg;
     switch (route.top) {
       case "albums":
@@ -119,19 +128,30 @@
 <!-- Every item's right click opens its menu, wherever it is drawn. -->
 <svelte:window oncontextmenucapture={itemMenu} onpointerdown={pressed} onkeydowncapture={escaped} />
 
-<div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing ? "132px" : "76px"}>
-  <main id="main" bind:this={main}>
+<div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing || waiting ? "132px" : "76px"}>
+  <main id="main" bind:this={main} style:--top-h={noticeHeight ? `calc(var(--above-page) + ${noticeHeight + 12}px)` : null}>
     {#if pages[route.top]}
-      {#await pages[route.top]() then m}<m.default {...props} />{/await}
+      {#await pages[route.top]() then m}<m.default {...pageProps} />{/await}
     {:else}<Home />{/if}
   </main>
+  <div class="edge foot"></div>
   {#if ui.wide}
+    <div class="edge head"></div>
     <TopPill />
     {#if ui.side && !ui.full}<SideSheet pane={ui.side} docked={ui.docks} />{/if}
     <PlayerBar />
   {:else}
-    <div class="dock chrome" class:playing>
-      {#if playing}<MiniPlayer /><hr />{/if}
+    <div class="dock chrome" class:playing={playing || waiting}>
+      {#if playing}
+        <MiniPlayer /><hr />
+      {:else if waiting}
+        <div class="waiting-jam">
+          <Icon name="community" />
+          <span class="clip">{remote.jam?.host ? W.jamOf(remote.jam.host) : W.jam}</span>
+          <button class="glyph" aria-label={W.jamLeave} title={W.jamLeave} onclick={() => void remote.leave()}><Icon name="log-out" /></button>
+        </div>
+        <hr />
+      {/if}
       <TabBar />
     </div>
   {/if}
@@ -142,7 +162,7 @@
 {#if ui.open}{#if ui.open.head && !ui.wide}<Sheet />{:else}<Popover />{/if}{/if}
 {#if ui.prompt}<Prompt />{/if}
 {#if ui.confirming}<Confirm />{/if}
-{#if ui.joining}<JoinJam close={() => (ui.joining = false)} />{/if}
+{#if ui.joining}<JoinJam close={() => (ui.joining = false)} joined={() => ui.show("queue")} />{/if}
 {#if shortcuts.open}{#await keysSheet() then m}<m.default />{/await}{/if}
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
@@ -154,6 +174,8 @@
   /* The season's colors, or those a page about one cover lends it (`ui.tint`): the page and the chrome
      cross-fade to them (`recolors`). */
   .shell {
+    /* The standing notice can wrap. Keep page headings and sticky controls below it. */
+    --above-page: var(--top-h);
     position: fixed;
     inset: 0;
     background: var(--page);
@@ -179,6 +201,7 @@
     --sidebar-in: var(--sidebar);
   }
   main,
+  .edge,
   .shell > :global(#nav),
   .shell > :global(#bar) {
     transition: --sidebar-in var(--slide);
@@ -197,6 +220,40 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  /* The page thins out under the pills, as on Android and the desktop (its `fade_of`): whole 24 px before the
+     pill's strip, most of it there where the strip begins, a trace left at the window's edge for the glass. */
+  .edge {
+    --strip: calc(var(--bar-h) - 12px + env(safe-area-inset-bottom));
+    --toward: to bottom;
+    position: fixed;
+    left: 0;
+    right: var(--sidebar-in);
+    height: calc(var(--strip) + 24px);
+    z-index: 20;
+    pointer-events: none;
+    background: linear-gradient(
+      var(--toward),
+      transparent,
+      color-mix(in srgb, var(--page) 14%, transparent) 24px,
+      color-mix(in srgb, var(--page) 38%, transparent) calc(24px + var(--strip) * 0.3),
+      color-mix(in srgb, var(--page) 64%, transparent) calc(24px + var(--strip) * 0.6),
+      color-mix(in srgb, var(--page) 84%, transparent) calc(24px + var(--strip) * 0.85),
+      color-mix(in srgb, var(--page) 94%, transparent)
+    );
+  }
+  .foot {
+    bottom: 0;
+  }
+  .head {
+    --strip: 66px;
+    --toward: to top;
+    top: 0;
+  }
+  @media (min-width: 720px) {
+    .foot {
+      --strip: 82px;
+    }
+  }
   /* Wide enough to float past the page column while the 8 px-inset mini cover lands on the 20 px gutter. */
   .dock {
     position: fixed;
@@ -210,6 +267,17 @@
   /* The mini player's cover is 8 px round and 8 px in: the outline is 16 px round. */
   .dock.playing {
     border-radius: 16px;
+  }
+  .waiting-jam {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 56px;
+    padding: 0 8px 0 16px;
+    font-weight: 600;
+  }
+  .waiting-jam .clip {
+    flex: 1;
   }
   hr {
     margin: 0;
@@ -229,12 +297,16 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
+    pointer-events: none;
     display: flex;
     align-items: center;
     gap: 12px;
+    /* A status line only: taps pass through to whatever it covers, and only its own button takes them. */
+    pointer-events: none;
   }
   .toast button {
     font-weight: 600;
     font-size: 15px;
+    pointer-events: auto;
   }
 </style>

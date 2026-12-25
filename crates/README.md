@@ -6,9 +6,10 @@ for how the crates work together and [where to change things](../docs/developers
 | crate | Responsibility |
 |---|---|
 | player | Decoding, effects, transitions, AutoMix including the optional beat model, queue order and audio policy without I/O |
+| beat-model | The weights of the AutoMix models, apart from the player so its edits don't copy them |
 | engine | Playback thread, sources, demux, output ring, offload and stream cache |
 | core | Per-profile Core, Subsonic client and providers |
-| host | Shared sessions, queue persistence, remote control, index sync and media controls |
+| host | Shared sessions, queue persistence, remote control, index sync, media controls and plugins' Bluetooth and USB on computers |
 | model | Records, CoreError and logging |
 | db | SQLite, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |
@@ -21,13 +22,14 @@ for how the crates work together and [where to change things](../docs/developers
 | lyrics | Services, formats, scoring, sync and lyrics clock |
 | queue | Playback controls, autofill, offline bridge and scrobbling |
 | transfers | Downloads and stream cache order |
-| devices | Outputs, per-device profiles and AutoEQ |
+| devices | Outputs, per-device profiles, AutoEQ and the equalizers devices store themselves |
 | covers, look | Artwork cache and decoding, colors, themes and lyric pacing |
 | perf | Performance recorder and reports |
-| plugins | Wasmtime host, stores, settings overrides, sound stages and plugin pages; the LAN cast host and nori's own DLNA and Chromecast casters |
+| plugins | Wasmtime host, stores, settings overrides, sound stages, plugin pages and what plugins may send to USB devices; the LAN cast host and nori's own DLNA and Chromecast casters |
 | plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
 | sink-protocol | Frames exchanged with deep cast speakers |
-| remote | LAN and relay protocols, device rules and jam membership |
+| remote | LAN protocol, device rules and jam membership |
+| sync | Encrypted pairing, profile sync, remote control and jam rooms |
 | tasks, time | Executors and the shared clock |
 | android | UniFFI, JNI and AudioTrack for the Kotlin client in `android/` |
 | uniffi-jni-runtime, uniffi-bindgen | JNI runtime and Kotlin binding generator |
@@ -37,6 +39,6 @@ for how the crates work together and [where to change things](../docs/developers
 | sign-in-window | Provider sign-in in a separate desktop web view |
 | web | Worker and AudioWorklet for the Svelte client in `web/src/` |
 | web-rhythm | Nori's rhythm model as the web's own module, read in a worker of its own |
-| ios | C interface for the Swift iPod app in `ios/Sources/` |
+| ios | C interface for the Swift iPhone app in `iphone/` |
 | testdir | Temporary directories and checkout tests |
 | windows-res | Windows icons and version information |

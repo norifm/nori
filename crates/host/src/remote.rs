@@ -3,16 +3,17 @@
 //! controls then act on, and mDNS through mdns-sd for nearby devices (`desktop` feature). A [`Remote`] is
 //! made only while remote control or jams are switched on.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "desktop")]
 use std::sync::Weak;
 
-use nori_core::remote::{JamControls, Mirror, MirrorRow, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
+use nori_core::remote::{JamCall, JamControls, Mirror, MirrorRow, MirrorRows, Playing, Press, Reach, Remote, RemotePlayer, RemoteShown};
 #[cfg(feature = "desktop")]
 use nori_core::remote::{Announcement, Discovery};
 use nori_core::playlist::PlaylistView;
-use nori_core::{ItemKey, Song};
+use nori_core::{ItemKey, PageOrigin, QueueMarks, Song};
 use nori_engine::{Engine, Status};
 use nori_remote::wire::Op;
 use parking_lot::Mutex;
@@ -38,15 +39,16 @@ impl Remotes {
     /// The active device while it is another one: the player shows and controls it instead of this one.
     pub fn elsewhere(&self) -> Option<Elsewhere> {
         let remote = self.get()?;
-        let mirror = remote.active()?;
-        Some(Elsewhere { mirror, remote })
+        let (mirror, rows) = remote.mirrored()?;
+        Some(Elsewhere { mirror, rows, remote })
     }
 
     /// The jam this device is a guest in, as [`crate::session::Handle::jam_playing`] shows it.
     pub(crate) fn jam_playing(&self) -> Option<Elsewhere> {
         let remote = self.get()?;
-        let mirror = remote.jam_playing()?;
-        Some(Elsewhere { mirror, remote })
+        let mut mirror = remote.jam_playing()?;
+        let rows = std::mem::take(&mut mirror.rows).into();
+        Some(Elsewhere { mirror, rows, remote })
     }
 
     /// Notes whether another device plays now; true when it just started to.
@@ -79,7 +81,7 @@ impl Remotes {
     }
 
     /// A plugin's cast has this volume from now on; none, this device's own again.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "plugins")]
     pub(crate) fn cast_volume(&self, volume: Option<u8>, engine: &Engine) {
         *self.cast_volume.lock() = volume;
         self.played(engine);
@@ -129,7 +131,7 @@ impl RemotePlayer for HostPlayer {
             Op::Move { from, to, .. } => h.move_here(from as usize, to as usize),
             Op::Restore { song, index } => h.put_back_from_afar(song, index as usize),
             Op::Add { songs, next } => h.enqueue_here(songs, next),
-            Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, .. } => h.replace(songs, index as usize, position_ms, play, order, shuffle, repeat),
+            Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, marks, .. } => h.replace(songs, index as usize, position_ms, play, order, shuffle, repeat, marks),
             Op::Shuffle { on } => h.shuffle_here(on),
             Op::Repeat { mode } => h.repeat_here(mode),
             Op::Volume { percent } => return h.volume_from_afar(percent as f32 / 100.0),
@@ -137,7 +139,7 @@ impl RemotePlayer for HostPlayer {
             // The devices see it once the core has marked it.
             Op::Star { id, on, source } => return h.star_from_afar(id, source, on),
             // The core keeps transfers, pages, time exchanges, lyrics timing and jam ops to itself.
-            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } => {}
+            Op::Transfer { .. } | Op::LibraryMarks { .. } | Op::Page { .. } | Op::Clock { .. } | Op::LyricsTiming { .. } | Op::Request { .. } | Op::Decide { .. } | Op::Promote { .. } | Op::Kick { .. } | Op::Admit { .. } => {}
         }
         h.remotes.played(&h.engine);
     }
@@ -167,13 +169,20 @@ impl RemoteShown for Shown {
     fn jam_ended(&self, host: Option<String>) {
         (self.out)(Said::JamEnded { host });
     }
+
+    fn jam_called(&self, call: JamCall) {
+        (self.out)(Said::JamCalled(call));
+    }
 }
 
 /// The account's active device while it is another one, as read at one moment: what the player shows
 /// instead of this device's own playback, and where its controls go.
 #[derive(Clone)]
 pub struct Elsewhere {
+    /// The device and its playback, its rows aside.
     pub mirror: Mirror,
+    /// Its queue as `Mirror::rows` has it.
+    pub rows: MirrorRows,
     remote: Arc<Remote>,
 }
 
@@ -185,7 +194,17 @@ impl Elsewhere {
 
     /// Whether song `key` is starred as the device shows it; None when it is not in its queue.
     pub(crate) fn starred(&self, key: &ItemKey) -> Option<bool> {
-        self.mirror.rows.iter().find(|r| nori_core::Keyed::key(&r.song) == *key).map(|r| r.song.starred)
+        self.rows.iter().find(|r| nori_core::Keyed::is(&r.song, key)).map(|r| r.song.starred)
+    }
+
+    /// [`Elsewhere::starred`] of every song in its queue, for a list of songs to look up: the queue's first
+    /// row of a song says.
+    pub(crate) fn hearts(&self) -> HashMap<(Option<&str>, &str), bool> {
+        let mut hearts = HashMap::with_capacity(self.rows.len());
+        for r in self.rows.iter() {
+            hearts.entry((r.song.source.as_deref(), r.song.id.as_str())).or_insert(r.song.starred);
+        }
+        hearts
     }
 
     /// Stars song `key` there when its queue has it ([`Remote::star_where_playing`]); false otherwise.
@@ -194,7 +213,7 @@ impl Elsewhere {
     }
 
     pub(crate) fn row(&self) -> Option<&MirrorRow> {
-        self.mirror.at.and_then(|a| self.mirror.rows.get(a as usize))
+        self.mirror.at.and_then(|a| self.rows.get(a as usize))
     }
 
     /// Where the song is now: what the device's listener hears at this moment ([`Mirror::position_now`]).
@@ -206,14 +225,21 @@ impl Elsewhere {
     /// playing current. Its indexes are positions in the rows; [`Elsewhere::op`] turns them back into
     /// the device's list indexes.
     pub fn view(&self) -> PlaylistView {
+        PlaylistView { songs: self.rows.iter().map(|r| r.song.clone()).collect(), ..self.view_without_songs() }
+    }
+
+    /// [`Elsewhere::view`] for a reader that has the songs.
+    pub(crate) fn view_without_songs(&self) -> PlaylistView {
         let m = &self.mirror;
         PlaylistView {
-            songs: m.rows.iter().map(|r| r.song.clone()).collect(),
-            len: m.rows.len() as u32,
+            songs: Vec::new(),
+            held_start: 0,
+            held_end: 0,
+            len: self.rows.len() as u32,
             list_rev: m.rev,
-            order: (0..m.rows.len() as u32).collect(),
+            order: (0..self.rows.len() as u32).collect(),
             queued: Vec::new(),
-            index: m.at.filter(|&a| (a as usize) < m.rows.len()).map_or(-1, |a| a as i32),
+            index: m.at.filter(|&a| (a as usize) < self.rows.len()).map_or(-1, |a| a as i32),
             shuffle: m.shuffle,
             repeat: m.repeat,
             bridging: false,
@@ -226,13 +252,16 @@ impl Elsewhere {
         self.mirror.volume.map(|v| v as f32 / 100.0)
     }
 
-    /// `songs` from `start` (or shuffled) as the device's queue, playing, its repeat kept.
-    fn replace(&self, songs: Vec<Song>, start: usize, shuffle: bool) -> Op {
-        Op::Replace { songs, index: start as u32, position_ms: 0, play: true, order: None, shuffle, repeat: self.mirror.repeat, transfer: None, listen: None, mix: None }
+    /// `songs` from `start` (or shuffled) as the device's queue, playing, its repeat kept. `page`: the one
+    /// they are the list of. `keep`: the start is the song playing there, which goes on where it is.
+    fn replace(&self, songs: Vec<Song>, start: usize, shuffle: bool, page: Option<PageOrigin>, keep: bool) -> Op {
+        let (position_ms, play) = if keep { (self.position_ms(), self.mirror.playing) } else { (0, true) };
+        let marks = QueueMarks { origin: page, ..Default::default() };
+        Op::Replace { songs, index: start as u32, position_ms, play, order: None, shuffle, repeat: self.mirror.repeat, transfer: None, listen: None, mix: None, marks: Some(marks) }
     }
 
-    pub(crate) fn play(&self, songs: Vec<Song>, start: usize, shuffle: bool) {
-        self.send(self.replace(songs, start, shuffle));
+    pub(crate) fn play(&self, songs: Vec<Song>, start: usize, shuffle: bool, page: Option<PageOrigin>, keep: bool) {
+        self.send(self.replace(songs, start, shuffle, page, keep));
     }
 
     /// Puts song `id`, removed here, back where it was in the device's queue; false when it was not.
@@ -262,7 +291,7 @@ impl Elsewhere {
 
     /// `press`, naming rows by their place in [`Elsewhere::view`], as a command for the device.
     pub(crate) fn op(&self, press: Press) -> Option<Op> {
-        let index = |k: u32| self.mirror.rows.get(k as usize).map(|r| r.index);
+        let index = |k: u32| self.rows.get(k as usize).map(|r| r.index);
         self.mirror.op(match press {
             Press::Jump { index: k } => Press::Jump { index: index(k)? },
             Press::Remove { index: k } => Press::Remove { index: index(k)? },
@@ -584,6 +613,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// mDNS on Linux wakes only for packets that name what this device announces or looks for, at any place
+    /// in them and in any case; one too long to look through whole passes.
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[test]
+    fn mdns_sleeps_through_other_devices_packets() {
+        /// A packet: a DNS header, `pad` bytes, then `name` as it is sent.
+        fn packet(pad: usize, name: &str) -> Vec<u8> {
+            let labels = name.split('.').flat_map(|l| std::iter::once(l.len() as u8).chain(l.bytes()));
+            [0; 12].into_iter().chain(std::iter::repeat_n(0xAA, pad)).chain(labels).chain([0, 0, 12, 0, 1]).collect()
+        }
+        let to = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        to.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        from.connect(to.local_addr().unwrap()).unwrap();
+        let passing = |packets: &[Vec<u8>]| {
+            for p in packets.iter().chain([&packet(0, "_nori._tcp.local")]) {
+                from.send(p).unwrap();
+            }
+            let mut got = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = to.recv(&mut buf).unwrap();
+                if buf[..n] == packet(0, "_nori._tcp.local") {
+                    return got;
+                }
+                got.push(buf[..n].to_vec());
+            }
+        };
+        let others = [packet(0, "_googlecast._tcp.local"), packet(300, "_airplay._tcp.local"), packet(0, "nora._http._tcp.local"), vec![0; 3], Vec::new()];
+        // At every place the filter's steps can meet a name.
+        let anywhere = (1..12).flat_map(|pad| [packet(pad, "_nori._tcp.local"), packet(pad, "Den-PC.local")]);
+        let ours: Vec<_> = [packet(0, "den._NORI._tcp.local"), packet(517, "_nori._tcp.local"), packet(3000, "_airplay._tcp.local")].into_iter().chain(anywhere).collect();
+        let all: Vec<Vec<u8>> = others.iter().chain(&ours).cloned().collect();
+        mdns_sd::only_mentioning(&to, &["_nori._tcp.local.", "den-pc.local."]).unwrap();
+        assert_eq!(passing(&all), ours);
+        // A name too short to tell by: every packet passes.
+        mdns_sd::only_mentioning(&to, &["_nori._tcp.local.", "tv.local."]).unwrap();
+        assert_eq!(passing(&all), all);
+    }
+
     /// The media controls get the cover's file in the cache, named without the signed address's
     /// credentials; a provider's cover, which the cache does not keep, gets none.
     #[cfg(feature = "desktop")]
@@ -783,6 +852,7 @@ pub(crate) mod tests {
 
         fn changed(&self) {}
         fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: JamCall) {}
     }
 
     /// The desk mirrored playing the second of three songs (200 s each) 10 s in, at volume 40.
@@ -790,13 +860,16 @@ pub(crate) mod tests {
         let core = nori_core::Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let client = nori_core::client::Client::new(core, Arc::new(crate::session::Offline), Default::default());
         let me = nori_core::remote::RemoteMe { name: "Mac".into(), kind: nori_remote::wire::DeviceKind::Desktop };
-        let remote = Remote::new(client, me, Arc::new(Nothing), Arc::new(Nothing), None);
+        let remote = Remote::new(client, me, Arc::new(Nothing), Arc::new(Nothing), None, None);
         let row = |index: u32, id: &str| MirrorRow { index, song: Song { id: id.into(), duration: 200, ..Default::default() } };
         let mirror = Mirror {
             id: "desk".into(),
             name: "Desk".into(),
             kind: nori_remote::wire::DeviceKind::Desktop,
-            rows: vec![row(2, "a"), row(0, "b"), row(1, "c")],
+            rows: Vec::new(),
+            duration: 200,
+            rows_rev: 1,
+            page: None,
             at: Some(1),
             len: 3,
             rev: 7,
@@ -815,7 +888,7 @@ pub(crate) mod tests {
             volume: Some(40),
             refused: None,
         };
-        Elsewhere { mirror, remote }
+        Elsewhere { mirror, rows: vec![row(2, "a"), row(0, "b"), row(1, "c")].into(), remote }
     }
 
     #[test]
@@ -832,28 +905,42 @@ pub(crate) mod tests {
         assert_eq!(e.op(Press::Move { from: 0, to: 2 }), Some(Op::Move { from: 2, to: 1, rev: 7 }));
         assert_eq!(e.op(Press::Remove { index: 3 }), None, "a row not known here");
         let mut known = e.clone();
-        known.mirror.rows.remove(0);
+        known.rows = known.rows[1..].to_vec().into();
         assert_eq!(known.view().songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "c"], "as far as the rows are known");
         e.mirror.at = None;
         assert_eq!(e.view().index, -1);
         assert_eq!(e.volume(), Some(0.4));
-        e.mirror.rows[2].song.starred = true;
+        e.rows = {
+            let mut rows = e.rows.to_vec();
+            rows[2].song.starred = true;
+            rows.into()
+        };
         let own = |id: &str| e.starred(&ItemKey::own(id));
         assert_eq!((own("c"), own("a"), own("x")), (Some(true), Some(false), None), "hearts of its queue only");
         assert_eq!(e.starred(&ItemKey { source: Some("acct2".into()), id: "c".into() }), None, "another source's song of the same id");
+        let hearts = e.hearts();
+        assert_eq!((hearts.len(), hearts[&(None, "c")], hearts[&(None, "a")]), (3, true, false), "the same for a whole list");
+        e.rows = {
+            let mut rows = e.rows.to_vec();
+            rows.push(MirrorRow { index: 3, song: Song { id: "c".into(), ..Default::default() } });
+            rows.into()
+        };
+        assert_eq!((e.starred(&ItemKey::own("c")), e.hearts()[&(None, "c")]), (Some(true), true), "queued twice, its first row says");
     }
 
     #[test]
     fn a_huge_list_index_from_a_host_sizes_nothing() {
         let mut e = desk();
-        e.mirror.rows[0].index = u32::MAX - 1;
-        assert_eq!(e.view().songs.len(), e.mirror.rows.len());
+        let mut rows = e.rows.to_vec();
+        rows[0].index = u32::MAX - 1;
+        e.rows = rows.into();
+        assert_eq!(e.view().songs.len(), e.rows.len());
     }
 
     #[test]
     fn a_replace_keeps_the_devices_repeat() {
         let songs = vec![Song { id: "x".into(), ..Default::default() }];
-        assert!(matches!(desk().replace(songs, 0, false), Op::Replace { play: true, position_ms: 0, shuffle: false, repeat: 0, .. }));
+        assert!(matches!(desk().replace(songs, 0, false, None, false), Op::Replace { play: true, position_ms: 0, shuffle: false, repeat: 0, .. }));
     }
 
     #[test]

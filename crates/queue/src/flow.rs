@@ -104,7 +104,7 @@ impl Session {
         let places: Vec<usize> = (from..order.len()).filter(|&p| p == from || !self.skips(list, order[p])).take(1 + AHEAD + LOOK).collect();
         let songs: Vec<Coming> = self.store(|store| places.iter().map(|&p| {
             let (index, seq, id) = (order[p], list.seqs()[order[p]], &list.ids()[order[p]]);
-            let song = store.songs.get(id).map(|(song, _)| song);
+            let song = store.song(id).map(|song| &**song);
             Coming {
                 index,
                 seq,

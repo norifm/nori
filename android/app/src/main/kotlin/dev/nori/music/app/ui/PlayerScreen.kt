@@ -62,6 +62,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
 import dev.nori.music.app.R
+import dev.nori.music.ffi.JamAudio
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,13 +80,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -116,7 +115,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,6 +134,7 @@ import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.of
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.playback.Repeat
+import dev.nori.music.playback.isRadio
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -172,7 +171,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     var changes by remember { mutableIntStateOf(0) }
     val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it; changes++ }
     // A radio station or live stream has no lyrics: an open lyrics panel gives way to the artwork.
-    val radio = state.radio != null
+    val radio = state.radio
     LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) choose(Panel.ART) }
     // The sleeve as drawn, null until it is laid out: what the page behind it is lined up with and what the cover
     // flies to and from. Written on layout, read in the draw phase; it only moves when the window does.
@@ -241,7 +240,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         onDispose { sheet.panelFlight = false }
     }
 
-    val settingsVm: SettingsViewModel = viewModel()
+    val settingsVm: SettingsViewModel = appViewModel()
     val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
     // A plugin's sleeve for the song (the artwork slot), asked once per song while the app is in front: a
     // still picture takes the cover's place, a loop plays over it while the sleeve is at rest (SleeveMotion.kt).
@@ -454,17 +453,39 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
         val sleeveOnTop = !LocalWide.current
         PlayerBarIcons(live) { sleeveOnTop }
         val across = LocalWide.current
-        val flies = !across && sheet.miniCover != Rect.Zero &&
+        val flies = !across && (sheet.miniCover != Rect.Zero || sheet.page != null) &&
             (panel == Panel.ART && sleeve != null || panel == Panel.LYRICS && sheet.panelCover != Rect.Zero)
-        androidx.compose.runtime.SideEffect { sheet.fliesCover = flies }
+        val sleeveOf = state.current?.takeIf { !across && panel == Panel.ART && sleeve != null }?.let { s -> CoverOf(s.albumId?.let { dev.nori.music.ffi.model.ItemKey(s.source, it) }, s.coverArt) }
+        androidx.compose.runtime.SideEffect {
+            sheet.fliesCover = flies
+            sheet.sleeveOf = sleeveOf
+            sheet.sleeve = sleeve
+        }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val sheetRadius = with(density) { 14.dp.toPx() }
         val sheetCorners = remember { CornerShapes() }
         // The player shelf (wash and controls) slides up from the mini player's edge with rounded leading
-        // corners, covering the bottom UI immediately and never appearing above the cover.
-        fun Modifier.sheetBody(): Modifier = graphicsLayer {
+        // corners, covering the bottom UI immediately and never appearing above the cover. Out of a page's own cover
+        // nothing slides over the page, which is the same color: the [wash] comes up where it lies, kept under the
+        // cover's foot, and the controls rise in front of it.
+        fun Modifier.sheetBody(wash: Boolean = false): Modifier = graphicsLayer {
             val t = sheet.progress.value.coerceIn(0f, 1f)
             val at = sheet.offset()
+            val page = sheet.page
+            val rest = sleeve
+            if (page != null && rest != null) {
+                if (wash) {
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    val foot = pageFlight(t, page.box, 0f, rest).first.bottom
+                    if (t < 1f && size.height > rest.bottom + 1f) scaleY = (size.height - foot) / (size.height - rest.bottom)
+                    alpha = pageCovered(t)
+                } else {
+                    translationX = at.x
+                    translationY = at.y
+                    alpha = smooth(t, 0.35f, 0.75f)
+                }
+                return@graphicsLayer
+            }
             translationX = at.x
             translationY = at.y
             alpha = (t / 0.1f).coerceIn(0f, 1f)
@@ -507,7 +528,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 }
             }
             // Layer 0: the rising tinted wash, clipped to the shelf's leading corners.
-            Box(Modifier.matchParentSize().sheetBody()) {
+            Box(Modifier.matchParentSize().sheetBody(wash = true)) {
                 // While the colours change, the old page stays underneath and the new one fades in over it.
                 // The page does not travel with the record: it is where the record is going, not a second
                 // thing sliding about behind it.
@@ -524,7 +545,8 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
             }
             // Layer 1: the single cover in flight at full opacity, moving with the shelf so SoftSleeve's
             // blur band stays aligned behind the sliding title while the mini player hides its own copy.
-            if (panel == Panel.ART && !across) FlyingCover(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
+            if (panel == Panel.ART && !across && sheet.page != null) PageFlight(sheet, sheet.page!!, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
+            else if (panel == Panel.ART && !across) FlyingCover(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW), sleeveArt, sleeve, motion)
             else if (panel == Panel.LYRICS && !across) FlyingThumb(sheet, vm.cover(state.current?.coverArt, CoverSize.ROW))
             // Layer 2: panels and controls, sliding with the shelf above the cover so the title stays
             // sharp over the sleeve's soft bottom.
@@ -617,7 +639,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                 ) {
                     // While the sheet moves, the cover on screen is FlyingCover's; this one takes over
                     // the moment the sheet arrives, in exactly the same place.
-                    Box(Modifier.graphicsLayer { alpha = if (across || !sheet.panelFlight && (sheet.progress.value >= 1f || sheet.miniCover == Rect.Zero)) 1f else 0f }) {
+                    Box(Modifier.graphicsLayer { alpha = if (across || !sheet.panelFlight && (sheet.progress.value >= 1f || sheet.miniCover == Rect.Zero && sheet.page == null)) 1f else 0f }) {
                         val previousSong = state.queue.getOrNull(state.previousIndex)
                         val nextSong = state.queue.getOrNull(state.nextIndex)
                         Artwork(
@@ -680,7 +702,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                     Column(Modifier.weight(1f)) {
                         // Title and artist change with the record; a hard swap while the sleeve is still
                         // sliding reads as a pop. Cross-fade the block on the song id.
-                        val meta = remember(state.current, state.radio) { playerTitleMeta(state.current, state.radio) }
+                        val meta = remember(state.current) { playerTitleMeta(state.current) }
                         androidx.compose.animation.AnimatedContent(
                             targetState = meta,
                             transitionSpec = {
@@ -704,7 +726,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 LookText(
                                     m.artist, { live.color(CoverLook.ON_60) },
                                     Modifier.clickable(enabled = m.artistId != null) {
-                                        m.artistId?.let { nav.artist(it, source = m.source) }
+                                        m.song?.let { s -> s.artistId?.let { id -> nav.artist(id, s.artistHint(id, s.artists.firstOrNull { it.id == id }?.name ?: s.artist)) } }
                                     },
                                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -712,7 +734,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 LookText(
                                     m.album, { live.color(CoverLook.ON_45) },
                                     Modifier.clickable(enabled = m.albumId != null) {
-                                        m.albumId?.let { nav.album(it, source = m.source) }
+                                        m.song?.let { s -> s.albumId?.let { nav.album(it, s.albumHint(), s.source) } }
                                     },
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -729,7 +751,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                             // A jam guest's seals would be the host's; a provider may have them signed in.
                             val tap = LocalSealTap.current
                             NoiseTitleButton(vm)
-                            if (LocalRules.current.stars) TitleButton(
+                            if (LocalRules.current.stars && !radio) TitleButton(
                                 if (starred) Kanji.Sealed else Kanji.Seal,
                                 say.favourite, starred, rememberStamp(),
                             ) { tap(s, !starred) }
@@ -756,8 +778,8 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
 
                 // One row of bare glyphs: Lyrics, rewind, play, fast-forward, Up next. Shuffle and repeat live in
                 // the queue header. The panels' glyphs are quiet and lit only while their panel is open.
-                // A jam guest's transport is what its role offers (Spotify's Jam): an admin's is the host's, a
-                // guest listening here has play and pause of its own, one only watching has none.
+                // Regular guests control local audio here. Admins control the Jam.
+                val audio = state.guestAudio
                 Row(kept("transport").fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     PanelButton(Iconoir.QuoteMessage, say.lyrics, page == Panel.LYRICS, enabled = !radio, lower = 2.dp) { choose(Panel.LYRICS) }
                     // The buttons send the record across exactly as a swipe does, so the two ways of
@@ -773,15 +795,22 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         },
                         Modifier.size(56.dp),
                     ) { LookIcon(Iconoir.RewindSolid, say.previous, Modifier.size(38.dp), ink) }
-                    if (state.offersPlayPause) IconButton(vm::toggle, Modifier.size(68.dp).focusRequester(sheet.play)) {
+                    val play = Modifier.size(68.dp).focusRequester(sheet.play)
+                    if (audio != null) JamAudioButton(audio, 60.dp, ink, play)
+                    else if (state.offersPlayPause) IconButton(vm::toggle, play) {
                         PlayPauseGlyph(state.playing, state.buffering, 60.dp, 26.dp, ink)
                     }
                     if (state.offersSkip) IconButton({ if (!slide.ask(-1)) vm.next() }, Modifier.size(56.dp)) { LookIcon(Iconoir.ForwardSolid, say.next, Modifier.size(38.dp), ink) }
                     PanelButton(Iconoir.Playlist, say.queue, page == Panel.QUEUE) { choose(Panel.QUEUE) }
                 }
                 // Paused here while the jam plays on: play joins it again where it is.
-                if (state.jam?.pausedHere == true) LookText(
-                    say.jamPausedHere, { live.color(CoverLook.ON_60) },
+                val paused = when {
+                    audio == JamAudio.HOST_PAUSED -> words(R.string.jam_host_paused)
+                    audio == JamAudio.PAUSED || (audio == null && state.jam?.pausedHere == true) -> say.jamPausedHere
+                    else -> null
+                }
+                if (paused != null) LookText(
+                    paused, { live.color(CoverLook.ON_60) },
                     Modifier.fillMaxWidth().padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                 )
 
@@ -876,13 +905,14 @@ private fun Modifier.footOnScreen(): Modifier = layout { measurable, constraints
 internal data class PlayerTitleMeta(
     val key: String?, val title: String, val artist: String, val album: String,
     val artistId: String?, val albumId: String?,
-    /** The source the song comes from (null: the profile's own), where its artist and album open. */
-    val source: String?,
+    /** The song, whose artist and album open in the source it comes from; null while nothing plays. */
+    val song: dev.nori.music.ffi.model.Song?,
 )
 
-internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?, radio: String?) = song?.let {
-    PlayerTitleMeta(it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it.source)
-} ?: PlayerTitleMeta(null, say.playerIdle(radio), "", "", null, null, null)
+/** A station's own title is what it announces, so what it plays next changes the block as the next song does. */
+internal fun playerTitleMeta(song: dev.nori.music.ffi.model.Song?) = song?.let {
+    PlayerTitleMeta(if (it.isRadio) "${it.id} ${it.title}" else it.id, say.title(it.title), it.artist, say.album(it.album, it.albumId != null), it.artistId, it.albumId, it)
+} ?: PlayerTitleMeta(null, say.playerIdle, "", "", null, null, null)
 
 /**
  * Where the sound is going, and one tap to change it: the glyph is what plays - another device of
@@ -901,7 +931,7 @@ internal fun OutputButton(
     idle: androidx.compose.ui.graphics.ColorProducer, lit: androidx.compose.ui.graphics.ColorProducer,
     modifier: Modifier = Modifier,
 ) {
-    val settings: SettingsViewModel = viewModel()
+    val settings: SettingsViewModel = appViewModel()
     val output by settings.currentOutput.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val o = remember(output) { dev.nori.music.ffi.devices.outputLook(output) }
@@ -1549,6 +1579,95 @@ private fun FlyingCover(sheet: PlayerSheet, rowUrl: String?, art: SleeveArt, sle
 }
 
 /**
+ * How much of the page under the player its page hides, [t] of the way up from a cover both share. That one comes in
+ * while the controls still leave.
+ */
+internal fun pageCovered(t: Float): Float = smooth(t, 0f, 0.85f)
+
+/**
+ * The share of its box a cover's soft foot ends at on that way: short of the page's [words] once they show, as they
+ * stand over the page's cover and would show through this one.
+ */
+internal fun pageFoot(t: Float, words: Float): Float = words + (1f - words) * smooth(t, 0.5f, 1f)
+
+/** This far up, the player's cover has taken over from a scrolled page's paler one. */
+private const val PAGE_TAKEN = 0.1f
+
+/** The box and the square of a cover [t] of the way from the page's ([page], its picture lagging [lag] pixels behind) to the [sleeve], in root coordinates. */
+internal fun pageFlight(t: Float, page: Rect, lag: Float, sleeve: Rect): Pair<Rect, Rect> {
+    fun mix(a: Float, b: Float) = a + (b - a) * t
+    val top = mix(page.top, sleeve.top)
+    val box = Rect(sleeve.left, top, sleeve.right, top + mix(page.height, sleeve.height))
+    // The page's picture is a square as tall as its box, cropped at the sides as the sleeve's is.
+    val side = mix(page.height, sleeve.height)
+    val at = mix(page.top + lag, sleeve.top)
+    return box to Rect(sleeve.center.x - side / 2f, at, sleeve.center.x + side / 2f, at + side)
+}
+
+/**
+ * The cover between the page under the player and the sleeve. The page already shows it, so it stays where it is
+ * and grows, whole and never dimmed, while the player's page comes up behind it and the controls in front.
+ *
+ * As in [FlyingCover] the picture is laid out once and only moved and grown. The soft foot goes with it here: it stands
+ * where the page's does at the one end and where the sleeve's does at the other.
+ */
+@Composable
+private fun PageFlight(sheet: PlayerSheet, page: PageCover, rowUrl: String?, art: SleeveArt, sleeve: Rect?, motion: SleeveMotion?) {
+    if (sleeve == null) return
+    val flying by remember { androidx.compose.runtime.derivedStateOf { sheet.progress.value > 0f && sheet.progress.value < 1f } }
+    val side = with(androidx.compose.ui.platform.LocalDensity.current) { sleeve.height.toDp() }
+    val whole = FloatReader { 1f }
+    // The page's picture lags its scroll by this share of it (HeroPage).
+    fun at() = pageFlight(sheet.progress.value.coerceIn(0f, 1f), page.box, page.scrolled() * page.box.height * 0.4f, sleeve)
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                compositingStrategy = if (page.scrolled() > 0f && sheet.progress.value < PAGE_TAKEN) androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                else androidx.compose.ui.graphics.CompositingStrategy.Auto
+            }
+            .drawWithContent {
+                if (!flying) return@drawWithContent
+                drawContent()
+                // Scrolled, the page's own is paler: this one comes in over it while they still lie alike.
+                if (page.scrolled() == 0f || sheet.progress.value >= PAGE_TAKEN) return@drawWithContent
+                val over = smooth(sheet.progress.value, 0f, PAGE_TAKEN)
+                // The page's list, on its way down with the words, cuts this much off the top of its own (HeroPage).
+                // Alone there, this one is as strong as the two together.
+                val cut = sheet.follows(page).coerceIn(0f, size.height)
+                drawRect(Color.Black, size = Size(size.width, cut), alpha = 1f - (1f - over) * (1f - page.strength), blendMode = BlendMode.DstIn)
+                drawRect(Color.Black, Offset(0f, cut), Size(size.width, size.height - cut), alpha = over, blendMode = BlendMode.DstIn)
+            },
+    ) {
+        SoftSleeve(
+            Modifier.over(sleeve),
+            sleeve = {
+                val (box, _) = at()
+                val height = box.height * pageFoot(sheet.progress.value.coerceIn(0f, 1f), page.words)
+                box.top + height - sleeve.top to height
+            },
+        ) {
+            Box(
+                Modifier.requiredSize(side).align(Alignment.TopStart).graphicsLayer {
+                    val (_, square) = at()
+                    val k = square.height / sleeve.height
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    scaleX = k; scaleY = k
+                    // Layout has centered the square on the sleeve, as for FlyingCover.
+                    translationX = square.left - sleeve.left - (sleeve.width - size.width) / 2f
+                    translationY = square.top - sleeve.top
+                },
+            ) {
+                Box(Modifier.fillMaxSize().drawBehind { drawRect(art.plate) })
+                if (art.current == null) Cover(rowUrl, 0.dp, Modifier.fillMaxSize(), radius = 0.dp, plate = false)
+                SleeveImage(art, Modifier.fillMaxSize(), plate = false)
+                motion?.let { MotionStill(it, whole::read) }
+                SleeveShade(whole)
+            }
+        }
+    }
+}
+
+/**
  * The sleeve's picture across songs. A picture at hand changes with the song, cross-fading over the
  * last one. One that still has to be read or fetched gets a moment ([HOLD_MS], so a cover on the disk
  * comes without the placeholder blinking in first); after that the last song's picture fades out to the
@@ -1660,7 +1779,7 @@ private fun SleeveCarousel(
     motion: SleeveMotion?,
     live: State<Boolean>,
 ) {
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val across = LocalWide.current
     // Where the record is, in pixels, written straight from the finger. Not an Animatable snapped to from
@@ -2576,8 +2695,10 @@ internal fun OutputChoice(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     val state by vm.state.collectAsStateWithLifecycle()
     val jam by vm.jamStrip.collectAsStateWithLifecycle()
     val jamOn = jam
-    if (jamOn != null) JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
-    else if (!state.jamGuest) OutputButton(
+    if (jamOn != null) {
+        JamButton(jamOn, 20.dp, idle = { look.color(CoverLook.IDLE_ICON) }, lit = { look.color(CoverLook.ACCENT) })
+        state.adminSpeaker?.let { JamAudioButton(it, 22.dp, { look.color(CoverLook.ON) }, modifier, speaker = true) }
+    } else if (!state.jamGuest) OutputButton(
         state.playingOnKind, state.playingOn, 22.dp,
         idle = { look.color(CoverLook.ON_VARIANT) }, lit = { look.color(CoverLook.ON) }, modifier,
     )
@@ -2787,7 +2908,8 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     LaunchedEffect(watched, held.value) { if (held.value != null && vm.pendingSeek.value == null) held.value = null }
 
     val reduced = AppMotion.reduce
-    val pace = remember(reduced) { dev.nori.music.look.SeekPace(reduced) }
+    val dp = androidx.compose.ui.platform.LocalDensity.current.density
+    val pace = remember(reduced, dp) { dev.nori.music.look.SeekPace(reduced, dp) }
     androidx.compose.runtime.DisposableEffect(pace) { onDispose { pace.close() } }
     // What the pace says, as the draw phase reads it: written only when it changes.
     val bar = remember { mutableFloatStateOf(0f) }
@@ -2857,7 +2979,7 @@ internal fun SeekBar(vm: PlayerViewModel, playing: Boolean, durationMs: Long, se
     }
     // Paused, the loop settles the bar and stops - nothing ticks over a paused song - so anything that
     // can move a paused player restarts it: play, a skip, a seek. While the music plays it keeps going,
-    // a step every frame through a glide and one a quarter pixel or a second otherwise. A seek starts it again
+    // a step every frame through a glide and one a half dp or a second otherwise. A seek starts it again
     // twice, as it is asked and as it lands, mid-glide: a loop stepped a moment ago steps on from that
     // step in its first frame (waiting a frame for a time to count from held the bar still for it).
     // An e-ink screen shows the song in whole blocks and whole minutes (`CoverLook.einkSeek`), set on
@@ -3190,10 +3312,10 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
     // played sit above it, dimmed under "History", and are only seen by scrolling up; "Playing next"
     // heads what comes after it, drawn as the foot of the song playing's own row. An entry is a place in
-    // [order], or the History caption.
+    // [order], or the History caption above the songs played.
     val now = rows.now
-    val entries = remember(order, now) { queueEntries(order.size, now) }
-    val nowEntry = if (now >= 0) entries.indexOf(now) else 0
+    val captions = if (now > 0) 1 else 0
+    val nowEntry = if (now >= 0) now + captions else 0
     val list = rememberLazyListState(initialFirstVisibleItemIndex = nowEntry.coerceAtLeast(0))
     // Opened at the song playing, so resting on it until a scroll says otherwise.
     val pinned = remember { booleanArrayOf(true) }
@@ -3215,7 +3337,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     val drag = remember { QueueDrag() }
     val undo = remember { QueueUndo<Removal>() }
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val plain = AppMotion.reduce
     val look = LocalLook.current
     val quiet = androidx.compose.ui.graphics.ColorProducer { look.color(CoverLook.ON_VARIANT) }
@@ -3238,14 +3360,10 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
     // away (the list opens at the playing row, which would hide them).
     Column(Modifier.fillMaxSize()) {
         val j = jam
-        val start by remote.jamStarting.collectAsStateWithLifecycle()
         if (j?.hosting == true) JamRequests(j) { vm.cover(it, CoverSize.ROW) }
         else if (state.jamGuest) {
             if (j != null) GuestJamHeader(j) { vm.cover(it, CoverSize.ROW) } else GuestLeaveHeader()
-        } else if (start == dev.nori.music.ffi.JamStart.STARTING) Text(
-            words(dev.nori.music.app.R.string.jam_starting), Modifier.padding(vertical = 8.dp),
-            color = look.color(CoverLook.ON_VARIANT), style = MaterialTheme.typography.bodyMedium,
-        )
+        }
         // A jam guest's queue is the host's to change: it only shows it.
         val edits = !state.jamGuest
         // The queue's songs in play order, while a playlist is picked for them.
@@ -3292,7 +3410,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         }
         // How the queue plays on: AutoMix and autofill, worded as Settings words them, each a tap from its choice;
         // none while another device plays the queue.
-        val settingsVm: SettingsViewModel = viewModel()
+        val settingsVm: SettingsViewModel = appViewModel()
         val prefs by settingsVm.prefs.collectAsStateWithLifecycle()
         val elsewhere = state.playingOn != null || state.jamGuest
         val modes = remember(prefs, elsewhere, say) {
@@ -3414,11 +3532,13 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = QUEUE_FADE_IN),
     ) {
         keyedItems(
-            entries.size,
-            key = { e -> when (val at = entries[e]) { QUEUE_HISTORY -> "history"; else -> keys[order[at]] } },
-            contentType = { e -> if (entries[e] < 0) "caption" else "song" },
+            order.size + captions,
+            key = { e -> if (e < captions) "history" else keys[order[e - captions]] },
+            // Each is a song's id and which copy of it: `queueKeys`.
+            apart = true,
+            contentType = { e -> if (e < captions) "caption" else "song" },
         ) { e ->
-            val at = entries[e]
+            val at = e - captions
             if (at < 0) {
                 Caption(
                     say.history,
@@ -3644,6 +3764,8 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
                                 val by = added[s.id]
                                 if (by != null) AddedBy(by, ink, plate)
                                 else if (i in state.queued) LookIcon(Iconoir.Playlist, say.addedByYou, Modifier.padding(end = 4.dp).size(14.dp), quiet)
+                                // A jam guest that can't get this song of the host's: it is skipped here.
+                                if (jam?.unplayable?.contains(s.id) == true) LookText(words(R.string.jam_skipped_here) + " · ", quiet, maxLines = 1, style = MaterialTheme.typography.bodySmall)
                                 LookText(s.artist, quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -3687,18 +3809,6 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, showPlayer: (
 private sealed interface Removal {
     data class One(val song: Song) : Removal
     data class Cleared(val count: Int) : Removal
-}
-
-/** The caption above the songs played, among the queue's [queueEntries]. */
-private const val QUEUE_HISTORY = -1
-
-/**
- * The queue panel's entries for [size] rows with the song playing at row [now] (-1 none): the rows played
- * under "History", then the song playing and the rest. Each is a row, or that caption.
- */
-private fun queueEntries(size: Int, now: Int): List<Int> = buildList(size + 1) {
-    if (now > 0) add(QUEUE_HISTORY)
-    for (at in 0 until size) add(at)
 }
 
 /** How much a song already played shows through. */

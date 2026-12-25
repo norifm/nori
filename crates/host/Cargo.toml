@@ -17,9 +17,14 @@ path = "tests/main.rs"
 default = ["desktop"]
 # `Session::open_on`: a session whose engine runs on a test's virtual clock, for the clients' tests.
 testing = ["nori-engine/testing"]
+# A simulated USB device for trying a plugin: NORI_FAKE_USB is where it listens, NORI_FAKE_OUTPUT the output it
+# plays as (nori_plugins::testing::SocketUsb). Never in a release.
+fake-usb = ["nori-plugins/testing"]
+# The plugin host a session tells what plays: the desktop, the terminal and the iPhone.
+plugins = ["dep:nori-plugins", "nori-core/plugins", "nori-engine/plugins"]
 # MPRIS media controls, the cpal sound card and ureq's HTTP: the terminal and desktop clients. The iOS
 # and web clients leave the default features off.
-desktop = ["dep:nori-mpris", "dep:png", "dep:mdns-sd", "dep:nori-output-cpal", "dep:nori-http", "dep:nori-plugins", "nori-core/plugins", "nori-core/cert", "nori-engine/plugins", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:serde", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-io-bluetooth", "dep:objc2-core-bluetooth", "dep:dispatch2", "dep:windows-sys"]
+desktop = ["plugins", "dep:nori-mpris", "dep:png", "dep:mdns-sd", "dep:nori-output-cpal", "dep:nori-http", "nori-core/cert", "dep:zbus", "dep:futures-lite", "dep:async-io", "dep:serde", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-io-bluetooth", "dep:objc2-core-bluetooth", "dep:dispatch2", "dep:windows-sys", "dep:hidapi"]
 
 [dependencies]
 # Time, read the same way natively and in a browser.
@@ -37,11 +42,14 @@ nori-http = { path = "../http", optional = true }
 # Nearby devices for remote control (nori-remote lan.rs); started only while it is on.
 mdns-sd = { version = "0.21", optional = true, default-features = false }
 nori-remote = { path = "../remote" }
+# Plugins' USB HID (usb.rs): pure Rust on Linux (hidraw, no libudev) and Windows, hidapi's C file over IOKit
+# on macOS, where an open device stays shared with the system and other apps.
+hidapi = { version = "2.6", optional = true, default-features = false, features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"] }
 # Plugins, on the desktop and terminal (desktop.rs).
 nori-plugins = { path = "../plugins", optional = true }
 # Where work that waits on the network runs.
 nori-tasks = { path = "../tasks" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 async-trait = "0.1"
 # A lyrics lookup let go once its song or view is.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -69,7 +77,7 @@ objc2-core-bluetooth = { version = "0.3", optional = true, default-features = fa
 dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std", "objc2"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # A profile of a provider without remote control, for the session's tests.
@@ -83,6 +91,8 @@ nori-testdir = { path = "../testdir" }
 nori-plugins = { path = "../plugins", features = ["testing"] }
 # A cover too large for the media controls, made in the test (remote.rs).
 image-webp = "0.2"
+# A sync server in memory, which my devices in the tests are grouped through.
+nori-sync = { path = "../sync", features = ["testing"] }
 
 # The media controls' cover read by Windows' own decoder (remote.rs).
 [target.'cfg(target_os = "windows")'.dev-dependencies]

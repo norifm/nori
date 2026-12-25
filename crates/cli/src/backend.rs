@@ -32,6 +32,21 @@ pub use nori_core::transport::block_on;
 
 /// Everything that wakes the event loop.
 pub enum Msg {
+    /// The terminal is gone: nori closes.
+    HungUp,
+    /// Sync changed the saved profiles, which the settings now keep.
+    ProfilesSynced(nori_core::sync::ProfilesSynced),
+    /// Where sync stands, the pairing or the group's devices changed.
+    SyncChanged,
+    /// Something happened in the group, to word.
+    SyncEvent(nori_core::sync::SyncEvent),
+    /// The plugins synced profiles need were installed, or tried.
+    NeededInstalled,
+    /// This computer is to be asked, once after the update that made devices pair, to pair.
+    Moved,
+    /// A sign-in was to another account than the one profile sync holds, `name`d when known: it was
+    /// signed out again.
+    OtherAccount(Option<String>),
     Key(KeyEvent),
     /// A mouse event and when the input thread read it: when the user clicked, as near as it can tell.
     Mouse(MouseEvent, Instant),
@@ -52,6 +67,8 @@ pub enum Msg {
     ImportRead(u32, Result<nori_core::m3u::LinkRead, String>),
     /// The songs found for the page of import `.0` from `.1` on.
     ImportMatched(u32, u32, Result<nori_core::m3u::LinkMatches, String>),
+    /// Whether an import was made a playlist, or its songs added to one.
+    ImportMade(u32, bool),
     /// The lists of a picked file.
     ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
     /// What may stand in for row `.1` of import `.0`.
@@ -69,14 +86,20 @@ pub enum Msg {
     LoggedIn(Result<SavedServer, String>),
     /// Result of the reachability check made when a session opens.
     Reachable(Result<(), String>),
+    /// The network is back: what failed to load is read again.
+    NetworkBack,
     /// Another device set the volume (0 to 1).
     Volume(f32),
+    /// The playing device's own equalizer changed (`Said::OnboardEq`).
+    OnboardEq(nori_core::onboard_eq::controller::OnboardView),
     /// Downloaded songs to offer an analysis (`Said::AnalysisOffer`).
     AnalysisOffer(nori_core::automix::AnalysisOffer),
     /// Downloading some songs asks first (`Said::DownloadAsk`).
     DownloadAsk(nori_core::transfers::DownloadAsk),
-    /// The share sheet's link, or None when the server made none.
+    /// The share sheet's link, or None when none was made.
     Shared(Option<String>),
+    /// Where a nori link given to the app leads.
+    SharedAt(nori_core::share::SharedAt),
     /// What syncing the imported playlist did.
     Synced(nori_core::Playlist, Result<nori_core::imported::ImportUpdated, String>),
     /// Imported playlists synced by themselves.
@@ -91,10 +114,8 @@ pub enum Msg {
     Rules,
     /// Whether the jam asked for opened, or why not.
     Jam(Result<(), nori_core::remote::JamError>),
-    /// A device paired (its name), or what to say of why not.
-    Paired(Result<String, String>),
     /// Session id opened on its own thread ([`Session::open`]), or why it did not.
-    Opened(u64, Box<Result<Session, String>>),
+    Opened(u64),
     /// Someone's jam joined (what the guest profile signs in with), or why not.
     Joined(Result<nori_core::remote::JamPass, String>),
     /// This guest left its jam, or the jam ended: what to say.
@@ -163,6 +184,13 @@ impl Msg {
     /// A short description for the debug log, without lyrics, pixels or passwords.
     pub fn brief(&self) -> String {
         match self {
+            Msg::HungUp => "the terminal is gone".into(),
+            Msg::ProfilesSynced(s) => format!("profiles synced: {:?}, {} removed", s.active, s.removed.len()),
+            Msg::SyncChanged => "sync changed".into(),
+            Msg::SyncEvent(e) => format!("sync: {e:?}"),
+            Msg::NeededInstalled => "needed plugins installed".into(),
+            Msg::Moved => "moved notice".into(),
+            Msg::OtherAccount(_) => "signed in to another account".into(),
             Msg::Key(k) => format!("key {:?} {:?} {:?}", k.code, k.modifiers, k.kind),
             Msg::Mouse(m, _) => format!("mouse {:?} at {},{}", m.kind, m.column, m.row),
             Msg::Paste(p) => format!("paste of {} bytes", p.len()),
@@ -176,6 +204,7 @@ impl Msg {
             Msg::Note { text, error } => format!("note {text:?} error={error}"),
             Msg::ImportRead(serial, r) => format!("import {serial} read: {}", r.is_ok()),
             Msg::ImportMatched(serial, from, r) => format!("import {serial} matched from {from}: {}", r.is_ok()),
+            Msg::ImportMade(serial, made) => format!("import {serial} made: {made}"),
             Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::Indexed(text) => format!("indexed: {text}"),
@@ -185,10 +214,13 @@ impl Msg {
             Msg::Reload(r) => format!("read {r:?} again"),
             Msg::LoggedIn(r) => format!("logged in: {}", r.is_ok()),
             Msg::Reachable(r) => format!("reachable: {}", r.is_ok()),
+            Msg::NetworkBack => "network back".into(),
             Msg::Volume(v) => format!("volume {v}"),
+            Msg::OnboardEq(v) => format!("onboard eq {:?} {:?}", v.read, v.save),
             Msg::AnalysisOffer(o) => format!("analysis offer {o:?}"),
             Msg::DownloadAsk(a) => format!("download ask {a:?}"),
             Msg::Shared(link) => format!("shared: {}", link.is_some()),
+            Msg::SharedAt(at) => format!("a nori link leads {}", if matches!(at, nori_core::share::SharedAt::Here { .. }) { "here" } else { "elsewhere" }),
             Msg::Starred => "star marks".into(),
             Msg::Synced(..) => "playlist synced".into(),
             Msg::Imported => "imported playlists synced".into(),
@@ -200,9 +232,8 @@ impl Msg {
             Msg::Overridden => "overrides".into(),
             Msg::Rules => "rules".into(),
             Msg::Jam(r) => format!("jam opened: {}", r.is_ok()),
-            Msg::Opened(id, r) => format!("session {id} opened: {}", r.is_ok()),
+            Msg::Opened(id) => format!("session {id} opened"),
             Msg::Joined(r) => format!("jam joined: {}", r.is_ok()),
-            Msg::Paired(r) => format!("paired: {}", r.is_ok()),
             Msg::Left(said) => format!("jam left: {said}"),
             #[cfg(feature = "sign-in-window")]
             Msg::SignInWindowDone { .. } => "sign-in window closed".into(),
@@ -263,6 +294,8 @@ pub enum Req {
     /// Top-level music folders, and one folder's subfolders and songs by id and source.
     Folders,
     Folder(String, Option<String>),
+    /// The radio stations.
+    Stations,
     /// What the downloads weigh.
     DownloadsSize,
     /// An album or artist by id, in its source (None: the profile's own).
@@ -320,6 +353,7 @@ pub enum Data {
     Decade(Box<crate::app::ScopePage>),
     Folders(Vec<nori_core::Artist>),
     Folder(Box<nori_core::Directory>),
+    Stations(Vec<nori_core::RadioStation>),
     DownloadsSize(i64),
     /// The starred songs.
     Favorites(Vec<Song>),
@@ -386,6 +420,10 @@ pub struct Open {
     pub offline: bool,
     /// The process's media controls, driven by this session while it is open.
     pub mpris: Option<Arc<nori_mpris::Mpris>>,
+    /// The client's sync, whose group room reaches my devices.
+    pub sync: Option<Arc<nori_core::sync::Syncing>>,
+    /// This device's name, as my other devices and a jam list it.
+    pub name: String,
     pub tx: Sender<Msg>,
 }
 
@@ -428,7 +466,8 @@ impl Session {
             covers: o.images.then(|| nori_covers::Config { kept_dir: Some(o.root.data().join("download-covers")), ..nori_covers::Config::new(o.root.data().join("covers")) }),
             offline: o.offline,
             mpris: o.mpris,
-            kind: nori_core::remote::wire::DeviceKind::Terminal,
+            device: nori_core::remote::RemoteMe { name: o.name, kind: nori_core::remote::wire::DeviceKind::Terminal },
+            sync: o.sync,
             out,
         })?;
         Ok(Session { id, host, tx: o.tx })
@@ -466,6 +505,7 @@ impl Session {
             Req::Genre(name) => Some(PageAsk::Genre(name)),
             Req::Decade(start) => Some(PageAsk::Decade(start)),
             Req::Folders => Some(PageAsk::Folders),
+            Req::Stations => Some(PageAsk::Stations),
             Req::Folder(id, source) => Some(PageAsk::Folder(id, source)),
             Req::Row { .. } | Req::Home | Req::FilteredHome(_) | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
         };
@@ -488,7 +528,7 @@ impl Session {
                     send(match r {
                         Ok(PageGot::Albums(v)) => Ok(Data::Row(v.iter().cloned().map(Item::Album).collect(), last(v.len()))),
                         Ok(PageGot::Playlists(v)) => Ok(Data::Row(v.into_iter().map(Item::Playlist).collect(), true)),
-                        Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row((0..songs.len()).map(|n| Item::Song(songs.clone(), n)).collect(), exhausted)),
+                        Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row(Item::songs(songs).collect(), exhausted)),
                         Ok(_) | Err(PageFailed::Nothing) => Ok(Data::Row(Vec::new(), true)),
                         Err(e) => Err(page_failed(&e)),
                     })
@@ -513,12 +553,12 @@ impl Session {
                             let items = match items {
                                 ShelfItems::Albums { v } => v.into_iter().map(Item::Album).collect(),
                                 ShelfItems::Playlists { v } => v.into_iter().map(Item::Playlist).collect(),
-                                ShelfItems::Songs { v } => (0..v.len()).map(|n| Item::Song(v.clone(), n)).collect::<Vec<_>>(),
+                                ShelfItems::Songs { v } => Item::songs(v).collect::<Vec<_>>(),
                             };
                             crate::app::Shelf { row: Some(row), title: crate::text::home_row(row).to_string(), items }
                         }),
                         HomePlace::Feed { at } => home.feed.get(at as usize).map(|f| {
-                            let songs = (0..f.songs.len()).map(|n| Item::Song(f.songs.clone(), n));
+                            let songs = Item::songs(f.songs.clone());
                             let rest = f.albums.iter().cloned().map(Item::Album).chain(f.playlists.iter().cloned().map(Item::Playlist)).chain(f.artists.iter().cloned().map(Item::Artist));
                             crate::app::Shelf { row: None, title: f.title.clone(), items: songs.chain(rest).collect() }
                         }),
@@ -554,14 +594,20 @@ impl Session {
             }
             Req::DownloadsSize => {
                 let core = self.core.clone();
-                nori_host::spawn("nori-read", move || send(core.downloads(true).map(|v| Data::DownloadsSize(v.iter().map(|s| s.size as i64).sum())).map_err(|e| e.to_string())));
+                nori_host::spawn("nori-read", move || send(core.downloaded_bytes().map(Data::DownloadsSize).map_err(|e| e.to_string())));
             }
             Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
             Req::Sync => send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
-                let covers_bytes = self.covers.as_ref().and_then(|l| l.disk().map(|d| d.bytes())).unwrap_or(0);
-                nori_host::spawn("nori-read", move || send(Ok(Data::Facts(Box::new(facts(&core, &client, store.as_deref(), &db, covers_bytes, offline))))));
+                let covers_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
+                nori_host::spawn("nori-read", move || {
+                    // What this computer knows shows at once; the server's part once it answers.
+                    let known = facts(&core, &client, store.as_deref(), &db, covers_bytes);
+                    send(Ok(Data::Facts(Box::new(known.clone()))));
+                    let (folders, identities) = if offline { Default::default() } else { asked_facts(&client) };
+                    send(Ok(Data::Facts(Box::new(Facts { folders, identities, asked: true, ..known }))));
+                });
             }
             _ => {}
         }
@@ -595,17 +641,6 @@ impl Session {
         });
     }
 
-    /// Pairs with the device whose code `link` is; [`Msg::Paired`] says how it went.
-    pub fn pair(&self, link: String) {
-        let Some(r) = self.remote() else { return };
-        let (tx, me) = (self.tx.clone(), self.id);
-        nori_host::spawn("nori-pair", move || {
-            let name = nori_core::remote::pairing_name(link.clone());
-            let paired = block_on(r.pair(link)).map(|d| d.name).map_err(|e| crate::text::pair_failed(e, name.as_deref()));
-            let _ = tx.send(Msg::From(me, Box::new(Msg::Paired(paired))));
-        });
-    }
-
     /// Leaves the jam this guest is in, at once ([`Msg::Left`]); the relay is told on the way.
     pub fn jam_leave(&self) {
         if let Some(r) = self.remote() {
@@ -621,6 +656,7 @@ fn worded(s: Said) -> Option<Msg> {
     Some(match s {
         Said::Remote => Msg::Remote,
         Said::JamEnded { host } => Msg::Left(crate::text::jam_ended(host.as_deref())),
+        Said::JamCalled(call) => note(crate::text::jam_call(&call), false),
         Said::Starred => Msg::Starred,
         Said::Working => Msg::Reload(Req::Work),
         Said::Overridden => Msg::Overridden,
@@ -629,10 +665,14 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Syncing => Msg::Reload(Req::Sync),
         // The terminal draws no account pictures.
         Said::Pictured => return None,
+        Said::NetworkBack => Msg::NetworkBack,
         Said::Volume(v) => Msg::Volume(v),
+        Said::OnboardEq(view) => Msg::OnboardEq(view),
         Said::Curve(n) => note(crate::text::curve_notice(&n), false),
         Said::AnalysisOffer(o) => Msg::AnalysisOffer(o),
         Said::DownloadAsk(a) => Msg::DownloadAsk(a),
+        // No computer says its network is metered.
+        Said::DownloadMobile(_) => return None,
         Said::Update(found) => match found {
             UpdateFound::Newer { version, page } => note(tr("nori {version} is out: {page}").replace("{version}", &version).replace("{page}", &page), false),
             UpdateFound::Latest(latest) => note(crate::text::android_form(tr("You have the latest version (%1$s)"), &latest), false),
@@ -644,6 +684,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Reachable(r) => Msg::Reachable(r.map_err(|e| unreachable(&e))),
         Said::Note(n) => match n {
             Note::Queued { next, songs } => note(crate::text::queued(next, songs as u64), false),
+            Note::Asked(song) => note(tr("Asked the host for “{song}”").replace("{song}", &song), false),
             Note::NothingToPlay => note(tr("Nothing to play").into(), false),
             Note::SongsFailed(e) => note(tr("Could not load the songs: {why}").replace("{why}", &net_error(&e)), true),
             Note::NothingToPutBack => note(tr("Nothing to put back").into(), false),
@@ -710,6 +751,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         PageGot::Decade { songs, summary } => Data::Decade(Box::new(crate::app::ScopePage { songs, summary })),
         PageGot::Folders(v) => Data::Folders(v),
         PageGot::Folder(d) => Data::Folder(d),
+        PageGot::Stations(v) => Data::Stations(v),
         // Asked for by `Req::Browse` alone, which reads the recent searches with them.
         PageGot::Browse { .. } | PageGot::Decades(_) => unreachable!("an empty search's browse is read whole by Req::Browse"),
         PageGot::History(page) => Data::History(page),
@@ -758,18 +800,24 @@ fn unreachable(e: &NetError) -> String {
     }
 }
 
+/// The settings' facts the server knows: its music folders and the account's identities.
+fn asked_facts(client: &nori_core::client::Client) -> (Vec<nori_core::MusicFolder>, Vec<nori_core::providers::Identity>) {
+    let folders = match block_on(client.read_now(Read::MusicFolders)) {
+        Ok(Page::Folders { v }) => v,
+        _ => Vec::new(),
+    };
+    (folders, block_on(client.identities()).unwrap_or_default())
+}
+
 /// Library, storage and device facts for the settings page.
-fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Option<&nori_engine::Store>, db: &PathBuf, cover_bytes: u64, offline: bool) -> Facts {
+fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Option<&nori_engine::Store>, db: &PathBuf, cover_bytes: u64) -> Facts {
     let index = core.index_size().unwrap_or_default();
     // Every profile's: they share this computer's download folder.
     let listed = core.downloads_by_profile().unwrap_or_default();
     let all_download_songs = listed.iter().map(|p| p.files.len() as u32).sum();
     let download_profiles: Vec<(String, i64)> = listed.into_iter().map(|p| { let b = store.map_or(0, |s| s.download_bytes_of(&p.files)) as i64; (p.profile, b) }).collect();
-    let folders = match (!offline).then(|| block_on(client.read_now(Read::MusicFolders))) {
-        Some(Ok(Page::Folders { v })) => v,
-        _ => Vec::new(),
-    };
     Facts {
+        asked: false,
         indexed: (index.songs, index.albums, index.artists),
         storage: Storage {
             stream: store.map_or(0, |s| s.cache_bytes()) as i64,
@@ -780,11 +828,11 @@ fn facts(core: &nori_core::Core, client: &nori_core::client::Client, store: Opti
             download_profiles,
             database: std::fs::metadata(db).map(|m| m.len() as i64).unwrap_or(0),
         },
-        folders,
+        folders: Vec::new(),
         devices: CpalOutput::devices(),
         unsent: client.unsent().map_or((0, 0), |u| (u.waiting, u.dropped)),
         rules: core.rules(),
-        identities: if offline { Vec::new() } else { block_on(client.identities()).unwrap_or_default() },
+        identities: Vec::new(),
         // The view's own, kept as the facts come (`SettingsView::set_facts`).
         folded: Vec::new(),
         syncing: false,

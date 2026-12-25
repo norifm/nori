@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,6 +58,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithCache
 import dev.nori.music.look.CoverLook
+import dev.nori.music.playback.isRadio
 import dev.nori.music.data.Pending
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -66,7 +66,6 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.composed
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -184,7 +183,7 @@ private fun ChromePill(
 ) {
     val chrome = ChromeColours(look)
     val state by player.state.collectAsStateWithLifecycle()
-    if ((state.current?.title ?: state.radio) == null) {
+    if (state.current == null) {
         Pill(PillShape, chrome, Modifier.fillMaxWidth()) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
@@ -211,7 +210,7 @@ private fun ChromeDock(
     val chrome = ChromeColours(look)
     val state by player.state.collectAsStateWithLifecycle()
     val tabsWidth = DOCK_TAB * tabs.size
-    if ((state.current?.title ?: state.radio) == null) {
+    if (state.current == null) {
         Pill(PillShape, chrome, Modifier.width(tabsWidth)) { TabRow(route, tabs, onTab, chrome, Modifier.fillMaxWidth()) }
         return
     }
@@ -379,7 +378,7 @@ private fun TabRow(route: String?, tabs: List<Tab>, onTab: (String) -> Unit, chr
     LaunchedEffect(route) {
         if (current == null || !holding) return@LaunchedEffect
         androidx.compose.runtime.withFrameNanos { }
-        runCatching { current.requestFocus() }
+        current.take()
     }
     Row(
         modifier.height(BAR_THICK).padding(horizontal = BAR_INSET).then(if (current != null) Modifier.onFocusChanged { holding = it.hasFocus } else Modifier),
@@ -625,7 +624,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
     val state by vm.state.collectAsStateWithLifecycle()
     val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
-    val title = state.current?.title ?: state.radio ?: return
+    if (state.current == null) return
     // Gone, it leaves the sheet the whole window to rise over.
     androidx.compose.runtime.DisposableEffect(sheet) { onDispose { sheet.miniEdge = 0f } }
     val turn = LocalGlyphTurn.current
@@ -654,11 +653,12 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
     // nothing on screen moves until the user touches it.
     var played by remember(state.index) { mutableStateOf(state.playing) }
     LaunchedEffect(state.index, state.playing) { if (state.playing) played = true }
+    val bar = say.nowPlayingBar
     // Its outline is the chrome's (BottomChrome).
     Surface(
         color = Color.Transparent, contentColor = content,
         modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = say.nowPlayingBar }
+            .semantics { contentDescription = bar }
             .onGloballyPositioned {
                 val b = it.boundsInRoot()
                 sheet.miniEdge = when (sheet.edge) { SheetEdge.BOTTOM -> b.top; SheetEdge.RIGHT -> b.left; SheetEdge.LEFT -> b.right }
@@ -671,9 +671,9 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
         // On a TV the remote goes along the bar: the song, its seal, play. They are inside the bar's own tap,
         // and a remote's search never goes from the bar into what it holds, so the seal and play were out of reach.
         val links = if (LocalTv.current) remember { MiniLinks() } else null
-        val sealShown = LocalRules.current.stars && state.current != null && !state.jamGuest
+        val sealShown = LocalRules.current.stars && !state.radio && !state.jamGuest
         val toSeal = if (sealShown) links?.seal else null
-        val toPlay = if (state.offersPlayPause) links?.play else null
+        val toPlay = if (state.offersPlayPause || state.guestAudio != null) links?.play else null
         // [end] (the first tab's left) on the last of them there is.
         val endOn = { which: androidx.compose.ui.focus.FocusRequester? ->
             if (links != null && end != null && which == (toPlay ?: toSeal ?: links.song)) Modifier.focusRequester(end) else Modifier
@@ -703,12 +703,13 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                                     if (b.height > 0f && kotlin.math.abs(b.width - b.height) < 1f) sheet.miniCover = b
                                 }
                             }
-                            .graphicsLayer { alpha = if (sheet.coverInFlight) 0f else 1f }
+                            // Out of the page's cover the player's own comes, and this one stays with the bar.
+                            .graphicsLayer { alpha = if (sheet.coverInFlight && sheet.page == null) 0f else 1f }
                         else standing, radius = MINI_COVER_CORNER,
                     )
                     Column(
                         Modifier.weight(1f).padding(horizontal = 11.dp).graphicsLayer {
-                            alpha = if (real && sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                            alpha = if (real) sheet.barLeft else 1f
                         },
                     ) {
                         // A long title here reads itself out twice when the song comes on and then
@@ -716,13 +717,13 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                         // showing: the neighbours wait off either edge at alpha zero, and a long title
                         // there walked after every change of song, a frame each time, on every page.
                         Text(
-                            s?.title?.let(say::title) ?: title, Modifier.readable(iterations = if (real && played && !covered.value) READ_OUT else 0),
+                            s?.title?.let(say::title).orEmpty(), Modifier.readable(iterations = if (real && played && !covered.value) READ_OUT else 0),
                             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         val error = if (real) state.error?.let(say::playbackError) else null
                         Text(
-                            remember(error, s?.artist, say) { say.barLine(error, s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            remember(error, s, say) { say.barLine(error, if (s?.isRadio == true && s.album.isNotEmpty()) "${s.artist} · ${s.album}" else s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (real && state.error != null) scheme.error else look.color(CoverLook.ON_VARIANT),
                         )
@@ -747,7 +748,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
             // jam guest's seal would be the host's; its play is the one its role offers.
             Row(
                 Modifier.graphicsLayer {
-                    alpha = if (sheet.coverInFlight) 1f - smooth(sheet.progress.value, 0f, 0.06f) else 1f
+                    alpha = sheet.barLeft
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -758,12 +759,16 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                 }
                 // Seals where songs carry favorites (a provider's only signed in): the bar's one color, the accent.
                 val tap = LocalSealTap.current
-                if (LocalRules.current.stars) song?.let { s ->
+                if (LocalRules.current.stars && !state.radio) song?.let { s ->
                     val starred = seal.of(s)
                     Box(standing.then(if (links != null) Modifier.focusRequester(links.seal).then(endOn(links.seal)).focusProperties { left = links.song; toPlay?.let { right = it } } else Modifier)) { FavoriteSeal(starred, tint = look.color(CoverLook.ACCENT), muted = quiet) { tap(s, !starred) } }
                 }
             }
-            if (state.offersPlayPause) IconButton(vm::toggle, standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
+            state.adminSpeaker?.let { JamAudioButton(it, 24.dp, { content }, standing, speaker = true) }
+            val play = standing.then(if (links != null) Modifier.focusRequester(links.play).then(endOn(links.play)).focusProperties { left = toSeal ?: links.song } else Modifier)
+            val audio = state.guestAudio
+            if (audio != null) JamAudioButton(audio, 26.dp, { content }, play)
+            else if (state.offersPlayPause) IconButton(vm::toggle, play) { PlayPauseGlyph(state.playing, state.buffering, 26.dp, 20.dp) }
             }
         }
         }
@@ -842,7 +847,7 @@ internal fun <T> SwipeCarousel(
     still: State<Boolean>,
     item: @Composable (T?, Boolean) -> Unit,
 ) {
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     // Straight from the finger, not through a coroutine per pointer event: those queued up on a flick
     // and landed after the settle had started, which pulled the row back mid-change. Same story as the
@@ -857,7 +862,7 @@ internal fun <T> SwipeCarousel(
     var landed by remember { mutableStateOf<Pending<T?>?>(null) }
     val currentNow by androidx.compose.runtime.rememberUpdatedState(current)
     val answeredNow by androidx.compose.runtime.rememberUpdatedState(answered)
-    androidx.compose.runtime.LaunchedEffect(landed) {
+    LaunchedEffect(landed) {
         val l = landed ?: return@LaunchedEffect
         androidx.compose.runtime.snapshotFlow { same(currentNow, l.asked) || l.answeredBy(answeredNow) }.first { it }
         landed = null
@@ -880,7 +885,7 @@ internal fun <T> SwipeCarousel(
     androidx.compose.runtime.SideEffect {
         if (!last.set || !same(current, last.item)) { last.item = current; last.set = true }
     }
-    androidx.compose.runtime.LaunchedEffect(natural) {
+    LaunchedEffect(natural) {
         // Counted in frames, as the sleeve's is: the new song's first frames can be slow ones.
         if (natural.value != 0f) settleByFrames(natural, stage.settleStiffness)
     }

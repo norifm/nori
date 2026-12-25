@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,8 +155,9 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
     val dyed = remember(card.id, papers) {
         cardColours[card.id to papers] ?: dev.nori.music.ffi.library.mixCardColours(card.id, papers.light, papers.dark, papers.darkTheme).also { cardColours.put(card.id to papers, it) }
     }
-    val page = if (seal) Color(0xfffaf3e6) else tint?.background ?: Color(dyed.page.toInt())
-    val ink = if (seal) Color(0xff52281d) else tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val page = tint?.background ?: Color(dyed.page.toInt())
+    val ink = tint?.let { Color(it.look[dev.nori.music.look.CoverLook.ON]) } ?: Color(dyed.ink.toInt())
+    val accent = Color(dyed.accent.toInt())
     val seed = remember(card.id) { tileColours(card.id)[0] }
     val cardMenu = LocalCardMenu.current
     val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(card)) }
@@ -175,7 +176,7 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
             contentAlignment = Alignment.Center,
         ) {
             when {
-                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = Color(0xffbd3b24))
+                seal -> Icon(Kanji.Sealed, null, Modifier.size(width * 0.46f), tint = accent)
                 card.covers.isEmpty() -> Icon(Iconoir.Sparks, null, Modifier.size(width * 0.32f), tint = Color.White)
                 else -> MixCovers(card.covers, width)
             }
@@ -249,6 +250,7 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
     val nav = LocalNav.current
     var deleting by remember { mutableStateOf<dev.nori.music.ffi.model.SmartPlaylist?>(null) }
     DeleteQuestion(deleting, { say.smartName(it) }, { vm.delete(it.id) }, { deleting = null })
+    SaidFailures(vm.failures)
     val scroll = rememberLazyListState()
     LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
         item { ActionRow(say.newSmartPlaylist, Iconoir.Plus, { nav.smartEdit("") }) }
@@ -301,12 +303,20 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
     }
 }
 
+/** What a page's view model could not do, said in the app's message. */
+@Composable
+private fun SaidFailures(failures: kotlinx.coroutines.flow.Flow<String>) {
+    val tell = LocalMessages.current
+    LaunchedEffect(failures) { failures.collect { tell(it) } }
+}
+
 @Composable
 fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
     val saved by vm.saved.collectAsStateWithLifecycle()
+    SaidFailures(vm.failures)
     val nav = LocalNav.current
     // What the form opens with, and every change to its rules, are the core's (`smart/draft.rs`).
-    val opened = remember(id, saved.size) { dev.nori.music.ffi.library.smartEditOpen(vm.find(id)?.let { it.copy(name = say.smartName(it)) }) }
+    val opened = remember(id, saved.isEmpty()) { dev.nori.music.ffi.library.smartEditOpen(vm.find(id)?.let { it.copy(name = say.smartName(it)) }) }
     var draft by remember(opened) { mutableStateOf(opened) }
     // Changes are not dropped by a stray back: back asks first.
     val changed = draft != opened
@@ -334,9 +344,10 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
         }
         GroupLabel(say.rules)
         GroupCard {
-            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
-                Chip(say.matchAll, draft.all) { draft = draft.copy(all = true) }
-                Chip(say.matchAny, !draft.all) { draft = draft.copy(all = false) }
+            val matchLine = remember { SlidingUnderlineState() }
+            Row(Modifier.padding(horizontal = GROUP_INSET, vertical = 10.dp).slidingUnderline(matchLine, if (draft.all) 0 else 1), Arrangement.spacedBy(8.dp)) {
+                Chip(say.matchAll, draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(0, it) }) { draft = draft.copy(all = true) }
+                Chip(say.matchAny, !draft.all, drawUnderline = false, onLabelPlaced = { matchLine.placeLabel(1, it) }) { draft = draft.copy(all = false) }
             }
             Hairline(GROUP_INSET)
             // One rule a block: the field and the comparison on the first line, what to compare against on
@@ -376,6 +387,7 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
 @Composable
 fun HistoryList(actions: ActionsViewModel, vm: HistoryViewModel = viewModel()) {
     val history by vm.entries.collectAsStateWithLifecycle()
+    SaidFailures(vm.failures)
     val nav = LocalNav.current
     LoadBox(history, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.SONGS) }) { entries ->
         val rows = rememberSongListState(actions)
@@ -478,14 +490,19 @@ fun StatsScreen(vm: HistoryViewModel = viewModel()) {
 @Composable
 private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val entries = StatsPeriod.entries
+    val underline = remember { SlidingUnderlineState() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.gutter)) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).selectableGroup().remoteRestores(),
+            Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).slidingUnderline(underline, entries.indexOf(period)).selectableGroup().remoteRestores(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            StatsPeriod.entries.forEach { item ->
+            entries.forEachIndexed { index, item ->
                 val selected = item == period
                 val press = remember { MutableInteractionSource() }
+                val textColor by androidx.compose.animation.animateColorAsState(
+                    if (selected) scheme.onSurface else scheme.onSurfaceVariant, AppMotion.fadeIn(), label = "period ink",
+                )
                 Box(
                     Modifier.remoteRing(CardShape).clip(CardShape).focusShown(press, scheme.onSurface)
                         .selectable(selected, interactionSource = press, indication = null, role = Role.Tab) { choose(item) }
@@ -493,11 +510,12 @@ private fun PeriodTabs(period: StatsPeriod, choose: (StatsPeriod) -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        say.statsPeriod(item), Modifier.padding(horizontal = 4.dp), maxLines = 1,
+                        say.statsPeriod(item),
+                        Modifier.padding(horizontal = 4.dp).onGloballyPositioned { underline.placeLabel(index, it) },
+                        maxLines = 1,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+                        color = textColor,
                     )
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).size(28.dp, 3.dp).background(scheme.primary, PillShape))
                 }
             }
         }
@@ -592,7 +610,7 @@ private fun HourLabels(hours: List<Int>, label: @Composable (Int) -> Unit) {
         layout(width, labels.maxOf { it.height }) {
             labels.forEachIndexed { index, item ->
                 val center = (hours[index] + 0.5f) * width / 24
-                item.place((center - item.width / 2f).toInt().coerceIn(0, width - item.width), 0)
+                item.place((center - item.width / 2f).toInt().coerceIn(0, (width - item.width).coerceAtLeast(0)), 0)
             }
         }
     }

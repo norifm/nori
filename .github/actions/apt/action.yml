@@ -1,10 +1,16 @@
 name: Apt packages
-description: Install Ubuntu packages from cached archives, with a shared daily index for parallel checks.
+description: >-
+  Install Ubuntu packages. The Checks jobs unpack an archive of the files a full install leaves behind, made by
+  caches.yml for each runner image. Without one for this image, and for other lists, they come from cached .debs.
 inputs:
   packages:
+    description: Package names, or "checks" for everything the Checks jobs build and test with
     required: true
   parallel:
     description: Overlap installation with the build cache. The caller waits when NORI_APT_PENDING is true.
+    default: 'false'
+  refresh:
+    description: Fetch the current index and packages, and save them and the installed files for the other jobs
     default: 'false'
 runs:
   using: composite
@@ -14,46 +20,77 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
       run: |
-        echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$(echo "$PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-        echo "index=apt-index-$ImageOS-$RUNNER_ARCH-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-    # Share one daily Ubuntu index across all three package sets in Checks.
-    - id: index
+        if [[ "$PACKAGES" == checks ]]; then
+          PACKAGES="ffmpeg libasound2-dev libfontconfig1-dev libfreetype6-dev libegl1-mesa-dev libgl1-mesa-dev
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+            libsoup-3.0-dev xvfb xdotool sway dbus-daemon libgl1-mesa-dri"
+          PACKAGES=$(echo $PACKAGES)
+        fi
+        list=$(echo "$PACKAGES" | sha256sum | cut -c1-16)
+        echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
+        echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$list" >> "$GITHUB_OUTPUT"
+        echo "packages-of=apt-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+        # An archive's files fit only the image it was made on.
+        echo "tree=apt-tree-$ImageOS-$RUNNER_ARCH-$list-$ImageVersion" >> "$GITHUB_OUTPUT"
+        echo "index=apt-index-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+    - id: tree
       if: inputs.parallel == 'true'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/apt-tree.tar.zst
+        key: ${{ steps.key.outputs.tree }}
+        lookup-only: ${{ inputs.refresh == 'true' }}
+    # An older index still matches the cached packages, so a new day doesn't send every job to the mirrors.
+    - id: index
+      if: inputs.parallel == 'true' && (inputs.refresh == 'true' || steps.tree.outputs.cache-hit != 'true')
+      uses: actions/cache/restore@v6
       with:
         path: |
           ${{ runner.temp }}/nori-apt/lists/*_InRelease
           ${{ runner.temp }}/nori-apt/lists/*_Packages*
         key: ${{ steps.key.outputs.index }}
+        restore-keys: ${{ steps.key.outputs.index }}-
     - id: cache
-      uses: actions/cache/restore@v4
+      if: inputs.refresh == 'true' || steps.tree.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
       with:
         path: ~/apt-debs/*.deb
         key: ${{ steps.key.outputs.prefix }}
-        restore-keys: ${{ steps.key.outputs.prefix }}-
+        # Another list's packages leave less to download.
+        restore-keys: |
+          ${{ steps.key.outputs.prefix }}-
+          ${{ steps.key.outputs.packages-of }}-
     - id: install
       shell: bash
       env:
-        PACKAGES: ${{ inputs.packages }}
-        WARM: ${{ steps.index.outputs.cache-hit == 'true' && steps.cache.outputs.cache-matched-key != '' }}
+        PACKAGES: ${{ steps.key.outputs.packages }}
+        WARM: ${{ inputs.refresh != 'true' && steps.index.outputs.cache-matched-key != '' && steps.cache.outputs.cache-matched-key != '' }}
         PARALLEL: ${{ inputs.parallel }}
         PREFIX: ${{ steps.key.outputs.prefix }}
+        INDEX: ${{ steps.key.outputs.index }}
+        UNPACKED: ${{ inputs.refresh != 'true' && steps.tree.outputs.cache-hit == 'true' }}
+        ARCHIVE: ${{ inputs.refresh == 'true' && steps.tree.outputs.cache-hit != 'true' }}
       run: |
-        if [[ "$PARALLEL" == true && ( "$GITHUB_EVENT_NAME" == pull_request || "$WARM" == true ) ]]; then
+        if [[ "$UNPACKED" == true || "$PARALLEL" == true && ( "$GITHUB_EVENT_NAME" == pull_request || "$WARM" == true ) ]]; then
           echo "NORI_APT_PENDING=true" >> "$GITHUB_ENV"
           GITHUB_OUTPUT=/dev/null "$GITHUB_ACTION_PATH/../background.sh" start apt bash "$GITHUB_ACTION_PATH/install.sh"
         else
           bash "$GITHUB_ACTION_PATH/install.sh"
         fi
-    - if: github.ref == 'refs/heads/master' && inputs.parallel == 'true' && steps.index.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+    - if: github.ref == 'refs/heads/master' && inputs.parallel == 'true' && steps.install.outputs.index != '' && steps.install.outputs.index != steps.index.outputs.cache-matched-key
+      uses: actions/cache/save@v6
       with:
         path: |
           ${{ runner.temp }}/nori-apt/lists/*_InRelease
           ${{ runner.temp }}/nori-apt/lists/*_Packages*
-        key: ${{ steps.key.outputs.index }}
+        key: ${{ steps.install.outputs.index }}
     - if: github.ref == 'refs/heads/master' && steps.install.outputs.key != '' && steps.install.outputs.key != steps.cache.outputs.cache-matched-key
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: ~/apt-debs/*.deb
         key: ${{ steps.install.outputs.key }}
+    - if: github.ref == 'refs/heads/master' && steps.install.outputs.archived == 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/apt-tree.tar.zst
+        key: ${{ steps.key.outputs.tree }}

@@ -13,6 +13,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SOURCES_DIR = HERE / "Sources"
 BRIDGE_SRC = HERE / "Bridge" / "WidgetBridge.swift"
+HOST_DIR = HERE / "Host"
+HOST_SRC = HOST_DIR / "WidgetHost.swift"
+ICON_SRC = ROOT / "docs" / "brand" / "nori-macos.png"
 FONTS_DIR = ROOT / "android" / "app" / "src" / "main" / "res" / "font"
 
 
@@ -61,11 +64,77 @@ def build_bridge(dev_dir: Path, sdk: Path, arch: str, output_dir: Path) -> Path:
         "-Xlinker", "-install_name",
         "-Xlinker", "@executable_path/../Frameworks/libNoriWidgetBridge.dylib",
         "-D", "NORI_DESKTOP",
+        "-framework", "CoreServices",
         str(BRIDGE_SRC), str(SOURCES_DIR / "WidgetCommand.swift"),
         "-o", str(out_dylib),
     ], check=True, env=env)
     subprocess.run(["codesign", "--force", "--sign", "-", str(out_dylib)], check=True)
     return out_dylib
+
+
+def build_icon(dest: Path) -> None:
+    """Build nori.icns from the macOS brand PNG using sips and iconutil."""
+    with tempfile.TemporaryDirectory(prefix="nori-widget-icon-") as tmp:
+        iconset = Path(tmp) / "nori.iconset"
+        iconset.mkdir()
+        for size in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
+                subprocess.run(
+                    ["sips", "-z", str(size * scale), str(size * scale), str(ICON_SRC), "--out", str(iconset / name)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(dest)], check=True)
+
+
+def build_host(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: Path, icon: Path | None = None) -> Path:
+    """Build NoriWidgetHost.app (LSBackgroundOnly) containing PlugIns/NoriWidgets.appex."""
+    env = {**os.environ, "DEVELOPER_DIR": str(dev_dir)}
+    host = output_dir / "NoriWidgetHost.app"
+    if host.exists():
+        shutil.rmtree(host)
+
+    macos_dir = host / "Contents/MacOS"
+    resources_dir = host / "Contents/Resources"
+    plugins_dir = host / "Contents/PlugIns"
+    macos_dir.mkdir(parents=True)
+    resources_dir.mkdir(parents=True)
+    plugins_dir.mkdir(parents=True)
+
+    target = f"{arch}-apple-macos14.0"
+    binary = macos_dir / "NoriWidgetHost"
+    subprocess.run([
+        "xcrun", "swiftc",
+        "-parse-as-library",
+        "-O",
+        "-target", target,
+        "-sdk", str(sdk),
+        "-D", "NORI_DESKTOP",
+        "-framework", "AppKit",
+        "-framework", "WidgetKit",
+        "-framework", "Foundation",
+        str(HOST_SRC), str(SOURCES_DIR / "WidgetCommand.swift"),
+        "-o", str(binary),
+    ], check=True, env=env)
+
+    # Bundle nori's icon so Widget Gallery lists the background host under nori's icon.
+    if icon and icon.is_file():
+        shutil.copy2(icon, resources_dir / "nori.icns")
+    else:
+        build_icon(resources_dir / "nori.icns")
+
+    # Stamp Info.plist with matching version.
+    info = plistlib.loads((HOST_DIR / "Info.plist").read_bytes())
+    info["CFBundleShortVersionString"] = version.split("-", 1)[0]
+    info["CFBundleVersion"] = version.replace("-beta.", "b").replace("-nightly.", "d")
+    (host / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+
+    # Build and sign the WidgetKit extension inside PlugIns before signing the host app.
+    build_appex(dev_dir, sdk, arch, version, plugins_dir)
+
+    subprocess.run(["codesign", "--force", "--sign", "-", str(host)], check=True)
+    return host
 
 
 def verify_extension_entrypoint(binary: Path, arch: str, env: dict[str, str]) -> None:
@@ -106,7 +175,7 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
     fonts_dst.mkdir(parents=True)
 
     sources = sorted(SOURCES_DIR.glob("*.swift"))
-    sources.append(ROOT / "ios/Sources/Iconoir.swift")
+    sources.append(ROOT / "iphone/Shared/Iconoir.swift")
     target = f"{arch}-apple-macos14.0"
     binary = macos_dir / "NoriWidgets"
 
@@ -205,16 +274,17 @@ def build_appex(dev_dir: Path, sdk: Path, arch: str, version: str, output_dir: P
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True, help="Output directory for NoriWidgets.appex and libNoriWidgetBridge.dylib")
+    parser.add_argument("--output", type=Path, required=True, help="Output directory for NoriWidgetHost.app and libNoriWidgetBridge.dylib")
     parser.add_argument("--version", default="1.3.5", help="Bundle version string")
     parser.add_argument("--arch", default=platform.machine(), choices=("arm64", "x86_64"))
+    parser.add_argument("--icon", type=Path, default=None, help="Optional pre-built nori.icns to copy into NoriWidgetHost.app")
     args = parser.parse_args()
 
     dev_dir = find_developer_dir()
     sdk = macos_sdk(dev_dir)
-    appex = build_appex(dev_dir, sdk, args.arch, args.version, args.output)
+    host = build_host(dev_dir, sdk, args.arch, args.version, args.output, icon=args.icon)
     bridge = build_bridge(dev_dir, sdk, args.arch, args.output)
-    print(f"Built {appex}")
+    print(f"Built {host}")
     print(f"Built {bridge}")
 
 

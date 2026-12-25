@@ -5,10 +5,11 @@ to implement them, and [host interfaces](#host-interfaces) to call nori. Before 
 a plugin, check its [package layout](#package), [permissions](#permissions),
 [limits](#limits) and [API version](#api-version).
 
-The contract lives in `wit/`. `plugin.wit` defines the `plugin` world and exports.
-`types.wit`, `host.wit` and `net.wit` define shared types and host calls. The Rust SDK in
-`crates/plugin-sdk` converts names to snake case and appends `_` to Rust keywords, as in
-`settings::override_` and `session::move_`.
+The API is the WIT in `wit/`. `types.wit`, `host.wit` and `net.wit` hold what a plugin calls.
+`plugin.wit` holds what it exports, and two worlds. The `plugin` world is what every plugin of the API
+has. The `current` world adds the extension points added since, and the SDK builds it. The SDK,
+`crates/plugin-sdk`, is that WIT as Rust. WIT names become snake case, and a Rust keyword gets a trailing `_`: `settings::override_`,
+`session::move_`.
 
 ## Manifest
 
@@ -45,6 +46,10 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `cover_sizes` | `&[u32]` | Empty | Precomputed cover sizes available from the image server, in pixels |
 | `pipes` | `&[&str]` | Empty | Local Discord pipe names, such as `discord-ipc-0` or `discord-ipc-*` |
 | `song_link` | `Option<SongLink>` | `None` | Public track URL for the **Share** action |
+| `usb` | `&[UsbFilter]` | Empty | USB audio devices the plugin speaks HID to, and the reports it may send them |
+| `sign_in_copy` | `SignInCopy` | `EachDevice` | Whether a provider's sign-in goes to the person's other devices |
+| `guest_streams` | `GuestStreams` | `SameNetwork` | How a jam's guest gets a provider's songs |
+| `equalizers` | `&[Equalizer]` | Empty | Devices whose own equalizer the plugin speaks for (`onboard-eq`) |
 
 Set `Category::Service` for music sources, `Device` for hardware integrations or
 `Playback` for playback and sound controls. Copy the category into the repository index
@@ -75,6 +80,58 @@ Set `song_link` to enable sharing. For example,
 
 `plugin!` embeds the manifest, Cargo package version, API version and declared extension
 points in the `nori:plugin` custom section. nori discovers host interfaces from imports.
+
+In `usb`, name each device by vendor and product ID with the number of its HID interface. List in `reads`
+how every report that only asks starts, in hex from the report ID on:
+
+```rust
+usb: &[UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"])],
+```
+
+`??` stands for any byte. Each start names the report ID and one more byte at least. Installation fails
+for a filter without `reads`, or for two filters of the same device.
+
+For a device nori may save to, add `.saved(writes, stores)`: how each report that changes what it plays
+starts, and the one that has it store that. No report may start as two of the three lists.
+
+```rust
+UsbFilter::new(0x1209, 0x0001, 3, &["07 bb 0b"]).saved(&["07 aa 0a 00 ?? 15"], &["07 aa 0a 00 ?? 19"])
+```
+
+In `equalizers`, name each device by the output the system lists for it, with a key of your own:
+
+```rust
+equalizers: &[Equalizer { id: "example", name: "Example DAC", port: EqualizerPort::Usb, outputs: &["Example DAC", "EXAMPLE*"] }],
+```
+
+Find the output's name in nori's **Playing on** list. `*` matches any run of characters and case is ignored.
+
+### A provider on other devices
+
+Two fields say what happens to a provider's profile away from the device that added it. A plugin that
+names neither gets the defaults, which are always safe.
+
+`sign_in_copy` is for profile sync, which gives a person's paired devices the same profiles:
+
+| Value | Use it when | What syncs |
+|---|---|---|
+| `SignInCopy::EachDevice` | The service replaces the session, or ends one that two devices use | The profile alone |
+| `SignInCopy::Copied` | The same sign-in works on every device at once | The profile with its password and API key |
+
+With `EachDevice`, each device signs in itself. `Copied` sends only the profile's own fields. What the plugin keeps in its store stays on its device.
+With `EachDevice`, nori accepts a sign-in on another device only for the same account, which the
+`account` extension point names.
+
+`guest_streams` is for a jam with a guest who is not on the host's network:
+
+| Value | Use it when | How the guest gets a song |
+|---|---|---|
+| `GuestStreams::SameNetwork` | Neither of the others holds | Only through the host's device, on its network |
+| `GuestStreams::HostAddress` | The address `provider.source` gives works on any device for hours | The address the host sends |
+| `GuestStreams::GuestLookup` | The address works only for the device that asked, or only for minutes | Its own lookup by the song's id |
+
+With `HostAddress`, a guest who has the plugin looks the song up itself when the address fails. A
+lookup runs signed out. A guest who cannot get a song sees the queue and asks for songs.
 
 ### Menu actions, places and device filters
 
@@ -221,8 +278,14 @@ original input.
 | `lyrics` | `Lyrics` | `lookup` |
 | `scrobbler` | `Scrobbler` | `now-playing`, `scrobble` |
 | `notification` | `Notification` | `buttons` |
+| `account` | `Account` | `id` |
+| `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 
 `slots` also declares `shelf`, `page` and `search`. nori does not call them.
+
+`account.id` names the provider's signed-in account. Its value is the same on every device and does not
+change while the account lives, such as the service's user id. It is never a display name or a handle.
+It answers `None` while signed out.
 
 `lifecycle.start` runs when the plugin is turned on, before any other call. `lifecycle.action` runs for
 an action row, a command, a cast target picked (`cast:<id>`), and a notification button of the
@@ -278,6 +341,26 @@ gets priority. If validation fails, nori falls back to its own plan or analysis.
 - A refined analysis may omit tempo or report 40–250 BPM. Keep cues in order and within
   the track.
 
+### A device's own equalizer
+
+Extend `onboard-eq` for a device that stores an equalizer. nori shows it first in the Equalizer while the
+device plays, and lets the listener run the equalizer on it. Each call names a device by its key in `equalizers`.
+
+| Method | What to do |
+| --- | --- |
+| `read` | Return the curve the device plays now. Fail when a reply is missing or doesn't add up. Never return a flat curve instead. |
+| `rounded` | Return the curve exactly as `read` would after saving it, with as many bands as the device holds. nori compares the two value by value. |
+| `write` | Have the device play the curve, checking each acknowledgment. |
+| `store` | Have the device store what it plays. Succeed only when it said so. |
+
+- In `State`, name the `slot` as the device's maker does. Leave `saving` empty for a model or a slot you
+  haven't proven on hardware. nori then shows it as read-only.
+- In `Limits`, give the ranges the device plays. nori refuses a curve outside of them and says why.
+- Over USB, `write` and `store` can send only what the device's filter lists for them. See
+  [the steps of a save and what they check](plugin-host.md#a-devices-own-equalizer).
+- To run the whole flow without the device, see
+  [Try a plugin without the device](plugin-host.md#try-a-plugin-without-the-device).
+
 ### Notification buttons
 
 On Android, `buttons` receives the default buttons and current playback state. Return
@@ -314,6 +397,7 @@ Check the plugin log for the reason.
 | `media` | A song's stream and cover URLs for another device | Nothing |
 | `cast` | Devices offered in nori's output pickers, and the cast's state | Nothing |
 | `bluetooth` | RFCOMM and GATT links to matching devices | `devices` |
+| `usb-hid` | HID reports to matching USB devices | `usb`, and the user's permission on Android |
 
 The Rust standard library also imports WASI. The native host supplies randomness, clocks
 and an empty environment. Direct WASI access to files, sockets or standard I/O traps.
@@ -330,6 +414,26 @@ See [pipe permissions and platform checks](plugin-host.md#allowing-pipes).
 - Each connect or read waits up to `timeout-ms`, capped at 30 s. A write has 10 s total.
   All instances share an eight-pipe limit. Disabling, removing or updating the plugin
   closes the pipes and interrupts pending I/O.
+
+### Ask a USB device
+
+Call `usb_hid::connected`, open one with `Connection::open` and pair each `send` with a `receive`.
+
+```rust
+let device = usb_hid::connected().into_iter().next().ok_or("not attached")?;
+let dac = Connection::open(&device.id)?;
+dac.send(&report)?;
+let reply = dac.receive(500)?;
+```
+
+- Put the report ID in the first byte, or 0 for a device without report IDs. A reply comes as the device
+  sent it, with its report ID if it has one.
+- Handle `refused` from `open` when the user hasn't allowed the device yet, or another plugin has one open.
+- Open the device again in each call. nori closes it when the call ends.
+- An empty answer from `connected` can also mean the system hides the device. Web rejects packages importing
+  `usb-hid`.
+
+See [what the host enforces](plugin-host.md#usb-hid).
 
 ### Offer filters on Home
 
@@ -434,8 +538,11 @@ The AutoMix tunables replace what the user's AutoMix style sets.
 | A plugin's store | 1 MB |
 | A plugin instance's memory | 256 MB |
 | Requests on their way at once | 16 |
+| USB devices open at once, over every plugin | 1 |
+| USB reports sent, at most one per | 5 ms |
 | Frames in a sound stage's block | 8192 |
 | Songs in one `session.queue` call | 500 |
+| A repeating timer, at most once per | 20 ms |
 | Timers without an active session, at most once per | 15 minutes |
 | An icon | 256 KiB |
 
@@ -449,6 +556,9 @@ seek or track change.
 nori runs plugins built for API 10, the WIT package `nori:plugin@10.0.0` in `wit/`. API 10 changed
 the playlist record (a song count that may be unknown, and whether it is saved), so a plugin built
 for an older API can't start. Older hosts skip updates built for a newer API.
+
+Host interfaces and extension points can be added under the same API. An older nori refuses a plugin that
+imports an interface it lacks, and never calls an extension point it doesn't know.
 
 Changing an existing record, function or export requires a new API. An older host can ignore new
 manifest fields such as `cover_sizes`.

@@ -3,7 +3,7 @@
 //! (socks.rs), and its server's requests, decided at each redirect, carry its headers over an agent of
 //! their own with its TLS exceptions (its client certificate read by nori_core::cert). A group has no
 //! server of its own: each of its members has its agents, and a request goes over the member's whose
-//! server it is for.
+//! server it is for. And the sync server's WebSockets (socket.rs).
 
 mod socks;
 
@@ -28,8 +28,11 @@ use ureq::unversioned::transport::{Buffers, ConnectProxyConnector, ConnectionDet
 use ureq::http::{self, Method, Response};
 use ureq::{Agent, AsSendBody, ProxyProtocol};
 
-/// Largest API response body read.
-const MAX_ANSWER: u64 = 256 * 1024 * 1024;
+mod socket;
+pub use socket::WebSockets;
+
+/// Largest API response body read. The iPod has 1 GB for everything.
+const MAX_ANSWER: u64 = if cfg!(target_os = "ios") { 64 } else { 256 } * 1024 * 1024;
 
 /// Most redirects one request follows.
 const MAX_REDIRECTS: usize = 10;
@@ -110,6 +113,7 @@ impl Agents {
         for _ in 0..=MAX_REDIRECTS {
             let same_origin = origin(&url) == first;
             let policy = self.server.as_deref().map(|s| (s, s.hosts.policy(&url)));
+            allowed_on(network(), policy.is_some_and(|(_, p)| p.unmetered_only))?;
             let tls = policy.filter(|(_, p)| p.tls).map(|(s, _)| s);
             let server = policy.filter(|(_, p)| p.server).map(|(s, _)| s);
             if let Some(detail) = tls.and_then(|s| s.identity_error.as_ref()) {
@@ -164,6 +168,8 @@ fn agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Ag
 
 /// [`agent`] with no wait of its own to connect or for an answer.
 fn unhurried_agent(config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>) -> Agent {
+    // ureq takes the process's provider and panics without one. An error means it is set already.
+    let _ = crypto().install_default();
     let config = config
         .http_status_as_error(false)
         .max_redirects(0)
@@ -361,10 +367,16 @@ impl Http {
     }
 }
 
+/// ring, which has no post-quantum key exchange yet: nori builds it for every target, for ureq too.
+#[allow(deprecated)]
+fn crypto() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// The saved identity in the TLS client's certificate and key formats.
 fn tls_cert(identity: nori_core::cert::Identity) -> Result<ClientCert, String> {
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(identity.key.clone().into());
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = crypto();
     let chain_der = identity.chain.iter().cloned().map(Into::into).collect::<Vec<_>>();
     rustls::sign::CertifiedKey::from_der(chain_der, key_der, &provider)
         .map_err(|e| format!("The saved client certificate or private key cannot be used for TLS: {e}"))?;
@@ -464,11 +476,24 @@ fn unsatisfied_range(v: &str) -> Option<u64> {
     v.strip_prefix("bytes ")?.trim().strip_prefix("*/")?.trim().parse().ok()
 }
 
-fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<TransportResponse, TransportError> {
+/// The answer with its whole body, no more than `most` bytes of it, or, a successful one, its body in `to_file`.
+fn response(r: Result<Response<ureq::Body>, TransportError>, most: Option<u64>, to_file: Option<&str>) -> Result<TransportResponse, TransportError> {
     let r = r?;
     let status = r.status().as_u16();
     let headers = r.headers().iter().filter_map(|(name, value)| Some(HttpHeader { name: name.as_str().to_string(), value: value.to_str().ok()?.to_string() })).collect();
-    let body = r.into_body().with_config().limit(MAX_ANSWER).read_to_vec().map_err(failure)?;
+    let body = match most {
+        _ if to_file.is_some() && (200..300).contains(&status) => {
+            let mut file = std::fs::File::create_new(to_file.unwrap_or_default()).map_err(|e| failure(ureq::Error::Io(e)))?;
+            io::copy(&mut r.into_body().into_reader(), &mut file).map_err(|e| failure(ureq::Error::Io(e)))?;
+            Vec::new()
+        }
+        Some(most) => {
+            let mut body = Vec::new();
+            r.into_body().into_reader().take(most.min(MAX_ANSWER)).read_to_end(&mut body).map_err(|e| failure(ureq::Error::Io(e)))?;
+            body
+        }
+        None => r.into_body().with_config().limit(MAX_ANSWER).read_to_vec().map_err(failure)?,
+    };
     Ok(TransportResponse { status, body, headers })
 }
 
@@ -477,7 +502,7 @@ fn response(r: Result<Response<ureq::Body>, TransportError>) -> Result<Transport
 impl Transport for Http {
     async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
         let agents = self.agents_for(&url);
-        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }))).await
+        Call::run(self.stall, move || response(agents.send(Ask { method: Method::GET, url: &url, headers: &[], body: None, timeout_ms }), None, None)).await
     }
 
     async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
@@ -496,7 +521,7 @@ impl Transport for Http {
                 Method::POST | Method::PUT | Method::PATCH => Some(request.payload().unwrap_or((&[], None))),
                 _ => None,
             };
-            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }))
+            response(agents.send(Ask { method, url: &request.url, headers: &headers, body, timeout_ms: request.timeout_ms }), request.most, request.to_file.as_deref())
         })
         .await
     }
@@ -504,7 +529,39 @@ impl Transport for Http {
     fn address_changed(&self) {}
 
     fn network(&self) -> nori_core::transport::Network {
-        nori_core::transport::Network::Unmetered
+        network()
+    }
+}
+
+/// What the device's network costs, as the platform last said ([`set_network`]).
+static NETWORK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The platform's word on the network requests go out on, for every door: a phone's changes as it moves.
+/// Never said on a computer, whose every network is the same to it.
+pub fn set_network(network: nori_core::transport::Network) {
+    use nori_core::transport::Network;
+    let code = match network {
+        Network::Unmetered => 0,
+        Network::Metered => 1,
+        Network::Offline => 2,
+    };
+    NETWORK.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn network() -> nori_core::transport::Network {
+    use nori_core::transport::Network;
+    match NETWORK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Network::Metered,
+        2 => Network::Offline,
+        _ => Network::Unmetered,
+    }
+}
+
+/// Refuses a hop to a Wi-Fi only profile's server on a metered network, as Android's interceptor does.
+fn allowed_on(network: nori_core::transport::Network, unmetered_only: bool) -> Result<(), TransportError> {
+    match unmetered_only && network == nori_core::transport::Network::Metered {
+        true => Err(TransportError::Failed { kind: FailureKind::Metered, detail: None }),
+        false => Ok(()),
     }
 }
 
@@ -556,14 +613,15 @@ impl Call {
         lock(&self.state)
     }
 
-    /// The request goes on over `stream`; Err once it was given up.
+    /// The request goes on over `stream`; Err once it was given up, of a kind `write_all` does not try again
+    /// (as it does `Interrupted`).
     fn uses(&self, stream: &TcpStream) -> io::Result<()> {
         match &mut *self.state() {
             CallState::Running { socket, .. } => {
                 *socket = Some(stream.try_clone()?);
                 Ok(())
             }
-            _ => Err(io::Error::new(io::ErrorKind::Interrupted, "given up")),
+            _ => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "given up")),
         }
     }
 }
@@ -828,7 +886,8 @@ impl Read for CancellableBody {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let (inner, request) = (&mut self.inner, &self.request);
         match request.during(|| inner.read(buf)) {
-            Ok(0) | Err(_) if request.cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
+            // Not `Interrupted`: `read_to_end` and `io::copy` would read again without end.
+            Ok(0) | Err(_) if request.cancel.cancelled() => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled")),
             read => read,
         }
     }
@@ -848,14 +907,15 @@ impl ByteSource for Http {
     }
 
     /// Radio stream with ICY metadata requested; also returns `icy-metaint` (audio bytes between metadata blocks).
-    fn open_live(&self, url: &str) -> Result<(Body, Option<usize>), String> {
-        let r = self.get_of(url, &[("Icy-MetaData", "1")]).map_err(|e| e.to_string())?;
+    fn open_live(&self, url: &str, cancel: &Cancel) -> Result<(Body, Option<usize>), String> {
+        let request = Arc::new(Request { cancel: cancel.clone() });
+        let r = request.during(|| self.get_of(url, &[("Icy-MetaData", "1")])).map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
         }
         let every = r.headers().get("icy-metaint").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
-        let reader: Box<dyn Read + Send> = Box::new(r.into_body().into_reader());
+        let reader = Box::new(CancellableBody { inner: Box::new(r.into_body().into_reader()), request });
         Ok((Body { start: 0, len: None, reader }, every))
     }
 }
@@ -913,6 +973,99 @@ mod tests {
         let answer = answer.recv_timeout(nori_testdir::STUCK).expect("an answer");
         assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
         heard.recv_timeout(nori_testdir::STUCK).expect("the client hung up");
+    }
+
+    /// A core request given up before it has a socket, then sent over a TLS connection at rest, ends. rustls
+    /// drops the error the head's write gets, so the body's write meets it: one of a kind that is tried
+    /// again would keep the thread at it for good.
+    #[test]
+    fn a_request_given_up_before_its_connection_ends() {
+        use nori_testdir::STUCK;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::mpsc::channel;
+
+        let cert = CertificateDer::from(include_bytes!("../tests/data/proxy-cert.der").to_vec());
+        let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(include_bytes!("../tests/data/proxy-key.der").to_vec()));
+        let builder = rustls::ServerConfig::builder_with_provider(Arc::new(super::crypto()));
+        let config = Arc::new(builder.with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert], key).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/search", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            // The one connection taken: the second request goes over it or fails to connect.
+            let (c, _) = listener.accept().unwrap();
+            drop(listener);
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), c);
+            let (mut asked, mut b) = (Vec::new(), [0; 1024]);
+            while !asked.ends_with(b"\r\n\r\n{}") {
+                let n = tls.read(&mut b).unwrap();
+                asked.extend_from_slice(&b[..n]);
+            }
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+            while tls.read(&mut b).is_ok_and(|n| n > 0) {}
+        });
+
+        let accepting = TlsConfig::builder().disable_verification(true).build();
+        let http = Http::with_config(Agent::config_builder().tls_config(accepting));
+        let post = move || response(http.agents_for(&url).send(Ask { method: Method::POST, url: &url, headers: &[], body: Some((b"{}", None)), timeout_ms: 0 }), None, None);
+        nori_core::transport::block_on(Call::run(STUCK, post.clone())).expect("an answer, its connection now at rest");
+
+        let (given_up, go) = channel();
+        let (ended, end) = channel();
+        let call = Call::run(STUCK, move || {
+            let _ = go.recv();
+            let _ = ended.send(post().map(|r| r.status));
+            Err(TransportError::Failed { kind: FailureKind::Other, detail: None })
+        });
+        drop(call);
+        given_up.send(()).unwrap();
+        let end = end.recv_timeout(STUCK).expect("the request ends");
+        assert!(matches!(end, Err(TransportError::Failed { kind: FailureKind::Interrupted, .. })), "{end:?}");
+    }
+
+    /// A body called off ends whoever reads it whole: `read_to_end` takes an interrupted read for one to
+    /// try again, without end.
+    #[test]
+    fn a_body_called_off_ends_a_read_to_its_end() {
+        use nori_engine::{Loader, Waits};
+        use nori_testdir::STUCK;
+        use std::sync::mpsc::{channel, Sender};
+
+        /// Reads each body whole as it opens, as a song's playlist is read: says when it begins and how it ends.
+        struct Whole(Arc<Http>, Mutex<Sender<Result<usize, io::ErrorKind>>>);
+
+        impl ByteSource for Whole {
+            fn open(&self, url: &str, from: u64) -> Result<Body, OpenError> {
+                self.0.open(url, from)
+            }
+
+            fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
+                let mut body = self.0.open_cancellable(url, key, from, cancel)?;
+                let first = body.reader.read_exact(&mut [0; 5]).map(|()| 5);
+                let say = |read: io::Result<usize>| {
+                    let _ = lock(&self.1).send(read.map_err(|e| e.kind()));
+                };
+                say(first);
+                say(body.reader.read_to_end(&mut Vec::new()));
+                Err(OpenError::PastEnd { len: None })
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            head(&mut c);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nmusic");
+            while c.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+        });
+        let (say, said) = channel();
+        let source: Arc<dyn ByteSource> = Arc::new(Whole(Http::new(), Mutex::new(say)));
+        let mut waits = Waits::default();
+        waits.stall_ms = 10 * STUCK.as_millis() as u64;
+        let loader = Loader::start_within(&Arc::default(), source, url, [1_000, 4_000, 0, 0, 1 << 30], Some(60_000), None, None, None, waits, nori_player::pipeline::Patience::Full, false);
+        assert_eq!(said.recv_timeout(STUCK), Ok(Ok(5)));
+        drop(loader);
+        assert_eq!(said.recv_timeout(STUCK), Ok(Err(io::ErrorKind::ConnectionAborted)));
     }
 
     /// A song let go while its request waits on a server that sends nothing more: letting go hangs up
@@ -990,6 +1143,20 @@ mod tests {
             drop(loader);
             assert_eq!(hung_up.recv_timeout(STUCK), Ok(()), "answers: {answers}");
         }
+    }
+
+    /// Only a Wi-Fi only profile's own server is refused, and only while the network is metered.
+    #[test]
+    fn a_wifi_only_server_is_refused_on_a_metered_network() {
+        use nori_core::transport::Network::{Metered, Offline, Unmetered};
+        assert!(matches!(allowed_on(Metered, true), Err(TransportError::Failed { kind: FailureKind::Metered, .. })));
+        for (network, only) in [(Metered, false), (Unmetered, true), (Offline, true)] {
+            assert!(allowed_on(network, only).is_ok(), "{network:?} {only}");
+        }
+        let profile = SavedServer { url: "https://music.example".into(), wifi_only: true, ..SavedServer::default() };
+        let hosts = server_hosts(&profile);
+        assert!(hosts.policy("https://music.example/rest/ping").unmetered_only);
+        assert!(!hosts.policy("https://covers.example/a.jpg").unmetered_only, "a third party's request goes out");
     }
 
     /// A connection at rest whose own address is no longer the one the server is reached from (the
@@ -1081,6 +1248,68 @@ mod tests {
         assert_eq!(answering.join().unwrap(), "bytes=1000-1009");
     }
 
+    /// A server that ignores a piece's range sends the whole song: only the piece asked for is read, and
+    /// the connection is let go. A body with no end asked for stops at [`MAX_ANSWER`].
+    #[test]
+    fn an_answer_is_read_no_further_than_asked() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/stream", server.local_addr().unwrap());
+        let sent = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", 300u64 << 20).unwrap();
+            let chunk = [7u8; 1 << 16];
+            let mut sent = 0u64;
+            while sent < 300 << 20 && socket.write_all(&chunk).is_ok() {
+                sent += chunk.len() as u64;
+            }
+            sent
+        });
+        let asked = Exchange { url, most: Some(1000), ..Default::default() };
+        let got = nori_core::transport::block_on(Http::new().send(asked)).unwrap();
+        assert_eq!((got.status, got.body.len()), (200, 1000));
+        assert!(got.headers.iter().any(|h| h.name.eq_ignore_ascii_case("content-length") && h.value == (300u64 << 20).to_string()), "{:?}", got.headers);
+        assert!(sent.join().unwrap() < 64 << 20, "the rest was not read");
+    }
+
+    /// A song that comes whole is written to a file as it comes, and that file is gone with its reader.
+    #[test]
+    fn a_whole_song_comes_in_a_file() {
+        use nori_core::whole::Whole;
+        let dir = nori_testdir::TempDir::new("http-whole");
+        let song: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/rest/stream", server.local_addr().unwrap());
+        let sent = song.clone();
+        let answering = std::thread::spawn(move || {
+            for (status, body) in [("200 OK", &sent[..]), ("404 Not Found", b"none"), ("200 OK", &sent[..10])] {
+                let (mut socket, _) = server.accept().unwrap();
+                head(&mut socket);
+                // The last one ends before the length it said.
+                let length = if body.len() == 10 { 20 } else { body.len() };
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: audio/flac\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n").unwrap();
+                socket.write_all(body).unwrap();
+            }
+        });
+        let http = Http::new();
+        let fetch = || nori_core::transport::block_on(Whole::fetch(&*http, url.clone(), dir.path()));
+        let left = || std::fs::read_dir(dir.path()).unwrap().count();
+        let mut whole = fetch().unwrap().unwrap();
+        assert_eq!((whole.len, whole.content_type.as_deref()), (song.len() as u64, Some("audio/flac")));
+        assert_eq!(whole.read(2_000_000, 2_000_099).unwrap(), song[2_000_000..2_000_100]);
+        assert_eq!(whole.read(2_999_990, 9_000_000).unwrap(), song[2_999_990..], "to its end");
+        assert_eq!(left(), 0, "no name left");
+        assert_eq!(fetch().unwrap().err(), Some(404));
+        assert!(fetch().is_err(), "cut short");
+        assert_eq!(left(), 0);
+        answering.join().unwrap();
+    }
+
     const PROXY_CERT: &[u8] = include_bytes!("../tests/data/proxy-cert.der");
     const PROXY_KEY: &[u8] = include_bytes!("../tests/data/proxy-key.der");
 
@@ -1107,7 +1336,7 @@ mod tests {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(crypto()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
