@@ -87,11 +87,16 @@
     const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch((e) => void console.warn("No service worker", e));
     if (!reg) return false;
     facts.serviceWorker = true;
+    // No build runs the page (a first visit, a forced reload): none to replace, so nothing to wait for.
+    if (!navigator.serviceWorker.controller) {
+      void reg.update().catch(() => {});
+      return false;
+    }
     // Offline the running build goes on, and on a network that drops the check: a build found later takes over
     // at the next start.
     if (!reg.waiting) await Promise.race([reg.update().catch(() => {}), new Promise((r) => setTimeout(r, UPDATE_CHECK_MS))]);
     const next = reg.installing ?? reg.waiting;
-    if (!next || !navigator.serviceWorker.controller || !(await installed(next))) return false;
+    if (!next || !(await installed(next))) return false;
     const taken = new Promise((r) => navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }));
     next.postMessage("take over");
     if (!(await Promise.race([taken.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), UPDATE_WAIT_MS))]))) return false;
