@@ -39,9 +39,10 @@ A LAN guest can use the host's provider without installing a plugin locally.
 For the first frame of Home, read the cached data with `Client::home_kept`. Refresh sections
 individually with `Client::read_refreshed`. `HomeKept::feed` holds the shelves of sources with a Home of
 their own and those plugins add, so a server's profile can have both rows and a feed. Refresh it
-with `Client::home_feed_showing`. When plugins change, compare `Plugins::home_rev` with the value
-Home was built with and build it again if it differs. A client whose system language isn't in the
-environment passes it to `Kinds::set_system_locale`. See `crates/host/src/pages.rs`. The player and
+with `Client::home_feed_showing`, which gives it to you again as each plugin answers. When plugins
+change, compare `Client::home_rev` with the value Home was built with and build it again if it
+differs. A client whose system language isn't in the environment passes it to
+`Kinds::set_system_locale`. See `crates/host/src/pages.rs`. The player and
 system media controls share `Now`, `QueueShown` and `Playback` from `crates/host/src/player.rs`.
 
 Pass the client’s `Syncing` to `Open::sync` for paired remote control and jams. See [Sync](sync.md).
@@ -466,6 +467,9 @@ individual filters. A new query starts on **All**.
 Draw `SearchView::groups` below the results: what each plugin found, under its title. They come
 through the observer as each plugin answers. The view `ask_each` returns waits for all of them, so
 show the server's answer from the observer too.
+When plugins change, call `SearchSession::plugins_changed` (`Handle::search_plugins_changed`) and show
+the view it returns: a plugin turned off leaves the results without another search. List a
+group in a preview with `search::group_preview`.
 
 Record a recent search only on submission or when the user opens or plays a result. Playing
 a song from search queues only that song. Pass `Search` as the origin to `Handle::play`.

@@ -190,5 +190,5 @@ workspace_crate({'name': 'nori-android',
                'macro': False,
                'systems': ['macos', 'linux', 'android', 'ios', 'windows'],
                'profiles': ['tests']}],
- 'resources': [],
+ 'resources': ['//crates/covers:resources'],
  'aliases': {'//crates/uniffi-jni-runtime:nori_uniffi_jni_runtime': 'uniffi_bindgen_kotlin_jni_runtime'}})

@@ -1,6 +1,6 @@
 //! What the page's plugins add to Home and Search ([`Companions`]). The page runs them: it says what each
 //! running one fills (`Nori::plugin_slots`); a call goes to it as `pluginAsk`, answered by
-//! `Nori::plugin_found`, and one given up as `pluginAskOver`.
+//! `Nori::plugin_items`, and one given up as `pluginAskOver`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

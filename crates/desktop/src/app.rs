@@ -12019,9 +12019,8 @@ fn card_fetch(kind: i32, id: String, source: &SharedString, mixed: bool) -> Opti
     }
 }
 
-/// What plugin `plugin` found: its songs, and whether there are playlists among the rest.
+/// What a plugin found: its songs, and whether there are playlists among the rest.
 struct GroupFound {
-    plugin: String,
     songs: Rc<Vec<Song>>,
     playlists: bool,
 }
@@ -12118,7 +12117,7 @@ fn search_shown(ui: &AppWindow, v: SearchView) -> SearchPage {
     put_cards(ui.get_search_playlists(), items(SearchKind::Playlists).iter().map(|&i| playlist_card(&found.playlists[i as usize])).collect(), |m| ui.set_search_playlists(m));
     let songs = items(SearchKind::Songs).iter().map(|&i| found.songs[i as usize].clone()).collect();
     put_groups(ui, &v.groups);
-    let groups = v.groups.into_iter().map(|g| GroupFound { plugin: g.plugin, songs: Rc::new(g.result.songs), playlists: !g.result.playlists.is_empty() }).collect();
+    let groups = v.groups.into_iter().map(|g| GroupFound { songs: Rc::new(g.result.songs), playlists: !g.result.playlists.is_empty() }).collect();
     SearchPage { found, layout: v.layout, kinds: v.kinds, songs, preview, groups }
 }
 

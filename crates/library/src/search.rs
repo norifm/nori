@@ -968,6 +968,16 @@ mod tests {
         assert!(search_preview(&search_layout(&SearchResult::default(), "x")).is_empty());
     }
 
+    #[test]
+    fn a_plugins_group_previews_its_first_three_songs_first() {
+        use PreviewLine as L;
+        let of = |songs: usize, artists: &[&str], albums: &[&str], playlists: &[&str]| group_preview(&answer(&vec![("t", "a"); songs], artists, albums, playlists));
+        assert_eq!(of(4, &["a"], &["b"], &[]), [L::Song { at: 0 }, L::Song { at: 1 }, L::Song { at: 2 }]);
+        assert_eq!(of(1, &["a"], &["b"], &["c"]), [L::Song { at: 0 }, L::Album { at: 0 }, L::Artist { at: 0 }]);
+        assert_eq!(of(0, &[], &[], &["c"]), [L::Playlist { at: 0 }]);
+        assert!(of(0, &[], &[], &[]).is_empty());
+    }
+
     fn result() -> SearchResult {
         let s = |id: &str, ext: bool| Song { id: id.into(), is_external: ext, ..Default::default() };
         let a = |id: &str, ext: bool| Album { id: id.into(), is_external: ext, ..Default::default() };
