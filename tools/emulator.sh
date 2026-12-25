@@ -19,9 +19,11 @@ mkdir -p "$here/../build/emulators"
 # there (SIGSEGV in RenderThread), and so does its GL path when an app draws certain screens (the player
 # on its side), unless apps draw through Vulkan (set after boot below).
 if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else graphics=(-gpu swiftshader_indirect); fi
+# Both the emulator and its idle watcher append to the log.
+: > "$here/../build/emulators/$serial.log"
 nohup "$sdk/emulator/emulator" \
   -avd "$avd" -port "$port" "${graphics[@]}" -no-window -no-audio -no-boot-anim \
-  -no-snapshot-save > "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
+  -no-snapshot-save >> "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 deadline=$((SECONDS + ${NORI_EMULATOR_BOOT_TIMEOUT:-120}))
