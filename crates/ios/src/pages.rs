@@ -575,15 +575,7 @@ fn scope_songs(core: &nori_core::Core, scope: &nori_core::browse::LibraryFilter,
 fn songs_left(core: &nori_core::Core, favorites: bool, filter: &nori_core::browse::LibraryFilter) -> Result<Vec<Song>, nori_core::CoreError> {
     let prefs = list_prefs();
     let (turned, sort) = (turned(&prefs, PAGE_SONGS), song_sort_saved(prefs));
-    let mut left: Vec<Song> = Vec::new();
-    loop {
-        let page = core.songs_filtered(sort.clone(), turned, favorites, filter.clone(), left.len() as u32)?;
-        let done = page.exhausted || page.songs.is_empty();
-        left.extend(page.songs);
-        if done {
-            return Ok(left);
-        }
-    }
+    core.songs_filtered_whole(&sort, turned, favorites, filter)
 }
 
 /// What a Filter leaves of the albums or the songs on the page of a genre or a decade (`scope`), as that page's
