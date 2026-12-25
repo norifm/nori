@@ -96,8 +96,7 @@ final class PageModel {
         return k.hasPrefix("downloaded") ? k.dropFirst("downloaded".count).lowercased() : k
     }
     var ofArtist: Bool { kind == NORI_PAGE_ARTIST || kind == NORI_PAGE_DOWNLOADED_ARTIST }
-    var ofAlbum: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
-    var numbered: Bool { ofAlbum }
+    var numbered: Bool { kind == NORI_PAGE_ALBUM || kind == NORI_PAGE_DOWNLOADED_ALBUM }
 
     func reload() {
         guard Nori.shared.stage == .open else { return }
