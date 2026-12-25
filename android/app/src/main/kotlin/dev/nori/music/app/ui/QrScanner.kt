@@ -36,7 +36,7 @@ internal fun Context.copyPrivateLink(link: String, copied: String) {
     val clipboard = getSystemService(ClipboardManager::class.java) ?: return
     val clip = ClipData.newPlainText(null, link)
     clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
-    clipboard.setPrimaryClip(clip)
+    if (dev.nori.music.logged("copy a link") { clipboard.setPrimaryClip(clip) } == null) return
     // Android 13 and later show the copy themselves.
     if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(this, copied, android.widget.Toast.LENGTH_SHORT).show()
 }
@@ -71,7 +71,7 @@ internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Un
 /** [text] as a QR code, black on white whatever the theme, as a scanner wants it; the room is kept while it is made. */
 @Composable
 internal fun QrPicture(text: String, side: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
-    val qr by androidx.compose.runtime.produceState<dev.nori.music.ffi.remote.QrCode?>(null, text) {
+    val qr by produceState<dev.nori.music.ffi.remote.QrCode?>(null, text) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { dev.nori.music.ffi.remote.qrCode(text) }
     }
     androidx.compose.foundation.layout.Box(

@@ -287,7 +287,7 @@ impl Plugins {
     }
 
     pub(crate) fn transport_now(&self) -> Result<std::sync::Arc<dyn nori_net::transport::Transport>, String> {
-        self.transport.lock().expect("not poisoned").clone().ok_or_else(|| "no connection yet".to_string())
+        self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().ok_or_else(|| "no connection yet".to_string())
     }
 }
 

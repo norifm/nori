@@ -43,7 +43,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -235,9 +234,9 @@ fun HeroPage(
         val subtitled = !subtitle.isNullOrEmpty()
         val lineHeld = subtitled || subtitleAwaited
         val subtitleLine = remember { androidx.compose.animation.core.Animatable(if (lineHeld) 1f else 0f) }
-        androidx.compose.runtime.LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
+        LaunchedEffect(lineHeld) { subtitleLine.animateTo(if (lineHeld) 1f else 0f, AppMotion.move()) }
         val subtitleWords = remember { androidx.compose.animation.core.Animatable(if (subtitled) 1f else 0f) }
-        androidx.compose.runtime.LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
+        LaunchedEffect(subtitled) { if (subtitled && !AppMotion.reduce) subtitleWords.animateTo(1f, AppMotion.fadeIn()) else subtitleWords.snapTo(if (subtitled) 1f else 0f) }
         // The title, the artist, the buttons and the list head. Nothing is painted here: the artwork above has
         // already dissolved onto the page colour, and the page colour is what the root is painted with.
         val head: @Composable () -> Unit = {
@@ -470,7 +469,7 @@ private fun AlbumCaption(captions: AlbumCaptions, modifier: Modifier) {
         } else {
             Box(tap) { LookIcon(Iconoir.InfoCircle, say.details, Modifier.size(18.dp), quiet) }
         }
-        val rows by androidx.compose.runtime.produceState<List<Pair<String, String>>?>(null, captions, open) {
+        val rows by produceState<List<Pair<String, String>>?>(null, captions, open) {
             if (open) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { captions.details?.invoke() }
         }
         NoriSheet(rows?.takeIf { open }, { open = false }) { DetailsSheet(it) }

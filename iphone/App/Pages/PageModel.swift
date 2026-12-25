@@ -302,12 +302,14 @@ final class PageModel {
     func move(from source: Int, to: Int) {
         guard let at = sections.firstIndex(where: { $0.key == "songs" }), source != to else { return }
         let had = sections[at], held = list
+        // The page read again meanwhile can hold fewer songs than the row was dragged over.
+        guard had.items.indices.contains(source), had.items.indices.contains(to) else { return }
         var items = had.items
         items.insert(items.remove(at: source), at: to)
         sections[at] = Section(key: had.key, grid: had.grid, items: items, title: had.title, raw: had.raw)
         off({ takeAction(nori_ios_playlist_move(held, Int32(source), Int32(to))) }) { (r: Result<Bool, BridgeFailure>) in
             if case .failure(let e) = r {
-                self.sections[at] = had
+                if held == self.list, self.sections.indices.contains(at) { self.sections[at] = had }
                 Nori.shared.say(Say.failure(e, during: Say.couldNotEditPlaylist))
             }
             self.reload()

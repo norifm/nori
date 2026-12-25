@@ -152,6 +152,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Code under test logs through android.util.Log, as in :core.
+    testOptions { unitTests.isReturnDefaultValues = true }
     buildFeatures { compose = true; buildConfig = true }
 
     // Keep only nori's shipped locales (Chinese also by region, as libraries name it); third-party libraries (Stripe's sheet ships some 160) would only add weight.

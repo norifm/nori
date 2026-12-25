@@ -1277,6 +1277,7 @@ class Say(private val r: Resources) {
         AlbumSort.FREQUENT -> r.getString(R.string.sort_most_played)
         AlbumSort.STARRED -> starredFavourites
         AlbumSort.BY_YEAR -> r.getString(R.string.sort_year)
+        AlbumSort.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         AlbumSort.RANDOM -> r.getString(R.string.sort_random)
         AlbumSort.BY_GENRE -> genres
     }
@@ -1400,6 +1401,7 @@ class Say(private val r: Resources) {
             HomeRow.TOP_SONGS -> r.getString(R.string.home_row_top_songs)
             HomeRow.RANDOM -> r.getString(R.string.home_row_random)
             HomeRow.STARRED -> r.getString(R.string.home_row_starred)
+            HomeRow.NEW_RELEASES -> r.getString(R.string.home_row_new_releases)
         }
     }.toTypedArray()
 
@@ -1962,11 +1964,21 @@ class Say(private val r: Resources) {
 
         private val revision = androidx.compose.runtime.mutableIntStateOf(0)
         @Volatile private var res: Resources? = null
+        private var locales: android.os.LocaleList? = null
         @Volatile private var made: Say? = null
 
-        /** The app's resources, once at start and again when the locale changes: the words are read anew. */
+        /**
+         * The app's resources, once at start and again when the locale changes: the words are read anew. A
+         * turned screen or a new theme brings new resources with the same words, and everything reading them
+         * stays as it is: Compose crashes when a word read in the `semantics` of a Material button moves
+         * while its row is kept for reuse off a list ("visitAncestors called on an unattached node"). For the
+         * same reason a `semantics` block is given its words, never reads `say`.
+         */
         fun use(r: Resources) {
-            if (res === r) return
+            // Kept apart: the app's own resources change in place.
+            val now = r.configuration.locales
+            if (locales == now) return
+            locales = now
             res = r
             made = null
             revision.intValue++

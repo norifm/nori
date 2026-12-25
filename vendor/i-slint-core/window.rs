@@ -46,6 +46,27 @@ fn previous_focus_item(item: ItemRc) -> ItemRc {
     item.previous_focus_item()
 }
 
+/// The item a tooltip belongs to and the pointer's height on it, in the window. `area` is the
+/// `TooltipArea` the compiler lays over that item.
+fn tooltip_anchor(area: &ItemRc) -> Option<(LogicalRect, crate::Coord)> {
+    let pointer = area.downcast::<crate::items::TooltipArea>()?.as_pin_ref().mouse_y();
+    let geometry = area.geometry();
+    let origin = area.map_to_native_window(geometry.origin);
+    Some((LogicalRect::new(origin, geometry.size), origin.y + pointer.get()))
+}
+
+/// Where a popup asks to be: at `position`, or for a tooltip beside its item.
+fn popup_placement(
+    position: LogicalPoint,
+    size: crate::lengths::LogicalSize,
+    tooltip: Option<(LogicalRect, crate::Coord)>,
+) -> popup::Placement {
+    match tooltip {
+        Some((anchor, pointer_y)) => popup::Placement::Tooltip { anchor, pointer_y, size },
+        None => popup::Placement::Fixed(LogicalRect::new(position, size)),
+    }
+}
+
 /// The window kind when creating a new child window
 #[repr(u8)]
 pub enum WindowKind {
@@ -1855,15 +1876,17 @@ impl WindowInner {
     /// Re-evaluates the position tracker for the popup with the given ID, re-subscribing to its
     /// property dependencies so subsequent changes continue to trigger notifications.
     fn update_popup_properties(&self, popup_id: NonZeroU32) {
-        let offset = {
+        let (offset, tooltip) = {
             let active_popups = self.active_popups.borrow();
             let Some(popup) = active_popups.iter().find(|p| p.popup_id == popup_id) else { return };
+            let tooltip = matches!(popup.window_kind, WindowKind::ToolTip);
             if let Some(parent) = popup.parent_item.clone().upgrade() {
-                parent.map_to_native_window(
+                let offset = parent.map_to_native_window(
                     parent.geometry().origin + (popup.position_access)().to_euclid().to_vector(),
-                )
+                );
+                (offset, tooltip.then(|| tooltip_anchor(&parent)).flatten())
             } else {
-                LogicalPoint::zero()
+                (LogicalPoint::zero(), None)
             }
         };
         let mut active_popups = self.active_popups.borrow_mut();
@@ -1919,10 +1942,11 @@ impl WindowInner {
                         ));
 
                         let new_region_clipped = popup::place_popup(
-                            popup::Placement::Fixed(LogicalRect::new(
+                            popup_placement(
                                 offset,
                                 crate::lengths::LogicalSize::new(width, height),
-                            )),
+                                tooltip,
+                            ),
                             &clip_region,
                         );
 
@@ -2331,15 +2355,15 @@ impl WindowInner {
         // because we weren't able to create a dedicated popup adapter (for example if the backend does not support it).
         let (location, properties_tracker) =
             if Rc::ptr_eq(&parent_window_adapter, &popup_window_adapter) {
-                // Tooltips may extend past the window (e.g. above/left of the anchor); do not clamp.
                 let clip_region = Some(LogicalRect::new(
                     LogicalPoint::new(0.0 as crate::Coord, 0.0 as crate::Coord),
                     self.window_adapter().size().to_logical(self.scale_factor()).to_euclid(),
                 ));
-                let rect = popup::place_popup(
-                    popup::Placement::Fixed(LogicalRect::new(position, size)),
-                    &clip_region,
-                );
+                let tooltip = matches!(window_kind, WindowKind::ToolTip)
+                    .then(|| tooltip_anchor(parent_item))
+                    .flatten();
+                let rect =
+                    popup::place_popup(popup_placement(position, size, tooltip), &clip_region);
                 self.window_adapter().request_redraw();
                 (
                     PopupWindowLocation::ChildWindow(rect.origin),

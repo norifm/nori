@@ -4,7 +4,7 @@
 //! through [`crate::Plugins::bluetooth_heard`].
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::Resource;
@@ -119,24 +119,24 @@ pub(crate) struct Radio {
 
 impl Radio {
     pub(crate) fn platform(&self) -> Option<Arc<dyn Bluetooth>> {
-        self.platform.lock().expect("not poisoned").clone()
+        self.platform.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(crate) fn set_platform(&self, p: Arc<dyn Bluetooth>) {
-        *self.platform.lock().expect("not poisoned") = Some(p);
+        *self.platform.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
     }
 
     pub(crate) fn connected(&self) -> Vec<BtDevice> {
-        self.connected.lock().expect("not poisoned").clone()
+        self.connected.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(crate) fn set_connected(&self, devices: Vec<BtDevice>) {
-        *self.connected.lock().expect("not poisoned") = devices;
+        *self.connected.lock().unwrap_or_else(PoisonError::into_inner) = devices;
     }
 
     /// Adds or replaces `d`; whether it is new.
     pub(crate) fn arrived(&self, d: BtDevice) -> bool {
-        let mut c = self.connected.lock().expect("not poisoned");
+        let mut c = self.connected.lock().unwrap_or_else(PoisonError::into_inner);
         match c.iter_mut().find(|x| x.id == d.id) {
             Some(x) => {
                 *x = d;
@@ -152,19 +152,19 @@ impl Radio {
     /// Device `id` went: its links are lost. Whether it was connected.
     pub(crate) fn went(&self, id: &str) -> bool {
         let was = {
-            let mut c = self.connected.lock().expect("not poisoned");
+            let mut c = self.connected.lock().unwrap_or_else(PoisonError::into_inner);
             let n = c.len();
             c.retain(|d| d.id != id);
             c.len() != n
         };
-        let mut links = self.links.lock().expect("not poisoned");
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.open.values_mut().filter(|l| l.device == id).for_each(|l| l.lost = true);
         self.came.notify_all();
         was
     }
 
     fn open(&self, plugin: &str, device: &str, kind: LinkKind) -> u64 {
-        let mut links = self.links.lock().expect("not poisoned");
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.next += 1;
         let id = links.next;
         links.open.insert(id, LinkState { plugin: plugin.into(), device: device.into(), kind, waiting: VecDeque::new(), lost: false });
@@ -172,7 +172,7 @@ impl Radio {
     }
 
     fn close(&self, link: u64) {
-        let had = self.links.lock().expect("not poisoned").open.remove(&link).is_some();
+        let had = self.links.lock().unwrap_or_else(PoisonError::into_inner).open.remove(&link).is_some();
         if let (true, Some(p)) = (had, self.platform()) {
             p.close(link);
         }
@@ -180,7 +180,7 @@ impl Radio {
 
     /// `bytes` came on `link`: an RFCOMM channel keeps them for a read. Whose link it is.
     pub(crate) fn heard(&self, link: u64, bytes: &[u8]) -> Option<Heard> {
-        let mut links = self.links.lock().expect("not poisoned");
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         let l = links.open.get_mut(&link)?;
         let rfcomm = match &l.kind {
             LinkKind::Rfcomm { service } => {
@@ -197,13 +197,13 @@ impl Radio {
 
     /// What `link` has that no read took.
     pub(crate) fn take(&self, link: u64) -> Vec<u8> {
-        let mut links = self.links.lock().expect("not poisoned");
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         links.open.get_mut(&link).map(|l| l.waiting.drain(..).collect()).unwrap_or_default()
     }
 
     /// `link` is lost; the device it was to, while a plugin still holds it.
     pub(crate) fn lost(&self, link: u64) -> Option<String> {
-        let device = self.links.lock().expect("not poisoned").open.get_mut(&link).map(|l| {
+        let device = self.links.lock().unwrap_or_else(PoisonError::into_inner).open.get_mut(&link).map(|l| {
             l.lost = true;
             l.device.clone()
         });
@@ -214,7 +214,7 @@ impl Radio {
     /// Up to `max` bytes of `link`, waiting at most `wait` for any; empty once it is lost.
     fn read(&self, link: u64, max: usize, wait: Duration) -> Result<Vec<u8>, types::Error> {
         let until = Instant::now() + wait.min(READ_LONGEST);
-        let mut links = self.links.lock().expect("not poisoned");
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let l = links.open.get_mut(&link).ok_or_else(|| error(types::ErrorKind::Other, "no such channel"))?;
             if !l.waiting.is_empty() {
@@ -228,7 +228,7 @@ impl Radio {
             if left.is_zero() {
                 return Err(error(types::ErrorKind::Timeout, "timed out"));
             }
-            links = self.came.wait_timeout(links, left).expect("not poisoned").0;
+            links = self.came.wait_timeout(links, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }

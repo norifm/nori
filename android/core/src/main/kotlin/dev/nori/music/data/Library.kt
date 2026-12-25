@@ -202,6 +202,8 @@ class Library(
         cached(dev.nori.music.ffi.shelfAlbumsRead(shelf.sort, shelf.size, shelf.followsStars, offset.toUInt())) { (it as Page.Albums).v }
     /** Artist [id] of [source] as one artist across the profile's sources (the core's `read_artist`). */
     fun artist(id: String, source: String?): Flow<ArtistDetail> = shown { c, page -> c.readArtist(source, id, page) }.map { (it as Page.ArtistPage).v }
+    /** The cover of artist [id] as [source] itself has it: its page there, without the profile's other sources [artist] joins to it. */
+    fun artistCover(id: String, source: String?): Flow<String?> = cachedIn(source, Read.ArtistById(id)) { (it as Page.ArtistPage).v.artist.coverArt }
     fun artistInfo(id: String, source: String?): Flow<ArtistInfo> = cachedIn(source, Read.ArtistAbout(id)) { (it as Page.About).v }
     /** An artist page's top songs, by the core's read for them (`artist_top_songs`). */
     fun topSongs(read: Read): Flow<List<Song>> = cached(read) { (it as Page.Songs).v }

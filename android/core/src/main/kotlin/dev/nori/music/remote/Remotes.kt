@@ -4,11 +4,10 @@ import android.content.Context
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dev.nori.music.Nori
+import dev.nori.music.SafeHandler
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.JamCall
 import dev.nori.music.ffi.JamControls
@@ -118,7 +117,7 @@ class Remotes(private val context: Context, private val nori: Nori) {
             if (e != null) work { remote?.takeIf { isGuest() }?.let(e::follow) }
         }
 
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     /** Calls into the core leave the main thread here, one at a time. */
     private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "nori-remote-calls") } }
     private val discovery by lazy { NsdDiscovery(context) { remote } }

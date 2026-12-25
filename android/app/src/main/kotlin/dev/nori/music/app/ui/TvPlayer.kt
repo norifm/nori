@@ -31,7 +31,6 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,12 +127,12 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
     // While they are gone the player itself holds the remote's focus, and gives it to play when they are back.
     val rest = remember { FocusRequester() }
     var woken by remember { mutableStateOf(false) }
-    LaunchedEffect(gone) { if (gone) runCatching { rest.requestFocus() } }
+    LaunchedEffect(gone) { if (gone) rest.take() }
     LaunchedEffect(woken) {
         if (!woken) return@LaunchedEffect
         snapshotFlow { shown > 0f }.first { it }
         withFrameNanos { }
-        runCatching { sheet.play.requestFocus() }
+        sheet.play.take()
         woken = false
     }
     // A panel put away (Back, its button, the queue's own way back) brings the controls and gives the remote to the
@@ -147,7 +146,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
         if (panel != Panel.ART || was == Panel.ART) return@LaunchedEffect
         snapshotFlow { shown > 0f }.first { it }
         withFrameNanos { }
-        runCatching { (if (was == Panel.QUEUE) queueButton else lyricsButton).requestFocus() }
+        (if (was == Panel.QUEUE) queueButton else lyricsButton).take()
     }
 
     TintedTheme(tint?.palette) {
@@ -252,7 +251,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                 exit = slideOutHorizontally(AppMotion.move()) { it } + fadeOut(AppMotion.fadeOut()),
             ) {
                 val inside = remember { FocusRequester() }
-                LaunchedEffect(Unit) { withFrameNanos { }; runCatching { inside.requestFocus() } }
+                LaunchedEffect(Unit) { withFrameNanos { }; inside.take() }
                 val shape = RoundedCornerShape(Radius.sheet)
                 Box(
                     Modifier.fillMaxHeight().width(TV_QUEUE_WIDTH).padding(TV_SHEET_OFF)

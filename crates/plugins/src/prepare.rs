@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::Waker;
 
 use nori_model::{ItemKey, Keyed, Song};
@@ -170,9 +170,9 @@ impl Preparation {
             .name("nori-prepare".into())
             .spawn(move || {
                 for job in jobs {
-                    *h.0.lock().expect("not poisoned") = Some(job.song.key());
+                    *h.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(job.song.key());
                     hear(&hearers, job, &p, &a, &w);
-                    *h.0.lock().expect("not poisoned") = None;
+                    *h.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     h.1.notify_all();
                 }
             })
@@ -187,15 +187,15 @@ impl Preparation {
     /// being heard, waited for at most `budget`.
     pub(crate) fn analysis(&self, id: &ItemKey, plugin: &str, budget: std::time::Duration) -> Option<Vec<u8>> {
         let (hearing, done) = &*self.hearing;
-        let g = hearing.lock().expect("not poisoned");
-        drop(done.wait_timeout_while(g, budget, |h| h.as_ref() == Some(id)).expect("not poisoned"));
-        self.analysed.lock().expect("not poisoned").iter().find(|(s, p, _)| s == id && p == plugin).map(|(_, _, d)| d.to_vec())
+        let g = hearing.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(done.wait_timeout_while(g, budget, |h| h.as_ref() == Some(id)).unwrap_or_else(PoisonError::into_inner));
+        self.analysed.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(s, p, _)| s == id && p == plugin).map(|(_, _, d)| d.to_vec())
     }
 }
 
 /// Keeps `data`, the newest of [`KEPT`] songs'.
 fn keep(made: &Mutex<Made>, song: &ItemKey, plugin: &str, data: Vec<u8>) {
-    let mut m = made.lock().expect("not poisoned");
+    let mut m = made.lock().unwrap_or_else(PoisonError::into_inner);
     m.retain(|(s, p, _)| !(s == song && p == plugin));
     m.push_back((song.clone(), plugin.to_string(), data.into()));
     while m.iter().map(|(s, _, _)| s).collect::<BTreeSet<_>>().len() > KEPT {
@@ -228,7 +228,7 @@ fn hear(hearers: &[Hearer], job: Job, prepared: &Mutex<Made>, analysed: &Mutex<M
     loop {
         feed.wait();
         let (at, end) = {
-            let mut r = feed.ring.lock().expect("not poisoned");
+            let mut r = feed.ring.lock().unwrap_or_else(PoisonError::into_inner);
             // Woken again while it took the last block.
             if r.len * 2 < r.samples.len() && r.end.is_none() {
                 continue;
@@ -273,7 +273,7 @@ fn hear(hearers: &[Hearer], job: Job, prepared: &Mutex<Made>, analysed: &Mutex<M
             }
         }
     }
-    let told = wake.lock().expect("not poisoned").clone();
+    let told = wake.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if let (true, Some(w)) = (came, told) {
         w();
     }
@@ -283,16 +283,16 @@ impl Preparing for Preparation {
     fn tap(&self, id: &ItemKey, format: Format, from: u64) -> Option<Box<dyn Tap>> {
         let song = (self.songs)(id)?;
         let feed = Arc::new(Feed::new(format, from, self.hears.clone()));
-        self.to.lock().expect("not poisoned").send(Job { song, format, from, feed: feed.clone() }).ok()?;
+        self.to.lock().unwrap_or_else(PoisonError::into_inner).send(Job { song, format, from, feed: feed.clone() }).ok()?;
         Some(Box::new(FeedTap { feed, next: from, channels: format.channels.max(1) }))
     }
 
     fn prepared(&self, id: &ItemKey) -> Vec<(String, Arc<[u8]>)> {
-        self.prepared.lock().expect("not poisoned").iter().filter(|(s, _, _)| s == id).map(|(_, p, d)| (p.clone(), d.clone())).collect()
+        self.prepared.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(s, _, _)| s == id).map(|(_, p, d)| (p.clone(), d.clone())).collect()
     }
 
     fn on_prepared(&self, wake: Arc<dyn Fn() + Send + Sync>) {
-        *self.wake.lock().expect("not poisoned") = Some(wake);
+        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
     }
 }
 

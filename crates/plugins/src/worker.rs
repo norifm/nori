@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, Linker};
@@ -73,15 +73,15 @@ impl InfoAsked {
     }
 
     fn set(&self, answer: ProviderAnswer) {
-        self.answer.lock().expect("not poisoned").get_or_insert(answer);
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(answer);
         self.came.notify_all();
     }
 
     /// Its answer; None while it is on its way past [`INFO_WAIT`] after the ask.
     fn wait(&self) -> Option<ProviderAnswer> {
-        let answer = self.answer.lock().expect("not poisoned");
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         let left = self.waited.saturating_duration_since(Instant::now());
-        self.came.wait_timeout_while(answer, left, |a| a.is_none()).expect("not poisoned").0.clone()
+        self.came.wait_timeout_while(answer, left, |a| a.is_none()).unwrap_or_else(PoisonError::into_inner).0.clone()
     }
 }
 
@@ -230,7 +230,7 @@ impl Worker {
                         if running.is_none() && starts.due(Instant::now()) {
                             running = make().map_err(|e| nori_model::alog::info(&format!("plugin {}: can't start: {e}", manifest.id))).ok();
                             starts.tried(running.is_some(), Instant::now());
-                            let open = told.lock().expect("not poisoned").clone();
+                            let open = told.lock().unwrap_or_else(PoisonError::into_inner).clone();
                             if let Some(open) = open {
                                 open.open(&mut running);
                             }
@@ -245,7 +245,7 @@ impl Worker {
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
         let worker = Worker { jobs, home, opening, serves: None, through: None, info: Arc::default() };
         if provider {
-            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info());
+            *worker.info.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker.ask_info());
         }
         Ok(worker)
     }
@@ -266,14 +266,14 @@ impl Worker {
     /// network). A look waits for an answer at most [`INFO_WAIT`] after its ask, then answers None until
     /// it comes.
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
-        let asked = self.info.lock().expect("not poisoned").clone()?;
+        let asked = self.info.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
         match asked.wait() {
             Some(Some(said)) => return Some(said),
             None => return None,
             Some(None) => {}
         }
         let again = {
-            let mut info = self.info.lock().expect("not poisoned");
+            let mut info = self.info.lock().unwrap_or_else(PoisonError::into_inner);
             if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
                 *info = Some(self.ask_info());
             }
@@ -302,7 +302,7 @@ impl Worker {
         Box::new(move |running| {
             if let Some(serves) = serves {
                 serves.open(running);
-                *opening.lock().expect("not poisoned") = Some(serves);
+                *opening.lock().unwrap_or_else(PoisonError::into_inner) = Some(serves);
             }
             if let Some(r) = running.as_mut() {
                 r.store.data_mut().through = through;

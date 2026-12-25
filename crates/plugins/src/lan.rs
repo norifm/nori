@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::cast::{Card, Cards, Media};
@@ -292,12 +292,12 @@ impl Lan {
     }
 
     pub(crate) fn waits(&self) -> PeerWaits {
-        *self.waits.lock().expect("not poisoned")
+        *self.waits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(feature = "testing")]
     pub(crate) fn set_waits(&self, waits: PeerWaits) {
-        *self.waits.lock().expect("not poisoned") = waits;
+        *self.waits.lock().unwrap_or_else(PoisonError::into_inner) = waits;
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -310,11 +310,11 @@ impl Lan {
     }
 
     pub(crate) fn set_media(&self, media: Option<Weak<dyn Media>>) {
-        *self.media.lock().expect("not poisoned") = media;
+        *self.media.lock().unwrap_or_else(PoisonError::into_inner) = media;
     }
 
     pub(crate) fn media(&self) -> Option<Arc<dyn Media>> {
-        self.media.lock().expect("not poisoned").as_ref()?.upgrade()
+        self.media.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.upgrade()
     }
 
     pub(crate) fn set_cards(&self, cards: Cards) {
