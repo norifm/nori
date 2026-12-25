@@ -339,14 +339,14 @@ mod tests {
         let (c, fake, ear) = setup();
         let id = on_server(&c, &fake, "a", 0);
         {
-            let mut view = Box::pin(c.lyrics_for(id.clone(), Arc::new(Seen::default())));
+            let mut view = pin!(c.lyrics_for(id.clone(), Arc::new(Seen::default())));
             assert!(poll(view.as_mut()).is_pending());
             assert!(c.core.words_awaited(&c.core.words_wanted()[0]));
         }
         assert!(c.core.words_wanted().is_empty(), "closed");
 
         c.lyrics_view(false);
-        let mut widget = Box::pin(c.lyrics_for(id.clone(), Arc::new(Seen::default())));
+        let mut widget = pin!(c.lyrics_for(id.clone(), Arc::new(Seen::default())));
         assert!(poll(widget.as_mut()).is_pending());
         assert!(!c.core.words_wait());
         let told = *ear.0.lock();
@@ -383,7 +383,7 @@ mod tests {
         let next = on_server(&c, &fake, "next", 0);
         c.core.session.register(vec![Song { id: "now".into(), title: "Now".into(), duration: 45, ..Default::default() }]);
         c.core.session.set(vec![ItemKey::own("now"), next.clone()], Some(0), false, None);
-        let mut ahead = Box::pin(c.lyrics_prefetch());
+        let mut ahead = pin!(c.lyrics_prefetch());
         assert!(poll(ahead.as_mut()).is_pending());
         let wanted = c.core.words_wanted();
         assert_eq!(wanted.iter().map(|w| &w.song).collect::<Vec<_>>(), [&next]);
