@@ -2846,16 +2846,14 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_jam_play, h, |a, kind, id, source, mixed| {
         let Some(what) = card_fetch(kind, id.into(), &source, mixed) else { return };
         a.on_session(|s| s.play_later(what, false));
-        // The start sheet opens on the devices panel, to set the jam before it starts.
-        let ui = a.ui();
-        ui.global::<crate::Jam>().set_starting(true);
-        if ui.get_full_player() {
-            ui.set_full_panel(Panel::Devices);
-        } else {
-            ui.set_inspector(Panel::Devices);
-        }
+        // Asked first how the jam is to be.
+        a.ui().global::<crate::Jam>().set_starting(true);
     });
     use nori_core::remote::wire::Op;
+    on!(ui.on_jam_was_seen, h, |a| match a.note_asks.take() {
+        Some(Asked::Jam(_)) => a.note_done(),
+        asked => a.note_asks.set(asked),
+    });
     let jam = ui.global::<crate::Jam>();
     on!(jam.on_start, h, |a| {
         let ui = a.ui();
@@ -9347,7 +9345,11 @@ impl App {
             }
             Msg::Jam(Ok(())) => {
                 // The jam shows in the queue panel.
-                self.ui().set_inspector(Panel::Queue);
+                if self.ui().get_full_player() {
+                    self.ui().set_full_panel(Panel::Queue);
+                } else {
+                    self.ui().set_inspector(Panel::Queue);
+                }
                 self.jam_shown();
             }
             Msg::SetupCovers(covers) => {
@@ -10866,6 +10868,14 @@ impl App {
         g.set_guest(guest);
         g.set_note(if unsupported { words::jam_unsupported().into() } else { "".into() });
         g.set_hosting(view.as_ref().is_some_and(|v| v.hosting));
+        // Its dialogs close with it, and the next one doesn't open on them.
+        let on = view.is_some() || guest;
+        if view.is_none() {
+            g.set_page(crate::JamPage::None);
+        }
+        if on {
+            g.set_theirs(guest);
+        }
         g.set_along(view.as_ref().is_some_and(|v| v.along));
         g.set_remote_songs(view.as_ref().is_some_and(|v| v.remote_songs));
         g.set_remote_songs_offered(remote.as_ref().is_some_and(|r| r.clone().jam_remote_songs_offered()));
@@ -10891,7 +10901,9 @@ impl App {
         g.set_can_seek(self.offers(|c| c.seek));
         let link = view.as_ref().and_then(|v| v.link.clone()).unwrap_or_default();
         if link != self.jam_link {
-            g.set_qr(if link.is_empty() { Image::default() } else { crate::jam::qr(&link) });
+            if !link.is_empty() {
+                g.set_qr(crate::jam::qr(&link));
+            }
             g.set_link(link.as_str().into());
             self.jam_link = link;
         }
@@ -10906,7 +10918,9 @@ impl App {
             asked => self.note_asks.set(asked),
         }
         let shown = view.as_ref().map(crate::jam::shown);
-        g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
+        if on {
+            g.set_host(shown.as_ref().map_or_else(String::new, |s| s.host.clone()).into());
+        }
         let asked = shown.as_ref().map(|s| s.asked.clone()).unwrap_or_default();
         if asked != self.asked {
             self.asked = asked;
@@ -10922,7 +10936,9 @@ impl App {
             _ => strip,
         };
         g.set_strip(strip.into());
-        g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
+        if on {
+            g.set_listening(shown.as_ref().map_or_else(String::new, |s| s.listening.clone()).into());
+        }
         g.set_said(shown.as_ref().map_or_else(String::new, |s| s.note.clone()).into());
         g.set_calling(shown.as_ref().map_or_else(String::new, |s| s.calling.clone()).into());
         let unplayable: HashSet<String> = view.as_ref().map(|v| v.unplayable.iter().cloned().collect()).unwrap_or_default();
@@ -10932,7 +10948,9 @@ impl App {
         }
         let (people, asks, knocking) = shown.map_or_else(Default::default, |s| (s.people, s.asks, s.knocking));
         g.set_knocking(ModelRc::new(VecModel::from(knocking)));
-        g.set_people(ModelRc::new(VecModel::from(people)));
+        if on {
+            g.set_people(ModelRc::new(VecModel::from(people)));
+        }
         g.set_asks(ModelRc::new(VecModel::from(asks)));
         let hosting = view.as_ref().is_some_and(|v| v.hosting);
         if self.jam_hosting != hosting {
@@ -10949,6 +10967,7 @@ impl App {
         use nori_core::remote::JamCall;
         let said = words::jam_call(call);
         match call {
+            JamCall::Knock { .. } | JamCall::Song { request: Some(_), .. } if self.ui().get_jam_seen() => {}
             JamCall::Knock { .. } => self.ask(&said, words::jam_let_in(), Asked::Jam(call.clone())),
             JamCall::Song { request: Some(_), .. } => self.ask(&said, words::jam_accept(), Asked::Jam(call.clone())),
             JamCall::Song { request: None, .. } => self.say(&said, false),
@@ -12548,6 +12567,10 @@ fn dialog_drawn(ui: &AppWindow, p: &mut crate::settings::Plugged, prefs: &nori_c
 #[cfg(test)]
 #[path = "search_tests.rs"]
 mod search_tests;
+
+#[cfg(test)]
+#[path = "jam_tests.rs"]
+mod jam_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -20520,6 +20543,11 @@ pub(crate) mod tests {
         ui.set_scrobbler_step(1);
         ui.set_delete_open(true);
         ui.set_join_open(true);
+        let jam = ui.global::<crate::Jam>();
+        jam.set_on(true);
+        jam.set_starting(true);
+        jam.set_guest(true);
+        jam.set_page(crate::JamPage::Jam);
         ui.set_share_open(true);
         ui.set_licence_open(true);
         ui.set_support_monthly_open(true);
@@ -20537,7 +20565,7 @@ pub(crate) mod tests {
         for line in slint.lines().map(str::trim) {
             let Some((when, what)) = line.strip_prefix("if ").and_then(|l| l.rsplit_once(": ")) else { continue };
             let what = what.rsplit(":= ").next().unwrap();
-            if !matches!(what, "Dialog {" | "SoundPicker {") { continue }
+            if !matches!(what.split(' ').next(), Some("Dialog" | "SoundPicker" | "JamInvite" | "JamSheet" | "JamStart")) { continue }
             let flag = when.split([' ', '.']).nth(1).unwrap();
             assert!(open.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == flag), "`dialog-open` misses {flag}");
             seen += 1;
