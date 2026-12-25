@@ -6,7 +6,7 @@
 //! refuses keyboards, mice and security keys, and what it can tell is no audio device. With no plugin declaring a filter nothing here runs, and the
 //! platform is never asked.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::Resource;
@@ -146,7 +146,7 @@ pub(crate) struct Bus {
 
 impl Bus {
     fn platform(&self) -> Option<Arc<dyn UsbHid>> {
-        self.platform.lock().expect("not poisoned").clone()
+        self.platform.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Kept over a call to the client, whose throw may be a panic here.
@@ -405,7 +405,7 @@ impl w::HostConnection for Host {
 impl Plugins {
     /// The platform's USB, which plugins' devices are reached through.
     pub fn use_usb(&self, platform: Arc<dyn UsbHid>) {
-        *self.usb.platform.lock().expect("not poisoned") = Some(platform);
+        *self.usb.platform.lock().unwrap_or_else(PoisonError::into_inner) = Some(platform);
     }
 
     /// The names of the attached devices running plugin `id` reaches that the user hasn't let nori open:

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.VelocityTracker1D
@@ -314,7 +312,7 @@ val LocalPageOnTop = androidx.compose.runtime.compositionLocalOf { true }
 
 @Composable
 internal fun rememberPages(controller: NavHostController, navigator: PageNavigator): Pages {
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     return remember(controller) { Pages(controller, navigator, scope) }
 }
 
@@ -346,7 +344,7 @@ fun PageStack(controller: NavHostController, pages: Pages, start: String, store:
         val keys = held && input.inputMode == androidx.compose.ui.input.InputMode.Keyboard
         if (held && !keys) focus.clearFocus()
         if (started != null) pages.run(started) else pages.navigator.settle()
-        if (keys) pages.focus.requestFocus()
+        if (keys) pages.focus.take()
     }
     val change = pages.change
     HoldIslands(change != null)
@@ -426,13 +424,13 @@ private fun ShownPage(pages: Pages, entry: NavBackStackEntry, role: Role, change
                     // (left off a song row went up to the mini player, the nearest thing that way).
                     .then(if (tv) Modifier.focusProperties {
                         onEnter = {
-                            val landed = if (entered.value) runCatching { self.restoreFocusedChild() } else runCatching { start.requestFocus() }
-                            if (landed.getOrDefault(false)) cancelFocusChange()
+                            val landed = if (entered.value) runCatching { self.restoreFocusedChild() }.getOrDefault(false) else start.take()
+                            if (landed) cancelFocusChange()
                         }
                         onExit = {
                             runCatching { self.saveFocusedChild() }
                             when (requestedFocusDirection) {
-                                androidx.compose.ui.focus.FocusDirection.Up -> if (runCatching { pages.tab.requestFocus() }.getOrDefault(false)) cancelFocusChange()
+                                androidx.compose.ui.focus.FocusDirection.Up -> if (pages.tab.take()) cancelFocusChange()
                                 androidx.compose.ui.focus.FocusDirection.Left, androidx.compose.ui.focus.FocusDirection.Right -> cancelFocusChange()
                             }
                         }
@@ -492,21 +490,23 @@ fun EdgeBack(pages: Pages, sheet: PlayerSheet) {
         var start = Float.NaN
         val speed = VelocityTracker1D(isDataDifferential = false)
         try {
-            events.collect { e ->
-                if (start.isNaN()) {
-                    start = e.touchX
-                    side = if (e.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT) -1f else 1f
-                    if (!pages.begin(edge = true, side = side)) side = 0f
+            dev.nori.music.logged("back failed") {
+                events.collect { e ->
+                    if (start.isNaN()) {
+                        start = e.touchX
+                        side = if (e.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT) -1f else 1f
+                        if (!pages.begin(edge = true, side = side)) side = 0f
+                    }
+                    if (side == 0f) return@collect
+                    pages.dragTo((e.touchX - start) * side)
+                    speed.addDataPoint(android.os.SystemClock.uptimeMillis(), (e.touchX - start) * side)
                 }
-                if (side == 0f) return@collect
-                pages.dragTo((e.touchX - start) * side)
-                speed.addDataPoint(android.os.SystemClock.uptimeMillis(), (e.touchX - start) * side)
-            }
-            // The back key, with no gesture, runs from rest; a gesture the system took as back goes at a flick's speed at least.
-            when {
-                start.isNaN() -> pages.back()
-                side == 0f -> pages.back()
-                else -> pages.release(speed.calculateVelocity(), commit = true, flung = true)
+                // The back key, with no gesture, runs from rest; a gesture the system took as back goes at a flick's speed at least.
+                when {
+                    start.isNaN() -> pages.back()
+                    side == 0f -> pages.back()
+                    else -> pages.release(speed.calculateVelocity(), commit = true, flung = true)
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (side != 0f) pages.release(0f, commit = false)

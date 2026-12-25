@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         // Asked once there is music to tell of; the first run asks as it ends (SetupPages).
         if (Build.VERSION.SDK_INT >= 33 && savedInstanceState == null && Nori.get(this).settings.value.loggedIn) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         // The local network, once this phone is paired; a pairing screen asks when it opens.
-        if (savedInstanceState == null) lifecycleScope.launch {
+        if (savedInstanceState == null) lifecycleScope.launch(dev.nori.music.caught) {
             Nori.get(this@MainActivity).sync.paired.first { it }
             if (dev.nori.music.sync.LocalNetwork.wanted(this@MainActivity)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION)
         }
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
     private fun linkOpened(intent: Intent?) {
         val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
         if (dev.nori.music.ffi.isShareLink(link)) {
-            lifecycleScope.launch {
+            lifecycleScope.launch(dev.nori.music.caught) {
                 val nori = Nori.get(this@MainActivity)
                 when (val at = nori.library.sharedAt(link, nori.settings.value.loggedIn)) {
                     is dev.nori.music.ffi.SharedAt.Here -> launchRoute.value = LaunchRoute.Shared(at.kind == dev.nori.music.ffi.ShareKind.PLAYLIST, at.id, at.source)
@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
      * The bind builds the service's player on this thread, so it waits for the next frame; not for the main
      * thread to go idle, which a page's arriving items put off for most of a second.
      */
-    private fun shownSignedIn() = lifecycleScope.launch {
+    private fun shownSignedIn() = lifecycleScope.launch(dev.nori.music.caught) {
         repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             Nori.get(this@MainActivity).settings.prefs.map { it.loggedIn }.distinctUntilChanged().collect { signedIn ->
                 if (signedIn) afterNextDraw { if (started && Nori.get(this@MainActivity).settings.value.loggedIn) { Nori.get(this@MainActivity).player.connect(); pickAddress(); updatePlugins(); actions.shown() } }
@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity() {
             override fun onPreDraw(): Boolean {
                 if (first.open) {
                     view.viewTreeObserver.removeOnPreDrawListener(this)
-                    view.post(then)
+                    view.post { dev.nori.music.surviving("after the first frame", then) }
                 }
                 return true
             }
@@ -231,10 +231,10 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Coming to the foreground is when the network may have changed (home Wi-Fi vs. outside). */
-    private fun pickAddress() = lifecycleScope.launch { runCatching { Nori.get(this@MainActivity).chooseAddress() } }
+    private fun pickAddress() = lifecycleScope.launch(dev.nori.music.caught) { runCatching { Nori.get(this@MainActivity).chooseAddress() } }
 
     /** The first frame is out: a crash from here on is no startup crash for safe mode. */
-    private fun startedPlugins() = lifecycleScope.launch {
+    private fun startedPlugins() = lifecycleScope.launch(dev.nori.music.caught) {
         dev.nori.music.logged("plugins started") {
             val plugins = Nori.get(this@MainActivity).plugins
             plugins.started()
@@ -243,7 +243,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Plugins update from their repos when the app comes to the front, if it is time to ask: never on a timer. */
-    private fun updatePlugins() = lifecycleScope.launch { runCatching { Nori.get(this@MainActivity).plugins.updateIfDue() } }
+    private fun updatePlugins() = lifecycleScope.launch(dev.nori.music.caught) { runCatching { Nori.get(this@MainActivity).plugins.updateIfDue() } }
 
     override fun onStop() {
         super.onStop()
@@ -251,7 +251,7 @@ class MainActivity : ComponentActivity() {
         Nori.get(this).remotes.appShown(false)
         Nori.get(this).http.watch.leave(inFront)
         Nori.get(this).sync.shown(false)
-        lifecycleScope.launch { dev.nori.music.logged("plugins: app hidden") { Nori.get(this@MainActivity).plugins.appShown(false) } }
+        lifecycleScope.launch(dev.nori.music.caught) { dev.nori.music.logged("plugins: app hidden") { Nori.get(this@MainActivity).plugins.appShown(false) } }
         // The service keeps playing on its own; a controller held while hidden would keep it bound, up
         // with no card once the music stops.
         Nori.get(this).player.shown(false)
