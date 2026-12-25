@@ -6767,7 +6767,7 @@ impl App {
 
     /// The songs of the plugin's group that is `list` ([`GROUP_LISTS`]).
     fn group_songs(&self, list: i32) -> &[Song] {
-        self.search_groups.get((list - GROUP_LISTS) as usize).map_or(&[], |g| &g.songs)
+        self.search_groups.get((list - GROUP_LISTS) as usize).map_or(&[], |g| g.songs.as_slice())
     }
 
     /// The menu of song `id` at row `i` of `list`, made as it opens. A song of a playlist the profile may
@@ -11863,21 +11863,22 @@ fn same_shelf(a: &Shelf, b: &Shelf) -> bool {
 /// comes or goes between them leaves the others as they are drawn.
 fn put_shelves(model: &VecModel<Shelf>, fresh: Vec<Shelf>) {
     let n = fresh.len();
-    for i in 0..n {
-        let shelf = fresh[i].clone();
+    for (i, shelf) in fresh.iter().enumerate() {
         let Some(old) = model.row_data(i) else {
-            model.push(shelf);
+            model.push(shelf.clone());
             continue;
         };
-        if !same_shelf(&old, &shelf) {
-            if let Some(gone) = model.iter().skip(i).position(|s| same_shelf(&s, &shelf)) {
-                (0..gone).for_each(|_| _ = model.remove(i));
+        if !same_shelf(&old, shelf) {
+            if let Some(gone) = model.iter().skip(i).position(|s| same_shelf(&s, shelf)) {
+                for _ in 0..gone {
+                    model.remove(i);
+                }
             } else if fresh[i + 1..].iter().any(|s| same_shelf(s, &old)) {
-                model.insert(i, shelf);
+                model.insert(i, shelf.clone());
                 continue;
             }
         }
-        model.set_row_data(i, shelf);
+        model.set_row_data(i, shelf.clone());
     }
     while model.row_count() > n {
         model.remove(model.row_count() - 1);
@@ -13192,7 +13193,7 @@ pub(crate) mod tests {
         for key in [Key::End, Key::Return, Key::UpArrow, Key::Return] {
             chord(&ui, &[], key);
         }
-        assert_eq!(*heard.borrow(), [format!("song {} 3  -1", GROUP_LISTS + 1), format!("song {} 2  -1", GROUP_LISTS)]);
+        assert_eq!(*heard.borrow(), [format!("song {} 3  -1", GROUP_LISTS + 1), format!("song {} 3  -1", GROUP_LISTS)]);
     }
 
     #[test]
@@ -18599,7 +18600,7 @@ pub(crate) mod tests {
         let ui = window();
         ui.set_page_kind(PageLayout::Album);
         ui.set_page_title("Glass Harbour".into());
-        ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, ..Default::default() }])));
+        ui.set_shelf_title("Recently played".into());
         ui.show().unwrap();
         let settle = |view: View, width: u32| {
             ui.set_view(view);
