@@ -1,12 +1,14 @@
 import type { Now, QueueSong } from "./types";
 
 /** What changed in the rows the page holds: how many of them stay at the start and at the end, the rows
- * between, and every row's place in the list. */
-type Change = { start: number; end: number; rows: QueueSong[]; order: number[] };
+ * between, and every row's place in the list; or, when only their order did, where each stood among them. */
+type Change = { start: number; end: number; rows: QueueSong[]; order: number[] } | { places: number[] };
 type Report = Omit<Now, "queue"> & { queue: QueueSong[] | Change | null };
 
 /** The rows after `change` to those `held`; a row that stays is the same object unless its place moved. */
-function changed(held: QueueSong[], { start, end, rows, order }: Change) {
+function changed(held: QueueSong[], change: Change) {
+  if ("places" in change) return change.places.map((at) => held[at]);
+  const { start, end, rows, order } = change;
   const all = [...held.slice(0, start), ...rows, ...held.slice(held.length - end)];
   return all.map((row, at) => (row.index === order[at] ? row : { ...row, index: order[at] }));
 }

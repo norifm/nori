@@ -91,6 +91,21 @@ test("a changed queue brings only its new rows, over the ones held when it was a
   assert.equal(await reads.read(1, async () => report(change)), undefined);
 });
 
+test("a shuffle brings only where each row stood, two copies of a song each its own", async () => {
+  const reads = new PlaybackReads();
+  const first = await reads.read(0, async () => report(rows));
+  const shuffled = await reads.read(0, async () => report({ places: [2, 0, 1] }));
+  assert.deepEqual(shuffled.now.queue.map((row) => row.index), [1, 2, 0]);
+  shuffled.now.queue.forEach((row, at) => assert.equal(row, first.now.queue[[2, 0, 1][at]]));
+  assert.notEqual(shuffled.key, first.key);
+  assert.deepEqual(first.now.queue, rows, "the rows drawn before are left as they were");
+  // The next change is told from the rows as shuffled.
+  const back = await reads.read(0, async () => report({ places: [1, 2, 0] }));
+  assert.deepEqual(back.now.queue, rows);
+  // Rows of an older library are not built on.
+  assert.equal(await reads.read(1, async () => report({ places: [0, 1, 2] })), undefined);
+});
+
 test("reads asked for during one share the next, which starts after it and sees the last change", async () => {
   const under = [];
   const answers = [];
