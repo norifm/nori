@@ -328,6 +328,8 @@ struct Shell: View {
             place.paths[.library] = []
             if tab != .library { select(.library) }
         }
+        // A page left under another kept the colors of the look before; back on it, its own say what they are now.
+        .onChange(of: Theme.shared.look) { for (t, kept) in papers { papers[t] = kept.filter { $0.key == place.paths[t]?.count ?? 0 } } }
         // The old profile's albums and lists close with it; the settings stay where the profile was picked.
         .onChange(of: nori.changes.profile) { for t in [Tab.home, .library, .search] { place.paths[t] = [] } }
         .onChange(of: nori.changes.opened) { if !tabs.contains(tab) { place.tab = .home } }
