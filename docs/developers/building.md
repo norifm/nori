@@ -961,6 +961,7 @@ The workflows are in `.github/workflows/`:
 | Web image (`web.yml`) | Changes to web build inputs on master, or a manual run | The [web image](#web-image) and, on master, the [public player](#publish-the-public-web-player) |
 | Nix (`nix.yml`) | From Checks for flake or Nix packaging changes, or by hand | Evaluates the flake and builds the desktop (without optimizations) and CLI packages in parallel |
 | Caches (`caches.yml`) | After builds, when a PR closes, and every six hours | Removes superseded and unused caches, and prepares the system packages for Checks |
+| Retry (`retry.yml`) | After Checks and Nightly | Runs the jobs again that GitHub had no runner for, up to twice |
 | Backfill Linux bundles, Backfill macOS disk images | By hand | Adds bundles or DMGs to an older release |
 
 Full release can build any `source` revision for testing. With `publish` on, the source must
