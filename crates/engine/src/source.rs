@@ -2187,7 +2187,8 @@ impl Loaded {
             // Another way to the song: opened at once before any bytes came; after, not spliced on.
             Err(OpenError::Moved) => {
                 let mut s = self.state.lock();
-                if s.came {
+                // A segment's own bytes are of the playlist that is gone, whatever came.
+                if s.came || from >= APART {
                     s.moved = true;
                     self.wake(&mut s);
                 }

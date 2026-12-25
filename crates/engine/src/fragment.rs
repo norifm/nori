@@ -1,15 +1,14 @@
 //! Opening a fragmented MP4 part way: its header, then the fragment holding the time, with nothing of what
 //! lies between read. symphonia finds a time by walking every fragment before it, and counts their
 //! lengths from the first one it is given. Here it is given the header and the fragment as one song
-//! ([`Landed`]), and the time the fragment itself states (its `tfdt`) is added to every stamp
-//! ([`Shifted`]), in the track's own ticks, so the same packets come with the same stamps as in the whole
-//! song.
+//! ([`Landed`]), and how long after the song's first fragment it starts, by the times the two state
+//! themselves (`tfdt`), is added to every stamp ([`Shifted`]), in the track's own ticks, so the same
+//! packets come with the same stamps as in the whole song.
 //!
 //! An index only says where to look. A fragment that is not where or when the index has it, or that could
 //! be read differently on its own, is not entered: the song is read from its start as before.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::Arc;
 
 use symphonia::core::errors::{Error as SymphoniaError, Result as SymphoniaResult, SeekErrorKind};
 use symphonia::core::formats::{Attachment, FormatInfo, FormatReader, MediaInfo, SeekMode, SeekTo, SeekedTo, Track};
@@ -23,18 +22,19 @@ use crate::mp4::{atom, children, find, read_at, Atom};
 /// Where a stream is entered to hear a time ([`crate::source::ByteSource::enter`]).
 #[derive(Debug, Clone)]
 pub struct Entry {
-    /// The stream's bytes up to its first fragment, when they are at hand.
-    pub head: Option<Arc<[u8]>>,
+    /// The stream's first bytes, as many as are at hand: its header and first fragment say what follows.
+    pub first: Vec<u8>,
     /// The byte the fragment (or the segment holding it) starts at.
     pub at: u64,
     /// The song time it starts at, by the index, µs.
     pub us: i64,
+    /// How far that may be off, by how the index's lengths are rounded, µs.
+    pub off_us: i64,
 }
 
 /// Ticks read before the time for the decoder to warm up (`demux`'s `AAC_WARM_UP`).
 const WARM_UP: u64 = 2048;
-/// How far the fragment's own time may be from the index's, whose lengths are rounded, µs. Under half of
-/// an AAC frame at 48 kHz: a song whose stamps start one frame in is told apart from a rounded index.
+/// How far the fragment's own time may be from the index's beyond its rounding, µs.
 const OFF_US: i64 = 10_000;
 /// The largest header, and the largest fragment description and boxes before it, looked at.
 const MOST: u64 = 1 << 20;
@@ -49,19 +49,27 @@ pub(crate) fn entered(mut source: Box<dyn MediaSource>, enter: &dyn Fn() -> Opti
         entry = enter();
     }
     if let Some(entry) = entry {
-        let head = match entry.head {
-            Some(head) => Some(head),
-            None => known(header(&mut source))?,
+        let start = match known(start(&mut Cursor::new(&entry.first[..])))? {
+            Some(start) => Some(start),
+            None => known(start(&mut source))?,
         };
-        if let Some(head) = head {
-            let about = |ticks: u64, scale: u64| (ticks as i128 * 1_000_000 / scale as i128 - entry.us as i128).abs() <= OFF_US as i128;
-            if let Some((at, ticks)) = known(land(&mut source, &head, entry.at, from_ms, about))? {
-                return Ok((Box::new(Landed::new(head.to_vec(), source, at)), ticks));
+        if let Some(start) = start {
+            if let Some((at, ticks)) = known(land(&mut source, &start, &entry, from_ms))? {
+                return Ok((Box::new(Landed::new(start.head, source, at)), ticks));
             }
         }
     }
     source.seek(SeekFrom::Start(0))?;
     Ok((source, 0))
+}
+
+/// How a song starts: its header, its track and the ticks its first fragment starts at, which are the
+/// song's 0.
+struct Start {
+    head: Vec<u8>,
+    track: u32,
+    scale: u64,
+    first: u64,
 }
 
 /// `found`, where bytes that end too soon or make no sense find nothing; any other failure stays one.
@@ -72,30 +80,38 @@ fn known<T>(found: io::Result<Option<T>>) -> io::Result<Option<T>> {
     }
 }
 
-/// An MP4's bytes up to the end of its `moov`, when its fragments may follow.
-fn header(r: &mut Box<dyn MediaSource>) -> io::Result<Option<Arc<[u8]>>> {
+/// The start of a fragmented MP4, its header its bytes up to the end of its `moov`.
+fn start(r: &mut (impl Read + Seek)) -> io::Result<Option<Start>> {
     let mut at = 0;
-    while let Some(a) = atom(r, at, MOST)? {
+    loop {
+        let Some(a) = atom(r, at, MOST)? else { return Ok(None) };
         match &a.kind {
-            b"moov" => return Ok(Some(read_at(r, 0, a.end as usize)?.into())),
+            b"moov" => return started(r, a.end),
             b"mdat" | b"moof" => return Ok(None),
             _ if at == 0 && &a.kind != b"ftyp" => return Ok(None),
             _ => at = a.end,
         }
     }
-    Ok(None)
 }
 
-/// The fragment starting at or right after byte `at` of a song with header `head`: the byte of its `moof`
-/// and the ticks it starts at. None unless it can be read on its own as in its place in the song, at
-/// `from_ms` or before, and when `timed` (its ticks, and ticks a second) says it should.
-fn land(r: &mut Box<dyn MediaSource>, head: &[u8], at: u64, from_ms: i64, timed: impl Fn(u64, u64) -> bool) -> io::Result<Option<(u64, u64)>> {
-    let Some((track, scale)) = track(&mut Cursor::new(head))? else { return Ok(None) };
-    let Some((moof, ticks)) = fragment(r, at, track)? else { return Ok(None) };
-    let wanted = (from_ms.max(0) as u128 * scale as u128 / 1000).saturating_sub(WARM_UP as u128);
+/// [`Start`], the header `head` bytes and the first fragment after them.
+fn started(r: &mut (impl Read + Seek), head: u64) -> io::Result<Option<Start>> {
+    let head = read_at(r, 0, head as usize)?;
+    let Some((track, scale)) = track(&mut Cursor::new(&head))? else { return Ok(None) };
+    let first = fragment(r, head.len() as u64, track)?;
+    Ok(first.map(|(_, first)| Start { head, track, scale, first }))
+}
+
+/// The fragment `entry` names: the byte of its `moof` and the ticks into the song it starts at. None
+/// unless it can be read on its own as in its place in the song, `from_ms` or before, and starts when
+/// `entry` has it.
+fn land(r: &mut Box<dyn MediaSource>, start: &Start, entry: &Entry, from_ms: i64) -> io::Result<Option<(u64, u64)>> {
+    let Some((moof, ticks)) = fragment(r, entry.at, start.track)? else { return Ok(None) };
+    let wanted = (from_ms.max(0) as u128 * start.scale as u128 / 1000).saturating_sub(WARM_UP as u128);
     // Past an `i64` no stamp counts on.
-    let fits = ticks as u128 <= wanted && ticks < i64::MAX as u64 / 2;
-    Ok((fits && timed(ticks, scale)).then_some((moof, ticks)))
+    let Some(ticks) = ticks.checked_sub(start.first).filter(|&t| t as u128 <= wanted && t < i64::MAX as u64 / 2) else { return Ok(None) };
+    let off = (ticks as i128 * 1_000_000 / start.scale as i128 - entry.us as i128).abs();
+    Ok((off <= (entry.off_us + OFF_US) as i128).then_some((moof, ticks)))
 }
 
 /// The id and ticks a second of the only track, a sound track with all of its music in fragments.
@@ -127,7 +143,7 @@ fn track(r: &mut Cursor<&[u8]>) -> io::Result<Option<(u32, u64)>> {
 
 /// The byte of the first `moof` at or after `at` and the ticks it starts at, when it holds one run of
 /// `track` alone that says its time and nothing of where it is in the file.
-fn fragment(r: &mut Box<dyn MediaSource>, at: u64, track: u32) -> io::Result<Option<(u64, u64)>> {
+fn fragment(r: &mut (impl Read + Seek), at: u64, track: u32) -> io::Result<Option<(u64, u64)>> {
     let mut start = at;
     let moof = loop {
         let Some(a) = atom(r, start, u64::MAX)? else { return Ok(None) };

@@ -121,12 +121,21 @@ pub(crate) struct Rig {
 impl Rig {
     /// `a` then `b` streamed as 192 kbps Opus through `bytes`, kept in a stream cache with `store`.
     pub(crate) fn new(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual) -> Rig {
+        Rig::with(bytes, store, clock, |_| {}, |_| {})
+    }
+
+    /// [`Rig::new`] with settings and a queue changed before it plays.
+    pub(crate) fn with(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual, prefs: impl FnOnce(&mut nori_core::settings::StoredPrefs), queue: impl FnOnce(&nori_core::Core)) -> Rig {
         let dir = nori_testdir::TempDir::new("transcode");
-        let (core, client) = common::own_core(&dir, |p| p.wifi = SavedQuality { bit_rate: 192, format: "opus".into() });
+        let (core, client) = common::own_core(&dir, |p| {
+            p.wifi = SavedQuality { bit_rate: 192, format: "opus".into() };
+            prefs(p);
+        });
         let prefs = core.session.settings.current().unwrap();
         let store = store.then(|| Store::open(dir.join("music"), 256 << 20).unwrap());
         core.session.register(["a", "b"].map(|id| Song { id: id.into(), title: id.into(), duration: if id == "a" { A_SECS } else { 5 }, suffix: "mp3".into(), ..Default::default() }).to_vec());
         core.session.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, None);
+        queue(&core);
         let analyses = Analyses::of(client.clone());
         let library = CoreLibrary { analyses: analyses.clone(), client, bytes, store: store.clone() };
         let card = Card::new();

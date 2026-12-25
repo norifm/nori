@@ -6,14 +6,15 @@
 //!
 //! Bytes are counted as segments are read, so a time far ahead has no byte yet. MP4 fragments are entered
 //! there by the playlist's times instead ([`Playlist::enter`]): the stream from a segment on has bytes of
-//! its own, from that many times [`APART`] on. Other segments say no time of their own to check the
-//! playlist's against, and are read from the start.
+//! its own, from that many times [`APART`] on. The playlist, often rounded, only says which segment; when
+//! it starts the segment says. Other segments say no time of their own, and are read from the start.
 //!
 //! Segments are fetched outside any cache ([`ByteSource::open_plain`]): each is a URL of its own, while a
 //! platform's cache keeps one stream per song.
 
 use std::io::{self, Read};
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -25,21 +26,22 @@ use crate::source::{ByteSource, Cancel, APART};
 pub(crate) const MARK: &[u8] = b"#EXTM3U";
 /// The largest playlist read: a few thousand segments.
 pub(crate) const MOST: u64 = 1 << 20;
-/// The largest MP4 header kept.
-const HEAD: usize = 1 << 18;
-/// A segment is entered for a time this far into it: the decoder warms up before the time, and the
-/// playlist's times are rounded.
-const EARLY_US: i64 = 200_000;
+/// The stream's first bytes kept, for its header and its first fragment's time.
+const FIRST: u64 = 1 << 16;
+/// A segment is entered for a time this far into it, for the decoder to warm up before the time.
+const EARLY_US: i64 = 300_000;
 
 /// A media playlist's segments, and the size of each once read.
 pub(crate) struct Playlist {
     segments: Vec<String>,
     sizes: Mutex<Vec<Option<u64>>>,
-    /// When each segment after the MP4 header starts, µs; None without a header or where the times don't
-    /// say (a segment without one, a discontinuity).
-    starts: Option<Vec<i64>>,
-    /// The MP4 header (the first segment), once read.
-    head: Mutex<Option<Arc<[u8]>>>,
+    /// When each segment after the MP4 header starts and how far rounding may put that off, µs; None
+    /// without a header or where the times don't say (a segment without one, a discontinuity).
+    starts: Option<Vec<(i64, i64)>>,
+    /// The stream's first bytes, as far as they were read.
+    first: Mutex<Vec<u8>>,
+    /// A segment was refused: the next open reads the playlist anew.
+    pub(crate) refused: AtomicBool,
 }
 
 impl Playlist {
@@ -48,7 +50,7 @@ impl Playlist {
         let mut segments = Vec::new();
         let mut ends = false;
         let (mut mapped, mut timed) = (false, true);
-        let (mut starts, mut at_s, mut lasts) = (Vec::new(), 0.0, None);
+        let (mut starts, mut at_s, mut off_s, mut lasts) = (Vec::new(), 0.0, 0.0, None);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Some(tag) = line.strip_prefix('#') {
                 if tag.starts_with("EXT-X-STREAM-INF") {
@@ -71,15 +73,18 @@ impl Playlist {
                     return Err("Encrypted HLS streams are unsupported".into());
                 }
                 if let Some(s) = tag.strip_prefix("EXTINF:") {
-                    lasts = s.split(',').next().and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.0);
+                    lasts = s.split(',').next().and_then(|s| length(s.trim()));
                 }
                 timed &= !tag.starts_with("EXT-X-DISCONTINUITY") && !tag.starts_with("EXT-X-GAP");
                 ends |= tag == "EXT-X-ENDLIST" || tag == "EXT-X-PLAYLIST-TYPE:VOD";
             } else {
                 segments.push(address(line, url));
-                starts.push((at_s * 1e6) as i64);
+                // Rounding adds up; taken to be under half a segment, or a missing one would pass for it.
+                let half_s = at_s / starts.len().max(1) as f64 / 2.0;
+                starts.push(((at_s * 1e6) as i64, (half_s.min(off_s) * 1e6) as i64));
                 timed &= lasts.is_some();
-                at_s += lasts.take().unwrap_or(0.0);
+                let (secs, off) = lasts.take().unwrap_or_default();
+                (at_s, off_s) = (at_s + secs, off_s + off);
             }
         }
         if !ends {
@@ -89,12 +94,17 @@ impl Playlist {
             return Err("The HLS playlist contains no media segments".into());
         }
         let sizes = Mutex::new(vec![None; segments.len()]);
-        Ok(Playlist { segments, sizes, starts: (mapped && timed).then_some(starts), head: Mutex::default() })
+        Ok(Playlist { segments, sizes, starts: (mapped && timed).then_some(starts), first: Mutex::default(), refused: AtomicBool::new(false) })
     }
 
     /// The stream's length, once every segment has been read.
     pub(crate) fn len(&self) -> Option<u64> {
         self.sizes.lock().iter().copied().sum()
+    }
+
+    /// Whether it cuts the song as `other` does: the segments of one are those of the other.
+    pub(crate) fn cuts_as(&self, other: &Playlist) -> bool {
+        self.starts.is_some() && self.starts == other.starts
     }
 
     /// Where the stream is entered to hear `ms`, bytes `held` of it at hand: at the last segment that
@@ -104,7 +114,7 @@ impl Playlist {
     pub(crate) fn enter(&self, ms: i64, held: Range<u64>) -> Option<Entry> {
         let starts = self.starts.as_ref()?;
         // The header is segment 0, so this many are up to and with it.
-        let k = starts.partition_point(|&us| us <= ms.saturating_mul(1000) - EARLY_US);
+        let k = starts.partition_point(|&(us, off)| us + off <= ms.saturating_mul(1000) - EARLY_US);
         if k <= 1 {
             return None;
         }
@@ -117,7 +127,8 @@ impl Playlist {
             None if held.start == 0 && k <= self.start_for(held.end).0.max(1) + 1 => return None,
             None => k as u64 * APART,
         };
-        Some(Entry { head: self.head.lock().clone(), at, us: starts[k - 1] })
+        let (us, off_us) = starts[k - 1];
+        Some(Entry { first: self.first.lock().clone(), at, us, off_us })
     }
 
     /// The segment to start at for byte `from`, and the byte it starts at: the last one whose start is
@@ -134,6 +145,15 @@ impl Playlist {
         }
         (sizes.len(), start)
     }
+}
+
+/// A segment's length as a playlist writes it, and how far its last digit leaves that open, seconds. None
+/// when it is no length, or one of days.
+fn length(text: &str) -> Option<(f64, f64)> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let secs = text.parse().ok().filter(|&s: &f64| s < 86_400.0 && digits(whole) && digits(part))?;
+    Some((secs, 0.1f64.powi(part.len().min(9) as i32)))
 }
 
 /// `line`, a segment's address in the playlist at `url`, as a URL. Some servers (SoundCloud's) escape
@@ -166,15 +186,14 @@ pub(crate) struct Segments {
     read: u64,
     /// Bytes still to pass over before `from`.
     skip: u64,
-    /// The MP4 header as it is read, to keep.
-    head: Option<Vec<u8>>,
+    /// The byte of the stream read next.
+    at: u64,
 }
 
 impl Segments {
     pub(crate) fn new(bytes: Arc<dyn ByteSource>, playlist: Arc<Playlist>, from: u64, cancel: Cancel, refused: Refused) -> Segments {
         let (segment, start) = playlist.start_for(from);
-        let head = (segment == 0 && playlist.starts.is_some()).then(Vec::new);
-        Segments { head, bytes, playlist, cancel, refused, segment, body: None, read: 0, skip: from - start }
+        Segments { at: start, bytes, playlist, cancel, refused, segment, body: None, read: 0, skip: from - start }
     }
 
     fn open(&mut self) -> io::Result<()> {
@@ -195,9 +214,6 @@ impl Segments {
         match sizes[self.segment] {
             Some(size) if size != self.read => return Err(io::Error::other(format!("segment {} changed: {} bytes, {size} before", self.segment, self.read))),
             _ => sizes[self.segment] = Some(self.read),
-        }
-        if let Some(head) = self.head.take() {
-            *self.playlist.head.lock() = Some(head.into());
         }
         self.segment += 1;
         self.body = None;
@@ -220,10 +236,13 @@ impl Read for Segments {
                 continue;
             }
             self.read += n as u64;
-            match &mut self.head {
-                Some(head) if head.len() + n <= HEAD => head.extend_from_slice(&buf[..n]),
-                _ => self.head = None,
+            if self.at < FIRST && self.playlist.starts.is_some() {
+                let mut first = self.playlist.first.lock();
+                if first.len() as u64 == self.at {
+                    first.extend_from_slice(&buf[..n.min((FIRST - self.at) as usize)]);
+                }
             }
+            self.at += n as u64;
             let passed = self.skip.min(n as u64) as usize;
             self.skip -= passed as u64;
             if passed < n {
