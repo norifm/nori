@@ -2677,10 +2677,12 @@ fn drop_aligned(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, bpm_b: f64, k:
                 if (landing == Landing::Start) != (runup == 0) {
                     continue;
                 }
-                // A lead from the first beat needs the fader up there. A long run-up hides its first line.
-                // Quiet singing before the band comes in is what the old song's beat goes on under.
-                let hushed = || room.loose && matches!(landing, Landing::Drop | Landing::IntroEnd | Landing::Full)
-                    && moves::mean_over(&b.intro_bars, first, d - 0.5 * bar_in, |x| x.level_db).is_some_and(|db| db <= -HUSHED_OPENING_DB);
+                // A lead from the first beat needs the fader up there. A long run-up hides its first line: a DJ holds that
+                // singer back and lands on the hit after it, and quiet singing before the band comes in is what the old
+                // song's beat goes on under.
+                let hushed = || matches!(landing, Landing::Drop | Landing::IntroEnd | Landing::Full)
+                    && (prof.layers && can_hold_singers()
+                        || room.loose && moves::mean_over(&b.intro_bars, first, d - 0.5 * bar_in, |x| x.level_db).is_some_and(|db| db <= -HUSHED_OPENING_DB));
                 if sung_start && runup > 0 && !hushed() {
                     continue;
                 }
@@ -7936,6 +7938,23 @@ mod tests {
         assert!(left_sooner(&quiet, 240_000).is_empty());
         let words = TrackAnalysis { vocals: vec![crate::types::VocalSpan { start_ms: 10_000, end_ms: 238_000 }], ..a };
         assert!(left_sooner(&words, 240_000).is_empty());
+    }
+
+    /// Singing from its first beat, the next song still comes up under the old one and lands on its drop: started cold on
+    /// that beat, it is just there.
+    #[test]
+    fn a_song_that_opens_singing_lands_on_its_drop() {
+        // Loud enough from its start to be no quiet opening.
+        let opening = |i: usize| BarProfile { level_db: if i < 8 { -3.0 } else { 0.0 }, voice: 1.0, ..band(i) };
+        let drop = 120 + 8 * 2_000;
+        let b = profiled(TrackAnalysis { vocal_start_ms: 120, vocal_end_ms: 200_000, drop_ms: drop, intro_end_ms: drop, ..track(120.0) }, opening);
+        for sung_to in [0, 230_000] {
+            let sung = |i: usize| BarProfile { voice: if sung_to > 0 { 1.0 } else { 0.0 }, ..band(i) };
+            let a = profiled(TrackAnalysis { vocal_start_ms: if sung_to > 0 { 10_000 } else { 0 }, vocal_end_ms: sung_to, ..track(120.0) }, sung);
+            let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+            let lands = p.bass_swap.map_or(0.0, |x| p.in_start_ms as f64 + p.in_song_ms((x.at_ms + x.len_ms) as f64));
+            assert!(p.kind.beat_matched() && (lands - drop as f64).abs() < 600.0, "sung to {sung_to}, bass from {lands:.0}: {}", p.reason);
+        }
     }
 
     /// Nothing rings or echoes in a DJ's mix on one beat, whatever the two songs leave open: a room fed by the whole mix
