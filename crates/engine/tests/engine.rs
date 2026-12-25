@@ -2639,6 +2639,26 @@ fn id3_tag_is_skipped() {
     assert!(out == a, "the song after the tag, sample for sample: {} of {} samples", out.len(), a.len());
 }
 
+#[test]
+fn sleep_timer_parks_without_place_checks() {
+    let a = music(2.0, 23);
+    let songs: [(&str, &[i16]); 2] = [("a", &a), ("b", &a)];
+    let extra = Extra { idle_release_ms: Some(10_000), ..Extra::default() };
+    let rig = Rig::build(files(&songs), sim::App::new(), Settings::default(), extra);
+    rig.engine.play_at(0, 0);
+    rig.engine.pause_at_end(true);
+    assert!(rig.wait_for(5, |r| r.engine.status().index == Some(1) && r.engine.status().state == State::Paused));
+    assert_eq!(rig.heard.lock().len(), a.len());
+    let sleeps = rig.time.clock.sleeps();
+    rig.run(8_000);
+    assert_eq!(rig.time.clock.sleeps(), sleeps, "asleep until idle release");
+    rig.run(4_000);
+    assert_eq!(rig.engine.status().releases, 1);
+    let sleeps = rig.time.clock.sleeps();
+    rig.run(60_000);
+    assert_eq!(rig.time.clock.sleeps(), sleeps, "asleep after idle release");
+}
+
 /// A stop from before a later play is superseded, and that play plays on. Regression: a client
 /// honouring the stale stop showed paused over playing music.
 #[test]
