@@ -16,12 +16,13 @@ fn main() {
             .expect("the interface compiles");
     name_files_from_here(&package, &out, &generated, &read);
     // What slint_build::compile_with_config tells Cargo, with the paths from this package.
+    // The live preview's code names this checkout's app.slint to reload it, so its build stays this checkout's.
+    let preview = std::env::var_os("SLINT_LIVE_PREVIEW").is_some();
     for file in &read {
+        let relative = from(&package, file).filter(|_| !preview);
         println!(
             "cargo:rerun-if-changed={}",
-            from(&package, file)
-                .unwrap_or_else(|| file.clone())
-                .display()
+            relative.unwrap_or_else(|| file.clone()).display()
         );
     }
     for name in [
@@ -47,12 +48,14 @@ fn main() {
 /// built again in each checkout. Relative to the generated file they are the same in all of them, and a new
 /// worktree can use the build of the `target/` it is cloned from.
 fn name_files_from_here(package: &Path, out: &Path, generated: &Path, read: &[PathBuf]) {
-    // Elsewhere (CARGO_TARGET_DIR, Bazel's sandbox) the way there differs or is gone when rustc runs.
-    let root = package
+    // Only in the repository's own `target/`: from elsewhere (CARGO_TARGET_DIR, Bazel) the way there differs or is
+    // gone when rustc runs.
+    let target = package
         .join("../..")
         .canonicalize()
-        .expect("the package is in the repository");
-    if !out.canonicalize().is_ok_and(|out| out.starts_with(&root)) {
+        .expect("the package is in the repository")
+        .join("target");
+    if !out.canonicalize().is_ok_and(|out| out.starts_with(&target)) {
         return;
     }
     let mut code = std::fs::read_to_string(generated).expect("the interface was written");
