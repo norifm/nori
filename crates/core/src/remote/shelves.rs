@@ -8,9 +8,9 @@ use std::sync::Arc;
 use nori_remote::wire::GroupSaid;
 
 use super::{Out, Remote};
-use crate::client::Client;
-use crate::settings::{SavedServer, ServerKind};
-use crate::Core;
+use crate::settings::ServerKind;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{client::Client, settings::SavedServer, Core};
 
 /// Another profile here whose libraries this device holds: the catalogs it answers for there, as
 /// [`GroupSaid::Here`] names them, each with the local-files profile it is.
@@ -19,7 +19,8 @@ pub(super) struct Beside {
     catalogs: Vec<(Option<String>, String)>,
 }
 
-/// A local-files profile opened for paired devices.
+/// A local-files profile opened for paired devices. A browser holds no files to serve.
+#[cfg(not(target_arch = "wasm32"))]
 struct Shelf {
     saved: SavedServer,
     client: Arc<Client>,
@@ -33,6 +34,7 @@ type Told = (String, Vec<Option<String>>, Vec<String>);
 
 #[derive(Default)]
 pub(super) struct Shelves {
+    #[cfg(not(target_arch = "wasm32"))]
     open: HashMap<String, Shelf>,
     /// By the reader's group id.
     told: HashMap<String, Told>,
@@ -71,6 +73,7 @@ impl Remote {
 
     /// The library a device with `profile` open asks for as `member`, opened if need be; None for one this
     /// device does not hold. Blocks on the database.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn beside_owner(self: &Arc<Self>, profile: &str, member: &Option<String>) -> Option<Arc<Client>> {
         let beside = self.beside().into_iter().find(|b| b.profile == profile)?;
         let (_, local) = beside.catalogs.into_iter().find(|(shared, _)| shared == member)?;
@@ -113,6 +116,7 @@ impl Remote {
 
     /// Waits for the first look through a library opened for a reader that has no songs yet: answered
     /// before, it would read as empty.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn beside_scanned(&self, owner: &Arc<Client>) {
         let waits = self.shelves.lock().open.values().find(|s| Arc::ptr_eq(&s.client, owner)).map(|s| (s.scanned.clone(), s.ready.clone()));
         let Some((scanned, ready)) = waits else { return };
