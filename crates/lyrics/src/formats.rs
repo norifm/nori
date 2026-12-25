@@ -450,14 +450,18 @@ fn lrc_without_credits(text: &str, title: &str) -> Lyrics {
     lrc
 }
 
-/// NetEase's lyrics: its YRC (word-timed, from the song's start) when it times words, else its LRC
-/// without the JSON credit lines (`{"t":0,"c":[…]}`).
+/// NetEase's lyrics: its YRC (word-timed, from the song's start) when it times words, with its LRC's times around
+/// words that go wrong in it, else its LRC without the JSON credit lines (`{"t":0,"c":[…]}`).
 pub(crate) fn from_netease(yrc: &str, lrc: &str, title: &str) -> Lyrics {
-    let yrc = finish_karaoke(karaoke(yrc, |l| karaoke_line(l, '(', ')', false)), title);
-    if yrc.word_timed {
+    let mut yrc = finish_karaoke(karaoke(yrc, |l| karaoke_line(l, '(', ')', false)), title);
+    if yrc.word_timed && !crate::stretched::misplaced(&yrc) {
         return yrc;
     }
     let lrc: String = lrc.lines().filter(|l| !l.trim_start().starts_with('{')).collect::<Vec<_>>().join("\n");
+    if yrc.word_timed {
+        crate::stretched::retime(&mut yrc, &crate::lyrics::from_lrc(&lrc));
+        return yrc;
+    }
     lrc_without_credits(&lrc, title)
 }
 

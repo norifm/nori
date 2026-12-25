@@ -26,6 +26,7 @@ use crate::credits::strip_edges;
 use crate::fit::{plausible, same_words, words};
 use crate::formats::{from_cache, timing, Timing};
 use crate::services::{self, Ask, LyricsMemory, Lookup, Shared};
+use crate::stretched::misplaced;
 use crate::sync::{self, SyncCheck, SyncKind};
 use crate::trust::{name_alike, score, with_sync, Named, Other, Trust};
 
@@ -442,11 +443,19 @@ struct Kept {
     /// The chosen lyrics only: whether they were chosen against the song's vocal curve.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     measured: bool,
+    /// The chosen lyrics only: whether they were chosen although their words lose their place (stretched.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    misplaced: bool,
 }
 
 /// An answer's cache entry; the chosen one's also with its service, its score and whether the song was measured.
 fn kept(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>) -> Vec<u8> {
-    let k = Kept { lyrics: lyrics.clone(), named: named.clone(), source: chosen.map(|c| c.0.name()), score: chosen.map(|c| c.1), measured: chosen.is_some_and(|c| c.2) };
+    kept_minding(lyrics, named, chosen, true)
+}
+
+/// [`kept`], and whether everything was done about words that lose their place.
+fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>, minded: bool) -> Vec<u8> {
+    let k = Kept { lyrics: lyrics.clone(), named: named.clone(), source: chosen.map(|c| c.0.name()), score: chosen.map(|c| c.1), measured: chosen.is_some_and(|c| c.2), misplaced: chosen.is_some() && minded && misplaced(lyrics) };
     format!("{ANSWER_MARK}{}", serde_json::to_string(&k).unwrap_or_default()).into_bytes()
 }
 
@@ -454,7 +463,7 @@ fn read_kept(body: &[u8]) -> Option<Kept> {
     let text = String::from_utf8_lossy(body);
     match text.strip_prefix(ANSWER_MARK) {
         Some(json) => serde_json::from_str(json).ok(),
-        None => Some(Kept { lyrics: from_cache(&text), named: Named::default(), source: None, score: None, measured: false }),
+        None => Some(Kept { lyrics: from_cache(&text), named: Named::default(), source: None, score: None, measured: false, misplaced: false }),
     }
 }
 
@@ -589,10 +598,17 @@ pub async fn lookup(
         race.hear(v);
     }
     // Last time's choice: shown at once, and final unless it scored low (or no longer fits the voice)
-    // and a few days passed, or it was chosen before the song was measured and the check now finds a problem: then
-    // at once, the check weighed in.
+    // and a few days passed, or it was chosen before the song was measured and the check now finds a problem, or
+    // before words that lose their place were minded: then at once, the problem weighed in.
     let mut before: Option<(usize, f64)> = None;
-    if let Some((rank, Kept { lyrics, named, score, measured, .. })) = chosen_before(cache, song, &services).filter(|c| timing(&c.1.lyrics) > server_timing) {
+    let shared = Shared::over(memory);
+    let keys: Vec<String> = services.iter().map(|s| cache_key(*s, song, lookup)).collect();
+    let resting = |rank: usize, now| match services[rank] {
+        Asked::Service(s) => memory.failures.lock().resting(s, &keys[rank], now),
+        Asked::Plugin(_) => false,
+    };
+    let mut minded = true;
+    if let Some((rank, Kept { mut lyrics, mut named, score, measured, misplaced: weighed, .. })) = chosen_before(cache, song, &services).filter(|c| timing(&c.1.lyrics) > server_timing) {
         let was = score.unwrap_or(0.0);
         let check = voice.as_ref().and_then(|v| sync::check(&lyrics, v));
         let mut on_screen = lyrics.clone();
@@ -603,19 +619,26 @@ pub async fn lookup(
             line.push_str(&format!(", {}", sync_words(c)));
         }
         let misfit = check.is_some_and(|c| matches!(c.kind, SyncKind::Drifts | SyncKind::Poor));
-        let recheck = !measured && (misfit || check.is_some_and(|c| c.kind == SyncKind::Shifted));
+        let lost = !weighed && misplaced(&lyrics);
+        let recheck = (!measured && (misfit || check.is_some_and(|c| c.kind == SyncKind::Shifted))) || lost;
         if !recheck && ((was >= LOW && !misfit) || cache.fresh(&best_key(song), LOW_RETRY_MS)) {
             nori_model::alog::info(&line);
             return Some(line);
         }
+        // NetEase's line times, which say where such words are, came with its answer and were not kept.
+        if lost && matches!(services[rank], Asked::Service(LyricsService::Netease)) {
+            let again = if resting(rank, memory.clock.now()) { None } else { ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song).await };
+            minded = again.is_some();
+            if let Some((l, n)) = again {
+                let mut on_screen = l.clone();
+                on_screen.timing = sync::timing(voice.as_ref().and_then(|v| sync::check(&l, v)));
+                shown.show(LyricsPick { lyrics: on_screen, origin: services[rank].origin() });
+                (lyrics, named) = (l, n);
+            }
+        }
         race.shown_already(rank, lyrics, named);
         before = Some((rank, was));
     }
-    let keys: Vec<String> = services.iter().map(|s| cache_key(*s, song, lookup)).collect();
-    let resting = |rank: usize, now| match services[rank] {
-        Asked::Service(s) => memory.failures.lock().resting(s, &keys[rank], now),
-        Asked::Plugin(_) => false,
-    };
     let now = memory.clock.now();
     for (rank, key) in keys.iter().enumerate() {
         if race.answered(rank) || race.entries[rank].best <= server_timing {
@@ -628,7 +651,6 @@ pub async fn lookup(
             Remembered::Unknown => {}
         }
     }
-    let shared = Shared::over(memory);
     let asking = |rank: usize| ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song);
     run_race(&mut race, asking, |rank, lyrics| shown.show(LyricsPick { lyrics, origin: services[rank].origin() })).await;
     let Some((rank, trust, lyrics, named)) = race.chosen() else {
@@ -637,7 +659,7 @@ pub async fn lookup(
         }
         return None;
     };
-    cache.put(&best_key(song), kept(lyrics, named, Some((services[rank], trust.score, voice.is_some()))));
+    cache.put(&best_key(song), kept_minding(lyrics, named, Some((services[rank], trust.score, voice.is_some())), minded));
     let mut line = format!("lyrics: chose {} ({:.2}, {})", services[rank].title(), trust.score, timing(lyrics).words());
     if let Some((r, s)) = race.runner_up() {
         line.push_str(&format!(", runner-up {} ({s:.2})", services[r].title()));
@@ -1035,6 +1057,59 @@ mod tests {
         assert!(best.measured && best.source.as_deref() != Some("LRCLIB"), "{said:?}");
         let (again, kept) = run_saying(&Web::default(), &cache, &s, (false, false), &l);
         assert_eq!((again.len(), kept.is_some_and(|k| k.starts_with("lyrics: kept"))), (1, true), "chosen measured, kept from then on");
+    }
+
+    #[test]
+    fn a_choice_whose_words_lose_their_place_is_reconsidered_once() {
+        let s = tune();
+        let named = naming("Glass Harbour");
+        let whole = crate::fit::tests::song_words(true);
+        let mut broken = whole.clone();
+        // The first word of the third line runs for longer than anyone sings.
+        let line = &mut broken.lines[2];
+        let units = line.text.encode_utf16().count() as u32;
+        let word = |start_ms, end_ms, start, end| nori_model::LyricWord { start_ms, end_ms, start, end };
+        line.words = vec![word(line.start_ms, line.start_ms + 40_000, 0, 2), word(line.start_ms + 40_000, line.start_ms + 40_100, 3, units)];
+        let l = asked(&[LyricsService::Netease, LyricsService::LyricsPlus]);
+        let netease = Asked::Service(LyricsService::Netease);
+        // As it was chosen before such words were minded, beside what LyricsPlus answered.
+        let chosen_before = |plus: Option<&Lyrics>| {
+            let cache = Kept::default();
+            cache.put(&cache_key(netease, &s, &l), super::kept(&broken, &named, None));
+            cache.put(&cache_key(Asked::Service(LyricsService::LyricsPlus), &s, &l), plus.map_or_else(Vec::new, |o| super::kept(o, &named, None)));
+            let old = String::from_utf8(super::kept(&broken, &named, Some((netease, 0.95, false)))).unwrap().replace(",\"misplaced\":true", "");
+            cache.put(&best_key(&s), old.into_bytes());
+            cache
+        };
+        let settled = |web: &Web, cache: &Kept| {
+            let (again, kept) = run_saying(web, cache, &s, (false, false), &l);
+            again.len() == 1 && kept.is_some_and(|k| k.starts_with("lyrics: kept"))
+        };
+
+        // Another service's words keep theirs.
+        let (web, cache) = (Web::default(), chosen_before(Some(&whole)));
+        let (picks, said) = run_saying(&web, &cache, &s, (false, false), &l);
+        assert_eq!(picks.last().map(|p| p.origin.clone()), Some(LyricsOrigin::LyricsPlus), "{said:?}");
+        assert!(settled(&web, &cache));
+
+        // Nobody has better ones and NetEase is out of reach: they stay, and it is asked the next time.
+        let cache = chosen_before(None);
+        let (picks, _) = run_saying(&Web::default(), &cache, &s, (false, false), &l);
+        assert_eq!(picks.last().map(|p| (p.origin.clone(), p.lyrics.clone())), Some((LyricsOrigin::Netease, broken.clone())));
+        let web = Web::default();
+        web.answer("https://music.163.com/api/search/get", 200, r#"{"code": 200, "result": {"songs": [{"id": 8, "name": "Glass Harbour", "duration": 180000, "artists": [{"name": "The Lanterns"}]}]}}"#);
+        // The third line is sung 20 s after its first word is said to begin.
+        let (yrc, lrc): (Vec<String>, Vec<String>) = broken.lines.iter().enumerate().map(|(i, l)| {
+            let at = l.start_ms;
+            let (first, sung) = if i == 2 { (40_000, at + 20_000) } else { (500, at) };
+            let (head, rest) = l.text.split_once(' ').unwrap();
+            (format!("[{at},{}]({at},{first},0){head} ({},100,0){rest}", first + 100, at + first), format!("[{:02}:{:02}.000]{}", sung / 60_000, sung / 1_000 % 60, l.text))
+        }).unzip();
+        web.answer("https://music.163.com/api/song/lyric/v1?id=8", 200, &json!({"yrc": {"lyric": yrc.join("\n")}, "lrc": {"lyric": lrc.join("\n")}}).to_string());
+        let (picks, said) = run_saying(&web, &cache, &s, (false, false), &l);
+        let third = |p: &LyricsPick| p.lyrics.lines.iter().find(|x| x.words.is_empty()).map(|x| (x.start_ms, x.text.clone()));
+        assert_eq!(picks.last().and_then(third), Some((broken.lines[2].start_ms + 20_000, broken.lines[2].text.clone())), "{said:?}");
+        assert!(settled(&web, &cache), "kept from then on");
     }
 
     // ---- the lookup, through the fake web and cache ----------------------------------------------------
