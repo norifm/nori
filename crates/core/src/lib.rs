@@ -761,7 +761,7 @@ impl Core {
     /// over ([`cache_policy::DRAW_OVER`]) stays over.
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
-        c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
+        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' AND ts > 0", [prefix])?;
         self.stale_kept(prefix);
         Ok(())
     }
