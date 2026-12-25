@@ -486,7 +486,7 @@ with that reason.
 | `sync` | Pairing from the welcome, Your devices and Pair a device both ways round, a used code, Sync this profile, removing, Reset pairing, the server going, unpairing with the other device and the server away and the app killed | The screens, OkHttp's WebSockets through `adb reverse` |
 | `remote` | The terminal app as the other device, through every system surface | NsdManager, the remote media session, MediaRouter2 |
 | `remote-closed` | Control the terminal from the phone. Start local audio in AOSP Music, then dismiss nori. The terminal keeps playing. When nori plays locally, dismissing it also leaves music playing. | Check audio focus, service shutdown, media session and mDNS cleanup in remote mode. |
-| `jam` | Hosting a jam with two guests, then joining one as a guest | The service, the invite intent, media3 |
+| `jam` | Hosting a jam with two guests, then joining one as a guest; an invite opened in the browser goes to the nori already open | The service, the invite intent, Android's tasks, media3 |
 | `scrobble` (opt-in, local) | A qualifying listen counts once, and an early skip does not | media3's track callbacks |
 | `download-albums` (opt-in, local) | Downloaded albums on the phone and in Android Auto's browser | media3's browser callbacks |
 | `youtube-music` (opt-in) | The YouTube Music plugin's profile, end to end | media3, OkHttp, the WebView |

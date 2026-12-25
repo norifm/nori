@@ -1,7 +1,7 @@
 <script lang="ts">
   // The top bar's search: a field that widens when focused and, as you type, a preview under it of the
-  // results page in small (the core's `search_preview`: the top result, the best few of each kind), then
-  // a way to every result. Focusing it leaves the page as it is. Arrows walk the preview, Enter opens the
+  // results page in small (the core's `search_preview`: the top result, the best few of each kind; then the
+  // first of what each plugin found, `group_preview`), then a way to every result. Focusing it leaves the page as it is. Arrows walk the preview, Enter opens the
   // line walked to or the search page (with nothing typed, what to browse),
   // Escape shuts the preview, then on the search page clears the field, then leaves. The answers are the
   // shared search's (state/search.svelte.ts). Not on the search page, which shows the answer itself.
@@ -14,11 +14,15 @@
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { remember, results, search, typed, type Kind, type Line } from "../state/search.svelte";
+  import type { Found } from "../state/types";
   import { W } from "../words";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Reads from "./Reads.svelte";
   import { come, still } from "./motion";
+
+  /** A line, of what it is a place in; `cap`, a plugin's title over its own. */
+  type Shown = Line & { of: Found; cap?: never } | { line: "cap"; cap: string; of: Found };
 
   let query = $state("");
   // The search page's query, however it was reached (typed, a link, Back).
@@ -29,7 +33,7 @@
   let open = $state(false);
   let focused = $state(false);
   /** The line the arrows are on, by its place in the preview it was walked in (`of`); -1 for none. */
-  let walked = $state.raw<{ of: Line[]; at: number }>({ of: [], at: -1 });
+  let walked = $state.raw<{ of: Shown[]; at: number }>({ of: [], at: -1 });
   let box = $state<HTMLDivElement>();
 
   function edited(text: string) {
@@ -41,30 +45,35 @@
   }
 
   const shown = $derived(open && !remote.libraryWaits && !!query.trim() && route.top !== "search");
-  const lines = $derived(found?.preview ?? []);
+  const lines = $derived.by<Shown[]>(() => {
+    if (!found) return [];
+    const own = found.preview.map((l) => ({ ...l, of: found }));
+    if (!found.groups.length) return own;
+    const plugins = found.groups.flatMap((g): Shown[] => [{ line: "cap", cap: g.title, of: g }, ...g.preview.map((l) => ({ ...l, of: g }))]);
+    return [...own.filter((l) => l.line !== "all"), ...plugins, { line: "all", of: found }];
+  });
   // A newer preview (the server's answer after the index's) has lines of its own: none is walked to yet.
   const at = $derived(walked.of === lines ? walked.at : -1);
   const walk = (i: number) => (walked = { of: lines, at: i });
-  function disabled(l: Line) {
+  function disabled(l: Shown) {
     if (!found?.libraryOnly) return false;
     switch (l.line) {
-      case "artist": return !!found.artists[l.at].isExternal;
-      case "album": return !!found.albums[l.at].isExternal;
-      case "playlist": return !!found.playlists[l.at].remote;
-      case "song": return !!found.songs[l.at].isExternal;
+      case "artist": return !!l.of.artists[l.at].isExternal;
+      case "album": return !!l.of.albums[l.at].isExternal;
+      case "playlist": return !!l.of.playlists[l.at].remote;
+      case "song": return !!l.of.songs[l.at].isExternal;
       default: return false;
     }
   }
-  const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" || disabled(l) ? [] : [i])));
+  const stops = $derived(lines.flatMap((l, i) => (l.line === "head" || l.line === "top" || l.line === "cap" || disabled(l) ? [] : [i])));
 
   const close = () => {
     open = false;
     walk(-1);
   };
   /** Line `l` as the item it is, for its menu on a right click: an artist's, album's or playlist's. */
-  function lineItem(l: Line) {
-    const f = found;
-    if (!f) return {};
+  function lineItem(l: Shown) {
+    const f = l.of;
     switch (l.line) {
       case "artist": {
         const a = f.artists[l.at];
@@ -84,16 +93,15 @@
   }
 
   /** A song line's right click: the song's menu, its Play as choosing the line. */
-  function lineMenu(e: MouseEvent, l: Line) {
-    if (l.line !== "song" || !found) return;
+  function lineMenu(e: MouseEvent, l: Shown) {
+    if (l.line !== "song") return;
     e.preventDefault();
-    void songMenu(found.songs[l.at], pointer(e), { play: () => choose(l) });
+    void songMenu(l.of.songs[l.at], pointer(e), { play: () => choose(l) });
   }
 
-  function choose(l: Line) {
-    const f = found;
+  function choose(l: Shown) {
+    const f = l.of;
     close();
-    if (!f) return;
     remember();
     switch (l.line) {
       case "artist":
@@ -171,27 +179,29 @@
       <Reads ready={!!found || !!search.error} reading="Search" compact />
       {#if search.error}<p class="empty">{W.pageFailed(search.error)}</p>
       {:else if found?.state === "nothing"}<p class="empty">{W.noResults}</p>
-      {:else if found?.state === "failed" && !lines.length}<p class="empty">{found.fallback || W.pageFailed(null)}</p>
       {:else if found}
+        {#if found.state === "failed" && !found.preview.length}<p class="empty">{found.fallback || W.pageFailed(null)}</p>{/if}
         {#each lines as l, i (i)}
           {#if l.line === "top"}
             <div class="cap" class:first={i === 0}>{W.topResult}</div>
           {:else if l.line === "head"}
             <div class="cap" class:first={i === 0}>{heads[l.kind]}</div>
+          {:else if l.line === "cap"}
+            <div class="cap" class:first={i === 0}>{l.cap}</div>
           {:else}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div class="res" in:come inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
               {#if l.line === "artist"}
-                {@const a = found.artists[l.at]}
+                {@const a = l.of.artists[l.at]}
                 <span class="art"><Cover src={a.cover} round fallback="user" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span></span>
               {:else if l.line === "album"}
-                {@const a = found.albums[l.at]}
+                {@const a = l.of.albums[l.at]}
                 <span class="art"><Cover src={a.cover} radius="var(--inner-art)" fallback="compact-disc" mark={sources.mark(a)} /></span><span class="words"><span class="clip">{a.name}</span><span class="sub clip">{a.artist}</span></span>
               {:else if l.line === "playlist"}
-                {@const p = found.playlists[l.at]}
+                {@const p = l.of.playlists[l.at]}
                 <span class="art"><Cover src={p.cover} radius="var(--inner-art)" fallback="playlist" mark={sources.mark(p)} /></span><span class="words"><span class="clip">{p.name}</span><span class="sub clip">{p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}</span></span>
               {:else if l.line === "song"}
-                {@const s = found.songs[l.at]}
+                {@const s = l.of.songs[l.at]}
                 <span class="art"><Cover src={s.cover} radius="var(--inner-art)" mark={sources.mark(s)} /></span><span class="words"><span class="clip">{s.title}</span><span class="sub clip">{s.artist}</span></span>
                 <Icon name="play-solid" />
               {:else}

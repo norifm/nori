@@ -122,9 +122,13 @@ class TestBridge : BroadcastReceiver() {
             }, cmd).start()
             return
         }
+        // Answered once the page is in place: a check's next press is then on it, not on the page it replaces.
+        if (cmd == "open") {
+            Handler(Looper.getMainLooper()).post { TestHooks.open?.invoke(arg) { answer("ok") } ?: answer("no ui") }
+            return
+        }
         Handler(Looper.getMainLooper()).post {
             val reply = when (cmd) {
-                "open" -> TestHooks.open?.let { it(arg); "ok" } ?: "no ui"
                 // Playback state must be answerable with the app in the background, because that is
                 // where the interesting bugs are: resuming from a notification, a lock screen, a
                 // headset button. The UI's richer answer is used when there is a UI.

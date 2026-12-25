@@ -749,6 +749,10 @@ sealed interface CardItem {
     data class OfFolder(val folder: Artist) : CardItem
 }
 
+/** The albums, playlists and artists of a source's or a plugin's shelf, in that order. */
+internal fun dev.nori.music.ffi.model.FeedShelf.cards(): List<CardItem> =
+    albums.map(CardItem::OfAlbum) + playlists.map(CardItem::OfPlaylist) + artists.map(CardItem::OfArtist)
+
 /** What a share sheet is about: the [kind] [key], shown as [title] over [line] beside [cover]. */
 data class ShareItem(val kind: dev.nori.music.ffi.ShareKind, val key: ItemKey, val title: String, val line: String, val cover: String?)
 

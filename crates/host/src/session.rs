@@ -2019,6 +2019,12 @@ impl Handle {
         self.search.library_only(on)
     }
 
+    /// The plugins changed: the search shown without the groups of those no longer in Search; None when it
+    /// stays as it is.
+    pub fn search_plugins_changed(&self) -> Option<SearchView> {
+        self.search.plugins_changed(self.client.clone())
+    }
+
     /// Searches the server in the background. `error` words a failure for the results.
     pub fn search_server(&self, query: String, error: fn(&NetError) -> String) {
         if self.offline || query.trim().is_empty() {

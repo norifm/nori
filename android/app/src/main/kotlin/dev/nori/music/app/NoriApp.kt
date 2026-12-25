@@ -35,6 +35,7 @@ class NoriApp : Application() {
     /** A new locale changes the words, read again from the resources (fractions follow it by themselves: "12,4 MB"). */
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        logged("language") { Nori.get(this).configurationChanged(newConfig) }
         val lang = runCatching { Nori.get(this).settings.value.language }.getOrDefault(dev.nori.music.ffi.settings.Language.SYSTEM)
         val localized = dev.nori.music.AppLanguage.localized(this, newConfig, lang)
         dev.nori.music.app.ui.Say.use(localized.resources)

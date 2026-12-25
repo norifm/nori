@@ -381,7 +381,7 @@ void nori_ios_remote_cast_on(int32_t at);
 #define NORI_PAGE_FOLDERS 25
 #define NORI_PAGE_FOLDER 26
 #define NORI_PAGE_RADIO 27
-/// A shelf of songs on Home, whole: its arg Home's list and the shelf's first row in it ("12 40").
+/// A shelf on Home, whole, its songs first: its arg Home's list and the shelf's first row in it ("12 40").
 #define NORI_PAGE_SHELF 31
 /// The decades with songs, and one (`arg` its first year): the iPhone's.
 #define NORI_PAGE_DECADES 28
@@ -552,7 +552,8 @@ char *nori_ios_presets(void);
 int32_t nori_ios_preset(uint32_t index);
 char *nori_ios_settings(void);
 int32_t nori_ios_set(const char *name, const char *value);
-/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`). Free with `nori_ios_free`.
+/// Resolves the stored `language` setting against `system_locale` (`"en"`, `"es"`, `"pl"`), which plugins' words on Home
+/// and in Search follow from here on too. Free with `nori_ios_free`.
 char *nori_ios_language(const char *system_locale);
 /// The active server's music libraries as JSON to free: [{id, name, on, tapped}], empty when there is
 /// one or fewer, the server cannot be reached, or this profile does not change server options. Blocks

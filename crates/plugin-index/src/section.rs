@@ -148,6 +148,10 @@ pub struct Section {
     pub usb: Vec<Usb>,
     /// The devices whose own equalizer it speaks for; empty from a plugin built before them.
     pub equalizers: Vec<Equalizer>,
+    /// Its shelves on Home; empty from a plugin built before them.
+    pub shelves: Vec<String>,
+    /// It fills a group of Search's results. Not among `places`, where an older host would refuse it.
+    pub search: bool,
 }
 
 /// Reads the section's fields in order.
@@ -281,7 +285,8 @@ impl Section {
             }
             equalizers = (0..i.u16()?).map(|_| Some(Equalizer { id: i.str()?, name: i.str()?, port: i.byte()?, outputs: i.strs()? })).collect::<Option<Vec<_>>>()?;
         }
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb, equalizers })
+        let (shelves, search) = if i.0.is_empty() { (Vec::new(), false) } else { (i.strs()?, i.byte()? != 0) };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes, song_link, travel, usb, equalizers, shelves, search })
     }
 
     /// Its extension points, by name.

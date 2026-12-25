@@ -78,7 +78,8 @@ impl Client {
     async fn favourites_asked(&self, sources: Vec<(Option<String>, Arc<Client>)>, marked: Arc<dyn StarsShown>) {
         let mut listed = false;
         let asks = sources.into_iter().map(|(source, c)| async move {
-            let answer = c.refresh(Read::StarredItems, None, None).await;
+            // Nobody waits for it: what a page or a song asks goes first.
+            let answer = nori_tasks::background(c.refresh(Read::StarredItems, None, None)).await;
             (source, c, answer)
         });
         for (source, c, answer) in futures_util::future::join_all(asks).await {

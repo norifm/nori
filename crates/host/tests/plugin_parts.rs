@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nori_core::cache_policy::{Page, Read};
 use nori_core::client::Client;
@@ -14,6 +14,7 @@ use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, Exchange, Network, Transport, TransportError, TransportResponse};
 use nori_core::Core;
 use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+use nori_plugins::Plugins;
 
 /// Connections that hold each request until the test lets it go.
 struct Held {
@@ -57,6 +58,12 @@ impl PageShown for Shown {
 /// A client of profile `name` played from the fixture plugin, its database in `dir`, over connections the
 /// test lets go one by one: the URLs asked, and where to let each go.
 fn open(dir: &nori_testdir::TempDir, name: &str) -> (Arc<Client>, Receiver<String>, Sender<()>) {
+    let (client, _, requests, go) = open_with(dir, name);
+    (client, requests, go)
+}
+
+/// [`open`], with the plugins it plays from.
+fn open_with(dir: &nori_testdir::TempDir, name: &str) -> (Arc<Client>, Arc<Plugins>, Receiver<String>, Sender<()>) {
     let settings = Settings::new();
     let path = nori_host::db_path(dir.path());
     settings.open(&path).unwrap();
@@ -66,12 +73,12 @@ fn open(dir: &nori_testdir::TempDir, name: &str) -> (Arc<Client>, Receiver<Strin
     plugins.set_transport(Some(net.clone()));
     plugins.install(&fixture("")).unwrap();
     plugins.turn(FIXTURE.into(), true);
-    let kinds = nori_core::providers::Kinds::with_plugins(plugins);
+    let kinds = nori_core::providers::Kinds::with_plugins(plugins.clone());
     let profile = SavedServer { id: "p".into(), name: name.into(), kind: ServerKind::Plugin { id: FIXTURE.into() }, ..Default::default() };
     let core = Core::new(path, profile.id.clone(), Arc::new(nori_core::queue::Session::new(settings))).unwrap();
     core.use_kinds(kinds);
     core.configure_profile(profile).unwrap();
-    (Client::new(core, net, Default::default()), requests, go)
+    (Client::new(core, net, Default::default()), plugins, requests, go)
 }
 
 const WAIT: Duration = nori_testdir::STUCK;
@@ -167,4 +174,38 @@ fn the_offer_to_sign_in_again_never_waits_behind_a_read() {
     go.send(()).unwrap();
     go.send(()).unwrap();
     reading.join().unwrap().unwrap();
+}
+
+/// A song's address asked while a long playlist is read is said before the playlist's next page is asked;
+/// the read then goes on from there, asking nothing again and showing no part twice.
+#[test]
+fn a_song_goes_before_the_rest_of_a_long_playlist() {
+    let dir = nori_testdir::TempDir::new("plugin-song-first");
+    let (client, plugins, requests, go) = open_with(&dir, "");
+    let (shown, pages) = channel();
+    let reading = {
+        let (client, shown) = (client.clone(), Arc::new(Shown(Mutex::new(shown))));
+        std::thread::spawn(move || block_on(client.read_cached(Read::PlaylistById { id: "test-long".into() }, shown)))
+    };
+    assert_eq!(requests.recv_timeout(WAIT).unwrap(), "https://allowed.example/second");
+
+    let worker = plugins.worker(FIXTURE).unwrap();
+    let resolver = client.stream_resolver().unwrap();
+    let (said, address) = channel();
+    std::thread::spawn(move || said.send(resolver.resolve("plugin-song:p|0/one")));
+    // Asked while the second page is on its way.
+    let asked = Instant::now();
+    while !worker.song_waits() {
+        assert!(asked.elapsed() < WAIT, "the song waits its turn behind the playlist");
+        std::thread::yield_now();
+    }
+    go.send(()).unwrap();
+    // The third page is let go only after it: a song that waited for the whole playlist would never come.
+    let source = address.recv_timeout(WAIT);
+    go.send(()).unwrap();
+    assert_eq!(source.expect("while the third page is not here yet").unwrap().unwrap(), "https://allowed.example/song/one");
+    reading.join().unwrap().unwrap();
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["https://allowed.example/third"], "the second page is not asked again");
+    let shown: Vec<_> = pages.try_iter().collect();
+    assert_eq!(shown, [(titles(&["first"]), true), (titles(&["first", "second"]), true), (titles(&["first", "second", "third"]), false)]);
 }

@@ -2735,6 +2735,8 @@ jam_checks() {
   check "the jam button says so" wait_until 10 on_screen 'content-desc="Jam · Mac Host · Not playing here"'
   no_controls() { off_screen 'content-desc="Next"' && off_screen 'content-desc="Shuffle"' && off_screen 'content-desc="Remove"'; }
   check "a guest has no shared transport" no_controls
+  noris() { adb shell dumpsys activity activities | grep -c "Hist .*$pkg/.*MainActivity"; }
+  check "the invite went to the nori already open" test "$(noris)" = 1
   check "watching is clearly marked" wait_until 10 on_screen 'content-desc="Unmute Jam on this device"'
   check "the host's clock advances while watching" wait_for advancing True 10
   # A guest has no library of its own: it browses the host's, without the host account's playlists. Asked

@@ -199,7 +199,8 @@ pub struct HomeShelves {
     /// The shelves of the rows asked for, in their order; None where nothing came yet, empty where the
     /// server has nothing.
     pub rows: Vec<Option<ShelfItems>>,
-    /// The sources' own Homes (`ProfileRules::feed`): their shelves.
+    /// The sources' own Homes (`ProfileRules::feed`): their shelves, then those plugins put on Home. A
+    /// library's Home may have the plugins' alone, beside its rows.
     pub feed: Vec<FeedShelf>,
     pub filters: Vec<nori_core::home::HomeFilter>,
     /// The server refused this account a read (a jam's host's that shares no library with its guests).
@@ -470,6 +471,8 @@ impl Handle {
 /// One of Home's reads answered.
 enum HomeCame {
     Feed(Result<Option<Vec<FeedShelf>>, NetError>),
+    /// One of the plugins' shelves is over.
+    Plugin,
     /// The shelf's place, and its page where it differs from the one kept.
     Shelf(usize, Box<Result<Option<Page>, NetError>>),
 }
@@ -482,12 +485,16 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     let core = client.core();
     // A server refresh started before the switch must not replace the downloaded shelves.
     let offline = client.offline_mode();
+    // What plugins put on Home changed since: the client reads it again, and this read's is over.
+    let rev = client.home_rev();
     let deliver = |part| {
-        if client.offline_mode() == offline {
+        if client.offline_mode() == offline && client.home_rev() == rev {
             each(part);
         }
     };
     let each = &deliver;
+    // Before what is kept is read: a shelf another read answered meanwhile is in it.
+    let plugin_asks = client.plugin_shelf_asks();
     let due = mixes && shelves_first && client.home_mixes_due();
     let mut kept = match client.home_kept(rows.clone(), mixes && !due) {
         Ok(kept) => kept,
@@ -535,10 +542,20 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     // A feed that failed ends Home only when no shelf of the library follows: a group's other members
     // still have theirs, and say so if they fail too.
     let library = shelves.iter().any(|s| shelf_read(s).is_some());
+    use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
     // All asked together, each shown as it comes: a slow source holds up no other's shelf.
+    let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = plugin_asks.into_iter().map(|ask| ask.map(|()| HomeCame::Plugin).boxed()).collect();
+    let plugins = asks.len();
+    // Puts what the plugins' shelves are now under the sources'; whether that is another feed than `home` has.
+    let plugin_came = |home: &mut HomeShelves| match client.home_feed_kept() {
+        Ok(feed) if feed.as_deref().unwrap_or_default() != home.feed => {
+            home.feed = feed.unwrap_or_default();
+            home.places = home_woven(&home.rows, &home.feed);
+            true
+        }
+        _ => false,
+    };
     let ended = block_on(async {
-        use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
-        let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = FuturesUnordered::new();
         asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
         for (at, shelf) in shelves.iter().enumerate() {
             if let Some(read) = shelf_read(shelf) {
@@ -547,15 +564,30 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
         // With nothing kept, a shelf that comes before the sources' Homes waits for them, as the page does.
         let mut opening = waits;
-        while let Some(came) = asks.next().await {
+        // The plugins' own are waited for last: nothing below waits for one still at work.
+        let mut left = asks.len() - plugins;
+        while left > 0 {
+            let Some(came) = asks.next().await else { break };
             if client.offline_mode() {
                 return true;
             }
             let mut changed = false;
+            left -= usize::from(!matches!(came, HomeCame::Plugin));
             let r = match came {
+                HomeCame::Plugin => {
+                    if plugin_came(&mut home) {
+                        // Also while the page still waits: it opens with this shelf, which no error may replace.
+                        any |= !home.feed.is_empty();
+                        if !opening {
+                            each(Ok(HomePart::Shelves(home.clone())));
+                        }
+                    }
+                    continue;
+                }
                 HomeCame::Feed(answer) => {
                     let r = answer.map(|fresh| {
-                        if let Some(v) = fresh {
+                        if let Some(mut v) = fresh {
+                            v.extend(client.plugin_shelves_kept());
                             home.places = home_woven(&home.rows, &v);
                             home.feed = v;
                             home.filters = client.home_filters().unwrap_or_default();
@@ -610,6 +642,14 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     if ended {
         return;
     }
+    // The plugins still at work, each shelf shown as it comes.
+    let mut shelves_of_plugins = |home: &mut HomeShelves| {
+        while let Some(came) = block_on(asks.next()) {
+            if matches!(came, HomeCame::Plugin) && plugin_came(home) {
+                each(Ok(HomePart::Shelves(home.clone())));
+            }
+        }
+    };
     let woven = home_woven(&home.rows, &home.feed);
     if woven != home.places {
         home.places = woven;
@@ -623,7 +663,9 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     });
     if let (0, Some(e)) = (answers, failed.or(feed_failed)) {
         if home.feed.is_empty() && home.rows.iter().all(empty) {
-            return each(Err(e));
+            each(Err(e));
+            // Nothing more comes of the sources; a plugin may still have a shelf.
+            return shelves_of_plugins(&mut home);
         }
     }
     if mixes && !client.offline_mode() && client.mixes_anywhere() {
@@ -639,6 +681,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
             each(Ok(HomePart::Mixes(now)));
         }
     }
+    shelves_of_plugins(&mut home);
 }
 
 /// The Downloads page as the downloads go on, after it read what is downloaded with `finished` songs of
@@ -764,14 +807,135 @@ mod tests {
         assert!(failed.is_empty(), "no error once a shelf came: {failed:?}");
     }
 
-    /// A member's server: its playlists are "Mine", anything else an empty answer.
+    /// A server's Home keeps its rows and gains a plugin's shelves, kept for the next time it opens and gone
+    /// once the plugin is off.
+    #[test]
+    fn a_librarys_home_gains_the_plugins_shelves() {
+        use nori_core::settings::SavedServer;
+        use std::sync::Arc;
+        let dir = nori_testdir::TempDir::new("home-plugin-shelves");
+        let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("companion")).unwrap();
+        let core = nori_core::Core::new(String::new(), "s".into(), Default::default()).unwrap();
+        core.use_kinds(nori_core::providers::Kinds::with_plugins(plugins.clone()));
+        core.configure_profile(SavedServer { id: "s".into(), url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let client = nori_core::client::Client::new(core, Arc::new(Lists), Default::default());
+        // The library as its playlists page read it.
+        block_on(client.read_refreshed(Read::PlaylistList)).unwrap();
+        let read = || {
+            let parts = std::sync::Mutex::new(Vec::new());
+            home(&client, vec![HomeRow::Playlists], false, false, &|p| match p {
+                Ok(HomePart::Shelves(h)) => parts.lock().unwrap().push(h),
+                Ok(HomePart::Mixes(_)) => {}
+                Err(e) => panic!("{e:?}"),
+            });
+            parts.into_inner().unwrap()
+        };
+        let feed = |h: &HomeShelves| h.feed.iter().map(|f| (f.title.clone(), f.playlists.iter().map(|p| p.name.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let picks = vec![("Fresh picks".to_string(), vec!["Picked".to_string()])];
+        let first = read();
+        assert!(first[0].feed.is_empty() && first[0].rows[0].is_some(), "opened with its row, waiting for no plugin");
+        let last = first.last().unwrap();
+        assert_eq!(feed(last), picks);
+        assert_eq!(last.places, [HomePlace::Row { at: 0 }, HomePlace::Feed { at: 0 }]);
+        assert!(matches!(&last.rows[0], Some(ShelfItems::Playlists { v }) if v.len() == 2));
+
+        assert_eq!(feed(&read()[0]), picks, "kept: there in the first frame");
+        let rev = plugins.home_rev();
+        plugins.turn(nori_plugins::testing::FIXTURE.into(), false);
+        assert_ne!(plugins.home_rev(), rev, "the client builds Home again");
+        let off = read();
+        assert!(off.iter().all(|h| h.feed.is_empty() && h.places == [HomePlace::Row { at: 0 }]));
+
+        // Turned off while Home is read, the shelf does not come back with what that read still had.
+        plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+        let parts = std::cell::Cell::new(0);
+        home(&client, vec![HomeRow::Playlists], false, false, &|_| {
+            parts.set(parts.get() + 1);
+            plugins.turn(nori_plugins::testing::FIXTURE.into(), false);
+        });
+        assert_eq!(parts.get(), 1, "over: Home is read again");
+    }
+
+    /// A plugin still at work holds back nothing else of Home: the server's shelves come, and the mixes, which
+    /// are read last, are asked for.
+    #[test]
+    fn a_slow_plugin_holds_back_nothing_of_home() {
+        use nori_core::settings::SavedServer;
+        use std::sync::{mpsc, Arc, Mutex};
+        /// [`Lists`], saying what is `asked`; the plugin's own search waits for `go`.
+        struct Slow {
+            asked: mpsc::Sender<String>,
+            go: Mutex<mpsc::Receiver<()>>,
+        }
+        #[async_trait::async_trait]
+        impl nori_core::transport::Transport for Slow {
+            async fn get(&self, url: String, timeout: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+                let _ = self.asked.send(url.clone());
+                if url.contains("allowed.example/search") {
+                    let _ = self.go.lock().unwrap().recv_timeout(nori_testdir::STUCK);
+                }
+                Lists.get(url, timeout).await
+            }
+            async fn send(&self, e: nori_core::transport::Exchange) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
+                self.get(e.url, e.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> nori_core::transport::Network {
+                nori_core::transport::Network::Unmetered
+            }
+        }
+        let dir = nori_testdir::TempDir::new("home-slow-plugin");
+        let plugins = nori_plugins::open(dir.join("plugins"), nori_core::settings_store::Settings::new(), Arc::new(nori_plugins::testing::Quiet));
+        plugins.install(&nori_plugins::testing::fixture("companion")).unwrap();
+        let kinds = nori_core::providers::Kinds::with_plugins(plugins);
+        let core = nori_core::Core::new(String::new(), "s".into(), Default::default()).unwrap();
+        core.use_kinds(kinds.clone());
+        core.configure_profile(SavedServer { id: "s".into(), url: "http://s".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+        let ((asked, seen), (go, held)) = (mpsc::channel(), mpsc::channel());
+        let net = Arc::new(Slow { asked, go: Mutex::new(held) });
+        let client = nori_core::client::Client::new(core, net, Default::default());
+        kinds.open_client(client.clone());
+        block_on(client.read_refreshed(Read::PlaylistList)).unwrap();
+        let until = |part: &str| while !seen.recv_timeout(nori_testdir::STUCK).expect(part).contains(part) {};
+
+        let search = nori_core::search::SearchSession::new();
+        search.typed("web".into());
+        std::thread::scope(|scope| {
+            scope.spawn(|| block_on(search.ask_each(client.clone(), "web".into(), |_| {})));
+            until("allowed.example/search");
+            // Home open twice: whichever of them keeps the plugin's shelf, both show it.
+            let homes = [(); 2].map(|()| {
+                let (tx, parts) = mpsc::channel();
+                let client = &client;
+                scope.spawn(move || home(client, vec![HomeRow::Newest], true, false, &|p| _ = tx.send(p)));
+                parts
+            });
+            let shown = |parts: &mpsc::Receiver<Result<HomePart, NetError>>, there: fn(&HomeShelves) -> bool| loop {
+                match parts.recv_timeout(nori_testdir::STUCK).expect("the next part").unwrap() {
+                    HomePart::Shelves(h) if there(&h) => break h,
+                    _ => {}
+                }
+            };
+            for parts in &homes {
+                assert!(shown(parts, |h| h.rows[0].is_some()).feed.is_empty(), "the server's shelf comes first");
+            }
+            until("getStarred");
+            go.send(()).unwrap();
+            for parts in &homes {
+                assert_eq!(shown(parts, |h| !h.feed.is_empty()).feed[0].playlists[0].name, "Picked");
+            }
+        });
+    }
+
+    /// A member's server: its playlists are "Mine" and "Picked", anything else an empty answer.
     struct Lists;
 
     #[async_trait::async_trait]
     impl nori_core::transport::Transport for Lists {
         async fn get(&self, url: String, _: u32) -> Result<nori_core::transport::TransportResponse, nori_core::transport::TransportError> {
             let body = match url.contains("getPlaylists") {
-                true => r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlists":{"playlist":[{"id":"m1","name":"Mine","songCount":1}]}}}"#,
+                true => r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlists":{"playlist":[{"id":"m1","name":"Mine","songCount":1},{"id":"pl","name":"Picked","songCount":2}]}}}"#,
                 false => r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
             };
             Ok(nori_core::transport::TransportResponse { status: 200, body: body.into(), headers: Vec::new() })

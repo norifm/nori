@@ -28,6 +28,8 @@ pub struct Manifest {
     pub menu: Vec<MenuSpec>,
     /// The places in nori's screens it fills.
     pub places: Vec<Place>,
+    /// Its shelves on Home, in order: each an id, its title's key in the plugin's strings.
+    pub shelves: Vec<String>,
     /// The Bluetooth devices it reaches and is offered to control.
     pub devices: Vec<DeviceFilter>,
     pub permissions: Vec<Permission>,
@@ -384,6 +386,8 @@ pub enum Place {
     PlayerStatus,
     /// Its rows, on the devices sheet ("Playing on") too.
     Devices,
+    /// A group of results in Search.
+    Search,
 }
 
 pub use nori_player::stage::Slot;
@@ -549,6 +553,9 @@ impl Manifest {
         if let Some(p) = m.pipes.iter().find(|p| !p.admitted()) {
             return Err(Refusal::Unreadable(format!("pipe {:?} is no app's that plugins may open", p.name)));
         }
+        if let Some((_, s)) = m.shelves.iter().enumerate().find(|(k, s)| s.is_empty() || m.shelves[..*k].contains(s)) {
+            return Err(Refusal::Unreadable(format!("shelf {s:?} needs an ID of its own")));
+        }
         for (k, u) in m.usb.iter().enumerate() {
             if u.reads.is_empty() || m.usb[..k].iter().any(|o| (o.model.vendor, o.model.product) == (u.model.vendor, u.model.product)) {
                 return Err(Refusal::Unreadable(format!("USB device {:04x}:{:04x} needs one filter, saying how its reports start", u.model.vendor, u.model.product)));
@@ -594,13 +601,15 @@ impl Manifest {
             })
             .collect::<Option<Vec<_>>>()?;
         const KINDS: [ItemKind; 4] = [ItemKind::Song, ItemKind::Album, ItemKind::Artist, ItemKind::Playlist];
+        // Search comes apart from them (`Section::search`).
         const PLACES: [Place; 4] = [Place::Artwork, Place::SongInfo, Place::PlayerStatus, Place::Devices];
         let menu = w
             .menu
             .iter()
             .map(|a| Some(MenuSpec { id: a.id.clone(), glyph: *GLYPHS.get(a.glyph as usize)?, kinds: a.kinds.iter().map(|k| KINDS.get(*k as usize).copied()).collect::<Option<_>>()?, scale: a.scale.min(5) }))
             .collect::<Option<Vec<_>>>()?;
-        let places = w.places.iter().map(|p| PLACES.get(*p as usize).copied()).collect::<Option<Vec<_>>>()?;
+        let mut places = w.places.iter().map(|p| PLACES.get(*p as usize).copied()).collect::<Option<Vec<_>>>()?;
+        places.extend(w.search.then_some(Place::Search));
         let devices = w.devices.iter().map(|d| DeviceFilter { name: d.name.clone(), service: d.service.clone(), vendor: u16::try_from(d.vendor).ok() }).collect();
         let points = w.points();
         let starts = |all: &[String]| all.iter().map(|s| ReportStart::read(s)).collect::<Option<Vec<_>>>();
@@ -612,7 +621,7 @@ impl Manifest {
         let usb = w.usb.iter().map(|u| Some(UsbFilter { model: crate::UsbModel { vendor: u.vendor, product: u.product, interface: u.interface }, reads: starts(&u.reads)?, writes: starts(&u.writes)?, stores: starts(&u.stores)? })).collect::<Option<Vec<_>>>()?;
         const PORTS: [nori_player::outputs::OutputPort; 2] = [nori_player::outputs::OutputPort::Usb, nori_player::outputs::OutputPort::Bluetooth];
         let equalizers = w.equalizers.into_iter().map(|e| Some(Equalizer { id: e.id, name: e.name, port: *PORTS.get(e.port as usize)?, outputs: e.outputs })).collect::<Option<Vec<_>>>()?;
-        let mut m = Manifest { points, stage, rows, menu, places, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
+        let mut m = Manifest { points, stage, rows, menu, places, shelves: w.shelves, devices, id: w.id, version: w.version, api: w.api, net: w.net, signin: w.signin, overrides: w.overrides, permissions: Vec::new(), hooks: Vec::new(), wake: Vec::new(), commands: Vec::new(), cache_bytes: 0, assets: Vec::new(), cover_sizes: w.cover_sizes, pipes: w.pipes.iter().map(|p| PipeGrant::read(p)).collect(), song_link: w.song_link.map(|(ids, url)| SongLink { ids, url }), sign_in_copy, guest_streams, usb, equalizers };
         let Some(later) = w.later else { return Some(m) };
         const PERMISSIONS: [Permission; 6] = [Permission::PlaybackRead, Permission::PlaybackControl, Permission::LibraryRead, Permission::LibraryWrite, Permission::Subsonic, Permission::Schedule];
         // Kinds a newer SDK adds are skipped.
@@ -627,6 +636,11 @@ impl Manifest {
 
     pub fn may(&self, p: Permission) -> bool {
         self.permissions.contains(&p)
+    }
+
+    /// Whether it puts shelves on Home.
+    pub(crate) fn puts_shelves(&self) -> bool {
+        self.extends("slots") && !self.shelves.is_empty()
     }
 
     pub fn hears(&self, h: Hook) -> bool {
@@ -781,13 +795,13 @@ mod tests {
 
     /// The SDK writes the category after the rows' pages, as its byte in `CATEGORIES`' order: what a repo's
     /// `pack.py` reads into its index. Only the cover sizes, the pipes, the song link, menu scales and the
-    /// travel, USB filters and equalizers follow it.
+    /// travel, USB filters, equalizers and shelves follow it.
     #[test]
     fn the_category_is_a_byte_in_the_indexs_order() {
         for (said, read) in [(sdk::Category::Service, Category::Service), (sdk::Category::Device, Category::Device), (sdk::Category::Playback, Category::Playback), (sdk::Category::Other, Category::Other)] {
             let m = sdk::Manifest { category: said, cover_sizes: &[226, 544], ..sdk::Manifest::new("fm.nori.c") };
             let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.2.3", 0);
-            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 4 - 2 - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
+            let at = bytes[sdk::encoded_len(&m, "1.2.3") - 3 - 4 - 2 - 2 - 2 - (2 + 2) - 2 - 2 - 2 * 4 - 1] as usize;
             assert_eq!(Category::named(nori_plugin_index::section::CATEGORIES.get(at).copied()), read);
         }
         assert_eq!((Category::named(Some("lyrics")), Category::named(None)), (Category::Other, Category::Other), "one this nori doesn't know, or none");
@@ -867,32 +881,35 @@ mod tests {
         const FILTERS: [sdk::DeviceFilter; 1] = [sdk::DeviceFilter::ANY.name("WH-*")];
         // The bytes an empty group takes: the devices' count, then the permissions', hooks' and wakes'
         // counts, the commands' count, the cache quota and the assets' count; the rows' pages' count; the
-        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales count, travel and USB count.
-        let (devices, session, pages, category, covers, pipes, link, scales, travel, usb) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2, 2 + 2 + 2);
+        // category; the cover sizes' count; the pipes' count; the song link's two empty strings; the menu scales count, travel and USB count;
+        // the shelves' count and Search.
+        let (devices, session, pages, category, covers, pipes, link, scales, travel, usb, shelves) = (2, 2 * 3 + 2 + 4 + 2, 2, 1, 2, 2, 2 + 2, 2, 2, 2 + 2 + 2, 2 + 1);
         let full = sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, hooks: &[sdk::Hook::SongChanged], sign_in_copy: sdk::SignInCopy::Copied, guest_streams: sdk::GuestStreams::HostAddress, ..sdk::Manifest::new("fm.nori.new") };
         let said = (SignInCopy::Copied, GuestStreams::HostAddress);
         let unsaid = (SignInCopy::EachDevice, GuestStreams::SameNetwork);
         for (m, cut, has_devices, has_hooks, travels) in [
             // Released plugins: nothing after the places.
-            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales + travel + usb, false, false, unsaid),
+            (sdk::Manifest { places: &[sdk::Place::Devices], ..sdk::Manifest::new("fm.nori.old") }, devices + session + pages + category + covers + pipes + link + scales + travel + usb + shelves, false, false, unsaid),
             // Built with devices, before the session's fields.
-            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales + travel + usb, true, false, unsaid),
+            (sdk::Manifest { places: &[sdk::Place::Devices], devices: &FILTERS, ..sdk::Manifest::new("fm.nori.devices") }, session + pages + category + covers + pipes + link + scales + travel + usb + shelves, true, false, unsaid),
             // Built before the rows' pages.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pages + category + covers + pipes + link + scales + travel + usb + shelves, true, true, unsaid),
             // Built before categories.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, category + covers + pipes + link + scales + travel + usb + shelves, true, true, unsaid),
             // Built before cover sizes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, covers + pipes + link + scales + travel + usb + shelves, true, true, unsaid),
             // Built before pipes.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, pipes + link + scales + travel + usb + shelves, true, true, unsaid),
             // Built before song links.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, link + scales + travel + usb + shelves, true, true, unsaid),
             // Built before menu scales.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, scales + travel + usb + shelves, true, true, unsaid),
             // Built before the travel.
-            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, travel + usb, true, true, unsaid),
+            (sdk::Manifest { hooks: &[sdk::Hook::SongChanged], ..full }, travel + usb + shelves, true, true, unsaid),
             (sdk::Manifest { ..full }, 0, true, true, said),
-            (full, usb, true, true, said),
+            // Built before USB filters, then before shelves.
+            (sdk::Manifest { ..full }, usb + shelves, true, true, said),
+            (full, shelves, true, true, said),
         ] {
             let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 1);
             let read = Manifest::decode(&bytes[..sdk::encoded_len(&m, "1.0.0") - cut]).unwrap();
@@ -913,9 +930,9 @@ mod tests {
         let len = sdk::encoded_len(&m, "1.0.0");
         let read = Manifest::decode(&bytes[..len]).unwrap();
         assert_eq!((read.cover_sizes, read.pipes), (vec![226, 544, 1200], vec![PipeGrant { name: "discord-ipc-".into(), prefix: true }]));
-        // The empty USB list, song link, menu scales and the travel after the pipes, the first two empty.
+        // The empty song link, menu scales, travel, USB lists and shelves after the pipes.
         let (travel, scales, link, pipes) = (2, 2, 2 + 2, 2 + 2 + "discord-ipc-*".len());
-        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - 6 - travel - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
+        assert_eq!(nori_plugin_index::section::Section::read(&bytes[..len - 3 - 6 - travel - scales - link - pipes - 2 - 3 * 4]).map(|s| s.cover_sizes), Some(Vec::new()), "written before them: none");
     }
 
     /// A provider's song is shared at its link with the rest of its id; an id the link doesn't take has none.
@@ -956,6 +973,40 @@ mod tests {
         // A report that stores can't pass for a write or a read, and what is written can be stored.
         for (writes, stores) in [(&["07 aa"][..], &["07 aa 0a"][..]), (&["07 bb"], &["07 aa"]), (&["07 aa"], &["07 bb 0b 01"]), (&["07 ?? ?? 01"], &["07 aa"]), (&["07 aa"], &[]), (&[], &["07 aa"])] {
             assert!(matches!(read(Box::leak(Box::new([KEY.saved(writes, stores)]))), Err(Refusal::Unreadable(_))), "{writes:?} {stores:?}");
+        }
+    }
+
+    /// Hosts released on API 10 refuse a place they don't know, and read nothing past what they do know: a
+    /// plugin that fills Search is written so they still run it.
+    #[test]
+    fn shelves_and_search_come_last_and_an_older_host_sees_only_its_places() {
+        let m = sdk::Manifest { places: &[sdk::Place::Artwork, sdk::Place::Search, sdk::Place::Devices], shelves: &["fresh", "again"], ..sdk::Manifest::new("fm.nori.shelves") };
+        let bytes: [u8; 1024] = sdk::encode::<1024>(&m, "1.0.0", 1 << 7);
+        let bytes = &bytes[..sdk::encoded_len(&m, "1.0.0")];
+        let read = Manifest::of_section(bytes).unwrap();
+        assert_eq!((read.places, read.shelves), (vec![Place::Artwork, Place::Devices, Place::Search], vec!["fresh".to_string(), "again".into()]));
+        let as_written = Section::read(bytes).unwrap();
+        assert_eq!(as_written.places, [0, 3], "what an older host reads of the places");
+
+        // As written before shelves.
+        let group = 2 + (2 + "fresh".len()) + (2 + "again".len()) + 1;
+        let older = Manifest::of_section(&bytes[..bytes.len() - group]).unwrap();
+        assert_eq!((older.places, older.shelves), (vec![Place::Artwork, Place::Devices], Vec::new()));
+        // The group cut within is no manifest.
+        assert!((1..group).all(|cut| Manifest::of_section(&bytes[..bytes.len() - cut]).is_err()));
+        // One alone comes without the other.
+        let (search, shelves) = (written(&sdk::Manifest { places: &[sdk::Place::Search], ..sdk::Manifest::new("fm.nori.s") }, 0), written(&sdk::Manifest { shelves: &["a"], ..sdk::Manifest::new("fm.nori.h") }, 0));
+        assert_eq!((search.places, search.shelves.len(), shelves.places.len(), shelves.shelves.len()), (vec![Place::Search], 0, 0, 1));
+    }
+
+    #[test]
+    fn a_shelf_without_an_id_of_its_own_keeps_the_plugin_from_installing() {
+        for (shelves, ok) in [(&["a", "b"][..], true), (&[], true), (&[""], false), (&["a", ""], false), (&["a", "b", "a"], false)] {
+            let m = sdk::Manifest { shelves, ..sdk::Manifest::new("fm.nori.shelves") };
+            let bytes: [u8; 256] = sdk::encode::<256>(&m, "1.0.0", 0);
+            let read = Manifest::of_section(&bytes[..sdk::encoded_len(&m, "1.0.0")]);
+            assert_eq!(read.is_ok(), ok, "{shelves:?}");
+            assert!(ok || matches!(read, Err(Refusal::Unreadable(_))), "{shelves:?}");
         }
     }
 

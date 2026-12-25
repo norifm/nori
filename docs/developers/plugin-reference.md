@@ -35,6 +35,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `rows` | `&[Row]` | Empty | Controls on the plugin page, in display order |
 | `menu` | `&[MenuAction]` | Empty | Actions for songs, albums, artists or playlists |
 | `places` | `&[Place]` | Empty | UI locations where the plugin can insert content |
+| `shelves` | `&[&str]` | Empty | IDs of the plugin's shelves on Home, in order |
 | `devices` | `&[DeviceFilter]` | Empty | Bluetooth devices the plugin can control |
 | `permissions` | `&[Permission]` | Empty | Session access and scheduling permissions |
 | `hooks` | `&[Hook]` | Empty | Events delivered to the `hooks` export |
@@ -149,6 +150,11 @@ Choosing step 3 calls `slots.menu` with `"<id>:3"`. Selecting it again sends `"<
 | `Place::SongInfo` | Add lines to song details |
 | `Place::PlayerStatus` | Add a line below the output selector |
 | `Place::Devices` | Repeat the plugin's rows in **Playing on** without a callback |
+| `Place::Search` | Add a group of results to Search |
+
+List shelves in `shelves` instead of `places`. Each ID is unique within the plugin, is the
+translation key of the shelf's title and is what `slots.shelf` receives. A plugin that lists
+none is never asked for one. nori releases from before shelves and Search run the plugin without them.
 
 Combine device filters to narrow the match. For example,
 `DeviceFilter::ANY.name("WH-1000XM*").service(uuid).vendor(id)` requires all three conditions.
@@ -273,7 +279,7 @@ original input.
 | `preparation` | `Preparation` | `begin`, `feed`, `finish` |
 | `automix` | `Automix` | `begin-analysis`, `feed-analysis`, `finish-analysis`, `refine`, `plan` |
 | `deciders` | `Deciders` | One call for each decider below |
-| `slots` | `Slots` | `artwork`, `artwork-failed`, `menu`, `song-info`, `player-status` |
+| `slots` | `Slots` | `artwork`, `artwork-failed`, `menu`, `shelf`, `song-info`, `search`, `player-status` |
 | `device-control` | `DeviceControl` | `handles`, `state`, `set-noise`, `gone` |
 | `lyrics` | `Lyrics` | `lookup` |
 | `scrobbler` | `Scrobbler` | `now-playing`, `scrobble` |
@@ -281,7 +287,28 @@ original input.
 | `account` | `Account` | `id` |
 | `onboard-eq` | `OnboardEq` | `read`, `rounded`, `write`, `store` |
 
-`slots` also declares `shelf`, `page` and `search`. nori does not call them.
+`slots` also declares `page`. nori does not call it.
+
+nori shows the items of `shelf` and `search` in the order given. An empty list means there is
+nothing to show. A call that traps counts as no answer. Typing on gives up the search before it: its
+requests fail with `refused`, so return as soon as one does.
+
+nori reads only the kind and `id` of each item from `shelf` and `search`. It shows its own record of
+the item and drops any that is not in the open profile's offline index or cached playlists, so return
+the IDs the user's server uses. Provider tracks (`ext-`) are dropped too. In a group, the first member
+that has the ID supplies the item.
+
+| | `shelf` | `search` |
+|---|---|---|
+| Items shown | The first 50 found in the library, among the first 200 different ones | The same |
+| Time limit | 15 seconds for all shelves on Home together | 10 seconds for all plugins |
+| No answer | The last shelf stays | The last group for the same query stays |
+| Asked | When Home opens, at most every two minutes. Sooner after a pull to refresh, a failed call, an answer with nothing from the library, or a change to one of the plugin's rows | When typing pauses |
+
+nori calls one plugin's shelves one after another, so a slow one uses up the time of the next.
+It keeps the shelves between starts and shows them before asking again. A device without a network
+shows the last shelves and calls no `shelf`. Neither export is called in offline mode or for a jam
+guest. With the `Subsonic` permission, neither is called on a profile without a Subsonic server.
 
 `account.id` names the provider's signed-in account. Its value is the same on every device and does not
 change while the account lives, such as the service's user id. It is never a display name or a handle.
@@ -473,6 +500,9 @@ the permission label in the Android installer.
 | `LibraryWrite` | `star`, `add-to-playlist` | Change favorites and playlists |
 | `Subsonic` | `subsonic.call` | Use your server's API as you |
 | `Schedule` | Timers without an active session | Wake now and then, never while music plays with the screen off |
+
+In a group, `subsonic.call` from a menu action goes to the member the item in `id` came from. Any other
+call goes to the group's only member with a Subsonic server. With several it fails with `unsupported`.
 
 `session.add` rejects provider tracks unless the listener allows them in autofill.
 `session.clear` removes upcoming tracks and preserves the current track.

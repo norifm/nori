@@ -14,8 +14,11 @@ fn unguarded(dir: &Path, named: bool, found: &mut Vec<String>) {
             unguarded(&path, named, found);
             continue;
         }
+        // Test modules, in a file of their own or last in one; their callbacks stand in for the other side.
+        if path.file_name().is_some_and(|name| name == "tests.rs") {
+            continue;
+        }
         let text = fs::read_to_string(&path).expect("source");
-        // Test modules come last; their callbacks stand in for the other side.
         let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {

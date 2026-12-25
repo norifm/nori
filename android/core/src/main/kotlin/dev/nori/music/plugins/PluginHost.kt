@@ -81,9 +81,13 @@ class PluginHost(
     /** The installed plugins in their order, in the user's language; empty until [refresh]. */
     val cards: StateFlow<List<PluginCard>> = _cards
 
-    private val _homeVersion = MutableStateFlow(0)
-    /** A provider choice changed which feed belongs on Home. */
-    val homeVersion: StateFlow<Int> = _homeVersion
+    private val _homeVersion = MutableStateFlow(0uL)
+    /** What plugins put on Home, as the core counts its changes (`Plugins::home_rev`): Home is built again as it moves. */
+    val homeVersion: StateFlow<ULong> = _homeVersion
+
+    private val _systemLocale = MutableStateFlow(dev.nori.music.AppLanguage.systemTag(context.resources.configuration))
+    /** The phone's language, as the core words plugins' titles on Home and in Search for it. */
+    val systemLocale: StateFlow<String> = _systemLocale
 
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     /** The kinds of profile that can be added (the core's `Kinds::providers`), in the order offered. */
@@ -281,7 +285,12 @@ class PluginHost(
 
     /** nori's own kinds and the enabled plugins' providers, for every core and the add form. Opens the plugins: never on the main thread. */
     val kinds: Kinds get() = lazyKinds.value
-    private val lazyKinds = lazy { Kinds.withPlugins(plugins).also { it.setDeviceMusic(dev.nori.music.data.MediaLibrary(context)) } }
+    private val lazyKinds = lazy {
+        Kinds.withPlugins(plugins).also {
+            it.setDeviceMusic(dev.nori.music.data.MediaLibrary(context))
+            it.setSystemLocale(_systemLocale.value)
+        }
+    }
     private val builtin by lazy { Kinds.builtin() }
 
     /**
@@ -292,12 +301,20 @@ class PluginHost(
     fun rulesOf(profile: dev.nori.music.ffi.settings.SavedServer, guest: Boolean): dev.nori.music.ffi.library.ProfileRules =
         (if (lazyKinds.isInitialized()) kinds else builtin).rulesOf(profile, guest)
 
+    /** The phone's language changed: the core has it before [systemLocale] says so. */
+    suspend fun systemLocaleChanged() = withContext(Dispatchers.IO) {
+        val tag = dev.nori.music.AppLanguage.systemTag(context.resources.configuration)
+        kinds.setSystemLocale(tag)
+        _systemLocale.value = tag
+    }
+
     /** Plugin [id]'s word [key] with [args] in its `{0}`, `{1}`. */
     private fun said(id: String, key: String, args: List<String>): String =
         args.foldIndexed(plugins.word(id, key, lang) ?: key) { i, line, a -> line.replace("{$i}", a) }
 
     /** Reads the cards and the kinds again. */
     suspend fun refresh() = withContext(Dispatchers.IO) {
+        _homeVersion.value = plugins.homeRev()
         _cards.value = plugins.cards(lang)
         _repos.value = plugins.repos()
         _providers.value = kinds.providers()
@@ -364,14 +381,15 @@ class PluginHost(
 
     /** Sets row [row] of plugin [id]; the card takes the value without reading every card again. */
     suspend fun set(id: String, row: String, value: Value) = withContext(Dispatchers.IO) {
-        if (plugins.set(id, row, value)) _homeVersion.update { it + 1 }
+        plugins.set(id, row, value)
+        _homeVersion.value = plugins.homeRev()
         lay(id, row, value)
     }
 
     /** Switches option [at] of the flags row [row] of plugin [id]; the card takes the value the core stored. */
     suspend fun switchFlag(id: String, row: String, at: UInt) = withContext(Dispatchers.IO) {
         plugins.switchFlag(id, row, at)?.let { lay(id, row, it) }
-        Unit
+        _homeVersion.value = plugins.homeRev()
     }
 
     private fun lay(id: String, row: String, value: Value) {

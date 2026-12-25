@@ -5,6 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
+use nori_model::companions::Companions;
 use nori_net::transport::{Exchange, HttpHeader, HttpMethod, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::testing::{fixture, FIXTURE, SECOND};
 use nori_plugins::{LastExit, Looked, Plugins, Refusal, SafeStart, Side, Stopped, Value};
@@ -971,6 +972,93 @@ fn slots_ask_the_plugins_that_fill_them() {
     assert_eq!(plugins.device_cards("en".into()).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec![ID]);
 }
 
+/// The ids of what a slot gave, in its order; None as it gave it.
+fn ids(found: nori_model::companions::Named) -> Option<Vec<String>> {
+    Some(found?.into_iter().map(|(_, id)| id).collect())
+}
+
+#[test]
+fn shelves_and_search_come_from_the_plugins_that_declare_them() {
+    use nori_model::companions::{SearchEntry, ShelfEntry};
+    let dir = nori_testdir::TempDir::new("plugins-shelves");
+    let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+    plugins.install(&fixture("companion")).unwrap();
+    plugins.install(&fixture("second")).unwrap();
+    let shelf = |id: &str, title: &str| ShelfEntry { plugin: ID.into(), id: id.into(), title: title.into(), subsonic: true };
+    assert_eq!(plugins.shelf_entries("en"), [shelf("fresh", "Fresh picks"), shelf("empty", "empty"), shelf("broken", "broken")], "a shelf without a title is its id");
+    assert_eq!(plugins.search_entries("en"), [SearchEntry { plugin: ID.into(), name: "Test".into(), subsonic: true }]);
+
+    let shelf = |plugin: &str, id: &str| ids(nori_tasks::block_on(plugins.shelf(plugin, id)));
+    let search = |plugin: &str, query: &str| ids(nori_tasks::block_on(plugins.search(plugin, query)));
+    let said = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(shelf(ID, "fresh"), said(&["al", "test-one", "pl", "ar", "test-two"]), "in the plugin's order");
+    assert_eq!(search(ID, "blue"), said(&["test-blue b", "test-blue a"]));
+    assert_eq!((shelf(ID, "empty"), search(ID, "none")), (said(&[]), said(&[])), "nothing is an answer");
+    assert_eq!((shelf(ID, "broken"), search(ID, "trap")), (None, None), "a failed call is none");
+    assert_eq!(shelf(ID, "empty"), said(&[]), "and the next goes on");
+    assert_eq!((shelf(ID, "undeclared"), shelf(SECOND, "fresh"), search(SECOND, "blue"), shelf("fm.nori.gone", "fresh")), (None, None, None, None));
+
+    plugins.turn(ID.into(), false);
+    assert!(plugins.shelf_entries("en").is_empty() && plugins.search_entries("en").is_empty());
+    assert_eq!((shelf(ID, "fresh"), search(ID, "blue")), (None, None), "off, it fills nothing");
+}
+
+/// A client builds Home again when the plugins with shelves change, and only then.
+#[test]
+fn home_moves_with_the_plugins_that_put_shelves_on_it() {
+    let dir = nori_testdir::TempDir::new("plugins-home-moves");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    let seen = Cell::new(plugins.home_rev());
+    let moved = || seen.replace(plugins.home_rev()) != plugins.home_rev();
+    let (companion, other, plain) = (fixture("companion"), fixture("companion,second"), fixture("second"));
+
+    plugins.install(&plain).unwrap();
+    plugins.turn(SECOND.into(), false);
+    plugins.turn(SECOND.into(), true);
+    assert!(!plugins.set(SECOND.into(), "gain".into(), Value::Level(1.0)));
+    assert!(!moved(), "one with no shelves");
+
+    plugins.install(&companion).unwrap();
+    assert!(moved(), "installed");
+    plugins.install(&companion).unwrap();
+    assert!(moved(), "updated");
+    plugins.place(ID.into(), 0);
+    assert!(!moved(), "the only one with shelves, wherever it is");
+    plugins.turn(ID.into(), true);
+    assert!(!moved(), "on already");
+
+    assert!(!plugins.set(ID.into(), "gain".into(), Value::Level(0.5)), "its default");
+    assert!(!moved());
+    assert!(plugins.set(ID.into(), "gain".into(), Value::Level(1.0)));
+    assert!(moved(), "a row set");
+    assert!(!plugins.set(ID.into(), "gain".into(), Value::Level(1.0)), "the same again");
+    assert!(!moved());
+
+    plugins.install(&other).unwrap();
+    assert!(moved(), "the other's update has shelves");
+    plugins.place(ID.into(), 1);
+    assert!(moved(), "reordered");
+    assert_eq!(plugins.shelf_entries("en")[0].plugin, SECOND);
+
+    *session.all_off.lock().unwrap() = true;
+    plugins.switched();
+    assert!(moved(), "every plugin off");
+    plugins.turn(ID.into(), false);
+    assert!(!moved() && !plugins.set(ID.into(), "gain".into(), Value::Level(2.0)), "none runs");
+    *session.all_off.lock().unwrap() = false;
+    plugins.switched();
+    assert!(moved(), "and on again");
+    plugins.turn(ID.into(), true);
+    assert!(moved(), "turned on");
+    plugins.turn(ID.into(), false);
+    assert!(moved(), "turned off");
+    plugins.uninstall(ID.into());
+    assert!(!moved(), "removed while off");
+    plugins.uninstall(SECOND.into());
+    assert!(moved(), "removed");
+}
+
 #[test]
 fn a_plugin_of_rows_alone_shows_them_on_the_devices_sheet() {
     let dir = nori_testdir::TempDir::new("plugins-devices-rows");
@@ -1399,6 +1487,29 @@ fn a_call_given_up_drops_its_requests() {
         assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "{action}: the next call goes on");
         assert_eq!(held.until(|w| w.dropped == requests).dropped, requests, "{action}: requests dropped");
     }
+}
+
+/// Each keystroke drops the search before it: its request goes, and the next is answered.
+#[test]
+fn a_search_typed_over_drops_its_request() {
+    let dir = nori_testdir::TempDir::new("plugins-search-typed-over");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("companion")).unwrap();
+    assert!(nori_tasks::block_on(plugins.search(ID, "web")).is_some(), "started over the web that answers");
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let mut typed_over = Box::pin(plugins.search(ID, "web"));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(typed_over.as_mut(), &mut cx).is_pending());
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its request is on its way");
+    drop(typed_over);
+    assert_eq!(held.until(|w| w.dropped == 1).dropped, 1, "dropped with it");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let next = plugins.clone();
+    std::thread::spawn(move || tx.send(ids(nori_tasks::block_on(next.search(ID, "blue")))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(vec!["test-blue b".into(), "test-blue a".into()])), "the next is answered");
 }
 
 #[test]

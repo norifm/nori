@@ -558,6 +558,12 @@ impl Sel {
         if self.across.0 == self.at { self.across.1 } else { 0 }
     }
 
+    /// The line selected is now line `to`: the list scrolls with it, so it stays where it was on screen.
+    fn moved_to(&mut self, to: usize) {
+        self.top = (self.top + to).saturating_sub(self.at);
+        self.at = to;
+    }
+
     /// Moves the cursor one option along the selected row of `len`.
     pub fn move_across(&mut self, up: bool, len: usize) {
         let at = self.across();
@@ -1298,6 +1304,21 @@ pub enum Entry<'a> {
     Folder(&'a Artist),
 }
 
+impl Entry<'_> {
+    /// What finds a song, album, artist or playlist again in a list that changed.
+    fn key(self) -> Option<(nori_plugins::ItemKind, nori_core::ItemKey)> {
+        use nori_core::Keyed;
+        use nori_plugins::ItemKind;
+        Some(match self {
+            Entry::Song(s) => (ItemKind::Song, s.key()),
+            Entry::Album(a) => (ItemKind::Album, a.key()),
+            Entry::Artist(a) => (ItemKind::Artist, a.key()),
+            Entry::Playlist(p) => (ItemKind::Playlist, p.key()),
+            _ => return None,
+        })
+    }
+}
+
 /// A shelf of the All page as this client lists it: the section its heading opens, and its first entries
 /// ([`HOME_ENTRIES`], as Home lists its shelves).
 #[derive(Debug, Clone)]
@@ -1344,7 +1365,8 @@ pub fn section_view(section: LibrarySection) -> Option<View> {
     }
 }
 
-/// One of Home's shelves: its title, its entries, and the library's row it is (none for a source's own).
+/// One of Home's shelves: its title, its entries, and the library's row it is (none for a source's own or a
+/// plugin's).
 #[derive(Debug, Clone)]
 pub struct Shelf {
     pub title: String,
@@ -1369,6 +1391,8 @@ pub struct Home {
     pub offer: Offered,
     /// Selection over [`Home::lines`].
     pub sel: Sel,
+    /// What plugins put on Home as it was last read (`Plugins::home_rev`).
+    pub rev: u64,
 }
 
 /// How many of a shelf's entries Home lists; its heading opens all of them.
@@ -1466,6 +1490,38 @@ impl Home {
             HomeLine::Entry(ShelfAt::Row(i), n) => self.rows().get(i)?.as_ref()?.items.get(n).cloned(),
             _ => None,
         }
+    }
+
+    /// Takes the shelves read. A plugin's comes seconds after the others and between them, so past the first
+    /// line the selection stays on its shelf and entry.
+    fn show(&mut self, shelves: Vec<Option<Shelf>>) {
+        let was = self.sel.at;
+        let on = match self.line().filter(|_| was > 0) {
+            Some(HomeLine::Shelf(ShelfAt::Row(i))) => Some((i, None)),
+            Some(HomeLine::Entry(ShelfAt::Row(i), n)) => Some((i, Some(n))),
+            _ => None,
+        };
+        let on = on.and_then(|(i, n)| {
+            let s = self.rows().get(i)?.as_ref()?;
+            Some((s.row, s.title.clone(), n, n.and_then(|n| s.items.get(n)?.entry().key())))
+        });
+        self.shelves = Load::Ready(shelves);
+        let to = on.and_then(|(row, title, n, key)| {
+            let i = self.rows().iter().position(|s| s.as_ref().is_some_and(|s| s.row == row && s.title == title))?;
+            let line = match n {
+                None => HomeLine::Shelf(ShelfAt::Row(i)),
+                Some(n) => {
+                    let items = &self.rows()[i].as_ref()?.items;
+                    let same = items.iter().take(HOME_ENTRIES).position(|item| key.is_some() && item.entry().key() == key);
+                    HomeLine::Entry(ShelfAt::Row(i), same.unwrap_or(n))
+                }
+            };
+            self.lines().iter().position(|l| *l == line)
+        });
+        if let Some(to) = to {
+            self.sel.moved_to(to);
+        }
+        self.settle(true);
     }
 
     /// Moves the selection off a gap in direction `down`.
@@ -1612,6 +1668,8 @@ pub struct SearchBrowse {
 /// A search result row: a section's title (with its count) or an item.
 pub enum SearchRow<'a> {
     Title(SearchTitle, usize),
+    /// The heading of what a plugin found, in the plugin's words, with its count.
+    Group(&'a nori_core::search::SearchGroup, usize),
     Song(&'a Song),
     Album(&'a Album),
     Artist(&'a Artist),
@@ -1624,6 +1682,22 @@ pub enum SearchRow<'a> {
     Decade(&'a nori_core::browse::Decade),
     /// The server's next page of the kind picked, on its way.
     LoadingMore,
+}
+
+impl SearchRow<'_> {
+    fn heading(&self) -> bool {
+        matches!(self, SearchRow::Title(..) | SearchRow::Group(..))
+    }
+
+    fn key(&self) -> Option<(nori_plugins::ItemKind, nori_core::ItemKey)> {
+        match self {
+            SearchRow::Song(s) => Entry::Song(s).key(),
+            SearchRow::Album(a) => Entry::Album(a).key(),
+            SearchRow::Artist(a) => Entry::Artist(a).key(),
+            SearchRow::Playlist(p) => Entry::Playlist(p).key(),
+            _ => None,
+        }
+    }
 }
 
 /// A section of the search's results (the top result, or a kind's), or of what an empty search offers.
@@ -1648,7 +1722,8 @@ impl Search {
     }
 
     /// The results as one list, as the core laid them out: on All the top result, then the songs beside
-    /// it and a row of each other kind, each under its title; with a kind picked, all of that kind.
+    /// it and a row of each other kind, each under its title; with a kind picked, all of that kind. Below
+    /// them what each plugin found, whatever became of the server's answer.
     /// Before anything is typed: the recent searches, the biggest genres and a way to all of them, the
     /// decades.
     pub fn rows(&self) -> Vec<SearchRow<'_>> {
@@ -1672,28 +1747,66 @@ impl Search {
             return out;
         }
         let Some(v) = self.view.as_ref() else { return out };
-        let Some(r) = v.answer.result() else { return out };
-        let item = |kind: SearchKind, at: u32| {
-            let at = at as usize;
-            match kind {
-                SearchKind::Songs => SearchRow::Song(&r.songs[at]),
-                SearchKind::Albums => SearchRow::Album(&r.albums[at]),
-                SearchKind::Artists => SearchRow::Artist(&r.artists[at]),
-                SearchKind::Playlists => SearchRow::Playlist(&r.playlists[at]),
+        if let Some(r) = v.answer.result() {
+            let item = |kind: SearchKind, at: u32| {
+                let at = at as usize;
+                match kind {
+                    SearchKind::Songs => SearchRow::Song(&r.songs[at]),
+                    SearchKind::Albums => SearchRow::Album(&r.albums[at]),
+                    SearchKind::Artists => SearchRow::Artist(&r.artists[at]),
+                    SearchKind::Playlists => SearchRow::Playlist(&r.playlists[at]),
+                }
+            };
+            if let Some(t) = v.layout.top {
+                out.push(SearchRow::Title(SearchTitle::Top, 1));
+                out.push(item(t.kind, t.at));
             }
-        };
-        if let Some(t) = v.layout.top {
-            out.push(SearchRow::Title(SearchTitle::Top, 1));
-            out.push(item(t.kind, t.at));
+            for s in &v.layout.sections {
+                out.push(SearchRow::Title(SearchTitle::Kind(s.kind), s.items.len()));
+                out.extend(s.items.iter().map(|&at| item(s.kind, at)));
+            }
+            if v.kind.is_some() && v.loading_more == v.kind {
+                out.push(SearchRow::LoadingMore);
+            }
         }
-        for s in &v.layout.sections {
-            out.push(SearchRow::Title(SearchTitle::Kind(s.kind), s.items.len()));
-            out.extend(s.items.iter().map(|&at| item(s.kind, at)));
-        }
-        if v.kind.is_some() && v.loading_more == v.kind {
-            out.push(SearchRow::LoadingMore);
+        for g in &v.groups {
+            let (r, title) = (&g.result, out.len());
+            out.extend(r.songs.iter().map(SearchRow::Song));
+            out.extend(r.albums.iter().map(SearchRow::Album));
+            out.extend(r.artists.iter().map(SearchRow::Artist));
+            out.extend(r.playlists.iter().map(SearchRow::Playlist));
+            out.insert(title, SearchRow::Group(g, out.len() - title));
         }
         out
+    }
+
+    /// Takes the view the core gives. Results may still come above a plugin's group, so a selection moved
+    /// into one stays on its item; the first row stays the first, for the best answer.
+    pub(crate) fn show(&mut self, view: SearchView) {
+        let on = self.group_item();
+        self.view = Some(view);
+        if let Some(to) = on.and_then(|on| {
+            let rows = self.rows();
+            let title = rows.iter().position(|r| matches!(r, SearchRow::Group(g, _) if g.plugin == on.0))?;
+            let own = rows[title + 1..].iter().take_while(|r| !r.heading()).position(|r| r.key().as_ref() == Some(&on.1))?;
+            Some(title + 1 + own)
+        }) {
+            self.sel.moved_to(to);
+        }
+        self.settle(true);
+    }
+
+    /// The plugin's item selected, by its plugin and its key; None on the first row that can be.
+    fn group_item(&self) -> Option<(String, (nori_plugins::ItemKind, nori_core::ItemKey))> {
+        self.view.as_ref().filter(|v| !v.groups.is_empty())?;
+        let rows = self.rows();
+        let above = rows.get(..self.sel.at)?;
+        above.iter().find(|r| !r.heading() && !self.dimmed(r))?;
+        let plugin = above.iter().rev().find_map(|r| match r {
+            SearchRow::Group(g, _) => Some(g.plugin.clone()),
+            _ => None,
+        })?;
+        Some((plugin, rows.get(self.sel.at)?.key()?))
     }
 
     /// The kind chip `by` chips on from the one lit (All first), clamped at the ends; None when there is
@@ -1707,18 +1820,20 @@ impl Search {
     }
 
     /// The kind picked whose next page to ask for: the selection is within a screen of its end, as the
-    /// Library's lists page, and the server has more of it.
+    /// Library's lists page, and the server has more of it. The plugins' groups below it have no pages.
     pub fn more_due(&self) -> Option<nori_core::search::SearchKind> {
         const AHEAD: usize = 30;
         let v = self.view.as_ref()?;
         let kind = v.kind.filter(|k| v.more_to_load.contains(k) && v.loading_more.is_none())?;
-        (self.sel.at + AHEAD >= self.rows().len()).then_some(kind)
+        let rows = self.rows();
+        let end = rows.iter().position(|r| matches!(r, SearchRow::Group(..))).unwrap_or(rows.len());
+        (self.sel.at < end && self.sel.at + AHEAD >= end).then_some(kind)
     }
 
     /// Skip headings and grayed results, including a whole section of them at either end.
     pub(crate) fn settle(&mut self, down: bool) {
         let rows = self.rows();
-        let selectable = |&i: &usize| rows.get(i).is_some_and(|row| !matches!(row, SearchRow::Title(..) | SearchRow::LoadingMore) && !self.dimmed(row));
+        let selectable = |&i: &usize| rows.get(i).is_some_and(|row| !row.heading() && !matches!(row, SearchRow::LoadingMore) && !self.dimmed(row));
         let at = self.sel.at.min(rows.len().saturating_sub(1));
         let before = || (0..=at).rev().find(selectable);
         let after = || (at..rows.len()).find(selectable);
@@ -3879,8 +3994,7 @@ impl App {
             Msg::Lyrics(now) => self.lyrics_now(now),
             Msg::Search(v) => {
                 if v.query == self.search.text.trim() && self.search.view.as_ref().is_none_or(|shown| v.turn >= shown.turn) {
-                    self.search.view = Some(v);
-                    self.search.settle(true);
+                    self.search.show(v);
                 }
             }
             Msg::Note { text, error } => self.say(text, error),
@@ -3933,7 +4047,7 @@ impl App {
                     self.library.all = Load::Idle;
                 }
                 if let Some(view) = &self.search.view {
-                    if view.answer.result().is_some_and(|r| !r.playlists.is_empty()) {
+                    if view.answer.result().into_iter().chain(view.groups.iter().map(|g| &g.result)).any(|r| !r.playlists.is_empty()) {
                         self.cmds.push(Cmd::SearchServer(view.query.clone()));
                     }
                 }
@@ -4226,8 +4340,7 @@ impl App {
                 }
             }
             (Req::Home, Ok(Data::HomeShelves(shelves))) => {
-                self.home.shelves = Load::Ready(shelves);
-                self.home.settle(true);
+                self.home.show(shelves);
             }
             (Req::Home, Ok(Data::Mixes(tiles))) => {
                 self.home.mixes = tiles;
@@ -6454,6 +6567,15 @@ impl App {
         }
     }
 
+    /// What plugins put on Home changed: Home is read again, at once where it is in view, else when it next is.
+    pub(crate) fn home_moved(&mut self) {
+        if self.view == View::Home && self.pages.is_empty() && !self.full {
+            return self.read_list(View::Home);
+        }
+        self.home.shelves = Load::Idle;
+        self.library.refresh_on_return |= self.view == View::Home || self.device_under.as_ref().is_some_and(|u| u.0 == View::Home);
+    }
+
     /// Whether what is in view could not be read.
     fn failing(&self) -> bool {
         if let Some(p) = self.pages.last() {
@@ -6765,7 +6887,7 @@ impl App {
                 SearchRow::Artist(a) => Some(Item::Artist((*a).clone())),
                 SearchRow::Playlist(p) => Some(Item::Playlist((*p).clone())),
                 SearchRow::Genre(g) => Some(Item::Genre((*g).clone())),
-                SearchRow::Title(..) | SearchRow::Recent(_) | SearchRow::AllGenres | SearchRow::Decade(_) | SearchRow::LoadingMore => None,
+                SearchRow::Title(..) | SearchRow::Group(..) | SearchRow::Recent(_) | SearchRow::AllGenres | SearchRow::Decade(_) | SearchRow::LoadingMore => None,
             },
             View::Downloads => {
                 let rows = self.downloads.ready()?.rows();
