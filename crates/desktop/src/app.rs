@@ -2323,7 +2323,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
-/// What stands over the page while it shows: an open dialog's pane, the downloads' card.
+/// What stands over the page while it shows: an open dialog's pane, the downloads' card, a hint, the standing
+/// note, a swipe's arrow.
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
@@ -2332,6 +2333,8 @@ fn over_page(ui: &AppWindow) -> Vec<Raised> {
         (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work())),
         // A pill's hint lies beside it, where the page fades under the pill.
         over.get_hint_shown().then(|| raised(over.get_hint())),
+        (!ui.get_standing_note().is_empty()).then(|| raised(over.get_standing())),
+        (ui.get_history_pull() != 0.0 && !ui.get_history_accepted()).then(|| raised(over.get_arrow())),
     ]
     .into_iter()
     .flatten()
@@ -9329,14 +9332,17 @@ impl App {
                     self.ui().set_loading(false);
                 }
                 if let Some(s) = &self.session {
-                    let core = s.core.clone();
+                    let (core, due) = (s.core.clone(), s.client.home_mixes_due());
                     let taste = self.root.app.settings.in_effect(|p| p.taste_model);
                     let id = nori_core::mixes::board::FAVOURITES_MIX;
                     if let nori_core::mixes::board::MixLookup::Ready { sheet } = core.mix_page(id.into()) {
                         self.data(Req::Page(PageAsk::Mix(id.into())), Ok(Data::Page(PageGot::Mix(Box::new(sheet)))));
                     }
-                    let home = Req::Home(self.home_rows.clone());
-                    self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    // Until the day's mixes are drawn, a Home that waits for them would show the last day's.
+                    if self.ui().get_picks_loaded() || !due {
+                        let home = Req::Home(self.home_rows.clone());
+                        self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    }
                 }
             }
             Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
@@ -14836,6 +14842,17 @@ pub(crate) mod tests {
         assert!(matches!(raised[..], [Raised { rect: [420.0, _, 440.0, h], radius: 24.0 }] if h > 0.0), "the dialog's pane stays sharp: {raised:?}");
         ui.set_details_open(false);
         assert_eq!(over_page(&ui), [], "a closed dialog leaves nothing sharp");
+        // Share, over the lyrics (#518).
+        ui.set_share_open(true);
+        ui.window().take_snapshot().unwrap();
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [440.0, _, 400.0, h], radius: 24.0 }] if h > 0.0), "the share sheet stays sharp: {raised:?}");
+        ui.set_share_open(false);
+        ui.set_standing_note("Offline".into());
+        ui.window().take_snapshot().unwrap();
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [_, _, w, h], radius: 16.0 }] if w > 0.0 && h > 0.0), "the standing note stays sharp: {raised:?}");
+        ui.set_standing_note("".into());
         ui.set_working(true);
         ui.global::<crate::Chrome>().set_player_x(16.);
         ui.window().take_snapshot().unwrap();
@@ -18708,6 +18725,43 @@ pub(crate) mod tests {
         v
     }
 
+    /// Home's shelves may come while the day's mixes are still drawn: "For you" keeps its place, and nothing
+    /// under it moves as its tiles come.
+    #[test]
+    fn shelves_stay_put_as_for_you_comes() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        for width in [760.0, 1280.0] {
+            let (ui, _) = home_section(width, ShelfShape::Cards, Some(8));
+            ui.set_greeting(crate::words::listen_now().into());
+            ui.set_picks_loaded(false);
+            settle_home();
+            let waiting = items(&ui, ShelfShape::Cards);
+            if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-shelves"));
+            }
+            // Fewer tiles than have room, too.
+            for count in [6, 1] {
+                ui.set_picks(ModelRc::new(VecModel::from((0..count).map(|i| Pick { id: i.to_string().into(), title: "Mix".into(), seed: slint::Color::from_rgb_u8(30, 136, 229), page: slint::Color::from_rgb_u8(20, 70, 120), ink: slint::Color::from_rgb_u8(255, 255, 255), ..Default::default() }).collect::<Vec<_>>())));
+                ui.set_picks_loaded(true);
+                settle_home();
+                assert!(!waiting.is_empty());
+                assert_eq!(items(&ui, ShelfShape::Cards), waiting, "{count} tiles at {width}");
+                if count == 6 && std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                    keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-whole"));
+                }
+            }
+            // Read again for long, the sketch of its tiles stands in.
+            ui.set_picks_loaded(false);
+            for _ in 0..3 {
+                settle_home();
+            }
+            assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SketchPlate").count() > 0);
+            assert_eq!(items(&ui, ShelfShape::Cards), waiting, "the sketch at {width}");
+        }
+    }
+
     #[test]
     fn a_library_waits_for_the_device_with_the_files() {
         use i_slint_backend_testing::ElementHandle;
@@ -20216,8 +20270,29 @@ pub(crate) mod tests {
         ui.set_scrobbler_step(1);
         ui.set_delete_open(true);
         ui.set_join_open(true);
+        ui.set_share_open(true);
+        ui.set_licence_open(true);
+        ui.set_support_monthly_open(true);
+        ui.set_support_monthly_value("5".into());
         ui.invoke_close_dialogs();
         assert!(!ui.get_dialog_open());
+    }
+
+    /// A dialog left out of `dialog-open` is blurred by the lyrics under it, and the page's keys act behind it (#518).
+    #[test]
+    fn every_dialog_counts_as_open() {
+        let slint = include_str!("../../desktop-ui/ui/app.slint");
+        let open = slint.lines().find(|l| l.contains("out property <bool> dialog-open:")).unwrap();
+        let mut seen = 0;
+        for line in slint.lines().map(str::trim) {
+            let Some((when, what)) = line.strip_prefix("if ").and_then(|l| l.rsplit_once(": ")) else { continue };
+            let what = what.rsplit(":= ").next().unwrap();
+            if !matches!(what, "Dialog {" | "SoundPicker {") { continue }
+            let flag = when.split([' ', '.']).nth(1).unwrap();
+            assert!(open.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == flag), "`dialog-open` misses {flag}");
+            seen += 1;
+        }
+        assert!(seen > 30, "found {seen}");
     }
 
     /// Add to playlist: a playlist picked takes the song, one that has it already takes nothing, and New
@@ -21695,8 +21770,16 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
             slint::platform::update_timers_and_animations();
         }
-        let popups = i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len();
-        assert_eq!(popups, 1, "the hint opens over the button");
+        {
+            let popups = i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups();
+            assert_eq!(popups.len(), 1, "the hint opens over the button");
+            let i_slint_core::window::PopupWindowLocation::ChildWindow(hint) = popups[0].location else { panic!("drawn in the window") };
+            let size = i_slint_core::item_tree::ItemRc::new_root(popups[0].component.clone()).geometry().size;
+            assert!(size.width > 40.0 && size.height >= 26.0, "about as large as the hint, which it centers: {size:?}");
+            assert!(hint.y >= at.y + 24.0, "clear of the cursor: {hint:?}");
+            assert!(hint.y >= b.absolute_position().y + b.size().height, "under the button: {hint:?}");
+            assert!((hint.x + size.width / 2.0 - at.x).abs() < 1.0 || hint.x + size.width >= 1279.0, "centered on it, or at the window's side: {hint:?}");
+        }
         ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
         slint::platform::update_timers_and_animations();
         assert_eq!(i_slint_core::window::WindowInner::from_pub(ui.window()).active_popups().len(), 0, "and closes as the pointer leaves");

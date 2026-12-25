@@ -35,7 +35,7 @@ fun NoriTheme(prefs: StoredPrefs, look: suspend (Palette, Boolean) -> Palette? =
         onPauseOrDispose {}
     }
     var worn by remember(dark, prefs.season, prefs.theme, today) { mutableStateOf<Palette?>(null) }
-    androidx.compose.runtime.LaunchedEffect(dark, prefs.season, prefs.theme, today) { worn = look(paletteOf(prefs, dark, today), dark) }
+    LaunchedEffect(dark, prefs.season, prefs.theme, today) { worn = look(paletteOf(prefs, dark, today), dark) }
     val scheme = remember(dark, prefs.season, prefs.theme, today, worn) { schemeOf(prefs, dark, today, worn) }
     val papers = remember(prefs.season, prefs.theme, dark, today) {
         Papers(paletteOf(prefs, false, today), paletteOf(prefs, true, today), dark, dev.nori.music.ffi.settings.coversTintPages(prefs.theme))

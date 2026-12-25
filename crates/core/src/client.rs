@@ -62,6 +62,9 @@ pub struct Client {
     /// The user asked for what is new ([`Client::sync_asked`]): the next automatic sync reads the servers
     /// found changed on any network.
     pub(crate) sync_asked: AtomicBool,
+    /// The user asked for what is new, or a song would not play: the next sync reads the whole library, not
+    /// only what changed.
+    pub(crate) sync_whole: AtomicBool,
     /// Plays are going to the scrobbling accounts (scrobblers.rs).
     pub(crate) scrobbling: AtomicBool,
     /// This client, for work that goes on after the call that started it ([`Client::read_soon`]).
@@ -141,7 +144,7 @@ impl Client {
 impl Client {
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn new(core: Arc<Core>, transport: Arc<dyn Transport>, covers: Arc<crate::covers::CoverNet>) -> Arc<Self> {
-        Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
+        Arc::new_cyclic(|me| Client { me: me.clone(), core, transport, covers, profile: RwLock::new(NetProfile::default()), second: AtomicBool::new(false), chosen_on: Default::default(), choosing: Default::default(), #[cfg(not(target_arch = "wasm32"))] guests_songs: Default::default(), nets: parking_lot::Mutex::new(crate::remote::own_nets), lyrics: Default::default(), prefetch: Default::default(), replaying: Default::default(), row_edits: Default::default(), dropped: Default::default(), car: Default::default(), autoeq_fetching: AtomicBool::new(false), autoeq_failed_ms: Default::default(), labs_failed_ms: Default::default(), kept_checked_ms: Default::default(), favourites_missed: Default::default(), syncing: AtomicBool::new(false), sync_wanted: AtomicBool::new(false), sync_asked: AtomicBool::new(false), sync_whole: AtomicBool::new(false), scrobbling: AtomicBool::new(false) })
     }
 
     /// Sets the profile's addresses, folder and bitrate cap.

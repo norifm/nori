@@ -32,5 +32,9 @@ A repaint region holds three rectangles. In `partial_renderer.rs`, one more join
 that grow least, whether or not it is one of them. Slint joined the new one alone, so the
 playing bars of a row and of the queue repainted all the page between them.
 
+A tooltip opened 8 px under the pointer's tip, where the cursor itself covered it. In
+`window/popup.rs`, it opens under its item, centered and clear of the cursor, or over the
+item at the window's end.
+
 When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
-Linux and macOS, and `cargo test -p nori-desktop playing_bars_step`. Remove each patch when upstream passes its tests.
+Linux and macOS, and `cargo test -p nori-desktop playing_bars_step hovering_an_icon`. Remove each patch when upstream passes its tests.

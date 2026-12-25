@@ -237,7 +237,16 @@
       );
 
       checks = forAllSystems (system: {
-        inherit (self.packages.${system}) nori-desktop nori-cli;
+        inherit (self.packages.${system}) nori-cli;
+        # The desktop package without the compiler's optimizations, which take half of its build. The sources,
+        # dependencies, sandbox and install checks are the package's own.
+        nori-desktop = self.packages.${system}.nori-desktop.overrideAttrs (old: {
+          env = (old.env or { }) // {
+            CARGO_PROFILE_RELEASE_OPT_LEVEL = "0";
+            # Slint's compiler runs during the build.
+            CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL = "2";
+          };
+        });
       });
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);

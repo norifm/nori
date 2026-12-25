@@ -10,7 +10,6 @@ import android.media.AudioManager
 import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Build
-import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.media3.common.AudioAttributes
@@ -31,6 +30,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import dalvik.annotation.optimization.CriticalNative
 import dalvik.annotation.optimization.FastNative
 import dev.nori.music.Nori
+import dev.nori.music.SafeHandler
 import dev.nori.music.caught
 import dev.nori.music.data.key
 import dev.nori.music.ffi.model.Song
@@ -254,7 +254,7 @@ class RustBody internal constructor(
  */
 @UnstableApi
 class EnginePlayer(private val context: Context, private val nori: Nori) : SimpleBasePlayer(Looper.getMainLooper()) {
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     /**
      * The engine's handle, set as the last of this is built ([init] at the end); 0 before that and once
      * released. Every door takes it as it is at the call, and the Rust side answers 0 - or a handle that is
@@ -821,35 +821,38 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         while (true) {
             val e = RustPlayerJni.event(h)
             if (e < 0) break
-            val arg = e.toInt()
-            when ((e ushr 32).toInt()) {
-                EVENT_STATE -> { onState(EngineState.of(arg)); remoteChanged = true }
-                EVENT_SONG -> { onSong(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_ERROR -> {
-                    RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
-                    nori.syncWhenDue()
+            // One that throws takes none after it along: the engine signals again only once its events are all taken.
+            dev.nori.music.surviving("an engine event failed") {
+                val arg = e.toInt()
+                when ((e ushr 32).toInt()) {
+                    EVENT_STATE -> { onState(EngineState.of(arg)); remoteChanged = true }
+                    EVENT_SONG -> { onSong(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
+                    EVENT_ERROR -> {
+                        RustPlayerJni.eventText(h).let { lastError = it; "rust player error: $it".let { t -> dev.nori.music.NoriLog.w(t); PlaybackService.observer?.error(t) } }
+                        nori.syncWhenDue()
+                    }
+                    EVENT_STOPPED -> stoppedByItself()
+                    EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
+                    EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
+                    EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
+                    // A mix was planned, became audible or ended. Update local and remote observers.
+                    EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
+                    EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
+                    EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
+                    EVENT_WAITING -> remoteChanged = true
+                    EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
+                    EVENT_FOCUS -> onFocusHold(arg)
+                    // The engine is where a jump or seek asked: the session says that place, not its own guess.
+                    EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                    // Handed on after the batch: the bridge edits and seeks this player itself.
+                    EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
+                    // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
+                    // which would only make a string to throw away.
+                    else -> {}
                 }
-                EVENT_STOPPED -> stoppedByItself()
-                EVENT_BUFFERING -> { buffering = arg != 0; remoteChanged = true }
-                EVENT_LOOPED -> { onLoop(arg, RustPlayerJni.eventJumps(h)); remoteChanged = true }
-                EVENT_TITLE -> onAnnounced(RustPlayerJni.eventText(h))
-                // A mix was planned, became audible or ended. Update local and remote observers.
-                EVENT_MIXING, EVENT_MIX_OUT -> { remoteChanged = true; PlaybackService.onMixingChanged?.invoke() }
-                EVENT_PLACED -> { discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true }
-                EVENT_FOLLOWING -> onFollowing(Followed.of(arg))
-                EVENT_WAITING -> remoteChanged = true
-                EVENT_LONG_PAUSE -> { longPause = true; outputHeld = false }
-                EVENT_FOCUS -> onFocusHold(arg)
-                // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
-                // Handed on after the batch: the bridge edits and seeks this player itself.
-                EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
-                // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
-                // which would only make a string to throw away.
-                else -> {}
             }
         }
-        follow()
+        dev.nori.music.surviving("following the engine failed", ::follow)
         invalidateState()
         if (remoteChanged) onRemoteStateChanged?.invoke()
         // In the drain, which a release cancels: never after the player was let go.

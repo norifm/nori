@@ -35,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -399,7 +398,7 @@ private fun LyricsBody(vm: PlayerViewModel, found: dev.nori.music.data.FoundLyri
     // out. Up reads back, Down reads on while read back; anything else, and Down at the line being sung, leaves.
     var keyRead by remember(lyrics) { mutableIntStateOf(0) }
     val following = remember(lyrics) { booleanArrayOf(true) }
-    val keyScope = androidx.compose.runtime.rememberCoroutineScope()
+    val keyScope = rememberCoroutineScope()
     val keyFocus = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val keyFocused by keyFocus.collectIsFocusedAsState()
     val plateInk = MaterialTheme.colorScheme.onSurface

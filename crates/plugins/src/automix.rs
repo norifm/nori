@@ -3,7 +3,7 @@
 //! asked in the plugins' order where nori decides (a plan asked for, an analysis stored), within a
 //! short budget; nori checks what they answer.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use nori_automix::mixing::{beat_times, proposed_kind, Mixing, Proposal, Proposed, Refined};
@@ -28,7 +28,7 @@ impl Plugins {
 
     /// Song `id` as the open profile knows it, or by its key alone.
     fn song(&self, id: &ItemKey) -> Song {
-        self.songs.lock().expect("not poisoned").as_ref().and_then(|f| f(id)).unwrap_or_else(|| Song::only_key(id.clone()))
+        self.songs.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|f| f(id)).unwrap_or_else(|| Song::only_key(id.clone()))
     }
 }
 

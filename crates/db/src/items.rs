@@ -178,6 +178,9 @@ item_cols! {
 /// Where album row `i` goes in a list by year: `Album::year_day` in SQL.
 pub const ALBUM_YEAR_DAY: &str = "CASE i.year WHEN i.original_release_date/10000 THEN i.original_release_date WHEN i.release_date/10000 THEN i.release_date ELSE i.year*10000 END";
 
+/// When album row `i` first came out: `Album::released_day` in SQL.
+pub const ALBUM_RELEASED_DAY: &str = "CASE WHEN i.original_release_date > 0 THEN CASE WHEN i.release_date > 0 AND i.original_release_date/10000 = i.release_date/10000 AND i.original_release_date%10000 = 0 THEN i.release_date WHEN i.release_date > 0 AND i.original_release_date/100 = i.release_date/100 AND i.original_release_date%100 = 0 THEN i.release_date ELSE i.original_release_date END WHEN i.release_date > 0 THEN i.release_date ELSE i.year*10000 END";
+
 const UNIT: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
 
@@ -425,6 +428,26 @@ pub fn has_genre_of(row: &str, param: &str) -> String {
 
 /// Row `i`'s genres, one row each as `genre_each.value`, to join: every one of `genres`, else `genre`.
 pub const EACH_GENRE: &str = "json_each(coalesce(i.genres, json_array(i.genre))) genre_each";
+
+/// The table `items i` for a query that reads every item `rows` selects. An index hands them over in the order
+/// of their ids, which is random, so past what the page cache holds nearly each one is another read of a page:
+/// 71,000 pages for 100,000 songs. Going through the table in its own order reads each page once (6,000), but
+/// those of other profiles too ([`by_table`]).
+pub fn read_through(c: &Connection, rows: &str) -> rusqlite::Result<&'static str> {
+    // The rows between the first and the last are at least as many as there are, and found without counting other
+    // profiles' (a disk read each 200 rows). Those counted are the ones the index would find.
+    let sql = format!("SELECT count(*), coalesce((SELECT max(rowid) FROM items) - (SELECT min(rowid) FROM items) + 1, 0) FROM items i WHERE {rows}");
+    let (own, all) = c.prepare_cached(&sql)?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(if by_table(own, all) { "items i NOT INDEXED" } else { "items i" })
+}
+
+/// Whether reading `all` rows of the table in its order costs less than finding `own` of them by an index, with
+/// nothing read from the disk yet. The page cache (16 MB) holds some 30,000 songs: up to that, the index reads
+/// no page twice and the table must be nearly all theirs; a larger library makes up for twice as many others.
+fn by_table(own: i64, all: i64) -> bool {
+    let most = if own < 40_000 { own + own / 2 } else { own.saturating_mul(3) };
+    own > 0 && all <= most
+}
 
 fn join_into<'a>(items: &[String], out: &'a mut String) -> RefVal<'a> {
     if items.is_empty() {
@@ -714,6 +737,30 @@ fn holds(r: &Row, cols: &[RefVal<'_>], first: usize) -> bool {
     cols.iter().enumerate().all(|(k, &val)| r.get_ref(first + k).is_ok_and(|v| val.matches(v)))
 }
 
+/// How the index's row of an item compares with a record of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Missing,
+    Other,
+    Same,
+}
+
+/// How this server's rows compare with `items`, as indexing them would find them.
+pub fn compared<T: Item>(c: &Connection, items: &[T]) -> rusqlite::Result<Vec<Kept>> {
+    let mut find = c.prepare_cached(&format!("SELECT {} FROM items WHERE server=sid() AND kind=?1 AND id=?2", T::COLUMNS.join(", ")))?;
+    let mut scratch = ColScratch::default();
+    items.iter().map(|item| {
+        let mut cols = [RefVal::Null; MAX_COLS];
+        let n = item.columns(&mut scratch, &mut cols);
+        let same = find.query_row(rusqlite::params![T::KIND, item.id()], |r| Ok(holds(r, &cols[..n], 0))).optional()?;
+        Ok(match same {
+            None => Kept::Missing,
+            Some(false) => Kept::Other,
+            Some(true) => Kept::Same,
+        })
+    }).collect()
+}
+
 /// After clearing the statement bindings, bind `cols` from parameter `first` on, then the natural keys of the sorted ones.
 fn bind_row<T: Item>(stmt: &mut Statement<'_>, first: usize, cols: &[RefVal<'_>], keys: &mut [Vec<u8>; 3]) -> rusqlite::Result<()> {
     for (k, &val) in cols.iter().enumerate() {
@@ -904,4 +951,17 @@ pub(crate) fn upsert_all<'a, T: Item + 'a>(c: &Connection, items: impl IntoItera
         rows.push(rowid);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::by_table;
+
+    #[test]
+    fn a_table_is_read_through_only_where_that_reads_less() {
+        assert!(by_table(10_000, 11_400), "alone, with its albums and artists");
+        assert!(!by_table(10_000, 34_000), "its pages fit the cache, twice as many others would not");
+        assert!(by_table(100_000, 114_000) && by_table(40_000, 120_000), "too large for the cache");
+        assert!(!by_table(40_000, 160_000) && !by_table(0, 0));
+    }
 }

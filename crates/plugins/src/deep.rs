@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 pub use nori_sink_protocol::{Button, Caps, Codec, Device, Format, Host as Frame};
@@ -105,7 +105,7 @@ impl Deep {
         std::thread::Builder::new().name("nori-sink-volume".into()).spawn(move || {
             while sends.recv().is_ok() {
                 let Some(deep) = deep.upgrade() else { return };
-                let gain = deep.volume.lock().expect("not poisoned").take();
+                let gain = deep.volume.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(gain) = gain {
                     deep.send(Frame::Volume { gain });
                 }
@@ -117,13 +117,13 @@ impl Deep {
     /// Sets the device's volume without waiting for the socket: a slider moves it from the UI's thread,
     /// and a write can wait seconds behind a burst.
     pub fn set_volume(&self, gain: f32) {
-        *self.volume.lock().expect("not poisoned") = Some(gain);
+        *self.volume.lock().unwrap_or_else(PoisonError::into_inner) = Some(gain);
         let _ = self.volume_set.send(());
     }
 
     /// Sends `frame`; false once the device is gone.
     pub fn send(&self, frame: Frame) -> bool {
-        let mut b = self.scratch.lock().expect("not poisoned");
+        let mut b = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
         b.clear();
         frame.encode(&mut b);
         self.send_raw(&b)
@@ -134,7 +134,7 @@ impl Deep {
         if self.gone() {
             return false;
         }
-        let mut out = self.out.lock().expect("not poisoned");
+        let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
         if out.write_all(frames).and_then(|_| out.flush()).is_err() {
             drop(out);
             self.lost();
@@ -151,7 +151,7 @@ impl Deep {
     pub fn lost(&self) {
         if !self.gone.swap(true, Ordering::AcqRel) {
             for to in [&self.engine, &self.controls] {
-                if let Some(h) = to.lock().expect("not poisoned").as_ref() {
+                if let Some(h) = to.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                     h(None);
                 }
             }
@@ -164,27 +164,27 @@ impl Deep {
             Device::Press(_) | Device::Volume { .. } | Device::Seek { .. } => &self.controls,
             _ => &self.engine,
         };
-        if let Some(h) = to.lock().expect("not poisoned").as_ref() {
+        if let Some(h) = to.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             h(Some(frame));
         }
     }
 
     /// What the device says of its audio goes to `hears` from now on.
     pub fn listen(&self, hears: Hears) {
-        *self.engine.lock().expect("not poisoned") = Some(hears);
+        *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = Some(hears);
     }
 
     pub(crate) fn controls(&self, hears: Hears) {
-        *self.controls.lock().expect("not poisoned") = Some(hears);
+        *self.controls.lock().unwrap_or_else(PoisonError::into_inner) = Some(hears);
     }
 
     pub(crate) fn on_burst(&self, told: Bursts) {
-        *self.bursting.lock().expect("not poisoned") = Some(told);
+        *self.bursting.lock().unwrap_or_else(PoisonError::into_inner) = Some(told);
     }
 
     /// A burst starts (true) or is all sent (false).
     pub fn bursting(&self, on: bool) {
-        if let Some(b) = self.bursting.lock().expect("not poisoned").as_ref() {
+        if let Some(b) = self.bursting.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             b(on);
         }
     }

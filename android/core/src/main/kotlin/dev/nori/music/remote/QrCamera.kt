@@ -10,11 +10,10 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
-import android.os.Handler
 import android.os.HandlerThread
-import android.os.Looper
 import android.util.Size
 import android.view.Surface
+import dev.nori.music.SafeHandler
 
 /**
  * The back camera for the pairing scanner: from [start] to [stop] it streams into a preview surface, and each
@@ -25,8 +24,8 @@ import android.view.Surface
 class QrCamera(context: Context, private val found: (String) -> Unit) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("nori-qr").apply { start() }
-    private val handler = Handler(thread.looper)
-    private val main = Handler(Looper.getMainLooper())
+    private val handler = SafeHandler(thread.looper)
+    private val main = SafeHandler()
 
     /** The camera streamed from, the back one if there is one, and its frame size nearest 1280 × 720. */
     private val chosen: Pair<String, Size>? = runCatching {

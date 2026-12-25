@@ -8,9 +8,8 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
+import dev.nori.music.SafeHandler
 import dev.nori.music.core.R
 import dev.nori.music.ffi.devices.DacStep
 import dev.nori.music.ffi.devices.dacDecide
@@ -136,7 +135,7 @@ class BitPerfect(context: Context, private val language: dev.nori.music.AppLangu
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = refresh()
     }
 
-    fun start() = audio.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
+    fun start() = audio.registerAudioDeviceCallback(devices, SafeHandler())
 
     @Synchronized fun stop() {
         audio.unregisterAudioDeviceCallback(devices)

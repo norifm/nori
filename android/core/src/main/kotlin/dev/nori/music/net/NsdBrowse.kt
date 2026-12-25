@@ -2,6 +2,7 @@ package dev.nori.music.net
 
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import dev.nori.music.SafeHandler
 
 /** A service NsdManager found and resolved: its name, every address it resolved to, port and TXT. */
 class Found(val name: String, val hosts: List<String>, val port: Int, val txt: List<Pair<String, String>>)
@@ -46,7 +47,7 @@ class NsdBrowse(private val nsd: NsdManager, private val type: String, private v
     private object Resolves {
         private val waiting = ArrayDeque<Resolve>()
         private var running: Resolve? = null
-        private val clock by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+        private val clock by lazy { SafeHandler() }
         private const val REFUSED_MOST = 5
         private const val REFUSED_RESTS_MS = 1_500L
         private const val ANSWERS_MS = 8_000L

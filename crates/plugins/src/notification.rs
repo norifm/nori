@@ -126,10 +126,10 @@ impl Plugins {
             return own();
         }
         let asked = Asked { told: self.buttons.told.load(Ordering::Relaxed), plugins: plugins.clone(), song: song.clone(), nori: nori.clone(), repeat, lang: lang.clone() };
-        if let Some((_, kept)) = self.buttons.last.lock().expect("not poisoned").as_ref().filter(|(a, _)| *a == asked) {
+        if let Some((_, kept)) = self.buttons.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().filter(|(a, _)| *a == asked) {
             return kept.clone();
         }
-        let found = self.songs.lock().expect("not poisoned").clone();
+        let found = self.songs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let now = w::Playing { song: song.as_ref().and_then(|id| found.as_ref()?(id)).as_ref().map(song_out), favorite: nori.starred, shuffle: nori.shuffling, repeat: repeat_out(repeat) };
         let handed: Vec<w::Button> = nori.buttons.iter().map(|&b| w::Button { press: w::Press::Nori(nori_out(b)), glyph: None, label: None }).collect();
         let mut decided = own();
@@ -159,7 +159,7 @@ impl Plugins {
                 break;
             }
         }
-        *self.buttons.last.lock().expect("not poisoned") = Some((asked, decided.clone()));
+        *self.buttons.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((asked, decided.clone()));
         decided
     }
 

@@ -2,7 +2,7 @@
 """Pack the published Beat This! small0 checkpoint for nori's fixed-size Rust runner.
 
 Only maintainers changing the model need PyTorch and NumPy. Normal builds use the packed
-weights in crates/player/models. See that directory's README for provenance and reproduction.
+weights in crates/beat-model. See that directory's README for provenance and reproduction.
 """
 
 import argparse

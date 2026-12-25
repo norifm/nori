@@ -26,8 +26,16 @@ const PICKER_WAIT: nori_time::Duration = nori_time::Duration::from_millis(1_500)
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// A screen read: shows the cached page, then (unless fresh) the server's if it differs. Failure is an
-    /// error only when nothing was cached.
+    /// error only when nothing was cached. While a star is on its way, the kept favourites stand: a client
+    /// that reads through here reads them again once [`Client::star_in`] is done, as Android does. The
+    /// clients on [`Client::read_each`] read only as the marks move, so theirs asks the server then.
     pub async fn read_cached(&self, read: Read, shown: Arc<dyn PageShown>) -> NetResult<()> {
+        if self.star_on_its_way(&read)? {
+            if let Some(page) = self.read_kept(read.clone())? {
+                shown.show(page);
+                return Ok(());
+            }
+        }
         self.read_each(read, |p| shown.show(p)).await
     }
 
@@ -95,20 +103,11 @@ impl Client {
 impl Client {
 
     /// Hands the cached starred songs (with session marks) to the mixes; the cached half of the read. A
-    /// group's are its members', each one's kept page merged.
+    /// group's are its members', each one's kept page merged. They count as fresh while a star is on its
+    /// way, for a client that hands them again after it ([`Client::read_cached`]).
     pub fn mix_favourites_stored(&self) -> NetResult<FavouritesHanded> {
-        let stored = match self.others_for(&Read::StarredItems).is_empty() {
-            true => self.read_stored(Read::StarredItems)?,
-            false => crate::cache_policy::Stored { page: self.read_kept(Read::StarredItems)?, digest: None, fresh: false },
-        };
-        let handed = match stored.page {
-            Some(Page::StarredPage { v }) => {
-                self.core.mix_favourites(v.songs);
-                true
-            }
-            _ => false,
-        };
-        Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
+        let handed = self.mix_favourites_kept()?;
+        Ok(FavouritesHanded { fresh: handed.fresh || handed.handed && self.star_on_its_way(&Read::StarredItems)?, ..handed })
     }
 
     /// Hands the server's starred songs to the mixes if they differ from `stored_digest`; true if so. A
@@ -202,6 +201,22 @@ impl Client {
 }
 
 impl Client {
+    /// [`Client::mix_favourites_stored`], fresh by the page's age alone.
+    pub fn mix_favourites_kept(&self) -> NetResult<FavouritesHanded> {
+        let stored = match self.others_for(&Read::StarredItems).is_empty() {
+            true => self.read_stored(Read::StarredItems)?,
+            false => crate::cache_policy::Stored { page: self.read_kept(Read::StarredItems)?, digest: None, fresh: false },
+        };
+        let handed = match stored.page {
+            Some(Page::StarredPage { v }) => {
+                self.core.mix_favourites(v.songs);
+                true
+            }
+            _ => false,
+        };
+        Ok(FavouritesHanded { handed, digest: stored.digest, fresh: stored.fresh })
+    }
+
     /// A like made here of `key`, told to the devices nearby ([`crate::remote::Remote::sync_mark`]).
     pub(crate) fn mark_synced(&self, kind: Starrable, key: crate::ItemKey) {
         let remote = self.core.remote.lock().upgrade();
@@ -217,6 +232,7 @@ impl Client {
     /// restores the previous mark and returns the error.
     pub(crate) async fn star_marked(&self, kind: Starrable, id: String, on: bool, marked: impl Fn()) -> NetResult<()> {
         let previous = self.core.stars.lock().insert(kind, id.clone(), on);
+        let on_its_way = OnItsWay::new(&self.core.starring);
         marked();
         let provider = self.core.provider();
         let nowhere = || provider.favorites_here() && !provider.keeps_favorites(kind);
@@ -237,6 +253,8 @@ impl Client {
                 sent => sent,
             }
         };
+        // What `marked` is told from here on is to be read from the source.
+        drop(on_its_way);
         if sent.is_err() {
             self.core.stars.lock().restore(kind, id.clone(), on, previous);
             marked();
@@ -442,6 +460,22 @@ impl Client {
     }
 }
 
+/// Counts a star write until it ends, also one given up halfway.
+struct OnItsWay<'a>(&'a std::sync::atomic::AtomicU32);
+
+impl<'a> OnItsWay<'a> {
+    fn new(count: &'a std::sync::atomic::AtomicU32) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for OnItsWay<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Receives each page of [`Client::read_cached`].
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
 pub trait PageShown: Send + Sync {
@@ -615,8 +649,8 @@ impl Client {
     /// those by year.
     pub(crate) fn listed_by_index(&self, read: &Read) -> NetResult<Option<Page>> {
         use crate::browse::AlbumSort;
-        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear, genre: None, .. } = read else { return Ok(None) };
-        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear, .. }) && !self.core.index_dated();
+        let Read::AlbumList { kind: AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByYear | AlbumSort::NewReleases, genre: None, .. } = read else { return Ok(None) };
+        let undated = matches!(read, Read::AlbumList { kind: AlbumSort::ByYear | AlbumSort::NewReleases, .. }) && !self.core.index_dated();
         if undated || !self.core.rules().indexed || self.core.owns_local_files() || !self.index_lists_albums() {
             return Ok(None);
         }
@@ -665,7 +699,7 @@ impl Client {
             shown();
             return Ok(());
         }
-        let stored = self.mix_favourites_stored()?;
+        let stored = self.mix_favourites_kept()?;
         let had = stored.fresh || matches!(self.core.mix_page(id), MixLookup::Ready { sheet } if stored.handed && !sheet.songs.is_empty());
         if had {
             shown();
@@ -1140,6 +1174,66 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    /// Keeping up a playlist edited here reads it once: its open page and the "Add to playlist" picker
+    /// show that answer. One that fails, or holds no playlist, lets no download go.
+    #[test]
+    fn a_kept_playlist_edited_here_is_read_once_and_loses_nothing_to_a_bad_answer() {
+        use crate::sources::{PlaylistChange, PlaylistChanged};
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let listed = r#"{"id":"p1","name":"p1","owner":"u","readonly":false,"changed":"2026-12-01T00:00:00Z"}"#;
+        wire.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{listed}]}}}}}}"#));
+        wire.route("updatePlaylist", crate::client::tests::OK);
+        // `changed` stays: only the read after the edit makes the kept page right.
+        let holds = |ids: &[&str]| {
+            let entry: Vec<String> = ids.iter().map(|s| format!(r#"{{"id":"{s}","title":"{s}","isDir":false}}"#)).collect();
+            wire.unroute("id=p1");
+            wire.route("id=p1", &format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{}"entry":[{}]}}}}}}"#, listed.replace('}', ","), entry.join(",")));
+        };
+        let page = Read::PlaylistById { id: "p1".into() };
+        let shown = || {
+            let mut last = Vec::new();
+            block(c.read_each(page.clone(), |p| last = p.songs().into_iter().map(|s| s.id).collect())).unwrap();
+            last
+        };
+        let read = || wire.asked().iter().filter(|u| u.contains("getPlaylist?") || u.contains("getPlaylist.view?")).count();
+        holds(&["one", "two"]);
+        assert_eq!(shown(), ["one", "two"]);
+        let songs = ["one", "two"].map(|id| Song { id: id.into(), title: id.into(), ..Default::default() });
+        c.core.download_playlist("p1".into(), songs.to_vec()).unwrap();
+
+        let playlist = crate::Playlist { id: "p1".into(), name: "p1".into(), owner: Some("u".into()), ..Default::default() };
+        let before = read();
+        assert_eq!(before, 1);
+        holds(&["one", "two", "three"]);
+        let add = PlaylistChange::Add { songs: vec![Song::only_id("three".into())] };
+        let PlaylistChanged::Done { kept } = block(c.clone().playlist_change(playlist, add)).unwrap() else { panic!("refused") };
+        assert_eq!((kept.queued.fresh, kept.gone), (vec![ItemKey::own("three")], vec![]));
+        assert_eq!(shown(), ["one", "two", "three"]);
+        let choices = block(c.clone().playlist_choices(vec![Song::only_id("three".into())])).unwrap();
+        assert_eq!(choices.iter().map(|p| p.holds).collect::<Vec<_>>(), [1], "the picker knows it is there");
+        assert_eq!(read() - before, 1, "for the downloads, the page and the picker");
+
+        let written = Write::AddToPlaylist { id: "p1".into(), song_ids: vec!["four".into()] };
+        for bad in [r#"{"subsonic-response":{"status":"ok"}}"#, r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"gone"}}}"#] {
+            wire.unroute("id=p1");
+            wire.answer(bad);
+            assert!(block(c.kept_playlist_written(written.clone())).is_err(), "{bad}");
+        }
+        holds(&["one"]);
+        assert_eq!(shown(), ["one"], "a fresh copy stands by");
+        wire.unroute("id=p1");
+        wire.fail(FailureKind::Connect);
+        assert!(block(c.kept_playlist_written(written)).is_err(), "never from the copy");
+        let held: i64 = c.core.db.lock().query_row("SELECT count(*) FROM kept_songs WHERE playlist='p1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(held, 3);
+
+        // A source that has nothing for the playlist says nothing of its songs.
+        let c = crate::providers::fake::source(String::new(), "fake");
+        c.core.download_playlist("f-gone".into(), songs.to_vec()).unwrap();
+        assert!(block(c.kept_playlist_written(Write::RemoveFromPlaylist { id: "f-gone".into(), index: 0 })).is_err());
+    }
+
     /// The seal the core answers for the song each time its marks move; None where the marks were not
     /// free to read then.
     struct Marks(parking_lot::Mutex<Vec<Option<bool>>>, Arc<crate::Core>);
@@ -1293,8 +1387,34 @@ pub(crate) mod tests {
         let newer = rain.replace("10:00", "12:00");
         fake.answer(&list(&format!("{road},{newer}")));
         fake.answer(&songs("3", &["s2"]).replace("10:00", "12:00"));
-        assert_eq!(seen(&c), [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)]);
+        let choices = [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)];
+        assert_eq!(seen(&c), choices);
         assert_eq!(fake.asked().len(), asked + 4);
+
+        // A heart changes no playlist's songs. Rain is said to be the account's own to edit, so its `changed`
+        // tells whether they are the same; Road's server doesn't say, and may fill it by rules.
+        fake.route("getPlaylists", &list(&format!("{road},{newer}")));
+        fake.route("id=1", &songs("1", &["s1", "s2"]));
+        fake.route("id=3", &songs("3", &["s2"]).replace("10:00", "12:00"));
+        fake.route("star", crate::client::tests::OK);
+        fake.route("updatePlaylist", crate::client::tests::OK);
+        let read = |id: &str| fake.asked().iter().filter(|u| u.contains("getPlaylist") && u.contains(&format!("id={id}"))).count();
+        let heart = || block(c.write(Write::Star { kind: Starrable::Song, id: "s1".into(), on: true })).unwrap();
+        let (road_read, rain_read) = (read("1"), read("3"));
+        heart();
+        assert!(!c.read_stored(Read::PlaylistById { id: "3".into() }).unwrap().fresh, "opened, it is asked for its hearts");
+        assert_eq!(seen(&c), choices);
+        assert_eq!((read("1") - road_read, read("3") - rain_read), (1, 0), "after a heart");
+        c.core.db.lock().execute("UPDATE cache SET ts=ts-?1 WHERE ts > 0", [25 * 3_600_000]).unwrap();
+        assert_eq!(seen(&c), choices);
+        assert_eq!((read("1") - road_read, read("3") - rain_read), (2, 0), "a day later");
+        // An edit made here is read again even where `changed` stayed, whatever is hearted before that.
+        block(c.write(Write::AddToPlaylist { id: "3".into(), song_ids: vec!["s1".into()] })).unwrap();
+        heart();
+        fake.unroute("id=3");
+        fake.route("id=3", &songs("3", &["s1", "s2"]).replace("10:00", "12:00"));
+        assert_eq!(seen(&c).into_iter().find(|p| p.0 == "Rain").unwrap().2, 2);
+        assert_eq!(read("3") - rain_read, 1, "after an edit and a heart");
     }
 
     #[test]

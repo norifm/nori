@@ -11,7 +11,7 @@ use nori_model::model::Song;
 use nori_model::{ItemKey, Keyed};
 use rusqlite::{types::Value, Connection};
 
-use super::{affinity, artist_key, instant, pool, spread, text, Order, Rng};
+use super::{affinity, artist_key, instant, pool, spread, text, Among, Order, Rng};
 use crate::browse::DAY_MS;
 
 /// A seed's own artist weighs as much as the artist most similar to it.
@@ -322,7 +322,7 @@ fn take_first(list: &mut Vec<Song>, fits: impl Fn(&Song) -> bool) -> Option<Song
 /// Artist `id`'s songs in the index in the order a draw takes them: the better liked and the longer
 /// unheard the sooner, never one excluded from mixes, only those that `may`.
 fn artist_songs(c: &Connection, id: &str, may: &dyn Fn(&Song) -> bool, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
-    let cands = pool(c, false, "i.artist_id=?1", vec![text(id)], Order::Shuffled(rng.next_u64()), ARTIST_POOL, now_ms)?;
+    let cands = pool(c, Among::Found, "i.artist_id=?1", vec![text(id)], Order::Shuffled(rng.next_u64()), ARTIST_POOL, now_ms)?;
     let mut keyed: Vec<(f64, Song)> = cands
         .into_iter()
         .filter(|c| may(&c.song))
