@@ -412,8 +412,9 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         future.addListener({
             val c = runCatching { future.get() }.getOrNull()
             if (link !== connecting) {
-                // Disconnected meanwhile: what was asked of it is done, and it is let go.
-                c?.let { turns.finish(); connecting.pending.forEach { p -> p.action(it) }; connecting.pending.clear(); it.release() }
+                // Disconnected meanwhile: what was asked of it is done, and it is let go. What waits for a newer
+                // controller's list waits on.
+                c?.let { if (link !is Link.Connected) turns.finish(); connecting.pending.forEach { p -> p.action(it) }; connecting.pending.clear(); it.release() }
                 return@addListener
             }
             if (c == null) {
