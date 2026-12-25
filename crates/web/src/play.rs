@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 
+use nori_core::automix::beats::{Cut, MixEnd};
 use nori_core::look::clock_on;
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::pages::HeroPress;
@@ -155,6 +156,19 @@ impl Js {
     fn say(&self, v: &Value) {
         let _ = self.0.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
     }
+
+    /// Hands the ends of song `id` to the page's worker for the rhythm model, `{ key, intro, from, rate, x }` each.
+    fn hand_ends(&self, id: &nori_core::ItemKey, ends: Vec<Cut>) {
+        for cut in ends {
+            let end = js_sys::Object::new();
+            let x = js_sys::Float32Array::from(&cut.x[..]);
+            let fields: [(&str, JsValue); 5] = [("key", id.text().as_ref().into()), ("intro", (cut.end == MixEnd::Intro).into()), ("from", (cut.from_ms as f64).into()), ("rate", cut.rate.into()), ("x", x.into())];
+            for (name, value) in fields {
+                let _ = js_sys::Reflect::set(&end, &name.into(), &value);
+            }
+            let _ = self.0.call1(&JsValue::NULL, &end);
+        }
+    }
 }
 
 /// The player's songs are streamed into their loaders.
@@ -252,6 +266,8 @@ impl DisplayedQueue {
 pub struct Live {
     tell: Js,
     wake: Js,
+    /// Given each song's ends for the rhythm model ([`Js::hand_ends`]).
+    hear: Js,
     card: Arc<Mutex<Card>>,
     /// What the session said since the last turn.
     said: Arc<Mutex<Vec<Said>>>,
@@ -263,8 +279,8 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn new(tell: js_sys::Function, wake: js_sys::Function) -> Live {
-        Live { tell: Js(OneThread(tell)), wake: Js(OneThread(wake)), card: Arc::new(Mutex::new(Card { rate: 48_000, ..Card::default() })), said: Arc::default(), open: RefCell::default(), hidden: Cell::default(), lyrics: RefCell::default() }
+    pub fn new(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function) -> Live {
+        Live { tell: Js(OneThread(tell)), wake: Js(OneThread(wake)), hear: Js(OneThread(hear)), card: Arc::new(Mutex::new(Card { rate: 48_000, ..Card::default() })), said: Arc::default(), open: RefCell::default(), hidden: Cell::default(), lyrics: RefCell::default() }
     }
 }
 
@@ -320,6 +336,8 @@ impl Nori {
         nori_player::decode::lend(crate::later::beside);
         let wake = live.wake.clone();
         let (host, driven) = Session::open_driven(open, move || wake.call()).map_err(|e| crate::unopened(&profile, e.unopened(), e))?;
+        let hear = live.hear.clone();
+        driven.read_ends_by(Box::new(move |id, ends| hear.hand_ends(id, ends)));
         host.check();
         if live.hidden.get() {
             host.in_sight(false);
@@ -805,7 +823,7 @@ impl Nori {
                 "system": h.playback().shown_to_system(),
                 "asks": h.rules().asks,
                 "underruns": status.as_ref().map_or(0, |s| s.underruns),
-                "transition": status.as_ref().and_then(|s| s.id.as_ref()).and_then(|id| h.core.session.planner.transition_note(id)).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
+                "transition": status.as_ref().and_then(|s| core.session.transition_notes(s.index, s.id.as_ref()?, false).0).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
             });
             report["queue"] = match (held, queue.since) {
                 (Some(held), Some(since)) if held >= since => Value::Null,
@@ -827,6 +845,37 @@ impl Nori {
         match next {
             Some(Some(ms)) => ms as f64,
             _ => -1.0,
+        }
+    }
+
+    /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON, empty where it broke on it.
+    pub fn end_read(&self, key: &str, intro: bool, read: &str) {
+        let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
+        let Ok(read) = read else { return };
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            o.driven.borrow().end_read(&nori_core::ItemKey::from_text(key), if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
+        }
+    }
+
+    /// Whether a mix was planned without the network that tells singers from their band, for want of it.
+    pub fn wants_singers(&self) -> bool {
+        nori_player::automix::solo::missed()
+    }
+
+    /// That network (`crates/beat-model/solo.weights`) as it was fetched; false where it is not that file. The next mix
+    /// is planned again with it.
+    pub fn singers_network(&self, bytes: Vec<u8>) -> bool {
+        let took = nori_player::automix::solo::fetched(bytes.into_boxed_slice());
+        if let Some(o) = self.live.open.borrow().as_ref().filter(|_| took) {
+            o.driven.borrow().replan();
+        }
+        took
+    }
+
+    /// This browser cannot run the rhythm model: songs' ends are no longer kept for it.
+    pub fn no_reader(&self) {
+        if let Some(o) = self.live.open.borrow().as_ref() {
+            o.driven.borrow().reads_no_ends();
         }
     }
 

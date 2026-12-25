@@ -1267,11 +1267,11 @@ impl Runner {
         let here = matches!(self.playback, Playback::Here);
         match &self.heard {
             Some(id) if here && app.transition_shown() => {
-                let note = self.root.app.planner.transition_note(id);
+                let (note, mixed_in) = self.root.app.transition_notes(now.index, id, app.now.mixing);
                 if note != app.transition {
                     app.transition = note;
                 }
-                app.mixed_in = if app.now.mixing { self.root.app.planner.transition_into(id) } else { None };
+                app.mixed_in = mixed_in;
             }
             _ if !here => {
                 app.transition = None;

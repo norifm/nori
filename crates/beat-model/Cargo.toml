@@ -2,8 +2,8 @@
 name = "nori-beat-model"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-description = "The Beat This! small0 weights AutoMix finds beats with"
+license.workspace = true
+description = "The weights of Nori's own AutoMix models"
 publish = false
 
 [lib]

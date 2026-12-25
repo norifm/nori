@@ -1,0 +1,18 @@
+[package]
+name = "nori-web-rhythm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Nori's rhythm model for the web client: a module of its own, in a worker of its own, fetched when AutoMix first needs it"
+publish = false
+
+[lib]
+name = "nori_web_rhythm"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+nori-player = { path = "../player", default-features = false, features = ["neural-beats", "serde"] }
+serde_json = "1"
+wasm-bindgen = "=0.2.130"

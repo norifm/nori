@@ -1,9 +1,10 @@
 //! Whether a song's ending gets a transition, with which next song and settings, and converting the
 //! planner's answer (`automix::plan`) into the engine's [`Plan`].
 
+use crate::automix::plan;
 use crate::engine::Plan;
 use crate::key::ItemKey;
-use crate::types::{AutoMixSettings, MixStyle, TransitionKind, TransitionPlan};
+use crate::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionKind, TransitionPlan};
 
 /// A song in the planner's window.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -34,11 +35,31 @@ pub struct TransitionPrefs {
     pub bass_swap: bool,
     pub filter_effects: bool,
     pub keep_pitch: bool,
-    /// Songs of one album in order stay gapless ([`follows_on_album`]).
     pub keep_albums: bool,
     /// ReplayGain is on, so AutoMix does not match loudness.
     pub replay_gain: bool,
     pub style: MixStyle,
+}
+
+impl TransitionPrefs {
+    /// The planner's settings by the user's, for songs of which nothing is known.
+    pub fn mix(&self) -> AutoMixSettings {
+        let m = self.auto_mix;
+        AutoMixSettings {
+            max_transition_s: (if m { self.auto_mix_max_s } else { self.crossfade_s }) as f32,
+            beat_match: m && self.beat_match,
+            max_tempo_change_pct: self.max_tempo_change_pct,
+            bass_swap: m && self.bass_swap,
+            filter_effects: m && self.filter_effects,
+            keep_pitch: self.keep_pitch,
+            gapless: false,
+            match_loudness: m && !self.replay_gain,
+            out_tag_bpm: 0.0,
+            in_tag_bpm: 0.0,
+            style: self.style,
+            previous: None,
+        }
+    }
 }
 
 /// `b` plays right after `a` on their album however they were queued: same album, not shuffled, and not
@@ -75,6 +96,15 @@ pub struct Pick {
     pub out: usize,
     pub next: usize,
     pub settings: AutoMixSettings,
+    /// The two follow on their album in order ([`follows_on_album`]).
+    pub on_album: bool,
+}
+
+impl Pick {
+    /// Keep a whole album gapless when requested. Otherwise AutoMix can still recognize a continuous recording.
+    pub fn gapless(&self, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, out_duration_ms: i64, in_duration_ms: i64) -> bool {
+        self.settings.gapless || (self.on_album && plan::runs_on(a, b, out_duration_ms, in_duration_ms))
+    }
 }
 
 /// Why there is no transition; logged when it changes. Data rather than text since it is re-asked often.
@@ -108,28 +138,19 @@ pub fn pick(prefs: &TransitionPrefs, transitions_off: bool, window: &[WindowSong
     // The previous song is in the window because decoding runs ahead: its ending may still be flowing.
     let out = seqs.iter().position(|&s| s == outgoing).ok_or(Skip::NotInWindow)?;
     let next = out + 1;
-    let (o, n) = (&window[out], window.get(next).ok_or(Skip::NothingAfter)?);
+    let (o, n) = (window.get(out).ok_or(Skip::NotInWindow)?, window.get(next).ok_or(Skip::NothingAfter)?);
+    if seqs.get(next).is_none() {
+        return Err(Skip::NothingAfter);
+    }
     if o.radio || n.radio {
         return Err(Skip::Radio);
     }
     if o.duration_ms <= 0 || n.duration_ms <= 0 {
         return Err(Skip::Durations(o.duration_ms, n.duration_ms));
     }
-    let m = prefs.auto_mix;
-    let settings = AutoMixSettings {
-        max_transition_s: (if m { prefs.auto_mix_max_s } else { prefs.crossfade_s }) as f32,
-        beat_match: m && prefs.beat_match,
-        max_tempo_change_pct: prefs.max_tempo_change_pct,
-        bass_swap: m && prefs.bass_swap,
-        filter_effects: m && prefs.filter_effects,
-        keep_pitch: prefs.keep_pitch,
-        same_album_in_order: prefs.keep_albums && follows_on_album(o, n, shuffling),
-        match_loudness: m && !prefs.replay_gain,
-        out_tag_bpm: o.tag_bpm,
-        in_tag_bpm: n.tag_bpm,
-        style: prefs.style,
-    };
-    Ok(Pick { out, next, settings })
+    let on_album = follows_on_album(o, n, shuffling);
+    let settings = AutoMixSettings { gapless: prefs.keep_albums && on_album, out_tag_bpm: o.tag_bpm, in_tag_bpm: n.tag_bpm, ..prefs.mix() };
+    Ok(Pick { out, next, settings, on_album })
 }
 
 /// The engine plan for a planner answer; `None` for gapless.
@@ -208,10 +229,10 @@ mod tests {
     #[test]
     fn album_order() {
         let w = [song("a", Some("x"), 3), song("b", Some("x"), 4)];
-        assert!(!pick(&TransitionPrefs { keep_albums: false, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings.same_album_in_order);
+        assert!(!pick(&TransitionPrefs { keep_albums: false, ..prefs() }, false, &w, &[1, 2], 1, false).unwrap().settings.gapless);
         assert!(in_album_order(None, &w[0], Some(&w[1]), false) && in_album_order(Some(&w[0]), &w[1], None, false));
         assert!(!in_album_order(None, &song("c", None, 1), None, false));
-        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], &[1, 2], 1, false).unwrap().settings.same_album_in_order;
+        let in_order = |a: WindowSong, b: WindowSong| pick(&prefs(), false, &[a, b], &[1, 2], 1, false).unwrap().settings.gapless;
         let tagged = |id: &str, disc: i32, track: i32| WindowSong { disc, ..song(id, Some("x"), track) };
         assert!(in_order(tagged("a", 1, 3), tagged("b", 1, 4)));
         assert!(in_order(tagged("a", 1, 2), tagged("b", 1, 4)), "a track left out");
@@ -236,7 +257,7 @@ mod tests {
         assert!(!in_order(tagged("a", 1, 0), WindowSong { album_id: Some(ItemKey::own("y")), ..tagged("b", 1, 0) }), "another album");
         let elsewhere = Some(ItemKey { source: Some("nd2".into()), id: "x".into() });
         assert!(!in_order(tagged("a", 1, 3), WindowSong { album_id: elsewhere, ..tagged("b", 1, 4) }), "the same album id in another source");
-        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], &[1, 2], 1, true).unwrap().settings.same_album_in_order, "shuffled");
+        assert!(!pick(&prefs(), false, &[tagged("a", 1, 0), tagged("b", 1, 0)], &[1, 2], 1, true).unwrap().settings.gapless, "shuffled");
         assert!(!in_order(tagged("a", 1, 12), tagged("b", 1, 1)), "the album queued twice: its end and its start again");
         assert!(!in_album_order(Some(&tagged("p", 1, 5)), &tagged("c", 1, 2), Some(&tagged("n", 1, 1)), false), "ReplayGain's album gain likewise");
         assert!(in_album_order(Some(&tagged("p", 1, 1)), &tagged("c", 1, 2), None, false));

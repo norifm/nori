@@ -59,35 +59,32 @@ impl Core {
 }
 
 #[test]
-fn beat_model_grid_survives_reanalysis() {
-    use nori_player::automix::beats::{EndGrid, MixEnd, GRID_CHECKED, GRID_NEURAL};
+fn what_the_model_read_stays() {
+    use nori_player::automix::beats::{EndGrid, EndRead, GRID_CHECKED, GRID_NEURAL};
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
-    let row = TrackAnalysis {
-        song_id: "s".into(),
-        analysis_version: ANALYSIS_VERSION,
-        duration_ms: 200_000,
-        silence_start_ms: 1_500,
-        silence_end_ms: 198_000,
-        intro_bpm: 100.0,
-        outro_bpm: 101.0,
-        beats_per_bar: 4,
-        ..Default::default()
+    let id = ItemKey::own("s");
+    let s = Synth { secs: 60.0, ..Synth::new(120.0) };
+    let x = s.render();
+    let measured = |id: &ItemKey| {
+        let mut a = analysis::Analyzer::new(s.rate, 60_000);
+        a.feed(&x);
+        core.analysis_measure(id, a).unwrap().unwrap()
     };
-    core.analysis_store(row.clone()).unwrap();
-    core.analysis_store(TrackAnalysis { song_id: "old".into(), analysis_version: 1, ..row.clone() }).unwrap();
-    assert_eq!(core.analysis_neural_missing(vec![ItemKey::own("s"), ItemKey::own("old"), ItemKey::own("none")]).unwrap(), keys(&["s"]));
+    let first = measured(&id);
+    core.analysis_store(TrackAnalysis { song_id: "old".into(), analysis_version: 1, ..first.track.clone() }).unwrap();
+    assert_eq!(core.analysis_neural_missing(vec![id.clone(), ItemKey::own("old"), ItemKey::own("none")]).unwrap(), keys(&["s"]));
     let sure = EndGrid { bpm: 90.0, offset_ms: 10.0, confidence: 1.0, stability: 1.0, downbeat_phase: 0, beats_per_bar: 3, other_phase: None, anchor_ms: 0.0, span_ms: None };
-    assert!(core.analysis_neural_store(&ItemKey::own("s"), MixEnd::Intro, Some(sure)).unwrap());
-    assert!(!core.analysis_neural_store(&ItemKey::own("s"), MixEnd::Outro, None).unwrap());
-    assert!(!core.analysis_neural_store(&ItemKey::own("none"), MixEnd::Outro, None).unwrap());
-    let stored = core.analysis_get(ItemKey::own("s")).unwrap().unwrap();
-    assert_eq!((stored.intro_bpm, stored.intro_beats_per_bar, stored.intro_grid_source, stored.outro_grid_source), (90.0, 3, GRID_NEURAL, GRID_CHECKED));
-    assert!(core.analysis_neural_missing(vec![ItemKey::own("s")]).unwrap().is_empty());
-    // A classical re-analysis keeps the model's grid.
-    let s = Synth { secs: 200.0, ..Synth::new(120.0) };
-    let bytes: Vec<u8> = s.render().iter().flat_map(|v| v.to_le_bytes()).collect();
-    let again = core.analysis_run("s".into(), bytes, s.rate as i32, 1, Encoding::Float).unwrap();
-    assert_eq!((again.intro_grid_source, again.intro_bpm, again.outro_grid_source), (GRID_NEURAL, 90.0, GRID_CHECKED));
+    let read = core.analysis_read(&id, first, &EndRead { grid: Some(sure), ..EndRead::default() }, &EndRead::default()).unwrap().unwrap();
+    assert_eq!((read.intro_bpm, read.intro_beats_per_bar, read.intro_grid_source, read.outro_grid_source), (90.0, 3, GRID_NEURAL, GRID_CHECKED));
+    assert_eq!(core.analysis_get(id.clone()).unwrap().as_ref(), Some(&read));
+    assert!(core.analysis_neural_missing(vec![id.clone()]).unwrap().is_empty());
+    // Measured again as it plays, the song is still what the model made of it.
+    assert_eq!(measured(&id).track, read);
+    // Another file under the same id, or an analysis from before an update, starts again.
+    for other in [TrackAnalysis { duration_ms: 90_000, ..read.clone() }, TrackAnalysis { analysis_version: ANALYSIS_VERSION - 1, ..read.clone() }] {
+        core.analysis_store(other).unwrap();
+        assert_eq!(measured(&id).track.intro_grid_source, 0);
+    }
 }
 
 #[test]

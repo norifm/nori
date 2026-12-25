@@ -21,7 +21,7 @@ default = ["rust-codecs"]
 rust-codecs = ["nori-player/rust-codecs", "symphonia/vorbis", "symphonia/alac"]
 # The core's queue, transition planner, settings and stream addresses, for a client that links the core.
 core = ["dep:nori-core"]
-# AutoMix measures the ends of upcoming songs on its analysis thread.
+# AutoMix reads the ends of upcoming songs with Nori's rhythm model on its analysis thread. The web hands them to a worker (`Analyses::read_ends_by`).
 neural-beats = ["core", "nori-core/neural-beats"]
 # The virtual clock tests run the engine on (`testing`), for this crate's tests and its clients'.
 testing = ["nori-player/synth"]

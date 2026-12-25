@@ -47,8 +47,8 @@ pub struct HeardTracker {
     consumed: Option<u64>,
     /// The audible stream at the last call.
     before: Option<StreamAt>,
-    /// (takeover µs, entry µs) of the transition already crossed: never cross back.
-    crossed: Option<(i64, i64)>,
+    /// Consecutive songs can have identical takeover and entry times.
+    crossed: Option<(u64, i64, i64)>,
 }
 
 /// How long the page stays carried on the new stream after the engine released the mix, waiting for
@@ -202,7 +202,7 @@ pub fn shown_duration_ms(heard_s: Option<i64>, player_ms: i64, tagged_ms: i64) -
 impl HeardTracker {
     /// Already crossed this takeover: a fresh reading landing slightly behind must not switch back.
     fn over(&self, h: &Heard, until_us: i64) -> bool {
-        self.crossed == Some((until_us, h.next_from_us))
+        h.from.is_some_and(|from| self.crossed == Some((from, until_us, h.next_from_us)))
     }
 
     /// The audible stream given the engine's `h` and the player's `p`; `q` places streams in the queue.
@@ -229,7 +229,7 @@ impl HeardTracker {
         };
         match (result, next) {
             (Some((shown, _)), Some(n)) if shown == n => {
-                self.crossed = Some((if h.id.is_some() { h.until_us } else { h.audible_us }, h.next_from_us));
+                self.crossed = h.from.map(|from| (from, if h.id.is_some() { h.until_us } else { h.audible_us }, h.next_from_us));
             }
             (_, None) => self.crossed = None,
             _ => {}

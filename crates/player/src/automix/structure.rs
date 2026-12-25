@@ -1,6 +1,6 @@
 //! Structure on top of the beat grid, and the key.
 //! Metre: 3/4 when the beats repeat every three clearly better than every two or four, else 4/4. Downbeats: votes
-//! over the bar's phases from low-band hits (the kick) and chroma change. Sections: novelty of bar features
+//! over the bar's phases from low-band hits (the kick), chroma change and the bars the rhythm model hears. Sections: novelty of bar features
 //! across candidate boundaries. Key: the tuned pitch profile against key profiles.
 
 use super::analysis::Features;
@@ -13,6 +13,12 @@ pub struct Downbeat {
     pub confidence: f32,
     /// 3 or 4; 0 when nothing was measured.
     pub beats_per_bar: i64,
+}
+
+impl Downbeat {
+    pub(super) fn meter(&self) -> i64 {
+        if self.beats_per_bar == 3 { 3 } else { 4 }
+    }
 }
 
 /// A section boundary: the 4 bars after differ from the 4 before by this much (RMS over the bar features in units
@@ -50,8 +56,25 @@ fn chroma_frames(f: &Features, a: f64, b: f64) -> &[[f32; 12]] {
     f.chroma.get(j0..j1.max(j0)).unwrap_or(&[])
 }
 
+/// How well the notes of an ending (`tail`) and an opening (`head`) go together, -1 to 1, whatever keys they are in: the
+/// likeness of the two note profiles, each against its own mean. Songs in one key have a median of 0.57, neighbours on
+/// the Camelot wheel 0.45, two steps apart 0.29, four 0.04 and six -0.41. None where either has no notes to speak of.
+pub(super) fn harmony_fit(tail: &[f32], head: &[f32]) -> Option<f64> {
+    let against_mean = |v: &[f32]| -> Option<Vec<f64>> {
+        let mean = v.iter().map(|&x| f64::from(x)).sum::<f64>() / v.len() as f64;
+        let off: Vec<f64> = v.iter().map(|&x| f64::from(x) - mean).collect();
+        let size = off.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (v.len() == 12 && size / 12f64.sqrt() >= TONAL_SPREAD * mean).then(|| off.into_iter().map(|x| x / size).collect())
+    };
+    let (t, h) = (against_mean(tail)?, against_mean(head)?);
+    Some(t.iter().zip(&h).map(|(x, y)| x * y).sum())
+}
+
+/// Drums and noise spread over all twelve notes alike; music with notes varies by this share of their mean.
+const TONAL_SPREAD: f64 = 0.12;
+
 /// Mean chroma, unit length, of the chroma frames centred in `[a, b)`.
-fn chroma_between(f: &Features, a: f64, b: f64) -> [f64; 12] {
+pub(super) fn chroma_between(f: &Features, a: f64, b: f64) -> [f64; 12] {
     let mut c = [0f64; 12];
     for frame in chroma_frames(f, a, b) {
         for (a, v) in c.iter_mut().zip(frame) {
@@ -70,6 +93,11 @@ fn chroma_between(f: &Features, a: f64, b: f64) -> [f64; 12] {
 fn low_rise(f: &Features) -> Vec<f32> {
     let rms: Vec<f32> = f.low_power.iter().map(|p| p.max(0.0).sqrt()).collect();
     (0..rms.len()).map(|k| if k < 2 { 0.0 } else { (rms[k] - rms[k - 2]).max(0.0) }).collect()
+}
+
+/// How surely the rhythm model hears a bar start at `t`.
+fn bar_accent(f: &Features, t: f64) -> f64 {
+    f.lead.as_ref().map_or(0.0, |l| l.bar_accent(t))
 }
 
 fn peak_near(v: &[f32], k: isize, reach: isize) -> f64 {
@@ -102,6 +130,30 @@ fn lag_similarity(rows: &[Vec<f64>], lag: usize) -> f64 {
         }
     }
     total / (centred.len() - lag) as f64
+}
+
+/// Which of every `meter` of `beats` (seconds, in order) starts a bar: the one the kick rises on and the chords change
+/// on most, as [`downbeat`] reads them on a grid. A list of beats keeps its bars where a band drifts off any grid.
+pub(crate) fn bar_phase(f: &Features, beats: &[f64], meter: usize) -> usize {
+    if meter < 2 || beats.len() < 2 * meter + 2 {
+        return 0;
+    }
+    let rise = low_rise(f);
+    let (mut kick, mut change) = (Vec::with_capacity(beats.len()), Vec::with_capacity(beats.len()));
+    for i in 1..beats.len() - 1 {
+        let reach = (((beats[i + 1] - beats[i]) / 8.0) * f.fps).round().max(1.0) as isize;
+        kick.push(peak_near(&rise, frame_of(f, beats[i]), reach));
+        let (before, after) = (chroma_between(f, beats[i - 1], beats[i]), chroma_between(f, beats[i], beats[i + 1]));
+        change.push(1.0 - after.iter().zip(&before).map(|(a, b)| a * b).sum::<f64>());
+    }
+    z(&mut kick);
+    z(&mut change);
+    let mut score = vec![(0.0, 0usize); meter];
+    for (k, (a, b)) in kick.iter().zip(&change).enumerate() {
+        let s = &mut score[(k + 1) % meter];
+        (s.0, s.1) = (s.0 + a + b + bar_accent(f, beats[k + 1]), s.1 + 1);
+    }
+    (0..meter).max_by(|x, y| (score[*x].0 / score[*x].1.max(1) as f64).total_cmp(&(score[*y].0 / score[*y].1.max(1) as f64))).unwrap_or(0)
 }
 
 /// Downbeat phase and metre over `music` (seconds). `meter` is the bar length when already known.
@@ -142,7 +194,9 @@ pub fn downbeat(t: &Tempo, f: &Features, music: (f64, f64), meter: Option<i64>) 
             r[d] = v;
         }
     }
-    let evidence: Vec<f64> = kick.iter().zip(&change).map(|(k, c)| k + c).collect();
+    let evidence: Vec<f64> = kick.iter().zip(&change).zip(first..=last).map(|((k, c), n)| {
+        k + c + bar_accent(f, t.offset_s + n as f64 * t.period_s)
+    }).collect();
     let fold = |m: i64| -> Vec<f64> {
         let mut score = vec![0f64; m as usize];
         let mut count = vec![0usize; m as usize];
@@ -308,16 +362,17 @@ pub(crate) fn bar_grid(t: &Tempo, db: &Downbeat, music: (f64, f64)) -> Option<(f
 }
 
 fn bar_lines(t: &Tempo, db: &Downbeat, music: (f64, f64)) -> Option<Bars> {
-    if t.period_s.is_nan() || t.period_s <= 0.0 {
+    if !t.period_s.is_finite() || t.period_s <= 0.0 {
         return None;
     }
-    let bpb = if db.beats_per_bar == 3 { 3 } else { 4 };
+    let bpb = db.meter();
+    if !(0..bpb).contains(&i64::from(db.phase)) {
+        return None;
+    }
     let bar = bpb as f64 * t.period_s;
     let beat_from = t.beats.first().copied().unwrap_or(music.0).max(music.0);
-    let mut n0 = (t.grid_pos(beat_from) - 0.5).ceil() as i64;
-    while n0.rem_euclid(bpb) != db.phase as i64 {
-        n0 += 1;
-    }
+    let first = (t.grid_pos(beat_from) - 0.5).ceil() as i64;
+    let n0 = first.checked_add((i64::from(db.phase) - first.rem_euclid(bpb)).rem_euclid(bpb))?;
     let mut start = t.offset_s + n0 as f64 * t.period_s;
     // Under two bars before it is a pickup, not an intro.
     let beatless = start - music.0 >= 2.0 * bar;
@@ -528,6 +583,14 @@ pub fn tuning(f: &Features) -> f64 {
     }
 }
 
+/// [`tuning`] where the peaks are of one mind about it, else 0: drums and a detuned choir have none.
+pub fn sure_tuning(f: &Features) -> f64 {
+    if f.tuning_cs.0.hypot(f.tuning_cs.1) >= TUNED_SHARE * f.tuning_weight { tuning(f) } else { 0.0 }
+}
+
+/// How much of the peaks' weight their mean is at least in a song with a tuning.
+const TUNED_SHARE: f64 = 0.2;
+
 /// The song's pitch-class profile with its tuning removed: each 10-cent slot goes to its nearest tuned pitch class,
 /// weighted down towards the half-semitone.
 pub(crate) fn tuned_profile(f: &Features) -> [f64; 12] {
@@ -579,9 +642,26 @@ pub(crate) fn key_distance(a: i32, b: i32) -> Option<i32> {
     Some(d.min(12 - d) + ((a > 12) != (b > 12)) as i32)
 }
 
+/// Camelot `code` transposed `semitones`: a semitone moves it seven steps round the wheel, the mode kept.
+pub(crate) fn transposed_key(code: i32, semitones: i32) -> i32 {
+    if !(1..=24).contains(&code) {
+        return code;
+    }
+    ((code - 1) % 12 + 7 * semitones).rem_euclid(12) + 1 + if code > 12 { 12 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bars_of_three_follow_the_first_beat_and_reject_an_invalid_phase() {
+        let t = Tempo { period_s: 0.5, offset_s: 0.125, ..Tempo::default() };
+        let mut db = Downbeat { phase: 1, beats_per_bar: 3, confidence: 1.0 };
+        assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), Some((0.625, 1.5)));
+        db.phase = 3;
+        assert_eq!(bar_grid(&t, &db, (0.0, 40.0)), None);
+    }
 
     #[test]
     fn camelot_codes_match_wheel() {
@@ -596,6 +676,8 @@ mod tests {
         assert_eq!(key_distance(camelot(0, false), camelot(7, false)), Some(1), "a fifth up");
         assert_eq!(key_distance(camelot(0, false), camelot(6, false)), Some(6), "tritone");
         assert_eq!(key_distance(camelot(0, false), camelot(0, false)), Some(0));
+        assert_eq!(transposed_key(camelot(0, false), 2), camelot(2, false), "C major up two is D major");
+        assert_eq!(transposed_key(camelot(9, true), -1), camelot(8, true), "A minor down one is G# minor");
         assert_eq!(key_distance(0, 5), None);
     }
 

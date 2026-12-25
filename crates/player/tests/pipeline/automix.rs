@@ -74,11 +74,18 @@ fn enabling_measures_and_matches() {
     // The clock runs in b's own time: slowed to a's tempo through the mix and eased back to its own
     // after (a 2.4 % change eases back over 32 beats, most of what is left of b), so five seconds heard
     // are between 4.88 and 5 of b's - never five seconds of the output's own, which fell behind the music
-    // and leapt where b's timestamps came back. It runs on into the next mix, out of b into c.
+    // and leapt where b's timestamps came back. Read where it is heard: b's ending is held from its plan's start, before
+    // its ease back ends, and a held ending counts as played.
     p.run_for(9_000);
-    let a = p.position_ms();
+    let shown = |p: &mut Player| {
+        let seen = p.bar();
+        (seen.index.or(p.current()), seen.ms)
+    };
+    let (from, a) = shown(&mut p);
     p.run_for(5_000);
-    let moved = p.position_ms() - a;
+    let (to, b) = shown(&mut p);
+    let moved = b - a;
+    assert_eq!((from, to), (Some(1), Some(1)), "b heard throughout");
     assert!((4_878 - 20..=5_020).contains(&moved) && moved < 4_990, "{moved} ms of b in 5 s");
     assert!(p.run_to_end(120_000), "the queue plays to its end");
     assert_eq!(p.app.log.iter().filter(|l| l.contains("mixing: the next track arrived")).count(), 2, "{:?}", p.app.log);
@@ -197,6 +204,65 @@ fn shown_run(p: &mut Player, step_ms: i64) -> Vec<usize> {
     run
 }
 
+/// At phone buffer depths the player can already be holding B for
+/// the next mix while the speakers are still playing A into B.
+#[test]
+fn a_queued_transition_cannot_take_over_the_audible_one() {
+    for capacity_us in [18_000_000, 24_000_000, 45_000_000] {
+        check_queued_transition(capacity_us);
+    }
+}
+
+fn queued_transitions(capacity_us: i64) -> Player {
+    let tracks = ["a", "b", "c"].map(|id| Track::new(id, Audio::pcm(8_000, 1, &vec![2000; 30 * 8000])));
+    let mut p = Player::with_prefs(tracks.into(), TransitionPrefs { auto_mix: true, auto_mix_max_s: 10, ..prefs_off() });
+    p.measure_on_move = false;
+    p.sink.capacity_us = capacity_us;
+    p.play_from(0);
+    p
+}
+
+#[test]
+fn releasing_a_mix_keeps_the_song_and_time_that_were_heard() {
+    for (ms, song) in [(12_000, 0), (23_000, 0), (27_000, 1), (32_000, 1), (43_000, 1), (47_000, 2)] {
+        let mut p = queued_transitions(24_000_000);
+        p.run_for(ms);
+        p.pause();
+        let heard = p.sink.heard_frames as i64 / 8;
+        let (i, at) = p.release().unwrap();
+        assert_eq!(i, song, "released at {heard} ms");
+        assert!(at.abs_diff(heard - song as i64 * 20_000) < 10, "released at {heard} ms, resumes at {at} ms on {i}");
+    }
+}
+
+fn check_queued_transition(capacity_us: i64) {
+    let mut p = queued_transitions(capacity_us);
+    for _ in 0..600 {
+        p.run_for(100);
+        let at = p.sink.heard_frames as i64 / 8;
+        if at.abs_diff(25_000) < 100 || at.abs_diff(45_000) < 100 {
+            continue;
+        }
+        let seen = p.bar();
+        let want = usize::from(at > 25_000) + usize::from(at > 45_000);
+        assert_eq!(seen.index.or(p.current()), Some(want), "at {at} ms: {:?} {:?}", p.heard(), p.app.log);
+        assert!((seen.ms - (at - want as i64 * 20_000)).abs() < 100, "at {at} ms: {seen:?} {:?}", p.heard());
+        if at % 10_000 > 100 && at % 10_000 < 9900 {
+            let mix = match at {
+                20_000..30_000 => Some(0),
+                40_000..50_000 => Some(1),
+                _ => None,
+            };
+            assert_eq!(p.mix_from(), mix, "at {at} ms: {:?}", p.heard());
+            if let Some(from) = mix {
+                assert!(p.mix_position_ms().unwrap().abs_diff(at - from as i64 * 20_000) < 100);
+            }
+        }
+    }
+    assert!(p.run_to_end(12_000), "{}", p.words());
+    assert!(p.sink.gaps.is_empty());
+}
+
 #[test]
 fn page_changes_once_per_song() {
     // The engine lets the mix go once the whole of it has been heard, and the player moves on to the
@@ -278,7 +344,16 @@ fn shuffle_between_turns_keeps_the_mix() {
             (start, reference.now_ms, reference.current_id(), reference.sink.heard_samples())
         })
         .collect();
-    let cases: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].into_iter().flat_map(move |lag| (0..4).map(move |seed| (index, lag, seed)))).collect();
+    // Without a turn for as long as what is written lasts: past it the device runs dry, whatever a command does.
+    let written = |index: usize, lag_ms: i64| {
+        let mut p = make(index);
+        p.run_for(refs[index].0 - lag_ms - p.now_ms);
+        p.sink.advance((lag_ms + 100) * 1000);
+        p.sink.gaps.is_empty()
+    };
+    let lags: Vec<_> = (0..3).flat_map(|index| [100, 1000, 5000].map(|lag| (index, lag))).filter(|&(index, lag)| written(index, lag)).collect();
+    assert!([100, 1000, 5000].iter().all(|lag| lags.iter().any(|l| l.1 == *lag)), "{lags:?}");
+    let cases: Vec<_> = lags.into_iter().flat_map(|(index, lag)| (0..4).map(move |seed| (index, lag, seed))).collect();
     par_map(&cases, |&(index, lag_ms, seed)| {
         let (start, want_ms, ref want_id, ref want_samples) = refs[index];
         let mut shuffled = make(index);

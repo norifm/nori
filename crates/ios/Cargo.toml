@@ -11,17 +11,12 @@ publish = false
 crate-type = ["staticlib"]
 name = "nori_ios"
 
-[features]
-# Better beat detection for AutoMix (Beat This! small0). Kept opt-in here as on Android and the terminal
-# so workspace tests match the default feature set.
-neural-beats = ["nori-engine/neural-beats"]
-
 [dependencies]
 nori-plugins = { path = "../plugins" }
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 nori-core = { path = "../core", default-features = false, features = ["cert", "plugins"] }
-nori-engine = { path = "../engine", features = ["core"] }
+nori-engine = { path = "../engine", features = ["core", "neural-beats"] }
 nori-host = { path = "../host", default-features = false, features = ["plugins"] }
 nori-http = { path = "../http" }
 nori-covers = { path = "../covers" }

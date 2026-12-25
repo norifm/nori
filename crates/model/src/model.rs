@@ -14,7 +14,7 @@ pub struct Listen {
 }
 
 // Player types, redeclared below for uniffi.
-pub use nori_player::types::{AutoMixSettings, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis};
+pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind, VocalSpan};
 
 /// `starred` is a timestamp on the wire and a bool once stored.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -912,7 +912,7 @@ pub struct Lyrics {
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LyricsTiming {
-    /// Not heard against the song's voice: the song is not analysed yet, or the words are the server's.
+    /// The words have not been checked against the song's voice yet.
     #[default]
     NotChecked,
     /// Heard against the voice and moved by `ms` (0: they were on time).
@@ -1252,6 +1252,13 @@ pub struct SoundProfile {
     pub outputs: Vec<String>,
 }
 
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct VocalSpan {
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
 /// One `track_analysis` row (documented on `nori_player::types::TrackAnalysis`).
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1291,6 +1298,7 @@ pub struct TrackAnalysis {
     pub exit_ms: i64,
     pub gap_ms: i64,
     pub gap_end_ms: i64,
+    pub stop_ms: i64,
     pub drop_runup_tonal_db: f32,
     pub intro_beats_per_bar: i32,
     pub outro_beats_per_bar: i32,
@@ -1299,14 +1307,68 @@ pub struct TrackAnalysis {
     pub last_drop_ms: i64,
     pub vocal_start_ms: i64,
     pub vocal_end_ms: i64,
+    pub vocals: Vec<VocalSpan>,
     pub steady_intro_ms: i64,
-    pub steady_end_ms: i64,
-    pub steady_exit_ms: i64,
     pub intro_grid_from_ms: i64,
     pub intro_grid_to_ms: i64,
     pub outro_grid_from_ms: i64,
     pub outro_grid_to_ms: i64,
+    pub intro_bars: Vec<BarProfile>,
+    pub outro_bars: Vec<BarProfile>,
+    pub intro_beats: Vec<Beat>,
+    pub outro_beats: Vec<Beat>,
+    pub head: Option<Edge>,
+    pub tail: Option<Edge>,
     pub analysed_ms: i64,
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct Beat {
+    pub at_ms: i64,
+    pub downbeat: bool,
+    pub sure: bool,
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct Edge {
+    pub db: f32,
+    pub bands: Vec<f32>,
+    pub chroma: Vec<f32>,
+    /// Up to a minute from this end in playback order, half dB below
+    /// full scale per 200 ms. Empty on rows measured before version 34.
+    pub levels: Vec<u8>,
+    /// Bass power as a percentage of the total near each level
+    /// measurement. A silent mono window uses u8::MAX.
+    /// Empty for older analyses.
+    pub bass_percent: Vec<u8>,
+    /// The levels of its middle, where voices and instruments are, and of its highs, each as `levels`.
+    /// Empty for older analyses.
+    pub mids: Vec<u8>,
+    pub highs: Vec<u8>,
+    /// The levels of its drums, its bass, its instruments and its singers, one behind the other, each as `levels`.
+    /// Empty until the beat model has listened to this end.
+    pub parts: Vec<u8>,
+    /// How strongly each of the twelve notes sounds over the music's first or last seconds, a unit vector from C.
+    /// Empty for older analyses.
+    pub harmony: Vec<f32>,
+    /// How far the song is tuned off A = 440 Hz, semitones; 0 where its notes do not say, and for older analyses.
+    pub tuning: f32,
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Record)]
+pub struct BarProfile {
+    pub start_ms: i64,
+    pub level_db: f32,
+    pub low_db: f32,
+    pub pulse: f32,
+    pub voice: f32,
+    pub change: f32,
+    pub repeat1: Option<f32>,
+    pub repeat4: Option<f32>,
+    pub repeat8: Option<f32>,
 }
 
 #[cfg(feature = "ffi")]
@@ -1318,11 +1380,29 @@ pub struct AutoMixSettings {
     pub bass_swap: bool,
     pub filter_effects: bool,
     pub keep_pitch: bool,
-    pub same_album_in_order: bool,
+    pub gapless: bool,
     pub match_loudness: bool,
     pub out_tag_bpm: f32,
     pub in_tag_bpm: f32,
     pub style: MixStyle,
+    pub previous: Option<TransitionKind>,
+}
+
+#[cfg(feature = "ffi")]
+#[uniffi::remote(Enum)]
+pub enum TransitionKind {
+    Gapless,
+    EqualPowerFade,
+    MixRampFade,
+    BeatMatched,
+    EchoOut,
+    Cut,
+    FilterRide,
+    FilterOut,
+    Brake,
+    ReverbWash,
+    BeatlessBlend,
+    LoopRamp,
 }
 
 #[cfg(feature = "ffi")]

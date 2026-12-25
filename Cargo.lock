@@ -5409,7 +5409,6 @@ name = "nori-player"
 version = "1.3.7"
 dependencies = [
  "ebur128",
- "half",
  "libc",
  "libm",
  "matrixmultiply",
@@ -5689,6 +5688,15 @@ version = "1.3.7"
 dependencies = [
  "js-sys",
  "nori-player",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "nori-web-rhythm"
+version = "1.3.7"
+dependencies = [
+ "nori-player",
+ "serde_json",
  "wasm-bindgen",
 ]
 

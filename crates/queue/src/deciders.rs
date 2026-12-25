@@ -71,22 +71,20 @@ impl Session {
         self.deciders.lock().clone().filter(|d| d.deciding())
     }
 
-    /// Shuffling has started: a plugin may reorder the songs still to come.
-    pub(crate) fn decide_shuffle(&self) {
-        let Some(d) = self.deciders() else { return };
+    /// Shuffling has started: a plugin may reorder the songs still to come. Whether one did.
+    pub(crate) fn decide_shuffle(&self) -> bool {
+        let Some(d) = self.deciders() else { return false };
         let Some((ids, nori, fixed, rev)) = self.playlist(|p| {
             let order = p.shuffle_order()?;
             let current = p.current()?;
             let fixed = order.iter().position(|&i| i == current)? + 1;
             Some((p.ids().to_vec(), order.iter().map(|&i| i as u32).collect::<Vec<_>>(), fixed, p.rev()))
-        }) else { return };
+        }) else { return false };
         let songs: Vec<Song> = ids.iter().map(|id| self.song(id).unwrap_or_else(|| Song::only_key(id.clone()))).collect();
-        let Some(order) = d.shuffle(&songs, &nori, &|o| fits_shuffle(o, &nori, fixed)) else { return };
+        let Some(order) = d.shuffle(&songs, &nori, &|o| fits_shuffle(o, &nori, fixed)) else { return false };
         let mut q = self.queue.lock();
         // Changed meanwhile: nori's order stands.
-        if q.list.rev() == rev {
-            q.list.reorder(order.into_iter().map(|i| i as usize).collect());
-        }
+        q.list.rev() == rev && q.list.reorder(order.into_iter().map(|i| i as usize).collect())
     }
 
     /// What a change of the audio focus does where nori would do `nori` (`nori_player::focus`): a
@@ -155,7 +153,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use nori_model::deciders::{Later, Roles};
     use nori_player::outputs::OutputPort;

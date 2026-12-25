@@ -26,6 +26,7 @@ use nori_tasks::Tasks;
 use nori_core::{Core, CoreError, IngestStats, ItemKey, Keyed, PageOrigin, Song};
 use nori_covers::loader::{Config as CoverConfig, Loader, Shown, Ticket};
 use nori_covers::memory::Image;
+use nori_core::automix::beats::{EndRead, MixEnd};
 use nori_engine::core::{resolving, settings, Analyses, CoreApp, CoreLibrary, CoreQueue, Downloader, Measurer};
 use nori_engine::{Announced, AudioOutput, Body, ByteSource, Cancel, Config, Engine, Event, Filling, State, Store, Tuning};
 use nori_look::cover::CoverColours;
@@ -157,17 +158,37 @@ pub struct Driven {
     engine: nori_engine::Driven<CoreLibrary, CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
     player: Arc<Engine>,
     analyses: Arc<Analyses>,
-    /// Songs measured as they arrived, as last seen: a new one replans the transition.
+    /// Analyses stored as songs came ([`Analyses::news`]), as last seen: a new one replans the transition.
     measured: u64,
 }
 
 impl Driven {
+    /// Has `reader` read the ends of the songs measured as they come ([`Analyses::read_ends_by`]).
+    pub fn read_ends_by(&self, reader: nori_engine::core::EndsReader) {
+        self.analyses.read_ends_by(reader);
+    }
+
+    /// That reader cannot run here ([`Analyses::reads_no_ends`]).
+    pub fn reads_no_ends(&self) {
+        self.analyses.reads_no_ends();
+    }
+
+    /// What the reader found ([`Analyses::end_read`]).
+    pub fn end_read(&self, id: &nori_core::ItemKey, end: MixEnd, read: EndRead) {
+        self.analyses.end_read(id, end, read);
+    }
+
+    /// Something mixes are planned by has come.
+    pub fn replan(&self) {
+        self.player.replan();
+    }
+
     /// [`nori_engine::Driven::turn`], then a slice of measuring if one is due: ms until the next turn is
     /// due (`None`: when woken), or `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {
         let next = self.engine.turn()?;
         let measuring = self.analyses.turn();
-        let measured = self.analyses.measured_as_they_came();
+        let measured = self.analyses.news();
         if measured != self.measured {
             self.measured = measured;
             self.player.replan();
@@ -2238,6 +2259,9 @@ impl Handle {
         if steps.fill {
             self.refill();
         }
+        if steps.arrange {
+            self.arrange();
+        }
         if matches!(steps.bridge, BridgeStep::Bridging | BridgeStep::Parked | BridgeStep::Left) {
             // Each asks whether the server answers. Bridging: the bridge's songs ahead go. Parked: back
             // to the parked song, else bridged further. Left: the bridge's songs go.
@@ -2515,6 +2539,9 @@ impl Handle {
         self.core.session.show_shuffle(on);
         let change = self.core.session.shuffle(on);
         self.edited();
+        if on {
+            self.arrange();
+        }
         if change.follows {
             self.follow();
         }
@@ -2610,6 +2637,19 @@ impl Handle {
         if change.follows {
             self.follow();
         }
+        if change.shuffled {
+            self.arrange();
+        }
+    }
+
+    /// Arranges the next songs of a shuffled queue for AutoMix (`Session::arrange`), away from the thread asking.
+    fn arrange(&self) {
+        let me = self.clone();
+        self.run(async move {
+            if me.core.session.arrange() {
+                me.edited();
+            }
+        });
     }
 
     /// The rest of the songs of the page the queue was started from, once they come, join it

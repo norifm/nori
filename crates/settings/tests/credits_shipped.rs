@@ -8,13 +8,12 @@ use nori_settings::credits::{credited_crates, CreditClient};
 
 /// Each client's package, the target its tree is read for, and the features its builds turn on: Android's
 /// beat model (android/core/build.gradle.kts). The web's are two modules (web/build.sh).
-const BEATS: &str = if nori_player::automix::beats::AVAILABLE { "neural-beats" } else { "" };
 const BUILDS: [(CreditClient, &str, &str, &str); 5] = [
     (CreditClient::Android, "nori-android", "aarch64-linux-android", "neural-beats"),
     (CreditClient::Web, "nori-web nori-web-codecs", "wasm32-unknown-unknown", ""),
     (CreditClient::Desktop, "nori-desktop", "x86_64-unknown-linux-gnu", ""),
-    (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", BEATS),
-    (CreditClient::Iphone, "nori-ios", "aarch64-apple-ios", "neural-beats"),
+    (CreditClient::Terminal, "nori-cli", "x86_64-unknown-linux-gnu", ""),
+    (CreditClient::Iphone, "nori-ios", "aarch64-apple-ios", ""),
 ];
 
 /// The packages `package` (or several, spaced) links for `target`: normal dependencies, not build tools or proc macros.
@@ -37,7 +36,11 @@ fn every_credited_crate_ships() {
     // Each tree resolved side by side: cargo spends its time reading the workspace for each one.
     let trees: Vec<_> = std::thread::scope(|s| {
         let reading: Vec<_> = BUILDS.map(|(_, package, target, features)| s.spawn(move || tree(package, target, features))).into();
-        reading.into_iter().map(|t| t.join().unwrap()).collect()
+        // The web's rhythm model is a module of its own beside the player.
+        let rhythm = tree("nori-web-rhythm", "wasm32-unknown-unknown", "");
+        let mut trees: Vec<_> = reading.into_iter().map(|t| t.join().unwrap()).collect();
+        trees[1].extend(rhythm);
+        trees
     });
     for ((client, package, _, _), tree) in BUILDS.into_iter().zip(trees) {
         let missing: Vec<String> = credited_crates(client)

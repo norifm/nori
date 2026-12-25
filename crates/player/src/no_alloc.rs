@@ -9,7 +9,7 @@ use crate::heard::{HeardTracker, PlayerNow};
 use crate::pcm::{Encoding, Format};
 use crate::silence::SilenceSkipper;
 use crate::speed::SpeedPitch;
-use crate::types::AutoMixSettings;
+use crate::types::{AutoMixSettings, TransitionPlan};
 
 nori_testdir::count_allocations!();
 
@@ -113,28 +113,160 @@ fn rate_conversion() {
     assert_eq!(feed(&mut e, &mut d, &mut h, &tone(10.0, 300.0), 1_000_000, 8), 0);
 }
 
+/// A 6 s transition out of a minute's song at 4 s.
+fn short_plan() -> TransitionPlan {
+    let s = AutoMixSettings { max_transition_s: 6.0, ..Default::default() };
+    let mut t = plan::plan(None, None, 60_000, 60_000, &s);
+    (t.out_start_ms, t.tempo_ratio, t.keep_pitch) = (4_000, 1.0, true);
+    t
+}
+
+/// Song "a" held at gain `a` up to `t`, then "b" mixed in at gain `b`: the allocations while holding (after 16
+/// buffers) and switching to "b", and the mixing buffers after the first `warm` that allocated.
+fn hold_and_mix(t: &TransitionPlan, a: f32, b: f32, warm: usize) -> (u64, u64, Vec<(usize, u64)>) {
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false };
+    let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+    e.configure(&mut d, &mut h, stream("a", FMT));
+    e.set_gain(a);
+    feed(&mut e, &mut d, &mut h, &tone(4.0, 440.0), 0, 0);
+    let held = feed(&mut e, &mut d, &mut h, &tone(6.0, 440.0), 4_000_000, 16);
+    let switch = allocations(|| {
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+    });
+    e.set_gain(b);
+    (held, switch, allocating(&mut e, &mut d, &mut h, &tone(12.0, 330.0), 10_000_000, warm))
+}
+
+/// The engine sizes the effects when the plan arrives. Count through the first output block,
+/// including when the drum separator needs several input blocks to get there.
+#[test]
+fn transition_effects_are_prepared_with_the_plan() {
+    use crate::types::{Echo, Reverb, Window};
+    let plain = short_plan();
+    let echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: None, band: None, duck: None });
+    let reverb = Some(Reverb { send: Window { start_ms: 0, end_ms: 3_000 }, decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-16.0), fill_break: true, low_cut_hz: 200.0 });
+    let effects = |part| TransitionPlan { echo, reverb, held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 4_000, db: -24.0 }), ..plain.clone() };
+    let at_start = |t: &TransitionPlan| {
+        let (_, switch, mixed) = hold_and_mix(t, 1.0, 1.0, 0);
+        switch + mixed.iter().filter(|&&(i, _)| i < 8).map(|&(_, a)| a).sum::<u64>()
+    };
+    for part in [crate::types::Part::Drums, crate::types::Part::Voice] {
+        assert_eq!(at_start(&effects(part)), at_start(&plain), "{part:?}");
+    }
+}
+
+#[test]
+fn releasing_a_high_rate_hold_uses_prepared_buffers() {
+    // Input blocks until each has read far enough ahead.
+    for (part, reads) in [(crate::types::Part::Drums, 16), (crate::types::Part::Voice, 1000)] {
+        release_a_high_rate_hold(part, reads);
+    }
+}
+
+fn release_a_high_rate_hold(part: crate::types::Part, reads: usize) {
+    let f = Format { rate: 192_000, channels: 2, encoding: Encoding::Float };
+    let mixer = TransitionPlan {
+        kind: crate::types::TransitionKind::FilterRide,
+        held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 350, db: -24.0 }),
+        ..short_plan()
+    };
+    let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer, awaits_analysis: false };
+    let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
+    e.configure(&mut d, &mut h, stream("a", f));
+    let block = [0; CHUNK];
+    for i in 0..f.bytes(6_000_000).div_ceil(CHUNK) {
+        e.handle_buffer(&mut d, &mut h, &block, 4_000_000 + f.us(i * CHUNK));
+    }
+    assert!(e.holding(), "{}", e.words());
+    let before = d.bytes;
+    e.configure(&mut d, &mut h, stream("b", f));
+    e.handle_discontinuity(&mut d, &mut h);
+    e.set_gain(0.75);
+    for i in 0..f.bytes(4_000_000).div_ceil(CHUNK) {
+        let n = allocations(|| { e.handle_buffer(&mut d, &mut h, &block, 10_000_000 + f.us(i * CHUNK)); });
+        if i + 1 == reads {
+            assert_eq!(d.bytes, before, "{part:?} didn't read ahead");
+        }
+        if i >= reads {
+            assert_eq!(n, 0, "{part:?}: input block {i}");
+        }
+    }
+    assert!(d.bytes >= before + f.bytes(590_000));
+}
+
 #[test]
 fn holding_and_mixing() {
     // Equal gains, and each song at its own gain.
-    for (a, b) in [(1.0, 1.0), (0.5, 0.8)] {
-        let s = AutoMixSettings { max_transition_s: 6.0, ..Default::default() };
-        let mut t = plan::plan(None, None, 60_000, 60_000, &s);
-        (t.out_start_ms, t.tempo_ratio, t.keep_pitch) = (4_000, 1.0, true);
-        let p = Plan { incoming_id: crate::key::ItemKey::own("b"), mixer: t.clone(), awaits_analysis: false };
-        let (mut e, mut d, mut h) = (TransitionEngine::new(), Sink { bytes: 0 }, App { plan: Some(p), analyse: false });
-        e.configure(&mut d, &mut h, stream("a", FMT));
-        e.set_gain(a);
-        feed(&mut e, &mut d, &mut h, &tone(4.0, 440.0), 0, 0);
-        let held = feed(&mut e, &mut d, &mut h, &tone(6.0, 440.0), 4_000_000, 16);
-        e.configure(&mut d, &mut h, stream("b", FMT));
-        e.handle_discontinuity(&mut d, &mut h);
-        e.set_gain(b);
-        let mixed = allocating(&mut e, &mut d, &mut h, &tone(12.0, 330.0), 10_000_000, 16);
+    let mut late = short_plan();
+    late.fader_ride = Some(crate::types::FaderRide {
+        outgoing: false,
+        approach: Some(crate::types::Window { start_ms: 5000, end_ms: 5500 }),
+        window: crate::types::Window { start_ms: 5900, end_ms: 7500 },
+        db: -6.0,
+    });
+    late.reverb = Some(crate::types::Reverb {
+        send: crate::types::Window { start_ms: 0, end_ms: 4500 }, decay_s: 6.0, wet_db: 0.0, low_cut_hz: 180.0,
+        fill_break: true, phrase_db: Some(-20.0), landing_db: Some(-20.0),
+    });
+    late.room_tail_ms = 1800;
+    late.kind = crate::types::TransitionKind::MixRampFade;
+    let held = |part| TransitionPlan {
+        kind: crate::types::TransitionKind::FilterRide,
+        held_back: Some(crate::types::HeldBack { part, from_ms: 0, at_ms: 4_000, db: -24.0 }),
+        ..short_plan()
+    };
+    let (drums, singer) = (held(crate::types::Part::Drums), held(crate::types::Part::Voice));
+    for (t, a, b) in [(short_plan(), 1.0, 1.0), (short_plan(), 0.5, 0.8), (late, 0.5, 0.8), (drums, 0.5, 0.8), (singer, 0.5, 0.8)] {
+        let (held, _, mixed) = hold_and_mix(&t, a, b, 16);
         assert_eq!(held, 0, "holding");
         // The buffer the mix ends in may allocate a few times, once per transition.
         let end = (t.duration_ms as usize * RATE as usize / 1000 * FMT.frame_bytes()) / CHUNK;
-        assert!(mixed.iter().all(|&(i, a)| i.abs_diff(end) <= 1 && a <= 8), "allocating buffers {mixed:?}, the mix ends in {end}");
+        // What was read ahead for the singer is caught up with over the buffers behind the hold.
+        let behind = if t.held_back.is_some_and(|h| h.part == crate::types::Part::Voice) { 60 } else { 1 };
+        assert!(mixed.iter().all(|&(i, a)| (end - 1..=end + behind).contains(&i) && a <= 8), "allocating buffers {mixed:?}, the mix ends in {end}");
     }
+}
+
+/// Every transition effect at once: once the plan is prepared, configuring and mixing it allocate nothing.
+#[test]
+fn transition_effects() {
+    use crate::automix::mixer::Mixer;
+    use crate::types::{Band, BassSwap, Duck, Echo, FaderRide, MidDip, Reverb, Sweep, Window};
+    let mut t = plan::plan(None, None, 60_000, 60_000, &AutoMixSettings::default());
+    let w = |start_ms, end_ms| Window { start_ms, end_ms };
+    t.duration_ms = 8_000;
+    (t.out_fade_start_ms, t.out_fade_end_ms, t.in_fade_start_ms, t.in_fade_end_ms) = (0, 8_000, 0, 8_000);
+    t.fader_ride = Some(FaderRide { approach: Some(w(100, 400)), outgoing: false, window: w(500, 2_500), db: -6.0 });
+    t.bass_swap = Some(BassSwap { at_ms: 4_000, len_ms: 500, cut_hz: 200.0 });
+    t.low_pass = Some(Sweep { start_ms: 0, end_ms: 6_000, from_hz: 7_000.0, to_hz: 300.0 });
+    t.in_high_pass = Some(Sweep { start_ms: 0, end_ms: 4_000, from_hz: 1_200.0, to_hz: 20.0 });
+    t.in_low_pass = Some(Sweep { start_ms: 1_000, end_ms: 3_000, from_hz: 300.0, to_hz: 18_000.0 });
+    t.mid_dip = Some(MidDip { window: w(1_000, 7_000), db: -6.0, hz: 1_000.0, outgoing: true, incoming: true });
+    let hand = |start_ms, end_ms| Some(crate::types::BandMove { window: w(start_ms, end_ms), db: -48.0 });
+    t.out_eq = Some(crate::types::DeckEq { low: hand(5_000, 5_500), mid: hand(3_000, 5_000), high: hand(1_000, 3_000) });
+    t.in_eq = t.out_eq;
+    t.noise = Some(crate::types::NoiseSweep { window: w(2_000, 6_000), from_hz: 300.0, to_hz: 9_000.0, db: -14.0 });
+    let duck = Some(Duck { at_ms: 6_000, len_ms: 500, db: -12.0 });
+    t.echo = Some(Echo { delay_ms: 500, feedback: 0.5, wet_db: -6.0, send: Some(w(2_000, 5_000)), band: Some(Band { low_hz: 250.0, high_hz: 3_500.0 }), duck });
+    t.reverb = Some(Reverb { send: w(3_000, 6_000), decay_s: 2.0, wet_db: -6.0, phrase_db: Some(-18.0), landing_db: Some(-18.0), fill_break: true, low_cut_hz: 250.0 });
+    t.room_tail_ms = 1000;
+    t.brake = Some(crate::types::Brake { start_ms: 6_000, len_ms: 1_500 });
+    t.roll = Some(crate::types::Roll { start_ms: 1_000, end_ms: 5_000, beat_ms: 500.0, incoming: false });
+    t.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, from_ms: 0, at_ms: 5_000, db: -24.0 });
+    let mut m = Mixer::new(RATE, 2);
+    m.prepare(&t);
+    let (inc, mut out) = (tone(8.0, 330.0), tone(8.0, 440.0));
+    let n = allocations(|| {
+        m.configure(&t);
+        for (i, o) in out.chunks_mut(CHUNK).enumerate() {
+            m.process_bytes(o, &inc[i * CHUNK..], Encoding::Pcm16);
+        }
+        let mut release = m.release(FMT).unwrap();
+        assert!(!release.apply(&mut out, FMT, Some(&mut m)));
+    });
+    assert!(m.done());
+    assert_eq!(n, 0);
 }
 
 #[test]

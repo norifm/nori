@@ -14,11 +14,11 @@ Icons (android/app/src/main/kotlin/dev/nori/music/app/ui/Iconoir.kt, the widget,
   iphone/Shared/Iconoir.swift)
   Iconoir — Copyright (c) 2021 Luca Burgio, MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
-Beat This! small0 (crates/beat-model/beat-this-small0.weights, included with neural-beats)
+Beat This! (taught Nori's rhythm model, crates/beat-model: its answers were training targets, its own
+  weights are not included)
   Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria.
   Foscarin, Schlüter and Widmer, ISMIR 2024, https://github.com/CPJKU/beat_this.
-  MIT, full text in crates/beat-model/LICENSE. The compact weights are generated from
-  the authors' small0 checkpoint by tools/beat-this/export.py.
+  MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
 Linked into the Rust core (crates/core and the crates under it; every client unless named)
   SQLite — dedicated to the public domain (sqlite-wasm-rs builds it for the web)
@@ -52,8 +52,7 @@ Linked into the Rust core (crates/core and the crates under it; every client unl
   ed25519-dalek (a plugin package's signature, crates/plugin-index) — Copyright (c)
     2017-2019 isis agora lovecruft, BSD-3-Clause
   pulldown-cmark (a plugin's readme, crates/plugin-index) — Copyright 2015 Google Inc., MIT
-  Beat detection (with neural-beats, MIT text in android/app/src/main/assets/licences/MIT.txt)
-    half — Kathryn Long and contributors, MIT or Apache-2.0
+  Beat detection (MIT text in android/app/src/main/assets/licences/MIT.txt)
     matrixmultiply — Copyright (c) 2016 - 2023 Ulrik Sverdrup "bluss", Copyright (c) 2021
       DutchGhost [constparse.rs], MIT or Apache-2.0
     wide — Copyright (c) 2020 Daniel "Lokathor" Gee, Zlib, Apache-2.0 or MIT

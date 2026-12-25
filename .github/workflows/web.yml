@@ -44,7 +44,7 @@ env:
   # Cargo's jobs on the runner; a developer's machine uses all its cores.
   CARGO_BUILD_JOBS: '4'
 jobs:
-  # One runner for the three modules. On a runner each they compiled in half the time, but waited longer than that
+  # One runner for the four modules. On a runner each they compiled in half the time, but waited longer than that
   # for the runners: the repository gets 20 at once, for everything.
   build:
     runs-on: ubuntu-24.04

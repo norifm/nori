@@ -1745,8 +1745,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         true
     }
 
-    /// Drops everything held for the music, keeping the place in the queue.
-    fn let_go_of_everything(&mut self) {
+    /// Drops everything held for the music, returning the last audible place.
+    fn let_go_of_everything(&mut self) -> Option<(usize, i64)> {
         let h = std::mem::take(&mut self.h);
         if h.at_end.is_some() {
             self.p.pause_at_end(false);
@@ -1754,9 +1754,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         (self.dip, self.parked, self.stall) = (None, None, None);
         self.faded();
         self.unstall();
-        self.leave_offload();
-        self.p.release();
+        let offloaded = self.leave_offload();
+        let cpu = self.p.release();
         self.p.sink.track.release();
+        offloaded.or(cpu)
     }
 
     /// Opens the song again from scratch where the ear is, its bytes and cache entry dropped
@@ -1764,15 +1765,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// not play.
     fn start_again(&mut self, why: &str) {
         let playing = self.state() == State::Playing;
-        let (at, ms) = match self.jumping.take() {
-            Some((i, ms)) => (Some(i), ms),
-            None => (self.current().or_else(|| self.p.queue.read(|q| q.current())), self.position_ms().max(0)),
-        };
-        self.let_go_of_everything();
-        let Some(i) = at.filter(|&i| i < self.p.queue.read(|q| q.len())) else {
+        let jumping = self.jumping.take();
+        let released = self.let_go_of_everything();
+        let at = jumping.or(released).or_else(|| self.p.queue.read(|q| q.current()).map(|i| (i, 0)));
+        let Some((i, ms)) = at.filter(|&(i, _)| i < self.p.queue.read(|q| q.len())) else {
             self.p.tracks.let_go();
             return;
         };
+        let ms = ms.max(0);
         let id = self.p.id_at(i);
         self.p.tracks.forget(&id);
         if self.restarted.as_ref() == Some(&id) {
@@ -1832,7 +1832,12 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.stall = None;
             return;
         }
-        let place = (self.current(), self.position_ms());
+        // A held ending advances the reader early. Its position can then stand
+        // still for the whole run-up. Watch the last actual output reading,
+        // without the seek bar's extrapolation through a stalled device.
+        let heard = self.p.heard();
+        let ms = if !self.offloading() && heard.id.is_some() { heard.us / 1000 } else { self.position_ms() };
+        let place = (self.current(), ms);
         let mut q = match self.stall.take() {
             // Turns close together see a moving place unmoved.
             Some(q) if q.place == place => Stall { standing: now - q.since >= STANDING_MS, ..q },
@@ -2380,7 +2385,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
         match (self.following.as_ref().and_then(|f| f.mix_place.as_ref()), &self.p.engine.plans) {
             (Some(place), Plans::Led(Some((_, plan))))
-                if place.index == index && plan.out_loop_us() > 0 =>
+                if place.index == index && plan.mixer.out_loop.is_some() =>
             {
                 let from_ms = plan.out_start_us() / 1000;
                 let phase_us = (ms * 1000.0).round() as i64 - plan.out_start_us();

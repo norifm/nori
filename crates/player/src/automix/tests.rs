@@ -16,6 +16,26 @@ fn each<C: Sync, R: Send>(cases: &[C], f: impl Fn(&C) -> R + Sync) -> Vec<R> {
     std::thread::scope(|s| cases.iter().map(|c| s.spawn(|| f(c))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())
 }
 
+/// However an ending falls on its bars, the last one kept lies in the music: one past its end hid them all from a song
+/// counted in two.
+#[test]
+fn the_last_bar_of_an_ending_is_one_of_its_own() {
+    for meter in 2..=5 {
+        for phase in 0..meter {
+            for end in 0..200 {
+                let grid = Grid { bpm: 119.0, offset_ms: 126.4, downbeat_phase: phase as i32, ..Grid::default() };
+                let (beat, music) = (60.0 / 119.0, (0.1, 230.0 + 0.01 * end as f64));
+                let last = edge_bar(&grid, meter, music, false);
+                assert!(last + 0.5 * meter as f64 * beat <= music.1 && last + 2.0 * meter as f64 * beat > music.1, "{meter} {phase} {end}: {last}");
+                let n = ((last - 0.1264) / beat).round() as i64;
+                assert_eq!((n - phase).rem_euclid(meter), 0);
+                let first = edge_bar(&grid, meter, music, true);
+                assert!(first >= music.0 && first < music.0 + meter as f64 * beat + 1e-9);
+            }
+        }
+    }
+}
+
 /// Click tracks at 90/120/128/174 BPM, straight, swung and noisy.
 #[test]
 fn tempo_accuracy() {
@@ -369,6 +389,203 @@ fn plan_from_real_analyses() {
 }
 
 
+#[test]
+fn a_pulsing_lead_needs_shared_pitch_motion_to_count_as_singing() {
+    use std::f64::consts::TAU;
+
+    let rate = 22_050;
+    let mut analyzer = analysis::Analyzer::new(rate, 0);
+    // Same melody and envelope with and without vibrato, then a bass
+    // solo with the same bends but little energy in the upper harmonics.
+    // Reuse the analyzer so one recording's bends cannot carry over.
+    for (vibrato, bass) in [(true, false), (false, false), (true, true)] {
+        let mut phase = 0.0;
+        let mut x = Vec::new();
+        for i in 0..rate * 16 {
+            let t = i as f64 / rate as f64;
+            let freq = [196., 220., 247., 294.][(2.0 * t) as usize % 4];
+            let bend = if vibrato { 0.02 * (TAU * 5.5 * t).sin() } else { 0.0 };
+            phase += TAU * freq * (1.0 + bend) / rate as f64;
+            let env = (0.5 + 0.5 * (TAU * 4.0 * t).cos()).powi(2);
+            let note = (1..=10).map(|k| {
+                let k = k as f64;
+                (k * phase).sin() / if bass { k * k } else { k }
+            }).sum::<f64>();
+            x.push((0.4 * env * note) as f32);
+        }
+        analyzer.feed(&x);
+        let f = analyzer.take_features();
+        // All pass the original word detector. Lyrics can still use
+        // the unmodified activity curve even on a pitch-corrected lead.
+        assert!(vocal_span(&f, 2.0, (0.0, 16.0)).is_some());
+        let mut track = finish("lead", &f).track;
+        assert_eq!(track.vocal_end_ms > 0, vibrato && !bass);
+        track.apply_vocals(VocalPhrases::Timed(vec![VocalSpan { start_ms: 500, end_ms: 14_500 }]));
+        assert_eq!((track.vocal_start_ms, track.vocal_end_ms), (500, 14_500));
+    }
+}
+
+#[test]
+fn vowels_can_change_on_a_single_pitch() {
+    use std::f64::consts::TAU;
+
+    let rate = 22_050;
+    let mut analyzer = analysis::Analyzer::new(rate, 0);
+    // Keep pitch, attacks and harmonic frequencies identical. Move the
+    // two resonances between syllables, then hold them fixed.
+    for changing in [true, false] {
+        let mut x = Vec::new();
+        for i in 0..rate * 16 {
+            let t = i as f64 / rate as f64;
+            let syllable = if changing { (4.0 * t) as usize % 4 } else { 0 };
+            let low = [550., 810., 410., 690.][syllable];
+            let high = [1050., 1240., 2600., 1870.][syllable];
+            let env = (0.5 + 0.5 * (TAU * 4.0 * t).cos()).powi(2);
+            let mut note = 0.0;
+            for k in 1..=12 {
+                let hz = 220.0_f64 * k as f64;
+                let formant = |center: f64, width: f64| (-((hz - center) / width).powi(2)).exp();
+                note += (0.03 + formant(low, 180.) + 0.55 * formant(high, 240.)) * (TAU * hz * t).sin();
+            }
+            x.push((0.2 * env * note) as f32);
+        }
+        analyzer.feed(&x);
+        let f = analyzer.take_features();
+        assert!(vocal_span(&f, 2.0, (0.0, 16.0)).is_some());
+        assert_eq!(finish("vowel", &f).track.vocal_end_ms > 0, changing);
+    }
+}
+
+#[test]
+fn a_sustained_solo_with_vibrato_leaves_room_for_the_next_singer() {
+    use std::f64::consts::TAU;
+
+    let rate = 22_050;
+    let mut analyzer = analysis::Analyzer::new(rate, 0);
+    let mut phase = 0.0;
+    let mut x = Vec::new();
+    for i in 0..rate * 16 {
+        let t = i as f64 / rate as f64;
+        phase += TAU * 220.0 * (1.0 + 0.022 * (TAU * 5.5 * t).sin()) / rate as f64;
+        let note = (1..=10)
+            .map(|k| (k as f64 * phase).sin() / k as f64)
+            .sum::<f64>();
+        x.push(((0.3 + 0.1 * (5.0 * t).sin()) * note) as f32);
+    }
+    analyzer.feed(&x);
+    let f = analyzer.take_features();
+    assert!(vocal_span(&f, 2.0, (0.0, 16.0)).is_some());
+    assert_eq!(finish("solo", &f).track.vocal_end_ms, 0);
+}
+
+#[test]
+fn neural_refinement_uses_the_same_onsets_as_full_analysis() {
+    for rate in [16_000, 22_050, 44_100, 48_000, 96_000] {
+        let mut x: Vec<_> = (0..rate * 2 + 19).map(|i| (i as f32 * 0.13).sin() * ((i % 3751) < 251) as u8 as f32).collect();
+        x[173] = f32::NAN;
+        let mut a = analysis::Analyzer::new(rate, 0);
+        for chunk in x.chunks(381) {
+            a.feed(chunk);
+        }
+        let f = a.take_features();
+        assert_eq!(analysis::Analyzer::onsets(rate, &x), (f.onset, f.fps, f.t0));
+    }
+}
+
+/// Features carrying only a voice curve, ten frames a second, for `secs`.
+fn voice_features(voice: Vec<f32>, secs: f64) -> analysis::Features {
+    analysis::Features {
+        fps: 50.0,
+        t0: -0.04,
+        onset: Vec::new(),
+        low_onset: Vec::new(),
+        power: Vec::new(),
+        low_power: Vec::new(),
+        vocal: Vec::new(),
+        centroid: Vec::new(),
+        timbre: Vec::new(),
+        chroma: Vec::new(),
+        chroma_t0: 0.0,
+        chroma_step: 0.0,
+        pitch: Vec::new(),
+        tuning_cs: (0.0, 0.0),
+        tuning_weight: 0.0,
+        blocks_k: Vec::new(),
+        blocks_raw: Vec::new(),
+        duration_s: secs,
+        voice,
+        voice_loudness: Vec::new(),
+        instrumental: false,
+        lead: None,
+        head: None,
+        tail: None,
+    }
+}
+
+/// The singing ends with its last word and starts with its first, not on a bar line: a last word 1.3 s into a bar
+/// otherwise unsung is kept, and singing that stops 1.4 s into a bar sung enough to count ends there.
+#[test]
+fn singing_ends_on_its_last_word() {
+    let frames = |b: &[(f32, usize)]| -> Vec<f32> { b.iter().flat_map(|&(v, n)| std::iter::repeat_n(v, n)).collect() };
+    for (last, end) in [(frames(&[(10.0, 13), (1.0, 7)]), 1.3), (frames(&[(10.0, 14), (4.0, 6)]), 1.4)] {
+        let mut voice = frames(&[(1.5, 80), (10.0, 400)]);
+        voice.extend(last);
+        voice.extend(frames(&[(1.0, 40)]));
+        let secs = voice.len() as f64 / 10.0;
+        let (_, to) = vocal_span(&voice_features(voice, secs), 2.0, (0.0, secs)).expect("sung");
+        assert!((to - (48.0 + end)).abs() <= 0.15, "ends at {to:.2}, not {:.2}", 48.0 + end);
+    }
+}
+
+#[test]
+fn a_held_line_can_outlast_the_estimated_lyric_ending() {
+    let measured = TrackAnalysis {
+        duration_ms: 180_000, vocal_start_ms: 10_000, vocal_end_ms: 151_000,
+        exit_ms: 154_000, mixramp_end_ms: 158_000, ..Default::default()
+    };
+    let lines = vec![VocalSpan { start_ms: 10_000, end_ms: 12_000 }, VocalSpan { start_ms: 144_000, end_ms: 149_000 }];
+    let mut a = measured.clone();
+    a.apply_vocals(VocalPhrases::LineStarts(lines.clone()));
+    assert!(a.vocal_end_ms > a.exit_ms && a.vocal_end_ms <= a.mixramp_end_ms);
+    assert_eq!(a.vocals.last().unwrap().end_ms, a.vocal_end_ms);
+    let mut timed = measured;
+    timed.apply_vocals(VocalPhrases::Timed(lines));
+    assert_eq!(timed.vocal_end_ms, 149_000);
+}
+
+#[test]
+fn short_words_on_successive_bars_extend_the_vocal_span() {
+    // At ten frames a second, each quiet line has two 600 ms words a bar apart.
+    let mut voice = vec![1.0; 600];
+    voice[140..460].fill(10.0);
+    for start in [20, 60, 80, 500, 520] {
+        voice[start..start + 6].fill(10.0);
+    }
+    let f = voice_features(voice, 60.0);
+    let (from, to) = vocal_span(&f, 2.0, (0.0, 60.0)).expect("sung");
+    assert!((from - 6.0).abs() < 0.3, "the first line starts at {from}, the shout was at 2 s");
+    assert!((to - 52.6).abs() < 0.3, "the last word ends at {to}");
+}
+
+#[test]
+fn a_pickup_and_a_last_answer_can_stand_alone() {
+    // At 10 Hz a 400 ms pickup carries too little of a bar. A last answer
+    // follows a two-bar rest. Both stand out in the center of the stereo mix.
+    let mut voice = vec![1.0; 600];
+    voice[30..480].fill(10.0);
+    voice[4..8].fill(15.0);
+    voice[520..529].fill(11.0);
+    voice[552..560].fill(15.0);
+    let mut f = voice_features(voice, 60.0);
+    f.voice_loudness = vec![-55.0; 600];
+    f.voice_loudness[4..8].fill(-20.0);
+    f.voice_loudness[30..480].fill(-23.0);
+    f.voice_loudness[520..529].fill(-26.0);
+    let (from, to) = vocal_span(&f, 2.0, (0.0, 60.0)).expect("sung");
+    assert!((from - 0.4).abs() <= 0.15, "pickup at {from}");
+    assert!((to - 52.9).abs() <= 0.15, "last answer at {to}");
+}
+
 /// A loud band keeps the voice curve up between lines, and the closing lines are sung quieter than the big chorus
 /// before them (as in "Itch"): the singing still ends with them, not with that chorus. It starts with the first
 /// verse, not with a shout in the intro.
@@ -385,26 +602,97 @@ fn singing_spans_its_lines_over_a_loud_band() {
     bars.extend([1.0; 2]);
     let voice: Vec<f32> = bars.iter().flat_map(|&b| [b; 20]).collect();
     let secs = bars.len() as f64 * 2.0;
-    let f = analysis::Features {
-        fps: 50.0,
-        t0: -0.04,
-        onset: Vec::new(),
-        low_onset: Vec::new(),
-        power: Vec::new(),
-        low_power: Vec::new(),
-        vocal: Vec::new(),
-        centroid: Vec::new(),
-        chroma: Vec::new(),
-        chroma_t0: 0.0,
-        chroma_step: 0.0,
-        pitch: Vec::new(),
-        tuning_cs: (0.0, 0.0),
-        blocks_k: Vec::new(),
-        blocks_raw: Vec::new(),
-        duration_s: secs,
-        voice,
-        voice_loudness: Vec::new(),
-    };
+    let f = voice_features(voice, secs);
     let span = vocal_span(&f, 2.0, (0.0, secs));
     assert_eq!(span, Some((8.0, secs - 4.0)), "the first verse after four bars of intro, the closing lines two bars before the music ends");
+}
+
+#[test]
+fn stereo_levels_keep_wide_notes_that_cancel_in_the_mono_analysis() {
+    let mut analyzer = Analyzer::new(8000, 2000);
+    let samples: Vec<_> = (0..16_000).flat_map(|i| {
+        let amplitude = if i < 8000 { 0.5 } else { 0.25 };
+        [amplitude, -amplitude]
+    }).collect();
+    for chunk in samples.chunks(494) {
+        analyzer.feed_interleaved(chunk, 2, |v| v);
+    }
+    let f = analyzer.take_features();
+    assert!(f.blocks_raw.iter().all(|v| *v == 0.0));
+    let expected = [12, 12, 12, 12, 12, 24, 24, 24, 24, 24];
+    let head = f.head.unwrap();
+    assert_eq!(head.levels, expected);
+    assert_eq!(head.bass_percent, [u8::MAX; 10]);
+    assert_eq!(f.tail.unwrap().levels, expected);
+    analyzer.feed(&[0.0; 8000]);
+    assert_eq!(analyzer.take_features().head.unwrap().levels, [240; 5]);
+}
+
+#[test]
+fn measure_bass_at_the_swap_even_when_the_song_opens_on_a_high_note() {
+    let mut analyzer = Analyzer::new(8000, 4000);
+    let wave: Vec<_> = (0..32_000).map(|i| {
+        let hz = if i < 16_000 { 1200.0 } else { 80.0 };
+        (i as f32 * hz * std::f32::consts::TAU / 8000.0).sin() * 0.3
+    }).collect();
+    analyzer.feed(&wave);
+    let f = analyzer.take_features();
+    let head = f.head.unwrap();
+    assert_eq!(head.bass_percent.len(), head.levels.len());
+    assert!(head.bass_percent[5] < 5);
+    assert!(head.bass_percent[15] > 95);
+    // An ending is measured too, in playback order.
+    let tail = f.tail.unwrap();
+    assert_eq!(tail.bass_percent.len(), tail.levels.len());
+    assert!(tail.bass_percent[5] < 5 && tail.bass_percent[15] > 95);
+}
+
+#[test]
+fn edge_bands_above_nyquist_are_silent() {
+    let pcm: Vec<f32> = (0..8_000).map(|i| if i % 2 == 0 { 0.1 } else { -0.1 }).collect();
+    let head = analyse("low rate", &pcm, 8_000).track.head.expect("a measured opening");
+    assert!(head.bands.last().is_some_and(|db| *db < -100.0), "the 4.8–9.6 kHz band is outside this file");
+}
+
+/// A file's edges are its first and last 200 ms: a pad cut in two runs on across the cut, a drum hit on it
+/// included; followed by silence, or faded out, it does not.
+#[test]
+fn edges_say_where_files_run_on() {
+    let rate = 44_100usize;
+    let tau = std::f32::consts::TAU;
+    let pad = |i: usize, hz: f32| {
+        let phase = i as f32 * hz * tau / rate as f32;
+        (phase * 4.0).sin() * 0.1 + phase.sin() * 0.05
+    };
+    let n = rate * 12;
+    let first: Vec<f32> = (0..n).map(|i| pad(i, 110.0)).collect();
+    let hit = |k: usize| if k < 2_000 { (1.0 - k as f32 / 2_000.0) * 0.6 * ((k * 7_919 % 97) as f32 / 97.0 - 0.5) } else { 0.0 };
+    let second: Vec<f32> = (n..2 * n).map(|i| pad(i, 110.0) + hit(i - n)).collect();
+    let next = analyse("b", &second, rate as u32).track;
+    let runs_on = |x: &[f32]| {
+        let a = analyse("a", x, rate as u32).track;
+        plan::runs_on(Some(&a), Some(&next), a.duration_ms, next.duration_ms)
+    };
+    assert!(runs_on(&first), "cut in two, it runs on");
+    let other: Vec<f32> = (0..n).map(|i| pad(i, 123.47)).collect();
+    assert!(!runs_on(&other), "similar levels can hide a change of note");
+    let silent: Vec<f32> = first.iter().copied().chain(std::iter::repeat_n(0.0, rate)).collect();
+    let fade = 4 * rate;
+    let faded: Vec<f32> = first.iter().enumerate().map(|(i, v)| v * ((n - i) as f32 / fade as f32).min(1.0)).collect();
+    assert!(!runs_on(&silent) && !runs_on(&faded), "a silent ending or a fade does not run on");
+}
+
+/// Bars that come round in fours repeat four bars on, as their next four do; chords cycling in fives do not, their
+/// harmony moved on at every bar four later.
+#[test]
+fn bars_repeat_as_their_music_comes_round() {
+    let chords = |n: usize| [(0, false), (5, false), (7, false), (9, true), (2, true)][..n].to_vec();
+    let mean = |n: usize| {
+        let a = analyse("r", &Synth { chords: chords(n), secs: 90.0, ..Synth::new(120.0) }.render(), 44100).track;
+        let r: Vec<f32> = a.outro_bars.iter().chain(&a.intro_bars).filter_map(|b| b.repeat4).collect();
+        assert!(r.len() >= 32, "{n} chords: repeats measured: {}", r.len());
+        r.iter().sum::<f32>() / r.len() as f32
+    };
+    let (fours, fives) = (mean(4), mean(5));
+    assert!(fours > 0.95 && fives < 0.7, "four chords come round {fours:.2}, five do not {fives:.2}");
 }

@@ -426,6 +426,7 @@ Use the host API where available. Android invokes the corresponding core APIs fr
 | Event or action | Core API | Host API |
 |---|---|---|
 | A song arrives | `queue::Session::song_arrived` gives `SongSteps`: save, autofill, bridge, measure | The session |
+| A queue is shuffled, or `SongSteps::arrange` | Call `queue::Session::arrange` off the main thread. When it returns true, take the play order again: with AutoMix on, the next songs now follow each other in a mix. | The session |
 | The sleep timer | `queue::Session::sleep_pick`, `sleep_due`, `sleep_stopped` | `Handle::sleep_pick` |
 | Where the music plays | `destination` gives one `Destination` | `Handle::destination` |
 | The songs to fetch ahead | `Client::precache_targets` | The engine |

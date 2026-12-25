@@ -396,23 +396,25 @@ fn joins_whole() {
     // a1's last seconds, then a2 and a3 whole.
     rig.heard_as(&order, from, 0, &[true, true], 0);
 
-    // Keep albums switched on joins whole.
-    // Before a1's mix is made (30 s) up to just before it is heard.
-    for at_ms in [22_000, 28_000, 29_500] {
-        keep_albums_switched_on_at(at_ms);
+    // Switch before the mix is buffered, during buffering and just before it is heard.
+    for before_ms in [8_000, 2_000, 500] {
+        keep_albums_switched_on_before_mix(before_ms);
     }
 }
 
-fn keep_albums_switched_on_at(at_ms: i64) {
-    let rig = Rig::new(&format!("album-switched-{at_ms}"), &ALBUM, true, 0, Measured::Before, false);
+fn keep_albums_switched_on_before_mix(before_ms: i64) {
+    let rig = Rig::new(&format!("album-switched-{before_ms}"), &ALBUM, true, 0, Measured::Before, false);
     rig.set("crossfadeKeepAlbums", "false");
     // The place read as a screen reads it, so the switch lands where asked.
     rig.engine.position_updates(Some(std::time::Duration::from_millis(100)));
     rig.engine.play_at(0, 0);
-    // a1 is planned as a mix, then albums are kept gapless.
+    let id = ItemKey::own("a1");
+    assert!(rig.until(10, |r| r.core.session.planner.transition_note(&id).is_some()));
+    let first = rig.core.session.planner.transition_note(&id).expect("a1 has a plan");
+    assert_ne!(first.kind, nori_player::types::TransitionKind::Gapless, "a1 is planned as a mix first");
+    let at_ms = first.start_ms - before_ms;
     assert!(rig.until(40, |r| r.engine.status().position_ms >= at_ms), "{:?}", rig.engine.status());
     assert!(!rig.engine.status().mixing, "switched at {} ms, before the mix is heard", rig.engine.status().position_ms);
-    assert!(rig.core.session.planner.transition_note(&ItemKey::own("a1")).is_some_and(|n| n.kind != nori_player::types::TransitionKind::Gapless), "a1 is planned as a mix first: {:?}", rig.core.session.planner.transition_note(&ItemKey::own("a1")));
     rig.set("crossfadeKeepAlbums", "true");
     let (mixed, order) = rig.to_the_end();
     rig.heard_as(&order, 0, 0, &[true, true], 1);

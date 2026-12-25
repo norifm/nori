@@ -107,6 +107,11 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str, ids: &[&str]) -> Rig {
+        Rig::made(name, ids, true)
+    }
+
+    /// `measures`: songs on the device are measured and listened to, too. Not so on the web.
+    fn made(name: &str, ids: &[&str], measures: bool) -> Rig {
         let dir = nori_testdir::TempDir::new(name);
         let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Smooth);
         let prefs = core.session.settings.current().unwrap();
@@ -127,7 +132,8 @@ impl Rig {
         let analyses = Analyses::of(client.clone());
         let measurer = Measurer::new(analyses.clone(), store.clone());
         let library = CoreLibrary { client: client.clone(), bytes: net.clone(), store: Some(store.clone()), analyses: analyses.clone() };
-        let app = CoreApp::new(core.session.clone(), analyses.clone()).measuring(measurer.clone());
+        let app = CoreApp::new(core.session.clone(), analyses.clone());
+        let app = if measures { app.measuring(measurer.clone()) } else { app };
         let card = Card::new();
         let clock = Virtual::default();
         let engine = common::Running(Engine::start_on(library, app, CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 256, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), |_| {}));
@@ -185,7 +191,9 @@ fn one_fetch_per_song() {
     }
     // s3-s5 were measured as they arrived; only s1 and s2 may have been read back from disk.
     assert!(rig.analyses.measured_as_they_came() >= 3, "{} measured as they came: {:?}", rig.analyses.measured_as_they_came(), rig.net.requests.lock());
-    assert!(rig.measurer.decoded() <= 2, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
+    // With the rhythm model in the build, once more for the ends of each song whose turn comes.
+    let again = if nori_player::automix::beats::AVAILABLE { 5 } else { 2 };
+    assert!(rig.measurer.decoded() <= again, "no song fetched ahead was decoded again from the disk: {}", rig.measurer.decoded());
     let asked: Vec<String> = rig.net.requests.lock().iter().map(|(id, _)| id.clone()).collect();
     for id in ["s3", "s4", "s5"] {
         assert_eq!(asked.iter().filter(|a| *a == id).count(), 1, "{id} in one request, one burst: {asked:?}");
@@ -210,4 +218,58 @@ fn skip_resumes_fetch_ahead() {
     let k3: Vec<u64> = rig.net.requests.lock().iter().filter(|(id, _)| id == "k3").map(|(_, from)| *from).collect();
     assert!(k3.len() == 2 && k3[0] == 0 && k3[1] > 0, "the player asked only for the rest: {k3:?}");
     assert!(rig.store.cached("k3:0").is_some(), "and the whole of it is kept");
+}
+
+/// Where the rhythm model runs outside (the web's own worker), it is handed both ends of each song measured as it came,
+/// and what it read of them counts as news to the player.
+#[test]
+fn a_reader_elsewhere_is_handed_the_ends() {
+    use nori_core::automix::beats::{needs_end, EndRead, MixEnd};
+    let rig = Rig::made("reader-elsewhere", &["r1", "r2", "r3"], false);
+    let handed = Arc::new(Mutex::new(HashMap::new()));
+    let to = handed.clone();
+    rig.analyses.read_ends_by(Box::new(move |id, ends| {
+        to.lock().insert(id.clone(), ends.iter().map(|c| (c.end, c.from_ms, c.x.len() as i64 * 1000 / c.rate as i64)).collect::<Vec<_>>());
+    }));
+    rig.engine.play_at(0, 0);
+    assert!(rig.until_settled(120, |r| r.engine.status().index == Some(1)), "{:?}", rig.engine.status());
+    rig.settle();
+    let id = ItemKey::own("r3");
+    let row = rig.core.analysis_get(id.clone()).unwrap().expect("measured ahead");
+    let ends = handed.lock().get(&id).cloned().expect("handed over");
+    assert_eq!(ends.iter().map(|e| e.0).collect::<Vec<_>>(), [MixEnd::Intro, MixEnd::Outro]);
+    for (end, from, ms) in &ends {
+        assert!(*from >= 0 && *ms > 5_000 && from + ms <= row.duration_ms + 100, "{end:?}: {ms} ms from {from} of {}", row.duration_ms);
+    }
+    let read = |end| !needs_end(&rig.core.analysis_get(id.clone()).unwrap().unwrap(), end);
+    let before = rig.analyses.news();
+    rig.analyses.end_read(&id, MixEnd::Outro, EndRead::default());
+    assert_eq!((rig.analyses.news(), read(MixEnd::Outro)), (before, false), "one end tells nothing yet");
+    rig.analyses.end_read(&id, MixEnd::Intro, EndRead::default());
+    assert_eq!((rig.analyses.news(), read(MixEnd::Intro), read(MixEnd::Outro)), (before + 1, true, true));
+}
+
+/// A song measured while AutoMix was off, or whose reading was lost with the page, is listened to again for its ends; one
+/// that was read is not, nor any where the model cannot run.
+#[test]
+fn a_song_never_read_is_listened_to_again() {
+    use nori_core::automix::{beats::EndRead, store::AnalysisStream};
+    let rig = Rig::new("reader-again", &["a1"]);
+    rig.analyses.read_ends_by(Box::new(|_, _| ()));
+    let stored = |id: &str| {
+        let mut stream = AnalysisStream::new(22_050, 1, 60_000);
+        let song: Vec<f32> = (0..60 * 22_050).map(|i| if i % 11_025 < 400 { 0.5 } else { 0.05 } * (i as f32 * 0.09).sin()).collect();
+        stream.feed_f32(&song);
+        let id = ItemKey::own(id);
+        let measured = rig.core.analysis_finish_whole(&id, stream, 60_000).unwrap().expect("measured");
+        (id, measured)
+    };
+    let listens = |id: &ItemKey| rig.analyses.measure_as_it_comes(id, None, false).is_some();
+    let (id, measured) = stored("x1");
+    assert!(listens(&id));
+    rig.core.analysis_read(&id, measured, &EndRead::default(), &EndRead::default()).unwrap().expect("stored");
+    assert!(!listens(&id), "read");
+    let (id, _) = stored("x2");
+    rig.analyses.reads_no_ends();
+    assert!(!listens(&id), "nothing to read it");
 }

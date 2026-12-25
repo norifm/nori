@@ -27,7 +27,7 @@ nori-engine = { path = "../engine", default-features = false, features = ["core"
 nori-host = { path = "../host", default-features = false, optional = true }
 nori-look = { path = "../look" }
 nori-plugin-index = { path = "../plugin-index" }
-nori-player = { path = "../player", optional = true }
+nori-player = { path = "../player", features = ["voice-mute"], optional = true }
 nori-tasks = { path = "../tasks" }
 parking_lot = { version = "0.13", optional = true }
 async-trait = "0.1"

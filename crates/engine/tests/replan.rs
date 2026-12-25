@@ -101,7 +101,10 @@ impl Rig {
         for (k, id) in ids.iter().enumerate() {
             let mut a = nori_player::automix::analysis::Analyzer::new(44_100, self.secs[k] as u64 * 1000);
             a.feed_interleaved(&tone(self.secs[k], k as u32), 2, |v: i16| v as f32 / 32768.0);
-            assert!(self.core.analysis_finish(&ItemKey::own(*id), a).unwrap().is_some(), "{id} is measured");
+            let id = ItemKey::own(*id);
+            let measured = self.core.analysis_measure(&id, a).unwrap().expect("measured");
+            // With the rhythm model in the build a plan waits for its word on both ends.
+            self.core.analysis_read(&id, measured, &Default::default(), &Default::default()).unwrap().expect("stored");
         }
         self
     }

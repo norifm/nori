@@ -16,14 +16,12 @@ fake-usb = ["nori-host/fake-usb"]
 # The provider's sign-in page in a window (the system's web view: WebKitGTK on Linux), from this program.
 # Off for a machine without a desktop: signing in then takes pasted cookies.
 sign-in-window = ["dep:nori-sign-in-window"]
-# Include the offline Beat This! model for AutoMix when requested.
-neural-beats = ["nori-engine/neural-beats"]
 
 [dependencies]
 # The providers this client offers: a Subsonic server's and its plugins'.
 nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
 nori-sign-in-window = { path = "../sign-in-window", optional = true }
-nori-engine = { path = "../engine", features = ["core"] }
+nori-engine = { path = "../engine", features = ["core", "neural-beats"] }
 nori-output-cpal = { path = "../output-cpal" }
 nori-http = { path = "../http" }
 nori-mpris = { path = "../mpris" }

@@ -120,6 +120,17 @@ fn late_autofill_respects_playback_and_new_queues() {
     }
 }
 
+/// Keeps `songs` as downloads of `s`, a second of a tone each.
+fn keep_downloads(s: &Session, songs: &[Song]) {
+    s.core.download_queue(songs.to_vec()).unwrap();
+    s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
+    for (i, song) in songs.iter().enumerate() {
+        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
+    }
+}
+
 /// A session of the server at `url` over four one-second songs, kept as downloads under `dir`.
 fn session_of_songs(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: Virtual) -> (Session, Vec<Song>) {
     session_opening(dir, url, card, clock, nori_core::providers::Kinds::builtin())
@@ -140,13 +151,7 @@ fn session_opening(dir: &nori_testdir::TempDir, url: &str, card: &Card, clock: V
     // The opening's look at kept playlists is over before a test keeps one.
     tasks.settle();
     let songs: Vec<Song> = ["a", "b", "c", "d"].into_iter().map(|id| Song { id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), album_id: Some("album".into()), ..Default::default() }).collect();
-    s.core.download_queue(songs.clone()).unwrap();
-    s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
-    for (i, song) in songs.iter().enumerate() {
-        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
-    }
+    keep_downloads(&s, &songs);
     s.core.session.register(songs.clone());
     (s, songs)
 }
@@ -177,6 +182,49 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
     s.setting("autoFill", "songs").expect("a setting");
     nori_mpris::Controls::next(&*s);
     assert!(asked.recv_timeout(nori_testdir::STUCK).is_ok(), "next at the end asks for more songs");
+    s.close();
+}
+
+/// With AutoMix on, a shuffled queue is put in an order that mixes, whether it starts shuffled or shuffle comes on
+/// while it plays; without, the shuffled order stands.
+#[test]
+fn a_shuffled_queue_is_arranged_for_automix() {
+    let dir = nori_testdir::TempDir::new("host-arrange");
+    let (url, _asked) = holding_server();
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let s = session_of_songs(&dir, &url, &card, clock).0;
+    let songs: Vec<Song> = (0..5).flat_map(|i| [("fast", 120.0), ("slow", 90.0)].map(|(kind, bpm)| {
+        let song = Song { id: format!("{kind}{i}"), duration: 200, suffix: "wav".into(), ..Default::default() };
+        let rows = s.core.session.db.rows(&None).expect("the profile's rows");
+        nori_core::automix::store::put(&rows.lock(), &nori_core::TrackAnalysis {
+            song_id: song.id.clone(), analysis_version: nori_core::automix::ANALYSIS_VERSION, duration_ms: 200_000, silence_end_ms: 200_000,
+            bpm, bpm_confidence: 0.9, stability: 0.95, beats_per_bar: 4, ..Default::default()
+        }).unwrap();
+        song
+    })).collect();
+    // Each can be read, so none is skipped before the look at the order.
+    keep_downloads(&s, &songs);
+    // How often the tempo changes from one song to the next.
+    let changes = || {
+        caught_up(&s);
+        let kinds: Vec<String> = s.core.session.playlist(|p| p.upcoming().map(|i| p.ids()[i].id[..4].to_string()).collect());
+        assert_eq!(kinds.len(), songs.len());
+        kinds.windows(2).filter(|w| w[0] != w[1]).count()
+    };
+    // The player starts each before the next comes, or it marks its place in that one.
+    let play = |shuffle| {
+        s.play(songs.clone(), 0, shuffle, None);
+        let current = s.core.session.playlist(|p| p.current().map(|i| p.ids()[i].clone()));
+        assert!(time.until(Duration::from_secs(3), || s.engine.status().id == current), "it plays");
+    };
+    s.setting("autoMix", "smooth").expect("a setting");
+    play(true);
+    assert_eq!(changes(), 1, "all of one tempo, then all of the other");
+    play(false);
+    assert_eq!(changes(), 9, "a list in its own order");
+    s.shuffle(true);
+    assert_eq!(changes(), 1);
     s.close();
 }
 
@@ -446,13 +494,7 @@ fn session_of_saved(dir: &nori_testdir::TempDir, saved: Vec<SavedServer>, open: 
     let queue = Arc::new(nori_core::queue::Session::new(prefs));
     let s = Session::open_on(test_open(queue, dir.path(), profile, Box::new(card.clone())), clock).unwrap();
     let songs: Vec<Song> = ["a", "b", "c", "d"].into_iter().map(|id| Song { id: id.into(), title: id.into(), duration: 1, suffix: "wav".into(), source: source.map(str::to_string), ..Default::default() }).collect();
-    s.core.download_queue(songs.clone()).unwrap();
-    s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
-    for (i, song) in songs.iter().enumerate() {
-        let path = s.store.as_ref().expect("a store").download_path(&s.core.download_name(&nori_core::Keyed::key(song)));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, wav(44_100, &sine(44_100, 220.0 * (i + 1) as f64, 1.0, 16_000.0))).unwrap();
-    }
+    keep_downloads(&s, &songs);
     s.core.session.register(songs.clone());
     (s, songs)
 }

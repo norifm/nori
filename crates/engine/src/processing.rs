@@ -15,7 +15,7 @@ use nori_core::transfers::{self, Needs, Saved, Work};
 use nori_core::{Core, ItemKey};
 use parking_lot::{Condvar, Mutex};
 
-use crate::core::{decode, listen, Analyses, Decoded, Model, Shelf};
+use crate::core::{decode, listen, tempo, Analyses, Decoded, Model, Shelf};
 
 /// Saved songs waiting to be read back, and whether a thread works through them.
 #[derive(Debug, Default)]
@@ -291,25 +291,23 @@ impl Analyses {
         let hint = hint.or_else(|| song.map(|s| s.suffix).filter(|s| !s.is_empty()));
         let cpu = crate::arriving::thread_cpu_ms();
         // Abandoned once it no longer waits (cancelled or timed out).
-        let decoded = decode(id, "reading back", pieces, hint.as_deref(), expected_ms, classical, listen_now, || tracker.with(|t| t.waits(id, Work::Analysis) || t.waits(id, Work::Beats)));
+        let decoded = decode(id, "reading back", Box::new(pieces), hint.as_deref(), expected_ms, listen_now, || tracker.with(|t| t.waits(id, Work::Analysis) || t.waits(id, Work::Beats)));
         let Some(Decoded { stream, ends }) = decoded else { return };
-        let mut stored = false;
+        let measured = stream.and_then(|s| core.analysis_finish_whole(id, s, expected_ms).ok().flatten());
+        nori_core::alog::info(&match &measured {
+            Some(m) => format!("analysed {id} from the disk: {}", tempo(&m.track)),
+            None => format!("analysed {id} from the disk: not stored"),
+        });
+        let stored = measured.is_some();
         if classical {
-            let a = stream.and_then(|s| core.analysis_finish_whole(id, s, expected_ms).ok().flatten());
-            nori_core::alog::info(&match &a {
-                Some(t) => format!("analysed {id} from the disk: {:.2} bpm (conf {:.2}, stab {:.2})", t.bpm, t.bpm_confidence, t.stability),
-                None => format!("analysed {id} from the disk: not stored"),
-            });
-            stored = a.is_some();
             tracker.with(|t| t.work_done(id, Work::Analysis));
         }
         if listen_now {
-            if let Some(mut ends) = ends {
+            if let Some((ends, measured)) = ends.zip(measured) {
                 if classical {
                     tracker.with(|t| t.working(id, Work::Beats));
                 }
-                stored |= listen(core, id, &*model, &mut ends);
-                drop(ends);
+                listen(core, id, &*model, ends, measured);
                 crate::arriving::give_memory_back();
             }
             tracker.with(|t| t.work_done(id, Work::Beats));

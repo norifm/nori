@@ -16,7 +16,7 @@ use crate::pcm::{Encoding, Format};
 use crate::pipeline::{self, Reading as _, Remake, Sink, Songs};
 use crate::playlist::Playlist;
 use crate::transitions::{engine_plan, pick, whole_song, Skip, TransitionPrefs, WindowSong};
-use crate::types::TrackAnalysis;
+use crate::types::{AutoMixSettings, TrackAnalysis, TransitionKind};
 
 pub use crate::pipeline::Sound;
 
@@ -686,6 +686,8 @@ pub struct App {
     pub shuffling: bool,
     pub analyses: std::collections::HashMap<String, TrackAnalysis>,
     pub log: Vec<String>,
+    /// The kind of the last transition planned into each song.
+    pub kinds_into: std::collections::HashMap<u64, TransitionKind>,
     /// Every sound change, as [`pipeline::App::spliced`] said it.
     pub splices: Vec<pipeline::Splice>,
     pub now_ms: i64,
@@ -729,6 +731,7 @@ impl App {
             shuffling: false,
             analyses: Default::default(),
             log: Vec::new(),
+            kinds_into: Default::default(),
             splices: Vec::new(),
             now_ms: 0,
             none: None,
@@ -780,11 +783,14 @@ impl Host for App {
         };
         let (o, n) = (&self.window[chosen.out], &self.window[chosen.next]);
         let (a, b) = if self.prefs.auto_mix { (self.analyses.get(&o.id.id), self.analyses.get(&n.id.id)) } else { (None, None) };
-        let t = plan::plan(a, b, o.duration_ms, n.duration_ms, &chosen.settings);
+        let gapless = chosen.gapless(a, b, o.duration_ms, n.duration_ms);
+        let settings = AutoMixSettings { gapless, previous: self.kinds_into.get(&seq).copied(), ..chosen.settings };
+        let t = plan::plan(a, b, o.duration_ms, n.duration_ms, &settings);
+        self.kinds_into.insert(self.seqs[chosen.next], t.kind);
         let p = engine_plan(&t, &n.id);
         let line = match &p {
             None => format!("planFor: gapless ({})", t.reason),
-            Some(_) => format!("transition {} -> {}: {:?} {} ms at {}, tempo x{:.3} ({})", o.title, n.title, t.kind, t.duration_ms, t.out_start_ms, t.tempo_ratio, t.reason),
+            Some(_) => format!("transition {} -> {}: {:?} {} ms at {}, tempo x{:.3}, heard from {} ms ({})", o.title, n.title, t.kind, t.duration_ms, t.out_start_ms, t.tempo_ratio, t.in_heard_ms(), t.reason),
         };
         let repeated = p.is_none() && self.none.is_some_and(|(s, k)| k.is_none() && s == seq);
         if !repeated {

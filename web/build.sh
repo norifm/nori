@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The web client into web/dist: core.wasm (nori-web without the engine: sign-in and the library),
 # player.wasm (with it: the shared session and the engine, loaded on the first Play, decoding with the
-# browser's WebCodecs) and codecs.wasm (crates/web-codecs: Vorbis, ALAC and Opus decoded in Rust, loaded with
-# the player), each with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell
-# (Svelte 5, type-checked with svelte-check and built with Vite; web/package.json pins them). Prints
-# each piece's raw and brotli size, the first paint's and the full load's. Every file gets .br and .gz
-# twins for the server to send.
+# browser's WebCodecs), codecs.wasm (crates/web-codecs: Vorbis, ALAC and Opus decoded in Rust, loaded with
+# the player) and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each with its
+# wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with svelte-check and
+# built with Vite; web/package.json pins them). Prints each piece's raw and brotli size, the first paint's
+# and the full load's. Every file gets .br and .gz twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
 # brotli, python3, node 22.12 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
@@ -37,7 +37,7 @@ export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -USQLIT
   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_MAX_EXPR_DEPTH=0 -Oz"
 
 previous=
-if $shell_only && [ ! -f "$dist/pkg/player.wasm" ]; then
+if $shell_only && { [ ! -f "$dist/pkg/player.wasm" ] || [ ! -f "$dist/pkg/rhythm.wasm" ]; }; then
   echo "no modules in $dist/pkg: build them first (web/build.sh)" >&2
   exit 1
 fi
@@ -53,12 +53,35 @@ else
   rm -rf "$dist"
 fi
 mkdir -p "$dist/pkg" "$here/src/pkg"
+# The network that takes a singer out of a song: fetched by the player for the first mix that would go by it.
+cp "$root/crates/beat-model/solo.weights" "$dist/pkg/"
+
+# Vector instructions: a browser that lets nori open its databases' files has them, both are from March 2023 or before.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128"
 
 # One module: `name` built from `package` with cargo's `flags`.
 module() {
   local name="$1" package="$2"; shift 2
   python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p "$package" "$@"
-  local wasm="$root/target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
+  bind_copy "$name" "$root/target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
+}
+
+# Nori's rhythm model: built for speed, in a target of its own as that changes every crate it links.
+rhythm() {
+  local fast=3
+  if $check_only; then fast=0; fi
+  CARGO_PROFILE_WEB_OPT_LEVEL=$fast \
+    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm
+  bind_copy rhythm "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_rhythm.wasm"
+}
+
+# Telling a singer from the band for a mix is nine tenths of all the engine does then: nori-player is built for speed.
+# That is 10 kB more to download.
+fast="profile.web.package.nori-player.opt-level=2"
+if $check_only; then fast="profile.web.package.nori-player.opt-level=0"; fi
+
+bind_copy() {
+  local name="$1" wasm="$2"
   # Cargo overwrites the player with the core. Bind a copy while it compiles.
   cp "$wasm" "$dist/pkg/$name.wasm"
   bind_module "$name" "$dist/pkg/$name.wasm" &
@@ -116,13 +139,14 @@ if $shell_only; then
   checker=$!
   build_shell
 else
-  # Vite leaves dist/pkg intact. Type-check after all three declarations are ready.
+  # Vite leaves dist/pkg intact. Type-check after all four declarations are ready.
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player nori-web
+  module player nori-web --config "$fast"
   module core nori-web --no-default-features
   module codecs nori-web-codecs
+  rhythm
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!
@@ -132,7 +156,7 @@ fi
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
 kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/codecs.js pkg/codecs.wasm)
-build=$(cd "$dist" && cat $kept | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
+build=$(cd "$dist" && cat $kept pkg/rhythm.js pkg/rhythm.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi

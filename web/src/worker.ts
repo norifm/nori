@@ -3,10 +3,11 @@
 // port. Which module it runs (core or player) is the page's choice, in the worker's URL.
 
 import { failure } from "./errors";
+import type { End } from "./rhythm";
 
 type Module = {
   default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>;
-  Nori: { open(tell: (said: string) => void, wake: () => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
+  Nori: { open(tell: (said: string) => void, wake: () => void, hear: (end: End) => void): Promise<Record<string, (...a: unknown[]) => unknown>> };
 };
 
 const scope = self as unknown as Worker;
@@ -32,6 +33,73 @@ function wake() {
     woken = false;
     pump();
   });
+}
+
+/** The rhythm model's worker, started with the first song AutoMix wants read and let go when it has been idle. */
+let listener: Worker | undefined;
+let reading = 0;
+let resting: number | undefined;
+/** It cannot run in this browser: not asked again. */
+let deaf = false;
+/** How long it is kept with nothing to read, ms: the next song's ends come minutes later. */
+const REST = 30_000;
+
+/** The network that takes a singer out of a song in a mix, fetched once with the first mix that would go by it: five
+ * megabytes nobody else waits for. */
+let singers = false;
+async function tellSingers() {
+  singers = true;
+  try {
+    const got = await fetch(new URL("../pkg/solo.weights", self.location.href));
+    if (!got.ok || !nori!.singers_network(new Uint8Array(await got.arrayBuffer()))) throw new Error(`${got.status}`);
+  } catch (err) {
+    // Mixes do without it for now.
+    console.warn(`the singers' network did not come: ${err}`);
+    setTimeout(() => (singers = false), REST);
+  }
+  wake();
+}
+
+function hear(end: End) {
+  if (deaf) return noReader();
+  clearTimeout(resting);
+  if (!listener) {
+    if (typeof Worker === "undefined") return unheard("no workers in a worker", true);
+    listener = new Worker(new URL("./rhythm.ts", import.meta.url), { type: "module" });
+    listener.onmessage = (e: MessageEvent) => {
+      if (e.data.failed) return unheard(e.data.failed, e.data.never);
+      reading--;
+      nori!.end_read(e.data.key, e.data.intro, e.data.read);
+      if (e.data.broke) return unheard(e.data.broke, false);
+      if (reading === 0) resting = setTimeout(rest, REST) as unknown as number;
+      wake();
+    };
+    listener.onerror = (e) => unheard(e.message, false);
+  }
+  reading++;
+  listener.postMessage(end, [end.x.buffer]);
+}
+
+function rest() {
+  listener?.terminate();
+  listener = undefined;
+  reading = 0;
+}
+
+/** The model did not answer: `never` where this browser cannot run it, else a download that broke off, say, and the
+ * next song tries again. The songs handed over keep the beats the player found. */
+function unheard(why: string, never: boolean) {
+  console.warn(`the rhythm model did not run: ${why}`);
+  clearTimeout(resting);
+  rest();
+  if (!never) return;
+  deaf = true;
+  noReader();
+}
+
+/** Tells the player, once it is out of the turn that asked: each profile has one of its own to tell. */
+function noReader() {
+  queueMicrotask(() => nori!.no_reader());
 }
 
 function tell(said: string) {
@@ -69,7 +137,7 @@ const ready = (async () => {
   }));
   // Not waited for while they still download: every call would wait with them.
   if (given?.codecs) await beside;
-  nori = await m.Nori.open(tell, wake);
+  nori = await m.Nori.open(tell, wake, hear);
   scope.postMessage({ ready: { ms: Math.round(performance.now() - t0), stored: nori.stored, player, codecs } });
   void forgetPictures();
 })();
@@ -145,6 +213,7 @@ function pump() {
   timer = undefined;
   let next = nori.turn() as number;
   order();
+  if (!singers && nori.wants_singers()) void tellSingers();
   const channels = nori.channels() as number;
   while (worklet && channels > 0) {
     if (out.length !== CHUNK * channels) out = new Float32Array(CHUNK * channels);

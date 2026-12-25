@@ -1021,7 +1021,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if let Some(now) = self.call(|e, d, a| e.position_us(d, a, ended)) {
             self.place(now);
         }
-        let at = self.current.map(|i| (i, self.position_ms()));
+        // The reader can be a whole mix ahead of the paused output.
+        let at = self.ear();
         self.call(|e, _, a| e.reset(a));
         self.burst.restart();
         self.sink.reset();
@@ -1438,15 +1439,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
     /// previous song, although `current` has moved on.
     fn ear(&mut self) -> Option<(usize, i64)> {
         let current = self.current?;
-        if self.engine.heard().id.is_some() {
-            if let Some(i) = self.bar().index {
-                let heard = self.engine.heard();
-                let since = if self.playing() { (self.now_ms - heard.at_ms).max(0) } else { 0 };
-                let ms = (heard.us + since * 1000) / 1000;
-                return Some((i, ms));
-            }
-        }
-        Some((current, self.position_ms()))
+        let seen = self.bar();
+        Some(seen.index.map_or_else(|| (current, self.position_ms()), |i| (i, seen.ms)))
     }
 
     /// How song `cur`'s ending was already made: `Some(plan)` once a hold began or its last buffer went
@@ -1613,6 +1607,7 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         if !self.sink.fill() {
             return;
         }
+        self.engine.begin_turn();
         for k in 0..BUFFERS_PER_TURN {
             if !self.ensure_buffer() {
                 break;
@@ -1625,8 +1620,8 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
             let pts = r.offset_us + r.r.at_us();
             let (taken, used) = engine.handle_buffer(&mut fed, app, &r.buffer()[r.pos..], pts);
             r.pos += used;
-            if !taken {
-                self.hungry = false;
+            if !taken || engine.spent() {
+                self.hungry = engine.spent();
                 return;
             }
         }

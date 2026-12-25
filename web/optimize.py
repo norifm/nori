@@ -17,7 +17,10 @@ def optimize(name, level, previous):
     source = pkg / f"{name}_bg.wasm"
     output = pkg / f"{name}.wasm"
     options = [level, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
-               "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types"]
+               "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-simd"]
+    # The rhythm model is a second of arithmetic: for speed, not size.
+    if name == "rhythm":
+        options[0] = "-O3" if level == "-Oz" else level
     cmd = ["wasm-opt", *options, source, "-o", output]
     if level != "-Oz" or os.environ.get("CI"):
         subprocess.run(cmd, check=True)

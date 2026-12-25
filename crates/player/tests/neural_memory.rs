@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use nori_player::automix::analysis::Analyzer;
 use nori_player::automix::beats::{self, Ends, MixEnd};
-use nori_player::automix::neural::BeatThis;
+use nori_player::automix::neural::RhythmModel;
 
 struct Peak;
 
@@ -112,7 +112,7 @@ fn pieces(secs: usize, mut each: impl FnMut(&[f32])) {
 }
 
 /// One song measured with the model, as the measurer does it: the peak of each step over what was live before it.
-fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
+fn measure(model: &RhythmModel, secs: usize) -> [isize; 3] {
     let base = mark();
     let mut a = Analyzer::new(44_100, secs as u64 * 1000);
     let mut ends = Ends::new(44_100);
@@ -123,36 +123,75 @@ fn measure(model: &BeatThis, secs: usize) -> [isize; 3] {
     let decoded = peak() - base;
     drop(a);
     let before = mark();
-    let rate = ends.rate();
     let mut windows = 0;
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
+    let mut read = ends.reader(model, &row);
     for end in [MixEnd::Intro, MixEnd::Outro] {
-        let (x, start_ms) = match end {
-            MixEnd::Intro => (ends.head().to_vec(), 0),
-            MixEnd::Outro => {
-                let (x, s) = ends.tail();
-                (x.to_vec(), s)
-            }
-        };
-        let n = (30 * rate as usize).min(x.len());
-        let piece = if end == MixEnd::Intro { &x[..n] } else { &x[x.len() - n..] };
-        let g = beats::read(model, piece, rate, end, start_ms);
-        assert!(g.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
+        let (from, to) = beats::window(&row, end, (0, row.silence_end_ms)).unwrap();
+        let g = read(end);
+        let first = g.beats.first().unwrap().at_ms;
+        let last = g.beats.last().unwrap().at_ms;
+        assert!(first < from + 1_000 && last > to - 1_000 && to - from == 58_000, "{end:?} tracked {first}..{last} ms");
+        assert!(g.grid.is_some_and(|g| (g.bpm - 120.0).abs() < 2.0), "a click every half second is 120 bpm: {g:?}");
         windows += 1;
     }
     assert_eq!(windows, 2);
     let run = peak() - before;
+    drop(read);
     drop(ends);
     let left = LIVE.load(Ordering::Relaxed) - base;
     [decoded, run, left]
 }
 
+/// Even at exactly 58 seconds both reads cover the same recording.
+/// Fit the first and last 30 seconds separately on the shared predictions.
+fn short_song(model: &RhythmModel, secs: usize) {
+    let mut ends = Ends::new(44_100);
+    pieces(secs, |x| ends.feed(x, 2));
+    let row = nori_player::types::TrackAnalysis { silence_end_ms: secs as i64 * 1000, ..Default::default() };
+    let mut read = ends.reader(model, &row);
+    let intro = read(MixEnd::Intro);
+    let before = mark();
+    let outro = read(MixEnd::Outro);
+    assert!(peak() - before < 1 << 20, "the second grid allocated another model window");
+    assert_eq!(intro.beats, outro.beats);
+    let middle = row.silence_end_ms as f64 / 2.0;
+    assert!(intro.grid.unwrap().anchor_ms < middle);
+    assert!(outro.grid.unwrap().anchor_ms > middle);
+}
+
+// Put several complete windows through the compact model. The sparse
+// click test alone may skip it because it has little high-frequency energy.
+fn compact_model_heap() {
+    let base = mark();
+    let mut analyzer = Analyzer::new(44_100, 120_000);
+    let mut state = 152_u32;
+    let mut samples = [0.0; 4096];
+    for _ in 0..44_100 * 120 / samples.len() {
+        for sample in &mut samples {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *sample = state as i32 as f32 * 1e-10;
+        }
+        analyzer.feed(&samples);
+    }
+    let before = mark();
+    let features = analyzer.take_features();
+    let extra = peak() - before;
+    eprintln!("compact inference: {:.2} MiB over the streaming analyzer", mb(extra));
+    assert!(extra < 3 << 20, "compact inference retained more than two windows of scratch");
+    drop(features);
+    drop(analyzer);
+    assert!(LIVE.load(Ordering::Relaxed) - base < 1 << 20, "analysis retained song data");
+}
+
 #[test]
 fn beat_model_heap_is_bounded() {
+    compact_model_heap();
     if let Some(resident) = rss_mb() {
         eprintln!("resident {resident:.1} MiB before the model");
     }
     let base = mark();
-    let model = BeatThis::bundled();
+    let model = RhythmModel::bundled();
     let loaded = LIVE.load(Ordering::Relaxed) - base;
     let load_peak = peak() - base;
     eprintln!("model: {:.1} MiB held once loaded, {:.1} MiB at the peak of loading", mb(loaded), mb(load_peak));
@@ -175,10 +214,12 @@ fn beat_model_heap_is_bounded() {
             eprintln!("  resident {held:.1} MiB after the song, {trimmed:.1} MiB once freed memory is handed back");
         }
     }
+    short_song(&model, 40);
+    short_song(&model, 58);
     drop(model);
     let after = LIVE.load(Ordering::Relaxed) - base;
     eprintln!("after the model is dropped: {:.1} MiB", mb(after));
     assert!(after < 1 << 20, "model retained {:.1} MiB after drop", mb(after));
-    // The model's run does not grow with the song: both windows are 30 s whatever its length.
+    // The model's run does not grow with the song: both windows are 58 s whatever its length.
     assert!((runs[1] - runs[0]).abs() < 4 << 20, "a longer song costs the model no more: {runs:?}");
 }

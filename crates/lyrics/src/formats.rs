@@ -8,6 +8,9 @@ use yaml_rust2::{Event, Yaml, YamlLoader};
 
 use crate::lyrics::{offset_ms, time_ms, utf16_at, LONGEST_MS};
 
+/// How long a last line without a release stays on screen.
+pub(crate) const LAST_LINE_MS: i64 = 5_000;
+
 /// One line as a source gives it, offsets still in bytes.
 #[derive(Default)]
 pub(crate) struct Timed {
@@ -82,7 +85,7 @@ pub(crate) fn finish(mut lines: Vec<Timed>) -> Lyrics {
         .map(|(i, l)| {
             let next_line = starts[i + 1..].iter().copied().find(|n| *n > l.start);
             let given = l.end.filter(|e| *e > l.start);
-            let until = next_line.unwrap_or(l.start + 5_000);
+            let until = next_line.unwrap_or_else(|| l.start.saturating_add(LAST_LINE_MS));
             let words = timed(&l.words, &l.text, given, until);
             let (backing, backing_words) = match l.backing {
                 Some(b) => {

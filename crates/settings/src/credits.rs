@@ -25,8 +25,6 @@ pub enum CreditClient {
 use CreditClient::{Android as A, Desktop as D, Iphone as I, Terminal as T, Web as W};
 
 const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// Android, iPhone and the terminal when built with `neural-beats`.
-const BEAT_MODEL: &[CreditClient] = if nori_player::automix::beats::AVAILABLE { &[A, T, I] } else { &[] };
 /// The clients with a plugin host, backups and a camera's QR codes: all but the web.
 const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T, I];
 /// The clients with a window: all but the terminal, which draws in its own font.
@@ -94,9 +92,8 @@ const CORE: &[Entry] = &[
         "BSD-3-Clause",
         Some("BSD-3-Clause"),
     ),
-    entry(BEAT_MODEL, &["half"], "half", "Reading the compact beat model", "Kathryn Long and contributors", "MIT or Apache-2.0", MIT),
     entry(
-        BEAT_MODEL,
+        EVERY,
         &["matrixmultiply"],
         "matrixmultiply",
         "Matrix multiplication for beat detection",
@@ -104,7 +101,7 @@ const CORE: &[Entry] = &[
         "MIT or Apache-2.0",
         MIT,
     ),
-    entry(BEAT_MODEL, &["wide"], "wide", "Vector arithmetic for beat detection", "Copyright (c) 2020 Daniel (Lokathor) Gee", "Zlib, Apache-2.0 or MIT", MIT),
+    entry(EVERY, &["wide"], "wide", "Vector arithmetic for beat detection", "Copyright (c) 2020 Daniel (Lokathor) Gee", "Zlib, Apache-2.0 or MIT", MIT),
     entry(EVERY, &["serde", "serde_json"], "serde and serde_json", "Reading the server's answers", "Copyright (c) David Tolnay and the Serde developers", "MIT or Apache-2.0", MIT),
     entry(&[A], &["jni"], "jni", "The core's direct calls from the audio path", "Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors", "MIT or Apache-2.0", MIT),
     entry(&[A], &["simd_cesu8"], "simd_cesu8", "Java's strings turned into the core's and back", "Copyright (c) Sean C. Roach", "MIT or Apache-2.0", MIT),
@@ -391,10 +388,10 @@ const DATA: &[Entry] = &[
     entry(EVERY, &[], "iTunes Search API", "Finding a song's Apple Music id for PaxSenix, asked only when switched on", "Apple Inc.", "Service", None),
     entry(EVERY, &[], "EFF short word list", "The three words two devices compare while pairing", "Electronic Frontier Foundation", "CC BY 3.0 US", None),
     entry(
-        BEAT_MODEL,
+        EVERY,
         &[],
         "Beat This!",
-        "The small0 model that detects beats and downbeats for Automix",
+        "Teaching Nori's rhythm model to find beats and bars for Automix",
         "Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria (Foscarin, Schlüter and Widmer)",
         "MIT",
         MIT,

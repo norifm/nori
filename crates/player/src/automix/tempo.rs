@@ -51,6 +51,11 @@ pub fn fold(reference: f64, bpm: f64) -> f64 {
     bpm * 2f64.powf(k)
 }
 
+/// How far `bpm` is from the tempo most songs are counted at, octaves.
+pub(super) fn unusual(bpm: f64) -> f64 {
+    (bpm / PRIOR_BPM).log2().abs()
+}
+
 /// Speed the incoming track must play at to lock to the outgoing one, after folding ×2/×½: `out / fold(out, in)`.
 /// 1.0 when either tempo is unknown.
 pub(crate) fn match_ratio(out_bpm: f64, in_bpm: f64) -> f64 {
@@ -98,6 +103,10 @@ fn moving_mean(x: &[f32], w: usize) -> Vec<f32> {
 }
 
 pub fn estimate(onset: &[f32], fps: f64, t0: f64) -> Tempo {
+    estimate_with(onset, fps, t0, None)
+}
+
+pub(super) fn estimate_with(onset: &[f32], fps: f64, t0: f64, guide: Option<&super::lead::Lead>) -> Tempo {
     let n = onset.len();
     let tau_lo = ((fps * 60.0 / MAX_BPM).floor() as usize).max(1);
     let tau_hi = (fps * 60.0 / MIN_BPM).ceil() as usize;
@@ -123,6 +132,10 @@ pub fn estimate(onset: &[f32], fps: f64, t0: f64) -> Tempo {
         *a = s as f64 / n as f64;
     }
     let ac0 = env.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / n as f64;
+    // On a metronomic pulse the model sometimes follows every other
+    // click. Keep the measured tempo and timing when almost the whole
+    // onset envelope repeats at a musical lag.
+    let guide = guide.filter(|_| ac[tau_lo..=tau_hi].iter().all(|&a| a < 0.8 * ac0));
     let window = AC_WINDOW_S * fps;
     let weight = |tau: f64| {
         let bpm = 60.0 * fps / tau;
@@ -157,7 +170,7 @@ pub fn estimate(onset: &[f32], fps: f64, t0: f64) -> Tempo {
         let one = ac_at(t);
         let duple = one + 0.5 * ac_near(t, 2.0).max(ac_near(t, 4.0));
         let triple = one + 0.5 * ac_near(t, 3.0).max(ac_near(t, 6.0));
-        duple.max(triple) * weight(t)
+        duple.max(triple) * weight(t) * guide.map_or(1.0, |hint| hint.weight(t / fps))
     };
     let score: Vec<f64> = (0..=tau_hi + 1).map(|t| comb(t as f64)).collect();
     let best = (tau_lo..=tau_hi).max_by(|a, b| score[*a].total_cmp(&score[*b])).unwrap_or(tau_lo);

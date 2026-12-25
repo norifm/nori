@@ -87,6 +87,9 @@ impl<'a, D: Downstream> Fed<'a, D> {
     fn after_offer(&mut self, used: usize) {
         if self.resynced {
             self.position = None;
+            // The first mixed buffer moves the clock into the next song.
+            // Nothing in the speaker queue was played by that jump.
+            self.burst.last_position = None;
             if used > 0 {
                 self.resynced = false;
             }
@@ -152,7 +155,13 @@ impl<D: Downstream> Downstream for Fed<'_, D> {
         if source_ended {
             self.down.position_us(true)
         } else {
-            self.clock()
+            let position = self.clock();
+            // An ending can be held for seconds before the first full buffer.
+            // Count what played in the meantime, using the existing clock read.
+            if self.burst.filling {
+                self.burst.queued_us(position, self.now_ms);
+            }
+            position
         }
     }
 }

@@ -11,7 +11,8 @@ use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
 use super::loudness::Meter;
-use super::vocal;
+use super::{lead, vocal};
+use crate::types::Edge;
 
 pub(crate) const TARGET_RATE: f64 = 22050.0;
 /// The longest song memory is set aside for whole.
@@ -69,6 +70,8 @@ pub struct Features {
     /// Magnitude-weighted sums of cos and sin of 2π × each spectral peak's offset from equal temperament;
     /// their angle is the tuning.
     pub tuning_cs: (f64, f64),
+    /// The peaks' weight in all: how much of it their mean is, is how surely they are in one tuning.
+    pub tuning_weight: f64,
     /// 100 ms mean squares at the native rate, K-weighted and plain.
     pub blocks_k: Vec<f32>,
     pub blocks_raw: Vec<f32>,
@@ -77,9 +80,91 @@ pub struct Features {
     pub voice: Vec<f32>,
     /// The voice band's loudness, dBFS, at the same frames.
     pub voice_loudness: Vec<f32>,
+    /// The lead lacks the pitch and timbre changes expected of singing.
+    pub instrumental: bool,
+    /// What the rhythm model heard at the ends ([`super::finish_read`]).
+    pub(super) lead: Option<lead::Lead>,
+    /// The frame's spectrum in [`EDGE_HZ`]'s eight bands, in [`Features::band_db`] steps: its timbre.
+    pub timbre: Vec<[u8; EDGE_BANDS]>,
+    /// The file's first and last [`EDGE_FRAMES`] whole frames (about 200 ms); None for a shorter file.
+    pub head: Option<Edge>,
+    pub tail: Option<Edge>,
+}
+
+/// A frame's band levels kept in half-dB steps from this floor, dB.
+const TIMBRE_FLOOR_DB: f32 = -100.0;
+const TIMBRE_STEPS_PER_DB: f32 = 2.0;
+
+/// Frames a file's edge is measured over: 200 ms of hops.
+pub(crate) const EDGE_FRAMES: usize = 17;
+/// The edge's bands, Hz: from 30 to each of these.
+const EDGE_HZ: [f64; EDGE_BANDS + 1] = [30.0, 60.0, 150.0, 300.0, 600.0, 1_200.0, 2_400.0, 4_800.0, 9_600.0];
+pub(crate) const EDGE_BANDS: usize = 8;
+/// Which of them are the middle and which the highs of [`Edge::mids`] and [`Edge::highs`].
+const MIDS: (usize, usize) = (2, 6);
+const HIGHS: (usize, usize) = (6, 8);
+
+/// A frame's power and its power in each of [`EDGE_HZ`]'s bands.
+type EdgeFrame = (f32, [f32; EDGE_BANDS]);
+
+/// A file's edge from its frames: the median of each power, so a single hit at the seam (a drum on its first beat)
+/// does not stand for it.
+fn edge_of(frames: &[EdgeFrame], chroma: [f64; 12], blocks: &[f32]) -> Edge {
+    let median = |f: &dyn Fn(&EdgeFrame) -> f32| {
+        let mut v: Vec<f32> = frames.iter().map(f).collect();
+        v.sort_by(f32::total_cmp);
+        10.0 * (v[v.len() / 2] + 1e-12).log10()
+    };
+    Edge {
+        db: median(&|x| x.0),
+        bass_percent: Vec::new(),
+        harmony: Vec::new(),
+        parts: Vec::new(),
+        mids: Vec::new(),
+        highs: Vec::new(),
+        tuning: 0.0,
+        levels: blocks.chunks(2).map(|p| {
+            let mean = p.iter().sum::<f32>() / p.len() as f32;
+            (-20.0 * mean.max(1e-12).log10()).round() as u8
+        }).collect(),
+        bands: (0..EDGE_BANDS).map(|i| median(&|x| x.1[i])).collect(),
+        chroma: chroma.into_iter().map(|v| v as f32).collect(),
+    }
 }
 
 impl Features {
+    /// Share of power below 150 Hz around each of the `n` level
+    /// measurements from `from_ms`. Use the same second as the
+    /// planner, so a kick between blocks doesn't switch the
+    /// estimate on and off.
+    fn bass_share(&self, from_ms: i64, n: usize) -> Vec<u8> {
+        let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round().max(0.0) as usize).min(self.power.len());
+        (0..n).map(|i| {
+            let at = from_ms + i as i64 * Edge::LEVEL_MS + Edge::LEVEL_MS / 2;
+            let (lo, hi) = (frame(at - 500), frame(at + 500));
+            let full = self.power[lo..hi].iter().sum::<f32>();
+            let low = self.low_power[lo..hi].iter().sum::<f32>();
+            // A silent or phase-cancelled mono window gives no estimate.
+            if full < 1e-8 { u8::MAX } else { (100.0 * low / full).round().clamp(0.0, 100.0) as u8 }
+        }).collect()
+    }
+
+    /// The levels of the bands from `lo` to `hi` of [`EDGE_HZ`] over each of the `n` level measurements from `from_ms`.
+    fn tone(&self, bins: &[(usize, usize); EDGE_BANDS], (lo, hi): (usize, usize), from_ms: i64, n: usize) -> Vec<u8> {
+        let frame = |ms: i64| (((ms as f64 / 1000.0 - self.t0) * self.fps).round().max(0.0) as usize).min(self.timbre.len());
+        (0..n).map(|i| {
+            let at = from_ms + i as i64 * Edge::LEVEL_MS;
+            let near = &self.timbre[frame(at)..frame(at + Edge::LEVEL_MS)];
+            let power: f32 = near.iter().map(|t| (lo..hi).map(|b| 10f32.powf(0.1 * Self::band_db(t[b])) * (bins[b].1 - bins[b].0).max(1) as f32).sum::<f32>()).sum();
+            (-20.0 * (power / near.len().max(1) as f32).max(1e-12).log10()).round().clamp(0.0, 255.0) as u8
+        }).collect()
+    }
+
+    /// A [`Features::timbre`] step in dB, from silence at [`TIMBRE_FLOOR_DB`].
+    pub fn band_db(step: u8) -> f32 {
+        TIMBRE_FLOOR_DB + step as f32 / TIMBRE_STEPS_PER_DB
+    }
+
     /// The song's vocal activity curve, as stored.
     pub fn voice_curve(&self) -> vocal::VocalCurve {
         vocal::VocalCurve::from_raw(&self.voice, &self.voice_loudness, self.fps, self.t0)
@@ -87,6 +172,7 @@ impl Features {
 }
 
 pub struct Analyzer {
+    onsets_only: bool,
     rate: f64,
     dec: usize,
     sr: f64,
@@ -144,6 +230,13 @@ pub struct Analyzer {
     meter: Meter,
     samples: u64,
     voice: vocal::Tracker,
+    /// Bin range per edge band.
+    edge_bins: [(usize, usize); EDGE_BANDS],
+    /// The first [`EDGE_FRAMES`] whole frames, and the last (`tail_at` the next written), of `whole_frames`.
+    head: [EdgeFrame; EDGE_FRAMES],
+    tail: [EdgeFrame; EDGE_FRAMES],
+    tail_at: usize,
+    whole_frames: usize,
     f: Features,
 }
 
@@ -154,6 +247,19 @@ fn hann(n: usize) -> Vec<f32> {
 impl Analyzer {
     /// `expected_ms` (0 if unknown) only sizes the buffers up front.
     pub fn new(rate: u32, expected_ms: u64) -> Self {
+        Self::with_mode(rate, expected_ms, false)
+    }
+
+    /// Beat This! needs only the attacks on which to place its beats. Keep
+    /// its mono window on the same clock and spectral flux as a full pass.
+    #[cfg(any(test, feature = "neural-beats"))]
+    pub(super) fn onsets(rate: u32, x: &[f32]) -> (Vec<f32>, f64, f64) {
+        let mut a = Self::with_mode(rate, x.len() as u64 * 1000 / rate.max(1) as u64, true);
+        a.feed(x);
+        (a.f.onset, a.f.fps, a.f.t0)
+    }
+
+    fn with_mode(rate: u32, expected_ms: u64, onsets_only: bool) -> Self {
         let rate = rate.max(1000) as f64;
         let dec = ((rate / TARGET_RATE).round() as usize).max(1);
         let sr = rate / dec as f64;
@@ -186,6 +292,8 @@ impl Analyzer {
             bands[b].1 = i + 1;
         }
         let low_bins = ((LOW_HZ / bin_hz) as usize + 1).min(8);
+        let bin_of = |hz: f64| ((hz / bin_hz).round() as usize).clamp(1, n / 2);
+        let edge_bins = core::array::from_fn(|i| (bin_of(EDGE_HZ[i]), bin_of(EDGE_HZ[i + 1])));
         let in_voice = |i: &usize| (VOCAL_LO_HZ..=VOCAL_HI_HZ).contains(&(*i as f64 * bin_hz));
         let vocal_bins = (1..n / 2).find(in_voice).map_or(0..0, |lo| lo..(lo..n / 2).take_while(in_voice).last().map_or(lo, |hi| hi + 1));
 
@@ -223,6 +331,7 @@ impl Analyzer {
         let frames = (expected_ms as f64 / 1000.0 / HOP_S) as usize + 16;
         let blocks = (expected_ms / 100) as usize + 4;
         Analyzer {
+            onsets_only,
             rate,
             dec,
             sr,
@@ -266,6 +375,11 @@ impl Analyzer {
             meter: Meter::new(rate, blocks),
             samples: 0,
             voice: vocal::Tracker::new(n, hop, sr, 2.0 / wsum, frames),
+            edge_bins,
+            head: [(0.0, [0.0; EDGE_BANDS]); EDGE_FRAMES],
+            tail: [(0.0, [0.0; EDGE_BANDS]); EDGE_FRAMES],
+            tail_at: 0,
+            whole_frames: 0,
             f: Features {
                 fps: sr / hop as f64,
                 // Frame k is computed once (k + 1) hops have arrived.
@@ -276,16 +390,22 @@ impl Analyzer {
                 low_power: Vec::with_capacity(frames),
                 vocal: Vec::with_capacity(frames),
                 centroid: Vec::with_capacity(frames),
+                timbre: Vec::with_capacity(frames),
                 chroma: Vec::with_capacity(frames / CHROMA_EVERY + 2),
                 chroma_t0: 0.0,
                 chroma_step: (hop * CHROMA_EVERY) as f64 / sr,
                 pitch: vec![0.0; PITCH_SLOTS],
                 tuning_cs: (0.0, 0.0),
+                tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
+                instrumental: false,
+                lead: None,
+                head: None,
+                tail: None,
             },
         }
     }
@@ -300,7 +420,9 @@ impl Analyzer {
 
     /// Mono samples in [-1, 1].
     pub fn feed(&mut self, x: &[f32]) {
-        self.meter.feed(x);
+        if !self.onsets_only {
+            self.meter.feed(x);
+        }
         for v in x {
             let v = if v.is_finite() { *v } else { 0.0 };
             self.acc += v;
@@ -314,10 +436,10 @@ impl Analyzer {
         self.samples += x.len() as u64;
     }
 
-    /// A stereo source's mid, (L + R) / 2, which everything is measured on, and side, (L - R) / 2, which the
-    /// vocal curve uses to keep to the middle of the image.
+    /// The side, (L - R) / 2, contributes to stereo power and vocal centering.
+    /// The other measurements use the mid, (L + R) / 2.
     fn feed_stereo(&mut self, mid: &[f32], side: &[f32]) {
-        self.meter.feed(mid);
+        self.meter.feed_stereo(mid, side);
         let len = mid.len().min(side.len());
         if self.dec == 2 && self.acc_n == 0 && mid[..len].iter().all(|v| v.is_finite()) && side[..len].iter().all(|v| v.is_finite()) {
             let pairs = len / 2;
@@ -488,7 +610,9 @@ impl Analyzer {
             let n = self.n;
             Self::window_into(&self.ring, self.written, &self.win, &mut self.input[..n]);
             self.fft.process_immutable_with_scratch(&self.input[..n], &mut self.buf, &mut self.scratch);
-            self.voice.frame(&self.buf);
+            if !self.onsets_only {
+                self.voice.frame(&self.buf);
+            }
         }
 
         let mut total = 0f32;
@@ -506,16 +630,6 @@ impl Analyzer {
             total += p;
             fsum += (bin + 1) as f64 * p as f64;
         }
-        fsum *= bin_hz;
-        for &p in &bp[self.vocal_bins.clone()] {
-            vocal += p;
-        }
-        for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
-            low += p;
-            let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
-            flux_low += (l - *prev).max(0.0);
-            *prev = l;
-        }
         let mut flux = 0f32;
         for (b, &(lo, hi)) in self.bands.iter().enumerate() {
             if hi <= lo {
@@ -528,6 +642,35 @@ impl Analyzer {
         }
         self.prev = self.level;
         self.f.onset.push(flux);
+        if self.onsets_only {
+            return;
+        }
+        fsum *= bin_hz;
+        for &p in &bp[self.vocal_bins.clone()] {
+            vocal += p;
+        }
+        for (prev, &p) in self.prev_low[1..self.low_bins.min(half)].iter_mut().zip(&bp[1..]) {
+            low += p;
+            let l = (1.0 + GAMMA * p.sqrt() * self.amp_norm).ln();
+            flux_low += (l - *prev).max(0.0);
+            *prev = l;
+        }
+        // A whole frame (its window all inside the file) counts towards its edges.
+        let edge: [f32; EDGE_BANDS] = core::array::from_fn(|i| {
+            let (lo, hi) = self.edge_bins[i];
+            // At low sample rates a whole band can lie above Nyquist.
+            bp[lo..hi].iter().sum::<f32>() / (hi - lo).max(1) as f32 * self.pow_norm
+        });
+        let step = |p: f32| ((10.0 * (p + 1e-12).log10() - TIMBRE_FLOOR_DB) * TIMBRE_STEPS_PER_DB).round().clamp(0.0, 255.0) as u8;
+        self.f.timbre.push(edge.map(step));
+        if self.written >= self.n {
+            if self.whole_frames < EDGE_FRAMES {
+                self.head[self.whole_frames] = (total * self.pow_norm, edge);
+            }
+            self.tail[self.tail_at] = (total * self.pow_norm, edge);
+            self.tail_at = (self.tail_at + 1) % EDGE_FRAMES;
+            self.whole_frames += 1;
+        }
         self.f.low_onset.push(flux_low);
         self.f.power.push(total * self.pow_norm);
         self.f.low_power.push(low * self.pow_norm);
@@ -572,7 +715,7 @@ impl Analyzer {
             return;
         }
         let cbin_hz = self.sr / self.cn as f64;
-        let (mut cs, mut sn) = (0.0, 0.0);
+        let (mut cs, mut sn, mut weight) = (0.0, 0.0, 0.0);
         for i in lo..=hi {
             if m[i] > floor && m[i] > m[i - 1] && m[i] >= m[i + 1] {
                 let (a, b, c) = ((m[i - 1] as f64).max(1e-12).ln(), (m[i] as f64).ln(), (m[i + 1] as f64).max(1e-12).ln());
@@ -581,12 +724,14 @@ impl Analyzer {
                 let semis = 12.0 * ((i as f64 + delta) * cbin_hz / 440.0).log2();
                 let frac = semis - semis.round();
                 let w = m[i] as f64;
+                weight += w;
                 cs += w * (2.0 * std::f64::consts::PI * frac).cos();
                 sn += w * (2.0 * std::f64::consts::PI * frac).sin();
             }
         }
         self.f.tuning_cs.0 += cs;
         self.f.tuning_cs.1 += sn;
+        self.f.tuning_weight += weight;
     }
 
     /// Everything measured so far; the analyser is reset.
@@ -604,22 +749,43 @@ impl Analyzer {
                 low_power: Vec::new(),
                 vocal: Vec::new(),
                 centroid: Vec::new(),
+                timbre: Vec::new(),
                 chroma: Vec::new(),
                 chroma_t0: 0.0,
                 chroma_step,
                 pitch: vec![0.0; PITCH_SLOTS],
                 tuning_cs: (0.0, 0.0),
+                tuning_weight: 0.0,
                 blocks_k: Vec::new(),
                 blocks_raw: Vec::new(),
                 duration_s: 0.0,
                 voice: Vec::new(),
                 voice_loudness: Vec::new(),
+                instrumental: false,
+                lead: None,
+                head: None,
+                tail: None,
             },
         );
+        f.instrumental = self.voice.instrumental();
         (f.voice, f.voice_loudness) = self.voice.take();
         f.blocks_k = std::mem::take(&mut self.meter.blocks_k);
-        f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         f.duration_s = self.samples as f64 / self.rate;
+        if self.whole_frames >= EDGE_FRAMES {
+            let span = EDGE_FRAMES as f64 / f.fps;
+            let (head, tail) = self.meter.stereo_ends();
+            let mut first = edge_of(&self.head, super::structure::chroma_between(&f, 0.0, span), head);
+            first.bass_percent = f.bass_share(0, first.levels.len());
+            (first.mids, first.highs) = (f.tone(&self.edge_bins, MIDS, 0, first.levels.len()), f.tone(&self.edge_bins, HIGHS, 0, first.levels.len()));
+            f.head = Some(first);
+            let mut last = edge_of(&self.tail, super::structure::chroma_between(&f, f.duration_s - span, f.duration_s), tail);
+            let n = last.levels.len();
+            let from = ((f.duration_s * 1000.0) as i64 - n as i64 * Edge::LEVEL_MS).max(0);
+            last.bass_percent = f.bass_share(from, n);
+            (last.mids, last.highs) = (f.tone(&self.edge_bins, MIDS, from, n), f.tone(&self.edge_bins, HIGHS, from, n));
+            f.tail = Some(last);
+        }
+        f.blocks_raw = std::mem::take(&mut self.meter.blocks_raw);
         self.reset();
         f
     }
@@ -630,13 +796,15 @@ impl Analyzer {
         (self.side_acc, self.side_until) = (0.0, 0);
         (self.written, self.since_hop, self.hops, self.samples, self.acc, self.acc_n) = (0, 0, 0, 0, 0.0, 0);
         (self.prev, self.prev_low) = ([0.0; BANDS], [0.0; 8]);
+        (self.tail_at, self.whole_frames) = (0, 0);
         self.meter.reset();
         self.voice.reset();
         for v in [&mut self.f.onset, &mut self.f.low_onset, &mut self.f.power, &mut self.f.low_power, &mut self.f.vocal, &mut self.f.centroid] {
             v.clear();
         }
+        self.f.timbre.clear();
         self.f.chroma.clear();
         self.f.pitch.iter_mut().for_each(|v| *v = 0.0);
-        self.f.tuning_cs = (0.0, 0.0);
+        (self.f.tuning_cs, self.f.tuning_weight) = ((0.0, 0.0), 0.0);
     }
 }

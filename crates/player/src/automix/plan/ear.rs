@@ -1,0 +1,439 @@
+//! How a mix is heard: what plays of both songs at each moment of it, part by part, and what is wrong with that. Every
+//! fault counted here was named by listeners in mixes they did not like: two singers at once, a line cut off, a song that
+//! sinks or loses its bass, a band full of holes where its singer was taken out.
+
+use crate::types::{Edge, Part, TrackAnalysis, TransitionPlan};
+
+const STEP: i64 = Edge::LEVEL_MS;
+/// How long before the bass changes hands, and after it, a mix is listened to, ms.
+const BEFORE_MS: i64 = 18_000;
+const AFTER_MS: i64 = 14_000;
+/// How far under the mix a part is still heard, and how near two of a kind are to be heard as two, dB.
+const HEARD_DB: f64 = 22.0;
+const NEAR_DB: f64 = 10.0;
+const NEAR_VOICES_DB: f64 = 12.0;
+/// A voice further under the mix than this is a shout in the back, not somebody singing.
+const SUNG_DB: f64 = 22.0;
+/// A song is little but its singer where the rest of it is this far under the whole, dB.
+const HOLLOW_DB: f64 = 1.5;
+/// An old line further under the mix than this is let go without being missed, dB.
+const LINE_DB: f64 = 16.0;
+/// A singer held back is about this much quieter.
+const HELD_DB: f64 = 20.0;
+
+/// Drums, bass, instruments and singers, as [`Edge::parts`].
+const DRUMS: usize = 0;
+const BASS: usize = 1;
+const BAND: usize = 2;
+pub(super) const VOICE: usize = 3;
+
+/// One song's end: each part's power, as it was recorded.
+struct End {
+    from_ms: i64,
+    /// Where the song stops.
+    until_ms: i64,
+    power: Vec<[f32; 4]>,
+}
+
+impl End {
+    fn of(edge: &Edge, from_ms: i64, until_ms: i64) -> Option<Self> {
+        let levels: [&[u8]; 4] = core::array::from_fn(|k| edge.part(k));
+        let n = levels[0].len();
+        if n == 0 {
+            return None;
+        }
+        let raw = |i: usize| levels.map(|l| 10f32.powf(-0.05 * f32::from(l[i])));
+        // Over three steps: a rest between two notes is no gap.
+        let power = (0..n).map(|i| {
+            let around = i.saturating_sub(1)..(i + 2).min(n);
+            let k = around.len() as f32;
+            around.map(raw).fold([0.0; 4], |s, v| core::array::from_fn(|j| s[j] + v[j] / k))
+        }).collect();
+        Some(Self { from_ms, until_ms, power })
+    }
+
+    fn power(&self, ms: f64) -> [f32; 4] {
+        if ms < 0.0 || ms >= self.until_ms as f64 { return [0.0; 4]; }
+        // Past what was measured of it the song goes on about as it was.
+        let i = ((ms - self.from_ms as f64) / STEP as f64).max(0.0) as usize;
+        self.power[i.min(self.power.len() - 1)]
+    }
+}
+
+/// Both songs, listened to.
+pub(super) struct Ear {
+    old: End,
+    new: End,
+    /// What brings the new song to the loudness of the old one, a gain.
+    level: f64,
+}
+
+/// What is heard in a mix.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Heard {
+    /// The instruments of both songs side by side, seconds.
+    pub blend_s: f64,
+    /// Two singers about as loud as each other, seconds.
+    pub voices_s: f64,
+    /// The first and the last moment of that, ms into the mix.
+    pub clash_ms: Option<(i64, i64)>,
+    /// No bass at all around where it changes hands, seconds.
+    pub no_bass_s: f64,
+    /// How far everything sinks for a second, dB (0 or less).
+    pub dip_db: f64,
+    /// The next song little but holes with its singer taken out, seconds.
+    pub holes_s: f64,
+    /// The old singer at full voice while their song is taken away, seconds.
+    pub cut_s: f64,
+    /// How much quieter it is after the change than before it, dB (0 or more).
+    pub falls_db: f64,
+    /// The longest it stays down around the change, seconds past the two it is averaged over: the end of one song and the
+    /// quiet opening of the other.
+    pub lull_s: f64,
+    /// How much of a moment to change over it is (the end of [`Ear::listen`]).
+    pub moment: f64,
+}
+
+impl Heard {
+    /// What its faults cost, against [`Landing::worth`](super::Landing::worth) and the rest of a window's score.
+    pub fn cost(&self) -> f64 {
+        VOICES_COST * (self.voices_s - VOICES_FREE_S).max(0.0)
+            + NO_BASS_COST * (self.no_bass_s - NO_BASS_FREE_S).max(0.0)
+            + SUNK_COST * (-DIP_FREE_DB - self.dip_db).max(0.0)
+            + HOLES_COST * (self.holes_s - HOLES_FREE_S).max(0.0)
+            + CUT_COST * (self.cut_s - CUT_FREE_S).max(0.0)
+            + FALLS_COST * (self.falls_db - FALLS_FREE_DB).max(0.0)
+            + LULL_COST * (self.lull_s - LULL_FREE_S).max(0.0)
+            + MOMENT_WORTH * (MOMENT_BEST - self.moment).max(0.0)
+    }
+}
+
+const VOICES_COST: f64 = 5.0;
+const VOICES_FREE_S: f64 = 0.4;
+const NO_BASS_COST: f64 = 1.0;
+const NO_BASS_FREE_S: f64 = 3.0;
+const SUNK_COST: f64 = 1.0;
+const DIP_FREE_DB: f64 = 4.0;
+const HOLES_COST: f64 = 2.0;
+const HOLES_FREE_S: f64 = 0.6;
+const CUT_COST: f64 = 3.0;
+const CUT_FREE_S: f64 = 0.4;
+const FALLS_COST: f64 = 2.0;
+const FALLS_FREE_DB: f64 = 1.5;
+/// Down by this much, dB. Up to about five seconds of it, the two they are averaged over among them, are a breath before
+/// the drop.
+const LULL_DB: f64 = 5.0;
+const LULL_COST: f64 = 2.0;
+const LULL_FREE_S: f64 = 3.0;
+/// Of 118 rated mixes 17, 38, 45 and 60 % were good from the quarter that changed over at the worst moments to the one at the
+/// best, and most that failed were in the first. Few pairs of songs have one better than the best.
+const MOMENT_BEST: f64 = 4.5;
+const MOMENT_WORTH: f64 = 6.0;
+/// The steps of two seconds.
+const LULL_STEPS: usize = 10;
+/// The least of a part that counts, as a share of the loud moments of the mix.
+const MOMENT_FLOOR: f32 = 0.03;
+
+/// When things happen in a mix, ms: the bass changes hands, the next song comes in, the old one fades from and to, the next
+/// singer is held from and to.
+struct Times {
+    swap: i64,
+    enters: i64,
+    fade: (f64, f64),
+    held: (i64, i64),
+}
+
+/// The faders of both songs at a moment: how loud their lows, their middle and their highs are, as shares of a gain.
+type Faders = [[f64; 3]; 2];
+
+impl Ear {
+    pub fn of(a: &TrackAnalysis, b: &TrackAnalysis) -> Option<Self> {
+        let (tail, head) = (a.tail.as_ref()?, b.head.as_ref()?);
+        let from = (a.duration_ms - tail.part(VOICE).len() as i64 * STEP).max(0);
+        Some(Self { old: End::of(tail, from, a.duration_ms)?, new: End::of(head, 0, b.duration_ms)?, level: 10f64.powf(f64::from(a.lufs - b.lufs) / 20.0) })
+    }
+
+    /// `m` as its faders and equalizers play it.
+    pub fn hear(&self, m: &TransitionPlan) -> Heard {
+        let gains = super::super::mixer::deck_gains(m);
+        let dur = m.duration_ms as f64;
+        let last = gains(dur).1;
+        let part = |t: f64, from: i64, to: i64| ((t - from as f64) / (to - from).max(1) as f64).clamp(0.0, 1.0);
+        let gain = |db: f64| 10f64.powf(db / 20.0);
+        let faders = |t: f64| -> Faders {
+            // A mix that is over leaves the new song as it is.
+            let (x, y) = if t < 0.0 { (1.0, 0.0) } else if t >= dur { (0.0, last) } else { gains(t) };
+            let (mut old, mut new) = ([x; 3], [y; 3]);
+            for (k, e) in m.out_eq.iter().flat_map(|e| e.bands().into_iter().enumerate()) {
+                if let Some(e) = e { old[k] *= gain(f64::from(e.db) * part(t, e.window.start_ms, e.window.end_ms)); }
+            }
+            for (k, e) in m.in_eq.iter().flat_map(|e| e.bands().into_iter().enumerate()) {
+                if let Some(e) = e { new[k] *= gain(f64::from(e.db) * (1.0 - part(t, e.window.start_ms, e.window.end_ms))); }
+            }
+            if let Some(s) = m.bass_swap {
+                let x = part(t, s.at_ms, s.at_ms + s.len_ms);
+                old[0] *= 1.0 - x;
+                new[0] *= x;
+            }
+            if let Some(h) = m.highs_in { new[2] *= gain(f64::from(h.db) * (1.0 - part(t, h.at_ms, h.at_ms + h.len_ms))); }
+            [old, new]
+        };
+        let past = |t: f64, f: &dyn Fn(f64) -> f64| if t < 0.0 { t } else if t > dur { f(dur) + t - dur } else { f(t) };
+        let places = |t: f64| (m.out_start_ms as f64 + past(t, &|t| m.out_heard_ms(t)), m.in_start_ms as f64 + past(t, &|t| m.in_song_ms(t)));
+        let held = m.held_back.filter(|h| h.part == Part::Voice).map_or((0, 0), |h| (h.from_ms, h.at_ms));
+        let swap = m.bass_swap.map_or(m.out_fade_start_ms, |s| s.at_ms).max(m.in_heard_ms());
+        let fade = (m.out_fade_start_ms as f64, m.out_fade_end_ms as f64);
+        self.listen(Times { swap, enters: m.in_heard_ms(), fade, held }, places, faders)
+    }
+
+    /// The same before any fader is laid, for a mix that lands on `out` of the one song and `inc` of the other (ms),
+    /// `before` ms after it starts and `after` ms before it ends, the incoming song at `ratio` of its speed.
+    pub fn guess(&self, (out, inc): (f64, f64), (before, after): (f64, f64), ratio: f64) -> Heard {
+        let faders = |t: f64| -> Faders {
+            let old = if t < 0.5 * after { 1.0 } else { ((after - t) / (0.5 * after).max(1.0)).clamp(0.0, 1.0) };
+            let new = self.level * ((t + before) / before.clamp(1.0, 3_000.0)).clamp(0.0, 1.0);
+            [[if t < 0.0 { old } else { 0.0 }, old, old], [if t < 0.0 { 0.0 } else { new }, new, new]]
+        };
+        self.listen(Times { swap: 0, enters: -before as i64, fade: (0.5 * after, after), held: (0, 0) }, |t| (out + t, inc + t * ratio), faders)
+    }
+
+    fn listen(&self, Times { swap, enters, fade, held }: Times, places: impl Fn(f64) -> (f64, f64), faders: impl Fn(f64) -> Faders) -> Heard {
+        const MOST: usize = ((BEFORE_MS + AFTER_MS) / STEP) as usize;
+        let (n, from) = (MOST, swap - BEFORE_MS);
+        let time = |i: usize| (from + i as i64 * STEP + STEP / 2) as f64;
+        let mut old = [[0f32; 4]; MOST];
+        let mut new = [[0f32; 4]; MOST];
+        let mut at = [(0f64, 0f64); MOST];
+        let silent_singer = 10f32.powf(-0.1 * HELD_DB as f32);
+        let play = |t: f64| {
+            let (place, [x, y]) = (places(t), faders(t));
+            let heard = |p: [f32; 4], g: [f64; 3]| {
+                let [low, mid, high] = g.map(|g| (g * g) as f32);
+                [p[DRUMS] * mid.max(high), p[BASS] * low, p[BAND] * mid, p[VOICE] * mid]
+            };
+            let mut new = if t >= enters as f64 { heard(self.new.power(place.1), y) } else { [0.0; 4] };
+            if (held.0 as f64..held.1 as f64).contains(&t) { new[VOICE] *= silent_singer; }
+            (place, heard(self.old.power(place.0), x), new)
+        };
+        for i in 0..n { (at[i], old[i], new[i]) = play(time(i)); }
+        let (old, new) = (&old[..n], &new[..n]);
+        let share = |db: f64| 10f32.powf(-0.1 * db as f32);
+        let total = |i: usize| old[i].iter().sum::<f32>() + new[i].iter().sum::<f32>();
+        let mut totals = [0f32; MOST];
+        for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
+        let top = { let t = &mut totals[..n]; t.sort_by(f32::total_cmp); t[n * 4 / 5] };
+        let two = |up: f64, near: f64| {
+            let (up, near) = (top * share(up), share(near));
+            move |x: f32, y: f32| x > up && y > up && x.min(y) > near * x.max(y)
+        };
+        let level = |part: usize, up: f64, near: f64| {
+            let two = two(up, near);
+            move |i: &usize| two(old[*i][part], new[*i][part])
+        };
+        let both = |part: usize, up: f64, near: f64| (0..n).filter(level(part, up, near)).count() as f64 * STEP as f64 / 1000.0;
+        let second = |of: &dyn Fn(usize) -> f32, i: usize| {
+            let around = i.saturating_sub(2)..(i + 3).min(n);
+            let k = around.len() as f32;
+            around.map(of).sum::<f32>() / k
+        };
+        let near = |from_ms: f64, to_ms: f64| {
+            let at = |ms: f64| (((ms - from as f64) / STEP as f64).max(0.0) as usize).min(n);
+            at(from_ms)..at(to_ms)
+        };
+        let seconds = |k: usize| k as f64 * STEP as f64 / 1000.0;
+        let bass = |i: usize| old[i][BASS] + new[i][BASS];
+        let mut basses = [0f32; MOST];
+        for (i, b) in basses[..n].iter_mut().enumerate() { *b = second(&bass, i); }
+        let usual = { let mut b = basses; let b = &mut b[..n]; b.sort_by(f32::total_cmp); b[n * 7 / 10] };
+        let no_bass_s = seconds(near(swap as f64 - 4_000.0, swap as f64 + 8_000.0).filter(|&i| basses[i] < usual * share(15.0)).count());
+        let least = near(enters as f64 - 3_000.0, fade.1 + 4_000.0).map(|i| second(&total, i)).fold(f32::INFINITY, f32::min);
+        let dip_db = if top > 0.0 && least.is_finite() { (10.0 * f64::from((least + 1e-9) / (top + 1e-9)).log10()).clamp(-60.0, 0.0) } else { 0.0 };
+        let hollow = |i: usize| {
+            let p = self.new.power(at[i].1);
+            let band = p[DRUMS] + p[BAND];
+            band < share(HOLLOW_DB) * (band + p[VOICE])
+        };
+        let holes_s = if held.1 > held.0 { seconds(near(held.0.max(enters) as f64, held.1 as f64).filter(|&i| hollow(i)).count()) } else { 0.0 };
+        // Down a third of the fade a line is on its way out, and what is sung just past it was the same line.
+        let cut_s = seconds(near(fade.0 + 0.35 * (fade.1 - fade.0), fade.1 + 2_000.0).filter(|&i| self.old.power(at[i].0)[VOICE] > top * share(LINE_DB)).count());
+        // Two singers are two singers in all of a long mix, not only near the change.
+        let clash = two(SUNG_DB, NEAR_VOICES_DB);
+        let early = (enters..from).step_by(STEP as usize).map(|t| t + STEP / 2).filter(|&t| { let (_, x, y) = play(t as f64); clash(x[VOICE], y[VOICE]) });
+        let mut both_sing = 0;
+        let clash_ms = early.chain((0..n).filter(level(VOICE, SUNG_DB, NEAR_VOICES_DB)).map(|i| time(i) as i64))
+            .inspect(|_| both_sing += 1).fold(None, |c: Option<(i64, i64)>, t| Some((c.map_or(t, |c| c.0), t)));
+        // DJs change over on the drums: the old song's tune and singer gone quiet, and the next one's beat there at once.
+        let around = |song: &[[f32; 4]], part: usize, from_ms: f64, to_ms: f64| {
+            let at = near(swap as f64 + from_ms, swap as f64 + to_ms);
+            let k = at.len().max(1) as f32;
+            f64::from((at.map(|i| (song[i][part] / top.max(1e-9)).min(1.0)).sum::<f32>() / k + MOMENT_FLOOR).log10())
+        };
+        let drums = around(new, DRUMS, 200.0, 8_200.0) + 0.5 * around(old, DRUMS, -8_000.0, 0.0);
+        let tune = around(old, BAND, -4_000.0, 0.0) + 0.5 * around(new, BAND, 200.0, 12_200.0);
+        let voice = around(old, VOICE, -8_000.0, 0.0) + around(old, VOICE, 200.0, 4_200.0);
+        let moment = drums - tune - voice;
+        let mean = |from_ms: f64, to_ms: f64| {
+            let at = near(swap as f64 + from_ms, swap as f64 + to_ms);
+            let k = at.len().max(1) as f32;
+            at.map(total).sum::<f32>() / k
+        };
+        // Over two seconds: a beat and its rest are one.
+        let low = top * share(LULL_DB) * LULL_STEPS as f32;
+        let (mut sum, mut run, mut longest) = (0.0, 0, 0);
+        for (i, t) in totals[..n].iter_mut().enumerate() { *t = total(i); }
+        for i in 0..n {
+            sum += totals[i];
+            if i >= LULL_STEPS { sum -= totals[i - LULL_STEPS]; }
+            run = if i + 1 >= LULL_STEPS && sum < low { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        let lull_s = seconds(longest);
+        let falls_db = (10.0 * f64::from((mean(-6_200.0, -200.0) + 1e-9) / (mean(200.0, 6_200.0) + 1e-9)).log10()).clamp(0.0, 20.0);
+        Heard { falls_db, lull_s, moment, blend_s: both(BAND, HEARD_DB, NEAR_DB), voices_s: seconds(both_sing), clash_ms, no_bass_s, dip_db, holes_s, cut_s }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{BassSwap, HeldBack, TransitionKind};
+
+    const N: usize = Edge::LEVELS;
+
+    /// An end whose drums, bass, instruments and singers are at these levels, half dB under full scale, `sung` where they
+    /// sing (steps of 200 ms).
+    fn end(parts: [u8; 4], sung: std::ops::Range<usize>) -> Option<Edge> {
+        let row = |k: usize| (0..N).map(move |i| if k != VOICE || sung.contains(&i) { parts[k] } else { 200 }).collect::<Vec<u8>>();
+        let parts = [row.clone()(0), row.clone()(1), row.clone()(2), row(3)].concat();
+        Some(Edge { parts, ..Edge::default() })
+    }
+
+    fn songs(old: Option<Edge>, new: Option<Edge>) -> (TrackAnalysis, TrackAnalysis) {
+        let song = |head, tail| TrackAnalysis { duration_ms: 60_000, lufs: -14.0, head, tail, ..TrackAnalysis::default() };
+        (song(None, old), song(new, None))
+    }
+
+    /// 20 s from the old song's 40th second and the next one's start, the bass changing hands at 10 s, the old song let go
+    /// from 12 s to 20 s.
+    fn mix() -> TransitionPlan {
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 40_000, 0, 20_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (4_000, 12_000, 20_000);
+        m.bass_swap = Some(BassSwap { at_ms: 10_000, len_ms: 500, cut_hz: 180.0 });
+        m
+    }
+
+    const FULL: [u8; 4] = [30, 30, 34, 34];
+
+    fn hear(old: Option<Edge>, new: Option<Edge>, m: &TransitionPlan) -> Heard {
+        let (a, b) = songs(old, new);
+        Ear::of(&a, &b).expect("both were listened to").hear(m)
+    }
+
+    /// The bass changes hands 35 s into a mix: both sing at its start, long before that.
+    #[test]
+    fn two_singers_early_in_a_long_mix_are_heard() {
+        let mut m = super::super::blank(TransitionKind::BeatMatched, 15_000, 0, 45_000, String::new());
+        (m.in_fade_end_ms, m.out_fade_start_ms, m.out_fade_end_ms) = (1_000, 37_000, 45_000);
+        m.bass_swap = Some(BassSwap { at_ms: 35_000, len_ms: 500, cut_hz: 180.0 });
+        let h = hear(end(FULL, 0..120), end(FULL, 15..45), &m);
+        assert!(h.voices_s > 5.0 && h.clash_ms.is_some_and(|(first, last)| first < 4_000 && (8_000..10_000).contains(&last)), "{h:?}");
+        assert_eq!(hear(end(FULL, 0..80), end(FULL, 60..80), &m).voices_s, 0.0);
+    }
+
+    #[test]
+    fn a_clean_mix_has_no_faults_and_songs_nobody_listened_to_no_ear() {
+        let h = hear(end(FULL, 0..200), end(FULL, 60..N), &mix());
+        assert!(h.voices_s < 0.3 && h.no_bass_s == 0.0 && h.dip_db > -4.0 && h.holes_s == 0.0 && h.cut_s == 0.0, "{h:?}");
+        assert!((h.cost() - MOMENT_WORTH * (MOMENT_BEST - h.moment)).abs() < 1e-9, "all it could do better is change over at a better moment: {h:?}");
+        assert!(h.blend_s > 6.0, "{h:?}");
+        let (a, b) = songs(end(FULL, 0..N), Some(Edge::default()));
+        assert!(Ear::of(&a, &b).is_none());
+    }
+
+    /// A loud next song is turned down for the old one ([`TransitionPlan::in_gain_db`]), once; and past the minute that was
+    /// measured of it the song goes on.
+    #[test]
+    fn a_louder_next_song_and_one_met_late_are_heard_as_they_are_played() {
+        let (a, mut b) = songs(end(FULL, 0..N), end([18, 18, 22, 22], 0..N));
+        b.lufs = -8.0;
+        let mut m = mix();
+        m.in_gain_db = a.lufs - b.lufs;
+        let same = hear(end(FULL, 0..N), end(FULL, 0..N), &mix());
+        let ear = Ear::of(&a, &b).unwrap();
+        assert!((ear.hear(&m).voices_s - same.voices_s).abs() < 0.5, "{:?} {same:?}", ear.hear(&m));
+        let (at, runs) = ((50_000.0, 50_000.0), (16_000.0, 8_000.0));
+        assert!(ear.guess(at, runs, 1.0).dip_db < -30.0, "a song of a minute is over by then");
+        b.duration_ms = 240_000;
+        let long = Ear::of(&a, &b).unwrap().guess(at, runs, 1.0);
+        assert!(long.dip_db > -4.0, "{long:?}");
+    }
+
+    #[test]
+    fn two_singers_are_a_fault_until_one_of_them_waits() {
+        let (old, new) = (end(FULL, 0..250), end(FULL, 0..N));
+        let mut m = mix();
+        let both = hear(old.clone(), new.clone(), &m);
+        assert!(both.voices_s > 5.0, "{both:?}");
+        m.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 10_000, db: -60.0 });
+        let waits = hear(old, new, &m);
+        assert!(waits.voices_s < 1.0 && waits.cost() < both.cost(), "{waits:?}");
+        assert_eq!(waits.holes_s, 0.0, "its band goes on without them");
+        // A verse that is little but its voice leaves nothing.
+        let bare = hear(end(FULL, 0..250), end([90, 90, 90, 30], 0..N), &m);
+        assert!(bare.holes_s > 5.0, "{bare:?}");
+    }
+
+    /// `edge` with one part at another level over some of its steps.
+    fn with(edge: Option<Edge>, part: usize, at: std::ops::Range<usize>, level: u8) -> Option<Edge> {
+        edge.map(|mut e| {
+            e.parts[part * N..(part + 1) * N][at].fill(level);
+            e
+        })
+    }
+
+    /// The bass changes hands at the old song's 50th second.
+    #[test]
+    fn changing_over_on_the_drums_is_the_better_moment() {
+        let busy = hear(end(FULL, 0..N), end(FULL, 0..0), &mix());
+        let drums = hear(with(end(FULL, 0..200), BAND, 220..N, 90), end(FULL, 0..0), &mix());
+        assert!(drums.moment > busy.moment + 1.0 && drums.cost() < busy.cost(), "{drums:?} {busy:?}");
+        let no_beat = hear(with(end(FULL, 0..200), BAND, 220..N, 90), end([120, 30, 34, 34], 0..0), &mix());
+        assert!(no_beat.moment < drums.moment - 0.5, "the next song's beat is what one changes over to: {no_beat:?}");
+    }
+
+    #[test]
+    fn a_next_song_that_leaves_the_floor_down_is_heard() {
+        let mut m = mix();
+        (m.out_fade_start_ms, m.out_fade_end_ms) = (9_000, 11_000);
+        let falls = hear(end(FULL, 0..0), end([50, 50, 54, 54], 0..0), &m);
+        assert!(falls.falls_db > 6.0 && falls.dip_db < -DIP_FREE_DB, "{falls:?}");
+        assert_eq!(hear(end([50, 50, 54, 54], 0..0), end(FULL, 0..0), &m).falls_db, 0.0, "coming up is no fault");
+    }
+
+    /// The old song's last bars gone quiet and a next one that opens as quietly.
+    #[test]
+    fn a_long_lull_is_heard_and_a_breath_before_the_drop_is_none() {
+        // Steps of 200 ms: the bass changes hands at the old song's 250th and the next one's 50th.
+        let down = |edge: Option<Edge>, at: std::ops::Range<usize>| (0..4).fold(edge, |e, k| with(e, k, at.clone(), 70));
+        let lull = |quiet_from: usize, up_at: usize| hear(down(end(FULL, 0..0), quiet_from..N), down(end(FULL, 0..0), 0..up_at), &mix());
+        let (long, breath) = (lull(230, 90), lull(240, 50));
+        assert!(long.lull_s > 8.0 && breath.lull_s <= LULL_FREE_S && long.cost() > breath.cost() + 5.0, "{long:?} {breath:?}");
+    }
+
+    /// Below the band, but plainly there.
+    #[test]
+    fn a_soft_last_line_is_missed_and_a_murmur_is_not() {
+        let line = |level: u8| hear(end([30, 30, 34, level], 0..N), end(FULL, 0..0), &mix()).cut_s;
+        assert!(line(44) > 3.0 && line(75) == 0.0, "{} {}", line(44), line(75));
+    }
+
+    #[test]
+    fn a_line_cut_off_a_lost_bass_and_a_sinking_mix_are_heard() {
+        let cut = hear(end(FULL, 0..N), end(FULL, 0..0), &mix());
+        assert!(cut.cut_s > 3.0, "sung to the end of the fade and past it: {cut:?}");
+        let no_bass = hear(end(FULL, 0..0), end([30, 200, 34, 34], 0..0), &mix());
+        assert!(no_bass.no_bass_s > 6.0, "{no_bass:?}");
+        let sinks = hear(end(FULL, 0..0), end([80, 80, 84, 84], 0..0), &mix());
+        assert!(sinks.dip_db < -15.0, "{sinks:?}");
+    }
+}
