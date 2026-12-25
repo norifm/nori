@@ -515,7 +515,7 @@ pub(super) fn follow_met(p: &mut TransitionPlan, b: &TrackAnalysis, beats: &Kept
         met.in_start_ms = start.max(0.0).round() as i64;
         let shift = (met.in_start_ms - p.in_start_ms) as f64;
         let on_clock: Vec<Pair> = pairs.iter().map(|x| Pair { at: heard(x), song: x.song - shift, ..*x }).collect();
-        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), FAR_TEMPO_LIMIT + SHARED_STRAIN, SPEED_STEP);
+        met.in_rates = rates(&on_clock, p.tempo_ratio, 60_000.0 / b.bpm.max(1.0), FAR_SLOW_LIMIT + SHARED_STRAIN, SPEED_STEP);
         (met.tempo_ramp_beats, met.tempo_ramp_ms) = (0, 0);
         let strays = met.in_rates.iter().filter(|r| r.at_ms <= p.duration_ms as f64).any(|r| (r.speed / p.tempo_ratio - 1.0).abs() > SHARED_STRAIN);
         let all: Vec<Pair> = all.iter().map(|x| Pair { song: x.song - shift, ..*x }).collect();
@@ -656,7 +656,7 @@ fn follow_drift(p: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) -> Opt
     let back = last + EASED_BEATS * beat;
     let mut kept = None;
     for tube in &CALM_MS[1..] {
-        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, FAR_TEMPO_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
+        let mut knots = rates(&calm(&wanted, *tube), p.tempo_ratio, beat, FAR_SLOW_LIMIT + SHARED_STRAIN, FOLLOW_STEP);
         knots.retain(|k| k.at_ms <= last);
         knots.push(Rate { at_ms: back, speed: p.in_ratio_at(back) });
         knots.extend(own.iter().copied().filter(|k| k.at_ms > back));

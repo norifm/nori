@@ -2194,7 +2194,7 @@ struct Room {
 
 /// How far either song is moved off its tempo while it sings, percent, and how long both may, seconds, for a mix of four
 /// bars where nothing cleaner gives one: listeners put the shared beat over both.
-const LOOSE_STRETCH_PCT: f64 = 20.0;
+const LOOSE_STRETCH_PCT: f64 = 22.0;
 const LOOSE_BOTH_S: f64 = 14.0;
 /// The same where the words of both are known.
 const LOOSE_WORDS_S: f64 = 2.0;
@@ -3005,12 +3005,37 @@ fn shared_tempo(ratio: f64, limit: f64) -> Option<(f64, f64)> {
     (incoming.min(outgoing) >= 1.0 - limit - 1e-9).then_some((outgoing, incoming))
 }
 
+/// A common tempo however far apart they are, within [`FAR_TEMPO_LIMIT`] or, for a slower song, [`FAR_SLOW_LIMIT`].
+fn far_tempo(ratio: f64) -> Option<(f64, f64)> {
+    shared_tempo(ratio, if ratio > 1.0 { FAR_SLOW_LIMIT } else { FAR_TEMPO_LIMIT })
+}
+
 /// A common tempo the outgoing song reaches while it sings ([`SUNG_STRETCH_PCT`]), the incoming one doing the rest.
 fn carried_tempo(ratio: f64) -> Option<(f64, f64)> {
     let most = 0.01 * (SUNG_STRETCH_PCT - 0.5);
     let outgoing = (1.0 / ratio).clamp(1.0 - most, 1.0 + most);
     let incoming = ratio * outgoing;
     ((incoming - 1.0).abs() <= CARRIED_LIMIT).then_some((outgoing, incoming))
+}
+
+/// A common tempo the incoming song goes to by itself as far as goes unnoticed, the outgoing one helping out only past that.
+fn next_tempo(ratio: f64) -> Option<(f64, f64)> {
+    let incoming = ratio.clamp(1.0 - 0.01 * NEXT_STRETCH_FREE_PCT, 1.0 + 0.01 * NEXT_STRETCH_FREE_PCT);
+    let most = 0.01 * (SUNG_STRETCH_PCT - 0.5);
+    let outgoing = (incoming / ratio).clamp(1.0 - most, 1.0 + most);
+    let incoming = ratio * outgoing;
+    ((incoming - 1.0).abs() <= CARRIED_LIMIT).then_some((outgoing, incoming))
+}
+
+/// Which of two songs too far apart in tempo moves.
+#[derive(Clone, Copy, PartialEq)]
+enum Moves {
+    /// Both alike ([`shared_tempo`]).
+    Both,
+    /// The incoming one most of the way ([`carried_tempo`]).
+    Carried,
+    /// The incoming one, as far as it can ([`next_tempo`]).
+    Next,
 }
 
 /// The furthest the incoming song is moved for that, and how near its end the outgoing one sings.
@@ -3031,33 +3056,40 @@ fn stretched_next(p: &TransitionPlan, b: &TrackAnalysis, room: Room) -> Option<f
 fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool) -> Result<Matched, String> {
     let (bpm_a, bpm_b) = (bpm_with_tag(a.bpm, s.out_tag_bpm), bpm_with_tag(b.bpm, s.in_tag_bpm));
     let folded = fold(bpm_a, bpm_b);
-    let at = |b_bpm: f64, carried: bool| beat_matched_at(a, b, room, s, short_cause, must_lock, b_bpm, carried);
+    let at = |b_bpm: f64, moves: Moves| beat_matched_at(a, b, room, s, short_cause, must_lock, b_bpm, moves);
     if !(crosses_tempos(s) && (match_ratio(bpm_a, bpm_b) - 1.0).abs() > tempo_limit(s) + 1e-9) {
-        return at(folded, false);
+        return at(folded, Moves::Both);
     }
     // Counted in double or half time the outgoing song moves away from where the tempo is going: 125 BPM up to 146 for a song
-    // of 85. Listeners ask why it speeds up when the next one is slower. So between their own two tempos first.
-    if folded != bpm_b && shared_tempo(bpm_a / bpm_b, FAR_TEMPO_LIMIT).is_some() {
-        match at(bpm_b, false) {
-            Err(why) if why != BEHIND => {}
-            found => return found,
+    // of 85. Listeners ask why it speeds up when the next one is slower. So between their own two tempos first, and where
+    // they are too far apart for that the next song does the moving.
+    if folded != bpm_b {
+        if far_tempo(bpm_a / bpm_b).is_some() {
+            match at(bpm_b, Moves::Both) {
+                // By looser rules it may still be made.
+                Err(why) if room.loose && why != BEHIND => {}
+                found => return found,
+            }
         }
+        return match at(folded, Moves::Next) {
+            Err(why) if why != BEHIND => at(folded, Moves::Both),
+            found => found,
+        };
     }
-    let halfway = at(folded, false);
+    let halfway = at(folded, Moves::Both);
     if a.vocal_end_ms <= 0 || Ending::of(a, room.out_dur).leave(0.0) - (a.vocal_end_ms as f64) >= SUNG_OUT_MS {
         return halfway;
     }
-    match (halfway, at(folded, true)) {
+    match (halfway, at(folded, Moves::Carried)) {
         (Ok(x), Ok(y)) => Ok(if y.worth > x.worth { y } else { x }),
         (Err(x), Err(_)) if x == BEHIND => Err(x),
         (x, y) => x.or(y),
     }
 }
 
-/// `b_bpm`: the incoming song's tempo as it is counted here, its own, half or double. `carried`: it goes most of the way
-/// ([`carried_tempo`]).
+/// `b_bpm`: the incoming song's tempo as it is counted here, its own, half or double.
 #[allow(clippy::too_many_arguments)]
-fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool, b_bpm: f64, carried: bool) -> Result<Matched, String> {
+fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool, b_bpm: f64, moves: Moves) -> Result<Matched, String> {
     let bpm_a = bpm_with_tag(a.bpm, s.out_tag_bpm);
     let bpm_b = bpm_with_tag(b.bpm, s.in_tag_bpm);
     let mut ratio = if bpm_a > 0.0 && b_bpm > 0.0 && bpm_a.is_finite() && b_bpm.is_finite() { bpm_a / b_bpm } else { 1.0 };
@@ -3065,12 +3097,14 @@ fn beat_matched_at(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMix
     let limit = tempo_limit(s);
     let max_pct = limit * 100.0;
     let prof = profile(s.style);
-    let split = if carried {
+    let split = if moves == Moves::Carried {
         carried_tempo(ratio)
+    } else if moves == Moves::Next {
+        next_tempo(ratio)
     } else if pct > max_pct + 1e-9 && s.keep_pitch && pct <= (2.0 * max_pct).min(SPLIT_MAX_PCT) + 1e-9 {
         shared_tempo(ratio, limit)
     } else if crosses_tempos(s) && pct > max_pct + 1e-9 {
-        shared_tempo(ratio, FAR_TEMPO_LIMIT)
+        far_tempo(ratio)
     } else {
         None
     };
@@ -3361,6 +3395,9 @@ const SPLIT_MAX_PCT: f64 = 22.0;
 /// How far a DJ moves each of two songs that no gentler change brings together: enough for any two, for a tempo is never
 /// further from another than half an octave, and for two in 3:2 between their own tempos.
 const FAR_TEMPO_LIMIT: f64 = 0.2;
+/// The same into a slower song: of 18 rated mixes that slowed down for the next one 14 were good, all six by over 10 % among
+/// them, of 11 that sped up by over 13 % two.
+const FAR_SLOW_LIMIT: f64 = 0.22;
 const FAR_TEMPO_BARS: f64 = 4.0;
 /// Per percent of a tempo gap past the most either song is moved alone.
 const FAR_TEMPO_COST: f64 = 0.06;
@@ -8256,6 +8293,13 @@ mod tests {
             assert!(p.kind.beat_matched(), "{from} to {to}: {}", p.reason);
             let met = p.out_glide.map_or(1.0, |g| g.to) * from;
             assert!(met > from.min(to) - 0.5 && met < from.max(to) + 0.5, "{from} to {to} at {met:.1}: {}", p.reason);
+        }
+        // Too far apart to meet in between, the next one does the moving.
+        for (from, to) in [(174.0, 98.0), (140.0, 84.0), (84.0, 140.0), (120.0, 74.0)] {
+            let p = plan(Some(&track(from)), Some(&track(to)), 240_000, 240_000, &dj());
+            assert!(p.kind.beat_matched(), "{from} to {to}: {}", p.reason);
+            let moved = 100.0 * (p.out_glide.map_or(1.0, |g| g.to) - 1.0).abs();
+            assert!(moved <= SUNG_STRETCH_PCT, "{from} to {to}, moved {moved:.1} %: {}", p.reason);
         }
     }
 
