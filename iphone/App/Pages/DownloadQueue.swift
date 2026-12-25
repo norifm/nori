@@ -100,7 +100,8 @@ struct WorkCard: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        let all = Downloads.shared
+        // "Detecting beats for 6 songs…" needs the whole line: the time left goes under it.
+        let all = Downloads.shared, pace = all.head?.pace ?? "", below = all.head?.working == true
         Group {
             Button(action: open) {
                 VStack(spacing: 10) {
@@ -109,8 +110,9 @@ struct WorkCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .lastTextBaseline, spacing: 10) {
                                 Text(all.title).type(16, .semibold, most: 26).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                                if let pace = all.head?.pace, !pace.isEmpty { Text(pace).type(13, most: 20).foregroundStyle(look.soft).monospacedDigit().lineLimit(1) }
+                                if !below, !pace.isEmpty { Text(pace).type(13, most: 20).foregroundStyle(look.soft).monospacedDigit().lineLimit(1) }
                             }
+                            if below, !pace.isEmpty { Text(pace).type(13, most: 20).foregroundStyle(look.soft).monospacedDigit() }
                             if all.head != nil, all.failed > 0 { Text(LF("%lld failed", all.failed)).type(13, most: 20).foregroundStyle(look.soft) }
                         }
                         Glyph(Iconoir.navArrowRight, 20).foregroundStyle(look.soft).padding(.leading, 6)
@@ -171,12 +173,13 @@ struct DownloadQueuePage: View {
     }
 
     private var head: some View {
-        let all = Downloads.shared
+        let all = Downloads.shared, pace = all.head?.pace ?? "", below = all.head?.working == true
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .lastTextBaseline, spacing: 12) {
                 Text(all.title).type(16, .semibold, most: 26).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                if let pace = all.head?.pace { Text(pace).type(14, most: 21).monospacedDigit().foregroundStyle(look.soft).lineLimit(1) }
+                if !below, !pace.isEmpty { Text(pace).type(14, most: 21).monospacedDigit().foregroundStyle(look.soft).lineLimit(1) }
             }
+            if below, !pace.isEmpty { Text(pace).type(14, most: 21).monospacedDigit().foregroundStyle(look.soft).padding(.top, 2) }
             if let head = all.head {
                 WorkBar(share: head.share).padding(.top, 10)
                 if all.failed > 0 { Text(LF("%lld failed", all.failed)).type(13, most: 20).foregroundStyle(look.soft).padding(.top, 8) }
