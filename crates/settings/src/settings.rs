@@ -1915,7 +1915,7 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     }
     // Settings stored before Home's rows were: the rows as that install has always shown them.
     if !raw.is_empty() && !raw.contains_key("homeRows") {
-        p.home_rows = HomeRow::every().to_vec();
+        p.home_rows = HomeRow::every().iter().copied().filter(|r| *r != HomeRow::NewReleases).collect();
     }
     // Home's row of favorite playlists (to 1.3.5): the playlists row in its place, where the sealed lead.
     if let Some(PrefValue::Text { v }) = raw.get("homeRows") {
@@ -3348,7 +3348,9 @@ mod tests {
         assert!(pinned(&old));
         assert_eq!(pinned_playlists(&old, &load(&old).servers), [pin("a", "p1"), pin("a", "p2"), pin("b", "p2"), pin("b", "p1"), pin("c", "p1")], "Home's first, the All list's after, each once");
         assert!(!pinned(&save(&load(&old))), "written again without them");
-        assert_eq!(load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows, HomeRow::every(), "an older install's rows stay");
+        let older = load(&raw(&[("crossfadeSec", PrefValue::Number { v: 0 })])).home_rows;
+        assert_eq!(older, HomeRow::every()[..7], "an older install's rows stay");
+        assert_eq!(home_rows_hidden(older), [HomeRow::NewReleases], "one added since is offered");
         assert_eq!(load(&raw(&[])).home_rows, HomeRow::FRESH, "a new install's");
 
         // Home rows edit.
