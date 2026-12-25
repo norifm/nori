@@ -286,6 +286,9 @@ fn add_download_columns(c: &Connection) -> rusqlite::Result<()> {
     if !have.iter().any(|h| h == "partial_folder") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN partial_folder TEXT;")?;
     }
+    if !have.iter().any(|h| h == "file_owner") {
+        c.execute_batch("ALTER TABLE downloads ADD COLUMN file_owner TEXT;")?;
+    }
     if !have.iter().any(|h| h == "dl_quality") {
         c.execute_batch("ALTER TABLE downloads ADD COLUMN dl_quality TEXT;")?;
     }

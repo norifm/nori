@@ -1459,6 +1459,24 @@ pub fn download_owner(name: &str) -> Option<String> {
     ItemKey::from_text(name).source
 }
 
+/// Move independent local records without overwriting the destination. A transfer in progress may
+/// still be writing under its old profile. Leave it, conflicts and session-specific state in place.
+/// Finished files keep their names, including on stores that cannot rename a download.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_merge(db_path: &str, from: &str, into: &str) -> nori_model::Result<()> {
+    if from.is_empty() || into.is_empty() || from == into { return Ok(()) }
+    let mut db = nori_db::open(db_path, into)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE OR IGNORE downloads SET file_owner=coalesce(file_owner,server), server=?2 WHERE server=?1 AND done=1",
+        [from, into],
+    )?;
+    for table in ["favorites_here", "plays", "song_stats", "searches", "playlist_played", "mix_excluded", "smart_playlists"] {
+        tx.execute(&format!("UPDATE OR IGNORE {table} SET server=?2 WHERE server=?1"), [from, into])?;
+    }
+    Ok(tx.commit()?)
+}
+
 /// Files to remove or mark for deletion before forgetting this profile's rows.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_download_names(db_path: &str, server: &str) -> nori_model::Result<Vec<String>> {
@@ -1476,15 +1494,15 @@ pub fn profile_forget(db_path: &str, server: &str) -> nori_model::Result<()> {
 /// profile's too where one of its rows has that id and is named by it, or not settled.
 fn profile_files(c: &Connection, server: &str) -> rusqlite::Result<Vec<String>> {
     let mut st = c.prepare(
-        "SELECT id, named, EXISTS(SELECT 1 FROM downloads o WHERE o.server<>d.server AND o.id=d.id AND coalesce(o.named, 0)=0)
+        "SELECT id, named, coalesce(file_owner,server), EXISTS(SELECT 1 FROM downloads o WHERE o.server<>d.server AND o.id=d.id AND coalesce(o.named, 0)=0)
          FROM downloads d WHERE server=?1",
     )?;
-    let rows = st.query_map([server], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, bool>(2)?)))?;
+    let rows = st.query_map([server], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?;
     let mut names = Vec::new();
-    for (id, named, shared) in nori_db::decoded(rows, "downloads")? {
+    for (id, named, owner, shared) in nori_db::decoded(rows, "downloads")? {
         let named = Named::of_stored(named);
         if named != Some(Named::Song) {
-            names.push(download_name(&id, server));
+            names.push(download_name(&id, &owner));
         }
         if named != Some(Named::Owner) && !shared {
             names.push(id);
@@ -1562,6 +1580,8 @@ struct Row {
     done: bool,
     /// None: a row from before 1.3 whose name is not settled yet; its file is looked for as [`Named::Song`].
     named: Option<Named>,
+    /// Original profile ID of a finished download whose row moved during a merge.
+    file_owner: Option<String>,
     /// Whether the saved file's actual quality has been probed and stored on the row.
     probed: bool,
     /// The quality kept on disk.
@@ -1619,7 +1639,7 @@ impl Held {
     /// Takes in the rows of `source` (None: the profile's own), each keyed as the profile keys it. A row
     /// whose values are not its columns' kinds (a damaged file SQLite still reads) is left out.
     fn read(&mut self, c: &Connection, source: Option<&str>) -> nori_model::Result<()> {
-        let mut st = c.prepare("SELECT id, done, named, probed, dl_quality, suffix, bit_rate, size FROM downloads WHERE server=coalesce(?1, sid())")?;
+        let mut st = c.prepare("SELECT id, done, named, probed, dl_quality, suffix, bit_rate, size, file_owner FROM downloads WHERE server=coalesce(?1, sid())")?;
         let rows = st.query_map([source], |r| {
             let probed = r.get::<_, Option<bool>>(3)?.unwrap_or(false);
             let dl_quality: Option<String> = r.get(4)?;
@@ -1629,7 +1649,7 @@ impl Held {
             let quality = DownloadQuality::from_row(dl_quality.as_deref(), probed, &suffix, bit_rate, size);
             Ok((
                 ItemKey { source: source.map(str::to_string), id: r.get(0)? },
-                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed, quality },
+                Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), file_owner: r.get(8)?, probed, quality },
             ))
         })?;
         for (id, row) in nori_db::decoded(rows, "downloads")? {
@@ -1657,7 +1677,7 @@ impl Held {
 
     pub fn queued_with_quality(&mut self, id: &ItemKey, quality: DownloadQuality) {
         if !self.ids.contains_key(id) {
-            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), probed: false, quality });
+            self.ids.insert(id.clone(), Row { done: false, named: Some(Named::Owner), file_owner: None, probed: false, quality });
             self.version += 1;
         }
     }
@@ -1713,9 +1733,9 @@ impl Held {
         }
     }
 
-    /// The profile whose rows hold `id`'s download.
+    /// The profile in the stored file name, even after the row moved.
     fn owner<'a>(&'a self, id: &'a ItemKey) -> &'a str {
-        id.source.as_deref().unwrap_or(&self.own)
+        self.ids.get(id).and_then(|r| r.file_owner.as_deref()).or(id.source.as_deref()).unwrap_or(&self.own)
     }
 
     /// The name `id`'s download is saved under in the platform's store, the same from the profile that
@@ -1737,11 +1757,17 @@ impl Held {
             let held = std::iter::once(None).chain(self.sources.iter().cloned().map(Some)).map(|source| ItemKey { source, id: named.id.clone() }).find(by_song);
             return held.or(Some(named));
         };
-        let key = match owner == &self.own {
-            true => ItemKey::own(named.id),
-            false => self.sources.contains(owner).then_some(named)?,
+        let key = if owner == &self.own {
+            ItemKey::own(named.id)
+        } else if self.sources.contains(owner) {
+            ItemKey { source: Some(owner.clone()), id: named.id }
+        } else {
+            // A merged profile's files still have the original owner's name.
+            return std::iter::once(None).chain(self.sources.iter().cloned().map(Some))
+                .map(|source| ItemKey { source, id: named.id.clone() })
+                .find(|key| self.ids.get(key).is_some_and(|r| r.named == Some(Named::Owner) && r.file_owner.as_ref() == Some(owner)));
         };
-        self.ids.get(&key).is_none_or(|r| r.named == Some(Named::Owner)).then_some(key)
+        self.ids.get(&key).is_none_or(|r| r.named == Some(Named::Owner) && r.file_owner.is_none()).then_some(key)
     }
 
     /// The names the downloads from before 1.3 whose names are not settled may be saved under, for the

@@ -301,8 +301,8 @@ pub struct Outcome {
 
 /// The profiles as an edit leaves them, and those a merge dropped, each with the one in its place.
 pub(crate) struct Edited {
-    servers: Vec<SavedServer>,
-    replaced: Vec<(String, String)>,
+    pub(crate) servers: Vec<SavedServer>,
+    pub(crate) replaced: Vec<(String, String)>,
 }
 
 impl From<Vec<SavedServer>> for Edited {

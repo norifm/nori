@@ -21,11 +21,11 @@ pub struct ProfileDownloads {
 
 /// Completed files across profiles, also used when changing the device's download location.
 pub fn downloads_by_profile(c: &rusqlite::Connection) -> crate::Result<Vec<ProfileDownloads>> {
-    let mut st = c.prepare_cached("SELECT server, id, named FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?;
+    let mut st = c.prepare_cached("SELECT server, id, named, coalesce(file_owner,server) FROM downloads WHERE done=1 ORDER BY server, ts DESC")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?)))?;
     let mut out: Vec<ProfileDownloads> = Vec::new();
-    for (profile, id, named) in rows.filter_map(|r| r.ok()) {
-        let file = stored_name(&id, &profile, named);
+    for (profile, id, named, owner) in rows.filter_map(|r| r.ok()) {
+        let file = stored_name(&id, &owner, named);
         match out.last_mut() {
             Some(p) if p.profile == profile => p.files.push(file),
             _ => out.push(ProfileDownloads { profile, files: vec![file] }),

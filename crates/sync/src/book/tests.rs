@@ -639,7 +639,7 @@ fn a_session_found_to_be_another_account_is_set_apart() {
     let local = b.get("YT").id.clone();
     let (_, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
     a.hears(said);
-    assert_eq!(a.ids(), ["yt"], "most likely the same account, until it is named");
+    assert_eq!(a.ids().len(), 2, "the unknown session cannot be used as UC2");
     a.names_account("yt", "UC1");
     let (own, synced) = (a.servers.iter().find(|s| s.id == "yt").unwrap(), a.servers.iter().find(|s| s.id != "yt").unwrap());
     assert_eq!((own.sync_off, own.api_key.as_str()), (true, "cookie"));
@@ -656,8 +656,10 @@ fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
     assert_eq!(check, SignInCheck::Accepted, "no account was named before");
     a.hear(said);
-    assert_eq!((a.ids(), a.get("YT").api_key.as_str()), (vec!["yt"], "cookie"), "an unnamed session stays signed in");
-    assert_eq!(a.book.signed_in("yt", Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
+    assert!(a.servers.iter().any(|s| s.id == "yt" && s.sync_off && s.api_key == "cookie"));
+    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
+    assert!(synced.api_key.is_empty());
+    assert_eq!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
 }
 
 #[test]
@@ -771,4 +773,44 @@ fn sync_on_again_after_removing_elsewhere_brings_the_profile_back() {
     let again = a.say();
     b.hear(again);
     assert_eq!(b.names(), ["Home"]);
+}
+
+#[test]
+fn signed_out_profile_does_not_win_with_a_past_verification() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("own")]), Device::new("b", vec![youtube("other")]));
+    a.meet(&mut b);
+    let imported = a.servers[1].id.clone();
+    a.book.signed_in("own", Some("UC1".into()), None, "a");
+    a.servers[0].user.clear();
+    a.servers[0].api_key.clear();
+    a.book.signed_in(&imported, Some("UC1".into()), None, "a");
+    a.servers[1].user = "Ann".into();
+    a.book.merge_accounts(&mut a.servers, "a", 1000);
+    assert_eq!(a.ids(), [imported.as_str()]);
+}
+
+#[test]
+fn channels_in_an_old_book_survive_upgrading_and_meeting_a_new_device() {
+    let mut a = Device::new("a", vec![youtube("one"), youtube("two")]);
+    a.say();
+    for id in ["one", "two"] {
+        a.book.signed_in(id, Some("UC1".into()), None, "a");
+    }
+    let mut old = serde_json::to_value(&a.book).unwrap();
+    for record in old["records"].as_array_mut().unwrap() {
+        let shared = record["shared"].as_object_mut().unwrap();
+        shared.remove("beside");
+        shared.remove("origin");
+    }
+    a.book = serde_json::from_value(old).unwrap();
+    let mut b = Device::new("b", vec![]);
+    b.hears(a.book.state());
+    assert_eq!(b.servers.len(), 2, "a peer still on the old version sends no origin");
+    a.book.resume(&a.servers, &a.here, "a", 1000);
+    for id in ["one", "two"] {
+        a.names_account(id, "UC1");
+    }
+    let mut c = Device::new("c", vec![]);
+    c.hears(a.book.state());
+    assert_eq!(c.servers.len(), 2, "after upgrade");
 }

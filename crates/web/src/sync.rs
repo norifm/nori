@@ -125,6 +125,11 @@ impl SyncClient for Told {
 
     /// The page opens the profile in use again when it changed; the rows of removed ones go here.
     fn profiles(&self, synced: ProfilesSynced) {
+        for merge in &synced.merged {
+            if let Err(e) = nori_core::transfers::profile_merge(&crate::db(), &merge.from, &merge.into) {
+                nori_core::alog::info(&format!("merging profile data: {e}"));
+            }
+        }
         for id in &synced.removed {
             let _ = nori_core::db::db_forget_server(crate::db(), id.clone());
         }

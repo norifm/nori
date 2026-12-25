@@ -11,6 +11,12 @@ use nori_core::sync::ProfilesSynced;
 /// After sync changed the saved profiles: the rows and downloads of those it removed go, off this
 /// thread, as on removing one by hand. Opening the profile in use again is the client's.
 pub fn profiles_synced(data: &Path, settings: &Arc<Settings>, synced: &ProfilesSynced) {
+    // Finish before the client reopens the active profile and reads its download names.
+    for merge in &synced.merged {
+        if let Err(e) = nori_core::transfers::profile_merge(&crate::db_path(data), &merge.from, &merge.into) {
+            nori_core::alog::info(&format!("merging profile data: {e}"));
+        }
+    }
     for id in &synced.removed {
         crate::forget_profile_later(data, id.clone(), settings.clone());
     }

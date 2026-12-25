@@ -469,18 +469,18 @@ fn two_devices_pair_through_the_server_and_their_profiles_sync_both_ways() {
     assert_eq!((pixel.syncing.state(), mac.syncing.state()), (SyncState::Connected, SyncState::Connected));
     assert_eq!(mac.names(), ["Home"]);
     assert_eq!(mac.settings.current().unwrap().active_server().map(|s| s.url.as_str()), Some("https://music.example"), "the first profile to come is the one in use");
-    assert_eq!(mac.told.synced.lock().unwrap()[..], [ProfilesSynced { removed: vec![], active: ActiveProfile::Switched }]);
+    assert_eq!(mac.told.synced.lock().unwrap()[..], [ProfilesSynced { merged: vec![], removed: vec![], active: ActiveProfile::Switched }]);
     assert_eq!(pixel.told.events.lock().unwrap()[..], [SyncEvent::NewDevice { name: "MacBook".into() }]);
     assert_eq!(pixel.syncing.devices().iter().map(|d| (d.name.as_str(), d.online)).collect::<Vec<_>>(), [("MacBook", true)]);
     mac.rename("Music");
     settle(&[&pixel, &mac]);
     assert_eq!(pixel.names(), ["Music"], "changed on the Mac, through the settings as a form keeps them");
-    assert_eq!(pixel.told.synced.lock().unwrap().last(), Some(&ProfilesSynced { removed: vec![], active: ActiveProfile::Edited }));
+    assert_eq!(pixel.told.synced.lock().unwrap().last(), Some(&ProfilesSynced { merged: vec![], removed: vec![], active: ActiveProfile::Edited }));
     pixel.settings.put(StoredPrefs { servers: vec![], active_server_id: String::new(), ..pixel.settings.current().unwrap() });
     settle(&[&pixel, &mac]);
     let id = |d: &Device| d.told.synced.lock().unwrap().last().cloned();
     assert!(mac.names().is_empty(), "removed on every paired device");
-    assert!(matches!(id(&mac), Some(ProfilesSynced { removed, active: ActiveProfile::Switched }) if removed.len() == 1));
+    assert!(matches!(id(&mac), Some(ProfilesSynced { removed, active: ActiveProfile::Switched, .. }) if removed.len() == 1));
 }
 
 #[test]
@@ -959,11 +959,11 @@ fn a_phone_playing_with_the_screen_off_or_paused_arms_no_timer_of_its_own() {
 fn what_sync_brings_keeps_the_profile_in_use_unless_it_went() {
     let prefs = |active: &str| StoredPrefs { servers: vec![navidrome("a", "https://a.example"), navidrome("b", "https://b.example")], active_server_id: active.into(), ..StoredPrefs::default() };
     let (after, told) = synced(&prefs("b"), vec![navidrome("a", "https://a.example")], &[]);
-    assert_eq!((after.active_server_id.as_str(), told), ("a", ProfilesSynced { removed: vec!["b".into()], active: ActiveProfile::Switched }));
+    assert_eq!((after.active_server_id.as_str(), told), ("a", ProfilesSynced { merged: vec![], removed: vec!["b".into()], active: ActiveProfile::Switched }));
     let (after, told) = synced(&prefs("a"), vec![navidrome("a", "https://a2.example"), navidrome("b", "https://b.example")], &[]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("a", ActiveProfile::Edited));
     let (_, told) = synced(&prefs("a"), vec![navidrome("a", "https://a.example")], &[]);
-    assert_eq!(told, ProfilesSynced { removed: vec!["b".into()], active: ActiveProfile::Same });
+    assert_eq!(told, ProfilesSynced { merged: vec![], removed: vec!["b".into()], active: ActiveProfile::Same });
     let (after, told) = synced(&prefs("a"), vec![], &[]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("", ActiveProfile::Switched), "none left");
 
@@ -1088,7 +1088,7 @@ fn a_device_with_another_profile_open_is_listed_and_opens_this_one_when_asked() 
     assert!(pixel.syncing.remote_switch("a", &mac_id));
     settle(&[&pixel, &mac]);
     assert_eq!(mac.settings.current().unwrap().active_server_id, music, "the profile asked for is the one in use there");
-    assert_eq!(mac.told.synced.lock().unwrap()[..], [ProfilesSynced { removed: vec![], active: ActiveProfile::Switched }], "and its client opens it");
+    assert_eq!(mac.told.synced.lock().unwrap()[..], [ProfilesSynced { merged: vec![], removed: vec![], active: ActiveProfile::Switched }], "and its client opens it");
     mac.syncing.remote_close(&(on_mac as Arc<dyn RemoteRoom>));
     settle(&[&pixel, &mac]);
     assert!(pixel.syncing.remote_elsewhere("a").is_empty(), "its remote control closed, it is listed no more");
@@ -2086,4 +2086,15 @@ fn an_old_clock_sample_gives_way_to_a_newer_one() {
     assert!(!clock.asks(OLD_CLOCK_US + 2) && !clock.asks(2 * OLD_CLOCK_US), "and not with each word until it answers");
     assert!(clock.asks(2 * OLD_CLOCK_US + 2));
     assert!(clock.unsure_us(0) < 60_000 / 2 && clock.unsure_us(OLD_CLOCK_US) > 60_000 / 2, "a slower answer is the surer one by then");
+}
+
+#[test]
+fn merged_profiles_are_not_deletions() {
+    let mut prefs = StoredPrefs { active_server_id: "a".into(), ..StoredPrefs::default() };
+    prefs.servers = ["a", "b", "c"].map(|id| navidrome(id, "https://music.example")).to_vec();
+    let (after, told) = synced(&prefs, vec![prefs.servers[2].clone()], &[("a".into(), "b".into()), ("b".into(), "c".into())]);
+    assert_eq!(after.active_server_id, "c");
+    assert_eq!(told.active, ActiveProfile::Switched);
+    assert!(told.removed.is_empty(), "downloads are deleted for every removed id");
+    assert_eq!(told.merged, ["a", "b"].map(|from| ProfileMerge { from: from.into(), into: "c".into() }));
 }

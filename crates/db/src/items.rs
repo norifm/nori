@@ -45,7 +45,8 @@ CREATE INDEX IF NOT EXISTS items_album_key ON items(server, album_key) WHERE kin
 
 /// Downloaded songs: their columns as in `items`, when each was queued, whether it finished, how its
 /// file is named in the platform's store (`named`: 0 by the song's id, 1 by its id and `server`; NULL in a
-/// row from before 1.3, until its file is found), whether its file's actual quality has been probed
+/// row from before 1.3, until its file is found), the original owner in that name after a profile merge
+/// (`file_owner`), whether its file's actual quality has been probed
 /// (`probed`: 1 once the file-level columns reflect the saved bytes), and the requested quality the file
 /// was downloaded at (`dl_quality`: `"0:"` for original/untouched, `"<kbps>:<format>"` for transcoded,
 /// NULL for legacy downloads saved before this column existed).
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL, ts 
   year INTEGER, genre TEXT, suffix TEXT, content_type TEXT, bit_rate INTEGER, size INTEGER, sampling_rate INTEGER, bit_depth INTEGER,
   user_rating INTEGER, starred INTEGER, is_external INTEGER, replay_gain BLOB, artists TEXT, created TEXT, play_count INTEGER, played TEXT,
   path TEXT, explicit_status INTEGER, channel_count INTEGER, music_brainz_id TEXT, bpm INTEGER, comment TEXT, grouping TEXT, moods TEXT, genres TEXT,
-  named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, dl_quality TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
+  named INTEGER, probed INTEGER NOT NULL DEFAULT 0, partial_folder TEXT, dl_quality TEXT, file_owner TEXT, PRIMARY KEY(server, id)) WITHOUT ROWID;
 ";
 
 /// The songs whole in the platform's stream cache: their columns as in `items`, when each became whole, and

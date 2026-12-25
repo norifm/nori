@@ -93,7 +93,7 @@ private class OkSockets(private val client: () -> OkHttpClient) : Sockets {
  * It hears whether the app is shown and playing, and lends sync's keep-alive the engine's wakes, so it
  * never wakes the phone by itself. Built off the main thread ([Nori.warmUp]).
  */
-class Sync(private val nori: Nori, context: Context) : SyncClient {
+class Sync(private val nori: Nori, private val context: Context) : SyncClient {
     private val kind = Remotes.deviceKind(context)
     private val sockets = OkSockets { nori.http.sockets }
     private val nearbyMdns = NsdNearby(context) { syncing }
@@ -194,7 +194,16 @@ class Sync(private val nori: Nori, context: Context) : SyncClient {
 
     override fun here(): Here = nori.plugins.kinds.syncHere(kind)
 
-    override fun profiles(synced: ProfilesSynced) = main.post { nori.profilesSynced(synced) }.let {}
+    override fun profiles(synced: ProfilesSynced) = work {
+        // Finish moving the local rows before a reopened profile reads its downloads.
+        for (merge in synced.merged) {
+            dev.nori.music.logged("merging profiles") {
+                val db = java.io.File(context.filesDir, dev.nori.music.ffi.db.dbFileName()).path
+                dev.nori.music.ffi.transfers.profileMerge(db, merge.from, merge.into)
+            }
+        }
+        main.post { nori.profilesSynced(synced) }
+    }
 
     override fun event(event: SyncEvent) {
         _events.tryEmit(event)

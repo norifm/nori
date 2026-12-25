@@ -167,12 +167,21 @@ enum ToRemote {
     Elsewhere,
 }
 
+/// A local ID that became another. Its files and history still belong to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct ProfileMerge {
+    pub from: String,
+    pub into: String,
+}
+
 /// What a change sync brought means for the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ProfilesSynced {
     /// Profiles removed here: their rows in the database go, as on removing one by hand.
     pub removed: Vec<String>,
+    pub merged: Vec<ProfileMerge>,
     pub active: ActiveProfile,
 }
 
@@ -190,21 +199,34 @@ pub enum ActiveProfile {
 /// `servers`, as sync left them, kept in `prefs`: the profile in use stays if it is there, otherwise the
 /// first one left is. `replaced` names the profiles a merge dropped, each with the one in its place.
 pub(crate) fn synced(prefs: &StoredPrefs, servers: Vec<SavedServer>, replaced: &[(String, String)]) -> (StoredPrefs, ProfilesSynced) {
-    let removed = prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)).map(|s| s.id.clone()).collect();
-    // The profile in use, or what several merges in a row made of it.
-    let in_use = replaced.iter().fold(&prefs.active_server_id, |id, (dropped, kept)| if dropped == id { kept } else { id });
-    let kept = servers.iter().any(|s| s.id == *in_use);
-    let active_server_id = if kept { in_use.clone() } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
+    // Resolve chains before telling the client which database rows to move. Even a missing
+    // destination is no permission to delete the original downloads.
+    let successor = |id: &str| replaced.iter().fold(id.to_string(), |id, (drop, keep)| if *drop == id { keep.clone() } else { id });
+    let mut removed = Vec::new();
+    let mut merged = Vec::new();
+    for old in prefs.servers.iter().filter(|s| !servers.iter().any(|n| n.id == s.id)) {
+        if replaced.iter().any(|(id, _)| id == &old.id) {
+            let into = successor(&old.id);
+            if servers.iter().any(|s| s.id == into) {
+                merged.push(ProfileMerge { from: old.id.clone(), into });
+            }
+        } else {
+            removed.push(old.id.clone());
+        }
+    }
+    let in_use = successor(&prefs.active_server_id);
+    let kept = servers.iter().any(|s| s.id == in_use);
+    let active_server_id = if kept { in_use } else { servers.first().map(|s| s.id.clone()).unwrap_or_default() };
     let after = StoredPrefs { servers, active_server_id, ..prefs.clone() };
     // An open group also holds its members' connections, including their sign-ins.
-    let unchanged = |id: &String| prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
+    let unchanged = |id: &String| !merged.iter().any(|m| &m.into == id) && prefs.servers.iter().find(|s| s.id == *id) == after.servers.iter().find(|s| s.id == *id);
     let active = match (prefs.active_server(), after.active_server()) {
-        (Some(b), Some(a)) if b == a && (!a.is_group() || a.members.iter().all(unchanged)) => ActiveProfile::Same,
+        (Some(b), Some(a)) if b == a && unchanged(&a.id) && (!a.is_group() || a.members.iter().all(unchanged)) => ActiveProfile::Same,
         (Some(b), Some(a)) if b.id == a.id => ActiveProfile::Edited,
         (None, None) => ActiveProfile::Same,
         _ => ActiveProfile::Switched,
     };
-    (after, ProfilesSynced { removed, active })
+    (after, ProfilesSynced { removed, merged, active })
 }
 
 /// Whether what was typed for the user's own sync server reads: its address, and its auth key. What doesn't
@@ -300,6 +322,8 @@ enum GroupStart {
 
 /// The paired device's session and its connection.
 struct Paired {
+    /// Last attempt with the open client's connections. Retry on reconnect, with no timer.
+    asked_accounts: Option<i64>,
     session: Session,
     link: Link,
     /// Let go while paused in the background.
@@ -441,7 +465,10 @@ impl Running {
     }
 }
 
+type Identify = Box<dyn Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync>;
+
 struct Inner {
+    identify: Option<Identify>,
     presence: Presence,
     running: Option<Running>,
     pairing: PairingView,
@@ -630,7 +657,7 @@ impl Syncing {
             executor,
             nearby_hook: Mutex::default(),
             pair_door: Mutex::default(),
-            inner: Mutex::new(Inner { presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
+            inner: Mutex::new(Inner { identify: None, presence: Presence::new(reach), running: None, pairing: PairingView::Idle, remote: None, clock: None, nearby: NearbyState::default() }),
             sockets_made: Arc::default(),
             wake: Arc::default(),
             profiles_changed: AtomicBool::new(false),
@@ -662,6 +689,16 @@ impl Syncing {
     /// The executor's clock while sync runs, the device's otherwise (the same clock natively).
     fn now(inner: &Inner) -> i64 {
         inner.running.as_ref().map_or_else(nori_time::device_us, |r| r.tasks.now_us())
+    }
+
+    /// The open client can identify pre-pairing plugin sessions, independent of remote control.
+    pub fn on_accounts(&self, identify: impl Fn(Arc<Syncing>) -> nori_tasks::Task + Send + Sync + 'static) {
+        self.with(|_, inner, _| {
+            inner.identify = Some(Box::new(identify));
+            if let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
+                p.asked_accounts = None;
+            }
+        });
     }
 
     /// Runs `f` over the state, then catches up with what the links heard and tells the client what
@@ -697,8 +734,21 @@ impl Syncing {
         }
         Syncing::tell_remote(&mut inner, &mut tells, now);
         self.tell_nearby(&mut inner, &mut tells);
-        if self.shown(&inner, now) != shown {
+        let after = self.shown(&inner, now);
+        let connected = after.state == SyncState::Connected && shown.state != SyncState::Connected;
+        if after != shown {
             tells.push(Tell::Changed);
+        }
+        let inner_ref = &mut *inner;
+        if let (Some(identify), Some(running)) = (&inner_ref.identify, &mut inner_ref.running) {
+            if let Some(p) = &mut running.paired {
+                if p.asked_accounts.is_none_or(|last| connected && now - last >= 600_000_000) {
+                    p.asked_accounts = Some(now);
+                    if let Some(sync) = self.me.upgrade() {
+                        running.tasks.spawn(identify(sync));
+                    }
+                }
+            }
         }
         self.woken_ping_at.store(self.woken_ping(&inner), Ordering::Relaxed);
         self.hosting_jam.store(inner.running.as_ref().and_then(|r| r.jam.as_ref()).is_some_and(|j| j.hosting), Ordering::Relaxed);
@@ -792,7 +842,7 @@ impl Syncing {
                 _ => link.restore_group(&session.room(), &session.group().device, &session.group().seen, matches!(start, GroupStart::BeforePlayer)),
             }
         }
-        Paired { session, link, resting }
+        Paired { session, link, resting, asked_accounts: None }
     }
 
     /// The next moment the timer task acts at, on the executor's clock.
@@ -930,7 +980,7 @@ impl Syncing {
             if switched { StoredPrefs { active_server_id: local.clone(), ..p.clone() } } else { p.clone() }
         });
         if switched {
-            tells.push(Tell::Profiles(ProfilesSynced { removed: Vec::new(), active: ActiveProfile::Switched }));
+            tells.push(Tell::Profiles(ProfilesSynced { removed: Vec::new(), merged: Vec::new(), active: ActiveProfile::Switched }));
         }
     }
 
