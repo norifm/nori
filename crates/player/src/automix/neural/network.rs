@@ -15,16 +15,16 @@ const WIDTH: usize = 320;
 const KERNELS: [usize; 6] = [7, 11, 15, 15, 23, 31];
 
 // The exporter writes the layers in the order they run.
-struct Weights(&'static [u8]);
+pub(super) struct Weights(pub(super) &'static [u8]);
 
 impl Weights {
-    fn floats(&mut self, n: usize) -> Vec<f32> {
+    pub(super) fn floats(&mut self, n: usize) -> Vec<f32> {
         let (bytes, rest) = self.0.split_at(n * 4);
         self.0 = rest;
         bytes.as_chunks::<4>().0.iter().map(|&v| f32::from_le_bytes(v)).collect()
     }
 
-    fn matrix(&mut self, inputs: usize, outputs: usize) -> Matrix {
+    pub(super) fn matrix(&mut self, inputs: usize, outputs: usize) -> Matrix {
         let scale = self.floats(outputs);
         let (values, rest) = self.0.split_at(inputs * outputs);
         self.0 = rest;
@@ -34,13 +34,13 @@ impl Weights {
 
 /// Signed bytes with a scale for each output. They stay in the executable and are only unpacked while
 /// their layer runs, so a loaded model holds a few hundred kilobytes instead of 37 MB.
-struct Matrix {
+pub(super) struct Matrix {
     values: &'static [u8],
     scale: Vec<f32>,
 }
 
 impl Matrix {
-    fn inputs(&self) -> usize {
+    pub(super) fn inputs(&self) -> usize {
         self.values.len() / self.scale.len()
     }
 
@@ -52,7 +52,7 @@ impl Matrix {
         out
     }
 
-    fn unpack(&self) -> Factor {
+    pub(super) fn unpack(&self) -> Factor {
         #[cfg(target_arch = "aarch64")]
         if narrow::available() {
             return Factor::Bytes(narrow::Packed::weights(self.values, &self.scale));
@@ -62,7 +62,7 @@ impl Matrix {
 }
 
 /// The right side of a product, in the form this processor multiplies fastest.
-enum Factor {
+pub(super) enum Factor {
     Floats(Vec<f32>, usize),
     #[cfg(target_arch = "aarch64")]
     Bytes(narrow::Packed),
@@ -117,7 +117,7 @@ fn multiply(left: &[f32], right: &[f32], out: &mut [f32], depth: usize, transpos
     unsafe { matrixmultiply::sgemm(rows, depth, cols, scale, left, depth as isize, 1, right, rs, cs, 0., out, cols as isize, 1) }
 }
 
-fn add(x: &mut [f32], change: &[f32]) {
+pub(super) fn add(x: &mut [f32], change: &[f32]) {
     x.iter_mut().zip(change).for_each(|(x, d)| *x += d);
 }
 
@@ -227,21 +227,21 @@ fn transpose(x: &[f32], columns: usize, channels: usize) -> Vec<f32> {
     out
 }
 
-struct Linear {
-    weights: Matrix,
-    bias: Vec<f32>,
+pub(super) struct Linear {
+    pub(super) weights: Matrix,
+    pub(super) bias: Vec<f32>,
 }
 
 impl Linear {
-    fn load(w: &mut Weights, inputs: usize, outputs: usize) -> Self {
+    pub(super) fn load(w: &mut Weights, inputs: usize, outputs: usize) -> Self {
         Self { weights: w.matrix(inputs, outputs), bias: w.floats(outputs) }
     }
 
-    fn apply(&self, x: &[f32]) -> Vec<f32> {
+    pub(super) fn apply(&self, x: &[f32]) -> Vec<f32> {
         self.apply_with(&self.weights.unpack(), x)
     }
 
-    fn apply_with(&self, weights: &Factor, x: &[f32]) -> Vec<f32> {
+    pub(super) fn apply_with(&self, weights: &Factor, x: &[f32]) -> Vec<f32> {
         let mut y = vec![0.; x.len() / self.weights.inputs() * self.bias.len()];
         weights.multiply(x, &mut y);
         y.chunks_exact_mut(self.bias.len()).for_each(|row| add(row, &self.bias));
