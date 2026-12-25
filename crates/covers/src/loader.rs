@@ -166,17 +166,49 @@ pub trait Paint: Send + Sync + 'static {
     /// Size in bytes, for the memory cache.
     fn bytes(picture: &Self::Picture) -> usize;
 
-    /// Whether [`Paint::copy`] makes copies.
+    /// Whether [`Paint::paint_tile`] gives tiles.
     const COPIES: bool = false;
 
-    /// A file that paints to exactly `picture` at its size; None where there is none.
-    fn copy(&self, _picture: &Self::Picture) -> Option<Vec<u8>> {
-        None
+    /// [`Paint::paint`], with the tile a copy of the picture keeps; None where it can't be drawn again as it is.
+    fn paint_tile(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<(Self::Picture, Option<Tile>), decode::Error> {
+        Ok((self.paint(decoder, bytes, width, height)?, None))
+    }
+
+    /// Draws `copy`, the file of a [`Tile`] painted for a `width` x `height` view: the same picture again.
+    fn paint_copy(&self, decoder: &mut Decoder, copy: &[u8], width: u32, height: u32) -> Result<Self::Picture, decode::Error> {
+        self.paint(decoder, copy, width, height)
     }
 
     /// Frees per-cover scratch when the loader rests. Called outside the loader lock, possibly while
     /// other covers are painted.
     fn rest(&self) {}
+}
+
+/// A picture's pixels as they were drawn, for a copy to keep.
+pub struct Tile {
+    /// Premultiplied or not is the painter's to know.
+    pub image: Arc<Image>,
+    /// Kept without alpha, which is 255 throughout.
+    pub opaque: bool,
+}
+
+impl Tile {
+    /// The tile as a PNG that holds exactly its pixels.
+    pub fn file(&self) -> Option<Vec<u8>> {
+        let Image { width, height, pixels } = &*self.image;
+        let rgb: Option<Vec<u8>> = self.opaque.then(|| pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect());
+        let mut out = Vec::new();
+        let mut png = png::Encoder::new(&mut out, *width, *height);
+        png.set_color(if self.opaque { png::ColorType::Rgb } else { png::ColorType::Rgba });
+        png.set_compression(png::Compression::Fast);
+        png.write_header().ok()?.write_image_data(rgb.as_deref().unwrap_or(pixels)).ok()?;
+        Some(out)
+    }
+
+    /// Whether the tile in `file` was opaque: the PNG's color type, in its header, is RGB.
+    pub fn opaque_in(file: &[u8]) -> bool {
+        file.get(25) == Some(&(png::ColorType::Rgb as u8))
+    }
 }
 
 /// Paints tight RGBA rows at exactly the requested size.
@@ -202,8 +234,11 @@ impl Paint for Rgba {
     const COPIES: bool = true;
 
     /// Straight alpha only: a premultiplied picture would be premultiplied again.
-    fn copy(&self, picture: &Arc<Image>) -> Option<Vec<u8>> {
-        (self.0 == Alpha::Straight).then(|| exact_png(picture)).flatten()
+    fn paint_tile(&self, decoder: &mut Decoder, bytes: &[u8], width: u32, height: u32) -> Result<(Arc<Image>, Option<Tile>), decode::Error> {
+        let image = self.paint(decoder, bytes, width, height)?;
+        let opaque = image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        let tile = (self.0 == Alpha::Straight).then(|| Tile { image: image.clone(), opaque });
+        Ok((image, tile))
     }
 }
 
@@ -776,20 +811,8 @@ fn block_on<F: Future>(f: F, waker: &Waker) -> F::Output {
 struct Worker {
     decoder: Decoder,
     bytes: Vec<u8>,
-    /// What to keep a copy of the picture just decoded under, once it is delivered.
-    copy: Option<Key>,
-}
-
-/// `image` as a PNG that decodes to the same pixels, without its alpha where all of it is opaque.
-fn exact_png(image: &Image) -> Option<Vec<u8>> {
-    let pixels = image.pixels.as_chunks::<4>().0;
-    let opaque: Option<Vec<u8>> = pixels.iter().all(|p| p[3] == 255).then(|| pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect());
-    let mut out = Vec::new();
-    let mut png = png::Encoder::new(&mut out, image.width, image.height);
-    png.set_color(if opaque.is_some() { png::ColorType::Rgb } else { png::ColorType::Rgba });
-    png.set_compression(png::Compression::Fast);
-    png.write_header().ok()?.write_image_data(opaque.as_deref().unwrap_or(&image.pixels)).ok()?;
-    Some(out)
+    /// The tile just drawn and what to keep its copy under, once it is delivered.
+    copy: Option<(Key, Tile)>,
 }
 
 /// When the file was last changed in any way, which a rewrite keeping its length and time still moves.
@@ -879,9 +902,15 @@ impl<P: Paint> Inner<P> {
     /// The tile kept under `copy`; None where there is none or it is damaged (it is then deleted).
     fn copied(&self, copy: Key, key: &Sized, w: &mut Worker) -> Option<P::Picture> {
         let copies = self.copies().filter(|c| c.read(copy, &mut w.bytes))?;
-        let Ok(picture) = self.paint.paint(&mut w.decoder, &w.bytes, key.width, key.height) else {
-            copies.remove(copy);
-            return None;
+        let picture = match self.paint.paint_copy(&mut w.decoder, &w.bytes, key.width, key.height) {
+            Ok(picture) => picture,
+            Err(e) => {
+                // Without memory to draw in, the copy is as good as it was.
+                if e != decode::Error::Target {
+                    copies.remove(copy);
+                }
+                return None;
+            }
         };
         self.memory.put(*key, picture.clone(), P::bytes(&picture));
         Some(picture)
@@ -1054,7 +1083,7 @@ impl<P: Paint> Inner<P> {
                 (Job::Picture(sized) | Job::Kept(sized), Work::Look(url)) => self.look(job, &sized, url, &mut w, returning),
                 (Job::Picture(sized) | Job::Kept(sized), Work::Decode(bytes)) => {
                     w.bytes = bytes;
-                    self.decode(job, &sized, &mut w)
+                    self.decode(job, &sized, &mut w, None)
                 }
             }));
             let result = match made {
@@ -1070,13 +1099,13 @@ impl<P: Paint> Inner<P> {
                     Err(Error::Panicked(panic_message(&*p)))
                 }
             };
-            let copy = w.copy.take().zip(result.as_ref().ok().cloned());
+            let copy = w.copy.take();
             self.jobs.lock().returning += 1;
             leaving.returning = true;
             self.deliver(job, result);
             // After the picture is shown. One that can't be written is only drawn from its original again.
-            if let Some((key, picture)) = copy {
-                if let (Some(copies), Some(file)) = (self.copies(), self.paint.copy(&picture)) {
+            if let Some((key, tile)) = copy {
+                if let (Some(copies), Some(file)) = (self.copies(), tile.file()) {
                     let _ = copies.put(key, &file);
                 }
             }
@@ -1219,11 +1248,7 @@ impl<P: Paint> Inner<P> {
             return Some(Ok(picture));
         }
         match self.bytes(key.key, &url, &mut w.bytes, None) {
-            Ok(()) => {
-                let drawn = self.decode(job, key, w);
-                w.copy = copy.filter(|_| matches!(drawn, Some(Ok(_))) && Self::worth_a_copy(&w.bytes, key));
-                drawn
-            }
+            Ok(()) => self.decode(job, key, w, copy),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => self.to_fetch(job, url, returning).err().map(Err),
             Err(e) => Some(Err(e)),
         }
@@ -1236,9 +1261,9 @@ impl<P: Paint> Inner<P> {
         Ok(bytes)
     }
 
-    /// Decodes `w.bytes` for `key`; None when every waiter left, in which case the flight is already
-    /// ended.
-    fn decode(&self, job: Job, key: &Sized, w: &mut Worker) -> Option<Result<P::Picture, Error>> {
+    /// Decodes `w.bytes` for `key`, its tile left in `w` for `copy` to keep where it is worth one. None when
+    /// every waiter left, in which case the flight is already ended.
+    fn decode(&self, job: Job, key: &Sized, w: &mut Worker, copy: Option<Key>) -> Option<Result<P::Picture, Error>> {
         {
             let mut jobs = self.jobs.lock();
             if jobs.flights.get(&job).is_none_or(|f| f.waiters.is_empty()) {
@@ -1248,7 +1273,15 @@ impl<P: Paint> Inner<P> {
                 return None;
             }
         }
-        Some(match self.paint.paint(&mut w.decoder, &w.bytes, key.width, key.height) {
+        let copy = copy.filter(|_| Self::worth_a_copy(&w.bytes, key));
+        let painted = match copy {
+            Some(copy) => self.paint.paint_tile(&mut w.decoder, &w.bytes, key.width, key.height).map(|(picture, tile)| {
+                w.copy = tile.map(|t| (copy, t));
+                picture
+            }),
+            None => self.paint.paint(&mut w.decoder, &w.bytes, key.width, key.height),
+        };
+        Some(match painted {
             Ok(picture) => {
                 self.memory.put(*key, picture.clone(), P::bytes(&picture));
                 Ok(picture)

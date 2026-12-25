@@ -33,6 +33,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, Timestamp};
 
+use crate::fragment::{Entry, Shifted};
 use crate::mpeg::{Frame, Frames};
 use crate::panic_words;
 use crate::source::{Loader, Tried};
@@ -262,11 +263,13 @@ struct Spec<'a> {
     offset_ms: i64,
     /// Target bitrate (kbps) of a transcoded stream whose byte length is unknown.
     target_kbps: Option<u32>,
+    /// Where the source is entered for a time (ms), when it knows ([`Loader::enter`]).
+    enter: Option<&'a dyn Fn(i64) -> Option<Entry>>,
 }
 
 impl<'a> Spec<'a> {
     fn new(hint: Option<&'a str>, from_ms: i64, duration_ms: Option<i64>, encoding: Encoding, mode: Mode) -> Self {
-        Spec { hint, from_ms, duration_ms, encoding, mode, whole: true, sized: true, platform: Platform::default(), offset_ms: 0, target_kbps: None }
+        Spec { hint, from_ms, duration_ms, encoding, mode, whole: true, sized: true, platform: Platform::default(), offset_ms: 0, target_kbps: None, enter: None }
     }
 
     /// Song `from_ms` (of `duration_ms`) in a source that starts at song time `offset_ms` when `started`
@@ -570,8 +573,13 @@ impl Stream {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Stream::open_unguarded(source, spec))).unwrap_or_else(|p| Err(format!("the song would not open: {}", panic_words(&*p))))
     }
 
-    fn open_unguarded(mut source: Box<dyn MediaSource>, spec: Spec) -> Result<Stream, String> {
-        let Spec { hint, from_ms, duration_ms, encoding, mode, whole, sized, platform, offset_ms, target_kbps } = spec;
+    fn open_unguarded(source: Box<dyn MediaSource>, spec: Spec) -> Result<Stream, String> {
+        let Spec { hint, from_ms, duration_ms, encoding, mode, whole, sized, platform, offset_ms, target_kbps, enter } = spec;
+        // Entered at the fragment of its time, and the ticks its stamps are then short by.
+        let (mut source, behind) = match enter.filter(|_| sized && from_ms > 0) {
+            Some(enter) => crate::fragment::entered(source, &|| enter(from_ms), from_ms).map_err(|e| e.to_string())?,
+            None => (source, 0),
+        };
         let packets = mode == Mode::Packets;
         // An MP4's gapless boxes are read wherever they are: a song still arriving asks for them there.
         let gapless = if sized { crate::mp4::gapless(&mut source).ok().flatten() } else { None };
@@ -580,7 +588,8 @@ impl Stream {
         source.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let (source, id3_bytes) = past_id3(source, sized && from_ms > 0).map_err(|e| e.to_string())?;
         // Asked once the first bytes are read: a song still arriving learns its length with them.
-        let byte_len = source.byte_len();
+        // Entered further in, what is left says nothing of the whole song's bitrate.
+        let byte_len = source.byte_len().filter(|_| behind == 0);
         let file_len = byte_len.map(|n| n + id3_bytes);
         let mut source: Box<dyn MediaSource> = if sized { source } else { Box::new(Unsized(source)) };
         // A FLAC song's stream info, which an output decoding its packets reads first.
@@ -590,6 +599,11 @@ impl Stream {
         let (source, landed) = match byte_len.filter(|_| sized && from_ms > 0) {
             Some(len) => crate::flac::landed(source, len, from_ms).map_err(|e| e.to_string())?,
             None => (source, None),
+        };
+        // A fragmented MP4 with an index starts at that time's fragment.
+        let (source, behind) = match byte_len.filter(|_| sized && from_ms > 0 && behind == 0 && landed.is_none()) {
+            Some(_) => crate::fragment::indexed(source, from_ms).map_err(|e| e.to_string())?,
+            None => (source, behind),
         };
         let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let mut h = Hint::new();
@@ -601,6 +615,7 @@ impl Stream {
             }
         }
         let reader = symphonia::default::get_probe().probe(&h, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
+        let reader = if behind > 0 { Box::new(Shifted { inner: reader, by: behind as i64 }) } else { reader };
         let track = reader.default_track(TrackType::Audio).ok_or("The container has no audio track")?;
         let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The container has no audio track")?;
         let codec = Codec::of(params.codec);
@@ -639,7 +654,8 @@ impl Stream {
         let mp4_total = gapless.map_or(0, |g| g.total as i64);
         let frames = match mp4 {
             Some((delay, end)) if end < i64::MAX => Some(end - delay),
-            _ => track.num_frames.map(|n| n as i64),
+            // Entered part way it may lack the index that says its length.
+            _ => track.num_frames.filter(|&n| behind == 0 || n > 0).map(|n| n as i64),
         };
         let duration_us = frames.map(|n| n * 1_000_000 / rate as i64).or(duration_ms.map(|d| d * 1000)).unwrap_or(0);
         let coded = packets.then(|| coding(codec, setup.as_deref(), rate)).flatten().map(|coding| {
@@ -1713,7 +1729,8 @@ impl Demuxed {
             // whole song first, mostly one burst.
             let whole = estimated && hint.as_deref().is_some_and(mp4_like) && l.wait_whole();
             let started = offset_ms > 0 && !l.wait_sized();
-            let spec = Spec { whole, sized: !estimated || whole, platform, target_kbps, ..Spec::new(hint.as_deref(), from_ms, duration_ms, encoding, mode) }.at(offset_ms, started);
+            let enter = |ms| l.enter(ms);
+            let spec = Spec { whole, sized: !estimated || whole, platform, target_kbps, enter: Some(&enter), ..Spec::new(hint.as_deref(), from_ms, duration_ms, encoding, mode) }.at(offset_ms, started);
             let mut seen = l.shortened();
             let reader = || Box::new(l.reader_until(o.abandoned.clone()));
             let mut opened = Stream::open(reader(), spec);

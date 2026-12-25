@@ -3,9 +3,11 @@
 
 use std::sync::atomic::Ordering;
 
+use nori_time::{Duration, Instant};
 use rusqlite::params;
 
 use super::{rows, wire};
+use crate::db::items::{compared, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
@@ -23,8 +25,24 @@ const TRY_SPACING_MS: i64 = 3_600_000;
 /// Age at which a queued write the server puts off is dropped: Last.fm refuses scrobbles older than this.
 const OLDEST_MS: i64 = 14 * 86_400_000;
 
+/// The waits before a page of the library walk that was lost on its way is asked for again. A walk begins
+/// at the first page, so on a poor network a large library would otherwise never be read whole. Android's
+/// OkHttp sends an answer dropped on a used connection once more by itself, at once and with no wait.
+const PAGE_WAITS: [Duration; 3] = if cfg!(test) { [Duration::ZERO; 3] } else { [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(5)] };
+/// How long after it was first asked for a page is still asked for again: one more try after a read
+/// timeout, so a server gone silent does not keep a phone awake.
+const PAGE_PATIENCE: Duration = Duration::from_secs(40);
+
+/// Those of [`Client::subsonic_sync_changed`], for all it asks together: the walk is there to go on with.
+const CHANGED_WAITS: &[Duration] = PAGE_WAITS.split_at(2).0;
+/// Songs a request of the walk reads, as [`Client::subsonic_sync_changed`] judges what one costs.
+const WALK_PAGE: usize = if cfg!(test) { 1 } else { 500 };
+
 /// The queued write sent without an answer, by its row: the server may have it.
 const UNSURE: &str = "pending.unsure";
+
+/// Replaces the play queue the server keeps for the account.
+const SAVE_QUEUE: &str = "savePlayQueue";
 
 /// Longer requests are POSTed as a form (OpenSubsonic's `formPost`, which Navidrome takes): proxies
 /// refuse long URLs with 414, some from 4 KB.
@@ -94,7 +112,7 @@ pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)>
                 p.push(("current".into(), c));
             }
             p.push(("position".into(), position_ms.to_string()));
-            ("savePlayQueue", p)
+            (SAVE_QUEUE, p)
         }
     })
 }
@@ -158,6 +176,24 @@ async fn login_attempt(transport: &dyn Transport, config: &ServerConfig, alt_url
         },
         result => result,
     }
+}
+
+/// Whether every row of `kind` in the index is one of `listed`.
+fn only_holds(c: &rusqlite::Connection, kind: crate::db::ItemKind, listed: &std::collections::HashSet<String>) -> rusqlite::Result<bool> {
+    let mut st = c.prepare_cached("SELECT id FROM items WHERE server=sid() AND kind=?1")?;
+    let mut rows = st.query([kind])?;
+    while let Some(row) = rows.next()? {
+        if !listed.contains(row.get_ref(0)?.as_str()?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the network failed a request, which may pass: not a rule or a login that refuses it again.
+fn lost_on_its_way(e: &NetError) -> bool {
+    use FailureKind::*;
+    matches!(e, NetError::Transport { kind: UnknownHost | Connect | NoRoute | Timeout | Interrupted | ProxyUnreachable | ProxyNoRoute | Io, .. })
 }
 
 fn stream_params(id: String, max_bit_rate: u32, format: String) -> Vec<(String, String)> {
@@ -238,12 +274,21 @@ impl Core {
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
-    /// Queues a write; its row.
+    /// Queues a write; its row. Each saved play queue is the whole of it, so one takes the place of those
+    /// still waiting.
     pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
         let json = serde_json::to_string(params).unwrap_or_default();
-        let c = self.db.lock();
-        c.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
-        Ok(c.last_insert_rowid())
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
+        let row = tx.last_insert_rowid();
+        if endpoint == SAVE_QUEUE {
+            // Only once the new row has its number: a replay may be sending the old one, and takes out the row
+            // of that number when it is done.
+            tx.execute("DELETE FROM pending WHERE server=sid() AND endpoint=?1 AND rowid<?2", params![endpoint, row])?;
+        }
+        tx.commit()?;
+        Ok(row)
     }
 
     /// The server put off a queued write at `now`: counts a try (one an hour at most, so an outage behind
@@ -285,6 +330,16 @@ impl Core {
     }
 }
 
+impl Core {
+    /// The index's starred songs, each with its album.
+    fn starred_songs(&self) -> rusqlite::Result<std::collections::HashMap<String, Option<String>>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached("SELECT id, album_id FROM items WHERE server=sid() AND kind=2 AND starred=1")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+}
+
 impl Client {
     /// Walks the whole library into the offline index, a search3 page at a time, then drops what the
     /// server no longer lists; how many of each it listed. A page with nothing new ends the walk.
@@ -310,7 +365,7 @@ impl Client {
                 ("artistCount", n.clone()),
                 ("artistOffset", o),
             ]);
-            let (seen, rows) = self.core.ingest_search(self.fetch("search3", p).await?)?;
+            let (seen, rows) = self.core.ingest_search(self.fetch_page("search3", p, offset > 0, &mut PAGE_WAITS.into_iter()).await?)?;
             if seen.songs == 0 && seen.albums == 0 && seen.artists == 0 {
                 self.core.prune_index(&kept)?;
                 return Ok(total);
@@ -323,6 +378,116 @@ impl Client {
             progress(read(total.songs));
             kept.extend(rows);
             offset += page;
+        }
+    }
+
+    /// Brings the index up to a library that `holds` other than it did without reading every song: all album
+    /// and artist records, then the songs of the albums whose record differs from the index's, that have
+    /// fewer songs there than their record says, or that hold a song starred or unstarred. The rest of a song's record that its album's does not show (a title, a
+    /// rating) stays as it was.
+    ///
+    /// True only where the index then has the very albums and artists the server lists, and as many songs as
+    /// it counts and as its albums say they have. Else (anything gone, a library that changes meanwhile, more
+    /// than half the requests of a walk) false, with nothing written: only [`Client::subsonic_sync`] drops
+    /// what is gone. Navidrome alone, whose album pages give the records its search does.
+    pub(super) async fn subsonic_sync_changed(&self, holds: &str) -> NetResult<bool> {
+        let songs: usize = holds.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let page = crate::browse::library_sizes().sync_page as usize;
+        let size = self.core.index_size()?;
+        let lists = size.albums.max(size.artists) as usize / page + 1;
+        let most = (songs / WALK_PAGE / 2).saturating_sub(lists);
+        // Fewer songs than here: some were removed, which only a walk finds. The server counts all its music folders.
+        if most < 2 || songs < size.songs as usize || !self.profile.read().music_folder_ids.is_empty() {
+            return Ok(false);
+        }
+        let mut waits = CHANGED_WAITS.iter().copied();
+        let mut listed = [std::collections::HashSet::new(), std::collections::HashSet::new()];
+        let mut artists = Vec::new();
+        // The albums to read, and those only played since, of which as many are read as there is room for:
+        // the others keep their old record, so the next sync finds them.
+        let (mut changed, mut played) = (std::collections::BTreeSet::new(), Vec::new());
+        for offset in (0..).step_by(page) {
+            let (n, o) = (page.to_string(), offset.to_string());
+            let p = pairs(&[("query", String::new()), ("songCount", "0".into()), ("songOffset", "0".into()), ("albumCount", n.clone()), ("albumOffset", o.clone()), ("artistCount", n), ("artistOffset", o)]);
+            let Some(found) = wire::navidrome_found(&self.fetch_page("search3", p, true, &mut waits).await?)? else { return Ok(false) };
+            let last = found.artists.len() < page && found.albums.len() < page;
+            let db = self.core.db.lock();
+            let others: Vec<_> = found.artists.into_iter().filter(|a| !a.is_provider()).collect();
+            listed[0].extend(others.iter().map(|a| a.id.clone()));
+            let kept = compared(&db, &others)?;
+            artists.extend(others.into_iter().zip(kept).filter(|(_, kept)| *kept != Kept::Same).map(|(a, _)| a));
+            let albums: Vec<_> = found.albums.into_iter().filter(|a| !a.is_provider()).collect();
+            listed[1].extend(albums.iter().map(|a| a.id.clone()));
+            let kept = compared(&db, &albums)?;
+            // A list of albums read meanwhile, as Home's, keeps a new record without the songs it came with.
+            let short = {
+                let mut held = db.prepare_cached("SELECT count(*) FROM items WHERE server=sid() AND kind=2 AND album_id=?1")?;
+                albums.iter().map(|a| Ok(held.query_row([&a.id], |r| r.get::<_, u32>(0))? < a.song_count)).collect::<rusqlite::Result<Vec<bool>>>()?
+            };
+            drop(db);
+            for ((a, kept), short) in albums.into_iter().zip(kept).zip(short) {
+                let unplayed = |had: crate::Album| compared(&self.core.db.lock(), &[crate::Album { play_count: had.play_count, ..a.clone() }]);
+                match kept {
+                    Kept::Same if !short => {}
+                    Kept::Other if !short && self.core.indexed_album(&a.id).map(unplayed).transpose()?.is_some_and(|k| k == [Kept::Same]) => played.push(a.id),
+                    _ => drop(changed.insert(a.id)),
+                }
+            }
+            if changed.len() > most {
+                return Ok(false);
+            }
+            if last {
+                break;
+            }
+        }
+        let starred = wire::starred_songs(&self.fetch_page("getStarred2", Vec::new(), true, &mut waits).await?)?;
+        let starred: std::collections::HashMap<_, _> = starred.into_iter().filter(|s| !s.is_provider()).map(|s| (s.id, s.album_id)).collect();
+        let had = self.core.starred_songs()?;
+        let moved = starred.iter().filter(|(id, _)| !had.contains_key(*id)).chain(had.iter().filter(|(id, _)| !starred.contains_key(*id)));
+        for (_, album) in moved {
+            let Some(album) = album else { return Ok(false) };
+            changed.insert(album.clone());
+        }
+        if changed.len() > most {
+            return Ok(false);
+        }
+        played.retain(|id| !changed.contains(id));
+        played.truncate(most - changed.len());
+        let (mut albums, mut found) = (Vec::new(), Vec::new());
+        for id in changed.into_iter().chain(played) {
+            let body = self.fetch_page("getAlbum", pairs(&[("id", id.clone())]), true, &mut waits).await?;
+            let Some((album, songs)) = wire::album_songs(&body)?.filter(|(a, _)| a.id == id) else { return Ok(false) };
+            albums.push(album);
+            found.extend(songs);
+        }
+        // An album says how many songs it has with those deleted from it, so only the server's count tells. A song
+        // gone leaves one too many here, and one that came changed its album's record.
+        // All at once, so an app closed on the way leaves the index as it was.
+        let mut db = self.core.db.lock();
+        let new = compared(&db, &found)?.into_iter().filter(|k| *k == Kept::Missing).count();
+        if crate::db::count(&db, crate::db::ItemKind::Song)? as usize + new != songs
+            || !only_holds(&db, crate::db::ItemKind::Artist, &listed[0])?
+            || !only_holds(&db, crate::db::ItemKind::Album, &listed[1])?
+        {
+            return Ok(false);
+        }
+        self.core.index_page(&mut db, &artists, &albums, &found)?;
+        Ok(true)
+    }
+
+    /// [`Client::fetch`] for a page of the library walk, asked for again when it was lost on its way
+    /// as `waits` say ([`PAGE_WAITS`]). A server out of reach is waited for only once it `answered` this walk. Any answer,
+    /// a refusal too, is final.
+    async fn fetch_page(&self, endpoint: &str, params: Vec<(String, String)>, answered: bool, waits: &mut (dyn Iterator<Item = Duration> + Send)) -> NetResult<Vec<u8>> {
+        let asked = Instant::now();
+        loop {
+            let lost = match self.fetch(endpoint, params.clone()).await {
+                Err(e) if lost_on_its_way(&e) && (answered || !e.nothing_sent()) => e,
+                answer => return answer,
+            };
+            let wait = waits.next().filter(|_| asked.elapsed() < PAGE_PATIENCE && self.transport.network() != transport::Network::Offline);
+            let Some(wait) = wait else { return Err(lost) };
+            crate::sources::after(wait).await;
         }
     }
 
@@ -849,6 +1014,67 @@ mod tests {
         assert_eq!(c.unsent().unwrap(), Unsent { waiting: 0, dropped: 1 });
     }
 
+    /// Offline, one saved play queue waits, the newest, behind the other changes; other profiles' stay. One
+    /// that can't be written leaves what waited.
+    #[test]
+    fn a_saved_queue_replaces_the_one_waiting() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("id", "a".into()), ("position", at.into())]));
+        let waiting = || c.core.pending_list().unwrap().into_iter().map(|p| (p.endpoint, p.params.last().map(|(_, v)| v.clone()).unwrap_or_default())).collect::<Vec<_>>();
+        let row = |endpoint: &str, last: &str| (endpoint.to_string(), last.to_string());
+        let sql = |sql: &str| c.core.db.lock().execute_batch(sql).unwrap();
+        // Two left by an older version, and another profile's.
+        sql(r#"INSERT INTO pending(server, endpoint, params) VALUES(sid(), 'savePlayQueue', '[["position","1"]]'), (sid(), 'savePlayQueue', '[["position","2"]]'), ('other', 'savePlayQueue', '[]')"#);
+        c.core.pending_add("scrobble", &pairs(&[("id", "s".into())])).unwrap();
+        save("3").unwrap();
+        c.core.pending_add("star", &pairs(&[("id", "s".into())])).unwrap();
+        save("4").unwrap();
+        let kept = [row("scrobble", "s"), row("star", "s"), row(SAVE_QUEUE, "4")];
+        assert_eq!(waiting(), kept);
+        assert_eq!(c.unsent().unwrap(), Unsent { waiting: 3, dropped: 0 });
+        assert_eq!(c.core.db.lock().query_row("SELECT count(*) FROM pending WHERE server='other'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+
+        sql("CREATE TEMP TRIGGER broken BEFORE DELETE ON pending BEGIN SELECT RAISE(ABORT, 'broken'); END");
+        assert!(save("5").is_err());
+        assert_eq!(waiting(), kept, "the older one can't go");
+        sql("DROP TRIGGER broken");
+        let pages: i64 = c.core.db.lock().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        c.core.db.lock().query_row(&format!("PRAGMA max_page_count={pages}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(save(&"6".repeat(1 << 20)).is_err());
+        assert_eq!(waiting(), kept, "a full disk");
+
+        (0..3).for_each(|_| fake.answer(OK));
+        block(c.flush_pending()).unwrap();
+        let asked = fake.asked();
+        assert!(asked.len() == 3 && asked[2].contains("/rest/savePlayQueue?") && asked[2].ends_with("&position=4"), "{asked:?}");
+        assert_eq!(waiting(), []);
+    }
+
+    /// Queues saved while an older one is on its way: the newest is sent next, whatever became of that one.
+    #[test]
+    fn a_queue_saved_while_an_older_one_is_sent_is_sent_too() {
+        for status in [200, 414, 502] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("position", at.into())])).unwrap();
+            save("1");
+            *fake.pends.lock() = true;
+            fake.answers.lock().push_back(Ok((status, if status == 200 { OK.into() } else { vec![] })));
+            fake.answer(OK);
+            let saved_meanwhile = async {
+                save("2");
+                save("3");
+            };
+            block(futures_util::future::join(c.flush_pending(), saved_meanwhile)).0.unwrap();
+            if status == 502 {
+                assert_eq!(c.unsent().unwrap(), Unsent { waiting: 1, dropped: 0 });
+                block(c.flush_pending()).unwrap();
+            }
+            let asked = fake.asked();
+            assert!(asked.len() == 2 && asked[0].ends_with("&position=1") && asked[1].ends_with("&position=3"), "HTTP {status}: {asked:?}");
+            assert_eq!(c.unsent().unwrap().waiting, 0, "HTTP {status}");
+        }
+    }
+
     #[test]
     fn a_long_queue_is_posted() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
@@ -1218,7 +1444,9 @@ mod tests {
         // A walk cut short drops nothing.
         library_now(&fake, "al1");
         fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"c","title":"Blue three"}]}}}"#);
-        fake.fail(FailureKind::Connect);
+        for _ in 0..=PAGE_WAITS.len() {
+            fake.fail(FailureKind::Connect);
+        }
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
         // So does an answer without its list (a proxy's status-only answer).
@@ -1226,6 +1454,483 @@ mod tests {
         fake.answer(r#"{"subsonic-response":{"status":"ok"}}"#);
         assert!(block(c.sync_library()).is_err());
         assert_eq!(c.core.index_size().unwrap().songs, 2);
+    }
+
+    /// A page lost on its way is asked for again, a few times; what another try would not change is not.
+    #[test]
+    fn a_lost_page_does_not_end_the_walk() {
+        let walk = |before: u32, lost: &[FailureKind]| {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            let page = |id: u32| fake.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"x"}}]}}}}}}"#));
+            (0..before).for_each(page);
+            lost.iter().for_each(|&kind| fake.fail(kind));
+            page(before);
+            fake.answer(EMPTY_PAGE);
+            let songs = block(c.subsonic_sync(None, &|_| ())).ok().map(|total| total.songs);
+            (songs, fake.asked().len() - before as usize)
+        };
+        use FailureKind::*;
+        assert_eq!(walk(1, &[Interrupted, Connect, Timeout]), (Some(2), 5), "a burst, then the page and the empty one");
+        assert_eq!(walk(1, &[Io; 4]), (None, 4));
+        assert_eq!(walk(0, &[Interrupted]), (Some(1), 3));
+        assert_eq!(walk(0, &[Connect]), (None, 1), "a server that is not there is said at once");
+        for kind in [Metered, Other, Tls, ProxyLogin, Cleartext] {
+            assert_eq!(walk(1, &[kind]), (None, 1), "{kind:?}");
+        }
+
+        for answer in [(503, ""), (401, ""), (200, r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"no"}}}"#)] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            fake.answers.lock().push_back(Ok((answer.0, answer.1.into())));
+            assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
+            assert_eq!(fake.asked().len(), 1, "{answer:?}");
+        }
+
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        *fake.offline.lock() = true;
+        fake.fail(Interrupted);
+        assert!(block(c.subsonic_sync(None, &|_| ())).is_err());
+        assert_eq!(fake.asked().len(), 1, "no network to wait for");
+    }
+
+    /// A small Navidrome: the library as it is now, answered by every endpoint a sync asks.
+    mod changed {
+        use std::future::Future;
+        use std::sync::Arc;
+
+        use parking_lot::Mutex;
+        use serde_json::{json, Value};
+
+        use crate::client::tests::block;
+        use crate::client::{Client, NetProfile};
+        use crate::transport::{Exchange, FailureKind, Network, Transport, TransportError, TransportResponse};
+        use crate::{Core, ServerConfig};
+
+        #[derive(Clone)]
+        struct Album {
+            id: &'static str,
+            day: u32,
+            by: &'static str,
+            /// Each song's id, artist and composer.
+            songs: Vec<(String, &'static str, &'static str)>,
+        }
+
+        fn album(id: &'static str, day: u32, by: &'static str, songs: usize) -> Album {
+            Album { id, day, by, songs: (0..songs).map(|n| (format!("{id}-{n}"), by, "")).collect() }
+        }
+
+        #[derive(Clone)]
+        struct Library {
+            albums: Vec<Album>,
+            scan: u32,
+            kind: &'static str,
+            /// Whether the scan counts the songs.
+            counts: bool,
+            /// Appended to every title: tags changed.
+            tag: &'static str,
+            starred: Vec<&'static str>,
+            /// The songs played, once each.
+            played: Vec<&'static str>,
+        }
+
+        impl Library {
+            fn song(&self, a: &Album, (id, artist, composer): &(String, &str, &str)) -> Value {
+                let mut song = json!({"id": id, "title": format!("{id}{}", self.tag), "album": a.id, "albumId": a.id, "artist": artist, "artistId": artist, "duration": 100});
+                song["artists"] = json!([{"id": artist, "name": artist}]);
+                if !composer.is_empty() {
+                    song["contributors"] = json!([{"role": "composer", "artist": {"id": composer, "name": composer}}]);
+                }
+                if self.played.contains(&id.as_str()) {
+                    song["playCount"] = 1.into();
+                    song["played"] = "2026-02-01T10:00:00Z".into();
+                }
+                self.sealed(&mut song);
+                song
+            }
+            fn sealed(&self, item: &mut Value) {
+                if self.starred.iter().any(|id| item["id"] == *id) {
+                    item["starred"] = "2026-02-01T10:00:00Z".into();
+                }
+            }
+            /// One song was once deleted from "mid": Navidrome counts it on in the album, though not in the library.
+            fn album(&self, a: &Album) -> Value {
+                let plays = a.songs.iter().filter(|s| self.played.contains(&s.0.as_str())).count();
+                let mut album = json!({"id": a.id, "name": a.id, "playCount": plays, "artist": a.by, "artistId": a.by, "songCount": a.songs.len() + usize::from(a.id == "mid"), "created": format!("2026-01-{:02}T10:00:00.5Z", a.day)});
+                self.sealed(&mut album);
+                album
+            }
+            fn artist(&self, id: &str) -> Value {
+                let mut artist = json!({"id": id, "name": id, "coverArt": format!("ar-{id}"), "albumCount": self.albums.iter().filter(|a| a.by == id).count()});
+                self.sealed(&mut artist);
+                artist
+            }
+            fn artists(&self) -> std::collections::BTreeSet<&str> {
+                self.albums.iter().flat_map(|a| a.songs.iter().flat_map(|s| [s.1, s.2]).chain([a.by])).filter(|a| !a.is_empty()).collect()
+            }
+            fn answer(&self, endpoint: &str, q: &std::collections::HashMap<&str, &str>) -> Value {
+                let page = |v: Vec<Value>, size: &str, offset: &str| {
+                    let n = |k: &str| q.get(k).and_then(|n| n.parse::<usize>().ok());
+                    v.into_iter().skip(n(offset).unwrap_or(0)).take(n(size).unwrap_or(10)).collect::<Vec<_>>()
+                };
+                match endpoint {
+                    "getScanStatus" => {
+                        let songs: usize = self.albums.iter().map(|a| a.songs.len()).sum();
+                        json!({"scanStatus": {"scanning": false, "count": if self.counts { songs } else { 0 }, "lastScan": format!("scan {}", self.scan)}})
+                    }
+                    "getAlbumList2" => {
+                        let mut albums = self.albums.clone();
+                        match q["type"] {
+                            "newest" => albums.sort_by_key(|a| std::cmp::Reverse(a.day)),
+                            _ => albums.sort_by_key(|a| a.id),
+                        }
+                        json!({"albumList2": {"album": page(albums.iter().map(|a| self.album(a)).collect(), "size", "offset")}})
+                    }
+                    "search3" => json!({"searchResult3": {
+                        "artist": page(self.artists().iter().map(|a| self.artist(a)).collect(), "artistCount", "artistOffset"),
+                        "album": page(self.albums.iter().map(|a| self.album(a)).collect(), "albumCount", "albumOffset"),
+                        "song": page(self.albums.iter().flat_map(|a| a.songs.iter().map(|s| self.song(a, s))).collect(), "songCount", "songOffset"),
+                    }}),
+                    "getAlbum" => {
+                        let a = self.albums.iter().find(|a| a.id == q["id"]).unwrap();
+                        let mut album = self.album(a);
+                        album["song"] = a.songs.iter().map(|s| self.song(a, s)).collect();
+                        json!({"album": album})
+                    }
+                    "getStarred2" => json!({"starred2": {"song": self.albums.iter().flat_map(|a| a.songs.iter().map(|s| self.song(a, s))).filter(|s| !s["starred"].is_null()).collect::<Vec<_>>()}}),
+                    "getPlaylists" => json!({"playlists": {"playlist": []}}),
+                    _ => json!({}),
+                }
+            }
+        }
+
+        type Change = fn(&mut Library);
+
+        struct Server {
+            library: Mutex<Library>,
+            asked: Mutex<Vec<String>>,
+            /// Answers lost from the next request of this endpoint on.
+            lost: Mutex<(&'static str, usize)>,
+            /// What changes once this endpoint was answered.
+            then: Mutex<Option<(&'static str, Change)>>,
+            /// Never answered.
+            held: Mutex<&'static str>,
+        }
+
+        #[async_trait::async_trait]
+        impl Transport for Server {
+            async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
+                // What was played is looked up elsewhere too.
+                let Some((_, asked)) = url.split_once("/rest/") else {
+                    return Err(TransportError::Failed { kind: FailureKind::NoRoute, detail: None });
+                };
+                let (endpoint, query) = asked.split_once('?').unwrap();
+                let endpoint = endpoint.trim_end_matches(".view");
+                self.asked.lock().push(if query.contains("songCount=500") { "every song" } else { endpoint }.into());
+                if *self.held.lock() == endpoint {
+                    std::future::pending::<()>().await;
+                }
+                {
+                    let mut lost = self.lost.lock();
+                    if lost.0 == endpoint && lost.1 > 0 {
+                        lost.1 -= 1;
+                        return Err(TransportError::Failed { kind: FailureKind::Interrupted, detail: None });
+                    }
+                }
+                let mut library = self.library.lock();
+                let mut answer = library.answer(endpoint, &query.split('&').filter_map(|p| p.split_once('=')).collect());
+                answer["status"] = "ok".into();
+                answer["type"] = library.kind.into();
+                if let Some((_, change)) = self.then.lock().take_if(|(at, _)| *at == endpoint) {
+                    change(&mut library);
+                }
+                Ok(TransportResponse { status: 200, body: json!({"subsonic-response": answer}).to_string().into_bytes(), headers: Vec::new() })
+            }
+            async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+                self.get(request.url, request.timeout_ms).await
+            }
+            fn address_changed(&self) {}
+            fn network(&self) -> Network {
+                Network::Unmetered
+            }
+        }
+
+        /// A client whose index holds a library whole, and its server.
+        fn synced(folders: &[&str], had: Change) -> (Arc<Client>, Arc<Server>) {
+            let mut library = Library { albums: vec![album("old", 1, "ann", 10), album("mid", 2, "bob", 2), album("new", 5, "ann", 2)], scan: 1, kind: "navidrome", counts: true, tag: "", starred: vec!["mid", "bob", "old-1"], played: vec!["old-2"] };
+            had(&mut library);
+            let server = Arc::new(Server { library: Mutex::new(library), asked: Default::default(), lost: Default::default(), then: Default::default(), held: Default::default() });
+            let core = Core::new(String::new(), "t".into(), Arc::default()).unwrap();
+            core.configure(ServerConfig { url: "http://h".into(), user: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
+            let c = Client::new(core, server.clone(), Default::default());
+            c.set_profile(NetProfile { url: "http://h".into(), music_folder_ids: folders.iter().map(|f| f.to_string()).collect(), ..Default::default() });
+            block(c.sync_library()).unwrap();
+            (c, server)
+        }
+
+        impl Server {
+            /// Whether the songs of the whole library were read.
+            fn walked(&self) -> bool {
+                self.asked.lock().iter().any(|a| a == "every song")
+            }
+        }
+
+        fn changes(server: &Server, change: Change) {
+            let mut library = server.library.lock();
+            library.scan += 1;
+            change(&mut library);
+        }
+
+        /// Looks whether a sync is due, as an app coming to the front an hour later, and syncs; whether it
+        /// read the whole library, None where none was due.
+        fn look(c: &Client, server: &Server, asked: bool) -> Option<bool> {
+            crate::db::kv_delete(&c.core.db.lock(), "index.state_checked_ms").unwrap();
+            server.asked.lock().clear();
+            let due = if asked { block(c.sync_asked()) } else { block(c.sync_due()) };
+            due.then(|| {
+                block(c.sync_automatic(false)).unwrap();
+                server.walked()
+            })
+        }
+
+        /// Every index row with all its columns but the row's number, and what of it can be searched.
+        fn rows(c: &Client) -> Vec<String> {
+            let db = c.core.db.lock();
+            let mut st = db.prepare("SELECT i.*, (SELECT count(*) FROM fts WHERE fts.rowid=i.rowid AND fts MATCH 'x* OR a* OR n*') AS found FROM items i").unwrap();
+            let columns: Vec<usize> = (0..st.column_count()).filter(|&k| st.column_name(k).unwrap() != "rowid").collect();
+            let mut rows: Vec<String> = st.query_map([], |r| Ok(columns.iter().map(|&k| format!("{:?}|", r.get::<_, rusqlite::types::Value>(k).unwrap())).collect())).unwrap().map(Result::unwrap).collect();
+            rows.sort();
+            rows
+        }
+
+        const NOTHING: Change = |_| ();
+
+        /// After each change the index is what a full read makes of it, and only what adds up is read by itself.
+        #[test]
+        fn a_sync_of_what_changed_leaves_the_index_as_a_full_one() {
+            let one: Change = |l| l.albums.push(album("next", 6, "ann", 4));
+            // What changed, the change, and whether the whole library is read.
+            let cases: &[(&str, Change, bool)] = &[
+                ("an album by someone known", one, false),
+                ("one by someone new", |l| l.albums.push(album("next", 6, "cat", 4)), false),
+                ("two", |l| l.albums.splice(1..1, [album("later", 8, "bob", 1), album("next", 6, "cat", 4)]).for_each(drop), false),
+                ("a compilation and a composer", |l| {
+                    let songs = vec![("c1".into(), "ann", ""), ("c2".into(), "dan", "eve"), ("c3".into(), "fay", "bob")];
+                    l.albums.push(Album { id: "mix", day: 6, by: "various", songs });
+                }, false),
+                ("one with older files, dated before the newest", |l| l.albums.push(album("moved", 1, "ann", 4)), false),
+                ("added in the same moment as the newest", |l| l.albums.insert(0, album("next", 5, "ann", 4)), false),
+                ("songs in an old album and a new one", |l| {
+                    l.albums[0].songs.push(("old-90".into(), "ann", ""));
+                    l.albums.push(album("next", 6, "ann", 4));
+                }, false),
+                ("hearts put on", |l| { l.starred.extend(["new-0", "new", "ann"]); l.albums.push(album("next", 6, "ann", 4)) }, false),
+                ("hearts taken off", |l| { l.starred.clear(); l.albums.push(album("next", 6, "ann", 4)) }, false),
+                ("songs played elsewhere", |l| { l.played.extend(["old-3", "new-1"]); l.albums.push(album("next", 6, "ann", 4)) }, false),
+                ("an album renamed as another came", |l| { l.albums[1].id = "renamed"; l.albums.push(album("next", 6, "ann", 4)) }, true),
+                ("one removed", |l| drop(l.albums.remove(1)), true),
+                ("one swapped for one as long", |l| l.albums[1] = album("next", 6, "bob", 2), true),
+                ("one swapped behind a new one", |l| { l.albums[1] = album("moved", 1, "bob", 2); l.albums.push(album("next", 6, "ann", 4)) }, true),
+                ("a song swapped for another", |l| { l.albums[1].songs[0].0 = "mid-90".into(); l.played.push("mid-90"); l.albums.push(album("next", 6, "ann", 4)) }, true),
+                ("an artist gone", |l| { l.albums[1].by = "ann"; l.albums[1].songs.iter_mut().for_each(|s| s.1 = "ann"); l.albums.push(album("next", 6, "ann", 4)) }, true),
+                ("more than half of a walk", |l| l.albums.extend("a b c d e f g h i j k l m n o p".split(' ').map(|id| album(id, 9, "ann", 1))), true),
+            ];
+            for (what, change, whole) in cases {
+                let ((c, server), (full, full_server)) = (synced(&[], NOTHING), synced(&[], NOTHING));
+                changes(&server, *change);
+                changes(&full_server, *change);
+                assert_eq!(look(&c, &server, false), Some(*whole), "{what}");
+                full_server.asked.lock().clear();
+                block(full.sync_library()).unwrap();
+                assert!(full_server.walked());
+                assert_eq!(rows(&c), rows(&full), "{what}");
+                assert_eq!(look(&c, &server, false), None, "nothing more to read: {what}");
+            }
+
+            // Servers and profiles that cannot tell.
+            let had: &[(&str, &[&str], Change)] = &[("music folders", &["1"], NOTHING), ("gonic", &[], |l| l.kind = "gonic"), ("no count", &[], |l| l.counts = false)];
+            for (what, folders, had) in had {
+                let (c, server) = synced(folders, *had);
+                changes(&server, one);
+                assert_eq!(look(&c, &server, false), Some(true), "{what}");
+            }
+            let (c, server) = synced(&[], NOTHING);
+            one(&mut server.library.lock());
+            assert_eq!(look(&c, &server, false), Some(true), "the scan did not move");
+        }
+
+        /// What only a song's record shows waits for the daily full read, which reading what changed does not
+        /// put off; the user asking for what is new does not wait.
+        #[test]
+        fn reading_what_changed_puts_no_full_read_off() {
+            let tagged: Change = |l| {
+                l.tag = " again";
+                l.albums.push(album("next", 6, "ann", 4));
+            };
+            // By the first song of each album.
+            let retagged = |c: &Client| rows(c).iter().filter(|r| r.contains("-0 again")).count();
+            let (c, server) = synced(&[], NOTHING);
+            changes(&server, tagged);
+            assert_eq!(look(&c, &server, true), Some(true), "a pull finds the titles at once");
+
+            let (c, server) = synced(&[], NOTHING);
+            changes(&server, tagged);
+            assert_eq!(look(&c, &server, false), Some(false));
+            assert_eq!(retagged(&c), 2, "the new album, and the one that counts a deleted song");
+            // No scan since, and a day after the last full read.
+            let day = |ms: i64| c.core.kv_put("index.synced_at", &(crate::db::now_ms() - ms).to_string());
+            day(23 * 3_600_000);
+            assert_eq!(look(&c, &server, false), None);
+            day(24 * 3_600_000);
+            assert_eq!(look(&c, &server, false), Some(true));
+            assert_eq!(retagged(&c), 4);
+            // Another album as the full read is due.
+            day(24 * 3_600_000);
+            changes(&server, |l| l.albums.push(album("last", 9, "ann", 1)));
+            assert_eq!(look(&c, &server, false), Some(true));
+
+            changes(&server, |l| l.albums.push(album("more", 10, "ann", 1)));
+            assert_eq!(look(&c, &server, false), Some(false));
+            assert_eq!(look(&c, &server, true), Some(true), "a pull after it");
+            changes(&server, |l| l.albums.push(album("most", 11, "ann", 1)));
+            c.core.session.error(crate::model::PlaybackError::Source, false, false);
+            assert_eq!(look(&c, &server, false), Some(true), "a song would not play");
+        }
+
+        /// More albums played than there is room to read are read with the next syncs; they force no full one.
+        #[test]
+        fn plays_that_wait_are_read_later() {
+            let (c, server) = synced(&[], |l| l.albums.extend("a b c d e f g h i j".split(' ').map(|id| album(id, 3, "ann", 1))));
+            changes(&server, |l| {
+                l.played.extend(["a-0", "b-0", "c-0", "d-0", "e-0", "f-0", "g-0", "h-0", "i-0", "j-0", "new-0", "mid-0"]);
+                l.albums.push(album("next", 6, "ann", 1));
+            });
+            assert_eq!(look(&c, &server, false), Some(false));
+            let played = || rows(&c).iter().filter(|r| r.contains("2026-02-01")).count();
+            let first = played();
+            assert!((2..13).contains(&first), "{first}");
+            changes(&server, |l| l.albums.push(album("last", 7, "ann", 1)));
+            assert_eq!(look(&c, &server, false), Some(false));
+            assert_eq!(played(), 13);
+        }
+
+        /// A read of what changed that was cut short or overtaken leaves nothing half read.
+        #[test]
+        fn what_changed_is_read_whole_or_not_at_all() {
+            let one: Change = |l| l.albums.push(album("next", 6, "cat", 4));
+            for endpoint in ["search3", "getStarred2", "getAlbum"] {
+                for (lost, whole) in [(2, false), (3, true)] {
+                    let (c, server) = synced(&[], NOTHING);
+                    changes(&server, one);
+                    *server.lost.lock() = (endpoint, lost);
+                    assert_eq!(look(&c, &server, false), Some(whole), "{lost} answers of {endpoint} lost");
+                }
+
+                // The app is closed meanwhile.
+                let (c, server) = synced(&[], NOTHING);
+                let before = rows(&c);
+                changes(&server, one);
+                assert!(block(c.sync_due()));
+                *server.held.lock() = endpoint;
+                {
+                    let mut sync = std::pin::pin!(c.sync_automatic(false));
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(sync.as_mut().poll(&mut cx).is_pending());
+                }
+                assert_eq!(rows(&c), before, "{endpoint}");
+                *server.held.lock() = "";
+                assert_eq!(look(&c, &server, false), Some(false), "{endpoint}");
+            }
+
+            // The library changes again during the read.
+            let more: Change = |l| l.albums[3].songs.push(("next-90".into(), "ann", ""));
+            let another: Change = |l| l.albums.push(album("last", 7, "ann", 1));
+            let gone: Change = |l| drop(l.albums.remove(1));
+            for (at, change) in [("getScanStatus", another), ("getScanStatus", gone), ("search3", more), ("getStarred2", more), ("search3", another), ("getAlbum", gone)] {
+                let (c, server) = synced(&[], NOTHING);
+                changes(&server, one);
+                assert!(block(c.sync_due()));
+                *server.then.lock() = Some((at, change));
+                block(c.sync_automatic(false)).unwrap();
+                changes(&server, NOTHING);
+                look(&c, &server, false);
+                let (full, full_server) = synced(&[], NOTHING);
+                *full_server.library.lock() = server.library.lock().clone();
+                block(full.sync_library()).unwrap();
+                assert_eq!(rows(&c), rows(&full), "after {at}, and another look");
+            }
+        }
+
+        /// Pages opened while it reads put rows of their own into the index.
+        #[test]
+        fn a_page_opened_before_does_not_hold_it_up() {
+            let (c, server) = synced(&[], NOTHING);
+            changes(&server, |l| l.albums.push(album("next", 6, "cat", 4)));
+            block(c.read_now(crate::cache_policy::Read::AlbumById { id: "next".into() })).unwrap();
+            assert_eq!(look(&c, &server, false), Some(false));
+        }
+
+        /// A list of albums, as Home reads, brings their new records and none of their songs: those are still read.
+        #[test]
+        fn a_list_of_albums_read_before_hides_none_of_their_songs() {
+            let cases: [(&str, Change, bool); 2] = [
+                ("a new album", |l| l.albums.push(album("next", 6, "cat", 4)), false),
+                // As many songs as before the one that is gone, so the count alone does not tell.
+                ("a song more in one, one less in another", |l| {
+                    l.albums[0].songs.push(("old-90".into(), "ann", ""));
+                    l.albums[2].songs.pop();
+                    l.albums.push(album("next", 6, "ann", 4));
+                }, true),
+            ];
+            for (what, change, whole) in cases {
+                let ((c, server), (full, full_server)) = (synced(&[], NOTHING), synced(&[], NOTHING));
+                changes(&server, change);
+                changes(&full_server, change);
+                let kind = crate::browse::AlbumSort::Newest;
+                block(c.read_now(crate::cache_policy::Read::AlbumList { kind, size: 20, offset: 0, genre: None })).unwrap();
+                assert_eq!(look(&c, &server, false), Some(whole), "{what}");
+                block(full.sync_library()).unwrap();
+                assert_eq!(rows(&c), rows(&full), "{what}");
+            }
+        }
+
+        /// Each server of a group is judged by its own index: one gained an album, the other lost one.
+        #[test]
+        fn a_groups_servers_are_read_each_as_it_changed() {
+            use crate::settings::{SavedServer, ServerKind};
+            let dir = nori_testdir::TempDir::new("sync-changed-group");
+            let db = dir.join("nori.db").to_string_lossy().into_owned();
+            let core = Core::new(db.clone(), "g".into(), Arc::default()).unwrap();
+            core.configure_profile(SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..Default::default() }).unwrap();
+            let servers = ["a", "b"].map(|id| {
+                let server = synced(&[], NOTHING).1;
+                let saved = SavedServer { id: id.into(), url: format!("http://{id}"), user: "u".into(), password: "p".into(), ..Default::default() };
+                core.open_source(db.clone(), saved, server.clone(), crate::covers::CoverNet::new()).unwrap();
+                server
+            });
+            let g = Client::new(core, servers[0].clone(), Default::default());
+            block(g.sync_library()).unwrap();
+            let look = |changed: [Change; 2]| {
+                for (id, (server, change)) in ["a", "b"].iter().zip(servers.iter().zip(changed)) {
+                    changes(server, change);
+                    server.asked.lock().clear();
+                    crate::db::kv_delete(&g.core.source(id).unwrap().core.db.lock(), "index.state_checked_ms").unwrap();
+                }
+                assert!(block(g.sync_due()));
+                let stats = block(g.sync_automatic(false)).unwrap();
+                (servers.each_ref().map(|s| s.walked()), stats.songs)
+            };
+            let one: Change = |l| l.albums.push(album("next", 6, "cat", 4));
+            assert_eq!(look([one, NOTHING]), ([false, false], 32));
+            assert_eq!(look([NOTHING, one]), ([false, false], 36));
+            assert_eq!(look([|l| l.albums.push(album("last", 7, "ann", 1)), |l| drop(l.albums.remove(1))]), ([false, true], 35));
+            // As two profiles of their own would have it.
+            for (id, server) in ["a", "b"].iter().zip(&servers) {
+                let (full, full_server) = synced(&[], NOTHING);
+                *full_server.library.lock() = server.library.lock().clone();
+                block(full.sync_library()).unwrap();
+                let of = |rows: Vec<String>, server: &str| rows.into_iter().filter(|r| r.contains(&format!("Text({server:?})"))).map(|r| r.replacen(&format!("Text({server:?})"), "", 1)).collect::<Vec<_>>();
+                assert_eq!(of(rows(&g), id), of(rows(&full), "t"), "{id}");
+            }
+        }
     }
 
     #[test]

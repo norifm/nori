@@ -62,6 +62,9 @@ object Covers {
      * 0.2 µs and nothing allocated, where the same test in Kotlin took 0.5 µs and 32 bytes.
      */
     fun isProvider(url: String): Boolean = dev.nori.music.look.CoverPixels.isProvider(url)
+
+    /** Whether [url] is a picture on this device, its own or in a song's file (the core's `cover_path`). */
+    fun isLocal(url: String): Boolean = url.startsWith("file://")
 }
 
 /**
