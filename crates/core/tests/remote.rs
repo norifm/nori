@@ -1090,9 +1090,10 @@ fn an_account_both_devices_had_is_one_profile_once_paired() {
         let dir = nori_testdir::TempDir::new("remote-account-device");
         let prefs = settings.open(&dir.path().join("app.db").to_string_lossy()).unwrap();
         let home = profile_of(&ann());
-        settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: true, ..prefs });
+        settings.put(StoredPrefs { active_server_id: home.id.clone(), servers: vec![home, had(id)], sync: true, remote_control: false, ..prefs });
         let device = Device::with(&relay, ann(), kind, name, None, queue(settings));
         device.core.use_kinds(kinds.clone());
+        device.client.clone().identify_synced_accounts(device.group.as_ref().unwrap().0.clone());
         (device, dir)
     };
     let (desk, _desk_dir) = device(DeviceKind::Desktop, "Desk", "on-desk");

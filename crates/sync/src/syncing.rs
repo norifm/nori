@@ -806,7 +806,7 @@ impl Syncing {
         // even when there is no kept copy to bring the two sides together.
         let session = Session::open_with(self.settings.clone(), |kept| {
             let here = self.client.here();
-            self.settings.with_prefs(|p| kept.book.resume(&p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
+            self.settings.update(|p| kept.book.resume(&mut p.servers, &here, &kept.group.device, (now + running.unix_offset) / 1000));
         });
         let Some(session) = session else { return };
         running.paired = Some(self.paired(session, running, &inner.presence, now, first));
@@ -2008,7 +2008,19 @@ impl Syncing {
     /// for the account the profile syncs with.
     pub fn signed_in(&self, local: String, account: Option<String>, name: Option<String>) -> SignInCheck {
         let (check, events) = self.with(|_, inner, _| match inner.running.as_mut().and_then(|r| r.paired.as_mut()) {
-            Some(p) => p.session.signed_in(&p.link, &local, account, name),
+            Some(p) => {
+                let result = p.session.signed_in(&p.link, &local, account, name.clone());
+                // Android updates its form asynchronously. Record an accepted login before a
+                // reply to the sign-in can merge this profile with one that signed out.
+                if let Some(name) = name.filter(|_| !matches!(result.0, SignInCheck::OtherAccount { .. })) {
+                    self.settings.update(|prefs| {
+                        if let Some(s) = prefs.servers.iter_mut().find(|s| s.id == local) {
+                            s.user = name;
+                        }
+                    });
+                }
+                result
+            }
             None => (SignInCheck::Accepted, Vec::new()),
         });
         self.tell(events.into_iter().map(Tell::Event).collect());

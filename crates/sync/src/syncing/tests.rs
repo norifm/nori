@@ -2097,3 +2097,27 @@ fn merged_profiles_are_not_deletions() {
     assert_eq!(told.active, ActiveProfile::Switched);
     assert!(told.removed.is_empty(), "downloads are deleted for every removed id");
 }
+
+#[test]
+fn the_current_login_wins_and_local_data_remains_accessible_after_a_merge() {
+    use crate::profile::tests::youtube;
+    let hub = Hub::new(NOW);
+    let a = Device::new(&hub, Reach::Computer, vec![youtube("own")]);
+    let b = Device::new(&hub, Reach::Computer, vec![youtube("other")]);
+    pair(&a, &b);
+    let imported = a.settings.current().unwrap().servers[1].id.clone();
+    let sign_in = |id: &str| a.syncing.signed_in(id.into(), Some("UC1".into()), Some("Ann".into()));
+    assert_eq!(sign_in("own"), SignInCheck::Accepted);
+    a.settings.update(|p| p.servers[0].user.clear());
+    assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
+    let db = a.settings.app_db().unwrap();
+    db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
+    assert_eq!(sign_in(&imported), SignInCheck::Accepted);
+    settle(&[&a, &b]);
+    let prefs = a.settings.current().unwrap();
+    assert_eq!(prefs.active_server_id, imported);
+    assert_eq!(prefs.active_server().unwrap().user, "Ann");
+    assert!(prefs.servers.iter().any(|s| s.id == "own" && s.sync_off));
+    assert!(a.told.synced.lock().unwrap().iter().all(|s| s.removed.is_empty()));
+    assert!(a.settings.has_profile_data("own"));
+}

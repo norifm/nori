@@ -1502,7 +1502,7 @@ impl Session {
     pub fn signed_in(&mut self, relay: &dyn Relay, local: &str, account: Option<String>, name: Option<String>) -> (SignInCheck, Vec<SyncEvent>) {
         let by = self.group().device.clone();
         let (check, changes) = self.kept.book.signed_in(local, account, name, &by);
-        if check == SignInCheck::Accepted && changes.is_empty() {
+        if !matches!(check, SignInCheck::OtherAccount { .. }) && changes.is_empty() {
             self.save();
         }
         (check, self.spread(relay, &changes))
