@@ -1364,6 +1364,34 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Takes `rows` out of `playlist`, whose songs were `songs`, the last row first. A Subsonic server gets
+    /// three or more in one request ([`Client::playlist_rows_out`]).
+    pub(crate) async fn playlist_rows_removed(self: Arc<Self>, playlist: crate::Playlist, mut songs: Vec<String>, rows: &[u32]) -> NetResult<()> {
+        if rows.len() >= 3 && !playlist.mixed && playlist.read_only != Some(true) {
+            let c = self.in_source(&playlist.source)?;
+            if c.core.provider().subsonic_api() {
+                let mut edits = Vec::with_capacity(rows.len());
+                for &row in rows {
+                    edits.extend(crate::providers::RowEdit::new(&songs, row, None));
+                    songs.remove(row as usize);
+                }
+                c.playlist_rows_out(&playlist.id, edits).await?;
+                let write = crate::client::Write::RemoveFromPlaylist { id: playlist.id, index: rows[0] as i32 };
+                // As in [`Client::playlist_change`].
+                let _ = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await;
+                return Ok(());
+            }
+        }
+        for &row in rows {
+            let edit = PlaylistChange::Edit { songs: songs.clone(), index: row, edit: crate::menus::PlaylistEdit::Remove };
+            self.clone().playlist_change(playlist.clone(), edit).await?;
+            songs.remove(row as usize);
+        }
+        Ok(())
+    }
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Client {
     /// Stars or unstars an item of `source` in that source ([`Client::star_marked`]); `marked` is told
