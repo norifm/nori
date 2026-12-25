@@ -38,3 +38,13 @@ export function stretch(above: number, seen: number, pitch: number): [number, nu
   const at = (px: number, round: (x: number) => number) => Math.max(0, round(px / pitch / step) * step);
   return [at(above - spare, Math.floor), at(above + seen + spare, Math.ceil)];
 }
+
+/** Where the rows of `was` from place `from` to before `to` stand in `now`, both lists by their rows' keys: none in
+ * another order, where the list stays as far down as it was, not with its rows. */
+export function followed(was: readonly string[], now: readonly string[], from: number, to: number): number[] {
+  const at = was
+    .slice(Math.max(0, from), Math.max(0, to))
+    .map((key) => now.indexOf(key))
+    .filter((i) => i >= 0);
+  return at.every((x, i) => i === 0 || x > at[i - 1]) ? at : [];
+}

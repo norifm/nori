@@ -7,7 +7,7 @@
   import { Near } from "./near.svelte";
 
   let { lines }: { lines: { key: string; href: string; name: string; count?: number; icon?: string }[] } = $props();
-  const near = new Near(() => lines.length, "li[data-piece]");
+  const near = new Near(() => lines.length, "li[data-piece]", () => [], () => lines.map((l) => l.key));
 </script>
 
 <ul class="lines" use:near.watch>
