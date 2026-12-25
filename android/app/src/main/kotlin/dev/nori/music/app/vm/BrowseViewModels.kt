@@ -470,12 +470,15 @@ sealed interface RowEntries {
     data class Albums(val albums: List<Album>) : RowEntries
     data class Playlists(val playlists: List<Playlist>) : RowEntries
     data class Artists(val artists: List<Artist>) : RowEntries
-    data class Songs(val songs: List<Song>, val origin: dev.nori.music.ffi.model.PageOrigin) : RowEntries
+    /** A feed's shelf of several kinds. */
+    data class Cards(val cards: List<CardItem>) : RowEntries
+    /** [cards]: the rest of a feed's shelf, under its songs. */
+    data class Songs(val songs: List<Song>, val origin: dev.nori.music.ffi.model.PageOrigin, val cards: List<CardItem> = emptyList()) : RowEntries
 }
 
 /**
  * The bigger view of one home row. A library row is read a page at a time as the core's `home_row_page`
- * lays it out; a source's or a plugin's feed shelf (`feed-<place>-<kind>`) shows the items it already has. This only
+ * lays it out; a source's or a plugin's feed shelf (`feed-<place>`) shows the items it already has. This only
  * makes the requests.
  */
 class HomeRowViewModel(app: Application) : NoriViewModel(app) {
@@ -514,24 +517,24 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
         _entries.value = Load.Loading
         _title.value = null
         row = if (key.startsWith("feed-")) null else HomeRow.valueOf(key)
-        if (filtered != null && key.endsWith("-filtered")) showFeed(filtered, key.split('-')[2]) else loadMore()
+        if (filtered != null && key.endsWith("-filtered")) showFeed(filtered) else loadMore()
     }
 
-    /** A feed shelf, whole, from where it is on the feed ([key] `feed-<place>-<kind>`). */
+    /** A feed shelf, whole, from where it is on the feed ([key] `feed-<place>`). */
     private suspend fun readFeed(key: String) {
         if (key.endsWith("-filtered")) throw NoSuchElementException("Missing filtered shelf")
-        val (place, kind) = key.split('-').let { it[1].toInt() to it[2] }
-        val shelf = nori.library.homeFeedKept()?.getOrNull(place) ?: throw NoSuchElementException("Missing home shelf")
-        showFeed(shelf, kind)
+        val shelf = nori.library.homeFeedKept()?.getOrNull(key.split('-')[1].toInt()) ?: throw NoSuchElementException("Missing home shelf")
+        showFeed(shelf)
     }
 
-    private fun showFeed(shelf: FeedShelf, kind: String) {
+    private fun showFeed(shelf: FeedShelf) {
         _title.value = shelf.title
-        _entries.value = Load.Ready(when (kind) {
-            "songs" -> RowEntries.Songs(shelf.songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, shelf.title))
-            "albums" -> RowEntries.Albums(shelf.albums)
-            "artists" -> RowEntries.Artists(shelf.artists)
-            else -> RowEntries.Playlists(shelf.playlists)
+        val cards = shelf.cards()
+        _entries.value = Load.Ready(when {
+            shelf.songs.isNotEmpty() -> RowEntries.Songs(shelf.songs, dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SHELF, shelf.title), cards)
+            // Artists alone stand three across.
+            cards.size == shelf.artists.size -> RowEntries.Artists(shelf.artists)
+            else -> RowEntries.Cards(cards)
         })
     }
 
@@ -570,6 +573,7 @@ class HomeRowViewModel(app: Application) : NoriViewModel(app) {
                 is RowEntries.Songs -> e.songs.size
                 is RowEntries.Playlists -> e.playlists.size
                 is RowEntries.Artists -> e.artists.size
+                is RowEntries.Cards -> e.cards.size
                 null -> 0
             }
             if (nori.settings.value.offlineMode) return@next downloadedPage(row, offset)

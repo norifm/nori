@@ -90,7 +90,7 @@ pub const PAGE_FOLDERS: i32 = 25;
 pub const PAGE_FOLDER: i32 = 26;
 /// The radio stations, each a song row that plays it alone.
 pub const PAGE_RADIO: i32 = 27;
-/// A source's own shelf of songs on Home, whole: `arg` Home's list and the shelf's first row in it.
+/// A source's own shelf on Home, whole, its songs first: `arg` Home's list and the shelf's first row in it.
 pub const PAGE_SHELF: i32 = 31;
 
 pub type PageFn = unsafe extern "C" fn(u64, *const c_char);
@@ -152,9 +152,17 @@ struct List {
     kept: Option<String>,
     /// A playlist's page: the order `songs` are kept in, as shown.
     order: Option<ListOrder>,
-    /// Lists of their own among `songs`, one after another (Home's shelves of songs): where each ends and the
-    /// page it is.
-    parts: Vec<(usize, PageOrigin)>,
+    /// Lists of their own among `songs`, one after another (Home's shelves of songs).
+    parts: Vec<Part>,
+}
+
+/// One of Home's shelves of songs among a list's.
+struct Part {
+    /// Where it ends in the list.
+    to: usize,
+    origin: PageOrigin,
+    /// What goes on under its songs, as a section ([`feed_shelf`]).
+    cards: Option<Value>,
 }
 
 /// The order a playlist's page shows its songs in (`browse::playlist_songs_in_order`). The list keeps
@@ -180,11 +188,11 @@ impl List {
     /// The list row `index` belongs to: all of it, or the part it is in; with the row's place there.
     fn part(&self, index: usize) -> (Vec<Song>, usize, Option<PageOrigin>) {
         let mut from = 0;
-        for (to, origin) in &self.parts {
-            if (from..*to).contains(&index) {
-                return (self.songs[from..(*to).min(self.songs.len())].to_vec(), index - from, Some(origin.clone()));
+        for p in &self.parts {
+            if (from..p.to).contains(&index) {
+                return (self.songs[from..p.to.min(self.songs.len())].to_vec(), index - from, Some(p.origin.clone()));
             }
-            from = *to;
+            from = p.to;
         }
         (self.songs.clone(), index, self.origin.clone())
     }
@@ -314,8 +322,13 @@ fn list_part(list: u64, index: usize) -> Option<(Vec<Song>, usize, Option<PageOr
     lock(&LISTS).iter().find(|l| l.id == list).map(|l| l.part(index))
 }
 
-/// A shelf's page by its `arg`, its songs and where they play from.
-type OpenShelf = (String, Vec<Song>, Option<PageOrigin>);
+/// What goes on under the songs of Home's shelf that row `index` of list `list` is in.
+fn list_part_cards(list: u64, index: usize) -> Option<Value> {
+    lock(&LISTS).iter().find(|l| l.id == list)?.parts.iter().find(|p| index < p.to)?.cards.clone()
+}
+
+/// A shelf's page by its `arg`, its songs, where they play from and what goes on under them.
+type OpenShelf = (String, Vec<Song>, Option<PageOrigin>, Option<Value>);
 
 /// The shelf of songs opened whole last ([`PAGE_SHELF`]): its page reads it again after Home let go of it.
 static SHELF: Mutex<Option<OpenShelf>> = Mutex::new(None);
@@ -901,28 +914,25 @@ fn section(key: &str, grid: bool, items: Vec<Value>) -> Value {
     json!({ "key": key, "grid": grid, "items": items })
 }
 
-/// A shelf of the sources' own Homes or of a plugin as sections (key `feed`), titled as it is titled: its songs
-/// (after `songs`, the list taps play from), then its albums, playlists and artists. `nth` tells it from the
-/// others of its title.
+/// A shelf of the sources' own Homes or of a plugin as sections (key `feed`): its songs (after `songs`, the
+/// list taps play from), then its albums, playlists and artists side by side. The first of the two is titled as
+/// the shelf is, and opens all of it. `nth` tells it from the others of its title.
 fn feed_shelf(f: &nori_core::FeedShelf, nth: usize, songs: &mut Vec<Song>) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut add = |kind: &str, mut v: Value| {
-        v["title"] = json!(f.title);
+    let part = |kind: &str, mut v: Value| {
         v["id"] = json!(format!("feed {} {kind} {nth} {}", f.plugin.as_deref().unwrap_or_default(), f.title));
-        out.push(v);
+        v
     };
+    let mut out = Vec::new();
     if !f.songs.is_empty() {
-        add("songs", songs_section("feed", &f.songs, songs.len()));
+        out.push(part("songs", songs_section("feed", &f.songs, songs.len())));
         songs.extend(f.songs.iter().cloned());
     }
-    if !f.albums.is_empty() {
-        add("albums", section("feed", true, f.albums.iter().map(album_json).collect()));
+    let cards: Vec<Value> = f.albums.iter().map(album_json).chain(f.playlists.iter().map(playlist_json)).chain(f.artists.iter().map(artist_json)).collect();
+    if !cards.is_empty() {
+        out.push(part("cards", section("feed", true, cards)));
     }
-    if !f.playlists.is_empty() {
-        add("playlists", section("feed", true, f.playlists.iter().map(playlist_json).collect()));
-    }
-    if !f.artists.is_empty() {
-        add("artists", section("feed", true, f.artists.iter().map(artist_json).collect()));
+    if let Some(first) = out.first_mut() {
+        first["title"] = json!(f.title);
     }
     out
 }
@@ -1267,7 +1277,7 @@ fn home_page(token: u64, rows: &[HomeRow], mixes: &[Value], shelves: &nori_host:
                     Some(ShelfItems::Songs { v }) => {
                         let shelf = songs_section(key, v, songs.len());
                         songs.extend(v.iter().cloned());
-                        parts.push((songs.len(), PageOrigin::new(OriginKind::Shelf, key)));
+                        parts.push(Part { to: songs.len(), origin: PageOrigin::new(OriginKind::Shelf, key), cards: None });
                         shelf
                     }
                 };
@@ -1277,11 +1287,12 @@ fn home_page(token: u64, rows: &[HomeRow], mixes: &[Value], shelves: &nori_host:
             HomePlace::Feed { at } => {
                 let Some(f) = shelves.feed.get(at as usize) else { continue };
                 let nth = titled.entry((f.plugin.as_deref(), &f.title)).or_default();
-                sections.extend(feed_shelf(f, *nth, &mut songs));
+                let shelf = feed_shelf(f, *nth, &mut songs);
                 *nth += 1;
                 if !f.songs.is_empty() {
-                    parts.push((songs.len(), PageOrigin::new(OriginKind::Shelf, f.title.as_str())));
+                    parts.push(Part { to: songs.len(), origin: PageOrigin::new(OriginKind::Shelf, f.title.as_str()), cards: shelf.get(1).cloned() });
                 }
+                sections.extend(shelf);
             }
         }
     }
@@ -1450,12 +1461,15 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
         PAGE_SHELF => {
             let mut held = lock(&SHELF);
             if held.as_ref().is_none_or(|h| h.0 != arg) {
-                let part = arg.split_once(' ').and_then(|(list, at)| list_part(list.parse().ok()?, at.parse().ok()?));
-                *held = part.map(|(songs, _, origin)| (arg, songs, origin));
+                let part = arg.split_once(' ').and_then(|(list, at)| {
+                    let (list, at) = (list.parse().ok()?, at.parse().ok()?);
+                    Some((list_part(list, at)?, list_part_cards(list, at)))
+                });
+                *held = part.map(|((songs, _, origin), cards)| (arg, songs, origin, cards));
             }
-            let Some((_, songs, origin)) = held.clone() else { return send(token, &json!({ "sections": [] })) };
+            let Some((_, songs, origin, cards)) = held.clone() else { return send(token, &json!({ "sections": [] })) };
             drop(held);
-            let v = json!({ "sections": [songs_section("songs", &songs, 0)] });
+            let v = json!({ "sections": std::iter::once(songs_section("songs", &songs, 0)).chain(cards).collect::<Vec<_>>() });
             send(token, &with_list(v, keep_list(token, songs, origin)));
         }
         PAGE_HOME_ROW => {
@@ -3663,11 +3677,13 @@ mod tests {
         let _abi = lock(&ABI_IN_USE);
         let shelf = |id: &str| PageOrigin::new(OriginKind::Shelf, id);
         let songs = ["a", "b", "c", "d"].map(song).to_vec();
-        let list = keep(List { id: 0, token: 74, songs, origin: None, editable: None, kept: None, order: None, parts: vec![(1, shelf("one")), (3, shelf("two"))] });
+        let part = |to, id, cards| Part { to, origin: shelf(id), cards };
+        let list = keep(List { id: 0, token: 74, songs, origin: None, editable: None, kept: None, order: None, parts: vec![part(1, "one", None), part(3, "two", Some(json!("under")))] });
         let part = |at: usize| list_part(list, at).map(|(songs, at, origin)| (songs.into_iter().map(|s| s.id).collect::<String>(), at, origin));
         assert_eq!(part(2), Some(("bc".into(), 1, Some(shelf("two")))));
         assert_eq!(part(0), Some(("a".into(), 0, Some(shelf("one")))));
         assert_eq!(part(3), Some(("abcd".into(), 3, None)), "a row in no shelf");
+        assert_eq!([0, 1, 2, 3].map(|at| list_part_cards(list, at)), [None, Some(json!("under")), Some(json!("under")), None]);
     }
 
     #[test]
@@ -4059,20 +4075,22 @@ mod tests {
         *lock(&PAGE_HOOK) = hook;
     }
 
-    /// A plugin's shelf of artists is drawn, and shelves of one title stay apart.
+    /// A plugin's shelf is titled once, its songs and then the rest under them, and shelves of one title stay apart.
     #[test]
     fn homes_feed_shelves_show_every_kind_and_stay_apart() {
         let _turn = lock(&ABI_IN_USE);
         let shelf = |plugin: Option<&str>| nori_core::FeedShelf {
             title: "For you".into(), plugin: plugin.map(String::from), songs: vec![song("a")],
+            albums: vec![Album { id: "al".into(), ..Default::default() }],
             artists: vec![Artist { id: "ar".into(), name: "Fay".into(), ..Default::default() }], ..Default::default()
         };
         let feed = vec![shelf(None), shelf(Some("p")), shelf(Some("p"))];
         let places = (0..3).map(|at| HomePlace::Feed { at }).collect();
         let v = home_page(78, &[], &[], &nori_host::pages::HomeShelves { feed, places, ..Default::default() });
         let sections = &v["sections"].as_array().unwrap()[1..];
-        assert_eq!(sections.iter().map(|s| s["items"][0]["k"].as_str().unwrap()).collect::<Vec<_>>(), ["song", "artist", "song", "artist", "song", "artist"]);
-        assert!(sections.iter().all(|s| s["title"] == "For you"));
+        let kinds = |s: &Value| s["items"].as_array().unwrap().iter().map(|i| i["k"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(sections.iter().map(kinds).collect::<Vec<_>>(), ["song", "album artist"].repeat(3));
+        assert_eq!(sections.iter().map(|s| s["title"].as_str()).collect::<Vec<_>>(), [Some("For you"), None].repeat(3));
         assert_eq!(sections.iter().map(|s| s["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 6);
     }
 

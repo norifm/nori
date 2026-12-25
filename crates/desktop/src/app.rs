@@ -1829,7 +1829,7 @@ fn filter_chips(f: &LibraryFilter, favorites: bool) -> ModelRc<FilterChip> {
 /// The library's Home shelves of `rows`, empty until read.
 fn home_shelves(rows: &[nori_core::settings::HomeRow]) -> Vec<Shelf> {
     let shapes = nori_core::browse::home_shapes(rows.to_vec());
-    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(shape) }).collect()
+    rows.iter().zip(shapes).map(|(&r, shape)| Shelf { title: words::home_row(r).into(), cards: ModelRc::default(), loaded: false, shape: shelf_shape(shape), ..Default::default() }).collect()
 }
 
 /// Home's sections as shown: each shelf, its songs (a song card plays the shelf's songs from it), and
@@ -1841,9 +1841,8 @@ struct HomeShown {
 }
 
 /// Home's sections in the order woven (`HomeShelves::places`) from `parts`, whose rows are `rows`: a
-/// row's shelf, or a source's own Home shelf as it lists it, its songs first, then its albums, playlists
-/// and artists. An empty shelf of a source's own is left out. `shown(at)` is the section shown at `at`
-/// now, whose cards stay in place.
+/// row's shelf, or a source's own Home shelf as it lists it ([`feed_sections`]). An empty shelf of a
+/// source's own is left out. `shown(at)` is the section shown at `at` now, whose cards stay in place.
 fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: impl Fn(usize) -> Option<Shelf>) -> HomeShown {
     let (row_shelves, feed, places) = parts;
     let mut out = HomeShown { shelves: Vec::new(), songs: Vec::new(), rows: Vec::new() };
@@ -1857,11 +1856,9 @@ fn home_shown(parts: &HomeParts, rows: &[nori_core::settings::HomeRow], shown: i
             }
             HomePlace::Feed { at } => {
                 let Some(f) = feed.get(at as usize).filter(|f| !(f.songs.is_empty() && f.albums.is_empty() && f.playlists.is_empty() && f.artists.is_empty())) else { continue };
-                // Its songs as rows, the rest under them as cards.
-                for (title, songs, fresh) in feed_sections(vec![f.clone()]) {
-                    let shape = if songs.is_empty() { ShelfShape::Cards } else { ShelfShape::Songs };
-                    let old = shown(out.shelves.len()).filter(|o| o.title == title.as_str());
-                    out.shelves.push(Shelf { title: title.into(), cards: cards(moved(old.as_ref(), fresh).into_iter()), loaded: true, shape });
+                for (section, songs, fresh) in feed_sections(f.clone()) {
+                    let old = shown(out.shelves.len()).filter(|o| same_shelf(o, &section));
+                    out.shelves.push(Shelf { cards: cards(moved(old.as_ref(), fresh).into_iter()), ..section });
                     out.songs.push(songs);
                     out.rows.push(None);
                 }
@@ -1912,19 +1909,15 @@ fn shelf_shape(shape: nori_core::browse::HomeShape) -> ShelfShape {
     }
 }
 
-/// A source's feed as Home's sections, as Android splits it: each shelf's songs, then the rest of it
-/// (albums, playlists, artists) under the same title; a part with nothing in it is none. Each section's
-/// title, songs and cards (a section of songs, the songs').
-fn feed_sections(feed: Vec<nori_core::FeedShelf>) -> Vec<(String, Vec<Song>, Vec<Card>)> {
-    feed.into_iter()
-        .flat_map(|f| {
-            let song_cards = f.songs.iter().map(song_card).collect();
-            let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(playlist_card)).chain(f.artists.iter().map(artist_card)).collect();
-            let songs = (!f.songs.is_empty()).then(|| (f.title.clone(), f.songs, song_cards));
-            let rest = (!rest.is_empty()).then(|| (f.title, Vec::new(), rest));
-            songs.into_iter().chain(rest)
-        })
-        .collect()
+/// A source's or a plugin's shelf as Home's sections: its songs, then the rest of it (albums, playlists, artists)
+/// under them; a part with nothing in it is none. Each section without its cards, its songs, and its cards (a
+/// section of songs, the songs').
+fn feed_sections(f: nori_core::FeedShelf) -> Vec<(Shelf, Vec<Song>, Vec<Card>)> {
+    let section = |shape, under| Shelf { title: f.title.as_str().into(), loaded: true, shape, fit: true, under, ..Default::default() };
+    let rest: Vec<Card> = f.albums.iter().map(album_card).chain(f.playlists.iter().map(playlist_card)).chain(f.artists.iter().map(artist_card)).collect();
+    let under = !f.songs.is_empty();
+    let songs = under.then(|| (section(ShelfShape::Songs, false), f.songs.clone(), f.songs.iter().map(song_card).collect()));
+    songs.into_iter().chain((!rest.is_empty()).then(|| (section(ShelfShape::Cards, under), Vec::new(), rest))).collect()
 }
 
 /// The core's times and curves (`stage`) for the window's placeholders and its motion.
@@ -6905,14 +6898,17 @@ impl App {
         // One gone from Home since stays as it was shown.
         let at = usize::try_from(ui.get_shown_shelf()).ok()?;
         let shelf = self.shelves.row_data(at).unwrap_or_default();
+        // With what goes on under it.
+        let rest = self.shelves.row_data(at + 1).filter(|s| s.under);
+        let whole: Vec<Card> = shelf.cards.iter().chain(rest.iter().flat_map(|s| s.cards.iter())).collect();
         ui.set_shelf_title(shelf.title);
-        ui.set_shelf_cards(shelf.cards.clone());
+        ui.set_shelf_cards(if rest.is_some() { cards(whole.iter().cloned()) } else { shelf.cards });
         ui.set_shelf_more(false);
         let row = self.shelf_rows.get(at).copied().flatten();
         let mut pages = Paged::new(0);
         let offset = row.and_then(|_| pages.ask());
         let songs = self.shelf_songs.get(at).cloned().unwrap_or_default();
-        self.row_view = Some(RowView { at, row, cards: shelf.cards.iter().collect(), songs, pages });
+        self.row_view = Some(RowView { at, row, cards: whole, songs, pages });
         Some(Req::Page(PageAsk::HomeRow { row: row?, offset: offset? }))
     }
 
@@ -12349,7 +12345,7 @@ fn library_shelf(s: &nori_core::overview::LibraryShelf, find: &nori_core::pages:
         _ => card,
     });
     let found = covered.filter(|c| find.keeps(&[c.title.as_str()]));
-    Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape }
+    Shelf { title: words::library_section(s.section).into(), cards: cards(found), loaded: true, shape, ..Default::default() }
 }
 
 fn artist_card(a: &nori_core::Artist) -> Card {
@@ -13425,7 +13421,7 @@ pub(crate) mod tests {
         ui.set_greeting("Listen now".into());
         ui.set_picks_loaded(true);
         let shelf = Shelf { title: "Quick picks".into(), loaded: true, shape: ShelfShape::Cards,
-            cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)) };
+            cards: cards(super::search_tests::fixture("first").albums.iter().map(album_card)), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf])));
         let chip = |name| ElementHandle::find_by_accessible_label(ui, name).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab));
         rig.shot("home-no-filters");
@@ -13464,7 +13460,7 @@ pub(crate) mod tests {
         ui.set_view(View::Home);
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=8).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
-        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Recent", ShelfShape::Cards, 10), shelf("Tracks", ShelfShape::Songs, 9)])));
         ui.show().unwrap();
         settled(&ui);
@@ -13517,7 +13513,7 @@ pub(crate) mod tests {
             FoundGroup { title: "Mood".into(), songs: songs(20), cards: many("Moody", 0) },
             FoundGroup { title: "Radio".into(), songs: songs(7), cards: Default::default() },
         ])));
-        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), loaded: true, shape: ShelfShape::Cards, cards: many("Kept", 0) }])));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), loaded: true, shape: ShelfShape::Cards, cards: many("Kept", 0), ..Default::default() }])));
         ui.set_shelf_cards(many("Fed", 0));
         ui.set_albums(many("Album", 0));
         ui.set_artists(many("Artist", 1));
@@ -13526,7 +13522,7 @@ pub(crate) mod tests {
         ui.set_decade_list(ModelRc::new(VecModel::from((0..12).map(|i| crate::DecadeLine { start: 2020 - 10 * i, name: format!("{}s", 2020 - 10 * i).into(), count: 1 }).collect::<Vec<_>>())));
         ui.set_picks_loaded(true);
         ui.set_picks(ModelRc::new(VecModel::from((1..=4).map(|n| crate::Pick { id: format!("m{n}").into(), title: format!("Mix {n}").into(), ..Default::default() }).collect::<Vec<_>>())));
-        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })) };
+        let shelf = |title: &str, shape, n| Shelf { title: title.into(), loaded: true, shape, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), kind: if shape == ShelfShape::Songs { 3 } else { 0 }, ..Default::default() })), ..Default::default() };
         ui.set_shelves(ModelRc::new(VecModel::from((0..6).map(|i| shelf(&format!("Shelf{i}"), if i % 2 == 0 { ShelfShape::Cards } else { ShelfShape::Songs }, 9)).collect::<Vec<_>>())));
         let node = |i: usize| crate::FolderNode { id: format!("f{i}").into(), name: format!("Folder {i}").into(), ..Default::default() };
         ui.set_folder_tree(ModelRc::new(VecModel::from((0..40).map(node).collect::<Vec<_>>())));
@@ -13744,7 +13740,7 @@ pub(crate) mod tests {
         chord(&ui, &[], Key::Return);
         // The app shows the artist's releases beside.
         ui.set_artist_chosen("ar2".into());
-        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })) };
+        let shelf = |title: &str, n: usize| Shelf { title: title.into(), loaded: true, shape: ShelfShape::Cards, cards: cards((1..=n).map(|i| Card { title: format!("{title} {i}").into(), id: format!("{title}{i}").into(), ..Default::default() })), ..Default::default() };
         ui.set_artist_shelves(ModelRc::new(VecModel::from(vec![shelf("Album", 5), shelf("Single", 2)])));
         settled(&ui);
         chord(&ui, &[], Key::DownArrow);
@@ -18897,27 +18893,24 @@ pub(crate) mod tests {
         assert_eq!(*opened.borrow(), ["a", "x"]);
     }
 
-    /// A feed's shelf is its songs, then the rest under the same title; an empty part is no section.
+    /// A feed's shelf is its songs, then the rest of it under their one title; an empty part is no section.
     #[test]
-    fn a_feeds_shelves_part_into_songs_and_the_rest() {
+    fn a_feeds_shelf_parts_into_songs_and_the_rest_under_them() {
         let song = |id: &str| Song { id: id.into(), ..Default::default() };
         let album = |id: &str| nori_core::Album { id: id.into(), ..Default::default() };
         let artist = nori_core::Artist { id: "ar".into(), ..Default::default() };
-        let feed = vec![
-            nori_core::FeedShelf { title: "Quick picks".into(), songs: vec![song("s1"), song("s2")], albums: vec![album("al")], artists: vec![artist], ..Default::default() },
-            nori_core::FeedShelf { title: "Empty".into(), ..Default::default() },
-            nori_core::FeedShelf { title: "Albums".into(), albums: vec![album("a2")], ..Default::default() },
-        ];
-        let got: Vec<_> = feed_sections(feed)
-            .into_iter()
-            .map(|(title, songs, cards)| (title, songs.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), cards.iter().map(|c| (c.kind, c.id.to_string())).collect::<Vec<_>>()))
-            .collect();
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(got, [
-            ("Quick picks".to_string(), ids(&["s1", "s2"]), vec![(3, "s1".to_string()), (3, "s2".into())]),
-            ("Quick picks".into(), vec![], vec![(0, "al".into()), (1, "ar".into())]),
-            ("Albums".into(), vec![], vec![(0, "a2".into())]),
+        type Section = (bool, Vec<String>, Vec<(i32, String)>);
+        let got = |f: nori_core::FeedShelf| -> Vec<Section> {
+            let read = |(s, songs, cards): (Shelf, Vec<Song>, Vec<Card>)| (s.under, songs.into_iter().map(|s| s.id).collect(), cards.iter().map(|c| (c.kind, c.id.to_string())).collect());
+            feed_sections(f).into_iter().map(read).collect()
+        };
+        let picks = nori_core::FeedShelf { title: "Quick picks".into(), songs: vec![song("s1"), song("s2")], albums: vec![album("al")], artists: vec![artist], ..Default::default() };
+        assert_eq!(got(picks), [
+            (false, vec!["s1".to_string(), "s2".into()], vec![(3, "s1".to_string()), (3, "s2".into())]),
+            (true, vec![], vec![(0, "al".into()), (1, "ar".into())]),
         ]);
+        assert_eq!(got(nori_core::FeedShelf { title: "Albums".into(), albums: vec![album("a2")], ..Default::default() }), [(false, vec![], vec![(0, "a2".into())])]);
+        assert_eq!(got(nori_core::FeedShelf { title: "Empty".into(), ..Default::default() }), []);
     }
 
     /// Home with one section of `shape`, read (`count` items, ids "0" up) or still being read.
@@ -18932,6 +18925,7 @@ pub(crate) mod tests {
             loaded: count.is_some(),
             cards: cards((0..count.unwrap_or(0)).map(|i| Card { id: i.to_string().into(), title: format!("Item {i}").into(), sub: "Artist".into(), kind, ..Default::default() })),
             shape,
+            ..Default::default()
         };
         let shelves = Rc::new(VecModel::from(vec![shelf]));
         ui.set_shelves(ModelRc::from(shelves.clone()));
@@ -19075,6 +19069,7 @@ pub(crate) mod tests {
         let row = |names: &[&str]| Shelf {
             title: "Recently added".into(), loaded: true, shape: ShelfShape::Cards,
             cards: cards(names.iter().map(|name| Card { title: (*name).into(), ..Default::default() })),
+            ..Default::default()
         };
         shelves.set_row_data(0, row(&["Paper Sleeve", "Her Loss", "2001", "Blue", "Discovery"]));
         drawn("desktop-online");
@@ -21443,7 +21438,7 @@ pub(crate) mod tests {
         use i_slint_backend_testing::ElementHandle;
         use nori_core::browse::{library_sort_direction, library_sorts};
         let card = |id: &str, title: &str, sub: &str, kind: i32| Card { id: id.into(), title: title.into(), sub: sub.into(), kind, ..Default::default() };
-        let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards };
+        let shelf = |title: &str, cards: Vec<Card>| Shelf { title: title.into(), cards: ModelRc::new(VecModel::from(cards)), loaded: true, shape: ShelfShape::Cards, ..Default::default() };
         let ui = shown_window(1280.0, 860.0);
         ui.set_library_tabs(LibraryTabs { all: true, albums: true, artists: true, songs: true, playlists: true, genres: true, decades: true, folders: true, radio: true, favorites: true, downloads: true, history: true });
         let sorts = library_sorts();
@@ -21533,7 +21528,7 @@ pub(crate) mod tests {
         for set in [AppWindow::set_library_sort_ways, AppWindow::set_album_sort_ways, AppWindow::set_song_sort_ways, AppWindow::set_artist_sort_ways, AppWindow::set_playlist_sort_ways, AppWindow::set_genre_sort_ways] {
             set(&ui, ModelRc::new(VecModel::from(vec![1])));
         }
-        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: cards(0), loaded: true, shape: ShelfShape::Cards }])));
+        ui.set_library_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Albums".into(), cards: cards(0), loaded: true, shape: ShelfShape::Cards, ..Default::default() }])));
         ui.set_albums(cards(0));
         ui.set_artists(cards(1));
         ui.set_playlists(cards(2));

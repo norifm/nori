@@ -199,7 +199,7 @@ class Nav(
     }
     fun smart(id: String) = go("smart/${Uri.encode(id)}")
     fun mix(id: String) = go("mix/${Uri.encode(id)}")
-    /** The bigger view of a home row: a [HomeRow] name or `feed-<place>-<kind>`. */
+    /** The bigger view of a home row: a [HomeRow] name or `feed-<place>`. */
     var filteredShelf: dev.nori.music.ffi.model.FeedShelf? = null
         private set
     fun homeRow(key: String, filtered: dev.nori.music.ffi.model.FeedShelf? = null) {
