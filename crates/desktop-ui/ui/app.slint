@@ -1437,6 +1437,10 @@ component Hint inherits Rectangle {
     in property <string> label;
     width: label == "" ? 0px : min(260px, words.preferred-width + 20px);
     height: label == "" ? 0px : clamp(words.preferred-height + 14px, 30px, 94px);
+    // The popup a hint opens in takes these for its size and centers the hint on it. Slint draws a plate of its
+    // own in the popup, with sharper corners: 2 px in on each side, the hint covers it.
+    preferred-width: max(0px, self.width - 4px);
+    preferred-height: max(0px, self.height - 4px);
     background: Theme.text;
     border-radius: 8px;
     words := Text {
@@ -21795,7 +21799,8 @@ export component AppWindow inherits Window {
         }
     }
     // A pill's hint, after the pointer rests on its button as long as a page's hint waits (500 ms), over
-    // everything on the page.
+    // everything on the page. Under a button it keeps further off than over one, as the cursor hangs down from
+    // its tip.
     pill-tip := Hint {
         property <bool> due;
         property <string> asked: root.pill-hint;
@@ -21803,7 +21808,7 @@ export component AppWindow inherits Window {
         label: root.pill-hint;
         visible: self.due && root.pill-hint != "";
         x: clamp(root.pill-hint-x + root.pill-hint-w / 2 - self.width / 2, 8px, max(8px, root.width - self.width - 8px));
-        y: root.pill-hint-above ? root.pill-hint-y - self.height - 8px : root.pill-hint-y + root.pill-hint-h + 8px;
+        y: root.pill-hint-above ? root.pill-hint-y - self.height - 8px : root.pill-hint-y + root.pill-hint-h + 16px;
         property <Pane> pane: { x: self.x, y: self.y, width: self.width, height: self.height, radius: self.border-radius };
         changed pane => { OverPage.hint = self.pane; }
         changed visible => {
