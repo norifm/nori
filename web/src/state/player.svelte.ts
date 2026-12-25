@@ -283,7 +283,7 @@ class Player {
 
   private async read() {
     if (!rpc.player) return;
-    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held)));
+    const got = await this.reads.read(library.rev, (request, held) => bound(() => ask<string>("now", request, held, true)));
     if (!got) return;
     const { now: n, key } = got;
     const t = performance.now();
