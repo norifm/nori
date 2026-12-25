@@ -1002,6 +1002,10 @@ impl Session {
                 self.parts.clear();
                 self.copy_again = (None, 0);
                 self.note_seen = false;
+                // A phone that rested dropped that connection before it answered.
+                if let Some(notes) = self.notes.take() {
+                    relay.leave(&notes);
+                }
                 for member in members {
                     self.challenge(relay, member);
                 }

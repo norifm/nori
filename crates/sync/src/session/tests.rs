@@ -913,3 +913,36 @@ fn a_device_back_with_nothing_new_says_who_it_is_and_not_its_profiles() {
     settle(&mut [&mut pixel, &mut mac], NOW + 3);
     assert_eq!(mac.names(), ["Home", "Music", "YT"]);
 }
+
+#[test]
+fn a_note_not_answered_before_a_phone_rested_is_read_when_it_is_back() {
+    let hub = Hub::new(NOW);
+    let (pixel, mut mac) = two(&hub);
+    let (key, gone) = (mac.session().key().clone(), pixel.session().group().device.clone());
+    pixel.link.drop_connection();
+    let other = hub.link();
+    other.join(&key.departures_room(), RoomKind::Group);
+    let note = serde_json::to_vec(&serde_json::json!({ "left": [gone] })).unwrap();
+    other.swap_copy(&key.departures_room(), key.departures_secret(), Replaces::Nothing, key.seal(Sealed::Departures, &note));
+    // The copy was saved by a device that had not read it.
+    let mut copy: Value = serde_json::from_slice(&key.open(Sealed::Copy, &hub.copy(&key.room()).unwrap()).unwrap()).unwrap();
+    copy["noted"] = false.into();
+    let blob = key.seal(Sealed::Copy, &serde_json::to_vec(&copy).unwrap());
+    hub.forget_copy(&key.room());
+    other.join(&key.room(), RoomKind::Group);
+    other.swap_copy(&key.room(), key.copy_secret(), Replaces::Nothing, blob);
+    other.drop_connection();
+    mac.link.drop_connection();
+    mac.link.heard();
+    mac.act(|s, l| s.connect(l));
+    // The group's room answers, the note's does not.
+    while mac.session().notes.is_none() {
+        assert!(mac.run(NOW + 1));
+    }
+    mac.link.drop_connection();
+    mac.link.heard();
+    assert_eq!(mac.session().devices().len(), 1);
+    mac.act(|s, l| s.connect(l));
+    settle(&mut [&mut mac], NOW + 2);
+    assert!(mac.session().devices().is_empty());
+}
