@@ -209,15 +209,29 @@ pub enum Body {
         rev: u64,
         from: u32,
         entries: Vec<Entry>,
-        /// The digest of the whole queue at `rev` ([`crate::digest`]), if it is the revision asked about.
+        /// The digest of the whole queue at `rev` ([`crate::digest`]), with `edit` or if that is the
+        /// revision asked about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<u64>,
+        /// What changed since the revision asked about; the rows it leaves out are as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<Edited>,
         #[serde(skip)]
         waits: bool,
     },
     /// The answer to [`Op::Clock`]: the device received it at `t2` and answered at `t3`, on its clock
     /// ([`crate::clock`]). A door answers its time endpoint with it too.
     Clock { t1: i64, t2: i64, t3: i64 },
+}
+
+/// What an edit changed in a queue, in place of its pages: the list indexes of the songs that went, in the
+/// queue before, and the rows that came, in play order. A song moved goes and comes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edited {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub came: Vec<Entry>,
 }
 
 /// A favorite changed by another device of the account.
@@ -315,8 +329,8 @@ pub enum Op {
     },
     /// Asks for `count` songs of the queue from turn `from` of its play order; answered with [`Body::Page`].
     /// `waits`: an empty answer has the asker wait (1.4 on); an older one would ask again at once.
-    /// `since`: the asker has the queue as it was at that revision and asks whether it still holds; an older
-    /// device says nothing to that.
+    /// `since`: the asker has the queue as it was at that revision and asks what changed; an older device
+    /// says nothing to that.
     Page {
         from: u32,
         count: u32,
@@ -1259,7 +1273,7 @@ mod tests {
         assert!(json.contains(r#""t":"event""#), "{json}");
         assert_eq!(serde_json::from_str::<GroupSaid>(&json).unwrap(), said);
 
-        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)], digest: Some(u64::MAX), waits: false };
+        let page = Body::Page { id: 2, rev: 9, from: 40, entries: vec![Entry::of(3, 40, &song, None)], digest: Some(u64::MAX), edit: Some(Edited { gone: vec![7], came: vec![Entry::of(0, 1, &song, None)] }), waits: false };
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(serde_json::from_str::<Body>(&json).unwrap(), page);
         assert!(Entry::of(3, 40, &song, None).song().is_external, "the provider flag goes both ways");

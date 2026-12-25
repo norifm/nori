@@ -739,12 +739,16 @@ Remote control sends playback updates only when something changes.
   a single delayed packet from holding up all three samples. A moving playhead carries the offset
   in `DeviceState::sync_us`. A stationary playhead needs no correction when a better clock sample
   arrives. Listening along in a jam uses a separate clock.
-- A command and its answer are a message each. A device that opens a mirror asks the queue's pages once, and
-  again after an edit: until they are in, it shows the queue as it was, with the revision its places are of.
-  A device that drops out and returns with the same instance, revision and length is asked for one row and a
-  digest of its whole queue (`Op::Page::since`). The rows from before show again only if they come to that
-  digest, so a heart or a tag changed meanwhile has them all read again, as an older device does, which
-  tells no digest. The player looks at its whole queue for this only when it is asked.
+- A command and its answer are a message each. A device that opens a mirror asks the queue's pages once.
+  After an edit it asks for one more, naming the revision it has (`Op::Page::since`), and is told what
+  changed in place of the page's rows (`Edited`), with a digest of the whole queue. It keeps the result
+  only if its own digest is the same. After a large edit such as shuffling, with an older device, or on
+  any difference, it asks all pages again. Until the queue is whole, it shows the one from before, with
+  the revision its places are of.
+- The queue of a player that drops out is kept, and asked about in the same way when the player returns with
+  the same instance. It does not show again before the digest confirms it, so a heart or a tag changed
+  meanwhile has all pages read again.
+- The player states say nothing of this: a player looks at its whole queue only when a mirroring device asks.
 - Other profiles need to know whether a device is playing. When every peer supports it, a message
   reaching the whole group carries this bit alongside the player state. This includes a message
   directed to the only other device. Otherwise the player sends the update separately within 50 ms.

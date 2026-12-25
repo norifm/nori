@@ -33,7 +33,7 @@ use nori_player::engine::Plan;
 use nori_player::transitions::engine_plan;
 use nori_player::types::TransitionPlan;
 use crate::race::LyricsPick;
-use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Entry, GroupSaid, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
+use nori_remote::wire::{Along, Answer, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
 use nori_sync::{InRoom, LanTargets, RemoteRoom, Syncing};
 
 mod files;
@@ -49,6 +49,7 @@ use parking_lot::Mutex;
 use crate::client::Client;
 use crate::transport::{self, Exchange, NetError, Transport};
 use crate::{db, Param, Song};
+use nori_remote::edits;
 use nori_settings::settings_store::Settings;
 
 
@@ -121,6 +122,11 @@ const PAGES_REST_US: i64 = 5_000_000;
 /// stays listed as last heard, µs. A reconnect takes from under a second to a few (crates/sync's link
 /// tries once quickly, then waits 1 to 5 s): through it the device controlled stays the one controlled.
 const AWAY_US: i64 = 10_000_000;
+/// The orders of this device's queue kept of those last read by a device mirroring it, to tell it what changed.
+const ORDERS_KEPT: usize = 3;
+/// The most songs that come and that go in an edit told so: past them the pages cost less.
+const EDIT_COMES: usize = 100;
+const EDIT_GOES: usize = 1_000;
 /// The least a device has to say it is here once this one is back in the room, µs.
 const BACK_US: i64 = 3_000_000;
 /// A command this old is not carried out by a device that slept when it came: whoever pressed saw
@@ -909,9 +915,10 @@ struct Mirrored {
     /// The queue by turn, at revision and length `pages_of`, as its pages arrive.
     pages: Vec<Option<Entry>>,
     pages_of: Option<(u64, u32)>,
-    /// Its queue from before it went, until its first state says whether it is the same.
+    /// Its queue from before it went, until it says what that is now.
     kept: Option<KeptQueue>,
-    /// `pages` hold rows from before it went, of this revision: it is asked whether they still are its queue's.
+    /// The revision of a queue known from before, which the next page asked for is to bring up to date: in
+    /// `pages`, from before it went, if it is theirs; else in `kept`, or `before`.
     since: Option<u64>,
     /// Its queue's digest as it told then. Until all rows are in and come to it, they are not whole.
     digest: Option<u64>,
@@ -951,11 +958,11 @@ struct KeptQueue {
 }
 
 impl KeptQueue {
-    /// Its rows, if `state` may be of the very same queue: the device still has to say so.
-    fn rows_for(self, state: &DeviceState) -> Option<Vec<Option<Entry>>> {
-        let same = state.instance == Some(self.instance) && state.rev == self.rev && state.len as usize == self.pages.len();
+    /// Whether `state` may be of the very same queue: the device still has to say so.
+    fn is_of(&self, state: &DeviceState) -> bool {
+        let same = state.rev == self.rev && state.len as usize == self.pages.len();
         let there = |e: &Entry| self.pages.get(e.turn as usize).is_some_and(|slot| slot.as_ref().is_none_or(|k| k.index == e.index && same_song(k, e)));
-        (same && state.entries.iter().all(there)).then_some(self.pages)
+        same && state.entries.iter().all(there)
     }
 }
 
@@ -1067,6 +1074,10 @@ impl Mirrored {
             return self.kept;
         }
         let Known::Heard { state, .. } = self.known else { return None };
+        // It went while the pages after an edit came: what it was before says more.
+        if let Some((rev, rows)) = self.before {
+            return Some(KeptQueue { id: self.id, instance: state.instance?, rev, pages: rows.into_iter().map(Some).collect() });
+        }
         if self.pages_of != Some((state.rev, state.len)) || self.pages.len() <= state.entries.len() {
             return None;
         }
@@ -1146,23 +1157,35 @@ impl Mirrored {
                 }
             }
             (self.since, self.digest) = (None, None);
-            if let Some(kept) = self.kept.take().and_then(|k| k.rows_for(state)) {
-                self.pages = kept;
-                self.since = Some(state.rev);
-                // The songs around the one playing are as the state has them.
-                state.entries.iter().for_each(|e| self.pages[e.turn as usize] = None);
+            if let Some(kept) = self.kept.take().filter(|k| Some(k.instance) == state.instance) {
+                if kept.is_of(state) {
+                    self.since = Some(kept.rev);
+                    self.pages = kept.pages;
+                } else if kept.rev != state.rev && kept.pages.iter().all(Option::is_some) {
+                    self.since = Some(kept.rev);
+                    self.kept = Some(kept);
+                }
             }
             self.asking = None;
             self.lost = 0;
             self.pages_rev += 1;
         }
         for e in &state.entries {
-            if let Some(slot @ None) = self.pages.get_mut(e.turn as usize) {
+            // Also over the row read before: its heart may have moved since.
+            let slot = self.pages.get_mut(e.turn as usize).filter(|s| s.as_ref().is_none_or(|old| old.index == e.index && old != e));
+            if let Some(slot) = slot {
                 *slot = Some(e.clone());
                 self.pages_rev += 1;
             }
         }
-        self.settle_pages(&state.entries);
+        if rev != Some((state.rev, state.len)) && self.since.is_none() && !self.whole() {
+            self.since = self.before.as_ref().map(|(rev, _)| *rev);
+        }
+        let other = self.settle_pages(&state.entries);
+        if let (Some((rev, rows)), Some(instance), Some(_)) = (other, state.instance, self.since) {
+            // Not shown any more, and yet it may be the same with many songs added here.
+            self.kept = Some(KeptQueue { id: self.id.clone(), instance, rev, pages: rows.into_iter().map(Some).collect() });
+        }
         self.offset = offset;
         self.known = Known::Heard { state: state.clone(), arrived: at };
         self.show();
@@ -1365,8 +1388,8 @@ impl Mirrored {
     }
 
     /// A page of the queue arrived at `now`; an empty one says the device may send no more for a while.
-    /// `digest`: of its whole queue, asked with [`Mirrored::since`].
-    fn page(&mut self, rev: u64, from: u32, entries: Vec<Entry>, digest: Option<u64>, now: i64) {
+    /// `digest` and `edit`: its whole queue's, and what changed, asked with [`Mirrored::since`].
+    fn page(&mut self, rev: u64, from: u32, entries: Vec<Entry>, digest: Option<u64>, edit: Option<&Edited>, now: i64) {
         if self.shown.as_ref().map(|s| s.rev) != Some(rev) {
             return;
         }
@@ -1376,12 +1399,26 @@ impl Mirrored {
             self.resting = Some(now + PAGES_REST_US);
             return;
         }
-        if self.since.take().is_some() {
-            self.digest = digest;
-            if digest.is_none() {
-                // An older device, or its queue was edited: no telling whether the rows still hold.
-                self.read_anew();
+        match self.since.take() {
+            Some(since) if since == rev => {
+                self.digest = digest;
+                if digest.is_none() {
+                    // An older device, or its queue was edited: no telling whether the rows still hold.
+                    self.read_anew();
+                }
             }
+            Some(since) => {
+                let kept = self.kept.take().map(|k| k.pages.into_iter().flatten().collect());
+                let was: Option<Vec<Entry>> = kept.or_else(|| self.before.as_ref().filter(|(of, _)| *of == since).map(|(_, rows)| rows.clone()));
+                let now = was.zip(edit).zip(digest).and_then(|((was, edit), digest)| edits::followed(was, edit, self.last()?, digest));
+                if let Some(now) = now {
+                    self.pages = now.into_iter().map(Some).collect();
+                    self.pages_rev += 1;
+                    self.settle_pages(&[]);
+                    return;
+                }
+            }
+            None => {}
         }
         for (k, e) in entries.into_iter().enumerate() {
             if let Some(slot) = self.pages.get_mut(from as usize + k) {
@@ -1418,17 +1455,19 @@ impl Mirrored {
     }
 
     /// Lets go of the queue from before an edit once the newer one is whole, or when it is no longer the
-    /// queue `window` shows part of (another one was started).
-    fn settle_pages(&mut self, window: &[Entry]) {
-        let Some((_, before)) = &self.before else { return };
+    /// queue `window` shows part of (another one was started): that one is returned.
+    fn settle_pages(&mut self, window: &[Entry]) -> Option<(u64, Vec<Entry>)> {
+        let (_, before) = self.before.as_ref()?;
         let there = || {
             let known: HashSet<(&str, Option<&str>)> = before.iter().map(|e| (e.id.as_str(), e.source.as_deref())).collect();
             window.iter().filter(|e| known.contains(&(e.id.as_str(), e.source.as_deref()))).count()
         };
-        if self.whole() || (!window.is_empty() && there() * 2 < window.len()) {
-            self.before = None;
+        let whole = self.whole();
+        if whole || (!window.is_empty() && there() * 2 < window.len()) {
             self.pages_rev += 1;
+            return self.before.take().filter(|_| !whole);
         }
+        None
     }
 
     /// The page to ask for next, from which turn and how long: where the first song not known yet is, unless
@@ -1758,6 +1797,8 @@ struct Inner {
     kept: Option<KeptQueue>,
     /// A task lets the mirrored device's foresights go as they end ([`Remote::end_foresight`]).
     ending_foresight: bool,
+    /// This device's queue as devices mirroring it last read it, oldest first.
+    orders: VecDeque<edits::Order>,
     /// Bumped to end the running time keeper (each runs while its generation is current).
     timing: u64,
     /// This device's state as last published, and when.
@@ -3324,6 +3365,7 @@ impl Remote {
             i.catalogs.disconnected();
             i.active.here();
             i.kept = None;
+            i.orders.clear();
             i.guest.watch();
             i.end_door_poll();
             i.end_peer_polls();
@@ -3832,17 +3874,17 @@ impl Outward {
             }
             Out::Get(url) => (url, None, SEND_TIMEOUT_MS, None),
             Out::Send(Link::Group(device), outgoing) => {
-                let paged = |entries: Vec<Entry>, digest: Option<u64>| match (&outgoing.to, &outgoing.body) {
+                let paged = |entries: Vec<Entry>, digest: Option<u64>, edit: Option<Edited>| match (&outgoing.to, &outgoing.body) {
                     (Some(to), Some(Body::Page { id, rev, from, .. })) => {
-                        Some(GroupSaid::Event { from: self.me.id.clone(), to: to.clone(), body: Body::Page { id: *id, rev: *rev, from: *from, entries, digest, waits: true }, at: None })
+                        Some(GroupSaid::Event { from: self.me.id.clone(), to: to.clone(), body: Body::Page { id: *id, rev: *rev, from: *from, entries, digest, edit, waits: true }, at: None })
                     }
                     _ => None,
                 };
                 // A page past the relay's allowance goes empty: asked for again later.
-                if let (Some(group), Some(Body::Page { entries, digest, waits: true, .. })) = (&self.group, &outgoing.body) {
-                    if let Some(page) = paged(entries.clone(), *digest) {
+                if let (Some(group), Some(Body::Page { entries, digest, edit, waits: true, .. })) = (&self.group, &outgoing.body) {
+                    if let Some(page) = paged(entries.clone(), *digest, edit.clone()) {
                         let message = |said: GroupSaid| said.message().expect("what is said serializes");
-                        group.remote_page(&self.profile, device, message(page), |_| message(paged(Vec::new(), None).expect("a page")));
+                        group.remote_page(&self.profile, device, message(page), |_| message(paged(Vec::new(), None, None).expect("a page")));
                     }
                     return;
                 }
@@ -5102,12 +5144,18 @@ impl Remote {
             }
             Op::Clock { t1 } => Body::Clock { t1, t2: received, t3: self.now() },
             Op::Page { from: turn, count, waits, since } if !matches!(via, Via::Jam(_) | Via::LanJam) => {
-                let q = self.read_queue(|_, len| {
+                let mut q = self.read_queue(|_, len| {
                     let start = (turn as usize).min(len);
                     start..(turn.saturating_add(count.min(PAGE_MAX)) as usize).min(len)
                 });
-                let digest = since.filter(|&s| s == q.rev).and_then(|_| self.digest_at(q.rev));
-                Body::Page { id, rev: q.rev, from: turn, entries: q.entries, digest, waits }
+                let order = self.order_read(q.rev);
+                let edit = since.zip(order).and_then(|(since, order)| self.edit_since(since, &order));
+                let digest = since.filter(|&s| s == q.rev || edit.is_some()).and_then(|_| self.digest_at(q.rev));
+                if edit.is_some() {
+                    // The rest it has.
+                    q.entries.truncate(1);
+                }
+                Body::Page { id, rev: q.rev, from: turn, entries: q.entries, digest, edit, waits }
             }
             op => {
                 let taken = Obeyed { from: from.clone(), id };
@@ -5600,6 +5648,40 @@ impl Remote {
         self.read_queue_at(&self.inner.lock(), span)
     }
 
+    /// The order of the queue at `rev`, kept to tell the device reading it what changed once it asks again;
+    /// None when it changed meanwhile.
+    fn order_read(&self, rev: u64) -> Option<edits::Order> {
+        let mut i = self.inner.lock();
+        if let Some(order) = i.orders.iter().find(|o| o.rev == rev) {
+            return Some(order.clone());
+        }
+        let order = self.client.core.session.playlist(|p| (p.rev() == rev).then(|| edits::Order { rev, seqs: p.seqs().clone(), turns: p.shuffle_order().map(|o| o.iter().map(|&i| i as u32).collect()) }))?;
+        if i.orders.len() == ORDERS_KEPT {
+            i.orders.pop_front();
+        }
+        i.orders.push_back(order.clone());
+        Some(order)
+    }
+
+    /// What led from the queue as a device read it at revision `since` to `now`; None when that is not known,
+    /// is more than its pages cost, or the queue changed meanwhile.
+    fn edit_since(&self, since: u64, now: &edits::Order) -> Option<Edited> {
+        let was = self.inner.lock().orders.iter().find(|o| o.rev == since && since != now.rev).cloned()?;
+        let edits::Changed { gone, came: turns } = edits::changed(&was, now);
+        if turns.len() > EDIT_COMES || turns.len() * 2 > now.seqs.len() || gone.len() > EDIT_GOES {
+            return None;
+        }
+        let mut came = Vec::with_capacity(turns.len());
+        for run in turns.chunk_by(|a, b| a + 1 == *b) {
+            let q = self.read_queue(|_, len| (run[0] as usize).min(len)..(run[0] as usize + run.len()).min(len));
+            if q.rev != now.rev {
+                return None;
+            }
+            came.extend(q.entries);
+        }
+        Some(Edited { gone, came })
+    }
+
     /// The digest of the queue at `rev`; None when it changed meanwhile. The whole queue is looked at, so this
     /// is for a device that asks alone.
     fn digest_at(&self, rev: u64) -> Option<u64> {
@@ -5970,7 +6052,7 @@ impl Remote {
                 GroupSaid::Here { member, .. } => {
                     if let Some(state) = &mut member.state { n.in_state(state); }
                 }
-                GroupSaid::Event { body: Body::Page { entries, .. }, .. } => n.in_entries(entries),
+                GroupSaid::Event { body, .. } => n.in_page(body),
                 _ => {}
             }
         }
@@ -6152,10 +6234,12 @@ fn heard(i: &mut Inner, from: &str, body: Body, received: i64) -> Option<(u64, O
     match body {
         Body::Command { id, op } => return Some((id, *op)),
         Body::Ack { id, refusal } => note(i, from, id, refusal, received),
-        Body::Page { id, rev, from: turn, entries, digest, .. } => {
+        Body::Page { id, rev, from: turn, entries, digest, edit, .. } => {
             // The page is the answer. It has no separate acknowledgment.
             i.answered(from, id);
-            paged(i, from, rev, turn, entries, digest, received);
+            if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
+                m.page(rev, turn, entries, digest, edit.as_ref(), received);
+            }
         }
         Body::Clock { t1, t2, t3 } => timed(i, from, clock::Exchange { t1, t2, t3, t4: received }),
     }
@@ -6300,9 +6384,9 @@ impl Naming {
     fn out_body(&self, body: Body) -> Body {
         match body {
             Body::Command { id, op } => Body::Command { id, op: Box::new(self.out_op(*op)) },
-            Body::Page { id, rev, from, mut entries, digest, waits } => {
-                self.out_entries(&mut entries);
-                Body::Page { id, rev, from, entries, digest, waits }
+            mut page @ Body::Page { .. } => {
+                rows_of(&mut page).into_iter().for_each(|rows| self.out_entries(rows));
+                page
             }
             body => body,
         }
@@ -6341,11 +6425,19 @@ impl Naming {
         for s in a.rooms.iter_mut().filter(|r| !r.jam).flat_map(|r| &mut r.members).filter_map(|m| m.state.as_mut()) {
             self.in_state(s);
         }
-        for e in &mut a.events {
-            if let Body::Page { entries, .. } = &mut e.body {
-                self.in_entries(entries);
-            }
-        }
+        a.events.iter_mut().for_each(|e| self.in_page(&mut e.body));
+    }
+
+    fn in_page(&self, page: &mut Body) {
+        rows_of(page).into_iter().for_each(|rows| self.in_entries(rows));
+    }
+}
+
+/// The rows a page brings, and those of the edit it tells.
+fn rows_of(page: &mut Body) -> [&mut [Entry]; 2] {
+    match page {
+        Body::Page { entries, edit, .. } => [entries, edit.as_mut().map_or(&mut [], |e| &mut e.came)],
+        _ => [&mut [], &mut []],
     }
 }
 
@@ -6398,13 +6490,6 @@ fn each_song(op: &mut Op, f: impl FnMut(&mut Song)) {
         Op::Add { songs, .. } | Op::Replace { songs, .. } => songs.iter_mut().for_each(f),
         Op::Restore { song, .. } | Op::Request { song } => std::iter::once(song).for_each(f),
         _ => {}
-    }
-}
-
-/// A page of the queue of device `from` arrived.
-fn paged(i: &mut Inner, from: &str, rev: u64, turn: u32, entries: Vec<Entry>, digest: Option<u64>, now: i64) {
-    if let Some(m) = i.active.mirror_mut().filter(|m| m.id == from) {
-        m.page(rev, turn, entries, digest, now);
     }
 }
 
@@ -7014,7 +7099,7 @@ mod tests {
         for id in [1, 2] {
             assert!(i.keep_unanswered("desk", id, Some(&link), &Op::Page { from: id as u32 * PAGE, count: PAGE, waits: true, since: None }, 0));
         }
-        let page = || Body::Page { id: 1, rev: 7, from: PAGE, entries: Vec::new(), digest: None, waits: true };
+        let page = || Body::Page { id: 1, rev: 7, from: PAGE, entries: Vec::new(), digest: None, edit: None, waits: true };
         heard(&mut i, "other", page(), 1);
         assert_eq!(i.again("desk", 2).len(), 2, "another player cannot answer");
         heard(&mut i, "desk", page(), 3);
@@ -7213,7 +7298,7 @@ mod tests {
         let view = |m: &mut Mirrored| m.view("Desk".into(), DeviceKind::Desktop, None).map(|(m, rows)| m.with(&rows)).unwrap();
         m.heard(&state, 0, "me", None);
         assert_eq!((view(&mut m).rows.len(), m.wanted()), (41, Some((41, PAGE))), "the window alone at first");
-        m.page(1, 41, entries(&ids, 41..300), None, 0);
+        m.page(1, 41, entries(&ids, 41..300), None, None, 0);
         let whole = view(&mut m);
         assert_eq!((whole.rows.len(), whole.rev, whole.at), (300, 1, Some(0)));
 
@@ -7237,7 +7322,7 @@ mod tests {
         assert!(m.keeps(&crate::ItemKey::own("s250")) && !m.keeps(&crate::ItemKey::own("s250")));
         assert_eq!(view(&mut m).rows.iter().position(|r| r.song.id == "s250"), Some(250));
         assert_eq!(m.placed(9, Op::Remove { index: 250, rev: 1 }), None);
-        m.page(2, 41, entries(&fewer, 41..299), None, 0);
+        m.page(2, 41, entries(&fewer, 41..299), None, None, 0);
         assert_eq!(m.released(), [(9, Some(Op::Remove { index: 249, rev: 2 }))]);
         let now = view(&mut m);
         assert_eq!((now.rows.len(), now.rev), (299, 2));
@@ -7287,7 +7372,7 @@ mod tests {
         let gone = |read: usize| {
             let mut m = Mirrored::new("desk".into(), 0);
             m.heard(&state, 0, "me", None);
-            m.page(3, 41, queue[41..read].to_vec(), None, 0);
+            m.page(3, 41, queue[41..read].to_vec(), None, None, 0);
             m
         };
         let back = |m: Mirrored, state: &DeviceState| {
@@ -7301,10 +7386,10 @@ mod tests {
         let mut m = back(gone(300), &later);
         assert_eq!((m.wanted(), m.since), (Some((0, 1)), Some(3)), "one row, and the digest");
         assert!(shows(&m, &queue[..41]), "nothing from before until it says so");
-        m.page(3, 0, vec![], None, 0);
+        m.page(3, 0, vec![], None, None, 0);
         assert!(shows(&m, &queue[..41]) && m.since.is_some(), "told to wait: it is asked again");
         m.resting = None;
-        m.page(3, 0, queue[..1].to_vec(), digest(&queue), 0);
+        m.page(3, 0, queue[..1].to_vec(), digest(&queue), None, 0);
         assert!(m.wanted().is_none() && shows(&m, &queue));
         // Dropped again before it said so: still to be asked.
         assert_eq!(back(back(gone(300), &later), &later).since, Some(3));
@@ -7312,9 +7397,9 @@ mod tests {
         // A load cut short goes on where it was, and is checked at its end.
         let mut m = back(gone(200), &later);
         assert_eq!((m.wanted(), m.since), (Some((200, PAGE)), Some(3)));
-        m.page(3, 200, queue[200..250].to_vec(), digest(&queue), 0);
+        m.page(3, 200, queue[200..250].to_vec(), digest(&queue), None, 0);
         assert!(!m.whole() && m.wanted() == Some((250, PAGE)) && m.since.is_none());
-        m.page(3, 250, queue[250..].to_vec(), None, 0);
+        m.page(3, 250, queue[250..].to_vec(), None, None, 0);
         assert!(m.wanted().is_none() && shows(&m, &queue));
 
         // The same device, revision, length and songs around the one playing, and yet another row far off: a
@@ -7338,7 +7423,7 @@ mod tests {
                     assert!(asked < 6, "{what}: asked for ever");
                     let told = m.since.filter(|_| says).and_then(|_| digest(&there));
                     let from = from as usize;
-                    m.page(3, from as u32, there[from..(from + count as usize).min(300)].to_vec(), told, 0);
+                    m.page(3, from as u32, there[from..(from + count as usize).min(300)].to_vec(), told, None, 0);
                     assert!(!m.whole() || shows(&m, &there), "{what}, {read} read before");
                 }
                 assert!(shows(&m, &there), "{what}, {read} read before");
@@ -7356,7 +7441,7 @@ mod tests {
             ("other songs", other),
         ] {
             let m = back(gone(300), &state);
-            assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), None), "{what}");
+            assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), (what == "edited").then_some(3)), "{what}");
         }
         let mut i = Inner { kept: gone(300).let_go(), ..Default::default() };
         assert!(i.mirror_of("tv".into(), 0).kept.is_none() && i.kept.is_none());
@@ -7369,9 +7454,169 @@ mod tests {
         assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), None));
         let mut m = back(gone(300), &later);
         m.heard(&DeviceState { rev: 4, seq: 10, ..state.clone() }, 0, "me", None);
-        assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), None));
-        m.page(3, 0, queue[..1].to_vec(), digest(&queue), 0);
+        assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), None), "not known to be whole");
+        m.page(3, 0, queue[..1].to_vec(), digest(&queue), None, 0);
         assert_eq!(m.wanted(), Some((41, PAGE)), "an answer about the queue from before the edit");
+    }
+
+    /// An edit told instead of the pages leaves nothing more to ask; one that does not lead to the queue there
+    /// is, or none, has the pages read as ever.
+    #[test]
+    fn an_edit_told_needs_no_pages() {
+        let row = |turn: usize, n: u32| Entry { index: turn as u32, turn: turn as u32, id: format!("s{n}"), ..Default::default() };
+        let rows = |ids: &[u32]| ids.iter().enumerate().map(|(t, &n)| row(t, n)).collect::<Vec<_>>();
+        let state = |rev: u64, ids: &[u32]| DeviceState { instance: Some(1), seq: rev, rev, index: Some(0), len: ids.len() as u32, entries: rows(&ids[..41]), ..Default::default() };
+        let digest = |rows: &[Entry]| Some(nori_remote::digest::digest(rows));
+        let view = |m: &mut Mirrored| m.view("Desk".into(), DeviceKind::Desktop, None).map(|(m, rows)| m.with(&rows)).unwrap();
+        let shows = |m: &mut Mirrored, ids: &[u32]| view(m).rows.iter().map(|r| r.song.id.clone()).eq(ids.iter().map(|n| format!("s{n}")));
+        let one: Vec<u32> = (0..300).collect();
+        let mut two: Vec<u32> = one.iter().copied().filter(|&n| n != 200).collect();
+        two.insert(150, 900);
+        let edit = Edited { gone: vec![200], came: vec![row(150, 900)] };
+        let whole = || {
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&state(1, &one), 0, "me", None);
+            m.page(1, 41, rows(&one)[41..].to_vec(), None, None, 0);
+            m
+        };
+        let edited = || {
+            let mut m = whole();
+            m.heard(&state(2, &two), 0, "me", None);
+            m
+        };
+
+        // A press meanwhile goes with the row's number after the edit.
+        let mut m = edited();
+        assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), Some(1)));
+        assert!(shows(&mut m, &one) && view(&mut m).rev == 1);
+        assert_eq!(m.placed(5, Op::Jump { index: 199, rev: 1 }), None);
+        m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
+        assert!(shows(&mut m, &two) && m.wanted().is_none() && view(&mut m).rev == 2);
+        assert_eq!(m.released(), [(5, Some(Op::Jump { index: 200, rev: 2 }))]);
+        m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
+        assert!(shows(&mut m, &two), "said twice");
+
+        // Told to wait, it asks the same again. Edited again, from the queue it has.
+        let mut m = edited();
+        m.page(2, 41, vec![], None, None, 0);
+        m.resting = None;
+        assert_eq!((m.wanted(), m.since), (Some((41, PAGE)), Some(1)));
+        let three: Vec<u32> = two[..298].to_vec();
+        m.heard(&state(3, &three), 0, "me", None);
+        assert_eq!(m.since, Some(1));
+        m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
+        assert!(shows(&mut m, &one) && m.since == Some(1), "an answer about the queue before");
+        m.page(3, 41, vec![row(41, 41)], digest(&rows(&three)), Some(&Edited { gone: vec![200, 298, 299], ..edit.clone() }), 0);
+        assert!(shows(&mut m, &three));
+
+        // This device took a song out, still on its way there: the row stays away, and comes back if it stays there.
+        let mut m = edited();
+        assert_eq!(m.placed(6, Op::Remove { index: 250, rev: 1 }), None);
+        m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
+        while let Some((from, count)) = m.wanted() {
+            m.page(2, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
+        }
+        assert!(shows(&mut m, &two));
+        assert_eq!(m.released(), [(6, Some(Op::Remove { index: 250, rev: 2 }))]);
+
+        // Any doubt: the pages, once, the queue from before shown meanwhile.
+        let mut loved = whole();
+        loved.pages[250].as_mut().unwrap().starred = true;
+        loved.heard(&state(2, &two), 0, "me", None);
+        for (what, mut m, told, edit) in [
+            ("a heart it did not know of", loved, digest(&rows(&two)), Some(edit.clone())),
+            ("another edit", edited(), digest(&rows(&two)), Some(Edited { gone: vec![7], ..edit.clone() })),
+            ("no digest", edited(), None, Some(edit.clone())),
+            ("no edit", edited(), digest(&rows(&two)), None),
+            ("an older device", edited(), None, None),
+        ] {
+            m.page(2, 41, vec![row(41, two[41])], told, edit.as_ref(), 0);
+            assert!(shows(&mut m, &one) && m.since.is_none() && m.wanted() == Some((42, PAGE)), "{what}");
+            while let Some((from, count)) = m.wanted() {
+                m.page(2, from, rows(&two)[from as usize..(from + count).min(300) as usize].to_vec(), None, None, 0);
+            }
+            assert!(shows(&mut m, &two), "{what}");
+        }
+
+        // Gone while it was edited, or while the edit was read: what it had is brought up to date, and does not
+        // show before that. A device started again is another queue.
+        for m in [whole(), edited()] {
+            let kept = m.let_go();
+            let mut m = Mirrored { kept, ..Mirrored::new("desk".into(), 0) };
+            m.heard(&state(2, &two), 0, "me", None);
+            assert!(shows(&mut m, &two[..41]) && m.since == Some(1));
+            m.page(2, 41, vec![row(41, 41)], digest(&rows(&two)), Some(&edit), 0);
+            assert!(shows(&mut m, &two) && m.wanted().is_none());
+        }
+        let mut m = Mirrored { kept: whole().let_go(), ..Mirrored::new("desk".into(), 0) };
+        m.heard(&DeviceState { instance: Some(2), ..state(2, &two) }, 0, "me", None);
+        assert!(m.since.is_none() && m.kept.is_none());
+        // So many come beside the song playing that it looks like another queue: the old one shows no more, and
+        // is followed all the same.
+        let many: Vec<u32> = one[..1].iter().copied().chain(1_000..1_060).chain(one[1..].iter().copied()).collect();
+        let mut m = whole();
+        m.heard(&state(2, &many), 0, "me", None);
+        assert!(shows(&mut m, &many[..41]) && m.since == Some(1));
+        m.page(2, 41, vec![row(41, many[41])], digest(&rows(&many)), Some(&Edited { gone: vec![], came: rows(&many)[1..61].to_vec() }), 0);
+        assert!(shows(&mut m, &many) && m.wanted().is_none());
+        // One no longer than what the state shows has nothing to ask.
+        let mut m = Mirrored::new("desk".into(), 0);
+        m.heard(&state(1, &one[..41]), 0, "me", None);
+        m.heard(&state(2, &two[..41]), 0, "me", None);
+        assert!(m.whole() && m.wanted().is_none());
+    }
+
+    /// Each device names the sources of a profile of several its own way: a queue with one id from two of them,
+    /// and songs in it twice, is followed all the same. Where the names fall together, it is read as ever.
+    #[test]
+    fn an_edit_is_followed_whatever_the_sources_are_called_there() {
+        let named = |member: &str, sources: &[(&str, &str)]| Naming { member: member.into(), sources: sources.iter().map(|&(a, b)| (a.into(), b.into())).collect() };
+        let there = named("home", &[("home", "S1"), ("work", "S2")]);
+        let row = |turn: u32, n: u32| {
+            let source = Some(["home", "work", "alone"][n as usize % 3].to_string());
+            let id = format!("s{}", n / 3 % 40);
+            Entry { index: turn, turn, cover_art: Some(crate::ItemKey { id: id.clone(), source: source.clone() }.text().into_owned()), id, source, ..Default::default() }
+        };
+        let queue = |ns: &[u32]| ns.iter().enumerate().map(|(t, &n)| row(t as u32, n)).collect::<Vec<_>>();
+        let one: Vec<u32> = (0..300).collect();
+        // s16 of one source goes, and s16 of another comes elsewhere.
+        let mut two: Vec<u32> = one.iter().copied().filter(|&n| n != 168).collect();
+        two.insert(100, 169);
+        let edit = Edited { gone: vec![168], came: vec![row(100, 169)] };
+        for (what, here, follows) in [
+            ("the same names", named("home", &[("home", "S1"), ("work", "S2")]), true),
+            ("other names", named("a", &[("a", "S2"), ("b", "S1")]), true),
+            ("one shared", named("a", &[("a", "S1")]), true),
+            ("a name for two", named("a", &[("a", "S1"), ("alone", "S2")]), false),
+        ] {
+            let state = |rev: u64, ns: &[u32]| {
+                let st = DeviceState { instance: Some(1), seq: rev, rev, index: Some(0), len: ns.len() as u32, entries: queue(&ns[..41]), ..Default::default() };
+                let mut st = there.out_state(st);
+                here.in_state(&mut st);
+                st
+            };
+            let page = |m: &mut Mirrored, rev: u64, entries: Vec<Entry>, told: Option<(u64, Edited)>| {
+                let (digest, edit) = told.unzip();
+                let mut page = there.out_body(Body::Page { id: 1, rev, from: 41, entries, digest, edit, waits: true });
+                here.in_page(&mut page);
+                let Body::Page { entries, edit, .. } = page else { unreachable!() };
+                m.page(rev, 41, entries, digest, edit.as_ref(), 0);
+            };
+            let read = |rev: u64, ns: &[u32]| {
+                let mut m = Mirrored::new("desk".into(), 0);
+                m.heard(&state(rev, ns), 0, "me", None);
+                page(&mut m, rev, queue(ns)[41..].to_vec(), None);
+                assert!(m.whole());
+                m
+            };
+            let mut m = read(1, &one);
+            m.heard(&state(2, &two), 0, "me", None);
+            page(&mut m, 2, queue(&two)[41..42].to_vec(), Some((nori_remote::digest::digest(&queue(&two)), edit.clone())));
+            assert_eq!(m.whole(), follows, "{what}");
+            if follows {
+                assert_eq!(m.pages, read(2, &two).pages, "{what}: as if read anew");
+            }
+        }
     }
 
     #[test]
@@ -7519,7 +7764,7 @@ mod tests {
         for id in ids {
             assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&mut m, id), "{id}, the window only");
         }
-        m.page(7, 0, vec![entry(0, 0, "a", true), entry(1, 1, "b", false), entry(2, 2, "c", true), entry(3, 3, "d", true)], None, 0);
+        m.page(7, 0, vec![entry(0, 0, "a", true), entry(1, 1, "b", false), entry(2, 2, "c", true), entry(3, 3, "d", true)], None, None, 0);
         m.foresee(1, &Op::Star { id: "c".into(), on: true, source: None }, clock::now_us());
         for id in ids {
             assert_eq!(m.starred(&crate::ItemKey::own(id)), from_rows(&mut m, id), "{id}, every page in, the window over them");
