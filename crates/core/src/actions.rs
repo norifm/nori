@@ -447,6 +447,7 @@ pub(crate) mod tests {
             artist: format!("A{:02}", i / 10),
             artist_id: Some(format!("a{:02}", i / 10)),
             genre: Some(if i % 2 == 0 { "Jazz" } else { "Rock" }.into()),
+            year: if i < 250 { 2005 } else { 1995 },
             ..Default::default()
         }).collect();
         db::index(&mut c.core.db.lock(), &[], &[], &songs).unwrap();
@@ -486,6 +487,15 @@ pub(crate) mod tests {
 
         assert_eq!(start(LibraryFilter { genre: Some("Jazz".into()), ..Default::default() }), 150);
         assert!(!c.core.session.shuffle(true).follows, "all of the filtered list is queued");
+
+        // A decade's page read whole starts with the same rows as the whole list, shown before it.
+        assert_eq!(start(LibraryFilter::default()), 200);
+        let decade = c.core.songs_filtered_whole("ARTIST", false, false, &crate::browse::decade_scope(2000)).unwrap();
+        c.core.session.register(decade.clone());
+        c.core.session.set(decade.iter().map(Keyed::key).collect(), Some(3), false, Some(crate::PageOrigin::new(crate::OriginKind::Songs, "")));
+        c.core.session.shuffle(true);
+        block(c.queue_follow());
+        assert_eq!(c.core.session.snapshot().1.len(), 250, "no song of another decade joins");
     }
 
     /// The songs list's Shuffle plays only what its filter keeps; with none it is the library's, from the

@@ -123,18 +123,37 @@ impl Core {
 }
 
 impl Core {
-    fn songs_filtered_read(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter, offset: u32) -> Result<SongsPage> {
+    fn songs_filtered_read(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter, offset: u32, limit: u32) -> Result<SongsPage> {
         let (key, descending) = SONG_SORTS.iter().find(|s| s.0 == sort).map_or(("", false), |s| (s.1, s.2));
         if filter.genre.is_none() && filter.grouping.is_none() && filter.mood.is_none() && !filter.finds() {
-            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, SONG_PAGE)?;
-            return Ok(SongsPage { exhausted: (read as u32) < SONG_PAGE, songs });
+            let (songs, read) = self.songs_read(key, descending != reversed, starred_only, filter.year_from, filter.year_to, offset, limit)?;
+            return Ok(SongsPage { exhausted: (read as u32) < limit, songs });
         }
-        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, filter, offset, SONG_PAGE);
+        let (sql, args) = songs_filtered_sql(&self.indexed_song_rows(), key, descending != reversed, starred_only, filter, offset, limit);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
         let rows: Vec<_> = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?.collect();
-        let exhausted = (rows.len() as u32) < SONG_PAGE;
+        let exhausted = (rows.len() as u32) < limit;
         Ok(SongsPage { exhausted, songs: db::decoded(rows, "songs")? })
+    }
+
+    /// Every song [`Core::songs_filtered`] lists, in one read, for a page that shows its list whole. A shuffled
+    /// queue follows it as it follows the first page.
+    pub fn songs_filtered_whole(&self, sort: &str, reversed: bool, starred_only: bool, filter: &LibraryFilter) -> Result<Vec<crate::Song>> {
+        let songs = self.songs_filtered_read(sort, reversed, starred_only, filter, 0, u32::MAX)?.songs;
+        if let Some(first) = songs.get(..SONG_PAGE as usize) {
+            self.first_page_listed(first, sort.into(), reversed, starred_only, filter.clone());
+        }
+        Ok(songs)
+    }
+
+    /// A list's first page, `songs`: a queue started from these rows and shuffled takes songs of the whole
+    /// list (`queue_follow`).
+    fn first_page_listed(&self, songs: &[crate::Song], sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter) {
+        if let [first, .., last] = songs {
+            let last = (songs.len() - 1, last.key());
+            self.session.songs_listed(crate::follow::SongList { first: first.key(), last, sort, reversed, starred_only, filter });
+        }
     }
 
     /// Up to `count` songs drawn evenly by `seed` from the whole songs list `starred_only` and `filter`
@@ -192,11 +211,9 @@ impl Core {
 
     /// A page of indexed songs at `offset`, sorted by `sort` and narrowed by `starred_only` and `filter`.
     pub fn songs_filtered(&self, sort: String, reversed: bool, starred_only: bool, filter: LibraryFilter, offset: u32) -> Result<SongsPage> {
-        let page = self.songs_filtered_read(&sort, reversed, starred_only, &filter, offset)?;
-        // A queue started from these rows and shuffled takes songs of the whole list (`queue_follow`).
-        if let (0, false, [first, .., last]) = (offset, page.exhausted, page.songs.as_slice()) {
-            let last = (page.songs.len() - 1, last.key());
-            self.session.songs_listed(crate::follow::SongList { first: first.key(), last, sort, reversed, starred_only, filter });
+        let page = self.songs_filtered_read(&sort, reversed, starred_only, &filter, offset, SONG_PAGE)?;
+        if offset == 0 && !page.exhausted {
+            self.first_page_listed(&page.songs, sort, reversed, starred_only, filter);
         }
         Ok(page)
     }
@@ -1359,6 +1376,48 @@ pub(crate) mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!((all, seen.len()), (n, n), "each song once");
+    }
+
+    /// A list read whole has the songs of its pages in their order, through ties, in every sort: a genre's,
+    /// a decade's, and both across a group's members.
+    #[test]
+    fn a_whole_list_is_its_pages_joined() {
+        let dir = nori_testdir::TempDir::new("browse-whole");
+        let path = dir.join("nori.db").display().to_string();
+        let tied = |id: &str, n: u32| -> Vec<Song> {
+            (0..n)
+                .map(|k| Song {
+                    duration: 100 + k % 3,
+                    created: Some(format!("2020-01-0{}T00:00:00Z", 1 + k % 3)),
+                    play_count: k % 2,
+                    played: (k % 4 == 0).then(|| format!("2024-01-0{}T00:00:00Z", 1 + k % 3)),
+                    ..song(&format!("{id}-{k}"), &format!("T{}", k % 3), &format!("A{}", k % 2), &format!("B{}", k % 4), "Rock", 1990 + k % 3)
+                })
+                .collect()
+        };
+        let member = |id: &str, n: u32| {
+            let core = Core::new(path.clone(), id.into(), Default::default()).unwrap();
+            db::index(&mut core.db.lock(), &[], &[], &tied(id, n)).unwrap();
+            crate::client::Client::new(core, std::sync::Arc::new(crate::client::tests::Fake::default()), Default::default())
+        };
+        let alone = member("alone", 450);
+        let group = Core::new(path.clone(), "g".into(), Default::default()).unwrap();
+        group.configure_profile(crate::settings::SavedServer { id: "g".into(), kind: crate::settings::ServerKind::Group, ..Default::default() }).unwrap();
+        for (id, n) in [("a", 300), ("b", 150)] {
+            group.source_added(id.into(), member(id, n)).unwrap();
+        }
+        for (whose, core) in [("alone", &alone.core), ("group", &group)] {
+            for scope in [genre_scope("rock".into()), decade_scope(1990)] {
+                for (sort, ..) in SONG_SORTS {
+                    for reversed in [false, true] {
+                        let whole = core.songs_filtered_whole(sort, reversed, false, &scope).unwrap();
+                        let pages: Vec<Song> = [0, SONG_PAGE, 2 * SONG_PAGE].into_iter().flat_map(|at| core.songs_filtered(sort.into(), reversed, false, scope.clone(), at).unwrap().songs).collect();
+                        assert_eq!(whole.len(), 450);
+                        assert!(whole == pages, "{whose}: {sort}, reversed {reversed}, {scope:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Find looks through every song, not the pages read: in its title, artist and album, whatever the case
