@@ -60,6 +60,17 @@ export async function syncImports() {
 document.addEventListener("visibilitychange", () => !document.hidden && void syncImports());
 rpc.onPlayerUp(() => !document.hidden && void syncImports());
 
+/** Fills the open profile's offline index when it is empty or behind its server; the pages read again then.
+ * The player's worker does it itself as it starts, and a folder's files are read once they are handed. */
+export async function syncIndex() {
+  if (!rpc.player) return;
+  try {
+    if (!(await ask("local_waits")) && (await ask<boolean>("sync_index"))) library.changed();
+  } catch (e) {
+    rpc.indexStopped(e);
+  }
+}
+
 /** Marks changed here, on another device or when favorites were loaded again. */
 const seals = $state({ rev: 0 });
 onSaid((s) => {

@@ -1397,8 +1397,13 @@ impl Client {
         self.resolvers()
     }
 
+    /// Whether the offline index is being filled ([`Client::sync_library`], [`Client::sync_automatic`]).
+    pub fn syncing(&self) -> bool {
+        self.syncing.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     async fn sync_due_now(&self, asked: bool) -> bool {
-        if self.syncing.load(std::sync::atomic::Ordering::Acquire) {
+        if self.syncing() {
             return false;
         }
         let rescans = self.core.any_rescans();
