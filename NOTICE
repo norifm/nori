@@ -20,6 +20,11 @@ Beat This! (taught Nori's rhythm model, crates/beat-model: its answers were trai
   Foscarin, Schlüter and Widmer, ISMIR 2024, https://github.com/CPJKU/beat_this.
   MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
+Whisper (taught Nori's network for the words of lyrics, crates/beat-model: a larger one made from its
+  encoder gave training targets, its own weights are not included)
+  Copyright (c) 2022 OpenAI. Radford et al., 2022, https://github.com/openai/whisper.
+  MIT (full text: android/app/src/main/assets/licences/MIT.txt)
+
 Linked into the Rust core (crates/core and the crates under it; every client unless named)
   SQLite — dedicated to the public domain (sqlite-wasm-rs builds it for the web)
   uniffi, with its JNI runtime copied into crates/uniffi-jni-runtime (the Android app) — Mozilla

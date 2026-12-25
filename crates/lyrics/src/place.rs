@@ -8,7 +8,7 @@
 
 use nori_model::letters::fold;
 use nori_model::{LyricLine, LyricWord, Lyrics, LyricsTiming};
-use nori_player::automix::sung::{Sung, RATE};
+use nori_player::automix::sung::{Sung, KINDS, RATE};
 
 use crate::lyrics::utf16_at;
 
@@ -115,13 +115,12 @@ impl Chain {
         let end = codes.len();
         codes.rotate_left(half);
         lines[..end].rotate_left(half);
-        Self { words: Vec::new(), codes, lines, windows: self.windows.clone() }
+        Self { words: Vec::new(), codes, lines, windows: None }
     }
 
     /// Keeps each line's words near the time its source gives it, in a song of `frames`.
     fn near(&self, lyrics: &Lyrics, frames: usize) -> Self {
-        let offset = lyrics.timing.offset_ms() as f64;
-        let second = |ms: i64| (ms as f64 - offset) / 1000.;
+        let second = |ms: i64| ms as f64 / 1000.;
         let frame = |s: f64| ((s * RATE).max(0.) as usize).min(frames) as u32;
         let mut windows = Vec::with_capacity(self.codes.len());
         let mut low = 0;
@@ -149,10 +148,17 @@ impl Chain {
 struct Scores {
     /// Before each letter, and behind the last.
     wait: Vec<f32>,
+    /// On the letter before each of those, so none at first.
     on: Vec<f32>,
     /// The letters that can be in the coming frame.
     low: usize,
     high: usize,
+}
+
+impl Scores {
+    fn end(&self) -> f32 {
+        most(self.wait[self.wait.len() - 1], self.on[self.on.len() - 1])
+    }
 }
 
 /// How a letter was reached: from the silence before it, or straight from the letter before it. Else it goes on.
@@ -161,66 +167,108 @@ const FOLLOWED: u8 = 2;
 /// The silence before a letter began with this frame.
 const FELL: u8 = 4;
 
+/// `f32::max` also minds what is no number, which none is here, and is slower for it.
+fn most(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// What each letter costs in a frame, apart from the letters: factors and terms instead of choices, for the compiler to work
+/// on several letters at once.
+struct Costs {
+    /// 1 where a word starts, and so a syllable.
+    starts: Vec<f32>,
+    /// Not finite where the letter before is the same, which only a silence tells apart.
+    again: Vec<f32>,
+    /// 1 where singing may be passed over.
+    passes: Vec<f32>,
+}
+
 struct Search<'a> {
     chain: &'a Chain,
+    costs: Costs,
     sung: &'a Sung,
     /// How much a syllable's start helps in each frame.
     starts: &'a [f32],
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    fn new(chain: &'a Chain, sung: &'a Sung, starts: &'a [f32]) -> Self {
+        let codes = &chain.codes;
+        let one = |is: bool| if is { 1. } else { 0. };
+        let costs = Costs {
+            starts: codes.iter().map(|&c| one(c == SPACE)).collect(),
+            again: (0..codes.len()).map(|k| if k > 0 && codes[k] == codes[k - 1] { f32::NEG_INFINITY } else { 0. }).collect(),
+            passes: chain.lines.iter().map(|&l| one(l)).collect(),
+        };
+        Self { chain, costs, sung, starts }
+    }
+
     fn window(&self, k: usize) -> (usize, usize) {
         self.chain.windows.as_ref().map_or((0, usize::MAX), |w| (w[k].0 as usize, w[k].1 as usize))
     }
 
-    fn begin(&self) -> Scores {
-        let letters = self.chain.codes.len();
-        let mut s = Scores { wait: vec![f32::NEG_INFINITY; letters + 1], on: vec![f32::NEG_INFINITY; letters], low: 0, high: 0 };
-        s.wait[0] = 0.;
-        s
+    /// Two of them, for one frame to be worked out from the other.
+    fn begin(&self) -> [Scores; 2] {
+        let nowhere = vec![f32::NEG_INFINITY; self.chain.codes.len() + 1];
+        let none = Scores { wait: nowhere.clone(), on: nowhere, low: 0, high: 0 };
+        let mut first = none.clone();
+        first.wait[0] = 0.;
+        [first, none]
     }
 
-    /// One frame on. Tells `back` how each letter was reached.
-    fn step(&self, t: usize, s: &mut Scores, mut back: impl FnMut(usize, u8)) {
+    /// The frame `t` on from the first scores, which are the new ones then. Tells `back` how each letter was reached.
+    fn step(&self, t: usize, scores: &mut [Scores; 2], back: Option<&mut [u8]>) {
         let codes = &self.chain.codes;
-        let row = &self.sung.letters[t];
+        let mut row = [0.; 32];
+        row[..KINDS].copy_from_slice(&self.sung.letters[t]);
         let (blank, help) = (row[BLANK], self.starts[t]);
-        let before = s.low;
-        while s.high < codes.len() && self.window(s.high).0 <= t {
-            s.high += 1;
+        let passed = blank.max(-OTHER) - blank;
+        let [s, new] = scores;
+        let (mut low, mut high) = (s.low, s.high);
+        while high < codes.len() && self.window(high).0 <= t {
+            high += 1;
         }
-        while s.low < s.high && self.window(s.low).1 <= t {
-            s.low += 1;
+        while low < high && self.window(low).1 <= t {
+            low += 1;
         }
-        // The last letter first, so that each still finds the one before it as it was.
-        for k in (s.low..=s.high).rev() {
-            let last = if k > 0 { s.on[k - 1] } else { f32::NEG_INFINITY };
-            let waited = s.wait[k];
-            let mut how = if last > waited { FELL } else { 0 };
-            if k < s.high {
-                // A syllable only starts once.
-                let help = if codes[k] == SPACE { help } else { 0. };
-                let follows = if k > 0 && codes[k] != codes[k - 1] { last } else { f32::NEG_INFINITY };
-                let enter = waited.max(follows) + help;
-                if enter > s.on[k] {
-                    how |= if waited >= follows { WAITED } else { FOLLOWED };
-                }
-                s.on[k] = s.on[k].max(enter) + row[codes[k] as usize];
+        let n = high - low;
+        let (wait, last, on) = (&s.wait[low..=high], &s.on[low..=high], &s.on[low + 1..=high]);
+        let (starts, again, passes) = (&self.costs.starts[low..high], &self.costs.again[low..high], &self.costs.passes[low..=high]);
+        for (to, ((wait, last), passes)) in new.wait[low..=high].iter_mut().zip(wait.iter().zip(last).zip(passes)) {
+            *to = most(*wait, *last) + blank + passes * passed;
+        }
+        let made = &mut new.on[low + 1..=high];
+        for (to, code) in made.iter_mut().zip(&codes[low..high]) {
+            *to = row[usize::from(*code) % 32];
+        }
+        // Slices of one length, which spares looking for the shortest at every letter.
+        let (made, wait, last, on, starts, again) = (&mut made[..n], &wait[..n], &last[..n], &on[..n], &starts[..n], &again[..n]);
+        for k in 0..n {
+            // A syllable only starts once.
+            made[k] += most(on[k], most(wait[k], last[k] + again[k]) + starts[k] * help);
+        }
+        if let Some(back) = back {
+            let to = &mut back[low..low + n];
+            for k in 0..n {
+                let follows = last[k] + again[k];
+                let enters = most(wait[k], follows) + starts[k] * help > on[k];
+                let how = if wait[k] >= follows { WAITED } else { FOLLOWED };
+                to[k] = if enters { how } else { 0 } | if last[k] > wait[k] { FELL } else { 0 };
             }
-            let quiet = if self.chain.lines[k] { blank.max(-OTHER) } else { blank };
-            s.wait[k] = waited.max(last) + quiet;
-            back(k, how);
+            back[high] = if s.on[high] > s.wait[high] { FELL } else { 0 };
         }
-        // Behind their time.
-        s.wait[before..s.low].fill(f32::NEG_INFINITY);
-        s.on[before..s.low].fill(f32::NEG_INFINITY);
+        // Behind their time, also from the frame before this one.
+        new.wait[new.low..low].fill(f32::NEG_INFINITY);
+        new.on[new.low + 1..=low].fill(f32::NEG_INFINITY);
+        (new.low, new.high) = (low, high);
+        scores.swap(0, 1);
     }
 
     /// How well the chain fits the song at best; not finite when it does not fit in.
     fn total(&self) -> f32 {
         let mut s = self.begin();
-        (0..self.sung.letters.len()).for_each(|t| self.step(t, &mut s, |_, _| {}));
-        end(&s)
+        (0..self.sung.letters.len()).for_each(|t| self.step(t, &mut s, None));
+        s[0].end()
     }
 
     /// How well it fits, with the first frame of every letter and the one behind its last.
@@ -232,23 +280,25 @@ impl Search<'_> {
         let mut kept = Vec::with_capacity(frames / stretch + 1);
         for t in 0..frames {
             if t % stretch == 0 {
-                kept.push(s.clone());
+                kept.push(s[0].clone());
             }
-            self.step(t, &mut s, |_, _| {});
+            self.step(t, &mut s, None);
         }
-        let total = end(&s);
+        let total = s[0].end();
         if !total.is_finite() {
             return None;
         }
-        let mut waits = s.wait[letters] >= s.on[letters - 1];
+        let mut waits = s[0].wait[letters] >= s[0].on[letters];
         let mut k = if waits { letters } else { letters - 1 };
         let mut found = vec![(0, frames as u32); letters];
         let mut back = vec![0u8; stretch * (letters + 1)];
-        for (part, mut s) in kept.into_iter().enumerate().rev() {
+        for (part, first) in kept.into_iter().enumerate().rev() {
             let from = part * stretch;
             let to = (from + stretch).min(frames);
+            let mut s = self.begin();
+            s[0] = first;
             for (t, row) in (from..to).zip(back.chunks_exact_mut(letters + 1)) {
-                self.step(t, &mut s, |k, how| row[k] = how);
+                self.step(t, &mut s, Some(row));
             }
             for t in (from..to).rev() {
                 let how = back[(t - from) * (letters + 1) + k];
@@ -270,10 +320,6 @@ impl Search<'_> {
         }
         Some((total, found))
     }
-}
-
-fn end(s: &Scores) -> f32 {
-    s.wait[s.on.len()].max(s.on[s.on.len() - 1])
 }
 
 /// How much the start of a syllable helps in each frame of letters.
@@ -311,33 +357,54 @@ fn places(chain: &Chain, sung: &Sung, found: &[(u32, u32)]) -> Vec<Place> {
     out
 }
 
-/// `lyrics` with each word where it is `sung`; None when they are not the song's, or when it cannot be told.
+/// Whether [`placed`] can do something for `lyrics`: they have words, in letters it knows, without times.
+pub fn untimed(lyrics: &Lyrics) -> bool {
+    !lyrics.word_timed && Chain::of(lyrics).is_some()
+}
+
+/// `lyrics` with their times on the song's own clock, as [`placed`] takes them; without times that do not fit it.
+pub fn on_time(lyrics: &Lyrics) -> Lyrics {
+    let offset = lyrics.timing.offset_ms();
+    let mut out = Lyrics { synced: lyrics.synced && lyrics.timing != LyricsTiming::DoesNotFit, timing: LyricsTiming::NotChecked, ..lyrics.clone() };
+    for line in &mut out.lines {
+        line.start_ms -= offset;
+        line.end_ms -= offset;
+        // Those of lyrics that are to be placed are guesses.
+        line.words.clear();
+        line.backing_words.clear();
+    }
+    out
+}
+
+/// `lyrics` ([`on_time`]) with each word where it is `sung`; None when they are not the song's, or when it cannot be told.
 pub fn placed(lyrics: &Lyrics, sung: &Sung) -> Option<Lyrics> {
     let chain = Chain::of(lyrics)?;
     let starts = starts(sung);
     let letters = (chain.codes.len() - chain.words.len()) as f32;
-    let free = Search { chain: &chain, sung, starts: &starts }.total();
-    let other = Search { chain: &chain.swapped(), sung, starts: &starts }.total();
+    let anywhere = Search::new(&chain, sung, &starts);
+    // Without times the words are sought anywhere, and with them only when they do not fit there.
+    let mut found = if lyrics.synced { None } else { Some(anywhere.run()?) };
+    let free = found.as_ref().map_or_else(|| anywhere.total(), |f| f.0);
+    let other = Search::new(&chain.swapped(), sung, &starts).total();
     // Neither is finite when there is no room for so many letters.
     if !free.is_finite() || free - other < FITS * letters.sqrt() {
         return None;
     }
-    if lyrics.synced && lyrics.timing != LyricsTiming::DoesNotFit {
+    if lyrics.synced {
         let near = chain.near(lyrics, sung.letters.len());
-        if let Some((total, found)) = (Search { chain: &near, sung, starts: &starts }).run() {
+        if let Some((total, found)) = Search::new(&near, sung, &starts).run() {
             if free - total < NEAR * letters {
                 return Some(put(lyrics, &near, &places(&near, sung, &found)));
             }
         }
+        found = anywhere.run();
     }
-    let (_, found) = Search { chain: &chain, sung, starts: &starts }.run()?;
-    Some(put(lyrics, &chain, &places(&chain, sung, &found)))
+    Some(put(lyrics, &chain, &places(&chain, sung, &found?.1)))
 }
 
 fn put(lyrics: &Lyrics, chain: &Chain, places: &[Place]) -> Lyrics {
     let ms = |frame: u32| (frame as f64 * 1000. / RATE).round() as i64;
     let near = chain.windows.is_some();
-    let offset = lyrics.timing.offset_ms();
     let letters = |words: &[Word]| words.iter().map(|w| w.len - 1).sum::<usize>();
     let heard = |words: &[Word], places: &[Place]| places.iter().map(|p| p.heard).sum::<f32>() / letters(words).max(1) as f32;
     let least = heard(&chain.words, places) - LINE_BELOW;
@@ -355,8 +422,7 @@ fn put(lyrics: &Lyrics, chain: &Chain, places: &[Place]) -> Lyrics {
             lines.push(LyricLine { start_ms, end_ms, words, ..line.clone() });
         } else if near {
             // As its source times it.
-            let moved = |w: &LyricWord| LyricWord { start_ms: w.start_ms - offset, end_ms: w.end_ms - offset, ..w.clone() };
-            lines.push(LyricLine { start_ms: line.start_ms - offset, end_ms: line.end_ms - offset, words: line.words.iter().map(moved).collect(), ..line.clone() });
+            lines.push(line.clone());
         }
     }
     lines.sort_by_key(|l| l.start_ms);
@@ -365,8 +431,6 @@ fn put(lyrics: &Lyrics, chain: &Chain, places: &[Place]) -> Lyrics {
 
 #[cfg(test)]
 mod tests {
-    use nori_player::automix::sung::KINDS;
-
     use super::*;
 
     /// A song of `seconds` in which these words are sung from these seconds on, a letter every 0.06 s, as a good network hears it.
@@ -448,7 +512,7 @@ mod tests {
         assert!(off(&placed(&lyrics, &song).unwrap(), &VERSES[3..]) <= 12);
         lyrics = timed(&VERSES, 1.4);
         lyrics.timing = LyricsTiming::Automatic { ms: 1300 };
-        let found = placed(&lyrics, &song).unwrap();
+        let found = placed(&on_time(&lyrics), &song).unwrap();
         assert!(off(&found, &VERSES) <= 12, "as far off as the check against the voice says");
         assert_eq!(found.timing.offset_ms(), 0);
     }
@@ -477,9 +541,11 @@ mod tests {
         let song = heard(50., &VERSES);
         assert_eq!(placed(&plain(&["夜空に咲いた花のように", "君と見たあの夏の日を", "忘れないでいつまでも"]), &song), None);
         // One such line between others keeps the time its source gives it, with nothing claimed about its words.
-        let mut lines = VERSES.to_vec();
+        let mut lines = VERSES;
         lines[3].1 = "아침이 나를 찾아왔을 때";
-        let found = placed(&timed(&lines, 0.), &song).unwrap();
+        let guessed = crate::lyrics::from_lrc(&lines.map(|(at, text)| format!("[00:{at:05.2}]{text}")).join("\n"));
+        assert_eq!(guessed.lines[3].words.len(), 4);
+        let found = placed(&on_time(&guessed), &song).unwrap();
         assert_eq!((found.lines[3].start_ms, found.lines[3].words.len()), (30_000, 0));
         assert!((found.lines[4].words[0].start_ms - 34_000).abs() <= 12);
     }

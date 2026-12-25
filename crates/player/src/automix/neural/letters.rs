@@ -1,6 +1,6 @@
 //! Which letters are sung at every moment of a song, for lyrics to find the time of each word. Nori's own small network
-//! reads a spectrum of 80 bands, 86 frames a second. Eight blocks listen along time and mix the channels, and six wide
-//! ones between them see every eighth frame and so what is sung ten seconds around it.
+//! reads a spectrum of 64 bands, 43 frames a second, and says two letters for each. Eight blocks listen along time and mix
+//! the channels, and six wide ones between them see four frames as one and so what is sung ten seconds around them.
 //!
 //! A song is fed as it is decoded. About a hundred seconds at a time are read, so a long one takes no more memory.
 
@@ -11,10 +11,10 @@ use rustfft::{Fft, FftPlanner};
 use wide::f32x8;
 
 use super::network::{Linear, Weights};
-use crate::automix::mel::Bank;
-use crate::automix::sung::{Sung, EVENTS, KINDS, RATE};
+use crate::automix::mel::{Bank, GAIN, MELS, SPAN};
+use crate::automix::sung::{Sung, EVENTS, KINDS};
 
-const BANDS: usize = 80;
+const BANDS: usize = MELS / 2;
 /// Frames read at once, and those at each edge that are read again with what is beyond it.
 const PIECE: usize = 4096;
 const EDGE: usize = 256;
@@ -56,9 +56,9 @@ impl Block {
         Self { along: w.floats(KERNEL * width), shift: w.floats(width), up: Linear::load(w, width, 2 * width), down: Linear::load(w, 2 * width, width), dilation }
     }
 
-    fn apply(&self, x: &mut Vec<f32>) {
+    fn apply(&self, x: &mut [f32]) {
         let width = self.shift.len();
-        let (rows, before) = (x.len() / width, x.clone());
+        let (rows, before) = (x.len() / width, x.to_vec());
         let (up, down) = (self.up.weights.unpack(), self.down.weights.unpack());
         for (part, out) in x.chunks_mut(ROWS * width).enumerate() {
             let mut heard: Vec<f32> = self.shift.iter().copied().cycle().take(out.len()).collect();
@@ -87,19 +87,18 @@ fn relu(x: &mut [f32]) {
     x.iter_mut().for_each(|v| *v = v.max(0.));
 }
 
-/// A convolution over `[frame][band][channel]`, three frames and four bands wide, over every second band and one of `every`
-/// frames.
-fn convolve(kernel: &Linear, x: &[f32], bands: usize, every: usize) -> Vec<f32> {
+/// A convolution over `[frame][band][channel]`, three frames and four bands wide, over every second band.
+fn convolve(kernel: &Linear, x: &[f32], bands: usize) -> Vec<f32> {
     let channels = kernel.weights.inputs() / 12;
     let (row, frames) = (bands * channels, x.len() / (bands * channels));
     let weights = kernel.weights.unpack();
-    let mut out = Vec::with_capacity(frames / every * bands / 2 * kernel.bias.len());
-    let centres: Vec<usize> = (0..frames / every).map(|t| t * every).collect();
+    let mut out = Vec::with_capacity(frames * bands / 2 * kernel.bias.len());
     let mut patches = Vec::new();
-    for centres in centres.chunks(ROWS) {
+    for first in (0..frames).step_by(ROWS) {
+        let last = (first + ROWS).min(frames);
         patches.clear();
-        patches.resize(centres.len() * bands / 2 * 12 * channels, 0.);
-        for (patch, (t, band)) in patches.chunks_exact_mut(12 * channels).zip(centres.iter().flat_map(|&t| (0..bands / 2).map(move |b| (t, 2 * b)))) {
+        patches.resize((last - first) * bands / 2 * 12 * channels, 0.);
+        for (patch, (t, band)) in patches.chunks_exact_mut(12 * channels).zip((first..last).flat_map(|t| (0..bands / 2).map(move |b| (t, 2 * b)))) {
             for (k, to) in patch.chunks_exact_mut(4 * channels).enumerate() {
                 let Some(from) = (t + k).checked_sub(1).filter(|&t| t < frames) else { continue };
                 // From one band before to two after, as far as there are any.
@@ -117,6 +116,10 @@ fn convolve(kernel: &Linear, x: &[f32], bands: usize, every: usize) -> Vec<f32> 
 }
 
 impl LetterModel {
+    pub fn bundled() -> Self {
+        Self::load(&nori_beat_model::LETTERS)
+    }
+
     pub fn load(bytes: &'static [u8]) -> Self {
         let mut w = Weights(bytes);
         let stem = [Linear::load(&mut w, 12, 8), Linear::load(&mut w, 12 * 8, 16), Linear::load(&mut w, 12 * 16, 16)];
@@ -132,12 +135,12 @@ impl LetterModel {
         model
     }
 
-    /// For an even number of frames: how likely each letter is, as logarithms, and logits for someone singing and for a
-    /// syllable that starts, one for two frames.
+    /// How likely each letter is, as logarithms and twice for each frame, and logits for someone singing and for a syllable
+    /// that starts.
     fn run(&self, x: &[[f32; BANDS]]) -> (Vec<[f32; KINDS]>, Vec<[f32; 2]>) {
-        let mut h = convolve(&self.stem[0], x.as_flattened(), BANDS, 1);
-        h = convolve(&self.stem[1], &h, BANDS / 2, 2);
-        h = convolve(&self.stem[2], &h, BANDS / 4, 1);
+        let mut h = convolve(&self.stem[0], x.as_flattened(), BANDS);
+        h = convolve(&self.stem[1], &h, BANDS / 2);
+        h = convolve(&self.stem[2], &h, BANDS / 4);
         h = self.mix.apply(&h);
         for (k, block) in self.blocks.iter().enumerate() {
             if k == self.blocks.len() / 2 {
@@ -147,17 +150,17 @@ impl LetterModel {
                 h.truncate(frames);
                 self.slow.iter().for_each(|block| block.apply(&mut low));
                 relu(&mut low);
-                for (rows, more) in h.chunks_mut(SLOW * WIDTH).zip(self.more.apply(&low).chunks_exact(WIDTH)) {
-                    rows.chunks_exact_mut(WIDTH).for_each(|row| super::network::add(row, more));
+                for (rows, more) in h.chunks_mut(SLOW * WIDTH).zip(self.more.apply(&low).as_chunks::<WIDTH>().0) {
+                    rows.as_chunks_mut::<WIDTH>().0.iter_mut().for_each(|row| super::network::add(row, more));
                 }
             }
             block.apply(&mut h);
         }
-        for row in h.chunks_exact_mut(WIDTH) {
+        for row in h.as_chunks_mut::<WIDTH>().0 {
             row.iter_mut().zip(self.gain.iter().zip(&self.shift)).for_each(|(v, (gain, shift))| *v = (*v * gain + shift).max(0.));
         }
-        let (mut letters, mut events) = (Vec::with_capacity(x.len()), Vec::with_capacity(x.len() / 2));
-        for row in self.heads.apply(&h).chunks_exact(2 * KINDS + 2) {
+        let (mut letters, mut events) = (Vec::with_capacity(2 * x.len()), Vec::with_capacity(x.len()));
+        for row in self.heads.apply(&h).as_chunks::<{ 2 * KINDS + 2 }>().0 {
             for some in row.as_chunks::<KINDS>().0 {
                 let top = some.iter().copied().fold(f32::MIN, f32::max);
                 let total = top + some.iter().map(|v| (v - top).exp()).sum::<f32>().ln();
@@ -188,34 +191,33 @@ impl LetterListener {
     /// The next interleaved samples.
     pub fn feed(&mut self, samples: &[f32]) {
         self.spectrum.feed(samples, &mut self.frames);
-        while self.frames.len() >= self.answered + 2 * (PIECE + EDGE) {
+        while self.frames.len() >= self.answered + PIECE + EDGE {
             self.read(PIECE);
         }
     }
 
-    /// Answers `count` pairs of frames.
+    /// Answers `count` frames.
     fn read(&mut self, count: usize) {
-        let to = (self.answered + 2 * (count + EDGE)).min(self.frames.len() / 2 * 2);
-        let (letters, events) = self.model.run(&self.frames[..to]);
-        let from = self.answered;
-        self.sung.letters.extend(&letters[from..from + 2 * count]);
-        self.sung.events.extend(&events[from / 2..from / 2 + count]);
-        let gone = (from + 2 * count).saturating_sub(2 * EDGE);
+        let (from, to) = (self.answered, self.answered + count);
+        let (letters, events) = self.model.run(&self.frames[..(to + EDGE).min(self.frames.len())]);
+        self.sung.letters.extend(&letters[2 * from..2 * to]);
+        self.sung.events.extend(&events[from..to]);
+        let gone = to.saturating_sub(EDGE);
         self.frames.drain(..gone);
-        self.answered = from + 2 * count - gone;
+        self.answered = to - gone;
     }
 
     /// After the last samples.
     pub fn finish(mut self) -> Sung {
         self.spectrum.finish(&mut self.frames);
-        while let left @ 1.. = self.frames.len().saturating_sub(self.answered) / 2 {
+        while let left @ 1.. = self.frames.len() - self.answered {
             self.read(left.min(PIECE));
         }
         self.sung
     }
 }
 
-/// Bands of a hearing that is the same at every rate: 32 ms at a time, [`RATE`] times a second.
+/// The bands of [`super::LogMel`], two as one, [`EVENTS`] times a second at every rate.
 struct Spectrum {
     rate: f64,
     channels: usize,
@@ -227,35 +229,34 @@ struct Spectrum {
     fft: Arc<dyn Fft<f32>>,
     size: usize,
     window: Vec<f32>,
-    bank: Bank<BANDS>,
+    bank: Bank<MELS>,
     work: Vec<Complex32>,
     scratch: Vec<Complex32>,
     magnitude: Vec<f32>,
 }
 
-/// The network learned from recordings at this rate, in frames of 186 samples, which it took for 1 / [`RATE`] of a second.
-const LEARNED: f64 = 16000.;
-const STRETCH: f64 = 186. * RATE / LEARNED;
+/// Samples of a frame where the network learned, and their rate.
+const LEARNED: (f64, f64) = (1024., 22050.);
 
 impl Spectrum {
     fn new(rate: u32, channels: usize) -> Self {
         let rate = f64::from(rate);
-        let long = (512. / LEARNED / STRETCH * rate / 2.).round() as usize * 2;
-        // Bins as wide as then, or nearly, at a size the transform is fast for.
-        let size = ((rate / LEARNED * 1024. / 64.).round() as usize * 64).max(long);
+        let long = (LEARNED.0 / LEARNED.1 * rate / 2.).round() as usize * 2;
+        // A size the transform is fast for.
+        let size = long.next_multiple_of(64);
         let fft = FftPlanner::new().plan_fft_forward(size);
         let window: Vec<f32> = (0..long).map(|i| (0.5 - 0.5 * (2. * std::f64::consts::PI * i as f64 / long as f64).cos()) as f32).collect();
         let bins = size / 2 + 1;
-        let wide = rate / size as f64 / (LEARNED / 1024.);
-        let gain = 60. * 256. / window.iter().sum::<f32>() * wide as f32;
-        let bank = Bank::new(rate * STRETCH.recip(), size, bins, (60., 7800.), gain);
+        let wide = rate / size as f64 / (LEARNED.1 / LEARNED.0);
+        let gain = f64::from(GAIN) / LEARNED.0.sqrt() * LEARNED.0 / long as f64 * wide;
+        let bank = Bank::new(rate, size, bins, SPAN, gain as f32);
         let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
         Self { rate, channels: channels.max(1), kept: vec![0.; long / 2], first: 0, made: 0, fft, size, window, bank, work: vec![Complex32::default(); size], scratch, magnitude: vec![0.; bins] }
     }
 
     /// The first sample of a frame's window. Half a window of silence comes before the song.
     fn start(&self, frame: usize) -> usize {
-        (frame as f64 * self.rate / RATE).round() as usize
+        (frame as f64 * self.rate / EVENTS).round() as usize
     }
 
     fn feed(&mut self, samples: &[f32], out: &mut Vec<[f32; BANDS]>) {
@@ -279,7 +280,8 @@ impl Spectrum {
                 let (x, y) = (self.work[k], self.work[(self.size - k) % self.size].conj());
                 *to = 0.5 * if second { x - y } else { x + y }.norm();
             }
-            out.push(self.bank.log_mel(&self.magnitude));
+            let fine = self.bank.energies(&self.magnitude);
+            out.push(std::array::from_fn(|b| (1. + (fine[2 * b] + fine[2 * b + 1]) / 2.).ln()));
         }
         self.made += 2;
         let gone = self.start(self.made).min(self.first + self.kept.len()) - self.first;
@@ -293,11 +295,12 @@ impl Spectrum {
     /// The frames up to the end, with silence behind it.
     fn finish(&mut self, out: &mut Vec<[f32; BANDS]>) {
         let seconds = (self.first + self.kept.len() - self.window.len() / 2) as f64 / self.rate;
-        let frames = (seconds * EVENTS) as usize * 2;
+        let frames = (seconds * EVENTS) as usize;
         self.kept.resize(self.start(frames + 1) + self.window.len() - self.first, 0.);
         while self.made < frames {
             self.two(out);
         }
+        out.truncate(out.len() - (self.made - frames));
     }
 }
 

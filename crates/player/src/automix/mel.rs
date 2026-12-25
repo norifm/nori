@@ -49,12 +49,16 @@ impl<const BANDS: usize> Bank<BANDS> {
         Self { filters, gain }
     }
 
-    pub(super) fn log_mel(&self, magnitude: &[f32]) -> [f32; BANDS] {
+    /// Each band before the logarithm.
+    pub(super) fn energies(&self, magnitude: &[f32]) -> [f32; BANDS] {
         let mut row = [0.; BANDS];
         for (r, (first, weights)) in row.iter_mut().zip(&self.filters) {
-            let energy: f32 = weights.iter().zip(&magnitude[*first..]).map(|(a, b)| a * b).sum();
-            *r = (1.0 + self.gain * energy).ln();
+            *r = self.gain * weights.iter().zip(&magnitude[*first..]).map(|(a, b)| a * b).sum::<f32>();
         }
         row
+    }
+
+    pub(super) fn log_mel(&self, magnitude: &[f32]) -> [f32; BANDS] {
+        self.energies(magnitude).map(|energy| (1.0 + energy).ln())
     }
 }
