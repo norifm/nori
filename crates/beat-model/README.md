@@ -66,7 +66,7 @@ The file and the shape, size and share taken out in the runner belong together. 
 `solo.input.f32` and `solo.output.f32` of 18 seconds of a song in a folder and compare:
 
 ```sh
-SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute --lib \
+NORI_SOLO=<folder> cargo test --release -j4 -p nori-player --features voice-mute --lib \
   automix::solo::tests::files -- --ignored --nocapture
 ```
 

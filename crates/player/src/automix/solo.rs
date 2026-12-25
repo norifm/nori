@@ -837,14 +837,14 @@ mod tests {
         }
     }
 
-    /// With folders of the exporter's files: `SOLO="<folder> <folder>" cargo test … solo::tests::files -- --ignored --nocapture`.
+    /// With folders of the exporter's files: `NORI_SOLO="<folder> <folder>" cargo test … solo::tests::files -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs the exporter's test files"]
     fn files() {
         let begun = std::time::Instant::now();
         let quick = Network::shared().unwrap();
         println!("ready after {:?}", begun.elapsed());
-        for folder in std::env::var("SOLO").unwrap().split(' ') {
+        for folder in std::env::var("NORI_SOLO").unwrap().split(' ') {
             let read = |name: &str| -> Vec<f32> {
                 let bytes = std::fs::read(std::path::Path::new(folder).join(name)).unwrap();
                 bytes.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect()
