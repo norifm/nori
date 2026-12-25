@@ -1140,6 +1140,66 @@ pub(crate) mod tests {
         assert_eq!(nori_transfers::kept::kept(&mut c.core.db.lock()).unwrap(), ["p1"]);
     }
 
+    /// Keeping up a playlist edited here reads it once: its open page and the "Add to playlist" picker
+    /// show that answer. One that fails, or holds no playlist, lets no download go.
+    #[test]
+    fn a_kept_playlist_edited_here_is_read_once_and_loses_nothing_to_a_bad_answer() {
+        use crate::sources::{PlaylistChange, PlaylistChanged};
+        use crate::transport::FailureKind;
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let listed = r#"{"id":"p1","name":"p1","owner":"u","readonly":false,"changed":"2026-12-01T00:00:00Z"}"#;
+        wire.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{listed}]}}}}}}"#));
+        wire.route("updatePlaylist", crate::client::tests::OK);
+        // `changed` stays: only the read after the edit makes the kept page right.
+        let holds = |ids: &[&str]| {
+            let entry: Vec<String> = ids.iter().map(|s| format!(r#"{{"id":"{s}","title":"{s}","isDir":false}}"#)).collect();
+            wire.unroute("id=p1");
+            wire.route("id=p1", &format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{}"entry":[{}]}}}}}}"#, listed.replace('}', ","), entry.join(",")));
+        };
+        let page = Read::PlaylistById { id: "p1".into() };
+        let shown = || {
+            let mut last = Vec::new();
+            block(c.read_each(page.clone(), |p| last = p.songs().into_iter().map(|s| s.id).collect())).unwrap();
+            last
+        };
+        let read = || wire.asked().iter().filter(|u| u.contains("getPlaylist?") || u.contains("getPlaylist.view?")).count();
+        holds(&["one", "two"]);
+        assert_eq!(shown(), ["one", "two"]);
+        let songs = ["one", "two"].map(|id| Song { id: id.into(), title: id.into(), ..Default::default() });
+        c.core.download_playlist("p1".into(), songs.to_vec()).unwrap();
+
+        let playlist = crate::Playlist { id: "p1".into(), name: "p1".into(), owner: Some("u".into()), ..Default::default() };
+        let before = read();
+        assert_eq!(before, 1);
+        holds(&["one", "two", "three"]);
+        let add = PlaylistChange::Add { songs: vec![Song::only_id("three".into())] };
+        let PlaylistChanged::Done { kept } = block(c.clone().playlist_change(playlist, add)).unwrap() else { panic!("refused") };
+        assert_eq!((kept.queued.fresh, kept.gone), (vec![ItemKey::own("three")], vec![]));
+        assert_eq!(shown(), ["one", "two", "three"]);
+        let choices = block(c.clone().playlist_choices(vec![Song::only_id("three".into())])).unwrap();
+        assert_eq!(choices.iter().map(|p| p.holds).collect::<Vec<_>>(), [1], "the picker knows it is there");
+        assert_eq!(read() - before, 1, "for the downloads, the page and the picker");
+
+        let written = Write::AddToPlaylist { id: "p1".into(), song_ids: vec!["four".into()] };
+        for bad in [r#"{"subsonic-response":{"status":"ok"}}"#, r#"{"subsonic-response":{"status":"ok","playlist":{}}}"#, r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"gone"}}}"#] {
+            wire.unroute("id=p1");
+            wire.answer(bad);
+            assert!(block(c.kept_playlist_written(written.clone())).is_err(), "{bad}");
+        }
+        holds(&["one"]);
+        assert_eq!(shown(), ["one"], "a fresh copy stands by");
+        wire.unroute("id=p1");
+        wire.fail(FailureKind::Connect);
+        assert!(block(c.kept_playlist_written(written)).is_err(), "never from the copy");
+        let held: i64 = c.core.db.lock().query_row("SELECT count(*) FROM kept_songs WHERE playlist='p1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(held, 3);
+
+        // A source that has nothing for the playlist says nothing of its songs.
+        let c = crate::providers::fake::source(String::new(), "fake");
+        c.core.download_playlist("f-gone".into(), songs.to_vec()).unwrap();
+        assert!(block(c.kept_playlist_written(Write::RemoveFromPlaylist { id: "f-gone".into(), index: 0 })).is_err());
+    }
+
     /// The seal the core answers for the song each time its marks move; None where the marks were not
     /// free to read then.
     struct Marks(parking_lot::Mutex<Vec<Option<bool>>>, Arc<crate::Core>);
