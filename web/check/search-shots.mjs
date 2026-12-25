@@ -37,7 +37,7 @@ async function search(q) {
   }
   const field = (await page.$$("input[type=search]"))[at];
   const preview = await field.evaluate((el) => el.getAttribute("role") === "combobox");
-  await field.click({ clickCount: 3 });
+  await field.click({ count: 3 });
   await page.keyboard.press("Backspace");
   await page.keyboard.type(q, { delay: 40 });
   if (preview) {

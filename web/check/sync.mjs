@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import puppeteer from "puppeteer-core";
+import { chrome } from "./chrome.mjs";
 
 const [url, cli, server, shots] = process.argv.slice(2);
 if (!url || !cli || !server) {
@@ -73,7 +74,7 @@ class Terminal {
 }
 
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  executablePath: chrome(),
   headless: "new",
   args: ["--mute-audio", "--disable-background-timer-throttling", "--disable-renderer-backgrounding"],
 });
@@ -236,7 +237,7 @@ try {
   await laptop.ask(`server ${server}`);
   const code = (await laptop.ask("code")).match(/^pairing Code (\S+) (\S+)$/) ?? (await laptop.until("pairing", /^pairing Code (\S+) (\S+)$/));
   check(!!code, "the new terminal shows a code and a short code");
-  await page.click("#pair-link", { clickCount: 3 });
+  await page.click("#pair-link", { count: 3 });
   await page.type("#pair-link", code[2].toLowerCase().replace(/-/g, " "));
   await shot("pair-typed-night");
   await page.click("#pair-take");
@@ -261,7 +262,7 @@ try {
   const typeAddress = async (to) => {
     await page.evaluate((id) => (location.hash = `#/settings/Servers/${encodeURIComponent(id)}`), id);
     await until(() => document.querySelector('[data-field="url"]')?.value);
-    await page.click('[data-field="url"]', { clickCount: 3 });
+    await page.click('[data-field="url"]', { count: 3 });
     await page.type('[data-field="url"]', to);
     await page.click("#profile-save");
   };
@@ -398,7 +399,7 @@ try {
     const there = (f, arg, timeout = 30000) => fresh.waitForFunction(f, { timeout, polling: 250 }, arg).then(() => true, () => false);
     const keep = async (name) => shots && (await fresh.screenshot({ path: join(shots, `${name}.png`) }));
     const type = async (field, text) => {
-      await fresh.click(field, { clickCount: 3 });
+      await fresh.click(field, { count: 3 });
       await fresh.type(field, text);
       await fresh.keyboard.press("Enter");
     };
