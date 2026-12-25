@@ -1,11 +1,11 @@
-//! Binary live messages between peers that advertised support in their proofs.
-//! The relay, legacy devices and the stored copy need no knowledge of this codec.
+//! The binary live messages between devices that know each other. What introduces them, and the stored copy,
+//! are JSON.
 
 use std::io::Cursor;
 
 use serde::Deserialize;
 
-use super::{Live, Member, Peer, Said, Session, To, PARTS_MOST};
+use super::{Live, Member, Peer, Said, Session, PARTS_MOST};
 
 /// Distinct from a JSON object. The first byte also identifies this layout.
 pub(super) const TAG: u8 = 0xd2;
@@ -14,18 +14,6 @@ const DEFLATED: u8 = 2;
 const MAX_INFLATED: usize = 1 << 20;
 
 impl Session {
-    pub(super) fn compact(&self, to: To, said: &Said, live: &Live) -> Option<Vec<u8>> {
-        // Proofs must be understood before either side knows the other's capabilities.
-        if matches!(said, Said::Challenge { .. } | Said::Proof { .. } | Said::Hello { .. }) {
-            return None;
-        }
-        let all = |can: fn(&super::Card) -> bool| match to {
-            To::Member(m) => self.members.get(&m).is_some_and(can),
-            To::Everyone => !self.members.is_empty() && self.members.values().all(can),
-        };
-        all(|c| c.compact).then(|| encode(said, live, all(|c| c.deflate))).flatten()
-    }
-
     pub(super) fn unpack(&self, from: Member, bytes: &[u8]) -> Option<(Live, Said)> {
         let (live, flags, body) = header(bytes)?;
         // Reject replays and misdirected frames before inflating or parsing any fields.
@@ -34,7 +22,7 @@ impl Session {
             return None;
         }
         let said = decode(flags, body)?;
-        if matches!(said, Said::Challenge { .. } | Said::Proof { .. } | Said::Hello { .. }) {
+        if said.introduces() {
             return None;
         }
         Some((live, said))
@@ -59,14 +47,13 @@ fn playback(said: &Said) -> bool {
     }
 }
 
-/// `states`: every receiver inflates [`playback`] messages too.
-pub(super) fn encode(said: &Said, live: &Live, states: bool) -> Option<Vec<u8>> {
+pub(super) fn encode(said: &Said, live: &Live) -> Option<Vec<u8>> {
     let mut body = rmp_serde::to_vec_named(said).ok()?;
     let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
     // Never mix profile credentials, keys or tokens into the compression context.
     // A shelf of a dozen short titles fits below 512 bytes once empty tags are gone.
     let library = body.len() >= 256 && catalog(said);
-    if body.len() <= MAX_INFLATED && (library || (body.len() >= 512 && states && playback(said))) {
+    if body.len() <= MAX_INFLATED && (library || (body.len() >= 512 && playback(said))) {
         let mut compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
         // Above 32 KiB a minute's 4 MiB allowance fits fewer than 128 pages.
         // Try harder only on those catalog messages. Short and repetitive
@@ -123,7 +110,7 @@ mod tests {
     #[test]
     fn rejects_truncated_headers_trailing_data_and_oversized_inflation() {
         let live = Live { sender: [1; 16], target: Some([2; 16]), sequence: 17 };
-        let mut frame = encode(&Said::Bye, &live, true).unwrap();
+        let mut frame = encode(&Said::Bye, &live).unwrap();
         for end in 0..frame.len() {
             assert!(header(&frame[..end]).and_then(|(_, flags, bytes)| decode(flags, bytes)).is_none());
         }
@@ -137,10 +124,10 @@ mod tests {
         assert!(decode(DEFLATED, &compressed).is_none());
     }
 
-    /// A playback state is compressed only for devices that said they inflate it, and never with a jam's
-    /// share addresses in it; anything else compressed is refused.
+    /// A playback state is compressed, but never with a jam's share addresses in it; anything else compressed
+    /// is refused.
     #[test]
-    fn compresses_a_playback_state_only_for_who_inflates_it_and_never_a_jam() {
+    fn compresses_a_playback_state_and_never_a_jam() {
         let live = Live { sender: [1; 16], target: None, sequence: 3 };
         let entries: Vec<_> = (0..50).map(|n| serde_json::json!({"id": format!("tr-{n}"), "title": "a song", "album": "an album"})).collect();
         let here = |jam: serde_json::Value| Said::Remote {
@@ -150,13 +137,12 @@ mod tests {
         };
         let deflated = |frame: &[u8]| header(frame).unwrap().1 & DEFLATED != 0;
         let state = here(serde_json::Value::Null);
-        let frame = encode(&state, &live, true).unwrap();
+        let frame = encode(&state, &live).unwrap();
         assert!(deflated(&frame));
         let (_, flags, body) = header(&frame).unwrap();
         assert_eq!(decode(flags, body), Some(state.clone()));
-        assert!(!deflated(&encode(&state, &live, false).unwrap()), "an older device gets it whole");
         let jam = here(serde_json::json!({"music": {"shared": [{"index": 0, "state": {"t": "ready", "url": "https://music.example/share/secret"}}]}}));
-        assert!(!deflated(&encode(&jam, &live, true).unwrap()), "a jam's share addresses stay out");
+        assert!(!deflated(&encode(&jam, &live).unwrap()), "a jam's share addresses stay out");
         let other = Said::Remote { playing: None, profile: "p".into(), message: serde_json::json!({"t": "event", "body": {"t": "command"}}) };
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&rmp_serde::to_vec_named(&other).unwrap(), 1);
         assert!(decode(DEFLATED, &compressed).is_none());

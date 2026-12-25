@@ -5991,7 +5991,7 @@ impl Intruder {
     fn read(&self) -> String {
         let words: Vec<(serde_json::Value, Vec<u8>)> = self.heard().iter().filter_map(|(_, p)| said_and_tail(&self.seal.open(p)?.0)).collect();
         let keys: Vec<nori_sync::JamEpoch> = words.iter().filter_map(|(v, _)| nori_sync::JamEpoch::from_text(v.get("key")?.as_str()?)).collect();
-        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let opened = words.iter().filter(|(v, _)| v["t"] == "members").flat_map(|(_, state)| keys.iter().filter_map(|k| k.open(state))).filter_map(|b| nori_sync::unpack_state::<serde_json::Value>(&b)).map(|v| v.to_string());
         words.iter().map(|(v, _)| v.to_string()).chain(opened).collect::<Vec<_>>().join("\n")
     }
 

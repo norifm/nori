@@ -332,7 +332,7 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
         key.seal(Sealed::Message, &serde_json::to_vec(&env).unwrap())
     };
-    let older = Card { compact: false, deflate: false, plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
+    let older = Card { plays_on_broadcast: false, contacts: Default::default(), public: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
     let hello = key.seal(Sealed::Message, &serde_json::to_vec(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
@@ -826,7 +826,7 @@ fn removal_honors_an_opt_out_that_reached_the_relay_first() {
 }
 
 #[test]
-fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
+fn live_messages_are_binary_and_preserve_future_profile_fields() {
     let (mut phone, mut desk) = two(&Hub::new(NOW));
     let s = phone.session();
     let mut changes = s.kept.book.state();
@@ -838,7 +838,7 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
     for (name, said) in [("profile", profile), ("pause", command)] {
         let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
         let plain = s.plain(&said, Some(live()));
-        let packed = s.compact(To::Everyone, &said, &live()).unwrap();
+        let packed = compact::encode(&said, &live()).unwrap();
         let size = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
         println!("{name} sealed bytes, JSON {} binary {}", size(&plain), size(&packed));
         assert!(size(&packed) < size(&plain));
@@ -847,20 +847,18 @@ fn live_encoding_is_negotiated_per_peer_and_preserves_future_profile_fields() {
         let bytes = s.key().open(Sealed::Message, &payload).unwrap();
         assert_eq!(desk.session().unpack(from, &bytes).unwrap().1, said);
     }
-    phone.act(|s, _| {
-        let (&member, card) = s.members.first_key_value().unwrap();
-        let mut legacy = serde_json::to_value(card).unwrap();
-        legacy.as_object_mut().unwrap().remove("compact");
-        s.members.insert(member, serde_json::from_value(legacy).unwrap());
-    });
-    phone.edit(NOW + 1, |list| list[0].name = "Legacy".into());
-    let messages = desk.link.heard();
-    let [Heard::Message { payload, .. }] = &messages[..] else { panic!("one edit") };
-    assert_eq!(desk.session().key().open(Sealed::Message, payload).unwrap()[0], b'{');
-    for message in messages {
-        let out = desk.session.as_mut().unwrap().heard(&desk.link, message, &desk.servers, &desk.here, NOW + 1);
-        assert_eq!(out.servers.unwrap()[0].name, "Legacy");
-    }
+    // The same edit as JSON, authentic in every other way, is not read.
+    phone.edit(NOW + 1, |list| list[0].name = "Edited".into());
+    let [Heard::Message { from, payload, .. }]: [Heard; 1] = desk.link.heard().try_into().expect("one edit") else { panic!("no edit") };
+    let key = phone.session().key().clone();
+    let (live, said) = desk.session().unpack(from, &key.open(Sealed::Message, &payload).unwrap()).unwrap();
+    let json = key.seal(Sealed::Message, &phone.session().plain(&said, Some(live)));
+    let names = |desk: &mut Device, payload| {
+        let out = desk.session.as_mut().unwrap().heard(&desk.link, Heard::Message { room: phone.session().room(), from, alone: true, payload }, &desk.servers, &desk.here, NOW + 1);
+        out.servers.map(|s| s[0].name.clone())
+    };
+    assert_eq!(names(&mut desk, json), None);
+    assert_eq!(names(&mut desk, payload), Some("Edited".into()));
 }
 
 /// What two devices that already agree say when one of them comes back to the server (a network change, a
