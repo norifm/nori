@@ -7,6 +7,7 @@
   import { ask, playerUp } from "../rpc";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
+  import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { copyLink } from "./copyLink";
@@ -56,6 +57,21 @@
       invite?.select();
       ui.say(W.copyLinkFailed);
     }
+  }
+  // Joining a jam one of my other devices hosts, by its invite, from its row.
+  let joining = $state("");
+  async function join(link: string) {
+    if (joining) return;
+    joining = link;
+    said = "";
+    try {
+      const r = await remote.join(link, "");
+      if (r === "joined") ui.show("queue");
+      else said = r === "own" ? W.jamOwn : W.jamEnded;
+    } catch (e) {
+      said = W.jamFailed(e, true);
+    }
+    joining = "";
   }
   /** One square per dark module, as one path. */
   const path = (q: { size: number; dark: string }) => {
@@ -155,7 +171,11 @@
     {:else if j.start !== "Unavailable"}
       <PanelRow icon="community" title={W.jamStart} id="jam-start" onclick={() => (starting = true)} />
     {/if}
-    {#if !starting}<PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />{/if}
+    {#if !starting}<PanelRow icon="user-plus" title={W.jamJoin} id="jam-join-open" onclick={() => (ui.joining = true)} />
+      {#each sync.view?.jams ?? [] as x (x.link)}
+        <PanelRow icon="antenna-signal" title={W.jamOf(x.host)} sub={joining === x.link ? W.joining : ""} disabled={!!joining} data-jam={x.link} onclick={() => void join(x.link)} />
+      {/each}
+    {/if}
   {/if}
   {#if said}<p class="sub">{said}</p>{/if}
 </div>

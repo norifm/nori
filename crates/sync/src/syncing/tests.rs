@@ -958,22 +958,22 @@ fn a_phone_playing_with_the_screen_off_or_paused_arms_no_timer_of_its_own() {
 #[test]
 fn what_sync_brings_keeps_the_profile_in_use_unless_it_went() {
     let prefs = |active: &str| StoredPrefs { servers: vec![navidrome("a", "https://a.example"), navidrome("b", "https://b.example")], active_server_id: active.into(), ..StoredPrefs::default() };
-    let (after, told) = synced(&prefs("b"), vec![navidrome("a", "https://a.example")]);
+    let (after, told) = synced(&prefs("b"), vec![navidrome("a", "https://a.example")], &[]);
     assert_eq!((after.active_server_id.as_str(), told), ("a", ProfilesSynced { removed: vec!["b".into()], active: ActiveProfile::Switched }));
-    let (after, told) = synced(&prefs("a"), vec![navidrome("a", "https://a2.example"), navidrome("b", "https://b.example")]);
+    let (after, told) = synced(&prefs("a"), vec![navidrome("a", "https://a2.example"), navidrome("b", "https://b.example")], &[]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("a", ActiveProfile::Edited));
-    let (_, told) = synced(&prefs("a"), vec![navidrome("a", "https://a.example")]);
+    let (_, told) = synced(&prefs("a"), vec![navidrome("a", "https://a.example")], &[]);
     assert_eq!(told, ProfilesSynced { removed: vec!["b".into()], active: ActiveProfile::Same });
-    let (after, told) = synced(&prefs("a"), vec![]);
+    let (after, told) = synced(&prefs("a"), vec![], &[]);
     assert_eq!((after.active_server_id.as_str(), told.active), ("", ActiveProfile::Switched), "none left");
 
     let mut group = prefs("g");
     group.servers.push(SavedServer { id: "g".into(), kind: nori_settings::settings::ServerKind::Group, members: vec!["a".into()], ..Default::default() });
     let mut servers = group.servers.clone();
     servers[1].password = "unrelated".into();
-    assert_eq!(synced(&group, servers.clone()).1.active, ActiveProfile::Same);
+    assert_eq!(synced(&group, servers.clone(), &[]).1.active, ActiveProfile::Same);
     servers[0].password = "new".into();
-    assert_eq!(synced(&group, servers).1.active, ActiveProfile::Edited, "the open group still uses a's old sign-in");
+    assert_eq!(synced(&group, servers, &[]).1.active, ActiveProfile::Edited, "the open group still uses a's old sign-in");
 }
 
 /// What remote control heard in the group room.

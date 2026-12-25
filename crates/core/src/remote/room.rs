@@ -454,6 +454,7 @@ impl Remote {
         self.clone().pick(None);
         group.jam_open(server, room.clone(), true, heard);
         self.start_share(room);
+        self.show_hosted();
         self.retime();
         self.publish();
         self.hear_plans();
@@ -518,7 +519,7 @@ impl Remote {
                 self.cancel.notify();
                 self.start_share(nori_sync::RoomName::parse(&room).expect("the jam's room"));
                 self.hear_plans();
-                self.show_nearby();
+                self.show_hosted();
                 return true;
             }
         }

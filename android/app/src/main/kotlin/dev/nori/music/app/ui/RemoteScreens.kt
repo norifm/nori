@@ -124,6 +124,8 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
         }
         val hosted = jam?.takeIf { it.hosting }
         var page by remember(hosted?.link) { mutableStateOf<RoomPage>(RoomPage.Main) }
+        // Jams nearby are looked for while the sheet is open, for its rows and Join a Jam's.
+        if (jams) LifecycleResumeEffect(Unit) { vm.lookForJams(true); onPauseOrDispose { vm.lookForJams(false) } }
         val controlled by plugins.controlled.collectAsStateWithLifecycle()
         val output by sound.currentOutput.collectAsStateWithLifecycle()
         // The headphones playing now, when a plugin controls them; their page while it is open.
@@ -229,6 +231,7 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
                         enabled = !unsupported, wraps = true,
                     ) { page = RoomPage.Start }
                     if (joinable) SheetRow(words(R.string.jam_join), Iconoir.UserPlus, divider = false) { page = RoomPage.Join }
+                    if (joinable) JamsToJoin(vm, onDismiss)
                     if (jams && hosted != null) YourJam(hosted, { onDismiss(); nav.player(Panel.QUEUE) }, vm::jamEnd)
                 }
                 AnimatedVisibility(jams && hosted != null, enter = AppMotion.grow(), exit = AppMotion.shrink()) {
@@ -256,8 +259,39 @@ fun DevicesSheet(open: Boolean, onDismiss: () -> Unit, onOutput: () -> Unit, jam
     }
 }
 
+/** The jams of the user's other devices and of people nearby, each a row that joins it; what joining says shows under its name. */
+@Composable
+private fun JamsToJoin(vm: RemoteViewModel, onJoined: () -> Unit) {
+    val found by vm.nearbyJams.collectAsStateWithLifecycle()
+    // Kept while the rows fold away once the last jam ended.
+    val held = remember { arrayOf(found) }
+    if (found.isNotEmpty()) held[0] = found
+    var trying by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val joining = words(R.string.jam_joining)
+    AnimatedVisibility(found.isNotEmpty(), enter = AppMotion.grow(), exit = AppMotion.shrink()) {
+        Column(Modifier.animateContentSize(AppMotion.settle()).testTag("jams-to-join")) {
+            Hairline(startIndent = GROUP_INSET * 2 + GROUP_ICON)
+            held[0].forEachIndexed { i, j ->
+                val said = if (trying == j.link) joining else failed?.takeIf { it.first == j.link }?.second
+                DeviceRow(words(R.string.jam_nearby_host, j.host), Iconoir.AntennaSignal, said, false, divider = i < held[0].lastIndex, wraps = true) {
+                    if (trying == null) {
+                        trying = j.link
+                        failed = null
+                        vm.join(j.link) { why ->
+                            trying = null
+                            failed = why?.let { j.link to it }
+                            if (why == null) onJoined()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
- * Joining a jam: one shown to people nearby picked from the top, the camera on its invite code, or its link
+ * Joining a jam: one of the user's other devices or shown to people nearby picked from the top, the camera on its invite code, or its link
  * pasted (one already copied is offered). What is not an invite, joining, or why it did not join shows under
  * it; joined, [onJoined] closes the sheet.
  */
@@ -288,12 +322,8 @@ private fun JoinPage(vm: RemoteViewModel, onJoined: () -> Unit) {
             }
         }
     }
-    // Jams nearby are looked for only while this page is open; on Android 17 the local network is asked
-    // for first, as the pairing screen does. Refused, nothing is found and the camera or a link remain.
-    DisposableEffect(vm) {
-        vm.lookForJams(true)
-        onDispose { vm.lookForJams(false) }
-    }
+    // On Android 17 the local network is asked for before jams nearby are found, as the pairing screen does.
+    // Refused, none is and the camera or a link remain.
     val askLocalNetwork = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (dev.nori.music.sync.LocalNetwork.wanted(context)) askLocalNetwork.launch(dev.nori.music.sync.LocalNetwork.PERMISSION) }
     val nearby by vm.nearbyJams.collectAsStateWithLifecycle()

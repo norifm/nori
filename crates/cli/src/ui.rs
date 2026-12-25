@@ -2279,6 +2279,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::Jam if d.jam.is_some() => spread(vec![Span::raw("  "), name(&d.jam_news().unwrap_or_default(), true)], Span::styled(crate::text::jam_invite(), t.dim()), w),
         DeviceRow::Jam => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_start(), Style::default().fg(t.ink))]),
         DeviceRow::Join => Line::from(vec![Span::raw("  "), Span::styled(crate::text::jam_join(), Style::default().fg(t.ink))]),
+        DeviceRow::Hosted(k) => Line::from(vec![Span::raw("  "), Span::styled(crate::text::nearby_jam(&d.jams[k].host), Style::default().fg(t.ink))]),
         DeviceRow::Controlled(k) => {
             let x = &d.controlled[k];
             spread(vec![Span::raw("  "), name(&x.name, false)], Span::styled(crate::text::battery(&x.battery), t.dim()), w)

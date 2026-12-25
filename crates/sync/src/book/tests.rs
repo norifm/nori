@@ -60,6 +60,25 @@ impl Device {
     }
 }
 
+impl Device {
+    /// The provider names the session profile `local` has here; what this device then tells the others.
+    fn names_account(&mut self, local: &str, account: &str) -> Changes {
+        let (_, mut said) = self.book.named(local, account.into(), Some("Ann".into()), &mut self.servers, self.by);
+        said.removed.extend(self.book.merge_accounts(&mut self.servers, self.by, self.now_ms).removed);
+        said
+    }
+
+    /// Hears `theirs` as a session does: the profiles of one account become one.
+    fn hears(&mut self, theirs: Changes) -> Changes {
+        self.hear(theirs);
+        self.book.merge_accounts(&mut self.servers, self.by, self.now_ms)
+    }
+
+    fn ids(&self) -> Vec<&str> {
+        self.servers.iter().map(|s| s.id.as_str()).collect()
+    }
+}
+
 fn named(name: &str, url: &str) -> SavedServer {
     SavedServer { name: name.into(), ..navidrome(&format!("id-{name}"), url) }
 }
@@ -539,6 +558,95 @@ fn conflicting_first_sign_ins_do_not_keep_another_accounts_credentials() {
     assert!(matches!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { .. }));
 }
 
+/// Two devices signed in to one account before they were paired: once their provider names it, each keeps the
+/// profile it is signed in with, as one profile of the group, whichever of them names it first.
+#[test]
+fn one_account_added_on_two_devices_becomes_one_profile_signed_in_on_both() {
+    for a_first in [true, false] {
+        let (mut a, mut b) = (Device::new("a", vec![youtube("yt-a")]), Device::new("b", vec![youtube("yt-b")]));
+        let group = SavedServer { id: "both".into(), name: "Both".into(), kind: ServerKind::Group, members: vec!["yt-b".into()], ..Default::default() };
+        b.servers.push(group);
+        a.meet(&mut b);
+        assert_eq!((a.servers.len(), b.servers.len()), (3, 3), "nothing tells them apart from two accounts yet");
+        let (first, second, ids) = if a_first { (&mut a, &mut b, ["yt-a", "yt-b"]) } else { (&mut b, &mut a, ["yt-b", "yt-a"]) };
+        let said = first.names_account(ids[0], "UC1");
+        assert!(second.hears(said).removed.is_empty());
+        assert_eq!(second.book.unnamed().len(), 2, "hearing the other's account names none here");
+        let said = second.names_account(ids[1], "UC1");
+        first.hears(said);
+        a.meet(&mut b);
+        for (d, own) in [(&mut a, "yt-a"), (&mut b, "yt-b")] {
+            let yt: Vec<_> = d.servers.iter().filter(|s| !s.is_group()).collect();
+            assert_eq!(yt.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [own], "{}: its own profile", d.by);
+            assert_eq!((yt[0].api_key.as_str(), yt[0].sync_off), ("cookie", false), "{}: signed in", d.by);
+            assert_eq!(d.get("Both").members, [own], "{}: in its group once", d.by);
+            assert!(d.notices.is_empty(), "{}: nothing to ask", d.by);
+            assert!(d.say().is_empty(), "{}: settled", d.by);
+        }
+        let state = |d: &Device| {
+            let mut all = d.book.state().profiles;
+            all.sort_by(|x, y| x.id.cmp(&y.id));
+            all
+        };
+        assert_eq!(state(&a), state(&b));
+        // A third device gets one.
+        let mut c = Device::new("c", vec![]);
+        c.meet(&mut a);
+        assert_eq!(c.names(), ["Both", "YT"]);
+    }
+}
+
+/// The copy sync brought is the one signed in on this device: it stays, not the one signed out.
+#[test]
+fn of_one_accounts_profiles_the_signed_in_one_stays() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt-a")]), Device::new("b", vec![SavedServer { api_key: String::new(), ..youtube("yt-b") }]));
+    a.meet(&mut b);
+    let copy = b.ids().into_iter().find(|id| *id != "yt-b").unwrap().to_string();
+    b.names_account(&copy, "UC1");
+    let shared = b.book.records.iter_mut().find(|r| r.local == "yt-b").unwrap();
+    shared.shared.account = Some("UC1".into());
+    b.book.merge_accounts(&mut b.servers, "b", 1_000);
+    assert_eq!(b.ids(), [copy.as_str()]);
+    assert_eq!(b.book.took_place(), [("yt-b".to_string(), copy)], "the profile in use follows it");
+}
+
+/// Two profiles of one account on one device are two on purpose (one for each of its channels), on every device.
+#[test]
+fn two_profiles_of_an_account_on_one_device_stay_two_everywhere() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt-1"), youtube("yt-2")]), Device::new("b", vec![youtube("yt-b")]));
+    a.meet(&mut b);
+    let mut said = a.names_account("yt-1", "UC1");
+    let more = a.names_account("yt-2", "UC1");
+    assert!(more.removed.is_empty());
+    said.profiles.extend(more.profiles);
+    b.hears(said);
+    let said = b.names_account("yt-b", "UC1");
+    a.hears(said);
+    a.meet(&mut b);
+    assert_eq!((a.servers.len(), b.servers.len()), (2, 2), "b's own is one of them, the other stays beside it");
+    assert!(b.ids().contains(&"yt-b"));
+    let mut c = Device::new("c", vec![]);
+    c.meet(&mut a);
+    assert_eq!(c.servers.len(), 2, "nor does a new device take one for the other");
+}
+
+/// The session from before the pairing turns out to be another account than the profile syncs with: it keeps
+/// its downloads and sign-in, apart from the synced profile.
+#[test]
+fn a_session_found_to_be_another_account_is_set_apart() {
+    let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
+    a.meet(&mut b);
+    let local = b.get("YT").id.clone();
+    let (_, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
+    a.hears(said);
+    assert_eq!(a.ids(), ["yt"], "most likely the same account, until it is named");
+    a.names_account("yt", "UC1");
+    let (own, synced) = (a.servers.iter().find(|s| s.id == "yt").unwrap(), a.servers.iter().find(|s| s.id != "yt").unwrap());
+    assert_eq!((own.sync_off, own.api_key.as_str()), (true, "cookie"));
+    assert_eq!((synced.sync_off, synced.api_key.as_str()), (false, ""), "it waits for a sign-in to its own account");
+    assert!(a.say().is_empty());
+}
+
 #[test]
 fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (mut a, mut b) = (Device::new("a", vec![youtube("yt")]), Device::new("b", vec![]));
@@ -548,9 +656,8 @@ fn a_sign_in_naming_no_account_is_kept_unchecked_and_names_none() {
     let (check, said) = b.book.signed_in(&local, Some("UC2".into()), None, "b");
     assert_eq!(check, SignInCheck::Accepted, "no account was named before");
     a.hear(said);
-    let synced = a.servers.iter().find(|s| !s.sync_off).unwrap();
-    assert_ne!(synced.id, "yt", "an unverified pre-pairing session stays local");
-    assert_eq!(a.book.signed_in(&synced.id, Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
+    assert_eq!((a.ids(), a.get("YT").api_key.as_str()), (vec!["yt"], "cookie"), "an unnamed session stays signed in");
+    assert_eq!(a.book.signed_in("yt", Some("UC1".into()), None, "a").0, SignInCheck::OtherAccount { name: None }, "the account named first is the profile's");
 }
 
 #[test]

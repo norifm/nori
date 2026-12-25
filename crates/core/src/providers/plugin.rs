@@ -531,8 +531,12 @@ impl Provider for PluginProvider {
         self.calls(client).call(|s, x| x.nori_plugin_provider().call_account_picture(s)).await.flatten()
     }
 
-    async fn account_id(&self, _client: &Client) -> Option<String> {
-        self.worker.call(|s, x| x.call_account_id(s)).await.flatten()
+    async fn account_id(&self, client: &Client) -> Option<String> {
+        self.calls(client).call(|s, x| x.call_account_id(s)).await.flatten()
+    }
+
+    async fn account_id_of(&self, profile: &SavedServer, transport: Arc<dyn Transport>) -> Option<String> {
+        self.serving(profile).through(transport).call(|s, x| x.call_account_id(s)).await.flatten()
     }
 
     async fn identities(&self, client: &Client) -> NetResult<Vec<Identity>> {

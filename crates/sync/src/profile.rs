@@ -117,6 +117,10 @@ pub(crate) struct Shared {
     /// That account's name as its provider shows it, for a device to name the account it must sign in to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_name: Option<String>,
+    /// The device it was added on has another profile of the same account (one for each of its channels):
+    /// no device takes it for another of that account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<NeededPlugin>,
     /// What a newer nori says about the profile beside these, kept unchanged.
@@ -285,7 +289,7 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, plugin: here.plugin(&server.kind), newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, beside: false, plugin: here.plugin(&server.kind), newer: Map::new() }
     }
 
     #[test]

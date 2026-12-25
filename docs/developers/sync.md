@@ -476,7 +476,11 @@ names the versions it was made over (`Shared::base`, the latest 32). The rules:
   may bring the profile back.
 - Two profiles are one when their kind, address and user match, or their account. Their sync identity
   becomes the lower of the two, on every device, or at a pairing the sending device's. So the first
-  sync after pairing is a union.
+  sync after pairing is a union. A device keeps the copy that is signed in there, else the one its user
+  added there. A plugin's account is only known once its provider names it, so two profiles found to be
+  one account later merge then (`Book::merge_accounts`), without asking.
+- Two profiles of one account that the user added on one device, such as two channels, stay two
+  everywhere. `Shared::beside` says so to the other devices.
 - A group names its members by their sync identities. Each device translates those into local IDs
   as the profiles arrive. When two members merge, their groups keep one entry at the first
   position either occupied. An open group reloads when a member changes.
@@ -532,9 +536,14 @@ syncs without its sign-in, and each device keeps its own. After a sign-in, the c
 
 `synced_sign_in` signs another account out again at once. If two offline devices first sign in with
 different accounts, the losing profile stays on that device with sync off, preserving its downloads
-and plugin session. This also protects a local plugin session that predates pairing when its
-provider has yet to confirm which account it holds. The synced account gets a fresh local profile ID and requires its own sign-in.
+and plugin session. The synced account gets a fresh local profile ID and requires its own sign-in.
 An unchecked sign-in stays when the provider gives no account ID.
+
+A session that predates pairing was never checked. `Syncing::unnamed_accounts` lists those profiles.
+Remote control asks their providers as it enters the group's room, whichever profile is open, and passes
+the answers to `Syncing::account_named`. The account the profile syncs with makes the two one. Another
+account is set apart as above. Until then the session stays with the profile. A profile with a proxy or
+Wi-Fi only is asked once it is open, since its requests must use its own connections.
 
 ### Plugins a profile needs
 

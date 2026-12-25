@@ -237,6 +237,11 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// The same of saved `profile`, one of this kind that need not be open, asked over `transport`.
+    async fn account_id_of(&self, _profile: &SavedServer, _transport: Arc<dyn Transport>) -> Option<String> {
+        None
+    }
+
     /// Those the signed-in account may act as ([`ProviderInfo::identities`]), the account's own first.
     async fn identities(&self, _client: &Client) -> NetResult<Vec<Identity>> {
         Ok(Vec::new())
@@ -1359,19 +1364,29 @@ impl Core {
 }
 
 impl Client {
-    /// Waits for the rules of the profile and its other sources whose providers gave none in time as they
-    /// opened ([`Provider::rules_settled`]); whether the profile's rules changed.
-    pub async fn rules_settled(&self) -> bool {
-        let before = self.core.rules();
-        self.core.provider().rules_settled(self).await;
-        let mut members = false;
-        for (_, source) in self.core.others() {
-            members |= source.core.provider().rules_settled(&source).await;
+    /// Asks the providers of `profiles` ([`nori_sync::Syncing::unnamed_accounts`]) whose accounts they are
+    /// signed in to and tells `sync`, which makes one of the profiles two devices each had of an account.
+    /// One that is not open and has connections of its own (a proxy, Wi-Fi only) is asked once it is open.
+    pub(crate) async fn name_accounts(&self, sync: &nori_sync::Syncing, profiles: Vec<SavedServer>) {
+        let open = self.core.session.settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
+        for p in profiles {
+            let account = if p.id == open {
+                self.account_id().await
+            } else if let Some(source) = self.core.source(&p.id) {
+                source.account_id().await
+            } else if p.proxy.is_some() || p.wifi_only {
+                None
+            } else {
+                let kinds = self.core.kinds.read().clone();
+                match kinds.provider(&p.kind) {
+                    Some(provider) => provider.account_id_of(&p, self.transport.clone()).await,
+                    None => None,
+                }
+            };
+            if let Some(account) = account {
+                sync.account_named(p.id, account, Some(p.user).filter(|u| !u.is_empty()));
+            }
         }
-        if members {
-            self.core.members_ruled();
-        }
-        self.core.rules() != before
     }
 
     /// The file on this device song `id` plays from, its source's or its local copy's
@@ -1786,6 +1801,21 @@ impl Client {
             self.sign_out();
         }
         check
+    }
+
+    /// Waits for the rules of the profile and its other sources whose providers gave none in time as they
+    /// opened ([`Provider::rules_settled`]); whether the profile's rules changed.
+    pub async fn rules_settled(&self) -> bool {
+        let before = self.core.rules();
+        self.core.provider().rules_settled(self).await;
+        let mut members = false;
+        for (_, source) in self.core.others() {
+            members |= source.core.provider().rules_settled(&source).await;
+        }
+        if members {
+            self.core.members_ruled();
+        }
+        self.core.rules() != before
     }
 
     /// Those the signed-in account may act as, the account's own first, the one it acts as chosen.

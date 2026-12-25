@@ -1,5 +1,5 @@
-//! A paired computer's indexed music. Only the serving device advertises a door, and only while
-//! this profile is open. Paired devices prefer a direct route and can ask for catalog pages
+//! A paired computer's indexed music, of the profile open there or of another of its own (shelves.rs).
+//! Only the serving device advertises a door. Paired devices prefer a direct route and can ask for catalog pages
 //! through encrypted sync. Audio always requires a direct route.
 
 use std::collections::HashMap;
@@ -75,6 +75,9 @@ async fn catalog_reply<T>(owner: &Arc<Client>, read: HostRead, selection: Option
 pub(super) struct Catalogs {
     pub(super) offered: Vec<Option<String>>,
     owners: HashMap<String, Vec<Option<String>>>,
+    /// The remote and the doors of each owner that has another profile open, by its group id: it is not
+    /// among the devices heard, whose states name theirs.
+    doors: HashMap<String, (String, Vec<String>)>,
     pending: HashMap<(String, u64), futures_channel::oneshot::Sender<Option<Box<HostPage>>>>,
     #[cfg(not(target_arch = "wasm32"))]
     serving: std::collections::HashSet<(String, u64)>,
@@ -101,8 +104,19 @@ impl Catalogs {
         added
     }
 
+    /// The remote and doors of owner `device` while it has another profile open; none for one that has this
+    /// one.
+    pub(super) fn reached_at(&mut self, device: &str, id: String, doors: Vec<String>) {
+        if doors.is_empty() {
+            self.doors.remove(device);
+        } else {
+            self.doors.insert(device.to_owned(), (id, doors));
+        }
+    }
+
     pub(super) fn left(&mut self, device: &str) {
         self.owners.remove(device);
+        self.doors.remove(device);
         self.pending.retain(|(owner, _), _| owner != device);
         #[cfg(not(target_arch = "wasm32"))]
         self.serving.retain(|(reader, _)| reader != device);
@@ -110,6 +124,7 @@ impl Catalogs {
 
     pub(super) fn disconnected(&mut self) {
         self.owners.clear();
+        self.doors.clear();
         self.pending.clear();
         #[cfg(not(target_arch = "wasm32"))]
         self.serving.clear();
@@ -162,15 +177,38 @@ impl Remote {
             .map(|(_, shared)| Some(shared)).collect()
     }
 
+    /// Whether this device serves library `member` of `asked`, another profile than the open one when named.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn serve_catalog(self: &Arc<Self>, device: String, id: u64, member: Option<String>, read: HostRead, select: Option<CatalogSelection>) {
+    fn offers(&self, i: &Inner, asked: &Option<String>, member: &Option<String>) -> bool {
+        i.serving && !i.stopped && (asked.is_some() || i.catalogs.offered.contains(member))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn owner_of(self: &Arc<Self>, asked: &Option<String>, member: &Option<String>) -> Option<Arc<Client>> {
+        match asked {
+            Some(profile) => self.beside_owner(profile, member),
+            None => self.file_owner(member.as_deref()),
+        }
+    }
+
+    /// Says `said` to device `to`, which has `asked` or the open profile open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_reader(&self, asked: Option<String>, to: String, said: GroupSaid) {
+        self.out(match asked {
+            Some(profile) => Out::Beside { profile, to, said: Box::new(said) },
+            None => Out::Group { to: Some(to), said: Box::new(said) },
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn serve_catalog(self: &Arc<Self>, asked: Option<String>, device: String, id: u64, member: Option<String>, read: HostRead, select: Option<CatalogSelection>) {
         // Only this profile's owned, indexed sources can answer. A hosted profile must
         // never forward a request back to another device or a music server.
-        let Some(owner) = self.file_owner(member.as_deref()) else { return };
+        if asked.is_none() && self.file_owner(member.as_deref()).is_none() { return }
         let request = (device.clone(), id);
         {
             let mut i = self.inner.lock();
-            if !i.serving || i.stopped || !i.catalogs.offered.contains(&member) || i.catalogs.serving.len() >= MAX_PENDING
+            if !self.offers(&i, &asked, &member) || i.catalogs.serving.len() >= MAX_PENDING
                 || !i.catalogs.serving.insert(request.clone()) {
                 return;
             }
@@ -179,45 +217,48 @@ impl Remote {
         let me = self.clone();
         self.spawn(async move {
             let selected = select.is_some();
-            let page = catalog_reply(&owner, read, select, |p| {
-                (serde_json::to_vec(&p).ok()?.len() <= MAX_CATALOG).then(|| Box::new(p))
-            }).await;
+            let page = match me.owner_of(&asked, &member) {
+                Some(owner) => {
+                    me.beside_scanned(&owner).await;
+                    catalog_reply(&owner, read, select, |p| {
+                        (serde_json::to_vec(&p).ok()?.len() <= MAX_CATALOG).then(|| Box::new(p))
+                    }).await
+                }
+                None => None,
+            };
             let mut i = me.inner.lock();
-            if i.catalogs.serving.remove(&request) && i.serving && !i.stopped && i.catalogs.offered.contains(&member) {
+            if i.catalogs.serving.remove(&request) && me.offers(&i, &asked, &member) {
                 match page {
-                    Some(page) if selected => me.out(Out::Catalog { to: device, id, page }),
-                    page => me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) }),
+                    Some(page) if selected => me.out(Out::Catalog { profile: asked, to: device, id, page }),
+                    page => me.answer_reader(asked, device, GroupSaid::CatalogPage { id, page }),
                 }
             }
         });
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn serve_catalog(&self, _: String, _: u64, _: Option<String>, _: HostRead, _: Option<CatalogSelection>) {}
+    pub(super) fn serve_catalog(&self, _: Option<String>, _: String, _: u64, _: Option<String>, _: HostRead, _: Option<CatalogSelection>) {}
 
     /// A paired device's change in a library this device holds, through the group room: taken as one made
     /// here, then answered.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn serve_write(self: &Arc<Self>, device: String, id: u64, member: Option<String>, write: HostWrite) {
-        let Some(owner) = self.file_owner(member.as_deref()) else { return };
-        {
-            let i = self.inner.lock();
-            if !i.serving || i.stopped || !i.catalogs.offered.contains(&member) {
-                return;
-            }
+    pub(super) fn serve_write(self: &Arc<Self>, asked: Option<String>, device: String, id: u64, member: Option<String>, write: HostWrite) {
+        if !self.offers(&self.inner.lock(), &asked, &member) {
+            return;
         }
         let me = self.clone();
         self.spawn(async move {
+            let Some(owner) = me.owner_of(&asked, &member) else { return };
             let page = me.take_write(&owner, write).await.map(Box::new);
             let i = me.inner.lock();
             if i.serving && !i.stopped {
-                me.out(Out::Group { to: Some(device), said: Box::new(GroupSaid::CatalogPage { id, page }) });
+                me.answer_reader(asked, device, GroupSaid::CatalogPage { id, page });
             }
         });
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn serve_write(&self, _: String, _: u64, _: Option<String>, _: HostWrite) {}
+    pub(super) fn serve_write(&self, _: Option<String>, _: String, _: u64, _: Option<String>, _: HostWrite) {}
 
     /// Apply the change once and return the same acknowledgment over the door and the relay.
     #[cfg(not(target_arch = "wasm32"))]
@@ -330,6 +371,15 @@ impl Remote {
             && (self.file_owner(None).is_some() || self.file_members().iter().any(|(_, id)| self.file_owner(Some(id)).is_some()))
     }
 
+    /// The keys a read at the door may be sealed with: the open profile's, and those of the other profiles
+    /// whose libraries are here, named.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn library_keys(&self) -> Vec<(Option<String>, nori_sync::LibraryKey)> {
+        let Some(group) = &self.group else { return Vec::new() };
+        let open = self.owns_files().then(|| group.library_key(&self.profile)).flatten().map(|key| (None, key));
+        open.into_iter().chain(self.beside().into_iter().filter_map(|b| Some((Some(b.profile.clone()), group.library_access(&b.profile)?.1)))).collect()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn share_files(self: &Arc<Self>, door: &lan::Door) {
         let weak = Arc::downgrade(self);
@@ -338,31 +388,34 @@ impl Remote {
         let writes = parking_lot::Mutex::new(std::collections::VecDeque::<([u8; 24], Vec<u8>)>::new());
         door.library(move |body| {
             let host = weak.upgrade()?;
-            if !host.owns_files() || !host.inner.lock().serving { return None }
-            let key = host.group.as_ref()?.library_key(&host.profile)?;
+            if !host.inner.lock().serving { return None }
             let request = STANDARD.decode(body).ok()?;
-            let reply = key.answer(&request, |id, plain| {
+            let reply = host.library_keys().into_iter().find_map(|(asked, key)| key.answer(&request, |id, plain| {
                 let request = unpack_message::<Request>(plain, MAX_PACKED)?;
                 let response = if matches!(request.ask, Ask::Write(_)) {
                     let mut writes = writes.lock();
                     if let Some((_, answer)) = writes.iter().find(|(seen, _)| *seen == id) { return Some(answer.clone()) }
-                    let answer = host.read_files(&request)?;
+                    let answer = host.read_files(&asked, &request)?;
                     if writes.len() == 256 { writes.pop_front(); }
                     writes.push_back((id, answer.clone()));
                     answer
                 } else {
-                    host.read_files(&request)?
+                    host.read_files(&asked, &request)?
                 };
-                host.note_file_route(&request.reader, request.member);
+                // A route is kept for handing over a queue of the open profile's.
+                if asked.is_none() {
+                    host.note_file_route(&request.reader, request.member);
+                }
                 Some(response)
-            })?;
-            (host.inner.lock().serving && host.owns_files()).then_some(reply)
+            }))?;
+            let i = host.inner.lock();
+            (i.serving && !i.stopped).then_some(reply)
         });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_files(&self, request: &Request) -> Option<Vec<u8>> {
-        let owner = self.file_owner(request.member.as_deref())?;
+    fn read_files(self: &Arc<Self>, asked: &Option<String>, request: &Request) -> Option<Vec<u8>> {
+        let owner = self.owner_of(asked, &request.member)?;
         match &request.ask {
             Ask::Write(write) => {
                 let taken = block_on(self.take_write(&owner, write.clone()));
@@ -403,12 +456,20 @@ impl Remote {
 
     /// Check once per local source, regardless of the queue length. Never pause on a handoff
     /// that would require streaming the music through the relay.
+    /// The device whose files they are needs no route to them.
     pub(super) fn files_reachable(&self, device: &str, songs: &[crate::Song]) -> bool {
         use crate::settings::ServerKind;
+        let reaches = |member: Option<String>| {
+            let holds = {
+                let i = self.inner.lock();
+                i.routes.get(device).and_then(|d| i.catalogs.owners.get(d)).is_some_and(|held| held.contains(&member))
+            };
+            holds || self.file_route(device, member)
+        };
         match self.client.core.kind() {
-            ServerKind::Local => self.file_route(device, None),
+            ServerKind::Local => reaches(None),
             ServerKind::Group => self.file_members().into_iter().all(|(_, shared)| {
-                !songs.iter().any(|song| song.source.as_ref() == Some(&shared)) || self.file_route(device, Some(shared))
+                !songs.iter().any(|song| song.source.as_ref() == Some(&shared)) || reaches(Some(shared))
             }),
             _ => true,
         }
@@ -433,7 +494,9 @@ impl Remote {
                 }
             })
             .filter_map(|m| Some((&m.id, m.state.as_ref()?)))
-            .flat_map(|(id, s)| s.library.iter().take(8).filter_map(move |a| Some(LibraryDoor {
+            .map(|(id, s)| (id, &s.library))
+            .chain(i.catalogs.doors.iter().filter(|(d, _)| i.catalogs.owners.get(*d).is_some_and(|held| held.contains(member))).map(|(_, (id, doors))| (id, doors)))
+            .flat_map(|(id, doors)| doors.iter().take(8).filter_map(move |a| Some(LibraryDoor {
                 device: id.clone(), address: a.parse().ok()?,
             }))).take(16).collect()
     }

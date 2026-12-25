@@ -56,6 +56,9 @@ struct Card {
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
+    /// The invite of the jam it hosts, for the group's devices alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jam: Option<String>,
     /// A hash of the profiles and the copy's choice the device holds ([`Session::held`]): a device that
     /// holds the same sends it nothing of them. An older device names none, and hears them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,8 +114,12 @@ enum Said {
         #[serde(default, rename = "p", skip_serializing_if = "Option::is_none")]
         playing: Option<bool>,
     },
-    /// The profile the device has open for remote control now, if any.
-    Opened { open: Option<Open> },
+    /// The profile the device has open for remote control now, if any, and the invite of the jam it hosts.
+    Opened {
+        open: Option<Open>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jam: Option<String>,
+    },
     /// Open synced profile `profile` here: a device of the group picked this one for it.
     Switch { profile: String },
 }
@@ -292,6 +299,18 @@ pub struct Outcome {
     pub remote: Vec<RemoteHeard>,
 }
 
+/// The profiles as an edit leaves them, and those a merge dropped, each with the one in its place.
+pub(crate) struct Edited {
+    servers: Vec<SavedServer>,
+    replaced: Vec<(String, String)>,
+}
+
+impl From<Vec<SavedServer>> for Edited {
+    fn from(servers: Vec<SavedServer>) -> Self {
+        Edited { servers, replaced: Vec::new() }
+    }
+}
+
 /// A standalone session works on its caller's list. A running client merges
 /// against the latest settings in one edit, even if the UI is editing too.
 #[derive(Clone, Copy)]
@@ -303,17 +322,17 @@ pub(crate) enum Profiles<'a> {
 impl Profiles<'_> {
     /// Keep the lock only for the in-memory merge. Sending replies, saving
     /// the book and notifying the client all happen after releasing it.
-    pub(crate) fn edit<T>(self, out: &mut Outcome, change: impl FnOnce(&[SavedServer]) -> (T, Option<Vec<SavedServer>>)) -> Option<T> {
+    pub(crate) fn edit<T>(self, out: &mut Outcome, change: impl FnOnce(&[SavedServer]) -> (T, Option<Edited>)) -> Option<T> {
         match self {
             Self::Listed(list) => {
                 let (value, next) = change(list);
-                out.servers = next;
+                out.servers = next.map(|n| n.servers);
                 Some(value)
             }
             Self::Stored(settings) => settings.update(|prefs| {
                 let (value, next) = change(&prefs.servers);
                 if let Some(next) = next {
-                    let (after, synced) = crate::syncing::synced(prefs, next);
+                    let (after, synced) = crate::syncing::synced(prefs, next.servers, &next.replaced);
                     *prefs = after;
                     out.applied.push(synced);
                 }
@@ -353,6 +372,8 @@ pub struct Session {
     new: bool,
     /// The profile open here for remote control, as the others are told.
     open: Option<Open>,
+    /// The invite of the jam hosted here.
+    jam: Option<String>,
     /// Deadline to announce a play or pause if no other message reached the whole group.
     playing_at: Cell<Option<i64>>,
     on_server: OnServer,
@@ -435,6 +456,7 @@ impl Session {
             members: BTreeMap::new(),
             new,
             open: None,
+            jam: None,
             playing_at: Cell::new(None),
             on_server: OnServer::Unknown,
             left_out: false,
@@ -700,6 +722,7 @@ impl Session {
             plays: here.plays,
             version: VERSION,
             open: self.open.clone(),
+            jam: self.jam.clone(),
             held: Some(self.held()),
         }
     }
@@ -747,9 +770,29 @@ impl Session {
         } else {
             self.playing_at.set(None);
             if in_room {
-                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone() });
+                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), jam: self.jam.clone() });
             }
         }
+    }
+
+    /// `jam` is the invite of the jam hosted here now: the others in the room hear of a change, whatever
+    /// profile they have open, those who come later from the hello.
+    pub(crate) fn hosts(&mut self, relay: &dyn Relay, jam: Option<String>, in_room: bool) {
+        if self.jam != jam {
+            self.jam = jam;
+            if in_room {
+                self.say(relay, To::Everyone, &Said::Opened { open: self.open.clone(), jam: self.jam.clone() });
+            }
+        }
+    }
+
+    /// The jams the group's other devices in the room host: the device's id in the group, its name and the
+    /// invite.
+    pub(crate) fn jams(&self) -> Vec<(String, String, String)> {
+        let mut jams: Vec<_> = self.members.values().filter_map(|c| Some((c.device.clone(), c.name.clone(), c.jam.clone().filter(|link| nori_remote::is_invite(link))?))).collect();
+        jams.sort();
+        jams.dedup();
+        jams
     }
 
     /// The devices in the room with another profile than `profile` (a sync identity) open for remote
@@ -757,6 +800,19 @@ impl Session {
     pub(crate) fn elsewhere(&self, profile: &str, kind: &nori_settings::settings::ServerKind) -> Vec<Elsewhere> {
         let open = |c: &Card| c.open.as_ref().filter(|o| o.profile != profile && (c.plays.plays(kind) || o.playing && self.kept.book.local_of(&o.profile).is_some())).map(|o| Elsewhere { playing: o.playing, device: c.device.clone(), remote: o.remote.clone() });
         self.members.values().filter_map(open).collect()
+    }
+
+    /// The devices in the room by group id, each with the profile it has open, by this device's id for it.
+    pub(crate) fn readers(&self) -> Vec<(String, String)> {
+        self.members.values().filter_map(|c| Some((c.device.clone(), self.kept.book.local_of(&c.open.as_ref()?.profile)?.to_string()))).collect()
+    }
+
+    pub(crate) fn own_libraries(&self) -> Vec<String> {
+        self.kept.book.own_libraries()
+    }
+
+    pub(crate) fn local_of(&self, profile: &str) -> Option<&str> {
+        self.kept.book.local_of(profile)
     }
 
     pub(crate) fn playing_profile(&self, device: &str) -> Option<String> {
@@ -961,10 +1017,13 @@ impl Session {
     fn take(&mut self, theirs: Changes, keep: KeepCopy, servers: Profiles<'_>, here: &Here, now_ms: i64, relay: &dyn Relay) -> Outcome {
         let mut out = Outcome::default();
         let Some((local, notices)) = servers.edit(&mut out, |current| {
-            let local = self.kept.book.notice(current, here, &self.kept.group.device, now_ms);
+            let mut local = self.kept.book.notice(current, here, &self.kept.group.device, now_ms);
             let mut list = current.to_vec();
             let (changed, notices) = self.kept.book.take(theirs, &mut list, here, now_ms);
-            ((local, notices), changed.then_some(list))
+            let merged = self.kept.book.merge_accounts(&mut list, &self.kept.group.device, now_ms);
+            let changed = changed || !merged.is_empty();
+            local.removed.extend(merged.removed);
+            ((local, notices), changed.then(|| Edited { servers: list, replaced: self.kept.book.took_place() }))
         }) else { return out };
         self.kept.book.seen(&keep.stamp);
         if keep.stamp > self.group().keep.stamp {
@@ -1268,9 +1327,9 @@ impl Session {
                     out.remote.push(RemoteHeard::Said { device: card.device.clone(), profile, message });
                 }
             }
-            Said::Opened { open } => {
+            Said::Opened { open, jam } => {
                 if let Some(card) = self.members.get_mut(&from) {
-                    card.open = open;
+                    (card.open, card.jam) = (open, jam);
                     out.remote.push(RemoteHeard::Opened);
                 }
             }
@@ -1392,7 +1451,7 @@ impl Session {
         let Some(changes) = servers.edit(&mut out, |current| {
             let mut list = current.to_vec();
             let changes = self.kept.book.merge(keep, drop, &mut list, &self.kept.group.device, now_ms);
-            (changes, Some(list))
+            (changes, Some(Edited { servers: list, replaced: self.kept.book.took_place() }))
         }) else { return out };
         out.events = self.spread(relay, &changes);
         out
@@ -1409,7 +1468,7 @@ impl Session {
             let mut list = current.to_vec();
             let result = self.kept.book.use_other(id, &mut list, here, &self.kept.group.device);
             let changed = !result.0.is_empty();
-            (result, changed.then_some(list))
+            (result, changed.then(|| list.into()))
         }) else { return out };
         out.events.extend(notices.into_iter().map(|n| self.notice_event(n)));
         out.events.extend(self.spread(relay, &changes));
@@ -1431,6 +1490,37 @@ impl Session {
             self.save();
         }
         (check, self.spread(relay, &changes))
+    }
+
+    /// The profiles whose sign-in here is still to be named ([`Session::account_named`]), by this device's ids.
+    pub(crate) fn unnamed(&self) -> Vec<&str> {
+        self.kept.book.unnamed()
+    }
+
+    /// The session profile `local` has had here is `account`'s, called `name`; the profiles of one account
+    /// become one.
+    #[allow(clippy::too_many_arguments, reason = "the sign-in and what a merge needs")]
+    pub(crate) fn account_named(&mut self, relay: &dyn Relay, local: &str, account: String, name: Option<String>, servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(changes) = servers.edit(&mut out, |current| {
+            let by = &self.kept.group.device;
+            // Edits here the watcher has yet to bring come first, as before any merge.
+            let mut said = self.kept.book.notice(current, here, by, now_ms);
+            let mut list = current.to_vec();
+            let (moved, named) = self.kept.book.named(local, account, name, &mut list, by);
+            let merged = self.kept.book.merge_accounts(&mut list, by, now_ms);
+            let changed = moved || !merged.is_empty();
+            said.profiles.retain(|p| !named.profiles.iter().any(|n| n.id == p.id));
+            said.profiles.extend(named.profiles);
+            said.removed.extend(merged.removed);
+            (said, changed.then(|| Edited { servers: list, replaced: self.kept.book.took_place() }))
+        }) else { return out };
+        if changes.is_empty() {
+            self.save();
+        } else {
+            out.events = self.spread(relay, &changes);
+        }
+        out
     }
 
     /// Leaves the group. The devices connected now are told, and the others by the parting this stores

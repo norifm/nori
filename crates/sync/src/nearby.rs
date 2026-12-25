@@ -86,7 +86,7 @@ pub struct NearbyDevice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct NearbyJam {
-    /// The mDNS service it was found as.
+    /// The mDNS service it was found as, or the group id of the user's own device that hosts it.
     pub service: String,
     /// The name of the device hosting it.
     pub host: String,

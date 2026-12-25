@@ -197,7 +197,7 @@ struct Kinds {
 
 /// Where sync stands, as the page reads it: `{ paired, on, ownServer, serverFixed, authKey, state, refused?, retryMs?, pairing,
 /// code?, short?, words?, confirm?, reason?, serverRefused?, syncServer?, opens, gives, name, devices: [{ device, name, kind, online, lastMs }], keepsCopy, offers:
-/// [{ a, b }], synced: [id] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
+/// [{ a, b }], synced: [id], jams: [{ host, link }] }`. `opens` is the side a pairing screen opens on (`pair_side`); `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
 /// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
 pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remote::KindWords) -> String {
@@ -222,6 +222,8 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
         "keepsCopy": sync.keeps_copy(),
         "offers": sync.offers().iter().map(|o| json!({ "a": o.a, "b": o.b })).collect::<Vec<_>>(),
         "synced": prefs.servers.iter().map(|p| p.id.clone()).filter(|id| sync.synced(id.clone())).collect::<Vec<_>>(),
+        // The jams the group's other devices host; a browser finds none on its network itself.
+        "jams": sync.nearby_jams().iter().map(|j| json!({ "host": j.host, "link": j.link })).collect::<Vec<_>>(),
         // The device that unpaired this browser, until the notice is closed or it pairs again.
         "unpairedBy": sync.unpaired_by(),
     });

@@ -41,6 +41,7 @@ mod jam_note;
 mod kept_jam;
 mod providers;
 mod room;
+mod shelves;
 pub use jam_note::{jam_admits, jam_call, jam_lists_people, jam_note, jam_waits, JamCall, JamNote};
 use room::RoomJam;
 pub use room::JamGuests;
@@ -77,6 +78,9 @@ const PREVIOUS_RESTARTS_MS: i64 = 3_000;
 /// failure up to [`RETRY_MAX_MS`] (or at once when the network is back).
 const RETRY_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 300_000;
+
+/// How long until a provider that named no account is asked again, in µs.
+const NAME_AGAIN_US: i64 = 600 * 1_000_000;
 
 /// The longest [`Remote::sent`] waits for the sends queued before stopping (leaving a jam among them).
 #[cfg(not(target_arch = "wasm32"))]
@@ -790,7 +794,9 @@ enum Out {
     Group { to: Option<String>, said: Box<GroupSaid> },
     /// A selected read may span several of the relay's one-minute windows.
     #[cfg(not(target_arch = "wasm32"))]
-    Catalog { to: String, id: u64, page: Box<wire::HostPage> },
+    Catalog { profile: Option<String>, to: String, id: u64, page: Box<wire::HostPage> },
+    /// Said to device `to` as one of profile `profile`, which is not the one open here: of its library.
+    Beside { profile: String, to: String, said: Box<GroupSaid> },
     /// A GET to a LAN jam's host (leaving it).
     Get(String),
     /// Said (sealed) in the jam's room, to the member the server numbered so or everyone.
@@ -1091,8 +1097,12 @@ impl Mirrored {
     }
 
     /// Its queue as shown at `now`, for this device's player to hold paused once it is gone: the songs in
-    /// list order, or the ones known around the song playing. None while it has no song.
+    /// list order, or the ones known around the song playing. None while it has no song, or has not said
+    /// it plays what this device handed it: that queue is still in the player here.
     fn left(&mut self, now: i64) -> Option<Op> {
+        if matches!(self.known, Known::Handed) || self.foreseen.iter().any(|f| matches!(f.change, Change::Handed { .. })) {
+            return None;
+        }
         let (view, rows) = self.view(String::new(), DeviceKind::default(), None)?;
         let playing = view.at?;
         let mut listed: Vec<usize> = (0..rows.len()).collect();
@@ -1867,6 +1877,8 @@ struct Inner {
     heard: jam_note::Heard,
     /// A device asked to open this profile, and what waits for it to be here.
     switching: Option<Switching>,
+    /// When the providers were last asked whose their accounts are ([`Remote::name_accounts`]).
+    asked_accounts: Option<i64>,
 }
 
 /// A command waiting for its answer.
@@ -2436,6 +2448,8 @@ pub struct Remote {
     /// What the group's room tells this remote, while attached.
     room: Mutex<Option<Arc<dyn RemoteRoom>>>,
     inner: Mutex<Inner>,
+    /// This device's other profiles' files, opened for paired devices. Never locked while `inner` is.
+    shelves: Mutex<shelves::Shelves>,
     /// Where the pollers, the time keeper and the sender run.
     tasks: Arc<dyn Tasks>,
     /// Wakes a door poller waiting to try again.
@@ -2509,6 +2523,16 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
+    fn asked(&self, profile: String, device: String, message: serde_json::Value) {
+        // Playback of other profiles passes here too: only what is asked of a library is read.
+        let asks = message.get("t").and_then(|t| t.as_str()).is_some_and(|t| matches!(t, "catalogRead" | "catalogWrite"));
+        if let (true, Some(r)) = (asks, self.0.upgrade()) {
+            if let Ok(said) = serde_json::from_value(message) {
+                r.asked(profile, device, said);
+            }
+        }
+    }
+
     fn left(&self, device: String) {
         if let Some(r) = self.0.upgrade() {
             r.group_left(&device, false);
@@ -2523,6 +2547,7 @@ impl RemoteRoom for GroupRoom {
 
     fn elsewhere(&self) {
         if let Some(r) = self.0.upgrade() {
+            r.tell_readers();
             r.shown.changed();
         }
     }
@@ -2789,6 +2814,7 @@ impl Remote {
         } else {
             self.say_here(None, false);
         }
+        self.tell_readers();
         self.keep_polling();
     }
 
@@ -3188,7 +3214,7 @@ impl Remote {
             h.nearby = on;
             self.keep_jam(&mut i);
         }
-        self.show_nearby();
+        self.show_hosted();
         self.shown.changed();
     }
 
@@ -3257,7 +3283,7 @@ impl Remote {
                 }
             });
         }
-        self.show_nearby();
+        self.show_hosted();
         self.retime();
         self.hear_plans();
         #[cfg(not(target_arch = "wasm32"))]
@@ -3408,6 +3434,7 @@ impl Remote {
             i.end_peer_polls();
             i.timing += 1;
         }
+        *self.shelves.lock() = Default::default();
         self.unfollow();
         self.leave_room(false);
         self.out(Out::Group { to: None, said: Box::new(GroupSaid::Gone { id: self.id.clone(), instance: self.instance }) });
@@ -3902,10 +3929,17 @@ impl Outward {
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Out::Catalog { to, id, page } => {
+            Out::Catalog { profile, to, id, page } => {
                 if let Some(group) = &self.group {
+                    let profile = profile.as_ref().unwrap_or(&self.profile);
                     let answer = |page| GroupSaid::CatalogPage { id, page: Some(page) }.message().expect("a catalog page serializes");
-                    group.remote_page(&self.profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                    group.remote_page(profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                }
+                return;
+            }
+            Out::Beside { profile, to, said } => {
+                if let Some(group) = &self.group {
+                    group.remote_say(&profile, Some(to), said.message().expect("what is said serializes"));
                 }
                 return;
             }
@@ -4060,7 +4094,7 @@ impl Remote {
         });
         let profile = settings.with_prefs(|p| p.active_server_id.clone()).unwrap_or_default();
         let sends = Arc::new(Sends::default());
-        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
+        let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
         let card = serde_json::to_value(&me).expect("a member serializes");
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
@@ -4455,8 +4489,10 @@ impl Remote {
         i.library.clear();
         i.catalogs.offered = if serving { self.offered_catalogs() } else { Vec::new() };
         i.file_routes.clear();
-        if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
+        if let Some(door) = &i.door {
             self.share_files(door);
+        }
+        if let Some(door) = i.door.as_ref().filter(|_| !i.catalogs.offered.is_empty()) {
             i.library = door_ips().into_iter().map(|ip| std::net::SocketAddr::new(ip, door.port()).to_string()).collect();
         }
         i.door.as_ref().filter(|_| serving).map(|d| self.announcement(d.port()))
@@ -4498,6 +4534,7 @@ impl Remote {
             i.unsaid = true;
             link
         };
+        self.show_hosted();
         self.retime();
         self.publish();
         self.hear_plans();
@@ -4604,11 +4641,13 @@ impl Remote {
         Some(door)
     }
 
-    /// Announces the hosted jam to people nearby while it is shown to them; withdraws it otherwise.
-    fn show_nearby(&self) {
-        let shown = self.inner.lock().hosted().filter(|h| h.nearby).map(|h| (self.me.name.clone(), h.link.clone()));
+    /// Lists the hosted jam on the group's other devices, and announces it to people nearby while it is shown
+    /// to them; withdraws it once it ended.
+    fn show_hosted(&self) {
+        let hosted = self.inner.lock().hosted().map(|h| (h.link.clone(), h.nearby));
         if let Some(group) = &self.group {
-            group.jam_nearby(shown);
+            group.jam_nearby(hosted.as_ref().filter(|(_, nearby)| *nearby).map(|(link, _)| (self.me.name.clone(), link.clone())));
+            group.jam_hosted(hosted.map(|(link, _)| link));
         }
     }
 
@@ -5975,6 +6014,7 @@ impl Remote {
         if let Some(d) = &self.discovery {
             d.announce(announce);
         }
+        self.tell_readers();
         if lost {
             self.library_ready.notify();
             self.follow_active();
@@ -6040,7 +6080,34 @@ impl Remote {
         if now == InRoom::Left {
             self.inner.lock().kept = None;
         }
+        if now != InRoom::Renamed {
+            self.shelves.lock().disconnected();
+        }
+        if matches!(now, InRoom::Entered { .. }) {
+            self.name_accounts();
+        }
+        if open {
+            self.tell_readers();
+        }
         self.shown.changed();
+    }
+
+    /// Asks the providers whose account each sign-in from before the pairing is, so an account two paired
+    /// devices each had becomes one profile. A provider that could not say is asked again when this device
+    /// next enters the room, [`NAME_AGAIN_US`] later at the soonest.
+    fn name_accounts(self: &Arc<Self>) {
+        let Some(group) = self.group.clone() else { return };
+        {
+            let (now, mut i) = (self.now(), self.inner.lock());
+            if i.asked_accounts.is_some_and(|at| now - at < NAME_AGAIN_US) {
+                return;
+            }
+            i.asked_accounts = Some(now);
+        }
+        let client = self.client.clone();
+        self.spawn(async move {
+            client.name_accounts(&group, group.unnamed_accounts()).await;
+        });
     }
 
     /// Command `outgoing` goes through the group's room: its device's door did not take it. Unanswered
@@ -6140,13 +6207,20 @@ impl Remote {
             match said {
                 GroupSaid::CatalogRead { id, member, read, select } => {
                     drop(i);
-                    return self.serve_catalog(device, id, member, read, select);
+                    return self.serve_catalog(None, device, id, member, read, select);
                 }
                 GroupSaid::CatalogWrite { id, member, write } => {
                     drop(i);
-                    return self.serve_write(device, id, member, write);
+                    return self.serve_write(None, device, id, member, write);
                 }
                 GroupSaid::CatalogPage { id, page } => return i.catalogs.answer(device, id, page),
+                GroupSaid::Library { id, instance, catalogs, doors } => {
+                    if id == self.id || i.older(&id, instance) {
+                        return;
+                    }
+                    returned = i.catalogs.announce(&device, catalogs);
+                    i.catalogs.reached_at(&device, id, doors);
+                }
                 GroupSaid::Here { member, ask, instance, catalogs } => {
                     if member.id == self.id || i.older(&member.id, instance) {
                         return;
@@ -6159,6 +6233,7 @@ impl Remote {
                     // A device asked to open this profile opened it in time: what waited for it goes on.
                     switched = i.switching.take_if(|s| s.id == member.id).filter(|s| received - s.at <= SWITCH_WAIT_US);
                     returned = i.catalogs.announce(&device, catalogs);
+                    i.catalogs.reached_at(&device, String::new(), Vec::new());
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
                     // Read while it still counts as away: what waited for it was kept for this.
                     if new {
@@ -6257,6 +6332,7 @@ impl Remote {
             i.introduced.remove(device);
             i.catalogs.left(device);
         }
+        self.shelves.lock().left(device);
         self.library_ready.notify();
         self.end_away();
         self.follow_active();
