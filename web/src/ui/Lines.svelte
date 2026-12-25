@@ -4,13 +4,17 @@
   // end, raised under the pointer (Genres, Decades). The words start at the column's edge; the hover reaches
   // 8 px past it.
   import Icon from "./Icon.svelte";
+  import { Near } from "./near.svelte";
 
   let { lines }: { lines: { key: string; href: string; name: string; count?: number; icon?: string }[] } = $props();
+  const near = new Near(() => lines.length, "li[data-piece]");
 </script>
 
-<ul class="lines">
-  {#each lines as l, ki (keyAt(lines, ki, (l) => l.key))}
-    <li>
+<ul class="lines" use:near.watch>
+  {#each near.pieces as p (p.gap ? `gap:${p.nth}` : keyAt(lines, p.at, (l) => l.key))}
+    {#if p.gap}<li class="gap" aria-hidden="true" style:height={near.tall(p)}></li>{:else}
+    {@const l = lines[p.at]}
+    <li data-piece={p.at} aria-setsize={near.long ? lines.length : undefined} aria-posinset={near.long ? p.at + 1 : undefined}>
       <a href={l.href}>
         {#if l.icon}<Icon name={l.icon} />{/if}
         <span class="name clip">{l.name}</span>
@@ -18,6 +22,7 @@
         <Icon name="nav-arrow-right" />
       </a>
     </li>
+    {/if}
   {/each}
 </ul>
 
