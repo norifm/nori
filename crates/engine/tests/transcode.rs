@@ -109,33 +109,55 @@ impl ByteSource for Media3 {
     }
 }
 
-struct Rig {
-    engine: common::Running,
-    time: Stepper<Pull>,
-    card: Card,
-    events: Arc<Mutex<Vec<Event>>>,
+pub(crate) struct Rig {
+    pub(crate) engine: common::Running,
+    pub(crate) time: Stepper<Pull>,
+    pub(crate) card: Card,
+    pub(crate) events: Arc<Mutex<Vec<Event>>>,
     store: Option<Arc<Store>>,
+    analyses: Arc<Analyses>,
     _dir: nori_testdir::TempDir,
 }
 
 impl Rig {
     /// `a` then `b` streamed as 192 kbps Opus through `bytes`, kept in a stream cache with `store`.
-    fn new(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual) -> Rig {
+    pub(crate) fn new(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual) -> Rig {
+        Rig::with(bytes, store, clock, |_| {}, |_| {})
+    }
+
+    /// [`Rig::new`] with settings and a queue changed before it plays.
+    pub(crate) fn with(bytes: Arc<dyn ByteSource>, store: bool, clock: Virtual, prefs: impl FnOnce(&mut nori_core::settings::StoredPrefs), queue: impl FnOnce(&nori_core::Core)) -> Rig {
         let dir = nori_testdir::TempDir::new("transcode");
-        let (core, client) = common::own_core(&dir, |p| p.wifi = SavedQuality { bit_rate: 192, format: "opus".into() });
+        let (core, client) = common::own_core(&dir, |p| {
+            p.wifi = SavedQuality { bit_rate: 192, format: "opus".into() };
+            prefs(p);
+        });
         let prefs = core.session.settings.current().unwrap();
         let store = store.then(|| Store::open(dir.join("music"), 256 << 20).unwrap());
         core.session.register(["a", "b"].map(|id| Song { id: id.into(), title: id.into(), duration: if id == "a" { A_SECS } else { 5 }, suffix: "mp3".into(), ..Default::default() }).to_vec());
         core.session.set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, None);
+        queue(&core);
         let analyses = Analyses::of(client.clone());
         let library = CoreLibrary { analyses: analyses.clone(), client, bytes, store: store.clone() };
         let card = Card::new();
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
         let config = Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() };
-        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, config, clock.clone(), move |e| seen.lock().push(e)));
+        let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses.clone()), CoreQueue(core.session.clone()), Box::new(card.clone()), None, config, clock.clone(), move |e| seen.lock().push(e)));
         engine.queue_changed();
-        Rig { engine, time: Stepper::new(clock, card.pull.clone()), card, events, store, _dir: dir }
+        Rig { engine, time: Stepper::new(clock, card.pull.clone()), card, events, store, analyses, _dir: dir }
+    }
+
+    /// Steps the clock until `done`, with songs fetched ahead and measured before each step: on a device that
+    /// is over long before the next song, but the virtual clock would overtake it.
+    pub(crate) fn until_settled(&self, secs: u64, mut done: impl FnMut() -> bool) -> bool {
+        self.time.until(Duration::from_secs(secs), || {
+            while self.store.as_ref().is_some_and(|s| s.fetching_ahead()) || self.analyses.measuring_as_they_come() {
+                self.store.iter().for_each(|s| s.wait_ahead());
+                self.analyses.wait_arrivals();
+            }
+            done()
+        })
     }
 
     /// Plays `a` from `from_ms` until `b` is heard; returns the seconds of `a`'s 440 Hz heard.
@@ -144,7 +166,7 @@ impl Rig {
     }
 
     /// [`Rig::play_a`], doing `then` once a has started.
-    fn play_a_then(&self, from_ms: i64, then: impl FnOnce()) -> f64 {
+    pub(crate) fn play_a_then(&self, from_ms: i64, then: impl FnOnce()) -> f64 {
         let (before, seen) = (self.card.heard.lock().len(), self.events.lock().len());
         self.engine.play_at(0, from_ms);
         let a = |e: &Event| matches!(e, Event::Song { id, .. } if id.id == "a");

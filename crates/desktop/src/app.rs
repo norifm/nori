@@ -9332,14 +9332,17 @@ impl App {
                     self.ui().set_loading(false);
                 }
                 if let Some(s) = &self.session {
-                    let core = s.core.clone();
+                    let (core, due) = (s.core.clone(), s.client.home_mixes_due());
                     let taste = self.root.app.settings.in_effect(|p| p.taste_model);
                     let id = nori_core::mixes::board::FAVOURITES_MIX;
                     if let nori_core::mixes::board::MixLookup::Ready { sheet } = core.mix_page(id.into()) {
                         self.data(Req::Page(PageAsk::Mix(id.into())), Ok(Data::Page(PageGot::Mix(Box::new(sheet)))));
                     }
-                    let home = Req::Home(self.home_rows.clone());
-                    self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    // Until the day's mixes are drawn, a Home that waits for them would show the last day's.
+                    if self.ui().get_picks_loaded() || !due {
+                        let home = Req::Home(self.home_rows.clone());
+                        self.data(home, Ok(Data::Home(HomePart::Mixes(core.mix_cards(taste)))));
+                    }
                 }
             }
             Msg::Volume(v) if self.there().is_none() => self.ui().set_volume(v),
@@ -18720,6 +18723,43 @@ pub(crate) mod tests {
             .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         v
+    }
+
+    /// Home's shelves may come while the day's mixes are still drawn: "For you" keeps its place, and nothing
+    /// under it moves as its tiles come.
+    #[test]
+    fn shelves_stay_put_as_for_you_comes() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        for width in [760.0, 1280.0] {
+            let (ui, _) = home_section(width, ShelfShape::Cards, Some(8));
+            ui.set_greeting(crate::words::listen_now().into());
+            ui.set_picks_loaded(false);
+            settle_home();
+            let waiting = items(&ui, ShelfShape::Cards);
+            if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-shelves"));
+            }
+            // Fewer tiles than have room, too.
+            for count in [6, 1] {
+                ui.set_picks(ModelRc::new(VecModel::from((0..count).map(|i| Pick { id: i.to_string().into(), title: "Mix".into(), seed: slint::Color::from_rgb_u8(30, 136, 229), page: slint::Color::from_rgb_u8(20, 70, 120), ink: slint::Color::from_rgb_u8(255, 255, 255), ..Default::default() }).collect::<Vec<_>>())));
+                ui.set_picks_loaded(true);
+                settle_home();
+                assert!(!waiting.is_empty());
+                assert_eq!(items(&ui, ShelfShape::Cards), waiting, "{count} tiles at {width}");
+                if count == 6 && std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                    keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-whole"));
+                }
+            }
+            // Read again for long, the sketch of its tiles stands in.
+            ui.set_picks_loaded(false);
+            for _ in 0..3 {
+                settle_home();
+            }
+            assert!(i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "SketchPlate").count() > 0);
+            assert_eq!(items(&ui, ShelfShape::Cards), waiting, "the sketch at {width}");
+        }
     }
 
     #[test]

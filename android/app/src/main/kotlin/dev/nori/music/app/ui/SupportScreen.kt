@@ -17,7 +17,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInWindow
@@ -60,12 +59,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -147,7 +144,7 @@ fun SupportScreen(vm: SupportViewModel) {
     val focus = LocalFocusManager.current
     val density = LocalDensity.current
     val ime = WindowInsets.ime
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     var pickingCurrency by remember { mutableStateOf(false) }
     var seeingMonthly by remember { mutableStateOf(false) }
     // Each tap on Other asks for the keyboard again, also when Other is already chosen.

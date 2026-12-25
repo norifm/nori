@@ -394,7 +394,7 @@ impl Plugins {
 
     /// The plugins on that don't run at this start (safe mode).
     fn paused(&self) -> Vec<String> {
-        self.paused.lock().expect("not poisoned").clone()
+        self.paused.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Whether plugin `id` runs now: it is on, built for this API, not paused, and the switch over every
@@ -412,7 +412,7 @@ impl Plugins {
 
     /// How the open profile's songs are found by id.
     pub fn set_songs(&self, songs: prepare::Songs) {
-        *self.songs.lock().expect("not poisoned") = Some(songs);
+        *self.songs.lock().unwrap_or_else(PoisonError::into_inner) = Some(songs);
     }
 
     /// The sound stages and the preparation are made again at their next need: the plugins changed.
@@ -443,7 +443,7 @@ impl Plugins {
                 .collect();
             let songs = self.songs.clone();
             let find: prepare::Songs = Arc::new(move |id: &nori_model::ItemKey| {
-                let found = songs.lock().expect("not poisoned").as_ref().and_then(|f| f(id));
+                let found = songs.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|f| f(id));
                 Some(found.unwrap_or_else(|| nori_model::Song::only_key(id.clone())))
             });
             *made = prepare::Preparation::start(hearers, find);
@@ -454,18 +454,18 @@ impl Plugins {
     /// The open profile's transport, for plugins' HTTP; assets waiting for Wi-Fi try again. The one it
     /// replaces.
     pub fn set_transport(&self, t: Option<Arc<dyn nori_net::transport::Transport>>) -> Option<Arc<dyn nori_net::transport::Transport>> {
-        let was = std::mem::replace(&mut *self.transport.lock().expect("not poisoned"), t);
+        let was = std::mem::replace(&mut *self.transport.lock().unwrap_or_else(PoisonError::into_inner), t);
         self.fetch_waiting();
         was
     }
 
     /// The open profile's queue and library, for plugins' `session` and `subsonic`.
     pub fn set_library(&self, library: Option<Arc<dyn Library>>) {
-        *self.library.write().expect("not poisoned") = library;
+        *self.library.write().unwrap_or_else(PoisonError::into_inner) = library;
     }
 
     pub(crate) fn library(&self) -> Option<Arc<dyn Library>> {
-        self.library.read().expect("not poisoned").clone()
+        self.library.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Where the timers and lyric lines wait: the client's executor, given before the first plugin
@@ -500,7 +500,7 @@ impl Plugins {
     }
 
     pub fn installed(&self) -> Vec<Installed> {
-        self.installed.lock().expect("not poisoned").clone()
+        self.installed.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(crate) fn folder(&self, id: &str) -> PathBuf {
@@ -517,7 +517,7 @@ impl Plugins {
     /// any may while none is, unless `turned` refuses a new one, or while the one installed is unsigned
     /// ([`Plugins::signer`]).
     pub(crate) fn admits(&self, id: &str, key: Option<&str>, turned: Turned) -> Result<(), Refusal> {
-        if turned == Turned::Refused && !self.installed.lock().expect("not poisoned").iter().any(|i| i.manifest.id == id) {
+        if turned == Turned::Refused && !self.installed.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|i| i.manifest.id == id) {
             return Err(Refusal::Unreadable("The plugin was removed before its update".into()));
         }
         if nori_plugin_index::package::admits(self.signer(id).as_deref(), key) { Ok(()) } else { Err(Refusal::OtherKey) }
@@ -552,7 +552,7 @@ impl Plugins {
         let folder = self.folder(id);
         match package::record(&folder) {
             Some(r) => r.package.key,
-            None if folder.exists() => self.installed.lock().expect("not poisoned").iter().find(|i| i.manifest.id == id).and_then(|i| i.key.clone()),
+            None if folder.exists() => self.installed.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|i| i.manifest.id == id).and_then(|i| i.key.clone()),
             None => None,
         }
     }
@@ -583,7 +583,7 @@ impl Plugins {
             Ok(())
         })?;
         let manifest = Arc::new(swapped.manifest.clone());
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
         let standing = installed_over(had, list.len() as u32, turned != Turned::Off);
@@ -617,12 +617,12 @@ impl Plugins {
     }
 
     pub(crate) fn added_repos(&self) -> AddedRepos {
-        self.repos.lock().expect("not poisoned").clone()
+        self.repos.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Changes the repos the user added with `change`, and keeps them if it did.
     pub(crate) fn change_repos(&self, change: impl FnOnce(&mut AddedRepos)) {
-        let mut repos = self.repos.lock().expect("not poisoned");
+        let mut repos = self.repos.lock().unwrap_or_else(PoisonError::into_inner);
         let was = repos.clone();
         change(&mut repos);
         if *repos != was {
@@ -632,11 +632,11 @@ impl Plugins {
     }
 
     pub(crate) fn checked_ms(&self) -> i64 {
-        *self.checked_ms.lock().expect("not poisoned")
+        *self.checked_ms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn keep_checked(&self, ms: i64) {
-        *self.checked_ms.lock().expect("not poisoned") = ms;
+        *self.checked_ms.lock().unwrap_or_else(PoisonError::into_inner) = ms;
         self.keep(&self.installed());
     }
 
@@ -805,7 +805,7 @@ pub(crate) const ROWS: &str = "nori/row/";
 impl Plugins {
     /// Keeps plugin `id` at its version, or lets it update again.
     pub fn hold(&self, id: String, held: bool) {
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = list.iter_mut().find(|i| i.manifest.id == *id) {
             i.held = held;
         }
@@ -816,13 +816,13 @@ impl Plugins {
     /// now); off, its instance goes.
     pub fn turn(&self, id: String, on: bool) {
         let id = id.as_str();
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(i) = list.iter_mut().find(|i| i.manifest.id == id) else { return };
         i.enabled = on;
         // Turned on, it is no longer held by safe mode.
         if on {
             i.crashed = false;
-            self.paused.lock().expect("not poisoned").retain(|p| p != id);
+            self.paused.lock().unwrap_or_else(PoisonError::into_inner).retain(|p| p != id);
         }
         let starts = on && i.manifest.extends("lifecycle");
         self.keep(&list);
@@ -841,7 +841,7 @@ impl Plugins {
     /// Moves plugin `id` to `index` in the order they apply in.
     pub fn place(&self, id: String, index: u32) {
         let id = id.as_str();
-        let mut list = self.installed.lock().expect("not poisoned");
+        let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = list.iter().position(|i| i.manifest.id == id) else { return };
         let p = list.remove(at);
         let index = (index as usize).min(list.len());
@@ -899,7 +899,7 @@ impl Plugins {
         let _installing = package::installing(&self.dir).inspect_err(|e| nori_model::alog::info(&format!("plugin {id}: removed without the plugins folder held: {e}")));
         // Its instances stopped before it is gone from the index and its folder: no worker of it outlives it.
         let list = self.stop_with(id, || {
-            let mut list = self.installed.lock().expect("not poisoned");
+            let mut list = self.installed.lock().unwrap_or_else(PoisonError::into_inner);
             list.retain(|i| i.manifest.id != id);
             list.clone()
         });
@@ -918,7 +918,7 @@ impl Plugins {
 
     /// Why plugins are off at this start, once: the client says so when it shows.
     pub fn take_safe_start(&self) -> Option<SafeStart> {
-        let mut safe_start = self.safe_start.lock().expect("not poisoned").take();
+        let mut safe_start = self.safe_start.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Every plugin paused this start has been turned on: nothing is off to say.
         if safe_start == Some(SafeStart::AllOff) && self.paused().is_empty() {
             safe_start = None;

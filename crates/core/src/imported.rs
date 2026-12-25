@@ -12,7 +12,6 @@ use rusqlite::{params, OptionalExtension};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::m3u::{ImportList, ImportPick, LinkRead};
-use crate::menus::PlaylistEdit;
 use crate::model::*;
 use crate::sources::{NewPlaylist, PlaylistChange, PlaylistChanged};
 use crate::{db, Core};
@@ -204,12 +203,8 @@ impl Client {
         let found: Vec<Option<Song>> = futures_util::stream::iter(entries).map(|(e, search)| self.find_imported_in(e, search)).buffered(at_once).try_collect().await?;
         let found = found.into_iter().map(|s| s.filter(takes)).collect();
         let added = imported::looked(&mut plan.kept, &plan.look, found);
-        let mut ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
-        for &row in &plan.removed {
-            let edit = PlaylistChange::Edit { songs: ids.clone(), index: row, edit: PlaylistEdit::Remove };
-            self.clone().playlist_change(playlist.clone(), edit).await?;
-            ids.remove(row as usize);
-        }
+        let ids = songs.iter().map(|s| s.id.clone()).collect();
+        self.clone().playlist_rows_removed(playlist.clone(), ids, &plan.removed).await?;
         let added_n = added.len() as u32;
         if !added.is_empty() {
             if let PlaylistChanged::Refused { .. } = self.clone().playlist_change(playlist.clone(), PlaylistChange::Add { songs: added }).await? {
@@ -320,6 +315,24 @@ mod tests {
         fake.answer(OK);
         block(c.clone().playlist_change(p1.clone(), PlaylistChange::Delete)).unwrap();
         assert!(!c.clone().playlist_imported(p1));
+    }
+
+    /// Many songs gone from the list leave the playlist in one request.
+    #[test]
+    fn songs_gone_from_the_list_are_taken_out_together() {
+        let (c, fake) = client(NetProfile { url: "http://s".into(), ..Default::default() });
+        let stands = |id: &str| imported::Stands::Song { id: id.into(), source: None };
+        let songs: Vec<_> = ["a", "b", "c", "d"].map(|id| Imported { entry: entry(id), stands: stands(id) }).into();
+        c.core.import_keep(false, "p1", LINK, &songs, 0).unwrap();
+        for answer in [embed(&["b"]), playlist_songs(&["a", "b", "mine", "c", "d"]), playlist_songs(&["a", "b", "mine", "c", "d"]), OK.into(), playlist_songs(&["b", "mine"])] {
+            fake.answer(&answer);
+        }
+        let p1 = crate::Playlist { id: "p1".into(), ..Default::default() };
+        assert_eq!(block(c.clone().playlist_import_update(p1)).unwrap(), ImportUpdated::Done { added: 0, removed: 3, ask: Vec::new() });
+        let asked = fake.asked();
+        let writes: Vec<&String> = asked.iter().filter(|u| u.contains("updatePlaylist")).collect();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].ends_with("songIndexToRemove=4&songIndexToRemove=3&songIndexToRemove=0"), "{}", writes[0]);
     }
 
     /// A list Spotify no longer shows is said so, and the playlist stays as it is.

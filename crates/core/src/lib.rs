@@ -48,7 +48,7 @@ pub mod report;
 pub mod share;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -217,6 +217,9 @@ pub struct Core {
     aired: Mutex<Option<(String, String)>>,
     /// The "For you" row (mixes/board.rs).
     board: Mutex<mixes::board::Board>,
+    /// Held through a mix's draw, so that none is drawn twice: Discover gives up `db` between its reads.
+    /// Taken before `db`.
+    drawing: Mutex<()>,
     /// This session's star changes, overlaid on the server's favourites.
     stars: Mutex<stars::Marks>,
     /// The favourites the source listed last, under this session's marks.
@@ -231,6 +234,8 @@ pub struct Core {
     /// Ratings set this session via Subsonic `setRating`, by item id (over `user_rating` on older records).
     ratings: Mutex<std::collections::HashMap<String, u8>>,
     remote: Mutex<std::sync::Weak<remote::Remote>>,
+    /// Star writes on their way to the source ([`Client::star_marked`]).
+    starring: AtomicU32,
     cache_revision: AtomicU64,
     /// Scopes paired-library validators to this open database.
     #[cfg(not(target_arch = "wasm32"))]
@@ -395,6 +400,7 @@ impl Core {
             server: RwLock::new(api::Server::default()),
             aired: Mutex::default(),
             board: Mutex::new(board),
+            drawing: Mutex::new(()),
             stars: Mutex::new(stars::Marks::default()),
             listed: Mutex::default(),
             artists_starred: Mutex::default(),
@@ -402,6 +408,7 @@ impl Core {
             playlists_here: Mutex::default(),
             ratings: Mutex::default(),
             remote: Mutex::default(),
+            starring: AtomicU32::new(0),
             cache_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             favorites_version: Default::default(),
@@ -757,11 +764,11 @@ impl Core {
     }
 
     /// Kept answers whose key starts with `prefix` are stale: still shown (offline too) until the
-    /// source answers anew. A random draw goes by its own rule: one still shown stays so, and one that is
+    /// source answers anew. A random draw goes by its own rule: one still shown stays so. A page that is
     /// over ([`cache_policy::DRAW_OVER`]) stays over.
     pub(crate) fn cache_stale(&self, prefix: &str) -> Result<()> {
         let c = self.db.lock();
-        c.execute("UPDATE cache SET ts = min(ts, 0) WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff'", [prefix])?;
+        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' AND ts > 0", [prefix])?;
         self.stale_kept(prefix);
         Ok(())
     }
@@ -782,7 +789,8 @@ impl Core {
         self.cache_revision.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Invalidate just this playlist. Keep the edit time for sources without their own.
+    /// Invalidate just this playlist, for the "Add to playlist" picker too ([`client::Client::picker_page`]), which a
+    /// heart does not. Keep the edit time for sources without their own.
     pub(crate) fn playlist_written(&self, key: &str, deleted: bool) -> Result<()> {
         self.playlist_updated(key, deleted, None)
     }
@@ -795,7 +803,7 @@ impl Core {
         } else {
             db::kv_put(&c, &edit, &db::now_ms().to_string())?;
         }
-        c.execute("UPDATE cache SET ts = 0 WHERE server=sid() AND key=?1", [key])?;
+        c.execute("UPDATE cache SET ts = ?2 WHERE server=sid() AND key=?1", params![key, cache_policy::DRAW_OVER])?;
         let mut pages = self.kept.lock();
         let revision = self.cache_revision.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if let Some(row) = row {
@@ -804,7 +812,7 @@ impl Core {
             drop(c);
             self.edit_kept_playlist(key, kept, row, revision)?;
         } else if let Some(kept) = pages.get_mut(key) {
-            kept.at = 0;
+            kept.at = cache_policy::DRAW_OVER;
         }
         Ok(())
     }

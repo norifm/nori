@@ -77,12 +77,12 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     fun previousRestarts(positionMs: Long, hasPrevious: Boolean): Boolean = nori.session.queuePreviousRestarts(positionMs, hasPrevious)
 
     /**
-     * The cover of [song]'s artist as their page shows it (`read_artist`): a TV's player draws it behind
+     * The cover of [song]'s artist as their page shows it: a TV's player draws it behind
      * itself. Null without an artist, a cover, or an answer.
      */
     fun artistCoverArt(song: dev.nori.music.ffi.model.Song?): kotlinx.coroutines.flow.Flow<String?> {
         val id = song?.artistId ?: return kotlinx.coroutines.flow.flowOf(null)
-        return nori.library.artist(id, song.source).map<dev.nori.music.ffi.library.ArtistDetail, String?> { it.artist.coverArt }.catch { emit(null) }
+        return nori.library.artistCover(id, song.source).catch { emit(null) }
     }
 
     /**

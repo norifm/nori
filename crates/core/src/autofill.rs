@@ -62,9 +62,16 @@ impl Client {
         Ok(self.first_in_source(&seed.key(), Read::ArtistById { id }).await?.albums())
     }
 
-    /// The songs of album `album`, from its source.
-    pub(crate) async fn album_songs_keyed(&self, album: &ItemKey) -> Got<Vec<Song>> {
-        Ok(self.first_in_source(album, Read::AlbumSongs { id: album.id.clone() }).await?.songs())
+    /// The songs of album `album`, from its source, as playing it there does ([`Client::album_songs_of`]).
+    /// With `remote` the source is always asked: an index that never saw a provider's songs can't say
+    /// that the server adds none to the album.
+    pub(crate) async fn album_songs_keyed(&self, album: &ItemKey, remote: bool) -> Got<Vec<Song>> {
+        if remote {
+            return Ok(self.first_in_source(album, Read::AlbumSongs { id: album.id.clone() }).await?.songs());
+        }
+        let other = self.other_source(album)?;
+        let songs = other.as_deref().unwrap_or(self).album_songs_of(album.id.clone()).await?;
+        Ok(crate::sources::songs_of_source(songs, &album.source))
     }
 
     /// Up to [`SONGS`] songs following `seeds` (the latest first) by `basis`, none `left_out`: drawn near
@@ -73,7 +80,7 @@ impl Client {
         let seed = &seeds[0];
         let offered = match basis {
             AutoFillBasis::Similar => return self.near(&similar_seeds(seeds), SONGS, left_out, &self.tail(ids), |s| allowed.song(s)).await.unwrap_or_default(),
-            AutoFillBasis::Artist => self.artist_top(seed).await,
+            AutoFillBasis::Artist => self.artist_top(seed, allowed).await,
             AutoFillBasis::Genre => match &seed.genre {
                 Some(g) => self.drawn_of_genre(g).await,
                 None => Ok(Vec::new()),
@@ -99,13 +106,13 @@ impl Client {
     }
 
     /// The top songs of `seed`'s artist, else the songs of its first three albums.
-    async fn artist_top(&self, seed: &Song) -> Got<Vec<Song>> {
+    async fn artist_top(&self, seed: &Song, allowed: Allowed) -> Got<Vec<Song>> {
         let top = self.first_in_source(&seed.key(), Read::TopSongs { name: seed.artist.clone(), id: seed.artist_id.clone() }).await?.songs();
         if !top.is_empty() {
             return Ok(top);
         }
         let albums: Vec<ItemKey> = self.artist_albums(seed).await?.iter().take(3).map(Keyed::key).collect();
-        let reads = albums.iter().map(|a| self.album_songs_keyed(a));
+        let reads = albums.iter().map(|a| self.album_songs_keyed(a, allowed.remote));
         let mut all = Vec::new();
         for songs in join_all(reads).await {
             all.extend(songs?);
@@ -155,7 +162,7 @@ impl Client {
         let ranked = self.turns(Picked::Album, pool);
         // Fetched concurrently, chosen in ranked order.
         let picks: Vec<ItemKey> = ranked.into_iter().take(ALBUM_TRIES).collect();
-        let reads = join_all(picks.iter().map(|pick| self.album_songs_keyed(pick))).await;
+        let reads = join_all(picks.iter().map(|pick| self.album_songs_keyed(pick, allowed.remote))).await;
         for (pick, read) in picks.into_iter().zip(reads) {
             let songs: Vec<Song> = read.unwrap_or_default().into_iter().filter(|s| !left_out.contains(&s.key()) && allowed.song(s)).collect();
             if songs.len() >= ALBUM_MIN {
@@ -805,6 +812,33 @@ pub(crate) mod tests {
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["n1", "n2", "n3"]);
         let asked = fake.asked.lock();
         assert!(asked[0].0.contains("getAlbumList2") && asked[0].0.contains("type=random"), "{asked:?}");
+    }
+
+    /// Albums the index holds whole are filled from it. Where provider songs may come, the server is
+    /// asked: the index does not know which it would add to an album.
+    #[test]
+    fn whole_indexed_albums_fill_without_the_server() {
+        for remote in [false, true] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            c.core.session.register(vec![song("afw-seed", "mine")]);
+            let albums = ["w1", "w2", "w3"].map(|id| crate::Album { id: id.into(), name: id.into(), song_count: 3, ..Default::default() });
+            let songs: Vec<Song> = albums.iter().flat_map(|a| (1..=3).map(|n| Song { title: n.to_string(), track: n, ..song(&format!("{}-{n}", a.id), &a.id) })).collect();
+            crate::db::index(&mut c.core.db.lock(), &[], &albums, &songs).unwrap();
+            no_artists(&fake);
+            fake.route("getSimilarSongs?", &songs_json(&[("w1-1", "w1"), ("w2-1", "w2"), ("w3-1", "w3")]));
+            for id in ["w1", "w2", "w3"] {
+                fake.route(&format!("id={id}"), &album_json(id, &["s1", "s2", "s3", "ext-deezer-song-1"]));
+            }
+            queued(&c, &["afw-seed"], 0);
+            let got = block(c.autofill_as(Some(AutoFillKind::Albums), AutoFillBasis::Similar, remote));
+            let asked = fake.asked().iter().filter(|u| u.contains("getAlbum?")).count();
+            if remote {
+                assert!(asked > 0 && ids(&got.songs).contains(&"ext-deezer-song-1"), "{:?}", ids(&got.songs));
+            } else {
+                let album = got.album.unwrap().id;
+                assert_eq!((asked, ids(&got.songs)), (0, vec![&*format!("{album}-1"), &*format!("{album}-2"), &*format!("{album}-3")]));
+            }
+        }
     }
 
     #[test]

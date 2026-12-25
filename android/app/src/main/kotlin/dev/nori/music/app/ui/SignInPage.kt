@@ -33,7 +33,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,7 +131,7 @@ private fun CodeCard(vm: SettingsViewModel, shown: dev.nori.music.ffi.SignInShow
                 BrowserSignInLinks(code.url, "code", prominent = true)
                 PillButton(words.code.copy, Iconoir.Copy, {
                     val clip = context.getSystemService(android.content.ClipboardManager::class.java)
-                    clip?.setPrimaryClip(android.content.ClipData.newPlainText(code.code, code.code))
+                    dev.nori.music.logged("copy the code") { clip?.setPrimaryClip(android.content.ClipData.newPlainText(code.code, code.code)) }
                     // Android 13 and later show the copy themselves.
                     if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, words.code.copied, android.widget.Toast.LENGTH_SHORT).show()
                 }, Modifier.fillMaxWidth().testTag("code-copy"))
@@ -230,7 +229,7 @@ private fun WebSignIn(gone: () -> Unit, done: suspend (String, String) -> Boolea
     val onGone by rememberUpdatedState(gone)
     val onSignedIn by rememberUpdatedState(signedIn)
     val isDone by rememberUpdatedState(done)
-    val scope = androidx.compose.runtime.rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     DisposableEffect(Unit) {
         onDispose {
             forgetWebSession()
@@ -245,7 +244,8 @@ private fun WebSignIn(gone: () -> Unit, done: suspend (String, String) -> Boolea
         window.destroy()
     }
     androidx.activity.compose.BackHandler(popups.isNotEmpty()) {
-        val top = popups.last()
+        // Pressed twice before the page is drawn again: the last window went with the first press.
+        val top = popups.lastOrNull() ?: return@BackHandler
         if (top.canGoBack()) top.goBack() else close(top)
     }
     AndroidView(

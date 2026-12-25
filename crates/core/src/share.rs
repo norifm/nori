@@ -192,6 +192,18 @@ fn same_name(name: &str, shared: &str) -> bool {
 }
 
 impl Client {
+    /// The page kept for `read` at any age, else the source's, kept for the screen about to show it; the
+    /// offline index's when the source can't be reached.
+    async fn page_to_open(&self, read: Read) -> Option<Page> {
+        if let Some(page) = self.read_stored(read.clone()).ok().and_then(|stored| stored.page) {
+            return Some(page);
+        }
+        match self.read_refresh(read.clone(), None).await {
+            Err(e) if e.unserved() => self.indexed_page(&read).ok()?,
+            answer => answer.ok()?,
+        }
+    }
+
     /// The page showing `shared` in this source, when it holds the item under that id and name. A song
     /// shows on its album; one without an album has no page.
     async fn shared_page(&self, shared: &Shared) -> Option<(ShareKind, String, String)> {
@@ -201,11 +213,11 @@ impl Client {
                 Page::OneSong { v: Some(song) } if same_name(&song.title, &shared.name) => Some((ShareKind::Album, song.album_id?, song.album)),
                 _ => None,
             },
-            ShareKind::Album => match self.first(Read::AlbumById { id }).await.ok()? {
+            ShareKind::Album => match self.page_to_open(Read::AlbumById { id }).await? {
                 Page::AlbumPage { v } if same_name(&v.album.name, &shared.name) => Some((ShareKind::Album, v.album.id, v.album.name)),
                 _ => None,
             },
-            ShareKind::Playlist => match self.first(Read::PlaylistById { id }).await.ok()? {
+            ShareKind::Playlist => match self.page_to_open(Read::PlaylistById { id }).await? {
                 Page::PlaylistPage { v } if same_name(&v.playlist.name, &shared.name) => Some((ShareKind::Playlist, v.playlist.id, v.playlist.name)),
                 _ => None,
             },
@@ -405,6 +417,42 @@ mod tests {
         wire.fail(FailureKind::Connect);
         assert_eq!(at("nori://share?t=a&i=al8&n=Hejira"), elsewhere("Hejira", None), "a server out of reach holds nothing to open");
         assert_eq!(at("https://music.example/share/Ab1"), None, "the server's own link is no nori link");
+    }
+
+    /// The page a link leads to opens from the answer the link was looked up with. A failed lookup is not
+    /// kept, a page kept earlier is taken at any age, and the offline index stands in for a server out of reach.
+    #[test]
+    fn a_nori_links_page_is_asked_for_once() {
+        let playlist = r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Road","entry":[{"id":"s1","title":"All I Want"}]}}}"#;
+        for (link, answer, read) in [
+            ("nori://share?t=p&i=p1&n=Road", playlist, Read::PlaylistById { id: "p1".into() }),
+            ("nori://share?t=a&i=al1&n=Blue", ALBUM, Read::AlbumById { id: "al1".into() }),
+        ] {
+            let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+            let found = || matches!(block(c.clone().shared_at(link.into())), Some(SharedAt::Here { .. }));
+            wire.answer(MISSING);
+            assert!(!found(), "{link}: not on the server");
+            wire.answer(answer);
+            wire.answer(answer);
+            let before = wire.asked().len();
+            assert!(found(), "{link}: there by now");
+            let mut pages = Vec::new();
+            block(c.clone().read_each_in(None, read, |p| pages.push(p))).unwrap();
+            assert!(matches!(&pages[..], [Page::AlbumPage { .. } | Page::PlaylistPage { .. }]), "{pages:?}");
+            assert_eq!(wire.asked().len() - before, 1, "{link}: requests to look it up and show it");
+
+            c.core.db.lock().execute("UPDATE cache SET ts=0", []).unwrap();
+            assert!(found(), "{link}: a page kept long ago");
+            assert_eq!(wire.asked().len() - before, 1, "{link}: opened without asking");
+        }
+
+        let (c, wire) = client(NetProfile { url: "http://nd".into(), ..Default::default() });
+        let album = crate::Album { id: "al1".into(), name: "Blue".into(), ..Default::default() };
+        let song = crate::Song { id: "s1".into(), album_id: Some("al1".into()), ..Default::default() };
+        crate::db::index(&mut c.core.db.lock(), &[], &[album], &[song]).unwrap();
+        wire.fail(FailureKind::Connect);
+        let at = block(c.clone().shared_at("nori://share?t=a&i=al1&n=Blue".into()));
+        assert!(matches!(at, Some(SharedAt::Here { .. })), "out of reach, in the offline index");
     }
 
     #[test]

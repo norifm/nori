@@ -34,7 +34,7 @@ use crate::ahead::{AheadSong, Takers};
 use crate::arriving::{Heard, Listening, Steps};
 use crate::engine::Settings;
 use crate::library::{Library, Located, Source};
-use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError};
+use crate::source::{open_watched, ByteSource, Cancel, Fetching, OpenError, APART};
 use crate::store::Store;
 
 /// A core session's queue. Edit it there, then call [`crate::Engine::queue_changed`].
@@ -375,6 +375,10 @@ impl ByteSource for CheckedStream {
         self.bytes.open_cancellable(url, key, from, cancel)
     }
 
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.bytes.enter(url, ms, held)
+    }
+
     fn forget(&self, url: &str) -> bool {
         self.bytes.forget(url)
     }
@@ -419,8 +423,9 @@ fn refused_reading(resolver: &dyn ResolveStream, moved: &Moved, address: &str) {
 /// The addresses lately served as HLS playlists, newest last, with what was learned of them.
 type Playlists = Arc<Mutex<Vec<(String, Arc<hls::Playlist>)>>>;
 
-/// Playlists kept: the songs playing and coming up.
-const PLAYLISTS_KEPT: usize = 4;
+/// Playlists kept: the songs playing and coming up, and those looked at meanwhile. A song entered at a segment
+/// can't go on without its own.
+const PLAYLISTS_KEPT: usize = 32;
 
 /// Past this a stream's answer is logged: at a song's start it is what the listener waits for.
 const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_secs(1);
@@ -450,6 +455,10 @@ impl ByteSource for Resolving {
 
     fn whole(&self, url: &str) -> bool {
         self.bytes.whole(url)
+    }
+
+    fn enter(&self, url: &str, ms: i64, held: std::ops::Range<u64>) -> Option<crate::Entry> {
+        self.playlist(url)?.enter(ms, held)
     }
 
     fn forget(&self, url: &str) -> bool {
@@ -492,7 +501,10 @@ impl Resolving {
         if self.moved.lock().remove(url) {
             return Err(OpenError::Moved);
         }
-        let Some(served) = self.resolver.resolve(url) else { return self.bytes.open_cancellable(url, key, from, cancel) };
+        let Some(served) = self.resolver.resolve(url) else {
+            // No byte of a segment's own is asked for elsewhere.
+            return if from < APART { self.bytes.open_cancellable(url, key, from, cancel) } else { Err(OpenError::Moved) };
+        };
         let served = served.map_err(provider_error)?;
         let opened = match self.resolver.parts(url).filter(|p| from < p.len) {
             Some(parts) => self.open_parts(url, &served, key, from, parts, cancel),
@@ -520,17 +532,23 @@ impl Resolving {
         Resolving { bytes, resolver, playlists: Arc::default(), moved: Arc::default() }
     }
 
+    /// The playlist `address` was lately served as.
+    fn playlist(&self, address: &str) -> Option<Arc<hls::Playlist>> {
+        self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone()).filter(|p| !p.refused.load(Ordering::Relaxed))
+    }
+
     /// `address` (served at `served`) from byte `from` in one request, or as its segments when it is an
     /// HLS playlist: one whose path ends in `.m3u8`, read outside the cache, or a body from the start that
     /// begins as a playlist does, whose copy the client's cache then drops.
     fn open_whole(&self, address: &str, served: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        let known = self.playlists.lock().iter().find(|(a, _)| a == address).map(|(_, p)| p.clone());
-        if let Some(playlist) = known {
+        if let Some(playlist) = self.playlist(address) {
             return Ok(self.segments(address, playlist, from, cancel));
         }
         let path = served.split(['?', '#']).next().unwrap_or_default();
         let named = path.ends_with(".m3u8");
-        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, from, cancel) };
+        // A byte of a segment's own is no byte of a file.
+        let asked = if from < APART { from } else { 0 };
+        let body = if named { self.bytes.open_plain(served, 0, cancel) } else { self.bytes.open_cancellable(served, key, asked, cancel) };
         let body = body.inspect_err(|e| {
             if let OpenError::Status(status) = e {
                 nori_core::alog::info(&format!("a resolved stream returned HTTP {status}"));
@@ -544,6 +562,9 @@ impl Resolving {
         let mut head = Vec::with_capacity(hls::MARK.len());
         let mut reader = body.reader;
         reader.by_ref().take(hls::MARK.len() as u64).read_to_end(&mut head).map_err(|e| OpenError::Failed(e.to_string()))?;
+        if head != hls::MARK && from >= APART {
+            return Err(OpenError::Moved);
+        }
         if head != hls::MARK {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
@@ -558,22 +579,27 @@ impl Resolving {
         }
         let playlist = Arc::new(playlist);
         let mut kept = self.playlists.lock();
+        let before = kept.iter().position(|(a, _)| a == address).map(|k| kept.remove(k).1);
         kept.push((address.to_string(), playlist.clone()));
         let over = kept.len().saturating_sub(PLAYLISTS_KEPT);
         kept.drain(..over);
         drop(kept);
+        // A segment's own bytes go on only among the same segments.
+        if from >= APART && !before.is_some_and(|b| playlist.cuts_as(&b)) {
+            return Err(OpenError::Moved);
+        }
         Ok(self.segments(address, playlist, from, cancel))
     }
 
     /// `playlist`'s stream from byte `from`. A segment refused on the way forgets the playlist and reports
     /// the address refused, so the loader's next open resolves a new one.
     fn segments(&self, address: &str, playlist: Arc<hls::Playlist>, from: u64, cancel: &crate::source::Cancel) -> crate::source::Body {
-        let (resolver, playlists, moved, address) = (self.resolver.clone(), self.playlists.clone(), self.moved.clone(), address.to_string());
+        let (resolver, refused_list, moved, address) = (self.resolver.clone(), playlist.clone(), self.moved.clone(), address.to_string());
         let refused = Box::new(move || {
-            playlists.lock().retain(|(a, _)| *a != address);
+            refused_list.refused.store(true, Ordering::Relaxed);
             refused_reading(&*resolver, &moved, &address);
         });
-        let len = playlist.len();
+        let len = playlist.len().filter(|_| from < APART);
         crate::source::Body { start: from, len, reader: Box::new(hls::Segments::new(self.bytes.clone(), playlist, from, cancel.clone(), refused)) }
     }
 

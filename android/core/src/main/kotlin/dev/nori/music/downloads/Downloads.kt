@@ -10,8 +10,6 @@ import android.content.pm.ServiceInfo
 import android.content.res.Resources
 import android.net.Network
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -35,6 +33,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
 import dalvik.annotation.optimization.CriticalNative
 import dev.nori.music.Nori
+import dev.nori.music.SafeHandler
 import dev.nori.music.core.R
 import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.Core
@@ -158,7 +157,7 @@ class Downloads(
     private val covering = Executors.newSingleThreadExecutor()
     /** A pass over the covers waits already, and will see what is downloaded by then. */
     private val coversDue = java.util.concurrent.atomic.AtomicBoolean()
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
     private val _state = MutableStateFlow(DownloadState())
     val state: StateFlow<DownloadState> = _state
 
@@ -642,7 +641,7 @@ class Downloads(
             while (true) {
                 runCatching { core.downloadMarksMoved() }
                 // Applied before waiting again: the marks read are what the next wait starts from.
-                kotlinx.coroutines.suspendCancellableCoroutine { c -> main.post { refreshMarks(); c.resumeWith(Result.success(Unit)) } }
+                kotlinx.coroutines.suspendCancellableCoroutine { c -> main.post { dev.nori.music.surviving("the marks could not be read", ::refreshMarks); c.resumeWith(Result.success(Unit)) } }
                 if (processingNow() == null) break
             }
         }
@@ -675,7 +674,7 @@ class Downloads(
     private val expire = object : Runnable {
         override fun run() {
             val next = runCatching { coreNow()?.downloadProcessingExpire(SystemClock.elapsedRealtime()) }.getOrNull() ?: -1
-            refreshMarks()
+            dev.nori.music.surviving("the marks could not be read", ::refreshMarks)
             if (next >= 0) main.postDelayed(this, next)
         }
     }
@@ -1503,7 +1502,7 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
         override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = awake()
     }
 
-    private val clock = Handler(Looper.getMainLooper())
+    private val clock = SafeHandler()
     private val tick = Runnable(::show)
     /** Songs are on their way: the notification is drawn again each second until the manager is idle. */
     private var moving = false
@@ -1525,14 +1524,17 @@ class DownloadWorker : DownloadService(FOREGROUND_NOTIFICATION_ID_NONE) {
     private fun show() {
         clock.removeCallbacks(tick)
         if (inFront == false) return
-        val m = getDownloadManager()
-        val notice = getForegroundNotification(m.currentDownloads, m.notMetRequirements)
-        if (shows) getSystemService(NotificationManager::class.java).notify(DOWNLOAD_NOTIFICATION, notice)
-        else {
-            inFront = dev.nori.music.logged("downloads stay in the background") {
-                ServiceCompat.startForeground(this, DOWNLOAD_NOTIFICATION, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } != null
-            if (shows) Nori.get(this).downloads.fronted()
+        // The next tick comes after one that failed too.
+        dev.nori.music.surviving("the downloads' notification failed") {
+            val m = getDownloadManager()
+            val notice = getForegroundNotification(m.currentDownloads, m.notMetRequirements)
+            if (shows) getSystemService(NotificationManager::class.java).notify(DOWNLOAD_NOTIFICATION, notice)
+            else {
+                inFront = dev.nori.music.logged("downloads stay in the background") {
+                    ServiceCompat.startForeground(this, DOWNLOAD_NOTIFICATION, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } != null
+                if (shows) Nori.get(this).downloads.fronted()
+            }
         }
         if (moving && shows) clock.postDelayed(tick, 1000)
     }

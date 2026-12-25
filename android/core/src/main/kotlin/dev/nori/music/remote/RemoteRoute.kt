@@ -118,7 +118,7 @@ object RemoteRoute {
         }
 
         private fun route(id: String, name: String, local: Boolean, selected: Boolean, volume: Int?): MediaRoute2Info {
-            val builder = MediaRoute2Info.Builder(id, name).addFeature(FEATURE).addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
+            val builder = MediaRoute2Info.Builder(id, name.ifEmpty { id }).addFeature(FEATURE).addFeature(MediaRoute2Info.FEATURE_LIVE_AUDIO)
                 .setConnectionState(if (selected) MediaRoute2Info.CONNECTION_STATE_CONNECTED else MediaRoute2Info.CONNECTION_STATE_DISCONNECTED)
             // A route's kind (its icon in the picker) is Android 14's: before it the method is not there, and calling
             // it threw as the system bound this provider - the app gone the moment it opened on another device playing.
@@ -127,7 +127,10 @@ object RemoteRoute {
             return builder.build()
         }
 
-        internal fun show(device: Shown?) {
+        /** Android throws at a route it will not take (one without a name): the switcher then keeps what it shows. */
+        internal fun show(device: Shown?) = dev.nori.music.surviving("output switcher") { put(device) }
+
+        private fun put(device: Shown?) {
             if (device == null) {
                 session?.let { notifySessionReleased(it.id) }
                 session = null

@@ -131,7 +131,7 @@ impl Plugins {
             out.push(PluginRestored { id: k.id.clone(), version: k.version.clone(), outcome });
         }
         {
-            let mut list = self.installed.lock().expect("not poisoned");
+            let mut list = self.installed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (mut ordered, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|i| back.iter().any(|k| k.id == i.manifest.id));
             ordered.sort_by_key(|i| back.iter().position(|k| k.id == i.manifest.id));
             *list = ordered.into_iter().chain(rest).collect();

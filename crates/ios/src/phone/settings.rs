@@ -41,7 +41,7 @@ fn facts() -> PageFacts {
         f.indexed_songs = s.core.index_size().map_or(0, |i| i.songs);
         f.syncing = s.syncing();
         f.stream_bytes = s.store.as_ref().map_or(0, |st| st.cache_bytes()) as i64;
-        f.cover_bytes = s.covers.as_ref().and_then(|l| l.disk()).map_or(0, |d| d.bytes()) as i64;
+        f.cover_bytes = s.covers.as_ref().map_or(0, |l| l.disk_bytes()) as i64;
         f.lyrics_bytes = s.core.lyrics_cache_bytes().max(0);
         if let Ok(unsent) = s.client.unsent() {
             (f.unsent_waiting, f.unsent_dropped) = (unsent.waiting, unsent.dropped);

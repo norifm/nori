@@ -10,9 +10,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.LruCache
+import dev.nori.music.SafeHandler
 import dev.nori.music.look.CoverLook
 import dev.nori.music.look.CoverPixels
 import java.io.File
@@ -40,7 +39,7 @@ class CoverLoader private constructor(context: Context) {
     }
 
     private val app = context.applicationContext
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler()
 
     /** Cheap to open: the core reads its directory on the loader's first thread, not here. */
     private val loader = CoverPixels.open(dev.nori.music.Nori.get(app).coverNet.uniffiCloneHandle(), File(app.cacheDir, DIR).path, File(app.filesDir, KEPT_DIR).path, Covers.rules.diskBytes.toLong(), CoverPixels.hardware, true)
@@ -163,11 +162,14 @@ class CoverLoader private constructor(context: Context) {
 
     /**
      * Warms covers that are about to be drawn: fetched and decoded at their own size, into memory, so they
-     * are simply there when their views appear. Main thread.
+     * are simply there when their views appear. A server's cover is a small rendition; one of the device's
+     * own files is whatever the file holds, so with [side] it is decoded to that, as its view asks. Main thread.
      */
-    fun prefetch(url: String) {
-        if (Covers.isProvider(url) || kept(url)?.whole == true || !prefetching.add(url)) return
-        load(url, 0, 0) { prefetching.remove(url) }
+    fun prefetch(url: String, side: Int = 0) {
+        val at = if (Covers.isLocal(url)) side else 0
+        val here = kept(url)
+        if (Covers.isProvider(url) || here?.whole == true || at > 0 && here?.fits(at, at) == true || !prefetching.add(url)) return
+        load(url, at, at) { prefetching.remove(url) }
     }
 
     /**

@@ -797,7 +797,13 @@ impl Client {
             let gone = nori_transfers::kept::vanished(&mut c.core.db.lock(), id)?;
             return Ok(KeptChange { gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect(), ..Default::default() });
         }
-        let songs = c.playlist_songs_answered(id.clone()).await?.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+        // Asked now, never a kept copy: songs missing from it lose their downloads. The answer is kept as the
+        // playlist's page, which its open screen reads next. A source with nothing for it gives a page naming none.
+        let songs = match c.read_fetch(Read::PlaylistById { id: id.clone() }, None, None).await? {
+            Some(Page::PlaylistPage { v }) if !v.playlist.id.is_empty() => v.songs,
+            _ => return Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() }),
+        };
+        let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
         Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)
     }
 }

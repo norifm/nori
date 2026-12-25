@@ -44,6 +44,9 @@ mod album;
 #[path = "transcode.rs"]
 mod transcode;
 #[cfg(feature = "core")]
+#[path = "entered.rs"]
+mod entered;
+#[cfg(feature = "core")]
 #[path = "sources.rs"]
 mod sources;
 #[cfg(feature = "core")]

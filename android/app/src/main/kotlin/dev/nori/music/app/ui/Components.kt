@@ -22,7 +22,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +56,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
@@ -66,7 +64,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.toArgb
@@ -157,11 +154,11 @@ private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp,
     // The sheen outlives the load by the length of the picture's fade, so it goes away underneath a
     // picture that is already covering it instead of vanishing from on top of the plate.
     var sheen by remember(cover) { mutableStateOf(loading) }
-    androidx.compose.runtime.LaunchedEffect(loading) { if (!loading) kotlinx.coroutines.delay(SHEEN_LEAVE_MS.toLong()); sheen = loading }
+    LaunchedEffect(loading) { if (!loading) kotlinx.coroutines.delay(SHEEN_LEAVE_MS.toLong()); sheen = loading }
     // Read while drawing, so the fade redraws the picture and recomposes nothing.
     val fade = remember(cover) { androidx.compose.animation.core.Animatable(if (cover.image != null) 1f else 0f) }
     val here = cover.image != null
-    androidx.compose.runtime.LaunchedEffect(cover, here) {
+    LaunchedEffect(cover, here) {
         if (!here || fade.value == 1f) return@LaunchedEffect
         fade.animateTo(1f, AppMotion.fadeIn())
     }
@@ -303,7 +300,7 @@ internal fun Modifier.swipeable(
     /** The last command its list's state has answered, read with that state: what [SwipeState.leaving] waits for. */
     answered: Long = 0L,
 ): Modifier = composed {
-    val scope = rememberCoroutineScope { dev.nori.music.caught }
+    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val back = AppMotion.settle<Float>()
     // A row that went but is still here once its list has answered (the change did not happen) comes
@@ -562,7 +559,7 @@ fun PlayingBars(tint: Color, modifier: Modifier = Modifier, within: android.grap
     val slot = rememberIsland(drawing, wanted = moving && seen, overPage = true, within = within, pace = IslandPace.FOLLOWS)
     val head = LocalPinnedHead.current
     var hidden by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(moving, seen, slot.apart, hidden) {
+    LaunchedEffect(moving, seen, slot.apart, hidden) {
         if (slot.apart || !moving || !seen || hidden) return@LaunchedEffect
         // One callback object for every frame, handed to the frame clock as it is: the millisecond
         // variants wrap it in a new lambda each frame, which is garbage for as long as the music plays.
@@ -1023,12 +1020,13 @@ private fun noteIcon(note: Note): androidx.compose.ui.graphics.vector.ImageVecto
  * asked for, which on a real library is the better part of a second per cover; asking for the next
  * screenful while the current one is being read turns that wait into something already done. They go
  * through the same loader, decoded at the rendition's own size into memory, so a prefetched cover is
- * simply there when its view appears, whatever size that is. For a caller that works out [urls] outside
+ * simply there when its view appears, whatever size that is. A picture of the device's own is decoded for a
+ * view [side] pixels wide, and waits for that to be known (0). For a caller that works out [urls] outside
  * composition, from a scroll observer. Main thread.
  */
-fun prefetchCovers(context: android.content.Context, urls: List<String?>) {
+fun prefetchCovers(context: android.content.Context, urls: List<String?>, side: Int) {
     val loader = dev.nori.music.data.CoverLoader.get(context)
-    urls.forEach { url -> if (url != null) loader.prefetch(url) }
+    urls.forEach { url -> if (url != null && (side > 0 || !dev.nori.music.data.Covers.isLocal(url))) loader.prefetch(url, side) }
 }
 
 /**
