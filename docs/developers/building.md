@@ -133,6 +133,10 @@ tools/emulator.sh nori-test 5554
 tools/emulator.sh nori-test-2 5556
 ```
 
+An emulator that gets no input, opens no screen and runs no device check for two hours is stopped, since each one
+holds several gigabytes of memory. Set `NORI_EMULATOR_IDLE_MINUTES` to change that, or to `0` to keep it running,
+for example while music plays untouched.
+
 [Testing](testing.md) shows how the device checks share these emulators.
 
 ### Gradle properties

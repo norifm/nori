@@ -37,4 +37,10 @@ trap - EXIT
 adb -s "$serial" shell settings put global hide_error_dialogs 1
 # Read by each app process as it starts; gone after a reboot, which only this script does.
 [ "$(uname)" = Darwin ] || adb -s "$serial" shell setprop debug.hwui.renderer skiavk
+# Give the memory back once nobody uses it. A check holds the device's lease, so a long one is never cut short.
+idle="${NORI_EMULATOR_IDLE_MINUTES:-120}"
+if [ "$idle" != 0 ]; then
+  nohup python3 "$here/emulator-idle.py" "$serial" "$pid" "$idle" \
+    >> "$here/../build/emulators/$serial.log" 2>&1 < /dev/null &
+fi
 echo "$serial ready ($avd)"
