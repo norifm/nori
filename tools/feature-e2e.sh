@@ -1908,7 +1908,7 @@ if want queue-panel; then section "the song playing, tapped in the queue"
     fi
     check "$pill stays off without a choice" test "$(field "$setting")" = "$value"
   }
-  queue_choices Automix DJ autoMix OFF
+  queue_choices AutoMix DJ autoMix OFF
   queue_choices Autoplay "Add albums" autoFill off
   tapnode text "$(field title)"
   check "goes back to the player" wait_until 10 off_screen 'content-desc="Shuffle"'

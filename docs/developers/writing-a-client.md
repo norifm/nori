@@ -503,7 +503,7 @@ and multiple accounts affect reconciliation.
   without opening each plugin's sheet. One source opens its own sign-in page. Several open a list.
   The app opens under that list once the first profile connects.
   The questions follow. Each answer changes settings by name. Only devices with mobile data ask
-  about its quality. The Automix question plays the same four covers on every client.
+  about its quality. The AutoMix question plays the same four covers on every client.
   **Online extras** uses the switches from **Settings** for lyrics, similar music and, where available,
   the AutoEQ list. They apply to every profile. The main switch stays in **Settings**.
   **Make it yours** uses the appearance and season rows. Restoring profiles or adding more skips setup.

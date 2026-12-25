@@ -58,7 +58,12 @@ pub struct AnalysisOffer {
     pub songs: u32,
     pub reason: AnalysisReason,
     pub minutes: u32,
+    /// Whether it uses enough battery to say so ([`HEAVY_MINUTES`]): a few songs do not.
+    pub heavy: bool,
 }
+
+/// Work this long or longer is best done while charging.
+const HEAVY_MINUTES: u32 = 15;
 
 /// A wait of `secs` in the minutes it is felt in: whole minutes, fives past an hour; 0 is under a minute.
 pub fn felt_minutes(secs: i64) -> u32 {
@@ -129,7 +134,8 @@ impl Core {
         let count = |of: fn(&Lacking) -> bool| lacking.iter().filter(|l| of(l)).count() as u32;
         let (analyses, beats_only) = (count(|l| l.analysis), count(|l| l.beats));
         let secs = self.transfers().with(|t| t.read_back_s(analyses, beats_only, self.download_beats()));
-        (analyses + beats_only > 0).then_some(AnalysisOffer { songs: analyses + beats_only, reason, minutes: felt_minutes(secs) })
+        let minutes = felt_minutes(secs);
+        (analyses + beats_only > 0).then_some(AnalysisOffer { songs: analyses + beats_only, reason, minutes, heavy: minutes >= HEAVY_MINUTES })
     }
 }
 

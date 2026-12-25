@@ -27,6 +27,7 @@
 "%1$ds" = "%1$d 年代";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@需要 %@，耗電較多，最好在充電時進行。否則會在播放時逐首分析。";
+"%@ It takes %@. Otherwise each is analyzed when it plays." = "%@需要 %@。否則會在播放時逐首分析。";
 "%@ Key set." = "%@ 金鑰已設定。";
 "%@ Trying again at %@." = "%@ 將於 %@ 重試。";
 "%@ ended the Jam" = "%@ 結束了 Jam";
@@ -192,10 +193,10 @@
 "AutoEQ for headphones" = "耳機 AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ 沒有該耳機的曲線，今後將不再列出。";
 "AutoEQ list updates" = "更新 AutoEQ 清單";
+"AutoMix" = "AutoMix";
+"AutoMix mixes songs best once they're analyzed." = "歌曲分析後 AutoMix 混音效果最好。";
+"AutoMix's analysis changed in this update." = "此次更新改進了 AutoMix 的分析。";
 "Automatic" = "自動";
-"Automix" = "Automix";
-"Automix mixes songs best once they're analyzed." = "歌曲分析後 Automix 混音效果最好。";
-"Automix's analysis changed in this update." = "此次更新改進了 Automix 的分析。";
 "Autoplay" = "自動播放";
 "Autumn" = "秋季";
 "BPM" = "BPM";

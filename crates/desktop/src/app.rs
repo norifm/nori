@@ -9318,6 +9318,7 @@ impl App {
                 ui.set_analysis_title(title.into());
                 ui.set_analysis_why(why.into());
                 ui.set_analysis_time(time.into());
+                ui.set_analysis_heavy(offer.heavy);
                 ui.set_analysis_open(true);
             }
             Msg::Reachable(Err(e)) => self.say(&e, true),

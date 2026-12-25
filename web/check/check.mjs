@@ -1049,7 +1049,7 @@ if (!only || only.includes("queue")) {
   expect(line === `${before[0].artist} — Second Wind`, "a row's second line is its artist, then its album");
   expect(heardHasNone, "the song heard has no Remove button");
   expect(lines.length > 0 && !lines.some((l) => ["Remove", "Move up", "Move down"].includes(l)), "a queue row's menu is the song's own");
-  expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, Automix, shuffle and repeat");
+  expect(pills.join() === "autoFill,autoMix,Shuffle,Repeat", "the queue's pills are autoplay, AutoMix, shuffle and repeat");
   expect(Math.abs(edges.pillsLeft - edges.cover) < 1 && Math.abs(edges.pillsRight - edges.buttons) < 1, "the pills run from where a row's cover starts to where its buttons end");
   expect(Math.abs(edges.ring - edges.buttons) < 1 && Math.abs(edges.addCenter - edges.repeatCenter) < 1, "the + ring ends at the row buttons and is centered over repeat");
   expect(drops.length === 2 && drops.every((d) => d.left >= d.rowLeft - 1 && d.right <= d.rowRight + 1), "a setting pill's choices stay inside the pills' row");

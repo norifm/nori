@@ -2330,7 +2330,7 @@ fn mix_lines(app: &App, w: usize, t: &Theme) -> Vec<Line<'static>> {
             lines.push(Line::from(Span::styled(fit(&format!("  {}", n.reason), w).into_owned(), t.dim())));
         }
     } else if app.effective.auto_mix.on() || app.effective.crossfade_sec > 0 {
-        let what = if app.effective.auto_mix.on() { "Automix" } else { tr("Crossfade") };
+        let what = if app.effective.auto_mix.on() { "AutoMix" } else { tr("Crossfade") };
         lines.push(Line::from(Span::styled(fit(&tr("{what} on · planned as this plays").replace("{what}", what), w).into_owned(), t.dim())));
     }
     lines
@@ -2350,16 +2350,16 @@ fn how_mixed(n: &nori_core::automix::planner::TransitionNote) -> String {
 fn words_kind(kind: nori_core::automix::planner::TransitionKind) -> &'static str {
     use nori_core::automix::planner::TransitionKind as K;
     match kind {
-        K::BeatMatched => tr("Automix: beat-matched mix"),
-        K::FilterRide => tr("Automix: filter ride"),
-        K::FilterOut => tr("Automix: filter out"),
-        K::Brake => tr("Automix: brake"),
-        K::ReverbWash => tr("Automix: reverb wash"),
-        K::BeatlessBlend => tr("Automix: blend"),
-        K::LoopRamp => tr("Automix: loop ramp"),
-        K::EchoOut => tr("Automix: echo out"),
-        K::Cut => tr("Automix: cut"),
-        K::MixRampFade => tr("Automix: fade"),
+        K::BeatMatched => tr("AutoMix: beat-matched mix"),
+        K::FilterRide => tr("AutoMix: filter ride"),
+        K::FilterOut => tr("AutoMix: filter out"),
+        K::Brake => tr("AutoMix: brake"),
+        K::ReverbWash => tr("AutoMix: reverb wash"),
+        K::BeatlessBlend => tr("AutoMix: blend"),
+        K::LoopRamp => tr("AutoMix: loop ramp"),
+        K::EchoOut => tr("AutoMix: echo out"),
+        K::Cut => tr("AutoMix: cut"),
+        K::MixRampFade => tr("AutoMix: fade"),
         K::EqualPowerFade => tr("Crossfade"),
         K::Gapless => tr("Gapless"),
     }

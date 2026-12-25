@@ -98,7 +98,7 @@ surfaces form the season's “paper”. Derive grays from ink.
   window controls, including when the sidebar is open. Inset the top pill only on that side. On the
   other side, line it up with the player pill.
 - In the full player, line up the first tab's icon with the lyrics, device icons and queue covers.
-  Keep Autoplay and Automix together on the left and Shuffle and Repeat on the right.
+  Keep Autoplay and AutoMix together on the left and Shuffle and Repeat on the right.
   On wide screens, the cover and seek bar share both edges, even on pause. Back stays at the
   left margin, below the window controls when they occupy that corner.
 - When another device plays, keep the artist and album links in the wide player. The device button

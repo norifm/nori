@@ -5,7 +5,7 @@ enum SettingWords {
     static func title(_ name: String) -> String {
         switch name {
         case "crossfadeSec": return L("Crossfade")
-        case "autoMix": return L("Automix")
+        case "autoMix": return L("AutoMix")
         case "crossfadeKeepAlbums": return L("Keep albums gapless")
         case "skipExplicit": return L("Skip explicit songs")
         case "autoFill": return L("When the queue ends")

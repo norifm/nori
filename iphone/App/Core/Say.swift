@@ -444,7 +444,7 @@ enum Say {
     static var settings: [(id: String, section: String, rows: [(name: String, label: String)])] {
         [
             ("Between", L("Between songs"), [
-                ("autoMix", L("Automix")),
+                ("autoMix", L("AutoMix")),
                 ("crossfadeSec", L("Crossfade")),
                 ("crossfadeKeepAlbums", L("Keep albums gapless")),
             ]),
@@ -717,7 +717,7 @@ enum Say {
     static func setupAnswer(_ answer: String) -> (name: String, line: String) {
         switch answer {
         case "NoMixing": return (L("No mixing"), L("Songs play whole, one after another"))
-        case "AutoMix": return (L("Automix"), L("Blends each song into the next, on the beat"))
+        case "AutoMix": return (L("AutoMix"), L("Blends each song into the next, on the beat"))
         default: return (L("DJ"), L("Loops, tempo bends and drops, like a DJ"))
         }
     }
@@ -1154,10 +1154,11 @@ enum Say {
     static var curveUndo: String { L("Undo") }
     static var curveKeep: String { L("Keep") }
     static func analysisOfferTitle(_ n: Int) -> String { LP("analysis_offer_title", n, "Analyze %d downloaded song?", "Analyze %d downloaded songs?") }
-    /// Why, then the time (the core rounds it) and the battery it takes.
-    static func analysisOfferText(minutes: Int, changed: Bool) -> String {
-        let why = changed ? L("Automix's analysis changed in this update.") : L("Automix mixes songs best once they're analyzed.")
+    /// Why, then the time (the core rounds it) and, for long work, the battery it takes.
+    static func analysisOfferText(minutes: Int, changed: Bool, heavy: Bool) -> String {
+        let why = changed ? L("AutoMix's analysis changed in this update.") : L("AutoMix mixes songs best once they're analyzed.")
         let time = minutes == 0 ? L("under a minute") : minutes < 60 ? LF("about %lld min", minutes) : minutes % 60 == 0 ? LF("about %lld h", minutes / 60) : LF("about %lld h %lld min", minutes / 60, minutes % 60)
+        guard heavy else { return LF("%@ It takes %@. Otherwise each is analyzed when it plays.", why, time) }
         return LF("%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays.", why, time)
     }
     static func downloadAskTitle(_ n: Int) -> String { LP("download_ask_title", n, "Download %d song?", "Download %d songs?") }

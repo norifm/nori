@@ -391,7 +391,7 @@ const DATA: &[Entry] = &[
         EVERY,
         &[],
         "Beat This!",
-        "Teaching Nori's rhythm model to find beats and bars for Automix",
+        "Teaching Nori's rhythm model to find beats and bars for AutoMix",
         "Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria (Foscarin, Schlüter and Widmer)",
         "MIT",
         MIT,

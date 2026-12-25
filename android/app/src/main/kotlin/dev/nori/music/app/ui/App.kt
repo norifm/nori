@@ -1172,8 +1172,8 @@ private fun AnalysisOfferQuestion(actions: ActionsViewModel, waits: Boolean) {
                         color = scheme.surfaceContainerHigh, contentColor = scheme.onSurface, border = hairlineBorder(),
                     ) {
                         androidx.compose.foundation.layout.Column {
-                            GroupRow(say.analysisOfferTime, value = say.analysisOfferMinutes(o.minutes.toInt()), minHeight = 44.dp)
-                            GroupRow(say.analysisOfferBattery, subtitle = say.analysisOfferCharging, value = say.analysisOfferBatteryCost, minHeight = 44.dp, divider = false)
+                            GroupRow(say.analysisOfferTime, value = say.analysisOfferMinutes(o.minutes.toInt()), minHeight = 44.dp, divider = o.heavy)
+                            if (o.heavy) GroupRow(say.analysisOfferBattery, subtitle = say.analysisOfferCharging, value = say.analysisOfferBatteryCost, minHeight = 44.dp, divider = false)
                         }
                     }
                 }

@@ -27,6 +27,7 @@
 "%1$ds" = "Lata %1$d";
 "%@  %@ dB" = "%@  %@ dB";
 "%@ It takes %@ and uses a lot of battery, so it's best while charging. Otherwise each is analyzed when it plays." = "%@ Zajmie to %@ i zużywa dużo baterii, więc najlepiej podczas ładowania. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.";
+"%@ It takes %@. Otherwise each is analyzed when it plays." = "%@ Zajmie to %@. Inaczej każdy zostanie przeanalizowany przy odtwarzaniu.";
 "%@ Key set." = "%@ Klucz zapisany.";
 "%@ Trying again at %@." = "%@ Ponowna próba o %@.";
 "%@ ended the Jam" = "%@ kończy sesję Jam";
@@ -192,10 +193,10 @@
 "AutoEQ for headphones" = "AutoEQ dla słuchawek";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ nie ma krzywej dla tego modelu. Został usunięty z listy.";
 "AutoEQ list updates" = "Aktualizuj listę AutoEQ";
+"AutoMix" = "AutoMix";
+"AutoMix mixes songs best once they're analyzed." = "AutoMix miksuje najlepiej po analizie utworów.";
+"AutoMix's analysis changed in this update." = "Analiza AutoMix zmieniła się w tej aktualizacji.";
 "Automatic" = "Automatycznie";
-"Automix" = "Automix";
-"Automix mixes songs best once they're analyzed." = "Automix miksuje najlepiej po analizie utworów.";
-"Automix's analysis changed in this update." = "Analiza Automix zmieniła się w tej aktualizacji.";
 "Autoplay" = "Autoodtwarzanie";
 "Autumn" = "Jesień";
 "BPM" = "BPM";
