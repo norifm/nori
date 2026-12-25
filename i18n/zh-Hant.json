@@ -3064,7 +3064,6 @@
     "{value1} dB{value2}": "{value1} dB{value2}",
     "{value1} of {value2}": "{value1}/{value2}",
     "{value1} · only songs from {value2}": "{value1} · 僅限來自 {value2} 的歌曲",
-    "{value1} · {value2} · {value3} on this Mac": "這台 Mac 上 {value1} · {value2} · {value3}",
     "{value1} · {value2} · {value3} on this device": "此裝置上 {value1} · {value2} · {value3}",
     "{value} (not found)": "{value}（找不到）",
     "{value} MB, not downloaded": "{value} MB，未下載",

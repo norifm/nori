@@ -3223,7 +3223,6 @@
     "{value1} dB{value2}": "{value1} dB{value2}",
     "{value1} of {value2}": "{value1} z {value2}",
     "{value1} · only songs from {value2}": "{value1} · tylko utwory z {value2}",
-    "{value1} · {value2} · {value3} on this Mac": "{value1} · {value2} · {value3} na tym Macu",
     "{value1} · {value2} · {value3} on this device": "{value1} · {value2} · {value3} na tym urządzeniu",
     "{value} (not found)": "{value} (nie znaleziono)",
     "{value} MB, not downloaded": "{value} MB, niepobrane",

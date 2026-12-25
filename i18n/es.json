@@ -3117,7 +3117,6 @@
     "{value1} dB{value2}": "{value1} dB{value2}",
     "{value1} of {value2}": "{value1} de {value2}",
     "{value1} · only songs from {value2}": "{value1} · solo canciones de {value2}",
-    "{value1} · {value2} · {value3} on this Mac": "{value1} · {value2} · {value3} en este Mac",
     "{value1} · {value2} · {value3} on this device": "{value1} · {value2} · {value3} en este dispositivo",
     "{value} (not found)": "{value} (no encontrado)",
     "{value} MB, not downloaded": "{value} MB, sin descargar",

@@ -752,7 +752,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
             let bytes = |b: u64| numbers::bytes(b as i64, POINT);
             match a {
                 SettingsAction::SyncLibrary => {
-                    let counts = words::message(tr("{value1} · {value2} · {value3} on this Mac"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
+                    let counts = words::message(tr("{value1} · {value2} · {value3} on this device"), &[("value1", (words::count(songs, "song", "songs")).to_string()), ("value2", (words::count(albums, "album", "albums")).to_string()), ("value3", (words::count(artists, "artist", "artists")).to_string())]);
                     // While a scan reads files, how far it is, in the counts' place.
                     let detail = f.library_progress.filter(|_| f.syncing).map_or(counts, words::sync_line);
                     action(tr("Offline search"), detail, if f.syncing { tr("Updating…") } else { tr("Update") }, enabled, Chore::SyncLibrary)
@@ -2715,7 +2715,7 @@ mod tests {
             let r = (0..8).flat_map(|tab| groups(&p, &f, &Kinds::builtin(), &Plugged::default(), tab_page(&f, tab), today)).flat_map(|(_, rows)| rows).find(|r| r.name == chore_name(Chore::SyncLibrary)).expect("offline search");
             (r.detail.to_string(), r.button.to_string())
         };
-        let counts = "3 songs · 2 albums · 1 artist on this Mac".to_string();
+        let counts = "3 songs · 2 albums · 1 artist on this device".to_string();
         use nori_core::providers::local::{SyncProgress, SyncUnit};
         let reading = Some(SyncProgress { read: 21_250, of: Some(92_925), unit: SyncUnit::Files });
         assert_eq!(row(false, None), (counts.clone(), "Update".into()));
