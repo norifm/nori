@@ -264,8 +264,9 @@ private fun DownloadsHead(s: DownloadSections, unfinished: Int, onStop: () -> Un
                 Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
-            if (head != null) Text(head.pace, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+            if (head is DownloadLines.Head.Fetching) Text(head.pace, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
         }
+        if (head is DownloadLines.Head.Working && head.pace.isNotEmpty()) Text(head.pace, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         if (head != null) {
             val shown by animateFloatAsState(head.fraction, if (AppMotion.reduce) androidx.compose.animation.core.snap() else tween(900, easing = LinearEasing), label = "batch")
             val ink = scheme.onSurface
@@ -323,11 +324,16 @@ internal fun DownloadsStatusCard(waiting: Int, failed: Int, active: Boolean, onC
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        if (head != null && head.pace.isNotEmpty()) Text(
+                        if (head is DownloadLines.Head.Fetching && head.pace.isNotEmpty()) Text(
                             head.pace, Modifier.padding(start = 10.dp),
                             style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1,
                         )
                     }
+                    // "Detecting beats for 6 songs…" needs the whole line: the time left goes under it.
+                    if (head is DownloadLines.Head.Working && head.pace.isNotEmpty()) Text(
+                        head.pace, Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                    )
                     if (head != null && failed > 0) Text(
                         say.downloadsFailedCount(failed), Modifier.padding(top = 2.dp),
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1,
