@@ -1536,7 +1536,8 @@ fn analysis_landmarks_and_transitions_hold_their_scores() {
     // It mixes the pairs that sing to the end or from the start over a line of both rather than not at all. Two songs up
     // at once are a little louder than one.
     assert!(dj.dead_air_s <= 38.0 && dj.clash_s <= 14.0 && dj.both_sung_s <= 14.0 && dj.bump_max_lu <= 3.0, "{dj:?}");
-    assert!(dj.sung_lost_s <= 25.0, "{dj:?}");
+    // One of them sings to its end with no place for a mix there: left between two lines, its last ones go under the next song.
+    assert!(dj.sung_lost_s <= 30.0, "{dj:?}");
     // The last lines are sung over a looped, unsung opening, for as long as makes a mix of it.
     assert!(dj.sung_under_s <= 135.0, "{dj:?}");
 

@@ -1608,12 +1608,18 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         };
         let own = poor.as_ref().map(|m| m.worth);
         let mut found = mix(a, None, own);
-        for (left, line, cost) in left_sooner(a, out_dur) {
-            let over = found.as_ref().map(|f| f.worth).into_iter().chain(own).reduce(f64::max).map(|x| x + cost);
-            if let Some(m) = mix(&left, Some(line), over).filter(|m| found.as_ref().is_none_or(|f| m.worth - cost > f.worth)) {
-                let mut plan = m.plan;
-                plan.reason += ", left a phrase sooner";
-                found = Some(Matched { worth: m.worth - cost, plan, ..m });
+        // Sung on to its end, it is left between two lines even so, before it is in no mix at all.
+        for sung in [false, true] {
+            if sung && (own.is_some() || found.is_some()) {
+                break;
+            }
+            for (left, line, cost) in left_sooner(a, out_dur, sung) {
+                let over = found.as_ref().map(|f| f.worth).into_iter().chain(own).reduce(f64::max).map(|x| x + cost);
+                if let Some(m) = mix(&left, Some(line), over).filter(|m| found.as_ref().is_none_or(|f| m.worth - cost > f.worth)) {
+                    let mut plan = m.plan;
+                    plan.reason += ", left a phrase sooner";
+                    found = Some(Matched { worth: m.worth - cost, plan, ..m });
+                }
             }
         }
         let mixed = match (found, poor) {
@@ -2120,8 +2126,9 @@ const TAIL_MAX_MS: i64 = 16_000;
 const TAIL_MIN_MS: i64 = 1_000;
 
 /// The song made to end where one of its last phrases does, that place, ms, and what it costs to leave it there: a DJ whose next song
-/// finds nothing to go on in the last bars is out a phrase before them, between two lines and off a full bar.
-fn left_sooner(a: &TrackAnalysis, duration: i64) -> Vec<(TrackAnalysis, i64, f64)> {
+/// finds nothing to go on in the last bars is out a phrase before them, between two lines and off a full bar. `sung`: also
+/// where the next line begins under the next song.
+fn left_sooner(a: &TrackAnalysis, duration: i64, sung: bool) -> Vec<(TrackAnalysis, i64, f64)> {
     if !grid_ok(a) {
         return Vec::new();
     }
@@ -2137,19 +2144,19 @@ fn left_sooner(a: &TrackAnalysis, duration: i64) -> Vec<(TrackAnalysis, i64, f64
             return None;
         }
         // The bars after it are the old song's under the next one: nobody is to sing there, or a line is cut off.
-        let sings = if a.vocals.is_empty() { bars[i..].iter().find(|x| x.voice >= SOONER_VOICE).map(|x| x.start_ms) } else { a.vocals.iter().find(|v| v.end_ms > at + 50).map(|v| v.start_ms) };
+        let sings = if sung { None } else if a.vocals.is_empty() { bars[i..].iter().find(|x| x.voice >= SOONER_VOICE).map(|x| x.start_ms) } else { a.vocals.iter().find(|v| v.end_ms > at + 50).map(|v| v.start_ms) };
         let stays = sings.map_or(SOONER_STAYS_MS, |t| (t - at).min(SOONER_STAYS_MS));
         if (stays as f64) < SOONER_CLEAR_BARS * bar - 50.0 || level_from(bars, at as f64 - FULL_BARS as f64 * bar, bar)? < -SOONER_FULL_DB {
             return None;
         }
-        let sung = bars[..i].iter().rposition(|x| x.voice >= SOONER_VOICE).map_or(at, |j| bars[j + 1].start_ms);
+        let sung_to = bars[..i].iter().rposition(|x| x.voice >= SOONER_VOICE).map_or(at, |j| bars[j + 1].start_ms);
         let mut x = a.clone();
         x.silence_end_ms = at + stays;
         x.mixramp_end_ms = x.mixramp_end_ms.min(at);
         (x.stop_ms, x.exit_ms, x.gap_ms, x.gap_end_ms) = (0, 0, 0, 0);
         x.vocals.retain(|v| v.start_ms < at - 50);
         if x.vocal_end_ms > at {
-            x.vocal_end_ms = x.vocals.last().map_or(sung.min(at), |v| v.end_ms);
+            x.vocal_end_ms = x.vocals.last().map_or(sung_to.min(at), |v| v.end_ms);
         }
         x.outro_bars.iter_mut().filter(|b| b.start_ms >= at).for_each(|b| b.voice = 0.0);
         if x.outro_start_ms > at {
@@ -7927,7 +7934,7 @@ mod tests {
     fn a_dj_leaves_a_phrase_sooner_for_a_mix() {
         let phrases = |i: usize| BarProfile { change: if i % 8 == 4 { 1.0 } else { 0.0 }, voice: if (4..6).contains(&(i % 8)) { 0.0 } else { 1.0 }, ..band(i) };
         let a = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, last_drop_ms: 235_000, ..track(120.0) }, phrases);
-        let sooner = left_sooner(&a, 240_000);
+        let sooner = left_sooner(&a, 240_000, false);
         assert!(!sooner.is_empty());
         for (left, at, cost) in &sooner {
             let at = *at;
@@ -7935,9 +7942,25 @@ mod tests {
         }
         // Not off a breakdown, nor through a word whose time is known.
         let quiet = profiled(a.clone(), |i| BarProfile { level_db: -12.0, ..phrases(i) });
-        assert!(left_sooner(&quiet, 240_000).is_empty());
+        assert!(left_sooner(&quiet, 240_000, false).is_empty());
         let words = TrackAnalysis { vocals: vec![crate::types::VocalSpan { start_ms: 10_000, end_ms: 238_000 }], ..a };
-        assert!(left_sooner(&words, 240_000).is_empty());
+        assert!(left_sooner(&words, 240_000, false).is_empty());
+    }
+
+    /// Sung to the end and slowing for its last bars, a song has neither a bar without its singer nor a beat to stay on: a DJ
+    /// is out between two of its lines while it still keeps time.
+    #[test]
+    fn a_song_that_slows_as_it_sings_is_left_before_it_slows() {
+        let slows = 120 + 430 * 500;
+        let slowing = |k: i64| if k <= 430 { 0.0 } else { (1..=(k - 430)).map(|j| 500.0 * 0.015 * j as f64).sum::<f64>() };
+        let mut beats = beats_at(178_000.0, 260_000.0, slowing);
+        beats.retain(|x| x.at_ms <= 238_000);
+        let sung = |i: usize| BarProfile { change: if i % 8 == 4 { 1.0 } else { 0.0 }, voice: 1.0, ..band(i) };
+        let a = profiled(TrackAnalysis { vocal_start_ms: 10_000, vocal_end_ms: 238_000, outro_beats: beats, ..track(120.0) }, sung);
+        let b = TrackAnalysis { intro_beats: beats_at(100.0, 60_000.0, |_| 0.0), ..track(120.0) };
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.kind.beat_matched() && p.out_start_ms + p.out_heard_ms(p.duration_ms as f64) as i64 <= slows + 250, "{p:?}");
+        assert!(p.out_fade_end_ms - p.out_fade_start_ms >= 2_000, "let go over bars: {p:?}");
     }
 
     /// Singing from its first beat, the next song still comes up under the old one and lands on its drop: started cold on
