@@ -266,7 +266,7 @@ swiped() {
   read -r w h < <(ui | grep -oE 'bounds="\[0,0\]\[[0-9]+,[0-9]+\]"' | head -1 | grep -oE '[0-9]+' | tail -2 | tr '\n' ' ')
   low=$((h * 3 / 4)); high=$((h / 3))
   [ "${1:-}" = up ] && { low=$((h / 3)); high=$((h * 3 / 4)); }
-  adb shell input swipe $((w / 2)) $low $((w / 2)) $high 300
+  adb shell input swipe $((w / 2)) $low $((w / 2)) $high 1000
 }
 scrolled_to() {
   for _ in 1 2 3 4 5 6 7 8; do wait_until 3 on_screen "$1" && return 0; swiped "${2:-}"; done
@@ -1172,7 +1172,9 @@ CAR
   # an earlier section can leave this album's first track there, so another song is current.
   "$app" play "$OTHER" >/dev/null; wait_for playing True 20 >/dev/null; "$app" do pause >/dev/null
   "$app" open library >/dev/null
-  check "the library's Downloads place opens its page" tapnode content-desc Downloads
+  # Once there: the library left names the album too, and tapping it opens its own page.
+  downloads_open() { tapnode content-desc Downloads && wait_until 8 on_screen 'text="Downloads"'; }
+  check "the library's Downloads place opens its page" downloads_open
   check "the phone lists the saved album" wait_until 10 on_screen 'text="Long Album"'
   check "the phone opens the downloaded album" tapnode text "Long Album"
   check "the album uses its downloaded page" wait_for route "downloaded/{id}" 8
