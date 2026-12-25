@@ -311,7 +311,7 @@ impl Chromecast {
         cx.stop_timer(RESUME_TIMER);
         if casting.started.is_none() {
             casting.started = Some(CastKind::Sink);
-            cx.start_cast(CastKind::Sink, &casting.to.name);
+            cx.start_cast(CastKind::Sink, &casting.to.name, &casting.to.id);
             cx.set_latency(LATENCY_MS);
             casting.report(cx, cx.now().playing, 0);
         }
@@ -353,7 +353,7 @@ impl Chromecast {
         cx.stop_timer(END_TIMER);
         if casting.started.is_none() {
             casting.started = Some(CastKind::Target);
-            cx.start_cast(CastKind::Target, &casting.to.name);
+            cx.start_cast(CastKind::Target, &casting.to.name, &casting.to.id);
         }
         casting.report(cx, playing, from_ms);
     }

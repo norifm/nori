@@ -652,7 +652,7 @@ impl Dlna {
         (casting.last_resort, casting.format) = (last_resort, format);
         match casting.open(cx, &url) {
             Ok(()) => {
-                cx.start_cast(CastKind::Sink, &name);
+                cx.start_cast(CastKind::Sink, &name, &casting.to.id);
                 cx.set_latency(LATENCY_MS);
                 cx.start_timer(WATCH, WATCH_MS, true);
                 // Whether the renderer takes the stream is looked at soon, not at the first watch.
@@ -674,7 +674,7 @@ impl Dlna {
         let name = casting.to.name.clone();
         match casting.load(cx, index, song, file, playing, position_ms) {
             Ok(()) => {
-                cx.start_cast(CastKind::Target, &name);
+                cx.start_cast(CastKind::Target, &name, &casting.to.id);
                 cx.start_timer(WATCH, FILES_WATCH_MS, true);
                 self.casting = Some(casting);
                 self.volume(cx, |v| v);

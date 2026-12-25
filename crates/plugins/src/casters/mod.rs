@@ -508,10 +508,10 @@ impl Cx {
         }
     }
 
-    pub(crate) fn start_cast(&mut self, kind: CastKind, device: &str) {
+    pub(crate) fn start_cast(&mut self, kind: CastKind, device: &str, target: &str) {
         let Some(p) = self.plugins() else { return };
         self.started = Some(Instant::now());
-        p.lan.start_cast(self.id, kind, device.to_string());
+        p.lan.start_cast(self.id, kind, device.to_string(), Some(target));
         // Refused while a plugin's cast runs: only one cast at a time.
         p.casters.casting.store(p.lan.cast().is_some_and(|c| c.plugin == self.id), Ordering::Relaxed);
         p.rehear();
