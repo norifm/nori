@@ -3100,7 +3100,6 @@
     "{value1} dB{value2}": "{value1} dB{value2}",
     "{value1} of {value2}": "{value1} of {value2}",
     "{value1} · only songs from {value2}": "{value1} · only songs from {value2}",
-    "{value1} · {value2} · {value3} on this Mac": "{value1} · {value2} · {value3} on this Mac",
     "{value1} · {value2} · {value3} on this device": "{value1} · {value2} · {value3} on this device",
     "{value} (not found)": "{value} (not found)",
     "{value} MB, not downloaded": "{value} MB, not downloaded",
