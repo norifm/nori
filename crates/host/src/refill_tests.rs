@@ -191,7 +191,9 @@ fn media_keys_start_a_restored_queue_and_fill_at_its_end() {
 fn a_shuffled_queue_is_arranged_for_automix() {
     let dir = nori_testdir::TempDir::new("host-arrange");
     let (url, _asked) = holding_server();
-    let s = session_of_songs(&dir, &url, &Card::new(), Virtual::default()).0;
+    let (card, clock) = (Card::new(), Virtual::default());
+    let time = Stepper::new(clock.clone(), card.pull.clone());
+    let s = session_of_songs(&dir, &url, &card, clock).0;
     let songs: Vec<Song> = (0..5).flat_map(|i| [("fast", 120.0), ("slow", 90.0)].map(|(kind, bpm)| {
         let song = Song { id: format!("{kind}{i}"), duration: 200, suffix: "wav".into(), ..Default::default() };
         let rows = s.core.session.db.rows(&None).expect("the profile's rows");
@@ -210,10 +212,16 @@ fn a_shuffled_queue_is_arranged_for_automix() {
         assert_eq!(kinds.len(), songs.len());
         kinds.windows(2).filter(|w| w[0] != w[1]).count()
     };
+    // The player starts each before the next comes, or it marks its place in that one.
+    let play = |shuffle| {
+        s.play(songs.clone(), 0, shuffle, None);
+        let current = s.core.session.playlist(|p| p.current().map(|i| p.ids()[i].clone()));
+        assert!(time.until(Duration::from_secs(3), || s.engine.status().id == current), "it plays");
+    };
     s.setting("autoMix", "smooth").expect("a setting");
-    s.play(songs.clone(), 0, true, None);
+    play(true);
     assert_eq!(changes(), 1, "all of one tempo, then all of the other");
-    s.play(songs.clone(), 0, false, None);
+    play(false);
     assert_eq!(changes(), 9, "a list in its own order");
     s.shuffle(true);
     assert_eq!(changes(), 1);
