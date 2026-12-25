@@ -323,6 +323,8 @@ impl Client {
             Starrable::Album if self.lists_hold_favorites(kind) => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/"],
             // A saved playlist is in the account's library list, as nothing else is.
             Starrable::Playlist => &["page:starred", "page:playlist/", "page:playlists"],
+            // Which albums are starred stays as it was.
+            Starrable::Song => &["page:starred", "page:album/", "page:artist/", "page:playlist/"],
             _ => &["page:starred", "page:album/", "page:artist/", "page:playlist/", "page:albums/starred/"],
         }
     }
@@ -998,6 +1000,25 @@ impl Client {
         let c = self.core.db.lock();
         let mut st = c.prepare_cached("SELECT ts FROM cache WHERE server=sid() AND key=?1")?;
         Ok(st.query_row([&k], |r| r.get(0)).optional()?)
+    }
+
+    /// Whether `read` lists favourites that a star on its way changes, here or in a source of the group,
+    /// with a page kept of each source: with the marks over it, that shows more than the server knows yet.
+    pub(crate) fn star_on_its_way(&self, read: &Read) -> NetResult<bool> {
+        if !matches!(read, Read::StarredItems | Read::FavouriteAlbums { .. }) {
+            return Ok(false);
+        }
+        let others = self.others_for(read);
+        let sources = || (!self.core.is_group()).then_some(self).into_iter().chain(others.iter().map(|(_, c)| &**c));
+        if sources().all(|c| c.core.starring.load(std::sync::atomic::Ordering::Relaxed) == 0) {
+            return Ok(false);
+        }
+        for c in sources() {
+            if c.kept_at(read)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The page kept for `read`, in memory or on disk, fresh within `within_ms` (None: the read's own

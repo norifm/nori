@@ -2731,6 +2731,171 @@ pub(crate) mod tests {
         fn moved(&self) {}
     }
 
+    /// Android's Home over `c`, its lists read each time the marks move: the songs its favorites show
+    /// then, and how many times the servers were asked for a list of favorites by then.
+    struct HeartsHome {
+        c: Arc<Client>,
+        wires: Vec<Arc<Fake>>,
+        seen: parking_lot::Mutex<Vec<(Vec<String>, usize)>>,
+    }
+
+    struct Songs(parking_lot::Mutex<Vec<String>>);
+
+    impl crate::library::PageShown for Songs {
+        fn show(&self, page: Page) {
+            if let Page::StarredPage { v } = page {
+                *self.0.lock() = v.songs.into_iter().map(|s| s.id).collect();
+            }
+        }
+    }
+
+    impl HeartsHome {
+        /// Home open for ten minutes, the servers listing song `s1` and album `fa`.
+        fn aged(c: Arc<Client>, wires: Vec<Arc<Fake>>) -> Arc<HeartsHome> {
+            let home = Arc::new(HeartsHome { c, wires, seen: Default::default() });
+            home.list("s1");
+            home.wires.iter().for_each(|w| w.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"fa","name":"Fa"}]}}}"#));
+            home.read();
+            home.age();
+            home
+        }
+
+        fn list(&self, songs: &str) {
+            let songs: Vec<String> = songs.split_whitespace().map(|id| format!(r#"{{"id":"{id}","title":"{id}"}}"#)).collect();
+            for w in &self.wires {
+                w.unroute("getStarred2");
+                w.route("getStarred2", &format!(r#"{{"subsonic-response":{{"status":"ok","starred2":{{"song":[{}]}}}}}}"#, songs.join(",")));
+            }
+        }
+
+        fn age(&self) {
+            for c in self.c.core.others().into_iter().map(|(_, c)| c).chain([self.c.clone()]) {
+                c.core.db.lock().execute("UPDATE cache SET ts = ts - 600000", []).unwrap();
+            }
+        }
+
+        fn asked(&self) -> usize {
+            self.wires.iter().flat_map(|w| w.asked()).filter(|u| u.contains("getStarred2") || u.contains("getAlbumList2")).count()
+        }
+
+        /// The favorites' tile, the Starred row and the Favorites page.
+        fn read(&self) {
+            let handed = self.c.mix_favourites_stored().unwrap();
+            if !handed.fresh {
+                block(self.c.mix_favourites_refresh(handed.digest)).unwrap();
+            }
+            let shown = Arc::new(Songs(Default::default()));
+            block(self.c.read_cached(Read::FavouriteAlbums { size: 20 }, shown.clone())).unwrap();
+            block(self.c.read_cached(Read::StarredItems, shown.clone())).unwrap();
+            let songs = shown.0.lock().clone();
+            self.seen.lock().push((songs, self.asked()));
+        }
+
+        /// What was read since the last call: each time's songs, and how many lists it asked for.
+        fn reads(&self, before: usize) -> Vec<(String, usize)> {
+            let mut before = before;
+            self.seen.lock().drain(..).map(|(songs, asked)| (songs.join(" "), asked - std::mem::replace(&mut before, asked))).collect()
+        }
+    }
+
+    impl crate::library::StarsShown for HeartsHome {
+        fn moved(&self) {
+            self.read();
+        }
+    }
+
+    fn read(songs: &str, asked: usize) -> (String, usize) {
+        (songs.into(), asked)
+    }
+
+    /// The lists of favorites are asked for once a heart's write is done, not as it is pressed too: the
+    /// server doesn't have the heart yet then.
+    #[test]
+    fn a_heart_asks_for_the_favorites_once_the_server_has_it() {
+        let refused = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"no"}}}"#;
+        let (c, wire) = client(NetProfile { url: "h".into(), ..Default::default() });
+        let home = HeartsHome::aged(c.clone(), vec![wire.clone()]);
+        c.core.session.register(vec![crate::Song { id: "s2".into(), title: "Two".into(), ..Default::default() }]);
+        let heart = |id: &str, on: bool, answer: &str, listed: &str| {
+            home.seen.lock().clear();
+            home.age();
+            let before = home.asked();
+            home.list(listed);
+            wire.answer(answer);
+            let sent = block(c.clone().star_in(None, Starrable::Song, id.into(), on, home.clone()));
+            // As Android does after a heart.
+            if sent.is_ok() {
+                home.read();
+            }
+            home.reads(before)
+        };
+        assert_eq!(heart("s2", true, crate::client::tests::OK, "s2 s1"), [read("s2 s1", 0), read("s2 s1", 2)], "two lists");
+        assert_eq!(heart("s1", false, crate::client::tests::OK, "s2"), [read("s2", 0), read("s2", 2)]);
+        assert_eq!(heart("s3", true, crate::client::tests::OK, "s3 s2"), [read("s2", 0), read("s3 s2", 2)], "one nori has no record of");
+        assert_eq!(heart("s2", false, refused, "s3 s2"), [read("s3", 0), read("s3 s2", 2)], "a refused one comes back");
+
+        // Given up halfway, and marked by another device: nothing is on its way.
+        *wire.held_route.lock() = Some("/star?".into());
+        {
+            let mut star = std::pin::pin!(c.clone().star_in(None, Starrable::Song, "s4".into(), true, home.clone()));
+            assert!(std::future::Future::poll(star.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            home.seen.lock().clear();
+            home.age();
+            let before = home.asked();
+            home.read();
+            assert_eq!(home.reads(before), [read("s3 s2", 0)], "still on its way");
+        }
+        let before = home.asked();
+        c.core.stars.lock().insert(Starrable::Song, "s5".into(), true);
+        home.read();
+        assert_eq!(home.reads(before), [read("s3 s2", 2)]);
+    }
+
+    /// Favorites never read are asked for as a heart is pressed; a client that reads only then, as the
+    /// marks move, always asks.
+    #[test]
+    fn a_heart_leaves_other_reads_asking() {
+        let (c, wire) = client(NetProfile { url: "h".into(), ..Default::default() });
+        wire.route("getStarred2", r#"{"subsonic-response":{"status":"ok","starred2":{}}}"#);
+        *wire.held_route.lock() = Some("/star?".into());
+        let mut star = std::pin::pin!(c.clone().star_in(None, Starrable::Song, "s".into(), true, Arc::new(Unseen)));
+        assert!(std::future::Future::poll(star.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+        let asked = || wire.asked().iter().filter(|u| u.contains("getStarred2")).count();
+        block(c.read_cached(Read::StarredItems, Arc::new(Songs(Default::default())))).unwrap();
+        assert_eq!(asked(), 1, "nothing kept");
+        c.core.cache_stale("page:starred").unwrap();
+        block(c.read_each(Read::StarredItems, |_| {})).unwrap();
+        assert_eq!(asked(), 2);
+    }
+
+    /// A heart of a member's song holds the group's favorites back the same way.
+    #[test]
+    fn a_members_heart_asks_for_the_groups_favorites_once() {
+        let (_dir, g, a, b) = saved_group();
+        let home = HeartsHome::aged(g.clone(), vec![a, b.clone()]);
+        home.seen.lock().clear();
+        let before = home.asked();
+        b.answer(crate::client::tests::OK);
+        block(g.clone().star_in(Some("b".into()), Starrable::Song, "s2".into(), true, home.clone())).unwrap();
+        home.read();
+        let asked: Vec<usize> = home.reads(before).into_iter().map(|(_, asked)| asked).collect();
+        assert_eq!(asked, [0, 4], "two lists of two servers");
+    }
+
+    /// Only an album's heart changes which albums the Starred row lists.
+    #[test]
+    fn a_songs_heart_leaves_the_starred_albums_fresh() {
+        let (c, wire) = client(NetProfile { url: "h".into(), ..Default::default() });
+        wire.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}"#);
+        wire.route("/star?", crate::client::tests::OK);
+        let row = Read::FavouriteAlbums { size: 20 };
+        block(c.read_each(row.clone(), |_| {})).unwrap();
+        for (kind, fresh) in [(Starrable::Song, true), (Starrable::Album, false)] {
+            block(c.clone().star_in(None, kind, "x".into(), true, Arc::new(Unseen))).unwrap();
+            assert_eq!(c.read_stored(row.clone()).unwrap().fresh, fresh, "{kind:?}");
+        }
+    }
+
     /// Song `1` of the profile's own account and song `1` of its second account.
     fn both() -> (crate::Song, crate::Song) {
         let own = crate::Song { id: "1".into(), title: "Mine".into(), duration: 100, ..Default::default() };
