@@ -1630,12 +1630,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
             (None, None) => None,
         };
         if let Some(mix) = mixed {
-            let bent = bent_pct(&mix);
-            let switched = (bent > FAR_BEND_PCT).then(|| {
-                let why_not = format!("one beat would bend them {bent:.0} %");
-                clean_switch(&Pair { a, b: Some(b), room, s, why_not: &why_not, by_beats })
-            });
-            return switched.flatten().map_or(mix, |m| m.plan);
+            return mix;
         }
     }
     if a.is_none() && b.is_none() {
@@ -1725,18 +1720,9 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     p
 }
 
-/// How far the further moved of the two songs is from its own tempo in a mix on one beat, percent.
-fn bent_pct(p: &TransitionPlan) -> f64 {
-    let old = p.out_glide.map_or(1.0, |g| g.to);
-    100.0 * (p.in_ratio_at(0.0) - 1.0).abs().max((old - 1.0).abs())
-}
-
-/// Bent further than this, two songs are no longer liked on one beat: of rated mixes 60 % were good up to it and 19 % past
-/// it. DJs hardly do it either: of 23,000 transitions in real sets the songs share no bar at all from a gap of 15 % on.
-const FAR_BEND_PCT: f64 = 16.0;
-
-/// What a DJ does instead: the old song finishes, or is left whole at the end of a phrase, and the next one hits on that beat.
-/// None where the next song has no such moment.
+/// What a DJ does with two songs that cannot play on one beat: the old one finishes, or is left whole at the end of a phrase,
+/// and the next one hits on that beat. None where the next song has no such moment. Only then: of 33 rated mixes that were
+/// not on one beat 73 % were bad, of 17 on one beat with a song bent by 16 % or more 12 %.
 fn clean_switch(p: &Pair) -> Option<Move> {
     let (a, b) = (p.a, p.b?);
     let ear = ear::Ear::of(a, b);
@@ -1753,7 +1739,7 @@ fn clean_switch(p: &Pair) -> Option<Move> {
     Some(m)
 }
 
-/// The least a switch is worth to be weighed at all, against a mix that bends too far or against the other moves.
+/// The least a switch is worth to be weighed at all against the other moves.
 const CLEAN_LEAST: f64 = 0.0;
 /// What how a switch is heard counts against that.
 const CLEAN_HEARD: f64 = 0.2;
@@ -8015,25 +8001,24 @@ mod tests {
     }
 
     #[test]
-    fn a_dj_switches_where_one_beat_would_bend_the_songs_too_far() {
+    fn a_dj_mixes_far_tempos_and_switches_only_onto_a_hit() {
         let quiet = |n: usize| move |i: usize| if i < n { crate::types::BarProfile { level_db: -14.0, low_db: -18.0, ..band(i) } } else { band(i) };
         let opens = |bpm: f64| {
             let drop = 120 + (8.0 * 4.0 * 60_000.0 / bpm).round() as i64;
             profiled(TrackAnalysis { intro_end_ms: drop, drop_ms: drop, ..track(bpm) }, quiet(8))
         };
         let a = profiled(track(128.0), band);
-        // A third apart, the old song is left whole and the next one hits there, both at their own tempo.
+        // A third apart they are mixed where they may be, for that is liked more.
         let b = opens(94.0);
-        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
-        assert!(p.reason.contains("switch into its first hit") && p.reason.contains("would bend them") && p.tempo_ratio == 1.0, "{}", p.reason);
+        assert!(plan(Some(&a), Some(&b), 240_000, 240_000, &dj()).kind.beat_matched());
+        // Switched, the old song is left whole and the next one hits there, both at their own tempo.
+        let p = switched(&a, &b);
+        assert!(p.reason.contains("switch into its first hit") && p.tempo_ratio == 1.0, "{}", p.reason);
         let hit = p.out_fade_start_ms - p.in_delay_ms + p.in_start_ms;
         assert!((hit - b.drop_ms).abs() <= 60, "{hit} for {}", b.drop_ms);
         // The song builds up to it.
         let rises = p.noise.expect("a riser").window;
         assert!(rises.end_ms == p.out_fade_start_ms && rises.end_ms - rises.start_ms > 3_000 && p.high_pass.is_some_and(|h| h.start_ms == rises.start_ms), "{p:?}");
-        // A sixth apart they are mixed.
-        let p = plan(Some(&a), Some(&opens(108.0)), 240_000, 240_000, &dj());
-        assert!(p.kind.beat_matched(), "{}", p.reason);
         // The smooth style leaves far tempos to a fade.
         assert!(!plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings::default()).reason.contains("switch"));
     }
@@ -8088,6 +8073,12 @@ mod tests {
         assert!(p.reverb.is_some() && p.echo.is_none(), "its last chord rings on: {}", p.reason);
         // The next one is there at once, whole.
         assert!(p.in_fade_end_ms <= p.out_fade_start_ms && p.fader_ride.is_none(), "{p:?}");
+        // Nothing of it before its hit: a listener took a bar of fill in that pause for a broken loop.
+        let drop = 120 + (8.0 * 4.0 * 60_000.0 / 94.0f64).round() as i64;
+        let quiet = profiled(TrackAnalysis { drop_ms: drop, intro_end_ms: drop, ..track(94.0) }, |i| if i < 8 { crate::types::BarProfile { level_db: -14.0, ..band(i) } } else { band(i) });
+        let p = switched(&finishing(last, 4_000), &quiet);
+        assert!(p.reason.contains("into its first hit, ringing out in a room, once it has finished"), "{}", p.reason);
+        assert!((p.in_start_ms - drop).abs() <= 60 && p.in_delay_ms == p.out_fade_start_ms, "{p:?}");
     }
 
     /// A rest between two lines is known where somebody has listened to the singer alone.
@@ -8219,12 +8210,7 @@ mod tests {
     fn a_dj_brings_any_two_tempos_together() {
         let bar = |bpm: f64| 240_000.0 / bpm;
         let b = quiet_opening(8);
-        // Any further and they would only be bent out of shape: the next one is switched to.
-        for bpm in [95.0, 178.0] {
-            let p = plan(Some(&track(bpm)), Some(&b), 240_000, 240_000, &dj());
-            assert!(p.reason.starts_with("switch") && p.out_glide.is_none() && p.tempo_ratio == 1.0, "{bpm}: {}", p.reason);
-        }
-        for bpm in [100.0, 168.0] {
+        for bpm in [95.0, 100.0, 168.0, 178.0] {
             let a = track(bpm);
             let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
             assert!(p.kind.beat_matched() && p.reason.contains("meeting halfway"), "{bpm}: {}", p.reason);

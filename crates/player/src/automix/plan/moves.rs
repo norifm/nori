@@ -691,7 +691,8 @@ pub(super) fn switches(p: &Pair) -> Vec<Move> {
     let mut into: Vec<Entrance> = all_hits(b).into_iter().map(Some).chain([None]).map(|hit| entrance(b, p.room, hit, BLENDED_MS)).filter(|e| !e.soft).collect();
     // A hit that cannot be cued is the start again.
     into.dedup_by_key(|e| (e.from.round() as i64, e.pickup.round() as i64));
-    cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, *e, beat, on_grid))).collect()
+    let at = |x: &Cut, e: &Entrance| if x.rings_from.is_some() { e.at_its_hit() } else { *e };
+    cuts(p.a, p.room.out_dur, beat, on_grid).iter().flat_map(|x| into.iter().flat_map(move |e| switch_at(p, b, x, at(x, e), beat, on_grid))).collect()
 }
 
 /// Where a switch comes in, ms into the song: from there, so much of it heard under the outgoing song; what that is worth
@@ -700,10 +701,20 @@ pub(super) fn switches(p: &Pair) -> Vec<Move> {
 struct Entrance {
     from: f64,
     pickup: f64,
+    /// That is music leading up to the hit, and no silence.
+    leads_in: bool,
     /// Down to a song that is never loud.
     soft: bool,
     worth: f64,
     how: &'static str,
+}
+
+impl Entrance {
+    /// Without what leads up to it: at another tempo over a last note and alone in the pause after it, a bar of drum fill and
+    /// chopped voices is heard as a fault.
+    fn at_its_hit(self) -> Self {
+        if self.leads_in { Entrance { from: self.from + self.pickup, pickup: 0.0, leads_in: false, ..self } } else { self }
+    }
 }
 
 /// Into its `hit` if it can be cued there, else from where it starts. `opening` is how much of the song may be left out
@@ -718,18 +729,18 @@ fn entrance(b: &TrackAnalysis, room: Room, hit: Option<f64>, opening: f64) -> En
     let landed = hit.filter(|t| t - music >= 0.75 * bar_in).and_then(|hit| {
         // All of a short opening, else its last bar.
         let pickup = if hit - music <= SWITCH_PICKUP_MS { hit - music } else { bar_in.min(SWITCH_PICKUP_MS) };
-        cued(hit - pickup).then_some(Entrance { from: hit - pickup, pickup, soft: false, worth: SWITCH_HIT_WORTH, how: "into its first hit" })
+        cued(hit - pickup).then_some(Entrance { from: hit - pickup, pickup, leads_in: true, soft: false, worth: SWITCH_HIT_WORTH, how: "into its first hit" })
     });
     landed.unwrap_or_else(|| {
         let level = mean_over(&b.intro_bars, start - 0.5 * bar_in, start + 3.5 * bar_in, |x| x.level_db).unwrap_or(0.0);
         // Drums alone are softer than the song and still there at once.
         let beats = level >= LOUD_DB - 2.0 && bar_at(&b.intro_bars, start + 0.25 * bar_in).is_some_and(kick);
         if bursts_in(b, start) || level >= LOUD_DB || beats {
-            Entrance { from: start, pickup: comes_up(b, start).unwrap_or(0.0), soft: false, worth: SWITCH_WORTH, how: "into the next song" }
+            Entrance { from: start, pickup: comes_up(b, start).unwrap_or(0.0), leads_in: false, soft: false, worth: SWITCH_WORTH, how: "into the next song" }
         } else {
             // As much of it as is not sung under the outgoing song.
             let sings = if b.vocal_end_ms > 0 { b.vocal_start_ms as f64 - music } else { f64::MAX };
-            Entrance { from: music, pickup: SWITCH_PICKUP_MS.min(sings).max(0.0), soft: true, worth: SWITCH_SOFT_WORTH, how: "down to a quiet song" }
+            Entrance { from: music, pickup: SWITCH_PICKUP_MS.min(sings).max(0.0), leads_in: false, soft: true, worth: SWITCH_SOFT_WORTH, how: "down to a quiet song" }
         }
     })
 }
@@ -753,7 +764,7 @@ fn comes_up(b: &TrackAnalysis, from: f64) -> Option<f64> {
 const UP_DB: f32 = 6.0;
 const COMES_UP_MS: (f64, f64) = (600.0, 3_600.0);
 
-fn switch_at(p: &Pair, b: &TrackAnalysis, x: &Cut, Entrance { from, pickup, soft, worth, how }: Entrance, beat: f64, on_grid: bool) -> Vec<Move> {
+fn switch_at(p: &Pair, b: &TrackAnalysis, x: &Cut, Entrance { from, pickup, soft, worth, how, .. }: Entrance, beat: f64, on_grid: bool) -> Vec<Move> {
     let (a, s) = (p.a, p.s);
     let bar = bar_beats(a) as f64 * beat;
     // A DJ builds into a hit: the outgoing song thins out over the bars before it, after its last word.
