@@ -30,7 +30,7 @@ use crate::session::{c_text, with_session};
 pub(crate) use jam::called;
 pub(crate) use plugins::{open as open_plugins, opened, plugged};
 
-/// Plugins or what one shows changed: read them again.
+/// Plugins or what one shows changed: read them again. `flag` 1: what they put on Home did too.
 pub const REPORT_PLUGINS: i32 = 33;
 /// A plugin says something: `text` its words, `id` the plugin, `flag` 1 for a problem.
 pub const REPORT_PLUGIN_NOTICE: i32 = 34;
@@ -512,7 +512,11 @@ pub unsafe extern "C" fn nori_ios_phone(data_dir: *const c_char, ask: *const c_c
     nori_core::door::door(|| {
         let (dir, ask) = (PathBuf::from(c_text(data_dir)), c_text(ask));
         let answer = match serde_json::from_str::<Ask>(&ask) {
-            Ok(ask) => answered(&dir, ask),
+            Ok(ask) => {
+                let answer = answered(&dir, ask);
+                plugins::tell_home();
+                answer
+            }
             Err(e) => {
                 nori_core::alog::info(&format!("phone: an ask the library doesn't know: {e}"));
                 Err(Failed::Refused("unknown".into(), Some(e.to_string())))

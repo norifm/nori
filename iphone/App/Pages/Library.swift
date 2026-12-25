@@ -576,8 +576,9 @@ struct SearchPage: View {
             .padding(.horizontal, Space.gutter)
             .padding(.top, 8)
             if !page.arg.isEmpty, let failed = page.raw["fallback"] as? [String: Any] {
-                let why = Say.pageFailure(Int32(failed["error"] as? Int ?? 0), failed["detail"] as? String ?? "")
-                Text(LF("Server search failed: %1$@ — showing offline results", why.title)).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
+                let why = Say.pageFailure(Int32(failed["error"] as? Int ?? 0), failed["detail"] as? String ?? "").title
+                // With what plugins found alone, there are no offline results to speak of.
+                Text(page.sections.contains { !$0.ofPlugin } ? LF("Server search failed: %1$@ — showing offline results", why) : why).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter)
             }
             if !page.arg.isEmpty { kinds }
         } lead: {
@@ -682,7 +683,8 @@ struct ShelfPage: View {
     var body: some View {
         let look = Theme.shared.look
         GeometryReader { g in
-            let columns = max(2, Int((g.size.width - Space.gutter) / 210)), side = floor((g.size.width - Space.gutter * 2 - 12 * CGFloat(columns - 1)) / CGFloat(columns))
+            let artists = Shelves.at(id).first?.items.first?.kind == "artist"
+            let columns = artists ? max(3, Int((g.size.width - Space.gutter) / 130)) : max(2, Int((g.size.width - Space.gutter) / 210)), side = floor((g.size.width - Space.gutter * 2 - 12 * CGFloat(columns - 1)) / CGFloat(columns))
             ScrollView {
                 PushedTitle(title)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 12, alignment: .top), count: columns), spacing: 12) {

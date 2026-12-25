@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use nori_core::providers::Kinds;
@@ -160,7 +160,23 @@ impl Told {
 static LANG: Mutex<Option<String>> = Mutex::new(None);
 
 fn changed() {
-    report(REPORT_PLUGINS, 0, 0, "");
+    report(REPORT_PLUGINS, home_moved().into(), 0, "");
+}
+
+/// Whether what plugins put on Home changed (`Plugins::home_rev`) since this was last asked.
+fn home_moved() -> bool {
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    plugged().is_some_and(|p| {
+        let now = p.host.home_rev();
+        TOLD.swap(now, Ordering::Relaxed) != now
+    })
+}
+
+/// An ask is over: the app hears of it where it changed what plugins put on Home.
+pub(super) fn tell_home() {
+    if home_moved() {
+        report(REPORT_PLUGINS, 1, 0, "");
+    }
 }
 
 impl nori_plugins::Client for Told {

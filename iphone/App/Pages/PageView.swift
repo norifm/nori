@@ -188,29 +188,36 @@ struct PageView<Top: View, Lead: View>: View {
         } else {
             SwiftUI.Group {
             if turns { sorts }
-            ForEach(Array(shown.enumerated()), id: \.element.anchor) { at, section in
-                if section.key == "artistRow" { ArtistTitle(section: section, open: opensWhole(section, ""), hold: { sheet = .collection($0) }) } else if section.key == "disc" { SectionTitle(text: disc(section), compact: true) } else if let words = heading(section) { SectionTitle(text: words, first: at == 0, more: opensWhole(section, words)) }
-                switch layout(section) {
-                case .shelf: shelf(section)
-                case .about: about(section)
-                case .names: names(section)
-                case .columns: SongColumns(songs: section.items, width: width, play: { tapped($0, section) }, menu: { hold($0)?() })
-                case .tiles: Tiles(items: section.items, tap: { tapped($0, section) }, hold: hold)
-                case .grid: grid(section, width: width)
-                case .cells: cells(section)
-                case .timeline: Timeline(decades: section.items) { tapped($0, section) }
-                case .top: ForEach(section.items.prefix(1)) { item in TopResult(item: item, open: { tapped(item, section) }, play: { playTop(item, section) }).held(tap: { tapped(item, section) }, hold: hold(item)) }
-                case .list:
-                    rows(section, last: at == shown.count - 1)
-                    if let few = section.raw["shown"] as? Int, !songsWhole, few < section.items.count {
-                        Button { withAnimation(Theme.shared.motion) { songsWhole = true } } label: { Text(L("Show all")).type(14, .semibold, most: 20).padding(.horizontal, Space.gutter).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(Pressed())
-                    }
-                }
-            }
+            let all = shown, own = all.filter { !$0.ofPlugin }, groups = all.filter(\.ofPlugin)
+            drawn(own, first: true, width: width)
             if page.head["filling"] as? Bool == true { LoadingDots(dot: 5).frame(maxWidth: .infinity).padding(.vertical, 20).accessibilityLabel(L("More songs on the way")) }
             if asking { Sketch(kind: page.kind) { asking } }
+            // What plugins found stays under the search's own results, and under the place they are to come in.
+            if !groups.isEmpty { drawn(groups, first: own.isEmpty && !asking, width: width) }
             }
             .opacity(page.arrival)
+        }
+    }
+
+    private func drawn(_ sections: [Section], first: Bool, width: CGFloat) -> some View {
+        ForEach(Array(sections.enumerated()), id: \.element.anchor) { at, section in
+            if section.key == "artistRow" { ArtistTitle(section: section, open: opensWhole(section, ""), hold: { sheet = .collection($0) }) } else if section.key == "disc" { SectionTitle(text: disc(section), compact: true) } else if section.ofPlugin, section.title.isEmpty { Color.clear.frame(height: Space.row) } else if let words = heading(section) { SectionTitle(text: words, first: first && at == 0, more: opensWhole(section, words)) }
+            switch layout(section) {
+            case .shelf: shelf(section)
+            case .about: about(section)
+            case .names: names(section)
+            case .columns: SongColumns(songs: section.items, width: width, play: { tapped($0, section) }, menu: { hold($0)?() })
+            case .tiles: Tiles(items: section.items, tap: { tapped($0, section) }, hold: hold)
+            case .grid: grid(section, width: width)
+            case .cells: cells(section)
+            case .timeline: Timeline(decades: section.items) { tapped($0, section) }
+            case .top: ForEach(section.items.prefix(1)) { item in TopResult(item: item, open: { tapped(item, section) }, play: { playTop(item, section) }).held(tap: { tapped(item, section) }, hold: hold(item)) }
+            case .list:
+                rows(section, last: at == sections.count - 1 && !section.ofPlugin)
+                if let few = section.raw["shown"] as? Int, !songsWhole, few < section.items.count {
+                    Button { withAnimation(Theme.shared.motion) { songsWhole = true } } label: { Text(L("Show all")).type(14, .semibold, most: 20).padding(.horizontal, Space.gutter).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(Pressed())
+                }
+            }
         }
     }
 
@@ -399,7 +406,7 @@ struct PageView<Top: View, Lead: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.gutter)
             .padding(.bottom, gap)
-            .onAppear { if i >= lines.count - 4 { page.loadMore() } }
+            .onAppear { if !s.ofPlugin, i >= lines.count - 4 { page.loadMore() } }
         }
     }
 
@@ -454,7 +461,8 @@ struct PageView<Top: View, Lead: View>: View {
         // The albums and songs say what they are, after playlists they are named.
         if page.kind == NORI_PAGE_DOWNLOADS, s.key == "stored" || !(page.raw["kind"] as? String ?? "").isEmpty || !page.sections.contains(where: { $0.key == "playlists" }) { return nil }
         if page.kind == NORI_PAGE_SEARCH, s.key == "top" { return Say.shelf(s.key) }
-        let one = page.sections.count == 1 && page.kind != NORI_PAGE_LIBRARY
+        if s.ofPlugin { return s.title }
+        let one = page.sections.filter { !$0.ofPlugin }.count == 1 && page.kind != NORI_PAGE_LIBRARY
         if one, (page.headed && !s.grid) || (opensSection != nil && s.key != "artistRow") { return nil }
         if one, ![NORI_PAGE_HOME, NORI_PAGE_DOWNLOADS, NORI_PAGE_ARTIST, NORI_PAGE_DOWNLOADED_ARTIST].contains(page.kind) { return nil }
         if s.key == "release" { return Say.release(s.raw["kind"] as? Int ?? 0) }
@@ -530,8 +538,10 @@ extension PageView where Lead == EmptyView {
 }
 
 extension Section {
+    /// A part of what a plugin found for a search; only the first of them has its title.
+    var ofPlugin: Bool { key == "group" }
     /// What tells a section apart among a page's.
-    var anchor: String { "\(key)/\(title)/\(raw["kind"] as? Int ?? -1)/\(raw["artistId"] as? String ?? "")" }
+    var anchor: String { raw["id"] as? String ?? "\(key)/\(title)/\(raw["kind"] as? Int ?? -1)/\(raw["artistId"] as? String ?? "")" }
 }
 
 extension Route {
