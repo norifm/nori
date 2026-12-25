@@ -389,8 +389,9 @@ The development server accepts `--port`, `--server URL` and `--log`. Use `--kbps
 to throttle API traffic or `--files-kbps N` to simulate slow app downloads.
 
 The initial page loads `core.wasm` for sign-in and library access. On first playback it
-loads `player.wasm` for WebCodecs or `player-codecs.wasm` for Rust decoding of Vorbis,
-ALAC and Opus when the browser lacks support.
+loads `player.wasm`, which decodes with the browser's WebCodecs. Beside it
+comes `codecs.wasm` (`crates/web-codecs`): Vorbis, ALAC and Opus decoded in Rust, to play what the browser
+can't and to measure those songs for volume leveling and AutoMix.
 
 If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` with
 `python3 tools/glyphs.py <iconoir>/icons`.
@@ -398,7 +399,7 @@ If a new Iconoir glyph is missing, regenerate the sprite in `web/index.html` wit
 To check that the web crate compiles, without a full build:
 
 ```sh
-tools/check.sh web                 # CI's wasm clippy of both modules
+tools/check.sh web                 # CI's wasm clippy of the three modules
 cargo check --target wasm32-unknown-unknown -p nori-web                        # the player module
 cargo check --target wasm32-unknown-unknown -p nori-web --no-default-features  # the core module
 ```
@@ -562,7 +563,7 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh rust --workspace` | `cargo nextest run` on all but four cores |
 | `tools/check.sh rust -p <crate>` | The same, for one crate |
 | `tools/check.sh rust-doc --workspace` | The doctests, which nextest skips |
-| `tools/check.sh web` | CI's wasm clippy of both web modules |
+| `tools/check.sh web` | CI's wasm clippy of the web modules |
 | `tools/check.sh iphone` | Clippy of nori-ios alone, without the desktop parts |
 | `tools/check.sh android [GRADLE OPTIONS]` | `./gradlew :app:assembleDebug` |
 | `tools/check.sh bazel <command> [...]` | A Bazel command |

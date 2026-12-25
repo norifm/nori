@@ -9,7 +9,7 @@ import { RpcError } from "./errors";
 export type Said = { kind: string; [k: string]: unknown };
 export type Heard = { played: number; dry: number; dryAt: number[]; peak: number; silences: [number, number][]; lastLoud: number; soundAt: number; freshAt: number };
 /** A worker's build: the core, or the player with its compiled module. */
-type Build = { kind: "core" } | { kind: "player"; module: WebAssembly.Module; file: string };
+type Build = { kind: "core" } | { kind: "player"; module: WebAssembly.Module };
 
 /** Timings and what was heard, for a headless browser checking the page. */
 export const facts: Record<string, unknown> = { shellMs: Math.round(performance.now()) };
@@ -131,7 +131,7 @@ function start(b: Build): Promise<void> {
   worker = w;
   workers++;
   build = b;
-  if (b.kind === "player") w.postMessage({ handed: { module: b.module, file: b.file } });
+  if (b.kind === "player") w.postMessage({ handed: { module: b.module } });
   let up = false;
   return new Promise((ready, failed) => {
     w.onerror = (e) => {
@@ -392,13 +392,10 @@ export function playerUp(soon = false): Promise<void> {
     // None at all: the library's comes back first.
     await callable();
     const t0 = performance.now();
-    // dist/decoder.js, built on its own for the player's glue; asked here which build decodes what.
-    const { playerFile, probe } = (await import(/* @vite-ignore */ new URL("decoder.js", document.baseURI).href)) as typeof import("./decoder");
-    const file = playerFile(await probe(() => {}));
-    const module = await WebAssembly.compileStreaming(fetch(new URL(`pkg/${file}.wasm`, document.baseURI)));
+    const module = await WebAssembly.compileStreaming(fetch(new URL("pkg/player.wasm", document.baseURI)));
     facts.playerCompiledMs = Math.round(performance.now() - t0);
     const t1 = performance.now();
-    await replace({ kind: "player", module, file }, true);
+    await replace({ kind: "player", module }, true);
     facts.playerSwitchMs = Math.round(performance.now() - t1);
     facts.playerReadyAt = Math.round(performance.now());
   })().catch((e) => {
