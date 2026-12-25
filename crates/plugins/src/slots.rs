@@ -4,13 +4,14 @@
 //! them all; a plugin only answers. Each asks only the enabled plugins whose manifest names that place, in
 //! their order, and never makes one's instance before a screen asks.
 
+use nori_model::companions::{Companions, Kind, Named, SearchEntry, ShelfEntry};
+use nori_model::deciders::Later;
 use nori_model::{is_provider_id, Album, Artist, Playlist, Song};
 
 use crate::convert::{album_out, artist_out, playlist_out, song_out};
 use crate::manifest::{Glyph, ItemKind, Manifest, Permission, Place};
 use crate::runtime::points::slots as w;
 use crate::runtime::{types as t, Exports};
-use crate::session::{item_in, Found};
 use crate::view::PluginCard;
 use crate::{CallResult, Plugins, Store};
 
@@ -116,62 +117,79 @@ pub struct Artwork {
     pub poster: Option<String>,
 }
 
-/// A shelf a plugin puts on Home ([`Plugins::shelf`]).
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct ShelfEntry {
-    pub plugin: String,
-    pub id: String,
-    /// In the plugin's words.
-    pub title: String,
-    /// The plugin may call the Subsonic API: what it gives is the account's.
-    pub subsonic: bool,
+/// An item a plugin gave, by all nori takes of it.
+fn named(i: t::Item) -> (Kind, String) {
+    match i {
+        t::Item::Song(s) => (Kind::Song, s.id),
+        t::Item::Album(a) => (Kind::Album, a.id),
+        t::Item::Artist(a) => (Kind::Artist, a.id),
+        t::Item::Playlist(p) => (Kind::Playlist, p.id),
+    }
 }
 
-/// A plugin's group in Search ([`Plugins::search_slot`]).
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SearchEntry {
-    pub plugin: String,
-    /// The plugin's name, over its results.
-    pub name: String,
-    /// The plugin may call the Subsonic API: what it gives is the account's.
-    pub subsonic: bool,
+/// The shelves and the groups in Search, of the plugins whose manifests declare them.
+///
+/// Drop a call's future to give it up, as the next keystroke does: one still waiting its turn never runs,
+/// and one begun has its requests dropped and starts no more, so the plugin answers the next.
+impl Companions for Plugins {
+    fn shelf_entries(&self, lang: &str) -> Vec<ShelfEntry> {
+        self.running()
+            .into_iter()
+            .filter(|i| i.manifest.puts_shelves())
+            .flat_map(|i| {
+                let words = crate::view::words(&self.folder(&i.manifest.id), lang);
+                let subsonic = i.manifest.may(Permission::Subsonic);
+                i.manifest.shelves.iter().map(|id| ShelfEntry { plugin: i.manifest.id.clone(), id: id.clone(), title: words.get(id).unwrap_or(id).clone(), subsonic }).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn search_entries(&self, lang: &str) -> Vec<SearchEntry> {
+        self.running()
+            .into_iter()
+            .filter(|i| i.manifest.extends("slots") && i.manifest.places.contains(&Place::Search))
+            .map(|i| {
+                let plugin = i.manifest.id.clone();
+                let name = crate::view::words(&self.folder(&plugin), lang).remove("name").unwrap_or_else(|| plugin.clone());
+                SearchEntry { plugin, name, subsonic: i.manifest.may(Permission::Subsonic) }
+            })
+            .collect()
+    }
+
+    fn installed(&self) -> Vec<String> {
+        Plugins::installed(self).into_iter().map(|i| i.manifest.id.clone()).collect()
+    }
+
+    fn home_rev(&self) -> u64 {
+        Plugins::home_rev(self)
+    }
+
+    fn shelf(&self, plugin: &str, id: &str) -> Later<Named> {
+        let asked = id.to_string();
+        self.items(plugin, |m| m.shelves.iter().any(|s| s == id), move |s, p| p.nori_plugin_slots().call_shelf(s, &asked))
+    }
+
+    fn search(&self, plugin: &str, query: &str) -> Later<Named> {
+        let query = query.to_string();
+        self.items(plugin, |m| m.places.contains(&Place::Search), move |s, p| p.nori_plugin_slots().call_search(s, &query))
+    }
 }
 
 impl Plugins {
-    /// The items on plugin `plugin`'s shelf `id`, in its order. None when it doesn't run, has no such shelf
-    /// or its call failed: what was shown before may stay, where an empty shelf goes.
-    ///
-    /// Dropped before its answer, the call is given up as [`Plugins::search_slot`]'s is.
-    pub async fn shelf(&self, plugin: &str, id: &str) -> Option<Vec<Found>> {
-        let asked = id.to_string();
-        self.items(plugin, |m| m.shelves.iter().any(|s| s == id), move |s, p| p.nori_plugin_slots().call_shelf(s, &asked)).await
-    }
-
-    /// What plugin `plugin` finds for `query`, in its order. None when it doesn't run, fills no group in
-    /// Search or its call failed.
-    ///
-    /// Drop the future to give the call up, as the next keystroke does: one still waiting its turn never
-    /// runs, and one begun has its requests dropped and starts no more, so the plugin answers the next.
-    pub async fn search_slot(&self, plugin: &str, query: &str) -> Option<Vec<Found>> {
-        let query = query.to_string();
-        self.items(plugin, |m| m.places.contains(&Place::Search), move |s, p| p.nori_plugin_slots().call_search(s, &query)).await
-    }
-
     /// The items `f` asks plugin `plugin` for, if its manifest `declares` them: else it isn't started.
-    async fn items(&self, plugin: &str, declares: impl Fn(&Manifest) -> bool, f: impl FnOnce(&mut Store, &Exports) -> CallResult<Vec<t::Item>> + Send + 'static) -> Option<Vec<Found>> {
-        if !self.running().iter().any(|i| i.manifest.id == plugin && i.manifest.extends("slots") && declares(&i.manifest)) {
-            return None;
-        }
-        let w = self.worker(plugin)?;
-        let items = w.call(move |s, p| {
-            s.data_mut().only_reads = true;
-            let items = f(&mut *s, p);
-            s.data_mut().only_reads = false;
-            items
-        });
-        Some(items.await?.into_iter().map(item_in).collect())
+    fn items(&self, plugin: &str, declares: impl Fn(&Manifest) -> bool, f: impl FnOnce(&mut Store, &Exports) -> CallResult<Vec<t::Item>> + Send + 'static) -> Later<Named> {
+        let fills = self.running().iter().any(|i| i.manifest.id == plugin && i.manifest.extends("slots") && declares(&i.manifest));
+        let worker = fills.then(|| self.worker(plugin)).flatten();
+        Box::pin(async move {
+            let worker = worker?;
+            let items = worker.call(move |s, p| {
+                s.data_mut().only_reads = true;
+                let items = f(&mut *s, p);
+                s.data_mut().only_reads = false;
+                items
+            });
+            Some(items.await?.into_iter().map(named).collect())
+        })
     }
 
     /// The running plugins that fill `place`, in their order.
@@ -196,32 +214,6 @@ impl Plugins {
                     .filter(|a| a.kinds.contains(&kind))
                     .map(|a| MenuEntry { plugin: i.manifest.id.clone(), action: a.id.clone(), label: words.get(&a.id).cloned().unwrap_or_else(|| a.id.clone()), glyph: a.glyph, scale: a.scale, subsonic })
                     .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    /// The shelves plugins put on Home, in `lang`: from their manifests, with no call.
-    pub fn shelf_entries(&self, lang: String) -> Vec<ShelfEntry> {
-        self.running()
-            .into_iter()
-            .filter(|i| i.manifest.puts_shelves())
-            .flat_map(|i| {
-                let words = crate::view::words(&self.folder(&i.manifest.id), &lang);
-                let subsonic = i.manifest.may(Permission::Subsonic);
-                i.manifest.shelves.iter().map(|id| ShelfEntry { plugin: i.manifest.id.clone(), id: id.clone(), title: words.get(id).unwrap_or(id).clone(), subsonic }).collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    /// The plugins with a group in Search, in `lang`: from their manifests, with no call.
-    pub fn search_entries(&self, lang: String) -> Vec<SearchEntry> {
-        self.running()
-            .into_iter()
-            .filter(|i| i.manifest.extends("slots") && i.manifest.places.contains(&Place::Search))
-            .map(|i| {
-                let plugin = i.manifest.id.clone();
-                let name = crate::view::words(&self.folder(&plugin), &lang).remove("name").unwrap_or_else(|| plugin.clone());
-                SearchEntry { plugin, name, subsonic: i.manifest.may(Permission::Subsonic) }
             })
             .collect()
     }
@@ -318,10 +310,10 @@ mod tests {
             // Its lifecycle started it.
             plugins.stop(FIXTURE);
             let idle = || crate::held(&plugins.workers).is_empty();
-            assert_eq!((plugins.shelf_entries("en".into()).is_empty(), plugins.search_entries("en".into()).is_empty()), (!declares, !declares));
+            assert_eq!((plugins.shelf_entries("en").is_empty(), plugins.search_entries("en").is_empty()), (!declares, !declares));
             assert_eq!(nori_tasks::block_on(plugins.shelf(FIXTURE, "undeclared")), None);
             assert!(idle(), "{features}: no worker for its entries, or a shelf it hasn't");
-            assert_eq!(nori_tasks::block_on(plugins.search_slot(FIXTURE, "none")).is_some(), declares);
+            assert_eq!(nori_tasks::block_on(plugins.search(FIXTURE, "none")).is_some(), declares);
             assert_eq!(idle(), !declares, "{features}");
         }
     }

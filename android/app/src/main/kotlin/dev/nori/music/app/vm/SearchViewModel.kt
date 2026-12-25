@@ -109,6 +109,13 @@ class SearchViewModel(app: Application) : NoriViewModel(app) {
                 _ui.update { it.with(v) }
             }
         }
+        // A plugin turned off takes its group along.
+        viewModelScope.launch {
+            nori.plugins.cards.collect {
+                val v = logged("search plugins") { withContext(Dispatchers.IO) { session.pluginsChanged(nori.client) } } ?: return@collect
+                _ui.update { it.with(v) }
+            }
+        }
         viewModelScope.launch {
             query.combine(nori.library.playlistsVersion) { q, _ -> q }
                 .debounce { if (it.isBlank()) 0L else dev.nori.music.ffi.library.liveSearchDelayMs() }.collectLatest { q ->

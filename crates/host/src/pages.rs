@@ -471,8 +471,8 @@ impl Handle {
 /// One of Home's reads answered.
 enum HomeCame {
     Feed(Result<Option<Vec<FeedShelf>>, NetError>),
-    /// One of the plugins' shelves, and whether it is another now.
-    Plugin(bool),
+    /// One of the plugins' shelves is over.
+    Plugin,
     /// The shelf's place, and its page where it differs from the one kept.
     Shelf(usize, Box<Result<Option<Page>, NetError>>),
 }
@@ -485,12 +485,16 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     let core = client.core();
     // A server refresh started before the switch must not replace the downloaded shelves.
     let offline = client.offline_mode();
+    // What plugins put on Home changed since: the client reads it again, and this read's is over.
+    let rev = client.home_rev();
     let deliver = |part| {
-        if client.offline_mode() == offline {
+        if client.offline_mode() == offline && client.home_rev() == rev {
             each(part);
         }
     };
     let each = &deliver;
+    // Before what is kept is read: a shelf another read answered meanwhile is in it.
+    let plugin_asks = client.plugin_shelf_asks();
     let due = mixes && shelves_first && client.home_mixes_due();
     let mut kept = match client.home_kept(rows.clone(), mixes && !due) {
         Ok(kept) => kept,
@@ -540,19 +544,19 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     let library = shelves.iter().any(|s| shelf_read(s).is_some());
     use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
     // All asked together, each shown as it comes: a slow source holds up no other's shelf.
-    let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = client.plugin_shelf_asks().into_iter().map(|ask| ask.map(HomeCame::Plugin).boxed()).collect();
+    let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = plugin_asks.into_iter().map(|ask| ask.map(|()| HomeCame::Plugin).boxed()).collect();
     let plugins = asks.len();
-    // Puts what the plugins' shelves are now under the sources'.
+    // Puts what the plugins' shelves are now under the sources'; whether that is another feed than `home` has.
     let plugin_came = |home: &mut HomeShelves| match client.home_feed_kept() {
-        Ok(feed) => {
+        Ok(feed) if feed.as_deref().unwrap_or_default() != home.feed => {
             home.feed = feed.unwrap_or_default();
             home.places = home_woven(&home.rows, &home.feed);
             true
         }
-        Err(_) => false,
+        _ => false,
     };
     let ended = block_on(async {
-        asks.push(Box::pin(async { HomeCame::Feed(client.clone().feeds_refreshed().await) }));
+        asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
         for (at, shelf) in shelves.iter().enumerate() {
             if let Some(read) = shelf_read(shelf) {
                 asks.push(Box::pin(async move { HomeCame::Shelf(at, Box::new(client.read_refreshed(read).await)) }));
@@ -568,10 +572,10 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
                 return true;
             }
             let mut changed = false;
-            left -= usize::from(!matches!(came, HomeCame::Plugin(_)));
+            left -= usize::from(!matches!(came, HomeCame::Plugin));
             let r = match came {
-                HomeCame::Plugin(moved) => {
-                    if moved && plugin_came(&mut home) {
+                HomeCame::Plugin => {
+                    if plugin_came(&mut home) {
                         // Also while the page still waits: it opens with this shelf, which no error may replace.
                         any |= !home.feed.is_empty();
                         if !opening {
@@ -641,7 +645,7 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
     // The plugins still at work, each shelf shown as it comes.
     let mut shelves_of_plugins = |home: &mut HomeShelves| {
         while let Some(came) = block_on(asks.next()) {
-            if matches!(came, HomeCame::Plugin(true)) && plugin_came(home) {
+            if matches!(came, HomeCame::Plugin) && plugin_came(home) {
                 each(Ok(HomePart::Shelves(home.clone())));
             }
         }
@@ -842,6 +846,15 @@ mod tests {
         assert_ne!(plugins.home_rev(), rev, "the client builds Home again");
         let off = read();
         assert!(off.iter().all(|h| h.feed.is_empty() && h.places == [HomePlace::Row { at: 0 }]));
+
+        // Turned off while Home is read, the shelf does not come back with what that read still had.
+        plugins.turn(nori_plugins::testing::FIXTURE.into(), true);
+        let parts = std::cell::Cell::new(0);
+        home(&client, vec![HomeRow::Playlists], false, false, &|_| {
+            parts.set(parts.get() + 1);
+            plugins.turn(nori_plugins::testing::FIXTURE.into(), false);
+        });
+        assert_eq!(parts.get(), 1, "over: Home is read again");
     }
 
     /// A plugin still at work holds back nothing else of Home: the server's shelves come, and the mixes, which
@@ -891,22 +904,27 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| block_on(search.ask_each(client.clone(), "web".into(), |_| {})));
             until("allowed.example/search");
-            let (tx, parts) = mpsc::channel();
-            let client = &client;
-            scope.spawn(move || home(client, vec![HomeRow::Newest], true, false, &|p| _ = tx.send(p)));
-            let next = || parts.recv_timeout(nori_testdir::STUCK).expect("the next part");
-            until("getStarred");
-            go.send(()).unwrap();
-            let mut newest = false;
-            let feed = loop {
-                match next().unwrap() {
-                    HomePart::Shelves(h) if !h.feed.is_empty() => break h.feed,
-                    HomePart::Shelves(h) => newest |= h.rows[0].is_some(),
-                    HomePart::Mixes(_) => {}
+            // Home open twice: whichever of them keeps the plugin's shelf, both show it.
+            let homes = [(); 2].map(|()| {
+                let (tx, parts) = mpsc::channel();
+                let client = &client;
+                scope.spawn(move || home(client, vec![HomeRow::Newest], true, false, &|p| _ = tx.send(p)));
+                parts
+            });
+            let shown = |parts: &mpsc::Receiver<Result<HomePart, NetError>>, there: fn(&HomeShelves) -> bool| loop {
+                match parts.recv_timeout(nori_testdir::STUCK).expect("the next part").unwrap() {
+                    HomePart::Shelves(h) if there(&h) => break h,
+                    _ => {}
                 }
             };
-            assert!(newest, "the server's shelf came first");
-            assert_eq!(feed[0].playlists[0].name, "Picked");
+            for parts in &homes {
+                assert!(shown(parts, |h| h.rows[0].is_some()).feed.is_empty(), "the server's shelf comes first");
+            }
+            until("getStarred");
+            go.send(()).unwrap();
+            for parts in &homes {
+                assert_eq!(shown(parts, |h| !h.feed.is_empty()).feed[0].playlists[0].name, "Picked");
+            }
         });
     }
 

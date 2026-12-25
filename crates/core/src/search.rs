@@ -122,6 +122,19 @@ impl SearchSession {
         Some(s.view())
     }
 
+    /// What plugins add to Search may have changed: the groups of those with no part in it now go (turned off
+    /// since they answered). The view without them, None when none went.
+    pub fn plugins_changed(&self, client: Arc<Client>) -> Option<SearchView> {
+        let mut s = self.session.lock();
+        if s.groups.is_empty() {
+            return None;
+        }
+        let had = s.groups.len();
+        let filling = client.search_plugins();
+        s.groups.retain(|g| filling.contains(&g.plugin));
+        (s.groups.len() != had).then(|| s.view())
+    }
+
     /// Sets the Library switch without changing the order or the selected kind.
     pub fn library_only(&self, on: bool) -> SearchView {
         let mut s = self.session.lock();
@@ -212,7 +225,7 @@ impl SearchSession {
         use futures_util::{future::{select, Either}, FutureExt};
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         let groups = client.plugin_groups(&query);
-        self.groups_only_of(&query, &groups);
+        self.plugins_changed(client.clone());
         let sizes = crate::browse::library_sizes();
         let read = Read::Search { query: query.clone(), songs: sizes.search_songs, albums: sizes.search_albums, artists: sizes.search_artists };
         let show = parking_lot::Mutex::new(show);
@@ -270,7 +283,7 @@ impl SearchSession {
         };
         let plugins = async {
             use futures_util::StreamExt;
-            let mut groups: futures_util::stream::FuturesUnordered<_> = groups.into_iter().map(|(_, group)| group).collect();
+            let mut groups: futures_util::stream::FuturesUnordered<_> = groups.into_iter().collect();
             while let Some(group) = groups.next().await {
                 let view = group.and_then(|g| self.group(&query, g));
                 if !last() {
@@ -285,14 +298,6 @@ impl SearchSession {
         // With what the plugins found since.
         let s = self.session.lock();
         Ok(answer.filter(|_| s.query() == query).map(|_| s.view()))
-    }
-
-    /// The groups of plugins that are not asked for `query` now go: turned off since they answered it.
-    fn groups_only_of(&self, query: &str, asked: &[(String, crate::companions::GroupAsk)]) {
-        let mut s = self.session.lock();
-        if s.query() == query {
-            s.groups.retain(|g| asked.iter().any(|(plugin, _)| *plugin == g.plugin));
-        }
     }
 
     /// Applies a plugin's answer to `query`; None if stale.

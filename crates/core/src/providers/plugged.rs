@@ -254,14 +254,6 @@ impl Kinds {
     }
 }
 
-impl crate::Core {
-    /// The app's language, as a tag: the settings', else the system's.
-    pub(crate) fn language(&self) -> String {
-        let system = self.kinds.read().locale.read().clone().unwrap_or_else(crate::settings::system_locale_from_env);
-        self.session.settings.in_effect(|p| p.language).resolve(&system).to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

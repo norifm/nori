@@ -391,10 +391,15 @@ fn remove_row(s: &Session, name: &str, index: u32) -> bool {
     })
 }
 
-/// The songs the server finds for `query`, as a search typed and answered there.
+/// The songs the server finds for `query`, in a search's order. No plugin is asked, or waited for.
 fn found(s: &Session, query: &[&str]) -> Vec<nori_core::Song> {
-    match s.search_server_showing_now(s.search_typed(&query.join(" ")).query, |e| e.to_string(), |_| {}) {
-        Some(nori_core::search::SearchView { answer: nori_core::search::SearchShown::Found { result }, .. }) => result.songs,
+    let query = query.join(" ");
+    if s.offline || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let read = nori_core::cache_policy::Read::Search { query: query.clone(), songs: nori_core::browse::library_sizes().search_songs, albums: 0, artists: 0 };
+    match crate::backend::block_on(s.client.read_now(read)) {
+        Ok(nori_core::cache_policy::Page::Found { v }) => nori_core::search::search_ranked(v, &query).songs,
         _ => Vec::new(),
     }
 }

@@ -1056,7 +1056,7 @@ fn search_opens(token: u64, v: &nori_core::search::SearchView) {
 }
 
 /// Something came for the search `v` is of, on `core` (None: the one open): the newest read of it shows it.
-fn search_came(core: Option<&Arc<nori_core::Core>>, v: &nori_core::search::SearchView) {
+pub(crate) fn search_came(core: Option<&Arc<nori_core::Core>>, v: &nori_core::search::SearchView) {
     let reading = |s: &&mut Searching| s.query == v.query && core.is_none_or(|c| std::ptr::eq(s.core.as_ptr(), Arc::as_ptr(c)));
     loop {
         let Some(token) = lock(&SEARCHING).as_mut().filter(reading).map(|s| s.token) else { return };
@@ -4031,7 +4031,7 @@ mod tests {
         use nori_core::search::{Answer, Session};
         static GOT: Mutex<Vec<(u64, Value)>> = Mutex::new(Vec::new());
         unsafe extern "C" fn page(token: u64, text: *const c_char) {
-            lock(&GOT).push((token, serde_json::from_str(&unsafe { c_text(text) }).unwrap()));
+            lock(&GOT).push((token, serde_json::from_str(&c_text(text)).unwrap()));
         }
         let _turn = lock(&ABI_IN_USE);
         let hook = std::mem::replace(&mut *lock(&PAGE_HOOK), Some(page));

@@ -7,8 +7,6 @@
 //! library's own names, stars and ratings. Nothing is asked of a server for it.
 //!
 //! Home's shelves are kept as those ids, so a start shows them at once, as the library is now.
-//!
-//! A client built without plugins (the web) has no_companions.rs in place of this.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -16,7 +14,7 @@ use std::sync::Arc;
 
 use futures_util::future::{select, BoxFuture, Either};
 use futures_util::FutureExt;
-use nori_plugins::{Found, Plugins, SearchEntry, ShelfEntry};
+use nori_model::companions::{Companions, Kind, SearchEntry, ShelfEntry};
 use nori_time::Duration;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -25,7 +23,7 @@ use crate::cache_policy::{Page, Read, BROWSE};
 use crate::client::Client;
 use crate::db::{self, items, ItemKind};
 use crate::search::SearchGroup;
-use crate::{Core, FeedShelf, SearchResult};
+use crate::{Album, Artist, Core, FeedShelf, Playlist, SearchResult, Song};
 
 /// One plugin's group for a search, still to be asked for: None when its call failed or took too long.
 pub(crate) type GroupAsk = BoxFuture<'static, Option<SearchGroup>>;
@@ -42,17 +40,8 @@ const GROUPS_WAIT: Duration = Duration::from_secs(10);
 /// The shelves as last answered, a JSON list of [`KeptShelf`].
 pub(crate) const KEPT: &str = "plugin_shelves";
 
-/// The shelves answered this session, by plugin and shelf: when, and at which `Plugins::home_rev`.
+/// The shelves answered this session, by plugin and shelf: when, and at which [`Companions::home_rev`].
 pub(crate) type ShelvesAnswered = HashMap<(String, String), (i64, u64)>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Song,
-    Album,
-    Artist,
-    Playlist,
-}
 
 /// An item as it is asked for: all that is taken of what a plugin gives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -71,17 +60,20 @@ struct KeptShelf {
     items: Vec<Item>,
 }
 
+/// An item as the library has it.
+#[derive(Clone)]
+enum Held {
+    Song(Box<Song>),
+    Album(Album),
+    Artist(Artist),
+    Playlist(Playlist),
+}
+
 /// The items `answer` names, each once, in its order.
-fn named(answer: Vec<Found>) -> Vec<Item> {
+fn named(answer: Vec<(Kind, String)>) -> Vec<Item> {
     let mut seen = HashSet::new();
     answer
         .into_iter()
-        .map(|f| match f {
-            Found::Song(s) => (Kind::Song, s.id),
-            Found::Album(a) => (Kind::Album, a.id),
-            Found::Artist(a) => (Kind::Artist, a.id),
-            Found::Playlist(p) => (Kind::Playlist, p.id),
-        })
         .map(|(kind, id)| Item { kind, id, source: None })
         .filter(|i| !crate::is_provider_id(&i.id) && seen.insert(i.clone()))
         .take(LOOKED_UP)
@@ -134,36 +126,46 @@ impl Core {
         Ok(held)
     }
 
-    /// Keeps `items` as the shelf `entry` names, or no shelf for none; whether that changed it. The
-    /// shelves of plugins no longer `installed` go.
-    fn keep_shelf(&self, entry: &ShelfEntry, items: Vec<Item>, installed: &[String]) -> bool {
+    /// Keeps `items` as the shelf `entry` names, or no shelf for none. The shelves of plugins no longer
+    /// `installed` go.
+    fn keep_shelf(&self, entry: &ShelfEntry, items: Vec<Item>, installed: &[String]) {
         let c = self.db.lock();
         let mut kept = kept_shelves(&c);
         let at = kept.iter().position(|k| k.plugin == entry.plugin && k.shelf == entry.id);
         match at {
-            None if items.is_empty() => return false,
+            None if items.is_empty() => return,
             None => kept.push(KeptShelf { plugin: entry.plugin.clone(), shelf: entry.id.clone(), items }),
             Some(at) if items.is_empty() => _ = kept.remove(at),
-            Some(at) if kept[at].items == items => return false,
+            Some(at) if kept[at].items == items => return,
             Some(at) => kept[at].items = items,
         }
         kept.retain(|k| installed.contains(&k.plugin));
         let stored = serde_json::to_string(&kept).map_err(|e| e.to_string()).and_then(|v| db::kv_put(&c, KEPT, &v).map_err(|e| e.to_string()));
-        if let Err(e) = &stored {
+        if let Err(e) = stored {
             crate::alog::info(&format!("a plugin's shelf could not be kept: {e}"));
         }
-        stored.is_ok()
+    }
+
+    /// The app's language, as a tag: the settings', else the system's.
+    fn language(&self) -> String {
+        let system = self.kinds.read().system_locale();
+        self.session.settings.in_effect(|p| p.language).resolve(&system).to_string()
     }
 }
 
 impl Client {
     /// The plugins, where they add to this profile's screens: not for a jam's guest, whose library is
     /// its host's, nor in offline mode.
-    fn companions(&self) -> Option<Arc<Plugins>> {
+    fn companions(&self) -> Option<Arc<dyn Companions>> {
         if self.core.rules().asks || self.core.lan_jam.read().is_some() || self.offline_mode() {
             return None;
         }
-        self.core.kinds.read().plugins().cloned()
+        self.core.kinds.read().companions()
+    }
+
+    /// Moves each time what plugins put on Home does ([`Companions::home_rev`]): a client builds Home again then.
+    pub fn home_rev(&self) -> u64 {
+        self.core.kinds.read().companions().map_or(0, |p| p.home_rev())
     }
 
     /// Whether a plugin that may call the Subsonic API (`subsonic`) or not has something to work with:
@@ -173,9 +175,9 @@ impl Client {
     }
 
     /// The shelves plugins put on this profile's Home, from their manifests; None where there are none.
-    fn shelf_entries(&self) -> Option<(Arc<Plugins>, Vec<ShelfEntry>)> {
+    fn shelf_entries(&self) -> Option<(Arc<dyn Companions>, Vec<ShelfEntry>)> {
         let plugins = self.companions()?;
-        let mut entries = plugins.shelf_entries(self.core.language());
+        let mut entries = plugins.shelf_entries(&self.core.language());
         entries.retain(|e| self.plugin_at_home(e.subsonic));
         (!entries.is_empty()).then_some((plugins, entries))
     }
@@ -185,7 +187,7 @@ impl Client {
     fn held_items(&self, asked: Vec<Item>) -> (Vec<Item>, SearchResult) {
         let others = self.core.others();
         let lanes = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        let mut found: Vec<Option<Found>> = vec![None; asked.len()];
+        let mut found: Vec<Option<Held>> = vec![None; asked.len()];
         for (source, c) in lanes {
             let here = |i: &Item| i.source.is_none() || i.source.as_deref() == source;
             let left: Vec<&Item> = asked.iter().zip(&found).filter(|(i, f)| f.is_none() && here(i)).map(|(i, _)| i).collect();
@@ -199,10 +201,10 @@ impl Client {
             // With this session's stars, as any page.
             let read = Read::Search { query: String::new(), songs: 0, albums: 0, artists: 0 };
             let Page::Found { v } = crate::sources::stamped_in(c.overlaid(&read, Page::Found { v: held }), source) else { continue };
-            let songs = v.songs.into_iter().map(|s| ((Kind::Song, s.id.clone()), Found::Song(Box::new(s))));
-            let albums = v.albums.into_iter().map(|a| ((Kind::Album, a.id.clone()), Found::Album(a)));
-            let artists = v.artists.into_iter().map(|a| ((Kind::Artist, a.id.clone()), Found::Artist(a)));
-            let playlists = v.playlists.into_iter().map(|p| ((Kind::Playlist, p.id.clone()), Found::Playlist(p)));
+            let songs = v.songs.into_iter().map(|s| ((Kind::Song, s.id.clone()), Held::Song(Box::new(s))));
+            let albums = v.albums.into_iter().map(|a| ((Kind::Album, a.id.clone()), Held::Album(a)));
+            let artists = v.artists.into_iter().map(|a| ((Kind::Artist, a.id.clone()), Held::Artist(a)));
+            let playlists = v.playlists.into_iter().map(|p| ((Kind::Playlist, p.id.clone()), Held::Playlist(p)));
             let mut held: HashMap<_, _> = songs.chain(albums).chain(artists).chain(playlists).collect();
             for (i, f) in asked.iter().zip(&mut found).filter(|(i, f)| f.is_none() && here(i)) {
                 *f = held.remove(&(i.kind, i.id.clone()));
@@ -211,17 +213,17 @@ impl Client {
         let (mut shown, mut result) = (Vec::new(), SearchResult::default());
         for (item, f) in asked.into_iter().zip(found).filter_map(|(i, f)| Some((i, f?))).take(SHOWN) {
             let source = match &f {
-                Found::Song(s) => s.source.clone(),
-                Found::Album(a) => a.source.clone(),
-                Found::Artist(a) => a.source.clone(),
-                Found::Playlist(p) => p.source.clone(),
+                Held::Song(s) => s.source.clone(),
+                Held::Album(a) => a.source.clone(),
+                Held::Artist(a) => a.source.clone(),
+                Held::Playlist(p) => p.source.clone(),
             };
             shown.push(Item { source, ..item });
             match f {
-                Found::Song(s) => result.songs.push(*s),
-                Found::Album(a) => result.albums.push(a),
-                Found::Artist(a) => result.artists.push(a),
-                Found::Playlist(p) => result.playlists.push(p),
+                Held::Song(s) => result.songs.push(*s),
+                Held::Album(a) => result.albums.push(a),
+                Held::Artist(a) => result.artists.push(a),
+                Held::Playlist(p) => result.playlists.push(p),
             }
         }
         (shown, result)
@@ -240,16 +242,17 @@ impl Client {
         entries.into_iter().filter_map(shelf).collect()
     }
 
-    /// The plugins' shelves asked anew, one future each, together with whatever else Home reads: true once
-    /// [`Client::plugin_shelves_kept`] has another. A shelf whose call fails, or is not over in time, stays
-    /// as kept. None is asked again within the window Home's other shelves have, unless a refresh dropped
-    /// it ([`Client::drop_cached`]) or what plugins put on Home changed; nor any without a network, where a
-    /// plugin may take its failed requests for nothing to show. Dropped, a future gives its call up.
-    pub fn plugin_shelf_asks(self: &Arc<Self>) -> Vec<BoxFuture<'static, bool>> {
+    /// The plugins' shelves asked anew, one future each, together with whatever else Home reads. As one is
+    /// over, [`Client::home_feed_kept`] has what it answered: show it wherever it is not what shows. A shelf
+    /// whose call fails, or is not over in time, stays as kept. None is asked again within the window Home's
+    /// other shelves have, unless a refresh dropped it ([`Client::drop_cached`]) or what plugins put on Home
+    /// changed; nor any without a network, where a plugin may take its failed requests for nothing to show.
+    /// Dropped, a future gives its call up.
+    pub fn plugin_shelf_asks(self: &Arc<Self>) -> Vec<BoxFuture<'static, ()>> {
         self.shelf_asks(SHELVES_WAIT)
     }
 
-    fn shelf_asks(self: &Arc<Self>, wait: Duration) -> Vec<BoxFuture<'static, bool>> {
+    fn shelf_asks(self: &Arc<Self>, wait: Duration) -> Vec<BoxFuture<'static, ()>> {
         if self.offline() {
             return Vec::new();
         }
@@ -264,44 +267,56 @@ impl Client {
         let ask = |entry: ShelfEntry| {
             let (client, plugins, over) = (self.clone(), plugins.clone(), over.clone());
             async move {
-                let Some(answer) = before(over, plugins.shelf(&entry.plugin, &entry.id)).await else { return false };
+                let Some(answer) = before(over, plugins.shelf(&entry.plugin, &entry.id)).await else { return };
                 if client.companions().is_none() {
-                    return false;
+                    return;
                 }
                 let empty = answer.is_empty();
                 let (items, _) = client.held_items(named(answer));
                 // Items none of which is here may only be ahead of the index, which a first sync still fills:
                 // they are asked for again the next time.
-                if empty || !items.is_empty() {
-                    client.core.shelves_answered.lock().insert((entry.plugin.clone(), entry.id.clone()), (db::now_ms(), rev));
+                let answered = empty || !items.is_empty();
+                client.core.keep_shelf(&entry, items, &plugins.installed());
+                // Kept first: a read that finds it answered has it.
+                if answered {
+                    client.core.shelves_answered.lock().insert((entry.plugin, entry.id), (db::now_ms(), rev));
                 }
-                let installed: Vec<String> = plugins.installed().iter().map(|i| i.manifest.id.clone()).collect();
-                client.core.keep_shelf(&entry, items, &installed)
             }
             .boxed()
         };
         entries.into_iter().map(ask).collect()
     }
 
-    /// The groups plugins have for `query`, each with its plugin's id; none is asked before it is waited
-    /// for, and dropped it is given up.
-    pub(crate) fn plugin_groups(self: &Arc<Self>, query: &str) -> Vec<(String, GroupAsk)> {
+    /// The plugins with a group in this profile's Search.
+    pub(crate) fn search_plugins(&self) -> Vec<String> {
+        self.search_entries().map(|(_, entries)| entries.into_iter().map(|e| e.plugin).collect()).unwrap_or_default()
+    }
+
+    fn search_entries(&self) -> Option<(Arc<dyn Companions>, Vec<SearchEntry>)> {
+        let plugins = self.companions()?;
+        let mut entries = plugins.search_entries(&self.core.language());
+        entries.retain(|e| self.plugin_at_home(e.subsonic));
+        Some((plugins, entries))
+    }
+
+    /// The groups plugins have for `query`; none is asked before it is waited for, and dropped it is given up.
+    pub(crate) fn plugin_groups(self: &Arc<Self>, query: &str) -> Vec<GroupAsk> {
         self.group_asks(query, GROUPS_WAIT)
     }
 
-    fn group_asks(self: &Arc<Self>, query: &str, wait: Duration) -> Vec<(String, GroupAsk)> {
-        let Some(plugins) = self.companions() else { return Vec::new() };
+    fn group_asks(self: &Arc<Self>, query: &str, wait: Duration) -> Vec<GroupAsk> {
+        let Some((plugins, entries)) = self.search_entries() else { return Vec::new() };
         let over = crate::sources::after(wait).boxed().shared();
         let ask = |entry: SearchEntry| {
-            let (client, plugins, over, query, id) = (self.clone(), plugins.clone(), over.clone(), query.to_string(), entry.plugin.clone());
-            let group = async move {
-                let answer = before(over, plugins.search_slot(&entry.plugin, &query)).await?;
+            let (client, plugins, over, query) = (self.clone(), plugins.clone(), over.clone(), query.to_string());
+            async move {
+                let answer = before(over, plugins.search(&entry.plugin, &query)).await?;
                 client.companions()?;
                 Some(SearchGroup { plugin: entry.plugin, title: entry.name, result: client.held_items(named(answer)).1 })
-            };
-            (id, group.boxed())
+            }
+            .boxed()
         };
-        plugins.search_entries(self.core.language()).into_iter().filter(|e| self.plugin_at_home(e.subsonic)).map(ask).collect()
+        entries.into_iter().map(ask).collect()
     }
 }
 
@@ -310,6 +325,7 @@ mod tests {
     use std::sync::mpsc::{channel, Receiver};
 
     use nori_plugins::testing::{fixture, Quiet, FIXTURE};
+    use nori_plugins::Plugins;
 
     use super::*;
     use crate::client::tests::{client, Fake};
@@ -319,7 +335,6 @@ mod tests {
     use crate::search::{SearchSession, SearchShown, SearchView};
     use crate::settings::{HomeRow, SavedServer, ServerKind};
     use crate::sources::tests::saved_group;
-    use crate::{Album, Artist, Playlist, Song};
     use nori_tasks::block_on;
 
     /// The test plugin with its shelves and its search, and a Polish title for the first.
@@ -350,7 +365,7 @@ mod tests {
     }
 
     fn keep_playlists(c: &Client, wire: &Fake, playlists: &str) {
-        wire.answer(&format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{playlists}]}}}}}}"#));
+        wire.route("getPlaylists", &format!(r#"{{"subsonic-response":{{"status":"ok","playlists":{{"playlist":[{playlists}]}}}}}}"#));
         block_on(c.read_each(Read::PlaylistList, |_| {})).unwrap();
     }
 
@@ -364,8 +379,8 @@ mod tests {
         (dir, c, wire, plugins)
     }
 
-    fn found(ids: &[&str]) -> Vec<Found> {
-        ids.iter().map(|id| Found::Song(Box::new(song(id, "As the plugin says")))).collect()
+    fn found(ids: &[&str]) -> Vec<(Kind, String)> {
+        ids.iter().map(|id| (Kind::Song, id.to_string())).collect()
     }
 
     fn ids(songs: &[Song]) -> Vec<&str> {
@@ -376,10 +391,13 @@ mod tests {
         shelves.iter().map(|s| s.title.as_str()).collect()
     }
 
-    /// Asks every shelf that is due, and how many were and how many moved.
-    fn ask(c: &Arc<Client>) -> (usize, usize) {
-        let moved = block_on(futures_util::future::join_all(c.plugin_shelf_asks()));
-        (moved.len(), moved.into_iter().filter(|m| *m).count())
+    /// Asks every shelf that is due: how many were, and whether Home has others by then.
+    fn ask(c: &Arc<Client>) -> (usize, bool) {
+        let before = c.plugin_shelves_kept();
+        let asks = c.plugin_shelf_asks();
+        let asked = asks.len();
+        block_on(futures_util::future::join_all(asks));
+        (asked, c.plugin_shelves_kept() != before)
     }
 
     /// Of what a plugin gives only the kind and id count: what the library lacks and a provider's items are
@@ -391,9 +409,8 @@ mod tests {
         index(&c, &[Song { user_rating: 4, ..song("a", "A") }, song("b", "B"), song("ext-p-1", "Provider")]);
         c.core.stars.lock().insert(crate::Starrable::Song, "b".into(), true);
         let mut given = found(&["b", "unknown", "ext-p-1", "https://evil.example/x.jpg", "a", "b"]);
-        given.push(Found::Song(Box::new(Song { cover_art: Some("https://evil.example/x.jpg".into()), ..song("a", "Again") })));
         // An id of another kind is another item.
-        given.push(Found::Album(Album { id: "a".into(), cover_art: Some("https://evil.example/x.jpg".into()), ..Default::default() }));
+        given.push((Kind::Album, "a".into()));
         let (items, shown) = c.held_items(named(given));
         assert_eq!(ids(&shown.songs), ["b", "a"], "in the plugin's order, each once");
         assert_eq!(items.len(), 2);
@@ -421,7 +438,7 @@ mod tests {
         g.core.mixed_playlist_create("Mixed".into(), Vec::new()).unwrap();
         let mixed = g.core.mixed_playlists().unwrap()[0].id.clone();
         let mut given = found(&["in-b", "both", "in-a", "nowhere"]);
-        given.extend(["pl-b", mixed.as_str()].map(|id| Found::Playlist(Playlist { id: id.into(), ..Default::default() })));
+        given.extend(["pl-b", mixed.as_str()].map(|id| (Kind::Playlist, id.to_string())));
         let (items, shown) = g.held_items(named(given));
         let from: Vec<_> = shown.songs.iter().map(|s| (s.id.as_str(), s.source.as_deref())).collect();
         assert_eq!(from, [("in-b", Some("b")), ("both", Some("a")), ("in-a", Some("a"))]);
@@ -460,12 +477,12 @@ mod tests {
         index(&c, &[song("test-one", "One"), song("test-two", "Two")]);
         keep_playlists(&c, &wire, r#"{"id":"pl","name":"Library playlist"}"#);
         assert_eq!(home(&c).feed, None, "nothing kept, and none asked");
-        assert_eq!(block_on(c.clone().home_feed_refreshed()).unwrap().map(|v| titles(&v).join(",")).as_deref(), Some("Fresh picks"), "the empty and the broken one have none");
+        assert_eq!(ask(&c), (3, true));
+        assert_eq!(titles(&c.home_feed_kept().unwrap().unwrap()), ["Fresh picks"], "the empty and the broken one have none");
         let shelf = home(&c).feed.unwrap().remove(0);
         assert_eq!(ids(&shelf.songs), ["test-one", "test-two"]);
         assert_eq!((shelf.albums[0].name.as_str(), shelf.artists[0].name.as_str(), shelf.playlists[0].name.as_str()), ("Library album", "Library artist", "Library playlist"));
         assert_eq!(shelf.plugin.as_deref(), Some(FIXTURE));
-        assert!(block_on(c.clone().home_feed_refreshed()).unwrap().is_none(), "no other since");
         drop(c);
 
         let (c, wire) = start();
@@ -487,32 +504,32 @@ mod tests {
     fn a_failed_shelf_stays_and_an_empty_one_goes() {
         let (_dir, c, wire, plugins) = library("companions-failed");
         let installed = [FIXTURE.to_string()];
-        for entry in plugins.shelf_entries("en".into()) {
+        for entry in plugins.shelf_entries("en") {
             let (items, _) = c.held_items(named(found(&["test-two"])));
-            assert!(c.core.keep_shelf(&entry, items, &installed));
+            c.core.keep_shelf(&entry, items, &installed);
         }
         assert_eq!(titles(&c.plugin_shelves_kept()), ["Fresh picks", "empty", "broken"]);
-        assert_eq!(ask(&c), (3, 2));
+        assert_eq!(ask(&c), (3, true));
         assert_eq!(titles(&c.plugin_shelves_kept()), ["Fresh picks", "broken"]);
         assert_eq!(ids(&c.plugin_shelves_kept()[0].songs), ["test-one", "test-two"]);
 
-        assert_eq!(ask(&c), (1, 0), "the one that failed alone");
+        assert_eq!(ask(&c), (1, false), "the one that failed alone");
         c.drop_cached(crate::browse::home_refresh_drops()).unwrap();
-        assert_eq!(ask(&c), (3, 0));
+        assert_eq!(ask(&c), (3, false));
         assert!(plugins.set(FIXTURE.into(), "gain".into(), nori_plugins::Value::Level(1.0)), "a row of its own set");
-        assert_eq!(ask(&c), (3, 0));
+        assert_eq!(ask(&c), (3, false));
 
         // Without a network none is asked, and what is kept shows.
         c.drop_cached(crate::browse::home_refresh_drops()).unwrap();
         *wire.offline.lock() = true;
-        assert_eq!((ask(&c), c.plugin_shelves_kept().len()), ((0, 0), 2));
+        assert_eq!((ask(&c), c.plugin_shelves_kept().len()), ((0, false), 2));
         *wire.offline.lock() = false;
-        assert_eq!(ask(&c), (3, 0));
+        assert_eq!(ask(&c), (3, false));
         // Another account's library has the same ids for other things, and shelves of its own.
         c.core.serves("another account").unwrap();
         index(&c, &[song("test-one", "Another")]);
         assert!(c.plugin_shelves_kept().is_empty());
-        assert_eq!(ask(&c), (3, 1), "asked at once");
+        assert_eq!(ask(&c), (3, true), "asked at once");
     }
 
     /// A shelf asked for before the first sync filled the index shows as soon as Home is read after it.
@@ -522,9 +539,9 @@ mod tests {
         let plugins = companion(dir.path());
         let (c, _) = client(NetProfile { url: "http://s".into(), ..Default::default() });
         open(&c, &plugins);
-        assert_eq!(ask(&c), (3, 0));
+        assert_eq!(ask(&c), (3, false));
         index(&c, &[song("test-one", "One")]);
-        assert_eq!(ask(&c), (2, 1), "not the empty one, which had an answer");
+        assert_eq!(ask(&c), (2, true), "not the empty one, which had an answer");
         assert_eq!(titles(&c.plugin_shelves_kept()), ["Fresh picks"]);
     }
 
@@ -578,7 +595,7 @@ mod tests {
     fn busy(c: &Arc<Client>, wire: &Fake) -> std::thread::JoinHandle<Option<SearchGroup>> {
         *wire.held_route.lock() = Some(SEARCHES.into());
         wire.route("allowed.example", "{}");
-        let (_, group) = c.plugin_groups("web").remove(0);
+        let group = c.plugin_groups("web").remove(0);
         let asked = std::thread::spawn(move || block_on(group));
         while !wire.asked().iter().any(|u| u.contains(SEARCHES)) {
             std::thread::yield_now();
@@ -600,7 +617,8 @@ mod tests {
         open(&g, &plugins);
         let search = busy(&g, &wire);
         assert_eq!(titles(&block_on(g.clone().home_feed_refreshed()).unwrap().unwrap()), ["feed 1"]);
-        assert!(!block_on(futures_util::future::join_all(g.shelf_asks(Duration::from_millis(20)))).contains(&true), "over in time");
+        block_on(futures_util::future::join_all(g.shelf_asks(Duration::from_millis(20))));
+        assert!(g.plugin_shelves_kept().is_empty(), "over in time");
 
         struct Shown(parking_lot::Mutex<std::sync::mpsc::Sender<Vec<FeedShelf>>>);
         impl crate::sources::FeedShown for Shown {
@@ -609,15 +627,20 @@ mod tests {
             }
         }
         g.drop_cached(crate::browse::home_refresh_drops()).unwrap();
-        let (tx, shown) = channel();
-        let asked = std::thread::spawn({
+        // Home open twice: whichever of them keeps the plugin's shelf, both show it.
+        let homes = [(); 2].map(|()| {
+            let (tx, shown) = channel();
             let g = g.clone();
-            move || block_on(g.home_feed_showing(Arc::new(Shown(parking_lot::Mutex::new(tx)))))
+            (std::thread::spawn(move || block_on(g.home_feed_showing(Arc::new(Shown(parking_lot::Mutex::new(tx)))))), shown)
         });
-        assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2"], "before the plugin");
+        for (_, shown) in &homes {
+            assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2"], "before the plugin");
+        }
         wire.release();
-        assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2", "Fresh picks"]);
-        asked.join().unwrap().unwrap();
+        for (asked, shown) in homes {
+            assert_eq!(titles(&shown.recv_timeout(nori_testdir::STUCK).unwrap()), ["feed 1", "feed 2", "Fresh picks"]);
+            asked.join().unwrap().unwrap();
+        }
         search.join().unwrap();
         assert_eq!(g.home_feed_kept().unwrap().unwrap()[2].songs[0].source.as_deref(), Some("nd"));
     }
@@ -686,8 +709,10 @@ mod tests {
         assert!(again().groups.is_empty(), "an empty answer takes it away");
         index(&c, &[song("test-web a", "a")]);
         assert_eq!(again().groups.len(), 1);
+        assert!(s.plugins_changed(c.clone()).is_none(), "it still has a part in Search");
         plugins.turn(FIXTURE.into(), false);
-        assert!(again().groups.is_empty(), "off, it has none");
+        assert!(s.plugins_changed(c.clone()).unwrap().groups.is_empty(), "off, its group goes at once");
+        assert!(again().groups.is_empty(), "and it has none");
     }
 
     #[test]
@@ -738,7 +763,7 @@ mod tests {
     fn a_search_waits_so_long_and_only_for_a_plugin_that_has_a_part_in_it() {
         let (_dir, c, wire, plugins) = searched("companions-search-wait", &["web"]);
         let search = busy(&c, &wire);
-        let (_, group) = c.group_asks("blue", Duration::from_millis(20)).remove(0);
+        let group = c.group_asks("blue", Duration::from_millis(20)).remove(0);
         assert!(block_on(group).is_none());
         wire.release();
         assert!(search.join().unwrap().is_some());

@@ -514,7 +514,7 @@ pub unsafe extern "C" fn nori_ios_phone(data_dir: *const c_char, ask: *const c_c
         let answer = match serde_json::from_str::<Ask>(&ask) {
             Ok(ask) => {
                 let answer = answered(&dir, ask);
-                plugins::tell_home();
+                plugins::tell_screens();
                 answer
             }
             Err(e) => {

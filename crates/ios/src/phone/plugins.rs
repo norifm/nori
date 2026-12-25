@@ -172,10 +172,13 @@ fn home_moved() -> bool {
     })
 }
 
-/// An ask is over: the app hears of it where it changed what plugins put on Home.
-pub(super) fn tell_home() {
+/// An ask is over: the app hears of it where it changed what plugins put on Home or in Search.
+pub(super) fn tell_screens() {
     if home_moved() {
         report(REPORT_PLUGINS, 1, 0, "");
+    }
+    if let Some(v) = crate::session::with_session(|s| s.search_plugins_changed()).flatten() {
+        crate::pages::search_came(None, &v);
     }
 }
 

@@ -5,6 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
+use nori_model::companions::Companions;
 use nori_net::transport::{Exchange, HttpHeader, HttpMethod, Network, Transport, TransportError, TransportResponse};
 use nori_plugins::testing::{fixture, FIXTURE, SECOND};
 use nori_plugins::{LastExit, Looked, Plugins, Refusal, SafeStart, Side, Stopped, Value};
@@ -971,40 +972,34 @@ fn slots_ask_the_plugins_that_fill_them() {
     assert_eq!(plugins.device_cards("en".into()).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec![ID]);
 }
 
-/// The titles of what a slot gave, in its order; None as it gave it.
-fn titles(found: Option<Vec<nori_plugins::Found>>) -> Option<Vec<String>> {
-    use nori_plugins::Found;
-    Some(found?.into_iter().map(|f| match f {
-        Found::Song(s) => s.title,
-        Found::Album(a) => a.name,
-        Found::Artist(a) => a.name,
-        Found::Playlist(p) => p.name,
-    }).collect())
+/// The ids of what a slot gave, in its order; None as it gave it.
+fn ids(found: nori_model::companions::Named) -> Option<Vec<String>> {
+    Some(found?.into_iter().map(|(_, id)| id).collect())
 }
 
 #[test]
 fn shelves_and_search_come_from_the_plugins_that_declare_them() {
-    use nori_plugins::{SearchEntry, ShelfEntry};
+    use nori_model::companions::{SearchEntry, ShelfEntry};
     let dir = nori_testdir::TempDir::new("plugins-shelves");
     let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
     plugins.install(&fixture("companion")).unwrap();
     plugins.install(&fixture("second")).unwrap();
     let shelf = |id: &str, title: &str| ShelfEntry { plugin: ID.into(), id: id.into(), title: title.into(), subsonic: true };
-    assert_eq!(plugins.shelf_entries("en".into()), [shelf("fresh", "Fresh picks"), shelf("empty", "empty"), shelf("broken", "broken")], "a shelf without a title is its id");
-    assert_eq!(plugins.search_entries("en".into()), [SearchEntry { plugin: ID.into(), name: "Test".into(), subsonic: true }]);
+    assert_eq!(plugins.shelf_entries("en"), [shelf("fresh", "Fresh picks"), shelf("empty", "empty"), shelf("broken", "broken")], "a shelf without a title is its id");
+    assert_eq!(plugins.search_entries("en"), [SearchEntry { plugin: ID.into(), name: "Test".into(), subsonic: true }]);
 
-    let shelf = |plugin: &str, id: &str| titles(nori_tasks::block_on(plugins.shelf(plugin, id)));
-    let search = |plugin: &str, query: &str| titles(nori_tasks::block_on(plugins.search_slot(plugin, query)));
+    let shelf = |plugin: &str, id: &str| ids(nori_tasks::block_on(plugins.shelf(plugin, id)));
+    let search = |plugin: &str, query: &str| ids(nori_tasks::block_on(plugins.search(plugin, query)));
     let said = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    assert_eq!(shelf(ID, "fresh"), said(&["Album", "one", "Playlist", "Artist", "two"]), "in the plugin's order");
-    assert_eq!(search(ID, "blue"), said(&["blue b", "blue a"]));
+    assert_eq!(shelf(ID, "fresh"), said(&["al", "test-one", "pl", "ar", "test-two"]), "in the plugin's order");
+    assert_eq!(search(ID, "blue"), said(&["test-blue b", "test-blue a"]));
     assert_eq!((shelf(ID, "empty"), search(ID, "none")), (said(&[]), said(&[])), "nothing is an answer");
     assert_eq!((shelf(ID, "broken"), search(ID, "trap")), (None, None), "a failed call is none");
     assert_eq!(shelf(ID, "empty"), said(&[]), "and the next goes on");
     assert_eq!((shelf(ID, "undeclared"), shelf(SECOND, "fresh"), search(SECOND, "blue"), shelf("fm.nori.gone", "fresh")), (None, None, None, None));
 
     plugins.turn(ID.into(), false);
-    assert!(plugins.shelf_entries("en".into()).is_empty() && plugins.search_entries("en".into()).is_empty());
+    assert!(plugins.shelf_entries("en").is_empty() && plugins.search_entries("en").is_empty());
     assert_eq!((shelf(ID, "fresh"), search(ID, "blue")), (None, None), "off, it fills nothing");
 }
 
@@ -1044,7 +1039,7 @@ fn home_moves_with_the_plugins_that_put_shelves_on_it() {
     assert!(moved(), "the other's update has shelves");
     plugins.place(ID.into(), 1);
     assert!(moved(), "reordered");
-    assert_eq!(plugins.shelf_entries("en".into())[0].plugin, SECOND);
+    assert_eq!(plugins.shelf_entries("en")[0].plugin, SECOND);
 
     *session.all_off.lock().unwrap() = true;
     plugins.switched();
@@ -1502,10 +1497,10 @@ fn a_search_typed_over_drops_its_request() {
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
     plugins.set_transport(Some(session.web.clone()));
     plugins.install(&fixture("companion")).unwrap();
-    assert!(nori_tasks::block_on(plugins.search_slot(ID, "web")).is_some(), "started over the web that answers");
+    assert!(nori_tasks::block_on(plugins.search(ID, "web")).is_some(), "started over the web that answers");
     let held = Arc::new(Held::default());
     plugins.set_transport(Some(held.clone()));
-    let mut typed_over = Box::pin(plugins.search_slot(ID, "web"));
+    let mut typed_over = Box::pin(plugins.search(ID, "web"));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::future::Future::poll(typed_over.as_mut(), &mut cx).is_pending());
     assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its request is on its way");
@@ -1513,8 +1508,8 @@ fn a_search_typed_over_drops_its_request() {
     assert_eq!(held.until(|w| w.dropped == 1).dropped, 1, "dropped with it");
     let (tx, rx) = std::sync::mpsc::channel();
     let next = plugins.clone();
-    std::thread::spawn(move || tx.send(titles(nori_tasks::block_on(next.search_slot(ID, "blue")))));
-    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(vec!["blue b".into(), "blue a".into()])), "the next is answered");
+    std::thread::spawn(move || tx.send(ids(nori_tasks::block_on(next.search(ID, "blue")))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(vec!["test-blue b".into(), "test-blue a".into()])), "the next is answered");
 }
 
 #[test]

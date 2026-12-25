@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nori_model::{Album, Artist, Playlist, Song};
 
-use crate::convert::{album_in, album_out, artist_in, artist_out, playlist_in, playlist_out, song_in, song_out};
+use crate::convert::{album_out, artist_out, playlist_out, song_out};
 use crate::manifest::{ItemKind, Permission};
 use crate::runtime::nori::plugin::{session as s, sign_in, subsonic};
 use crate::runtime::{types as t, Host};
@@ -164,16 +164,6 @@ fn found_out(f: &Found) -> t::Item {
         Found::Album(a) => t::Item::Album(album_out(a)),
         Found::Artist(a) => t::Item::Artist(artist_out(a)),
         Found::Playlist(p) => t::Item::Playlist(playlist_out(p)),
-    }
-}
-
-/// An item a plugin gave, as nori's.
-pub(crate) fn item_in(i: t::Item) -> Found {
-    match i {
-        t::Item::Song(s) => Found::Song(Box::new(song_in(s))),
-        t::Item::Album(a) => Found::Album(album_in(a)),
-        t::Item::Artist(a) => Found::Artist(artist_in(a)),
-        t::Item::Playlist(p) => Found::Playlist(playlist_in(p)),
     }
 }
 

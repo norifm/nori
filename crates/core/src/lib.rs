@@ -27,7 +27,6 @@ pub mod playlist;
 pub mod library;
 mod discover;
 /// What plugins add to Home and Search.
-#[cfg_attr(not(feature = "plugins"), path = "no_companions.rs")]
 mod companions;
 pub mod home;
 pub mod overview;
@@ -253,7 +252,6 @@ pub struct Core {
     /// this one.
     home: Mutex<Option<cache_policy::Home>>,
     /// When the plugins' shelves on Home were answered this session (companions.rs).
-    #[cfg(feature = "plugins")]
     shelves_answered: Mutex<companions::ShelvesAnswered>,
     /// The queue this core saves and restores and its clients fill.
     pub session: Arc<nori_queue::Session>,
@@ -422,7 +420,6 @@ impl Core {
             kept: Mutex::default(),
             asking: Default::default(),
             home: Mutex::default(),
-            #[cfg(feature = "plugins")]
             shelves_answered: Mutex::default(),
             session,
             account: RwLock::new(None), lan_jam: RwLock::new(None),
@@ -694,14 +691,12 @@ impl Core {
                 return Ok(());
             }
             db::clear_library(&db)?;
-            #[cfg(feature = "plugins")]
             db::kv_delete(&db, companions::KEPT)?;
             db::kv_put(&db, "server", ident)?;
         }
         // What this session made of the old library goes with it.
         self.kept.lock().clear();
         *self.home.lock() = None;
-        #[cfg(feature = "plugins")]
         self.shelves_answered.lock().clear();
         *self.board.lock() = Default::default();
         *self.stars.lock() = Default::default();

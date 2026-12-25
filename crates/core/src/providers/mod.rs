@@ -34,6 +34,7 @@ pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
 use crate::transport::{NetError, Transport};
 use crate::Core;
+use nori_model::companions::Companions;
 
 /// A kind of music source, and the state of the profile in use of it. One is made per profile opened
 /// ([`Core::configure_profile`]); its methods get the client they work through.
@@ -733,8 +734,9 @@ pub enum ProfileWait {
 pub struct Kinds {
     #[cfg(feature = "plugins")]
     plugins: Option<Arc<nori_plugins::Plugins>>,
+    /// What adds to Home and Search: the plugins, on a client that runs any.
+    companions: Option<Arc<dyn Companions>>,
     /// The system's language ([`Kinds::set_system_locale`]).
-    #[cfg(feature = "plugins")]
     locale: parking_lot::RwLock<Option<String>>,
     /// The device's music files; without them no local profile is offered or opens.
     files: parking_lot::RwLock<Option<Arc<dyn local::Files>>>,
@@ -746,9 +748,12 @@ impl Kinds {
     /// nori's own kinds and those of `plugins`' enabled providers.
     #[cfg_attr(feature = "ffi", uniffi::constructor)]
     pub fn with_plugins(plugins: Arc<nori_plugins::Plugins>) -> Arc<Kinds> {
-        Arc::new(Kinds { plugins: Some(plugins), ..Default::default() })
+        Arc::new(Kinds { companions: Some(plugins.clone()), plugins: Some(plugins), ..Default::default() })
     }
+}
 
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Kinds {
     /// The system's language is `locale` (`en-US`, `zh-Hant-TW`), for what the core shows in a plugin's words
     /// (a shelf's title on Home, a group's in Search) where the settings follow the system. A client says so
     /// as it starts and when the system's language changes; one whose system names it in the environment
@@ -773,6 +778,21 @@ impl nori_queue::scrobble::Scrobbles for PluginScrobbles {
 }
 
 impl Kinds {
+    /// nori's own kinds, `companions` adding to Home and Search: for a client that runs plugins some other
+    /// way than nori_plugins (the web).
+    pub fn with_companions(companions: Arc<dyn Companions>) -> Arc<Kinds> {
+        Arc::new(Kinds { companions: Some(companions), ..Default::default() })
+    }
+
+    pub(crate) fn companions(&self) -> Option<Arc<dyn Companions>> {
+        self.companions.clone()
+    }
+
+    /// The system's language, as a tag.
+    pub(crate) fn system_locale(&self) -> String {
+        self.locale.read().clone().unwrap_or_else(crate::settings::system_locale_from_env)
+    }
+
     /// The device's music files, which local profiles read: local profiles are offered from now on.
     pub fn set_files(&self, files: Arc<dyn local::Files>) {
         *self.files.write() = Some(files);

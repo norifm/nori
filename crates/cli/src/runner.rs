@@ -737,6 +737,9 @@ impl Runner {
         if self.session.is_some() && host.home_rev() != app.home.rev {
             app.home_moved();
         }
+        if let Some(v) = self.session.as_ref().and_then(|s| s.search_plugins_changed()) {
+            app.search.show(v);
+        }
         let own = &mut app.settings.own;
         // What was installed since the repos were asked shows as installed.
         if let crate::settings_view::Shelf::Read(offers) = &mut own.shelf {

@@ -1029,47 +1029,30 @@ impl Client {
         Ok(feed)
     }
 
-    /// The sources' own Homes and the plugins' shelves, each asked anew, all at once: all of them once one
-    /// changed; None when none did. An error only when no source could be reached, none of
-    /// theirs is kept and no plugin has another.
-    ///
-    /// One answer cannot come in parts: when the sources have news, a plugin still at work is given up, so it
-    /// holds nothing back, and its shelf stays as kept. [`Client::home_feed_showing`] waits for both.
-    pub async fn home_feed_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
-        use futures_util::future::{select, Either};
-        let feeds = std::pin::pin!(self.clone().feeds_refreshed());
-        let shelves = futures_util::future::join_all(self.plugin_shelf_asks());
-        let (feeds, moved) = match select(feeds, shelves).await {
-            Either::Left((Ok(Some(feeds)), _)) => (Ok(Some(feeds)), Vec::new()),
-            Either::Left((feeds, shelves)) => (feeds, shelves.await),
-            Either::Right((moved, feeds)) => (feeds.await, moved),
-        };
-        match feeds {
-            Ok(Some(mut v)) => {
-                v.extend(self.plugin_shelves_kept());
-                Ok(Some(v))
-            }
-            _ if moved.contains(&true) => Ok(Some(self.home_feed_kept()?.unwrap_or_default())),
-            unchanged => unchanged,
-        }
-    }
-
-    /// [`Client::home_feed_refreshed`] in parts: `shown` gets all of the feed again each time a source or a
-    /// plugin brings something else, as soon as it does. Over once every one of them answered.
+    /// The sources' own Homes and the plugins' shelves, each asked anew: `shown` gets all of the feed again each
+    /// time it is another than what was kept, as soon as it is. Over once every one of them answered; an
+    /// error only when no source could be reached and none of theirs is kept.
     pub async fn home_feed_showing(self: Arc<Self>, shown: Arc<dyn FeedShown>) -> NetResult<()> {
         use futures_util::stream::{FuturesUnordered, StreamExt};
-        // A source's answer is kept before it is given here.
+        let mut asks: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
+        let last = parking_lot::Mutex::new(self.home_feed_kept()?.unwrap_or_default());
+        // A source's answer and a plugin's are kept before they are given here.
         let show = || -> NetResult<()> {
-            shown.show(self.home_feed_kept()?.unwrap_or_default());
+            let feed = self.home_feed_kept()?.unwrap_or_default();
+            let mut last = last.lock();
+            if *last != feed {
+                last.clone_from(&feed);
+                shown.show(feed);
+            }
             Ok(())
         };
-        let feeds = async { if self.clone().feeds_refreshed().await?.is_some() { show() } else { Ok(()) } };
+        let feeds = async {
+            self.clone().home_feed_refreshed().await?;
+            show()
+        };
         let shelves = async {
-            let mut asks: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
-            while let Some(moved) = asks.next().await {
-                if moved {
-                    show()?;
-                }
+            while asks.next().await.is_some() {
+                show()?;
             }
             Ok(())
         };
@@ -1088,7 +1071,7 @@ impl Client {
     /// The sources' own Homes, each asked anew: all of them once one changed; None when none did. An
     /// error only when none could be reached and none is kept. Without the plugins' shelves, which are asked
     /// beside it ([`Client::plugin_shelf_asks`]).
-    pub async fn feeds_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
+    pub async fn home_feed_refreshed(self: Arc<Self>) -> NetResult<Option<Vec<crate::FeedShelf>>> {
         let (mut changed, mut failed, mut all) = (false, None, Vec::new());
         let asks = self.home_feeds().into_iter().map(|(id, c)| async move {
             let answer = c.read_refreshed(Read::HomeFeed).await;

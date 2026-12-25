@@ -8143,12 +8143,8 @@ impl App {
         self.devices_shown();
         self.plugins_shown();
         self.home_follows_plugins();
-        // A plugin turned off leaves Search too.
-        if !self.search_groups.is_empty() {
-            let running = host.running();
-            if self.search_groups.iter().any(|g| !running.iter().any(|i| i.manifest.id == g.plugin)) {
-                self.on_session(|s| s.search_server(ui.get_search_query().into()));
-            }
+        if let Some(v) = self.session.as_ref().and_then(|s| s.search_plugins_changed()) {
+            self.show_search(v);
         }
         self.open_waiting();
     }
