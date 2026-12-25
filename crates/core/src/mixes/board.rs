@@ -93,12 +93,17 @@ impl Core {
 }
 
 impl Core {
+    /// Whether [`Core::mix_warm`] has a mix to draw: it reads the whole library then, else nothing.
+    pub(crate) fn mix_due(&self, today_epoch_day: i64) -> bool {
+        self.board(|b| MIXES.iter().any(|s| b.drawn.get(s.id).is_none_or(|d| d.period != s.period(today_epoch_day))))
+    }
+
     /// Draws mix `id` unless this period's draw exists (`again`: redraw). `today_epoch_day` is the local
     /// date. `fallback` carries random server songs after [MixDraw::NeedsFallback].
     pub(crate) fn mix_draw(&self, id: String, today_epoch_day: i64, again: bool, fallback: Option<Vec<Song>>) -> MixDraw {
         let Some(spec) = spec_of(&id) else { return MixDraw::Unknown };
         // Weekly mixes keep one seed for seven days.
-        let period = if spec.weekly { today_epoch_day / 7 } else { today_epoch_day };
+        let period = spec.period(today_epoch_day);
         let generation = match self.board(|b| b.drawn.get(spec.id).map(|d| (d.period, d.generation))) {
             Some((p, _)) if p == period && !again => return MixDraw::Kept,
             Some((p, g)) if p == period => g + 1,
@@ -119,7 +124,9 @@ impl Core {
             Some(random) => random.into_iter().filter(offered).collect(),
             None => {
                 let known = if discover { self.discover_known(&before) } else { Default::default() };
-                let songs: Vec<Song> = draw(&self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered).collect();
+                // Discover's draws take turns: each keeps what it knows in the connection's one table.
+                let _turn = discover.then(|| self.discovering.lock());
+                let songs: Vec<Song> = draw(|| self.db.lock(), spec.kind, seed as u64, db::now_ms(), &known).into_iter().filter(offered).collect();
                 // Empty without history: fall back to random server songs.
                 if songs.is_empty() {
                     return MixDraw::NeedsFallback;
@@ -173,9 +180,21 @@ pub(crate) mod tests {
         assert_eq!(core.mix_draw("top".into(), 100, false, Some(vec![])), MixDraw::Drawn);
         assert_eq!(core.mix_draw("top".into(), 100, false, None), MixDraw::Kept);
         assert!(!sheet(&core, "top").refreshable);
+        assert!(core.mix_due(100));
         let warm = core.mix_warm(100);
         assert_eq!(warm.needs_fallback, ["quick-picks", "rewind", "listen-again"]);
         assert!(!warm.changed);
+    }
+
+    #[test]
+    fn mixes_are_due_until_each_is_drawn_for_the_day() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let day = 7 * 3000;
+        for spec in &MIXES {
+            assert!(core.mix_due(day), "{} is not drawn yet", spec.id);
+            core.mix_draw(spec.id.into(), day, false, Some(vec![song("s", "t", "A", "LP", "Rock", 1990)]));
+        }
+        assert_eq!([day, day + 1].map(|d| core.mix_due(d)), [false, true]);
     }
 
     #[test]

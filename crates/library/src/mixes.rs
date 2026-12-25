@@ -3,6 +3,7 @@
 //! `random()` cannot be seeded, so pools are ordered by a seeded permutation of `rowid`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Deref;
 
 use nori_db as db;
 use nori_model::model::Song;
@@ -125,8 +126,9 @@ enum Among {
 }
 
 impl Among {
-    fn each(c: &Connection) -> rusqlite::Result<Among> {
-        Ok(Among::Each(db::items::read_through(c, &songs(c)?)?))
+    /// For the songs of the profile that match `cond`.
+    fn each(c: &Connection, cond: &str) -> rusqlite::Result<Among> {
+        Ok(Among::Each(db::items::read_through(c, &format!("{} AND {cond}", songs(c)?))?))
     }
 }
 
@@ -421,12 +423,13 @@ fn genres_of(s: &Song) -> Vec<String> {
 }
 
 impl Liking {
-    fn read(c: &Connection, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Liking> {
-        let mut told = pool(c, Among::Played, "s.taste>0", vec![], Order::Taste, 500, now_ms)?;
-        told.extend(pool(c, Among::Played, "s.taste<0", vec![], Order::Disliked, 200, now_ms)?);
-        told.extend(pool(c, Among::Found, "(i.starred=1 OR i.user_rating>=4)", vec![], Order::Shuffled(rng.next_u64()), 300, now_ms)?);
+    fn read<C: Deref<Target = Connection>>(db: impl Fn() -> C, rng: &mut Rng, now_ms: i64) -> rusqlite::Result<Liking> {
+        let mut told = pool(&db(), Among::Played, "s.taste>0", vec![], Order::Taste, 500, now_ms)?;
+        told.extend(pool(&db(), Among::Played, "s.taste<0", vec![], Order::Disliked, 200, now_ms)?);
+        told.extend(pool(&db(), Among::Found, "(i.starred=1 OR i.user_rating>=4)", vec![], Order::Shuffled(rng.next_u64()), 300, now_ms)?);
         // Years of plays the server counted say what a new device can't.
-        told.extend(pool(c, Among::Found, "i.play_count>0", vec![], Order::Counted, 300, now_ms)?);
+        let counted = Among::each(&db(), "i.play_count>0")?;
+        told.extend(pool(&db(), counted, "i.play_count>0", vec![], Order::Counted, 300, now_ms)?);
         let mut l = Liking { artists: HashMap::new(), genres: HashMap::new(), decades: HashMap::new() };
         let mut seen = HashSet::new();
         for t in told.into_iter().filter(|t| seen.insert(t.song.key())) {
@@ -461,7 +464,7 @@ impl Liking {
 
 /// The `n` artists liked best, each by a song of theirs: whom to ask the sources for others like.
 pub fn favorite_artists(c: &Connection, n: usize, now_ms: i64) -> rusqlite::Result<Vec<Song>> {
-    let liking = Liking::read(c, &mut Rng::new(0), now_ms)?;
+    let liking = Liking::read(|| c, &mut Rng::new(0), now_ms)?;
     let mut out = Vec::new();
     for id in best(&liking.artists, n) {
         out.extend(pool(c, Among::Found, "i.artist_id=?1", vec![text(&id)], Order::Counted, 1, now_ms)?.into_iter().map(|c| c.song));
@@ -492,21 +495,28 @@ fn know(c: &Connection, known: &Known) -> rusqlite::Result<()> {
 /// to be like those; few of one artist or album, so that a draw crosses the library. With no history it
 /// is a random walk through the library.
 pub fn discover(c: &Connection, limit: usize, seed: u64, now_ms: i64, known: &Known) -> rusqlite::Result<Vec<Song>> {
+    discover_in_turns(|| c, limit, seed, now_ms, known)
+}
+
+/// [`discover`] taking the connection from `db` for one read at a time. It goes through the whole library
+/// several times, so behind a lock other readers get their turn in between. One draw at a time on a
+/// connection: what it knows is in a table there ([`know`]).
+pub fn discover_in_turns<C: Deref<Target = Connection>>(db: impl Fn() -> C, limit: usize, seed: u64, now_ms: i64, known: &Known) -> rusqlite::Result<Vec<Song>> {
     let mut rng = Rng::new(seed);
-    let liking = Liking::read(c, &mut rng, now_ms)?;
+    let liking = Liking::read(&db, &mut rng, now_ms)?;
     let (artists, genres) = (best(&liking.artists, 8), best(&liking.genres, 4));
     let near: Vec<String> = best(&known.near, 24).into_iter().filter(|a| !artists.contains(a)).take(16).collect();
-    know(c, known)?;
+    know(&db(), known)?;
     let (few, many) = ((limit / 12).max(3), (limit / 5).max(3));
     let mut cands = Vec::new();
     for id in artists.iter().chain(&near) {
-        cands.extend(pool(c, Among::Found, &format!("i.artist_id=?1 AND {UNFOUND}"), vec![text(id)], Order::Tiers(rng.next_u64()), many * 2, now_ms)?);
+        cands.extend(pool(&db(), Among::Found, &format!("i.artist_id=?1 AND {UNFOUND}"), vec![text(id)], Order::Tiers(rng.next_u64()), many * 2, now_ms)?);
     }
-    let each = Among::each(c)?;
+    let each = Among::each(&db(), "true")?;
     for g in &genres {
-        cands.extend(pool(c, each, &format!("{} AND {UNFOUND}", db::items::has_genre("?1")), vec![text(g)], Order::Tiers(rng.next_u64()), limit * 2, now_ms)?);
+        cands.extend(pool(&db(), each, &format!("{} AND {UNFOUND}", db::items::has_genre("?1")), vec![text(g)], Order::Tiers(rng.next_u64()), limit * 2, now_ms)?);
     }
-    cands.extend(pool(c, each, UNFOUND, vec![], Order::Tiers(rng.next_u64()), limit * 4, now_ms)?);
+    cands.extend(pool(&db(), each, UNFOUND, vec![], Order::Tiers(rng.next_u64()), limit * 4, now_ms)?);
     let mut tiers: Vec<Vec<(Song, f64)>> = (0..TIERS).map(|_| Vec::new()).collect();
     for c in cands {
         // Of songs heard more, sooner those heard least.
@@ -560,7 +570,7 @@ pub fn instant(c: &Connection, seed_song_id: &str, limit: usize, seed: u64, now_
     let decade = (first.year / 10 * 10) as i64;
     let mut cands = Vec::new();
     if let Some(g) = first.genre.as_deref().filter(|g| !g.is_empty()) {
-        cands.extend(pool(c, Among::each(c)?, &db::items::has_genre("?1"), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 3, now_ms)?);
+        cands.extend(pool(c, Among::each(c, "true")?, &db::items::has_genre("?1"), vec![text(g)], Order::Shuffled(rng.next_u64()), limit * 3, now_ms)?);
     }
     if let Some(a) = first.artist_id.as_deref().filter(|a| !a.is_empty()) {
         cands.extend(pool(c, Among::Found, "i.artist_id=?1", vec![text(a)], Order::Shuffled(rng.next_u64()), limit, now_ms)?);

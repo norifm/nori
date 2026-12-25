@@ -18722,6 +18722,36 @@ pub(crate) mod tests {
         v
     }
 
+    /// Home's shelves may come while the day's mixes are still drawn: "For you" keeps its place, and nothing
+    /// under it moves as its tiles come.
+    #[test]
+    fn shelves_stay_put_as_for_you_comes() {
+        slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        ))).unwrap();
+        for width in [760.0, 1280.0] {
+            let (ui, _) = home_section(width, ShelfShape::Cards, Some(8));
+            ui.set_greeting(crate::words::listen_now().into());
+            ui.set_picks_loaded(false);
+            settle_home();
+            let waiting = items(&ui, ShelfShape::Cards);
+            if std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-shelves"));
+            }
+            // Fewer tiles than have room, too.
+            for count in [6, 1] {
+                ui.set_picks(ModelRc::new(VecModel::from((0..count).map(|i| Pick { id: i.to_string().into(), title: "Mix".into(), seed: slint::Color::from_rgb_u8(30, 136, 229), page: slint::Color::from_rgb_u8(20, 70, 120), ink: slint::Color::from_rgb_u8(255, 255, 255), ..Default::default() }).collect::<Vec<_>>())));
+                ui.set_picks_loaded(true);
+                settle_home();
+                assert!(!waiting.is_empty());
+                assert_eq!(items(&ui, ShelfShape::Cards), waiting, "{count} tiles at {width}");
+                if count == 6 && std::env::var_os("NORI_DESKTOP_SHOTS").is_some() {
+                    keep_shot(&ui.window().take_snapshot().unwrap(), &format!("desktop-home-{width}-whole"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_library_waits_for_the_device_with_the_files() {
         use i_slint_backend_testing::ElementHandle;

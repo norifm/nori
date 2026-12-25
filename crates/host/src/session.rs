@@ -3139,7 +3139,7 @@ mod tests {
         let s = Session::open(Open { http: Arc::new(Refused), ..test_open(queue, dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
         let (part, parts) = std::sync::mpsc::channel();
         let part = parking_lot::Mutex::new(part);
-        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, move |p| {
+        s.read_home(vec![nori_core::settings::HomeRow::Recent], true, false, move |p| {
             let _ = part.lock().send(p);
         });
         let mut shelves = None;
@@ -3151,6 +3151,47 @@ mod tests {
         }
         assert!(matches!(shelves.as_deref(), Some([Some(nori_core::home::ShelfItems::Albums { v })]) if v.is_empty()), "{shelves:?}");
         s.close();
+    }
+
+    /// A page that holds "For you"'s place gets the stored shelves before the day's mixes are drawn, and ends
+    /// with the same Home as one that takes both at once; a later start of the day has nothing to wait for.
+    #[test]
+    fn stored_shelves_come_before_the_days_draws() {
+        use crate::pages::HomePart;
+        use nori_core::mixes::board::MixLookup;
+        let songs: Vec<nori_core::Song> = (0..60).map(|i| nori_core::Song { id: format!("s{i}"), title: format!("Song {i}"), artist: format!("Artist {}", i % 12), cover_art: Some(format!("c{i}")), ..Default::default() }).collect();
+        // Home's parts in the order they came (mixes or not, and whether Discover was drawn), and as it ended.
+        let read = |dir: &std::path::Path, shelves_first: bool| {
+            let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+            let mut prefs = queue.settings.open(&db_path(dir)).unwrap();
+            prefs.remote_control = false;
+            queue.settings.put(prefs);
+            let profile = SavedServer { id: "own".into(), url: "http://music.invalid".into(), user: "ann".into(), password: "pw".into(), ..Default::default() };
+            let s = Session::open(Open { http: Arc::new(Asked::default()), ..test_open(queue, dir, profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+            nori_core::db::index(&mut s.core.session.db.get().unwrap().lock(), &[], &[], &songs).unwrap();
+            let (part, parts) = std::sync::mpsc::channel();
+            let (part, core) = (parking_lot::Mutex::new(part), s.core.clone());
+            s.read_home(vec![nori_core::settings::HomeRow::TopSongs], true, shelves_first, move |p| {
+                let drawn = !matches!(core.mix_page("discover".into()), MixLookup::NotDrawn);
+                let _ = part.lock().send((p.unwrap(), drawn));
+            });
+            let (mut order, mut mixes, mut shelves) = (Vec::new(), None, None);
+            while let Ok((p, drawn)) = parts.recv_timeout(nori_testdir::STUCK) {
+                order.push((matches!(p, HomePart::Mixes(_)), drawn));
+                match p {
+                    HomePart::Mixes(m) => mixes = Some(m),
+                    HomePart::Shelves(h) => shelves = Some((h.rows, h.places)),
+                }
+            }
+            s.close();
+            (order, mixes, shelves)
+        };
+        let dirs = ["host-home-together", "host-home-shelves-first"].map(nori_testdir::TempDir::new);
+        let (together, shelves_first) = (read(dirs[0].path(), false), read(dirs[1].path(), true));
+        assert_eq!(together.0[..2], [(true, true), (false, true)]);
+        assert_eq!(shelves_first.0[..2], [(false, false), (true, true)]);
+        assert!(together.1.as_ref().is_some_and(|m| m.iter().any(|t| t.id == "discover" && !t.covers.is_empty())), "{:?}", together.1);
+        assert_eq!((together.1, together.2), (shelves_first.1, shelves_first.2));
     }
 
     /// A group's member reads through its own door where the platform keeps one, and through the group's
