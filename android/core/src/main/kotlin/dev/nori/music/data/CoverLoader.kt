@@ -162,11 +162,14 @@ class CoverLoader private constructor(context: Context) {
 
     /**
      * Warms covers that are about to be drawn: fetched and decoded at their own size, into memory, so they
-     * are simply there when their views appear. Main thread.
+     * are simply there when their views appear. A server's cover is a small rendition; one of the device's
+     * own files is whatever the file holds, so with [side] it is decoded to that, as its view asks. Main thread.
      */
-    fun prefetch(url: String) {
-        if (Covers.isProvider(url) || kept(url)?.whole == true || !prefetching.add(url)) return
-        load(url, 0, 0) { prefetching.remove(url) }
+    fun prefetch(url: String, side: Int = 0) {
+        val at = if (Covers.isLocal(url)) side else 0
+        val here = kept(url)
+        if (Covers.isProvider(url) || here?.whole == true || at > 0 && here?.fits(at, at) == true || !prefetching.add(url)) return
+        load(url, at, at) { prefetching.remove(url) }
     }
 
     /**

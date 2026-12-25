@@ -437,6 +437,25 @@ pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     Ok((!s.scanning).then(|| (s.last_scan.to_string(), s.count)))
 }
 
+/// [`found`] in an answer of Navidrome's; None from another server.
+pub(super) fn navidrome_found(body: &[u8]) -> Result<Option<SearchResult>> {
+    let r = parse(body)?;
+    if !r.kind.eq_ignore_ascii_case("navidrome") {
+        return Ok(None);
+    }
+    Ok(Some(listed(r.search_result3, "searchResult3")?.into()))
+}
+
+/// The album of a `getAlbum` answer and its library songs.
+pub(super) fn album_songs(body: &[u8]) -> Result<Option<(Album, Vec<Song>)>> {
+    Ok(parse(body)?.album.map(|a| (a.album, a.song.into_iter().filter(|s| !s.is_provider()).collect())))
+}
+
+/// The songs a `getStarred2` answer lists.
+pub(super) fn starred_songs(body: &[u8]) -> Result<Vec<Song>> {
+    Ok(Starred::from(listed(parse(body)?.starred2, "starred2")?).songs)
+}
+
 /// The first album of a `getAlbumList2` answer, its id and when it was added; empty when there is none.
 pub(super) fn newest_album(body: &[u8]) -> Result<String> {
     let album = parse(body)?.album_list2.unwrap_or_default().album.into_iter().next();

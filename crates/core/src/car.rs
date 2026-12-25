@@ -325,7 +325,7 @@ impl Client {
         }
         let taste = self.settings().in_effect(|p| p.taste_model);
         // The starred songs handed to the mixes, as the Home row hands them before it is drawn.
-        if let Ok(h) = self.mix_favourites_stored() {
+        if let Ok(h) = self.mix_favourites_kept() {
             if !h.fresh {
                 let _ = self.mix_favourites_refresh(h.digest).await;
             }
