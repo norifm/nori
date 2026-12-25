@@ -586,6 +586,13 @@ pub enum Progress {
     Processing { work: Processing, after_fetching: bool },
 }
 
+impl Progress {
+    /// Songs wait for a network and nothing else is under way: it stands still, so a client need not ask again.
+    pub fn held(&self) -> bool {
+        matches!(self, Progress::Fetching(n) if n.kind == NoticeKind::Waiting)
+    }
+}
+
 /// Which finished-batch notification title applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -1308,8 +1315,9 @@ impl Tracker {
 
     /// What the downloads are doing at the platform's `now` (`listed` more queued, `waiting` for a network):
     /// the batch's bytes while any song of it is open, then the work on the saved songs; None once all is done.
+    /// While the batch waits, the work on the songs already saved comes first.
     pub fn progress(&mut self, listed: i32, waiting: bool, now: i64) -> Option<Progress> {
-        if !self.batch.open.is_empty() {
+        if !self.batch.open.is_empty() && !(waiting && self.processing() != [0; 3]) {
             self.notice(listed, waiting, now);
             self.fetched = true;
             return Some(Progress::Fetching(self.notice.clone()));
@@ -2560,6 +2568,12 @@ mod tests {
         // Measuring the downloads again, nothing downloads first.
         t.plan(&ItemKey::own("ext-p"), Needs { analysis: true, beats: false }, None);
         assert!(matches!(t.progress(0, false, 3_000), Some(Progress::Processing { after_fetching: false, .. })));
+        // Another waits for a network: the work on this one is shown until it is done, then the wait.
+        t.followed(&ItemKey::own("ext-q"), QUEUED, 4_000);
+        assert!(matches!(t.progress(1, true, 4_000), Some(Progress::Processing { .. })));
+        t.work_done(&ItemKey::own("ext-p"), Work::Analysis);
+        assert!(t.progress(1, true, 5_000).is_some_and(|p| p.held()));
+        assert!(t.progress(1, false, 6_000).is_some_and(|p| !p.held()), "the network is back");
     }
 
     #[test]

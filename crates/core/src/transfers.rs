@@ -797,7 +797,21 @@ impl Client {
             let gone = nori_transfers::kept::vanished(&mut c.core.db.lock(), id)?;
             return Ok(KeptChange { gone: gone.into_iter().map(|id| ItemKey { source: source.clone(), id }).collect(), ..Default::default() });
         }
-        let songs = c.playlist_songs_answered(id.clone()).await?.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
+        // Asked now, never a kept copy: songs missing from it lose their downloads. The answer is kept as the
+        // playlist's page, which its open screen reads next, unless it may not list the change yet: while that
+        // still waits here to be sent, and from a plugin's account, whose next edit is worked out on the kept page
+        // ([`Client::kept_row`]). A source with nothing for the playlist gives a page naming none.
+        let read = Read::PlaylistById { id: id.clone() };
+        let page = if c.core.provider().subsonic_api() && !c.core.pending_any()? {
+            c.read_fetch(read, None, None).await?
+        } else {
+            Some(c.read_now_parts(read, None).await?)
+        };
+        let songs = match page {
+            Some(Page::PlaylistPage { v }) if !v.playlist.id.is_empty() => v.songs,
+            _ => return Err(crate::transport::NetError::Parse { reason: "the source did not answer with the playlist".into() }),
+        };
+        let songs = songs.into_iter().map(|s| crate::Song { source: source.clone(), ..s }).collect();
         Ok(self.core.keep_playlist(member.map(|(m, c)| (m, &*c.core)), id.clone(), songs)?)
     }
 }

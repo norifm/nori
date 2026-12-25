@@ -55,7 +55,8 @@ pub(super) fn page(parser: Parser, r: Response) -> NetResult<Page> {
         Parser::OneSong => Page::OneSong { v: r.songs().into_iter().next() },
         Parser::Playlists => Page::Playlists { v: listed(r.playlists, "playlists")?.playlist.into_iter().filter(|p| !crate::jam_share::is_jam_playlist(&p.playlist.name)).map(|p| p.with_cover(&r.kind).playlist).collect() },
         Parser::Playlist => {
-            let p = listed(r.playlist, "playlist")?.with_cover(&r.kind);
+            // One naming none is no playlist either: kept, it would empty the page.
+            let p = listed(r.playlist.filter(|p| !p.playlist.id.is_empty()), "playlist")?.with_cover(&r.kind);
             Page::PlaylistPage { v: PlaylistDetail::new(p.playlist, dated_songs(p.entry)) }
         }
         Parser::PlaylistSongs => Page::Songs { v: dated_songs(listed(r.playlist, "playlist")?.entry) },
@@ -434,6 +435,25 @@ pub(crate) fn parse(body: &[u8]) -> Result<Response> {
 pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     let s = parse(body)?.scan_status.unwrap_or_default();
     Ok((!s.scanning).then(|| (s.last_scan.to_string(), s.count)))
+}
+
+/// [`found`] in an answer of Navidrome's; None from another server.
+pub(super) fn navidrome_found(body: &[u8]) -> Result<Option<SearchResult>> {
+    let r = parse(body)?;
+    if !r.kind.eq_ignore_ascii_case("navidrome") {
+        return Ok(None);
+    }
+    Ok(Some(listed(r.search_result3, "searchResult3")?.into()))
+}
+
+/// The album of a `getAlbum` answer and its library songs.
+pub(super) fn album_songs(body: &[u8]) -> Result<Option<(Album, Vec<Song>)>> {
+    Ok(parse(body)?.album.map(|a| (a.album, a.song.into_iter().filter(|s| !s.is_provider()).collect())))
+}
+
+/// The songs a `getStarred2` answer lists.
+pub(super) fn starred_songs(body: &[u8]) -> Result<Vec<Song>> {
+    Ok(Starred::from(listed(parse(body)?.starred2, "starred2")?).songs)
 }
 
 /// The first album of a `getAlbumList2` answer, its id and when it was added; empty when there is none.

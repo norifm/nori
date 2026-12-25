@@ -4,6 +4,7 @@
   // the menu and the edits only where the account may change
   // it (the core's `playlist_editable`). Deleting asks first. Its head shows at once from what the card that
   // opened it knew (`known`).
+  import { untrack } from "svelte";
   import { ask, readShowing } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { known } from "../state/known";
@@ -29,19 +30,21 @@
 
   let { id, source, mixed = false }: { id: string; source?: string; mixed?: boolean } = $props();
   type PlaylistRead = { m3u?: boolean; playlist: Playlist; songs: Song[]; seconds: number; total: number; filling: boolean; imported: boolean };
-  type Shown = PlaylistRead & { tools: string[] };
+  /** `marks`: the favorites (`library.marks`) it was read after. */
+  type Shown = PlaylistRead & { tools: string[]; marks: number };
   const page = reading(
     "playlist",
     () => ({ kind: "playlist", id, source, mixed }),
     async (asked, shown: (part: Shown) => void): Promise<Shown> => {
+      const marks = untrack(() => library.marks);
       const tools = async (d: PlaylistRead) => JSON.parse(await ask<string>("page_actions", "Playlist", d.songs.length, null, d.imported && !!d.playlist.editable, !mixed && !d.playlist.remote)) as string[];
       // A long playlist's first pages show while the rest comes (`filling`), their tools with them; none
       // once the whole has come.
       let whole = false;
-      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part).then((t) => !whole && shown({ ...part, tools: t })));
+      const d = await readShowing<PlaylistRead>(asked, (part) => void tools(part).then((t) => !whole && shown({ ...part, tools: t, marks })));
       const t = await tools(d);
       whole = true;
-      return { ...d, tools: t };
+      return { ...d, tools: t, marks };
     },
   );
   const data = $derived(page.data);
@@ -79,6 +82,13 @@
     return () => {
       gone = true;
     };
+  });
+  // When a song became a favorite comes only with the playlist, so it is read again once favorites changed while
+  // its songs are in that order, or while that order is not offered yet (no song had such a date). So is one
+  // not edited here: a server's smart playlist may be of favorites.
+  $effect(() => {
+    const order = ordered?.order;
+    if (data && order && data.marks !== library.marks && (!data.playlist.editable || order.name === "favorite" || (order.all.length && !order.all.includes("favorite")))) untrack(page.again);
   });
   /** What the order control shows and picks (CollectionOrder). */
   const sorting = {

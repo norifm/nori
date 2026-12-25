@@ -571,7 +571,8 @@ impl Session {
                 if let Req::FilteredHome(filter) = req {
                     self.host.read_filtered_home(filter, move |r| show(r.map(HomePart::Shelves)));
                 } else {
-                    self.host.read_home(read_rows, true, show);
+                    // "For you" is lines above the shelves, which would move down as it came: both at once.
+                    self.host.read_home(read_rows, true, false, show);
                 }
             }
             Req::Browse => {

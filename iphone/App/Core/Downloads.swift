@@ -52,8 +52,13 @@ import SwiftUI
             guard let now = (try? await Ask.downloading(since: since).answer()) as? [String: Any], !Task.isCancelled else { return }
             take(now)
             guard head != nil || waiting > 0 else { break }
+            // Nothing moves until the session says so, which follows them anew.
+            if head?.held == true {
+                if ran { Nori.shared.downloadsChanged() }
+                return
+            }
             ran = true
-            try? await Task.sleep(for: head?.held == true ? .seconds(5) : .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(500))
         }
         guard !Task.isCancelled else { return }
         Nori.shared.workEnded()
