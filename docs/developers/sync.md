@@ -355,8 +355,8 @@ and sequence before inflating and caps decoded bytes. Profile credentials, keys 
 share addresses never enter the compressor.
 
 The initial exchange, the direct profile exchange on a local network and the encrypted copy are JSON.
-The envelope names the versions that can read it, so a device too old or too new for the binary
-messages is told which one needs an update. A transport only handles opaque frames and connection events.
+The envelope names the versions that can read it, so a device too old for the binary messages says it
+needs an update. A transport only handles opaque frames and connection events.
 
 Both devices need version 3 of the encrypted group messages for live sync. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.

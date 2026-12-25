@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Serialize};
 /// The most a packed jam state may grow to when unpacked.
 const STATE_UNPACKED_MOST: usize = 1 << 20;
 
-/// A jam's state as the guests that read it packed are sent it: MessagePack with its fields named (a
+/// A jam's state as its guests are sent it: MessagePack with its fields named (a
 /// field left out reads as its default), compressed. Every guest let in reads the whole state, so
 /// compressing it tells none of them more.
 pub fn pack_state<T: Serialize>(state: &T) -> Option<Vec<u8>> {
