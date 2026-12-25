@@ -71,6 +71,8 @@ export function filterChoices(albums: boolean, scope: () => LibraryFilter | unde
     /** At the press, so its click finds them read or on their way. */
     read: () => void read(),
     async show() {
+      // A press while it waits opened the dialog a second time, over one closed meanwhile.
+      if (waiting || open) return;
       waiting = true;
       const late = new Promise<void>((r) => setTimeout(r, WAIT_MS));
       let asked;

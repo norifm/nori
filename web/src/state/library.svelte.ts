@@ -108,7 +108,9 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
     void route.visit;
     // What an album, an artist or a playlist holds doesn't change with favorites: their own seals and their
     // songs' update in place (`sealed`). Lists still refresh their membership.
-    void (top === "album" || top === "artist" || top === "playlist" ? library.edits : library.rev);
+    const sealsOnly = top === "album" || top === "artist" || top === "playlist";
+    void (sealsOnly ? library.edits : library.rev);
+    const marks = untrack(() => library.marks);
     void tries;
     const of = key;
     let gone = false;
@@ -126,6 +128,8 @@ export function reading<A, T>(top: string, asks: () => A, reader: (ask: A, shown
         data = { key: of, data: got.value };
         error = undefined;
         void shown(top);
+        // A heart pressed while it was read may not be in it, and its items are too new to be asked for (`sealed`).
+        if (sealsOnly && library.marks !== marks) tries++;
       },
       (e) => {
         if (gone) return;
