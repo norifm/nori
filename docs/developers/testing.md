@@ -363,6 +363,9 @@ for behavior that specifically depends on elapsed time, such as a 20-second paus
 | Inspect a list | Call `scrolled_to` before `tools/ui-dump.sh`. Rows behind the player are absent from the accessibility tree. |
 
 For a time-limited action like Undo, act before dumping the tree. A dump can take a second.
+`feature-e2e.sh` keeps one accessibility connection open on Android 14 and later, where a dump of a screen
+at rest takes 0.1 to 0.3 seconds. One that moves is read after a second at most. No other accessibility client, such as `uiautomator`, can connect while it runs.
+`NORI_UI_SESSION=0` goes back to a connection for each dump.
 A device disconnect lasting over 30 seconds stops the run. A normal adbd restart should
 finish within that limit.
 
@@ -804,6 +807,7 @@ interruptions, AirPods/CarPlay controls, screen-off downloads and battery use).
 | `python3 tools/test-release.py` | The bot sends only release files. Publishing pins Flatpak to that commit without pushing a branch. Corrupt artifacts stop publication |
 | `python3 tools/test-altstore.py` | The AltStore source names what the iPhone app asks for, and nothing a free Apple ID can't sign |
 | `python3 tools/test-check-changed.py` | Local checks build the affected clients and rerun tests when inputs change |
+| `python3 tools/test-ui-dump.py` | The feature checks' shared connection: slow replies, `adb root` and what is left behind |
 | `python3 tools/test-emulator-idle.py` | An unused emulator is stopped, one in use or leased by a check is not |
 | `python3 tools/test-incremental.py` | Incremental cleanup drops stale sessions and preserves object reuse |
 | `python3 tools/test-warm-target.py` | A new worktree reuses another's build for the same sources, and only for those |
