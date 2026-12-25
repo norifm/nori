@@ -1726,15 +1726,8 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
     let mut best: Option<(f64, TransitionPlan, bool)> = None;
     for (m, is_hit) in candidates.into_iter().map(|m| (m, false)).chain(hit.map(|m| (m, true))) {
         let repeat = if s.previous == Some(m.plan.kind) { moves::repeat_cost(m.plan.kind, s.style) } else { 0.0 };
-        let cut = a.map_or(0.0, |a| sung_cut_s(&m.plan, a, s.style));
-        let overlap = a.zip(b).map_or(0.0, |(a, b)| moves::lead_overlap(&m.plan, a, b));
-        // The last measured bar can include a ringing note. Losing more than that
-        // risks losing a whole line, even under a clean beat match.
-        let line = a.map_or(0.0, |a| {
-            let heard = m.plan.out_start_ms as f64 + m.plan.out_held_ms();
-            (a.vocal_end_ms as f64 - heard - bar_ms(a)).max(0.0) / 1000.0
-        });
-        let words = a.zip(b).map_or(0.0, |(a, b)| word_cost(a, b, &m.plan, cut, overlap, s.style));
+        // Picked by its parts, a switch has been charged for its singers.
+        let sung = if is_hit && a.zip(b).is_some_and(|(a, b)| ear::Ear::of(a, b).is_some()) { 0.0 } else { sung_cost(&m.plan, a, b, s.style) };
         // Two grooves together are counted as they will be heard: an ending played out under the next song and a
         // bridge over a break both move the faders.
         let mut m = m;
@@ -1745,7 +1738,7 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
         // A breath before a hit is part of it.
         let sunk = a.zip(b).filter(|_| !is_hit).and_then(|(a, b)| bridge::sag(&m.plan, a, b)).unwrap_or(0.0);
         let sinks = a.zip(b).filter(|_| s.style == MixStyle::Dj).map_or(0.0, |(a, b)| lands_under(&m.plan, a, b));
-        let net = m.worth - SINKS_COST * sinks - SAG_COST * sunk - SUNG_FADE_COST * cut - BOTH_SUNG_COST * (overlap + line) - words - repeat - GROOVES_COST * grooves;
+        let net = m.worth - SINKS_COST * sinks - SAG_COST * sunk - sung - repeat - GROOVES_COST * grooves;
         if best.as_ref().is_none_or(|(score, ..)| net > *score) {
             best = Some((net, m.plan, is_hit));
         }
@@ -1763,14 +1756,14 @@ fn made(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_duration_m
 /// and the next one hits on that beat. None where the next song has no such moment. Only then: of 33 rated mixes that were
 /// not on one beat 73 % were bad, of 17 on one beat with a song bent by 16 % or more 12 %.
 fn clean_switch(p: &Pair) -> Option<Move> {
-    let (a, b) = (p.a, p.b?);
+    let (a, b, style) = (p.a, p.b?, p.s.style);
     let ear = ear::Ear::of(a, b);
     let made = moves::switches(p).into_iter().filter(|m| m.worth > CLEAN_LEAST).map(|m| {
         let mut p = m.plan.clone();
         // Nothing eases it in: the hit is the point of it, and a breath before it part of that.
         bridge::finish_room(&mut p, a, b);
         let heard = |ear: &ear::Ear| CLEAN_HEARD * ear::Heard { dip_db: 0.0, ..ear.hear(&p) }.cost();
-        let costs = ear.as_ref().map_or_else(|| BOTH_SUNG_COST * moves::lead_overlap(&p, a, b), heard);
+        let costs = ear.as_ref().map_or_else(|| sung_cost(&p, Some(a), Some(b), style), heard);
         (m.worth - costs, Move { plan: p, ..m })
     });
     let mut m = made.max_by(|x, y| x.0.total_cmp(&y.0))?.1;
@@ -2032,6 +2025,18 @@ fn sung_ending(a: &TrackAnalysis) -> bool {
     } else {
         (near(a.exit_ms, 2) || near(a.mixramp_end_ms, 3)) && voice(at) + voice(at - bar) >= 1.0
     }
+}
+
+/// What a move costs for the singing of `a` it cuts off and the two singers it plays at once.
+fn sung_cost(p: &TransitionPlan, a: Option<&TrackAnalysis>, b: Option<&TrackAnalysis>, style: MixStyle) -> f64 {
+    let Some(a) = a else { return 0.0 };
+    let cut = sung_cut_s(p, a, style);
+    // The last measured bar can include a ringing note. Losing more than that
+    // risks losing a whole line, even under a clean beat match.
+    let line = (a.vocal_end_ms as f64 - (p.out_start_ms as f64 + p.out_held_ms()) - bar_ms(a)).max(0.0) / 1000.0;
+    let overlap = b.map_or(0.0, |b| moves::lead_overlap(p, a, b));
+    let words = b.map_or(0.0, |b| word_cost(a, b, p, cut, overlap, style));
+    SUNG_FADE_COST * cut + BOTH_SUNG_COST * (overlap + line) + words
 }
 
 /// Losing a beat of confirmed words costs the advantage of matching beats over

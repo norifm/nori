@@ -717,7 +717,9 @@ fn drums_in(b: &TrackAnalysis) -> Option<f64> {
     let bar = bar_ms(b);
     b.head.as_ref().filter(|h| !h.part(super::ear::DRUMS).is_empty())?;
     let quiet = |from: f64| no_drums(b, from, from + bar);
-    let at = b.intro_bars.iter().filter(|x| kick(x) && x.level_db >= -HIT_UNDER_DB).map(|x| x.start_ms as f64)
+    let before = |t: f64| mean_over(&b.intro_bars, t - 2.5 * bar, t - 0.5 * bar, |x| x.level_db);
+    let loud = |x: &BarProfile| x.level_db >= -HIT_UNDER_DB || x.level_db >= -LEAP_UNDER_DB && before(x.start_ms as f64).is_some_and(|db| x.level_db - db >= HIT_RISE_DB);
+    let at = b.intro_bars.iter().filter(|x| kick(x) && loud(x)).map(|x| x.start_ms as f64)
         .find(|&t| t >= 2.0 * bar && quiet(t - 2.0 * bar) && quiet(t - bar) && !quiet(t) && !quiet(t + bar))?;
     Some(if grid_ok(b) { Bars::entering(b, 60_000.0 / b.bpm).near(at) } else { at })
 }
