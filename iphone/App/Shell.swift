@@ -119,51 +119,55 @@ struct StackSeat: UIViewRepresentable {
     /// A swipe back brings the page under to the front, or leaves it where it was.
     var fronted: (Bool) -> Void = { _ in }
 
-    final class Seat: UIView, UIGestureRecognizerDelegate {
-        var quiet = false { didSet { stack?.view.accessibilityElementsHidden = quiet } }
-        var tops = 0 { didSet { if tops != oldValue { rise() } } }
-
-        /// UIKit's own swipes are off: they'd slide the pages.
-        var depth = 0 { didSet { if depth != oldValue { DispatchQueue.main.async { self.seat() } } } }
-        var held = false, tab = -1
-        let turns = Turns()
-        private lazy var back = UIPanGestureRecognizer(target: turns, action: #selector(Turns.swiped))
-        /// Kept, as this seat is off the window while a page is pushed over it.
+    /// What a stack was asked, kept with it. Any of its pages can bring it: drawn anew with a page open (another
+    /// language), the stack shows that page alone, and its first one stays off the window until gone back to.
+    final class Hand: NSObject, UIGestureRecognizerDelegate {
+        private static var key: UInt8 = 0
         private weak var stack: UINavigationController?
+        private let turns = Turns()
+        private lazy var back = UIPanGestureRecognizer(target: turns, action: #selector(Turns.swiped))
+        private var asked: StackSeat?
 
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard window != nil else { return }
-            // Before the first page is pushed, so that one turns like the rest.
-            DispatchQueue.main.async {
-                var next: UIResponder? = self
-                while let r = next, self.stack == nil {
-                    self.stack = r as? UINavigationController
-                    next = r.next
-                }
-                self.stack?.view.accessibilityElementsHidden = self.quiet
-                self.seat()
-            }
+        static func on(_ stack: UINavigationController) -> Hand {
+            if let hand = objc_getAssociatedObject(stack, &key) as? Hand { return hand }
+            let hand = Hand()
+            hand.stack = stack
+            objc_setAssociatedObject(stack, &key, hand, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            hand.back.delegate = hand
+            hand.back.maximumNumberOfTouches = 1
+            stack.view.addGestureRecognizer(hand.back)
+            return hand
         }
 
-        private func seat() {
+        /// A page is on the window: what the stack was asked since it last was stands.
+        func brought(_ seat: StackSeat) {
+            if asked == nil { ask(seat) }
+            take()
+        }
+
+        func ask(_ seat: StackSeat) {
+            let was = asked
+            asked = seat
+            turns.fronted = seat.fronted
+            stack?.view.accessibilityElementsHidden = seat.quiet
+            if let was, was.tops < seat.tops { rise() }
+            if was?.depth != seat.depth { DispatchQueue.main.async { self.take() } }
+        }
+
+        /// UIKit's own swipes are off: they'd slide the pages.
+        private func take() {
             guard let stack else { return }
             turns.take(stack)
             stack.interactivePopGestureRecognizer?.isEnabled = false
             if #available(iOS 26, *) { stack.interactiveContentPopGestureRecognizer?.isEnabled = false }
-            if back.view == nil {
-                back.delegate = self
-                back.maximumNumberOfTouches = 1
-                stack.view.addGestureRecognizer(back)
-            }
         }
 
         /// Only a drag plainly sideways and to the right.
-        override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            guard gesture === back, let stack else { return true }
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let stack, let asked else { return false }
             let v = back.velocity(in: stack.view)
-            guard !held, stack.viewControllers.count > 1, stack.transitionCoordinator == nil, v.x > 0, v.x > abs(v.y) * 1.5 else { return false }
-            guard let ask = Turns.asks[tab] else { return true }
+            guard !asked.held, stack.viewControllers.count > 1, stack.transitionCoordinator == nil, v.x > 0, v.x > abs(v.y) * 1.5 else { return false }
+            guard let ask = Turns.asks[asked.tab] else { return true }
             ask()
             return false
         }
@@ -198,15 +202,31 @@ struct StackSeat: UIViewRepresentable {
         }
     }
 
-    func makeUIView(context: Context) -> Seat { let v = Seat(); v.isUserInteractionEnabled = false; return v }
-    func updateUIView(_ v: Seat, context: Context) {
-        v.quiet = quiet
-        v.tops = tops
-        v.depth = depth
-        v.held = held
-        v.tab = tab
-        v.turns.fronted = fronted
+    final class Seat: UIView {
+        var seat: StackSeat { didSet { hand?.ask(seat) } }
+        /// Kept, as this seat is off the window while a page is pushed over it.
+        private weak var hand: Hand?
+
+        init(_ seat: StackSeat) { self.seat = seat; super.init(frame: .zero); isUserInteractionEnabled = false }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            // Before the first page is pushed, so that one turns like the rest.
+            DispatchQueue.main.async {
+                var next: UIResponder? = self
+                while let r = next, self.hand == nil {
+                    self.hand = (r as? UINavigationController).map(Hand.on)
+                    next = r.next
+                }
+                self.hand?.brought(self.seat)
+            }
+        }
     }
+
+    func makeUIView(context: Context) -> Seat { Seat(self) }
+    func updateUIView(_ v: Seat, context: Context) { v.seat = self }
 }
 
 /// Paper under the clock, so a page's rows fade out below it as they do above the pill.
@@ -353,6 +373,10 @@ struct Shell: View {
     private func stack(_ t: Tab) -> some View {
         // A list keeps the pill's room and lies under the keyboard; a page with a form ends over it.
         let room = Chrome.reach(height), over = typing ? 0 : room
+        let seat = StackSeat(quiet: t != tab || Nori.shared.playerOpen, tops: tops[t] ?? 0, depth: place.paths[t]?.count ?? 0, tab: t.rawValue, fronted: { front in
+            let depth = place.paths[t]?.count ?? 0
+            if let look = papers[t]?[front ? depth - 1 : depth] { withAnimation(Theme.shared.fade) { paper[t] = look } }
+        })
         return NavigationStack(path: Binding(get: { place.paths[t] ?? [] }, set: { place.paths[t] = $0 })) {
             SwiftUI.Group {
                 switch t {
@@ -365,11 +389,8 @@ struct Shell: View {
             // The pill's room under each page: the stack hands none of its own on to them.
             .safeAreaPadding(.bottom, t == .settings ? over : room)
             .ignoresSafeArea(t == .settings ? [] : .keyboard)
-            .navigationDestination(for: Route.self) { Destination(route: $0).safeAreaPadding(.bottom, $0.lists ? room : over).ignoresSafeArea($0.lists ? .keyboard : []) }
-            .background(StackSeat(quiet: t != tab || Nori.shared.playerOpen, tops: tops[t] ?? 0, depth: place.paths[t]?.count ?? 0, tab: t.rawValue, fronted: { front in
-                let depth = place.paths[t]?.count ?? 0
-                if let look = papers[t]?[front ? depth - 1 : depth] { withAnimation(Theme.shared.fade) { paper[t] = look } }
-            }))
+            .navigationDestination(for: Route.self) { Destination(route: $0).safeAreaPadding(.bottom, $0.lists ? room : over).ignoresSafeArea($0.lists ? .keyboard : []).background(seat) }
+            .background(seat)
         }
         .environment(\.tab, t.rawValue)
         .environment(\.tabShows, t == tab)
