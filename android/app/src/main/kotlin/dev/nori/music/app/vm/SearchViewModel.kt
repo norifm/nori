@@ -2,6 +2,7 @@ package dev.nori.music.app.vm
 
 import android.app.Application
 import dev.nori.music.ffi.model.SearchResult
+import dev.nori.music.ffi.library.SearchGroup
 import dev.nori.music.ffi.library.SearchKind
 import dev.nori.music.ffi.library.SearchLayout
 import dev.nori.music.ffi.SearchSession
@@ -35,11 +36,13 @@ data class SearchUi(
     /** The kinds the server has another page of, and the one on its way (the core's `more_to_load`). */
     val moreToLoad: List<SearchKind> = emptyList(),
     val loadingMore: SearchKind? = null,
+    /** What each plugin found, below the answer whatever its state; none of them empty. */
+    val groups: List<SearchGroup> = emptyList(),
     val history: List<String> = emptyList(),
 ) {
     // Not the view's text: the field is set only as typed ([SearchViewModel.setQuery]), and a view answering
     // an earlier keystroke would put that keystroke's text back over newer typing.
-    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout, moreToLoad = v.moreToLoad, loadingMore = v.loadingMore)
+    internal fun with(v: SearchView) = if (query.trim() != v.query) this else copy(answer = v.answer, libraryOnly = v.libraryOnly, kinds = v.kinds, kind = v.kind, layout = v.layout, moreToLoad = v.moreToLoad, loadingMore = v.loadingMore, groups = v.groups)
 }
 
 /** The results the answer puts on screen: none before there are any (the recent searches show), none at all when the server found nothing. */
@@ -52,7 +55,7 @@ val SearchShown.results: SearchResult?
         SearchShown.NothingFound -> NO_RESULTS
     }
 
-private val NO_RESULTS = SearchResult(artists = emptyList(), albums = emptyList(), songs = emptyList(), playlists = emptyList())
+internal val NO_RESULTS = SearchResult(artists = emptyList(), albums = emptyList(), songs = emptyList(), playlists = emptyList())
 
 /**
  * Live search in two layers. Every keystroke is answered at once from the offline index; once typing
