@@ -38,6 +38,7 @@ for how the crates work together and [where to change things](../docs/developers
 | desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
 | sign-in-window | Provider sign-in in a separate desktop web view |
 | web | Worker and AudioWorklet for the Svelte client in `web/src/` |
+| web-codecs | Vorbis, ALAC and Opus decoders for the web player, in a module of their own |
 | web-rhythm | Nori's rhythm model as the web's own module, read in a worker of its own |
 | ios | C interface for the Swift iPhone app in `iphone/` |
 | testdir | Temporary directories and checkout tests |

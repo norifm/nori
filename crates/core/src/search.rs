@@ -439,6 +439,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn views_are_numbered_in_the_order_the_search_changed() {
+        let s = SearchSession::new();
+        let typed = s.typed("dogs".into());
+        let answered = s.server("dogs".into(), result()).unwrap();
+        let picked = s.pick(Some(SearchKind::Albums));
+        assert!(typed.turn < answered.turn && answered.turn < picked.turn);
+        assert!(SearchSession::new().typed("cats".into()).turn > picked.turn, "another profile's search is the newer");
+    }
+
+    #[test]
     fn search_session() {
         let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
         let s = SearchSession::new();

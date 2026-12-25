@@ -61,7 +61,7 @@ sw.addEventListener("fetch", (e) => {
     caches.open(CACHE).then(async (c) => {
       const kept = await c.match(file);
       if (kept) return kept;
-      // A file of this build not kept at install (the Rust-codecs player, a font past Latin): kept once fetched.
+      // A file of this build not kept at install (the rhythm model, a font past Latin): kept once fetched.
       const got = await fetch(e.request, { cache: "reload" });
       if (got.ok) await c.put(file, got.clone());
       return got;

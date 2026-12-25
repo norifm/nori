@@ -18,13 +18,13 @@ case "${1:-}" in
   clippy) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo clippy --all-targets "$@" -- -D warnings ;;
   rust-doc) shift; workspace_features; exec python3 "$here/with-resource.py" build cargo test --doc "$@" ;;
   web)
-    # CI's wasm clippy, both modules and the rhythm model's, with web/build.sh's clang for the wasm C parts.
+    # CI's wasm clippy, the four modules, with web/build.sh's clang for the wasm C parts.
     . "$here/wasm-clang.sh"
     wasm_clang || exit 1
     # All in one turn: between two, other worktrees' builds would go first.
     exec python3 "$here/with-resource.py" build bash -c '
-      for f in "" --no-default-features; do
-        cargo clippy --target wasm32-unknown-unknown -p nori-web --all-targets $f -- -D warnings || exit
+      for f in "nori-web" "nori-web --no-default-features" nori-web-codecs; do
+        cargo clippy --target wasm32-unknown-unknown --all-targets -p $f -- -D warnings || exit
       done
       exec cargo clippy --target wasm32-unknown-unknown -p nori-web-rhythm -- -D warnings' ;;
   # The iPhone's host, without the desktop parts a workspace build turns on.

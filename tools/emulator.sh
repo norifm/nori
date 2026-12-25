@@ -18,7 +18,11 @@ mkdir -p "$here/../build/emulators"
 # A Mac draws with its GPU. Linux without a display draws in software: qemu's host renderer crashes
 # there (SIGSEGV in RenderThread), and so does its GL path when an app draws certain screens (the player
 # on its side), unless apps draw through Vulkan (set after boot below).
-if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else graphics=(-gpu swiftshader_indirect); fi
+# Vulkan's commands then go without their global numbering: a cover uploaded while a frame is drawn takes a number
+# and waits for the driver's lock, which the frame holds until the host has seen that number, so the app hangs.
+if [ "$(uname)" = Darwin ]; then graphics=(-gpu host); else
+  graphics=(-gpu swiftshader_indirect -feature -VulkanQueueSubmitWithCommands)
+fi
 # Both the emulator and its idle watcher append to the log.
 : > "$here/../build/emulators/$serial.log"
 nohup "$sdk/emulator/emulator" \

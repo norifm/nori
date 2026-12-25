@@ -5782,7 +5782,6 @@ impl Remote {
             source: Some(speaker(&self.client).core.kind().id().to_string()),
             sources: Vec::new(),
             library: i.library.clone(),
-            packed_library_max: None,
             library_sources: Vec::new(),
             outputs: i.outputs.clone(),
             lyrics: q.index.and_then(|at| self.lyrics_shown(at)),
@@ -5834,7 +5833,7 @@ impl Remote {
             state.seq = i.seq;
             i.published = Some((state.clone(), self.now()));
             let call = i.hosted_mut().zip(state.jam.as_ref()).and_then(|(h, j)| h.heard.news(&j.knocking, &j.pending));
-            state = self.published_state(&i, state);
+            state = self.published_state(state);
             // Who reads the door is read first: telling the door answers their polls.
             let far = i.serving.then(|| i.out_of_reach());
             #[cfg(not(target_arch = "wasm32"))]
@@ -5868,8 +5867,7 @@ impl Remote {
         }
     }
 
-    fn published_state(&self, i: &Inner, mut state: DeviceState) -> DeviceState {
-        state.packed_library_max = (!i.catalogs.offered.is_empty()).then_some(lan::LIBRARY_REQUEST_MAX as u32);
+    fn published_state(&self, state: DeviceState) -> DeviceState {
         match self.naming() {
             Some(n) => n.out_state(state),
             None => state,
@@ -5880,7 +5878,7 @@ impl Remote {
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
         let mut i = self.inner.lock();
-        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(&i, DeviceState { library: i.library.clone(), ..s.clone() }));
+        let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
         if let (Some(device), Some(s)) = (&to, &state) {
             if !i.routes.values().any(|d| d == device) {
                 i.introduced.insert(device.clone(), s.seq);
@@ -5910,7 +5908,7 @@ impl Remote {
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(door), Some((state, _))) = (&i.door, &i.published) {
                 let state = DeviceState { library: i.library.clone(), ..state.clone() };
-                door.publish(i.catalogs.at_door(self.published_state(&i, state)));
+                door.publish(i.catalogs.at_door(self.published_state(state)));
             }
             (announce, lost)
         };
@@ -6558,7 +6556,7 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         (Some(a), Some(b)) => (a - b).abs() <= SERVER_SLACK_US,
         (a, b) => a == b,
     };
-    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, packed_library_max, library_sources, outputs, lyrics, page } = last;
+    let DeviceState { instance, seq: _, listen_handoff, playing, buffering, mixing, mix_out, position_ms: _, at_us: _, server_us: _, sync_us: _, rate, index, rev, len, entries, volume, shuffle, repeat, jam, handed_to, obeyed, source, sources, library, library_sources, outputs, lyrics, page } = last;
     let ran = |rate: Option<f32>| if *playing && !*buffering { (elapsed_ms as f64 * rate.unwrap_or(1.0) as f64) as i64 } else { 0 };
     let jam_same = match (jam, &now.jam) {
         (Some(a), Some(b)) => jam_same_but_time(a, b, ran),
@@ -6584,7 +6582,6 @@ fn same_but_time(last: &DeviceState, now: &DeviceState) -> bool {
         && *handed_to == now.handed_to
         && *obeyed == now.obeyed
         && *library == now.library
-        && *packed_library_max == now.packed_library_max
         && *library_sources == now.library_sources
         && *sources == now.sources
         && *source == now.source

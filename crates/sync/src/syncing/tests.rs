@@ -10,6 +10,7 @@ use crate::hub::{Hub, HubSockets as Net};
 use crate::profile::tests::{navidrome, phone};
 
 mod home;
+mod leaving;
 
 const S: Duration = Duration::from_secs(1);
 const NOW: i64 = 1_700_000_000_000;

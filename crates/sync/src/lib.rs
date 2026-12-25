@@ -20,6 +20,7 @@ mod link;
 mod nearby;
 mod packed;
 mod pairing;
+mod parting;
 mod presence;
 mod profile;
 mod room;
@@ -37,7 +38,7 @@ pub use jam::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSess
 pub use keys::{LibraryKey, RoomName};
 pub use link::{Ended, SocketId, Sockets};
 pub use nearby::{nearby_service_type, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
-pub use packed::{pack_state, unpack_state, LibraryFormat};
+pub use packed::{pack_message, pack_state, unpack_message, unpack_state};
 pub use pairing::{AdmitStep, Admitting, Came, Confirmation, JoinStep, Joining, PairingRefused, Welcomed, CODE_MS};
 pub use presence::Reach;
 pub use profile::{Here, NeededPlugin, Plays, SignInCheck, SignInCopy};

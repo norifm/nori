@@ -51,20 +51,32 @@ impl Rotation {
     }
 
     fn open(&self, group: &Group) -> Option<GroupKey> {
+        self.open_as(&group.key, &group.device, &group.seed, &group.pins)
+    }
+
+    /// The new key, for device `me` of the group with `key`.
+    fn open_as(&self, key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap<String, String>) -> Option<GroupKey> {
         let sender = LockKey::from_text(self.keys.get(&self.sender)?)?;
-        let lock = group.seed.device_lock();
+        let lock = seed.device_lock();
         if self.keys.keys().ne(self.names.keys())
             || self.keys.keys().ne(self.boxes.keys())
-            || self.keys.get(&group.device)? != &lock.key().text()
+            || self.keys.get(me)? != &lock.key().text()
             || self.keys.contains_key(&self.removed)
-            || group.pins.iter().any(|(id, key)| self.keys.get(id).is_some_and(|k| k != key))
+            || pins.iter().any(|(id, key)| self.keys.get(id).is_some_and(|k| k != key))
         {
             return None;
         }
-        let sealed = unb64(self.boxes.get(&group.device)?)?;
-        let plain = lock.open(&sealed, &self.info(&group.key.room(), &group.device), Some(&sender))?;
+        let sealed = unb64(self.boxes.get(me)?)?;
+        let plain = lock.open(&sealed, &self.info(&key.room(), me), Some(&sender))?;
         GroupKey::from_text(std::str::from_utf8(&plain).ok()?)
     }
+}
+
+/// The key the group with `key` went on under, from the handoff `blob` in its old room: for its device `me`
+/// with `seed`, if that one is still counted in.
+pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap<String, String>, blob: &[u8]) -> Option<GroupKey> {
+    let rotation: Rotation = serde_json::from_slice(&key.open(Sealed::Rotation, blob)?).ok()?;
+    rotation.open_as(key, me, seed, pins)
 }
 
 impl Session {
@@ -91,7 +103,7 @@ impl Session {
         if next.is_none() && rotation.removed != me && rotation.boxes.contains_key(&me) {
             return out;
         }
-        relay.leave(&self.room());
+        self.leave_rooms(relay);
         let group = &mut self.kept.group;
         group.departed.clear();
         if let Some(home) = self.kept.home.as_mut().filter(|_| next.is_some()) {

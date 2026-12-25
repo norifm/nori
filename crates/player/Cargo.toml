@@ -14,8 +14,8 @@ default = ["std"]
 # AutoMix, the pipeline. Off, the rest builds on `core` and `alloc` alone, for microcontrollers.
 std = ["dep:nori-time", "dep:nori-beat-model", "dep:rustfft", "dep:nori-stretch", "dep:wide", "dep:symphonia", "serde?/std"]
 # Vorbis, ALAC and Opus decoded here (nori-engine's default). MP3, FLAC and AAC always are: their
-# decoders come with their readers. Off where the platform decodes (the web's WebCodecs), with these as
-# a fallback build.
+# decoders come with their readers. Off in the web's player, where the browser decodes them or
+# crates/web-codecs does.
 rust-codecs = ["std", "dep:opus-rs", "symphonia/vorbis", "symphonia/alac"]
 # Synthetic tracks with a known tempo and structure, and the simulated player in `sim`, for tests.
 synth = ["std"]

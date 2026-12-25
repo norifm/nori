@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The web client into web/dist: core.wasm (nori-web without the engine: sign-in and the library),
 # player.wasm (with it: the shared session and the engine, loaded on the first Play, decoding with the
-# browser's WebCodecs) and player-codecs.wasm (the same with Vorbis, ALAC and Opus decoded in Rust, for a
-# browser without them), and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each
-# with its wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with
-# svelte-check and built with Vite; web/package.json pins them). Prints each piece's raw and brotli
-# size, the first paint's and the full load's. Every file gets .br and .gz twins for the server to send.
+# browser's WebCodecs), codecs.wasm (crates/web-codecs: Vorbis, ALAC and Opus decoded in Rust, loaded with
+# the player) and rhythm.wasm (Nori's rhythm model, fetched when AutoMix first needs it), each with its
+# wasm-bindgen glue and run through wasm-opt -Oz; then the shell (Svelte 5, type-checked with svelte-check and
+# built with Vite; web/package.json pins them). Prints each piece's raw and brotli size, the first paint's
+# and the full load's. Every file gets .br and .gz twins for the server to send.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching Cargo.lock, wasm-opt (binaryen),
 # brotli, python3, node 22.12 or later with npm, and a clang that targets wasm32 for SQLite's C
 # (tools/wasm-clang.sh finds one).
@@ -56,39 +56,33 @@ mkdir -p "$dist/pkg" "$here/src/pkg"
 # The network that takes a singer out of a song: fetched by the player for the first mix that would go by it.
 cp "$root/crates/beat-model/solo.weights" "$dist/pkg/"
 
-# One module: `name` built with cargo's `flags`. An old browser without vector instructions can run it.
+# Vector instructions: a browser that lets nori open its databases' files has them, both are from March 2023 or before.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128"
+
+# One module: `name` built from `package` with cargo's `flags`.
 module() {
-  local name="$1"; shift
-  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p nori-web "$@"
-  bind_copy "$name" "$root/target/wasm32-unknown-unknown/web/nori_web.wasm"
+  local name="$1" package="$2"; shift 2
+  python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown -p "$package" "$@"
+  bind_copy "$name" "$root/target/wasm32-unknown-unknown/web/${package//-/_}.wasm"
 }
 
-# Nori's rhythm model (rhythm.wasm): built for speed, with the browser's vector instructions, in a target of its own
-# as they change every crate it links.
+# Nori's rhythm model: built for speed, in a target of its own as that changes every crate it links.
 rhythm() {
   local fast=3
   if $check_only; then fast=0; fi
-  CARGO_PROFILE_WEB_OPT_LEVEL=$fast CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
+  CARGO_PROFILE_WEB_OPT_LEVEL=$fast \
     python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-rhythm" -p nori-web-rhythm
   bind_copy rhythm "$root/target/web-rhythm/wasm32-unknown-unknown/web/nori_web_rhythm.wasm"
 }
 
-# Telling a singer from the band in a mix is nine tenths of all the engine does then: nori-player is built for speed.
+# Telling a singer from the band for a mix is nine tenths of all the engine does then: nori-player is built for speed.
 # That is 10 kB more to download.
 fast="profile.web.package.nori-player.opt-level=2"
 if $check_only; then fast="profile.web.package.nori-player.opt-level=0"; fi
 
-# The engine for browsers with decoders of their own (player.wasm), with the vector instructions every one of them has:
-# three times faster at that. In a target of its own, like the rhythm model.
-player() {
-  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
-    python3 "$root/tools/with-resource.py" build cargo build --profile web --target wasm32-unknown-unknown --target-dir "$root/target/web-player" -p nori-web --config "$fast"
-  bind_copy player "$root/target/web-player/wasm32-unknown-unknown/web/nori_web.wasm"
-}
-
 bind_copy() {
   local name="$1" wasm="$2"
-  # Cargo overwrites nori_web.wasm on the next build. Bind a copy while it compiles.
+  # Cargo overwrites the player with the core. Bind a copy while it compiles.
   cp "$wasm" "$dist/pkg/$name.wasm"
   bind_module "$name" "$dist/pkg/$name.wasm" &
   jobs+=("$!")
@@ -149,21 +143,20 @@ else
   (prepare_shell; build_shell) &
   jobs=("$!")
   # Let the largest module optimize and compress while Cargo builds the smaller ones.
-  module player-codecs --features rust-codecs --config "$fast"
-  player
-  module core --no-default-features
+  module player nori-web --config "$fast"
+  module core nori-web --no-default-features
+  module codecs nori-web-codecs
   rhythm
   for job in "${jobs[@]}"; do wait "$job"; done
   typecheck &
   checker=$!
 fi
 
-# The service worker keeps this build's shell and modules (the Rust-codecs player once fetched), under
-# the hash of them all.
+# The service worker keeps this build's shell and modules, under the hash of them all.
 # Not the plugin host's generator and worker, fetched only with a plugin, nor the fonts past Latin,
 # kept once a page needs them.
-kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/player-codecs.js)
-build=$(cd "$dist" && cat $kept pkg/player-codecs.wasm pkg/rhythm.js pkg/rhythm.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
+kept=$(cd "$dist" && ls index.html decoder.js $(ls assets/* | grep -Ev 'js-component-bindgen|/(install|runner|hls)-|-rest-') pkg/core.js pkg/core.wasm pkg/player.js pkg/player.wasm pkg/codecs.js pkg/codecs.wasm)
+build=$(cd "$dist" && cat $kept pkg/rhythm.js pkg/rhythm.wasm pkg/solo.weights | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')
 files=$(printf '%s\n' $kept | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
 sed -i.bak -e "s|__BUILD__|$build|" -e "s|__FILES__|$files|" "$dist/sw.js" && rm "$dist/sw.js.bak"
 if ! $check_only; then "$here/compress.sh" "$dist" "$previous"; fi
