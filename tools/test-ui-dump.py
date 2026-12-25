@@ -54,8 +54,10 @@ class Session(unittest.TestCase):
 
     def session(self, script, plan=""):
         (self.root / "bin/plan").write_text(plan)
-        return subprocess.run([self.dump, "--session", "bash", "-c", script, self.dump],
+        done = subprocess.run([self.dump, "--session", "bash", "-c", script, self.dump],
                               env=self.env, capture_output=True, text=True, timeout=60)
+        self.assert_nothing_left()
+        return done
 
     def asked(self):
         return (self.root / "bin/asked").read_text().split("\n")[:-1]
@@ -112,7 +114,6 @@ try:
 except BlockingIOError: pass' "$NORI_UI_SESSION"
 printf '1 dump\\n' 1<>"$NORI_UI_SESSION/in"
 sleep 1""", "drop")
-        self.assert_nothing_left()
 
 
 if __name__ == "__main__":
