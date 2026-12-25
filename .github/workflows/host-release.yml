@@ -46,6 +46,8 @@ jobs:
       matrix:
         arch: [aarch64, x86_64]
     runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -54,6 +56,7 @@ jobs:
           test -n "$NORI_SUPPORT_URL" && test -n "$NORI_STRIPE_KEY" ||
             { echo "::error::Set the repository variables NORI_SUPPORT_URL and NORI_STRIPE_KEY: without them the apps have no Support page"; exit 1; }
       - uses: actions/checkout@v7
+        id: source
         with:
           ref: ${{ inputs.source }}
       - uses: actions/checkout@v7
@@ -109,9 +112,10 @@ jobs:
     timeout-minutes: 30
     runs-on: macos-26
     steps:
+      # What was compiled, should a branch have moved since.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.source }}
+          ref: ${{ needs.macos-compile.outputs.commit }}
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -289,8 +293,8 @@ jobs:
         run: release-tooling/tools/host-release.sh --native --workspace "$PWD" --platform "${{ matrix.platform }}" --test-only
   publish:
     needs: [macos-compile, macos, build, test]
-    # Either way of building the Mac's packages skips a job.
-    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release != '' }}
+    # macos_on_linux skips the Mac job. A job GitHub cancels for lack of a runner is no failure().
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && github.event_name == 'workflow_dispatch' && inputs.release != '' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
