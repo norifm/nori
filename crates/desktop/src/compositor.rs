@@ -49,6 +49,10 @@ const PLAYER_RADIUS: f32 = 20.0;
 const PILL_MAX_W: f32 = 1040.0;
 /// A menu's corner (`MenuShape.radius`).
 const MENU_RADIUS: f32 = 14.0;
+/// `Hint`'s corners.
+const HINT_RADIUS: f32 = 8.0;
+/// How far a `Hint` reaches past its popup on each side.
+const HINT_EDGE: f32 = 2.0;
 /// The window's side margin, and at the top left what the traffic lights take.
 const SIDE: f32 = 16.0;
 #[cfg(target_os = "macos")]
@@ -2364,12 +2368,13 @@ fn uniforms(rect: [f32; 4], view: [f32; 4], shape: [f32; 4], face: [f32; 4], lig
     bytes
 }
 
-/// Where a window's menus are open (each fills its popup with a menu's corners).
+/// Where a window's menus and hints are open (each fills its popup).
 fn popups(window: &slint::Window) -> Vec<Raised> {
     i_slint_core::window::WindowInner::from_pub(window).active_popups().iter().filter_map(|p| {
         let i_slint_core::window::PopupWindowLocation::ChildWindow(at) = p.location else { return None };
         let size = i_slint_core::item_tree::ItemRc::new_root(p.component.clone()).geometry().size;
-        Some(Raised { rect: [at.x, at.y, size.width, size.height], radius: MENU_RADIUS })
+        let (edge, radius) = if matches!(p.window_kind, i_slint_core::window::WindowKind::ToolTip) { (HINT_EDGE, HINT_RADIUS) } else { (0.0, MENU_RADIUS) };
+        Some(Raised { rect: [at.x - edge, at.y - edge, size.width + 2.0 * edge, size.height + 2.0 * edge], radius })
     }).collect()
 }
 

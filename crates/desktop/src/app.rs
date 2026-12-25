@@ -2323,7 +2323,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
-/// What stands over the page while it shows: an open dialog's pane, the downloads' card.
+/// What stands over the page while it shows: an open dialog's pane, the downloads' card, a hint, the standing
+/// note, a swipe's arrow.
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
@@ -2332,6 +2333,8 @@ fn over_page(ui: &AppWindow) -> Vec<Raised> {
         (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work())),
         // A pill's hint lies beside it, where the page fades under the pill.
         over.get_hint_shown().then(|| raised(over.get_hint())),
+        (!ui.get_standing_note().is_empty()).then(|| raised(over.get_standing())),
+        (ui.get_history_pull() != 0.0 && !ui.get_history_accepted()).then(|| raised(over.get_arrow())),
     ]
     .into_iter()
     .flatten()
@@ -14836,6 +14839,17 @@ pub(crate) mod tests {
         assert!(matches!(raised[..], [Raised { rect: [420.0, _, 440.0, h], radius: 24.0 }] if h > 0.0), "the dialog's pane stays sharp: {raised:?}");
         ui.set_details_open(false);
         assert_eq!(over_page(&ui), [], "a closed dialog leaves nothing sharp");
+        // Share, over the lyrics (#518).
+        ui.set_share_open(true);
+        ui.window().take_snapshot().unwrap();
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [440.0, _, 400.0, h], radius: 24.0 }] if h > 0.0), "the share sheet stays sharp: {raised:?}");
+        ui.set_share_open(false);
+        ui.set_standing_note("Offline".into());
+        ui.window().take_snapshot().unwrap();
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [_, _, w, h], radius: 16.0 }] if w > 0.0 && h > 0.0), "the standing note stays sharp: {raised:?}");
+        ui.set_standing_note("".into());
         ui.set_working(true);
         ui.global::<crate::Chrome>().set_player_x(16.);
         ui.window().take_snapshot().unwrap();
@@ -20216,8 +20230,29 @@ pub(crate) mod tests {
         ui.set_scrobbler_step(1);
         ui.set_delete_open(true);
         ui.set_join_open(true);
+        ui.set_share_open(true);
+        ui.set_licence_open(true);
+        ui.set_support_monthly_open(true);
+        ui.set_support_monthly_value("5".into());
         ui.invoke_close_dialogs();
         assert!(!ui.get_dialog_open());
+    }
+
+    /// A dialog left out of `dialog-open` is blurred by the lyrics under it, and the page's keys act behind it (#518).
+    #[test]
+    fn every_dialog_counts_as_open() {
+        let slint = include_str!("../../desktop-ui/ui/app.slint");
+        let open = slint.lines().find(|l| l.contains("out property <bool> dialog-open:")).unwrap();
+        let mut seen = 0;
+        for line in slint.lines().map(str::trim) {
+            let Some((when, what)) = line.strip_prefix("if ").and_then(|l| l.rsplit_once(": ")) else { continue };
+            let what = what.rsplit(":= ").next().unwrap();
+            if !matches!(what, "Dialog {" | "SoundPicker {") { continue }
+            let flag = when.split([' ', '.']).nth(1).unwrap();
+            assert!(open.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == flag), "`dialog-open` misses {flag}");
+            seen += 1;
+        }
+        assert!(seen > 30, "found {seen}");
     }
 
     /// Add to playlist: a playlist picked takes the song, one that has it already takes nothing, and New
