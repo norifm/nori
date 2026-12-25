@@ -31,7 +31,7 @@ const BROWSE: i64 = 2 * MINUTE;
 /// A random draw stays as first shown, so a list opened from it shows the same, until a refresh drops it
 /// or Home is read in a later session or on a later day ([`Client::random_draws_renewed`]).
 const UNTIL_REFRESH: i64 = i64::MAX;
-/// When a random draw that is over was kept: never fresh, whatever its window.
+/// When a page that is over was kept (a random draw, a playlist changed here): never fresh, whatever its window.
 pub(crate) const DRAW_OVER: i64 = -1;
 /// Provider pages saved on disk per profile, the latest kept.
 const SAVED_PAGES: u32 = 200;
@@ -354,11 +354,14 @@ impl Client {
         self.kept_key(&Read::PlaylistById { id: id.into() }).map(|(key, _)| key)
     }
 
-    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window.
+    /// The playlist list supplies the version. An unchanged playlist can outlive the browse window, and
+    /// on a Subsonic server one said not to be filled by rules holds the same songs at any age, a heart's
+    /// marks aside. One changed here is over ([`DRAW_OVER`]): read again even if its version stayed.
     pub(crate) async fn picker_page(&self, p: &Playlist) -> NetResult<Option<Page>> {
         let read = Read::PlaylistById { id: p.id.clone() };
         let Some(changed) = p.changed_ms else { return self.cached_or_fetched(read).await };
-        let stored = self.read_stored_within(read.clone(), DAY)?;
+        let window = if p.read_only == Some(false) && self.core.provider().subsonic_api() { UNTIL_REFRESH } else { DAY };
+        let stored = self.read_stored_within(read.clone(), window)?;
         if stored.fresh && matches!(&stored.page, Some(Page::PlaylistPage { v }) if v.playlist.changed_ms == Some(changed)) {
             return Ok(stored.page);
         }
