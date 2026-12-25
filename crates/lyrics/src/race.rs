@@ -627,13 +627,16 @@ pub async fn lookup(
         }
         // NetEase's line times, which say where such words are, came with its answer and were not kept.
         if lost && matches!(services[rank], Asked::Service(LyricsService::Netease)) {
-            let again = if resting(rank, memory.clock.now()) { None } else { ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song).await };
-            minded = again.is_some();
-            if let Some((l, n)) = again {
+            let again = if resting(rank, memory.clock.now()) { Err(Unanswered) } else { ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song).await };
+            minded = again.is_ok();
+            if let Ok(Some((l, n))) = again.map(|a| a.filter(|(l, _)| timing(l) >= timing(&lyrics))) {
                 let mut on_screen = l.clone();
                 on_screen.timing = sync::timing(voice.as_ref().and_then(|v| sync::check(&l, v)));
                 shown.show(LyricsPick { lyrics: on_screen, origin: services[rank].origin() });
                 (lyrics, named) = (l, n);
+            } else if minded {
+                // It has nothing as good any more: what it gave before stays.
+                cache.put(&keys[rank], kept(&lyrics, &named, None));
             }
         }
         race.shown_already(rank, lyrics, named);
@@ -651,7 +654,10 @@ pub async fn lookup(
             Remembered::Unknown => {}
         }
     }
-    let asking = |rank: usize| ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song);
+    let asking = |rank: usize| {
+        let answer = ask(transport, cache, lookup, &shared, services[rank], &keys[rank], song);
+        async move { answer.await.unwrap_or(None) }
+    };
     run_race(&mut race, asking, |rank, lyrics| shown.show(LyricsPick { lyrics, origin: services[rank].origin() })).await;
     let Some((rank, trust, lyrics, named)) = race.chosen() else {
         if !server_has_lines {
@@ -697,8 +703,11 @@ async fn run_race<F: Future<Output = Option<(Lyrics, Named)>>>(race: &mut Race, 
     }
 }
 
+/// A service that could not be asked, which says nothing about what it has.
+struct Unanswered;
+
 /// Asks one service and caches its answer, credits stripped; a failure is only rested in memory.
-async fn ask(transport: &dyn Transport, cache: &dyn LyricsCache, lookup: &LyricsLookup, shared: &Shared, asked: Asked<'_>, key: &str, song: &Song) -> Option<(Lyrics, Named)> {
+async fn ask(transport: &dyn Transport, cache: &dyn LyricsCache, lookup: &LyricsLookup, shared: &Shared, asked: Asked<'_>, key: &str, song: &Song) -> Result<Option<(Lyrics, Named)>, Unanswered> {
     let answered = |service| shared.memory.failures.lock().answered(service);
     let found = match asked {
         Asked::Service(service) => services::ask(service, &Ask::new(transport, lookup, shared, service), song).await,
@@ -713,24 +722,24 @@ async fn ask(transport: &dyn Transport, cache: &dyn LyricsCache, lookup: &Lyrics
             if l.lines.is_empty() || !plausible(&l, song) {
                 nori_model::alog::info(&format!("{} lyrics do not fit the song: taken as a miss", asked.title()));
                 cache.put(key, Vec::new());
-                return None;
+                return Ok(None);
             }
             cache.put(key, kept(&l, &named, None));
-            Some((l, named))
+            Ok(Some((l, named)))
         }
         (Lookup::Missing, _) => {
             if let Asked::Service(service) = asked {
                 answered(service);
             }
             cache.put(key, Vec::new());
-            None
+            Ok(None)
         }
         (Lookup::Failed, Asked::Service(service)) => {
             shared.memory.failures.lock().failed(service, key.to_string(), shared.memory.clock.now());
-            None
+            Err(Unanswered)
         }
         // The device was offline (or a plugin's call failed): asked again the next time, not rested.
-        (Lookup::Failed | Lookup::Unreachable, _) => None,
+        (Lookup::Failed | Lookup::Unreachable, _) => Err(Unanswered),
     }
 }
 
@@ -1096,19 +1105,31 @@ mod tests {
         let cache = chosen_before(None);
         let (picks, _) = run_saying(&Web::default(), &cache, &s, (false, false), &l);
         assert_eq!(picks.last().map(|p| (p.origin.clone(), p.lyrics.clone())), Some((LyricsOrigin::Netease, broken.clone())));
+        // It answers with nothing, or with less: they stay too, and that is that.
+        let search = r#"{"code": 200, "result": {"songs": [{"id": 8, "name": "Glass Harbour", "duration": 180000, "artists": [{"name": "The Lanterns"}]}]}}"#;
+        let plain: Vec<&str> = whole.lines.iter().map(|l| l.text.as_str()).collect();
+        for (found, answer) in [(r#"{"code": 200, "result": {"songs": []}}"#, json!({})), (search, json!({"lrc": {"lyric": plain.join("\n")}}))] {
+            let (web, cache) = (Web::default(), chosen_before(None));
+            web.answer("https://music.163.com/api/search/get", 200, found);
+            web.answer("https://music.163.com/api/song/lyric/v1?id=8", 200, &answer.to_string());
+            let (picks, said) = run_saying(&web, &cache, &s, (false, false), &l);
+            assert_eq!(picks.last().map(|p| p.lyrics.clone()), Some(broken.clone()), "{said:?}");
+            assert!(settled(&web, &cache));
+            assert_eq!(cache.get(&cache_key(netease, &s, &l)), Some(super::kept(&broken, &named, None)));
+        }
         let web = Web::default();
-        web.answer("https://music.163.com/api/search/get", 200, r#"{"code": 200, "result": {"songs": [{"id": 8, "name": "Glass Harbour", "duration": 180000, "artists": [{"name": "The Lanterns"}]}]}}"#);
-        // The third line is sung 20 s after its first word is said to begin.
+        web.answer("https://music.163.com/api/search/get", 200, search);
+        // The third line is sung 5 s after its first word is said to begin.
         let (yrc, lrc): (Vec<String>, Vec<String>) = broken.lines.iter().enumerate().map(|(i, l)| {
             let at = l.start_ms;
-            let (first, sung) = if i == 2 { (40_000, at + 20_000) } else { (500, at) };
+            let (first, sung) = if i == 2 { (40_000, at + 5_000) } else { (500, at) };
             let (head, rest) = l.text.split_once(' ').unwrap();
             (format!("[{at},{}]({at},{first},0){head} ({},100,0){rest}", first + 100, at + first), format!("[{:02}:{:02}.000]{}", sung / 60_000, sung / 1_000 % 60, l.text))
         }).unzip();
         web.answer("https://music.163.com/api/song/lyric/v1?id=8", 200, &json!({"yrc": {"lyric": yrc.join("\n")}, "lrc": {"lyric": lrc.join("\n")}}).to_string());
         let (picks, said) = run_saying(&web, &cache, &s, (false, false), &l);
         let third = |p: &LyricsPick| p.lyrics.lines.iter().find(|x| x.words.is_empty()).map(|x| (x.start_ms, x.text.clone()));
-        assert_eq!(picks.last().and_then(third), Some((broken.lines[2].start_ms + 20_000, broken.lines[2].text.clone())), "{said:?}");
+        assert_eq!(picks.last().and_then(third), Some((broken.lines[2].start_ms + 5_000, broken.lines[2].text.clone())), "{said:?}");
         assert!(settled(&web, &cache), "kept from then on");
     }
 

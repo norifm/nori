@@ -26,14 +26,22 @@ fn longer(w: &LyricWord, than: i64) -> bool {
     w.end_ms.saturating_sub(w.start_ms) > than
 }
 
+/// Whether `w` is more than a mark.
+fn spoken(text: &str, w: &LyricWord) -> bool {
+    // Half of a character beyond the first plane counts as one of a word.
+    text.encode_utf16().skip(w.start as usize).take(w.end.saturating_sub(w.start) as usize).any(|u| char::from_u32(u.into()).is_none_or(char::is_alphanumeric))
+}
+
+/// Where the last word of `words` is; marks may follow it.
+fn last_spoken(text: &str, words: &[LyricWord]) -> usize {
+    words.iter().rposition(|w| spoken(text, w)).unwrap_or(0)
+}
+
 /// Whether a word of `words` other than the last is stretched, so that where those behind it are sung is not known.
 /// A mark between words only stands for the rest there.
 fn loses_place(text: &str, words: &[LyricWord]) -> bool {
-    let spoken = |w: &LyricWord| text.encode_utf16().skip(w.start as usize).take(w.end.saturating_sub(w.start) as usize).any(|u| {
-        // Half of a character beyond the first plane counts as one of a word.
-        char::from_u32(u.into()).is_none_or(char::is_alphanumeric)
-    });
-    words.split_last().is_some_and(|(_, before)| before.iter().any(|w| longer(w, LONGEST_MS) && spoken(w)))
+    // Hardly any line has a long word, so its text is seldom looked at.
+    words.iter().any(|w| longer(w, LONGEST_MS)) && words[..last_spoken(text, words)].iter().any(|w| longer(w, LONGEST_MS) && spoken(text, w))
 }
 
 fn line_loses_place(l: &LyricLine) -> bool {
@@ -91,15 +99,17 @@ pub(crate) fn retime(lyrics: &mut Lyrics, lines: &Lyrics) {
             i += 1;
             continue;
         };
+        let next = lyrics.lines.get(i + 1).map_or(i64::MAX, |n| n.start_ms);
         let l = &mut lyrics.lines[i];
-        if start > l.start_ms + ELSEWHERE_MS && start < l.end_ms {
+        if start > l.start_ms + ELSEWHERE_MS && start < l.end_ms.min(next) {
             l.start_ms = start;
             l.words.clear();
             l.backing_words.clear();
         }
         // A line without words says where the one before it is over.
-        if let Some(over) = lines.lines.iter().find(|o| o.start_ms + usual > start).filter(|o| o.text.trim().is_empty()) {
-            l.end_ms = l.end_ms.min((over.start_ms + usual).max(l.start_ms + 1));
+        let over = lines.lines.iter().find(|o| o.start_ms + usual > start).filter(|o| o.text.trim().is_empty());
+        if let Some(over) = over.map(|o| o.start_ms + usual).filter(|at| *at > start.max(l.start_ms) && start + ELSEWHERE_MS > l.start_ms) {
+            l.end_ms = l.end_ms.min(over);
         }
         i += 1;
         while i <= last {
@@ -116,22 +126,25 @@ pub(crate) fn retime(lyrics: &mut Lyrics, lines: &Lyrics) {
     }
 }
 
-/// Ends a stretched word with its line, or where one with as many letters is usually over. A line that goes on behind it loses its word times
-/// instead, and is lit whole.
+/// Ends a stretched word with its line, or where one with as many letters is usually over. A line that goes on behind it
+/// loses its word times instead, and is lit whole.
 pub fn mend(lyrics: &mut Lyrics) {
     if !lyrics.word_timed {
         return;
     }
     for l in &mut lyrics.lines {
         let end = l.end_ms;
-        if let Some(w) = l.words.last_mut().filter(|w| end > w.start_ms && w.end_ms.saturating_sub(end) > PAST_LINE_MS) {
-            w.end_ms = end;
+        let last = last_spoken(&l.text, &l.words);
+        if l.words.get(last).is_some_and(|w| end > w.start_ms && w.end_ms.saturating_sub(end) > PAST_LINE_MS) {
+            for w in &mut l.words[last..] {
+                (w.start_ms, w.end_ms) = (w.start_ms.min(end), w.end_ms.min(end));
+            }
         }
         for (text, words) in [(&l.text, &mut l.words), (&l.backing, &mut l.backing_words)] {
             if loses_place(text, words) {
                 words.clear();
             }
-            let last = words.len().saturating_sub(1);
+            let last = last_spoken(text, words);
             for (_, w) in words.iter_mut().enumerate().filter(|(k, w)| longer(w, if *k == last { LONGEST_LAST_MS } else { LONGEST_MS })) {
                 w.end_ms = w.start_ms + word_ms_estimate(w.end.saturating_sub(w.start));
             }
@@ -213,6 +226,11 @@ mod tests {
         retime(&mut l, &timed_lines(&[(8_000, "First"), (18_000, "Second"), (279_000, "No'ones gonna alive!")]));
         assert_eq!((l.lines[2].start_ms, l.lines[2].words.len()), (281_000, 0));
         assert_eq!((l.lines[0].start_ms, l.lines[1].words.len()), (10_000, 1), "the others stay");
+        // Never past the line behind it.
+        let mut l = lyrics(vec![line(&words), line(&[("over", 260_000, 261_000), ("it", 261_000, 262_000)])]);
+        let was = l.clone();
+        retime(&mut l, &timed_lines(&[(279_000, "No'ones gonna alive"), (260_000, "over it")]));
+        assert_eq!(l, was);
     }
 
     #[test]
@@ -230,6 +248,9 @@ mod tests {
         let words = [("to", 228_270, 228_640), ("cry", 228_640, 279_881)];
         let m = mended(LyricLine { end_ms: 229_850, ..line(&words) });
         assert_eq!(m.words[1].end_ms, 229_850);
+        // So does the mark behind it.
+        let m = mended(LyricLine { end_ms: 229_850, ..line(&[words[0], words[1], ("!", 279_881, 280_000)]) });
+        assert!(m.words[1..].iter().all(|w| w.end_ms == 229_850), "{m:?}");
         // A little past it stays.
         let near = LyricLine { end_ms: 229_850, ..line(&[("to", 228_270, 228_640), ("cry", 228_640, 232_000)]) };
         assert_eq!(mended(near.clone()), near);
@@ -249,6 +270,9 @@ mod tests {
         // The last as long as the scream of "Given Up" and the longest that two services agree on.
         for last in [18_700, 28_000] {
             let l = line(&[("a", 1_000, 13_000), ("misery", 13_000, 13_000 + last)]);
+            assert_eq!(mended(l.clone()), l);
+            // NetEase times the mark behind it too.
+            let l = line(&[("a", 1_000, 13_000), ("misery", 13_000, 13_000 + last), ("!", 13_000 + last, 13_100 + last)]);
             assert_eq!(mended(l.clone()), l);
         }
     }
