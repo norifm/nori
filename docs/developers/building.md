@@ -468,9 +468,9 @@ For a bind mount, give uid 1000 write access to `/var/lib/nori-sync`.
 
 ### Publish the public web player
 
-Merge a web change into `master`. After the **Web image** workflow publishes the image, it checks
-that the public relay supports the player and deploys the same build to `app.norifm.com`. To retry,
-run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
+Merge a web change into `master`. Once the **Web image** workflow has built the player, it checks
+that the public relay supports it and deploys it to `app.norifm.com`, whether or not the image was
+published. To retry, run the workflow on `master`. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the
 `web-production` GitHub environment and restrict deployments to the `master` branch.
 To check a production build of a PR, run **Web image** on its branch with `player_only` selected.
 Download the `web-player` artifact within a day. That run skips both publication steps.
